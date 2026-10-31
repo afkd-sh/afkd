@@ -439,11 +439,11 @@ impl Words {
     /// with; `None` where it is not reported.
     fn note(self, param: Option<&SigParam>) -> Option<&'static str> {
         match (self, param.map(|p| &p.ty)) {
-            (Self::Resolver, _) => None,
             (Self::Std, _) => Some("std functions take no bare enum words"),
-            // Bound to no parameter, which is reported already; or an enum's word, which
-            // `bind` reports with its `.word` spelling.
-            (Self::Action, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
+            // The resolver reports a proc's or prelude function's word. A plugin's is bound
+            // to no parameter, which is reported already, or is an enum's word, which `bind`
+            // reports with its `.word` spelling.
+            (Self::Resolver, _) | (Self::Action, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
             (Self::Action, Some(_)) => {
                 Some("only an enum parameter of a plugin action or withable takes a bare word")
             }
@@ -627,7 +627,7 @@ impl<'a> Checker<'a> {
         expr: &Expr,
         expected: &Type,
         found: &Type,
-        why: Why<'_>,
+        why: &Why<'_>,
     ) {
         let binding = self.binding(sc, expr);
         if let Some((file, at, _)) = &binding {
@@ -639,7 +639,7 @@ impl<'a> Checker<'a> {
             }
         }
         let mut diag = Diagnostic::error(expr.span, format!("expected {expected}, found {found}"));
-        if let Some(note) = self.why_note(sc, expected, &why) {
+        if let Some(note) = self.why_note(sc, expected, why) {
             diag = diag.note(note);
         }
         if let Some((file, at, name)) = binding {
@@ -1737,15 +1737,12 @@ impl<'a> Checker<'a> {
             return None;
         };
         let resolved = self.resolved;
-        let (decl, file) = match local {
-            Some(at) => {
-                let local = resolved.locals.defs.get(at)?;
-                (local.decl, local.file)
-            }
-            None => {
-                let declared = resolved.packages.get(pkg)?.names.get(name)?;
-                (declared.decl, declared.file)
-            }
+        let (decl, file) = if let Some(at) = local {
+            let local = resolved.locals.defs.get(at)?;
+            (local.decl, local.file)
+        } else {
+            let declared = resolved.packages.get(pkg)?.names.get(name)?;
+            (declared.decl, declared.file)
         };
         let key: DeclKey = decl;
         if let Some(fields) = self.struct_fields.borrow().get(&key) {
@@ -2020,11 +2017,11 @@ impl<'a> Checker<'a> {
                     at: (sc.file, ty.span),
                 };
                 self.expect(sc, value, &declared, VALUE, why);
-                self.declare(sc, name, declared);
+                Self::declare(sc, name, declared);
             }
             StmtKind::Let { name, value, .. } if is_nil(value) => {
                 self.untyped_nil(sc, name, strip_parens(value).span);
-                self.declare(sc, name, Type::Unknown);
+                Self::declare(sc, name, Type::Unknown);
             }
             StmtKind::Let { name, value, .. } => {
                 let mut ty = self.expr(sc, value, None, VALUE);
@@ -2032,12 +2029,12 @@ impl<'a> Checker<'a> {
                     self.never_bound(sc, value);
                     ty = Type::Unknown;
                 }
-                self.declare(sc, name, ty);
+                Self::declare(sc, name, ty);
             }
             StmtKind::LetMany { names, value } => {
                 let types = self.destructured(sc, names.len(), value);
                 for (name, ty) in names.iter().zip(types) {
-                    self.declare(sc, name, ty);
+                    Self::declare(sc, name, ty);
                 }
             }
             // `_ = value` drops it, all its values if it has several.
@@ -2147,7 +2144,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Declares local `name` of `ty`.
-    fn declare(&self, sc: &mut Scope<'a>, name: &'a Ident, ty: Type) {
+    fn declare(sc: &mut Scope<'a>, name: &'a Ident, ty: Type) {
         if name.name == "_" {
             return;
         }
@@ -2331,7 +2328,7 @@ impl<'a> Checker<'a> {
             sc.kill(name);
         }
         if !ty.fits(&expected) {
-            self.mismatch(sc, value, &expected, ty, assigned_why(sc.file, declared));
+            self.mismatch(sc, value, &expected, ty, &assigned_why(sc.file, declared));
         }
     }
 
@@ -2909,7 +2906,7 @@ impl<'a> Checker<'a> {
         }
         let ty = self.expr(sc, expr, Some(expected), pos);
         if !ty.fits(expected) {
-            self.mismatch(sc, expr, expected, &ty, why);
+            self.mismatch(sc, expr, expected, &ty, &why);
         }
         ty
     }
@@ -2933,9 +2930,10 @@ impl<'a> Checker<'a> {
                     format!("{} {value}", f.name.name)
                 })
                 .collect();
-            let body = match written.is_empty() {
-                true => "…".to_owned(),
-                false => written.join("; "),
+            let body = if written.is_empty() {
+                "…".to_owned()
+            } else {
+                written.join("; ")
             };
             let schema = self.text(sc.file, name.span);
             self.push(
@@ -3307,22 +3305,20 @@ impl<'a> Checker<'a> {
             }
             let context = takes_context(value).then_some(&common).cloned();
             let ty = self.expr(sc, value, context.as_ref(), VALUE);
-            match common.join(&ty) {
-                Some(joined) => common = joined,
-                None => {
-                    let shown = self.text(sc.file, value.span);
-                    let hint = mismatch_hint(shown, value, &common, &ty).unwrap_or_else(|| {
-                        format!("every item has the first item's type, {common}")
-                    });
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(
-                            value.span,
-                            format!("{what} share one type: expected {common}, found {ty}"),
-                        )
-                        .hint(hint),
-                    );
-                }
+            if let Some(joined) = common.join(&ty) {
+                common = joined;
+            } else {
+                let shown = self.text(sc.file, value.span);
+                let hint = mismatch_hint(shown, value, &common, &ty)
+                    .unwrap_or_else(|| format!("every item has the first item's type, {common}"));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        value.span,
+                        format!("{what} share one type: expected {common}, found {ty}"),
+                    )
+                    .hint(hint),
+                );
             }
         }
         // Only `fail(…)`s: nothing gives the items a type.
@@ -3341,7 +3337,7 @@ impl<'a> Checker<'a> {
         rhs: &'a Expr,
         expected: Option<&Type>,
     ) -> Type {
-        use BinaryOp::*;
+        use BinaryOp::{Add, And, Coalesce, Div, Eq, Ge, Gt, In, Le, Lt, Mul, Ne, Or, Sub};
         match op {
             And | Or => {
                 // The right side runs only when the left is true for `&&`, false for `||`.
@@ -3644,7 +3640,7 @@ impl<'a> Checker<'a> {
             let maybe = Type::optional(base.clone());
             let r = self.expr(sc, rhs, Some(&maybe), VALUE);
             if !r.fits(&maybe) {
-                self.mismatch(sc, rhs, &base, &r, Why::Plain);
+                self.mismatch(sc, rhs, &base, &r, &Why::Plain);
             }
             if r == Type::Unknown {
                 // A fallback already reported may be nil or not, so a `??` after it is
@@ -3860,14 +3856,11 @@ impl<'a> Checker<'a> {
         member: &Member,
     ) {
         let field = member_key(member);
-        let hint = match local {
-            Some(x) => format!("check it first: if {x} != nil {{ … {x}.{field} … }}"),
-            None => {
-                let shown = snippet(self.text(sc.file, base_span));
-                format!(
-                    "copy it into a local and check that: x := {shown}, then if x != nil {{ … }}"
-                )
-            }
+        let hint = if let Some(x) = local {
+            format!("check it first: if {x} != nil {{ … {x}.{field} … }}")
+        } else {
+            let shown = snippet(self.text(sc.file, base_span));
+            format!("copy it into a local and check that: x := {shown}, then if x != nil {{ … }}")
         };
         let span = Span::new(base_span.start, member_span(member).end);
         self.push(
@@ -3891,15 +3884,14 @@ impl<'a> Checker<'a> {
         ty: &Type,
         field: &Ident,
     ) {
-        let (copy, x) = match local {
-            Some(x) => (String::new(), x),
-            None => {
-                let shown = snippet(self.text(sc.file, base_span));
-                (
-                    format!("copy it into a local, err := {shown}, then "),
-                    "err",
-                )
-            }
+        let (copy, x) = if let Some(x) = local {
+            (String::new(), x)
+        } else {
+            let shown = snippet(self.text(sc.file, base_span));
+            (
+                format!("copy it into a local, err := {shown}, then "),
+                "err",
+            )
         };
         self.push(
             sc.file,
@@ -4469,7 +4461,7 @@ impl<'a> Checker<'a> {
             ty,
             Type::String | Type::Enum(_) | Type::Never | Type::Unknown
         ) {
-            self.mismatch(sc, key, &Type::String, &ty, Why::Plain);
+            self.mismatch(sc, key, &Type::String, &ty, &Why::Plain);
         }
     }
 
@@ -4709,13 +4701,12 @@ impl<'a> Checker<'a> {
                 (Some(Target::Std(ns)), [(Member::Name(member), _)])
                     if ns != "env" || stdlib::lookup(Some(ns), &member.name).is_some() =>
                 {
-                    return match stdlib::lookup(Some(ns), &member.name) {
-                        Some(f) => Callee::Std(f),
-                        None => {
-                            let name = self.text(sc.file, root.span);
-                            self.no_member(sc, callee.span, member.span, ns, name, &member.name);
-                            Callee::Open
-                        }
+                    return if let Some(f) = stdlib::lookup(Some(ns), &member.name) {
+                        Callee::Std(f)
+                    } else {
+                        let name = self.text(sc.file, root.span);
+                        self.no_member(sc, callee.span, member.span, ns, name, &member.name);
+                        Callee::Open
                     };
                 }
                 _ => {}
@@ -4760,7 +4751,7 @@ impl<'a> Checker<'a> {
                     _ => format!("\"{shown}\", {},", a(&ty)),
                 };
                 let hint = format!("remove the ( ) to read it: {shown}");
-                self.not_callable(sc, callee.span, what, hint)
+                self.not_callable(sc, callee.span, &what, hint)
             }
         }
     }
@@ -5099,7 +5090,7 @@ impl<'a> Checker<'a> {
             DeclValue::Def(def) => self.not_callable(
                 sc,
                 callee.span,
-                format!("{} \"{shown}\"", def.kind.as_str()),
+                &format!("{} \"{shown}\"", def.kind.as_str()),
                 format!("remove the ( ) to read it: {shown}"),
             ),
             DeclValue::Const(_) => match self.const_type(decl) {
@@ -5111,26 +5102,26 @@ impl<'a> Checker<'a> {
                 _ => self.not_callable(
                     sc,
                     callee.span,
-                    format!("constant \"{shown}\""),
+                    &format!("constant \"{shown}\""),
                     format!("remove the ( ) to read it: {shown}"),
                 ),
             },
             DeclValue::Struct(_) => self.not_callable(
                 sc,
                 callee.span,
-                format!("struct \"{shown}\""),
+                &format!("struct \"{shown}\""),
                 format!("build one with a literal: {shown}{{ … }}"),
             ),
             DeclValue::Schema(_) => self.not_callable(
                 sc,
                 callee.span,
-                format!("schema \"{shown}\""),
+                &format!("schema \"{shown}\""),
                 format!("fill it in at the top level: name :: {shown} {{ … }}"),
             ),
             DeclValue::Instance(_) => self.not_callable(
                 sc,
                 callee.span,
-                format!("instance \"{shown}\""),
+                &format!("instance \"{shown}\""),
                 format!("call one of its slots: {shown}.<slot>(…)"),
             ),
             DeclValue::Enum(decl) => {
@@ -5141,7 +5132,7 @@ impl<'a> Checker<'a> {
                 self.not_callable(
                     sc,
                     callee.span,
-                    format!("enum \"{shown}\""),
+                    &format!("enum \"{shown}\""),
                     format!("write one of its members: {shown}.{first}"),
                 )
             }
@@ -5157,13 +5148,7 @@ impl<'a> Checker<'a> {
         Callee::Open
     }
 
-    fn not_callable(
-        &mut self,
-        sc: &Scope<'a>,
-        span: Span,
-        what: String,
-        hint: String,
-    ) -> Callee<'a> {
+    fn not_callable(&mut self, sc: &Scope<'a>, span: Span, what: &str, hint: String) -> Callee<'a> {
         self.push(
             sc.file,
             Diagnostic::error(span, format!("{what} is not callable"))
@@ -5220,22 +5205,19 @@ impl<'a> Checker<'a> {
                     if slot.is_none() && !named {
                         let named_only =
                             (0..params.len()).find(|&i| params[i].named_only && bound[i].is_none());
-                        let diag = match named_only {
-                            Some(i) => {
-                                let p = &params[i].name;
-                                let value = self.text(sc.file, arg.value.span);
-                                Diagnostic::error(arg.span, format!("{p} is named-only"))
-                                    .hint(format!("pass it by name: {p}={value}"))
-                            }
-                            None => {
-                                let n = positional.len();
-                                let noun = if n == 1 { "argument" } else { "arguments" };
-                                Diagnostic::error(
-                                    arg.span,
-                                    format!("{shown} takes {n} positional {noun}"),
-                                )
-                                .hint("remove the extra argument")
-                            }
+                        let diag = if let Some(i) = named_only {
+                            let p = &params[i].name;
+                            let value = self.text(sc.file, arg.value.span);
+                            Diagnostic::error(arg.span, format!("{p} is named-only"))
+                                .hint(format!("pass it by name: {p}={value}"))
+                        } else {
+                            let n = positional.len();
+                            let noun = if n == 1 { "argument" } else { "arguments" };
+                            Diagnostic::error(
+                                arg.span,
+                                format!("{shown} takes {n} positional {noun}"),
+                            )
+                            .hint("remove the extra argument")
                         };
                         self.push(sc.file, diag);
                     }
@@ -5794,13 +5776,14 @@ pub(crate) fn mismatch_hint(
     };
     Some(match (expected, found) {
         (_, Type::Optional(item)) if item.fits(expected) => nil_hint(text),
-        (Type::Enum(e), Type::String) => match enum_literal_hint(inner, expected) {
-            Some(hint) => hint,
-            None => {
+        (Type::Enum(e), Type::String) => {
+            if let Some(hint) = enum_literal_hint(inner, expected) {
+                hint
+            } else {
                 let dotted: Vec<String> = e.members.iter().map(|m| format!(".{m}")).collect();
                 format!("an enum value is one of {}", or_list(&dotted))
             }
-        },
+        }
         (Type::Struct { .. }, Type::Map(_)) => format!("build a {expected} with {expected}{{ … }}"),
         (Type::String, Type::Int | Type::Float | Type::Duration | Type::Bool | Type::Enum(_)) => {
             if is_literal(inner) {
@@ -5939,7 +5922,7 @@ fn param_local(name: &Ident, ty: Type) -> Local<'_> {
 }
 
 /// A `for` head's names as loop variables of `types`, at `branch`; `_` binds nothing.
-fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Local<'a>> {
+fn bind_locals(head: &ForHead, types: Vec<Type>, branch: usize) -> Vec<Local<'_>> {
     head.binds
         .iter()
         .zip(types)
@@ -6127,7 +6110,7 @@ fn one_line(text: &str) -> String {
 
 /// A comparison, unparenthesized: the left side of a chain such as `a < b < c`.
 fn is_comparison(expr: &Expr) -> bool {
-    use BinaryOp::*;
+    use BinaryOp::{Eq, Ge, Gt, In, Le, Lt, Ne};
     matches!(
         expr.kind,
         ExprKind::Binary {
@@ -6179,13 +6162,12 @@ fn enum_type(pkg: &str, decl: &ast::Decl, local: Option<(FileId, usize)>) -> Typ
 /// member or all of them, each written after `prefix`: `.` or `Target.`.
 fn no_member_of(span: Span, ty: &Type, e: &EnumType, member: &str, prefix: &str) -> Diagnostic {
     let members: Vec<&str> = e.members.iter().map(String::as_str).collect();
-    let hint = match nearest(member, &members) {
-        Some(near) => format!("did you mean {prefix}{near}?"),
-        None => {
-            let all: Vec<String> = members.iter().map(|m| format!("{prefix}{m}")).collect();
-            let all: Vec<&str> = all.iter().map(String::as_str).collect();
-            format!("its members are {}", and_list(&all))
-        }
+    let hint = if let Some(near) = nearest(member, &members) {
+        format!("did you mean {prefix}{near}?")
+    } else {
+        let all: Vec<String> = members.iter().map(|m| format!("{prefix}{m}")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        format!("its members are {}", and_list(&all))
     };
     Diagnostic::error(span, format!("{ty} has no member \"{member}\"")).hint(hint)
 }
@@ -6381,6 +6363,10 @@ fn same_args(a: &[Arg], b: &[Arg]) -> bool {
 }
 
 /// Whether `a` and `b` are the same expression, spans aside.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "every arm names a pair's sides `a` and `b`, and a duration's units `u` and `v`"
+)]
 fn same_expr(a: &Expr, b: &Expr) -> bool {
     use ExprKind as K;
     match (&a.kind, &b.kind) {

@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use afkd_lang::{format, format_settings, FormatError, Label, LabelKind, Severity};
+use afkd_lang::{format, format_settings, Diagnostic, FormatError, Label, LabelKind, Severity};
 use support::{config_dir, settings_files, settings_tree, tree, typecheck, v2_files};
 
 mod support;
@@ -151,7 +151,7 @@ sync :: proc(run: core.Run) {
     }
 }
 ";
-    let after = r##"builder :: agent(claude) {
+    let after = r#"builder :: agent(claude) {
   model  "opus"
   skills "review"
 }
@@ -164,7 +164,7 @@ sync :: proc(run: core.Run) {
     build(repo)
   }
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
@@ -221,7 +221,7 @@ heavy :: queue {
 
 #[test]
 fn slots_get_one_blank_line_between_them_and_after_the_settings() {
-    let back_to_back = r##"REPO :: "/srv/リポジトリ"
+    let back_to_back = r#"REPO :: "/srv/リポジトリ"
 
 nightly :: service(daily) {
   at "02:30"
@@ -248,8 +248,8 @@ develop :: service(kanban) {
   max_attempts 2
   on_run proc(run: core.Run, card: kanban.Card) { ship(run) }
 }
-"##;
-    let spread_out = r##"REPO :: "/srv/リポジトリ"
+"#;
+    let spread_out = r#"REPO :: "/srv/リポジトリ"
 
 nightly :: service(daily) {
   at "02:30"
@@ -296,8 +296,8 @@ develop :: service(kanban) {
 
   on_run proc(run: core.Run, card: kanban.Card) { ship(run) }
 }
-"##;
-    let after = r##"REPO :: "/srv/リポジトリ"
+"#;
+    let after = r#"REPO :: "/srv/リポジトリ"
 
 nightly :: service(daily) {
   at          "02:30"
@@ -330,33 +330,33 @@ develop :: service(kanban) {
 
   on_run proc(run: core.Run, card: kanban.Card) { ship(run) }
 }
-"##;
+"#;
     assert_format_keeps_values(back_to_back, after);
     assert_format_keeps_values(spread_out, after);
 }
 
 #[test]
 fn a_block_or_body_value_keeps_the_authors_spacing() {
-    let before = r##"svc :: service(interval) {
+    let before = r#"svc :: service(interval) {
   every 1h
   env { }
   keys { global { quit "ctrl-q" } }
   queue heavy
 }
-"##;
-    let after = r##"svc :: service(interval) {
+"#;
+    let after = r#"svc :: service(interval) {
   every 1h
   env { }
   keys { global { quit "ctrl-q" } }
   queue heavy
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn different_kinds_get_one_blank_line_same_kind_keeps_the_authors() {
-    let before = r##"MODEL :: "opus"
+    let before = r#"MODEL :: "opus"
 builder :: agent(claude) { model MODEL }
 critic :: agent(claude) { model MODEL }
 
@@ -364,8 +364,8 @@ fixer :: agent(codex) { model MODEL }
 HOOKS :: "/srv/日本/hooks"
 // one build an hour
 build :: service(interval) { every 1h }
-"##;
-    let after = r##"MODEL :: "opus"
+"#;
+    let after = r#"MODEL :: "opus"
 
 builder :: agent(claude) { model MODEL }
 critic :: agent(claude) { model MODEL }
@@ -376,13 +376,13 @@ HOOKS :: "/srv/日本/hooks"
 
 // one build an hour
 build :: service(interval) { every 1h }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn imports_sort_packages_then_plugins_then_one_blank() {
-    let before = r##"// release.afkd - ships a tagged build.
+    let before = r#"// release.afkd - ships a tagged build.
 
 import "@acme/kanban" as kanban
 // shared helpers: git and the toolchain
@@ -390,8 +390,8 @@ import "shared" as common
 import "@acme/chat"
 import "lib" // vendored
 RELEASE :: "v1.2.0"
-"##;
-    let after = r##"// release.afkd - ships a tagged build.
+"#;
+    let after = r#"// release.afkd - ships a tagged build.
 
 import "lib" // vendored
 // shared helpers: git and the toolchain
@@ -400,7 +400,7 @@ import "@acme/chat"
 import "@acme/kanban" as kanban
 
 RELEASE :: "v1.2.0"
-"##;
+"#;
     assert_format(before, after);
 }
 
@@ -408,14 +408,14 @@ RELEASE :: "v1.2.0"
 fn std_imports_sort_first_then_packages_then_plugins() {
     // A std import keeps its `as`; `core` sorts before `core:fs`, as its path does, and
     // two imports on one line split onto their own.
-    let before = r##"import "@acme/kanban"; import "shared"
+    let before = r#"import "@acme/kanban"; import "shared"
 import "core:webhook" as hook
 import "lib/日本" // vendored
 import "core:fs" as std_fs
 import "core"
 RELEASE :: "v1.2.0"
-"##;
-    let after = r##"import "core"
+"#;
+    let after = r#"import "core"
 import "core:fs" as std_fs
 import "core:webhook" as hook
 import "lib/日本" // vendored
@@ -423,7 +423,7 @@ import "shared"
 import "@acme/kanban"
 
 RELEASE :: "v1.2.0"
-"##;
+"#;
     assert_format(before, after);
 }
 
@@ -675,7 +675,7 @@ fn local_definitions_print_as_top_level_ones() {
     // Comments before, after and inside a local agent's body stay put; consecutive local
     // constants align their `::`; a local proc's `_ = sh(…)` is a `$` value and its block
     // breaks; a block holding only a constant may stay on one line (§4.4).
-    let before = r##"import "vendor:claude"
+    let before = r#"import "vendor:claude"
 
 review :: proc(diff: string) -> bool {
   // the critic, local to review
@@ -697,8 +697,8 @@ review :: proc(diff: string) -> bool {
   }
   return false
 }
-"##;
-    let after = r##"import "vendor:claude"
+"#;
+    let after = r#"import "vendor:claude"
 
 review :: proc(diff: string) -> bool {
   // the critic, local to review
@@ -722,32 +722,32 @@ review :: proc(diff: string) -> bool {
   }
   return false
 }
-"##;
+"#;
     assert_format(before, after);
 }
 
 #[test]
 fn trailing_comments_align_in_a_run() {
-    let before = r##"labels :: service(interval) {
+    let before = r#"labels :: service(interval) {
   every 1h // hourly
   description "名前 🦀" // shown in afkd top
   icon "🧩" /* one glyph */
 }
-"##;
+"#;
     // The widest commented line is the description's, 21 columns once its key is
     // padded: its CJK glyphs and emoji are two columns each.
-    let after = r##"labels :: service(interval) {
+    let after = r#"labels :: service(interval) {
   every       1h        // hourly
   description "名前 🦀" // shown in afkd top
   icon        "🧩"      /* one glyph */
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn a_blank_line_comment_or_multiline_item_ends_a_run() {
-    let before = r##"svc :: service(interval) {
+    let before = r#"svc :: service(interval) {
   every 1h // a
   queue heavy // b
 
@@ -763,8 +763,8 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   }
   icon "🌙" // j
 }
-"##;
-    let after = r##"svc :: service(interval) {
+"#;
+    let after = r#"svc :: service(interval) {
   every 1h    // a
   queue heavy // b
 
@@ -782,13 +782,13 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   }
   icon "🌙" // j
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn misaligned_sends_are_unaligned() {
-    let before = r##"Repo :: struct {
+    let before = r#"Repo :: struct {
   path:   string,
   branch: string,
 }
@@ -798,8 +798,8 @@ review :: proc() {
   critic   <- "Review the tree."
   env      :=   { HOME:    "/home/user", LANG: "C" }
 }
-"##;
-    let after = r##"Repo :: struct {
+"#;
+    let after = r#"Repo :: struct {
   path: string,
   branch: string,
 }
@@ -809,7 +809,7 @@ review :: proc() {
   critic <- "Review the tree."
   env := { HOME: "/home/user", LANG: "C" }
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
@@ -817,7 +817,7 @@ review :: proc() {
 
 #[test]
 fn operators_and_commas_get_one_space() {
-    let before = r##"N::1
+    let before = r#"N::1
 add :: proc(a:int,b:int)->int {
   x:=a+b*2
   x=x-1
@@ -828,8 +828,8 @@ add :: proc(a:int,b:int)->int {
   for i in 0..<n { x-=i }
   return add(a,b)
 }
-"##;
-    let after = r##"N :: 1
+"#;
+    let after = r#"N :: 1
 
 add :: proc(a: int, b: int) -> int {
   x := a + b * 2
@@ -841,13 +841,13 @@ add :: proc(a: int, b: int) -> int {
   for i in 0..<n { x -= i }
   return add(a, b)
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn several_return_values_and_destructurings_get_one_space_after_each_comma() {
-    let before = r##"split::proc(s:string)->(string,string) {
+    let before = r#"split::proc(s:string)->(string,string) {
   return s,"日本 x"
 }
 
@@ -865,8 +865,8 @@ pair::proc()->(
   _=sh("cargo fmt --check",timeout=5m)
   return head,[one()]
 }
-"##;
-    let after = r##"split :: proc(s: string) -> (string, string) {
+"#;
+    let after = r#"split :: proc(s: string) -> (string, string) {
   return s, "日本 x"
 }
 
@@ -881,7 +881,7 @@ pair :: proc() -> (string, list[int]) {
   _ = sh("cargo fmt --check", timeout=5m)
   return head, [ one() ]
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
@@ -889,7 +889,7 @@ pair :: proc() -> (string, list[int]) {
 fn optional_types_print_their_mark_and_nil_keeps_its_annotation() {
     // A `nil` default says nothing of its type, so its `T?` annotation stays; a `??`
     // default takes the type of its fallback.
-    let before = r##"Problem::struct{reason:string,hint:string?}
+    let before = r#"Problem::struct{reason:string,hint:string?}
 
 check::proc(path:string?,repos:list[string?]?,by:map[Problem?],~hint:string?=nil,~label:string=env.get("LABEL")??"日本")->(int,Problem?) {
   if path!=nil&&path!="" {
@@ -897,8 +897,8 @@ check::proc(path:string?,repos:list[string?]?,by:map[Problem?],~hint:string?=nil
   }
   return 0,Problem{reason:path??by.x??"missing",hint:nil}
 }
-"##;
-    let after = r##"Problem :: struct { reason: string, hint: string? }
+"#;
+    let after = r#"Problem :: struct { reason: string, hint: string? }
 
 check :: proc(
   path: string?,
@@ -912,13 +912,13 @@ check :: proc(
   }
   return 0, Problem{ reason: path ?? by.x ?? "missing", hint: nil }
 }
-"##;
+"#;
     assert_format(before, after);
 }
 
 #[test]
 fn brackets_and_braces_get_inner_space_parens_do_not() {
-    let before = r##"A :: [1,2]
+    let before = r#"A :: [1,2]
 B :: {lang:"ja"}
 C :: []
 D :: {}
@@ -927,8 +927,8 @@ F :: Repo{path:"."}
 G :: Repo{}
 H :: (  1 + 2  ) * 3
 I :: xs[ 0 ]
-"##;
-    let after = r##"A :: [ 1, 2 ]
+"#;
+    let after = r#"A :: [ 1, 2 ]
 B :: { lang: "ja" }
 C :: [ ]
 D :: { }
@@ -937,14 +937,14 @@ F :: Repo{ path: "." }
 G :: Repo{}
 H :: (1 + 2) * 3
 I :: xs[0]
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn parentheses_in_a_constant_read_are_kept() {
     // They do not change the read (lang-v2 §5.7), and fmt keeps them as written.
-    let src = r##"SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+    let src = r#"SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
 go :: proc() {
   a := (SITES).blog.dir
@@ -953,22 +953,22 @@ go :: proc() {
   d := SITES[("web-ui")].dir
   $ echo #{a} #{b} #{c} #{d}
 }
-"##;
+"#;
     assert_format_keeps_values(src, src);
 }
 
 #[test]
 fn named_args_stay_unspaced() {
-    let before = r##"ship :: proc() {
+    let before = r#"ship :: proc() {
   git.is_merged("HEAD", into = "origin/master")
   parallel( max = 2 ) { build() }
 }
-"##;
-    let after = r##"ship :: proc() {
+"#;
+    let after = r#"ship :: proc() {
   git.is_merged("HEAD", into="origin/master")
   parallel(max=2) { build() }
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
@@ -992,26 +992,26 @@ fn a_list_over_100_columns_wraps_one_item_per_line() {
 
 #[test]
 fn a_wrapped_list_that_fits_joins() {
-    let before = r##"TOOLS :: [
+    let before = r#"TOOLS :: [
   "Bash",
   "Edit",
   "名前",
 ]
-"##;
+"#;
     assert_format_keeps_values(before, "TOOLS :: [ \"Bash\", \"Edit\", \"名前\" ]\n");
 }
 
 #[test]
 fn a_list_holding_a_comment_wraps() {
-    let before = r##"TOOLS :: [ "Bash", /* the shell */ "Edit" ]
+    let before = r#"TOOLS :: [ "Bash", /* the shell */ "Edit" ]
 SAFE :: [ // read-only
   "Read",
   // writes
   "Edit",
   // the end
 ]
-"##;
-    let after = r##"TOOLS :: [
+"#;
+    let after = r#"TOOLS :: [
   "Bash", /* the shell */
   "Edit",
 ]
@@ -1022,7 +1022,7 @@ SAFE :: [
   "Edit",
   // the end
 ]
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
@@ -1069,14 +1069,14 @@ MAIN :: Repo{
 
 #[test]
 fn nested_lists_wrap_outer_first() {
-    let before = r##"MATRIX :: [ [ "ubuntu-24.04", "x86_64", "stable" ], [ "macos-15", "aarch64", "beta" ], [ "windows-2025", "x86_64", "nightly" ] ]
-"##;
-    let after = r##"MATRIX :: [
+    let before = r#"MATRIX :: [ [ "ubuntu-24.04", "x86_64", "stable" ], [ "macos-15", "aarch64", "beta" ], [ "windows-2025", "x86_64", "nightly" ] ]
+"#;
+    let after = r#"MATRIX :: [
   [ "ubuntu-24.04", "x86_64", "stable" ],
   [ "macos-15", "aarch64", "beta" ],
   [ "windows-2025", "x86_64", "nightly" ],
 ]
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
@@ -1084,7 +1084,7 @@ fn nested_lists_wrap_outer_first() {
 
 #[test]
 fn a_one_line_block_stays_on_one_line() {
-    let before = r##"watch :: service(webhook) {
+    let before = r"watch :: service(webhook) {
   on_run proc(run: core.Run) {   task(run)   }
 }
 
@@ -1095,8 +1095,8 @@ retry :: proc(ok: bool) {
 }
 
 heavy :: queue {capacity 2}
-"##;
-    let after = r##"watch :: service(webhook) {
+";
+    let after = r"watch :: service(webhook) {
   on_run proc(run: core.Run) { task(run) }
 }
 
@@ -1107,19 +1107,19 @@ retry :: proc(ok: bool) {
 }
 
 heavy :: queue { capacity 2 }
-"##;
+";
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn a_one_line_block_over_100_columns_breaks() {
-    let before = r##"ship :: proc(ok: bool) {
+    let before = r#"ship :: proc(ok: bool) {
   if ok { notify("the nightly release is blocked until a maintainer signs off on its changelog and notes") }
 }
 
 heavy :: queue { description "the lane every nightly build, release and docs deploy shares, two at a time" }
-"##;
-    let after = r##"ship :: proc(ok: bool) {
+"#;
+    let after = r#"ship :: proc(ok: bool) {
   if ok {
     notify("the nightly release is blocked until a maintainer signs off on its changelog and notes")
   }
@@ -1128,27 +1128,27 @@ heavy :: queue { description "the lane every nightly build, release and docs dep
 heavy :: queue {
   description "the lane every nightly build, release and docs deploy shares, two at a time"
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn a_multiline_one_statement_block_stays_multiline() {
-    let before = r##"retry :: proc(ok: bool) {
+    let before = r"retry :: proc(ok: bool) {
   if ok {
     break
   } else { fetch() }
 }
-"##;
+";
     assert_format_keeps_values(before, before);
 }
 
 #[test]
 fn two_statements_on_one_line_split() {
-    let before = r##"f :: proc() { fetch(); build() }
+    let before = r#"f :: proc() { fetch(); build() }
 b :: agent(claude) { model "opus"; effort high }
-"##;
-    let after = r##"f :: proc() {
+"#;
+    let after = r#"f :: proc() {
   fetch()
   build()
 }
@@ -1157,13 +1157,13 @@ b :: agent(claude) {
   model  "opus"
   effort high
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn struct_declarations_keep_the_authors_layout() {
-    let before = r##"Point :: struct {x: int,y: int}
+    let before = r"Point :: struct {x: int,y: int}
 Repo :: struct {
   path: string, // where it is cloned
 
@@ -1171,8 +1171,8 @@ Repo :: struct {
   branch: string,
 }
 Wide :: struct { description: string, maintainers: list[string], labels: map[string], since: duration }
-"##;
-    let after = r##"Point :: struct { x: int, y: int }
+";
+    let after = r"Point :: struct { x: int, y: int }
 Repo :: struct {
   path: string, // where it is cloned
 
@@ -1184,7 +1184,7 @@ Wide :: struct {
   labels: map[string],
   since: duration,
 }
-"##;
+";
     assert_format_keeps_values(before, after);
 }
 
@@ -1193,7 +1193,7 @@ fn schemas_and_instances_print_as_declarations_and_settings_bodies() {
     // A schema is laid out as a struct is, each field with its `= default` and a slot's
     // `proc(…) -> T`; an instance's body is a settings body: keys aligned in a run, one
     // blank line around each slot, and on one line when written on a quiet one.
-    let before = r##"Target :: schema {host:string,retries:int=3, // how often
+    let before = r#"Target :: schema {host:string,retries:int=3, // how often
   notify: string?=nil,
   on_done: proc( ),
   pick: proc(xs:list[string],n:int)->(string,int),
@@ -1215,8 +1215,8 @@ production :: Target { host "example.com" }
 local :: deploy.Target {
   host "localhost"; retries 1
 }
-"##;
-    let after = r##"Target :: schema {
+"#;
+    let after = r#"Target :: schema {
   host: string,
   retries: int = 3, // how often
   notify: string? = nil,
@@ -1244,7 +1244,7 @@ local :: deploy.Target {
   host    "localhost"
   retries 1
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
@@ -1253,7 +1253,7 @@ fn enum_declarations_keep_the_authors_layout_and_values_glue_their_dot() {
     // An enum is laid out as a struct is: on one line when written on a quiet one, else
     // one member per line, each keeping its comments. A `.member` prints glued, as an
     // argument, a return, a list item, a comparison and a named argument.
-    let before = r##"Target :: enum {staging,production}
+    let before = r"Target :: enum {staging,production}
 Locale :: enum {
   ja_jp, // 日本語 — the default
 
@@ -1270,8 +1270,8 @@ ship :: proc(target: Target, locales: list[Locale]) -> Target {
   pick(target, [ .ja_jp,.en_gb ], at=.top)
   return .staging
 }
-"##;
-    let after = r##"Target :: enum { staging, production }
+";
+    let after = r"Target :: enum { staging, production }
 Locale :: enum {
   ja_jp, // 日本語 — the default
 
@@ -1292,7 +1292,7 @@ ship :: proc(target: Target, locales: list[Locale]) -> Target {
   pick(target, [ .ja_jp, .en_gb ], at=.top)
   return .staging
 }
-"##;
+";
     assert_format_keeps_values(before, after);
 }
 
@@ -1300,28 +1300,28 @@ ship :: proc(target: Target, locales: list[Locale]) -> Target {
 
 #[test]
 fn the_specs_retry_signature_writes_both_defaults_inferred() {
-    let before = r##"retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
+    let before = r"retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).error == nil { return true }
     time.sleep(pause)
   }
   return false
 }
-"##;
-    let after = r##"retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
+";
+    let after = r"retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).error == nil { return true }
     time.sleep(pause)
   }
   return false
 }
-"##;
+";
     assert_format(before, after);
 }
 
 #[test]
 fn param_defaults_drop_a_type_their_value_gives() {
-    let before = r##"TRIES :: 3
+    let before = r#"TRIES :: 3
 LOOP_A :: LOOP_B
 LOOP_B :: LOOP_A
 retry :: proc(tries: int = 3, ratio: float = 0.5, name: string = "nightly", verbose: bool = !false, tags: list[string] = [ "a", "b" ], repo: Repo = Repo{ path: "." }, limit: int = TRIES, labels: map[string] = { lang: "ja" }, total: int = (2 + 3) * 4, late: bool = 1 < 2, home: string = env.get("HOME") ?? "/root", ~pause: duration = -5s) {
@@ -1333,11 +1333,11 @@ open :: proc(mode: Mode = .fast, stage: Mode = Mode.full, none: list[string] = [
 poll :: proc(cmd: string, limit := shared.TRIES, home := env.get("HOME"), tries := 3) {
   return
 }
-"##;
+"#;
     // An annotation stays where it says more than the value: an enum value, an empty list
     // or map, an int under float, items of two types, or a type only the checker
     // knows (a cycle, another file's constant, `env.get(…)`). A `:=` never gains a type.
-    let after = r##"TRIES  :: 3
+    let after = r#"TRIES  :: 3
 LOOP_A :: LOOP_B
 LOOP_B :: LOOP_A
 
@@ -1373,7 +1373,7 @@ open :: proc(
 poll :: proc(cmd: string, limit := shared.TRIES, home := env.get("HOME"), tries := 3) {
   return
 }
-"##;
+"#;
     assert_format(before, after);
 }
 
@@ -1406,7 +1406,7 @@ count :: proc(state: map[string]) -> int {
 
 #[test]
 fn a_comment_beside_a_dropped_annotation_survives() {
-    let before = r##"retry :: proc(
+    let before = r#"retry :: proc(
   command_line: string,
   tries: int /* attempts */ = 3,
   label: string = "夜間ビルド ✓", // 媒体 ✓
@@ -1414,9 +1414,9 @@ fn a_comment_beside_a_dropped_annotation_survives() {
 ) -> bool {
   return false
 }
-"##;
+"#;
     // Each comment stays beside its parameter, after the comma.
-    let after = r##"retry :: proc(
+    let after = r#"retry :: proc(
   command_line: string,
   tries := 3, /* attempts */
   label := "夜間ビルド ✓", // 媒体 ✓
@@ -1424,13 +1424,13 @@ fn a_comment_beside_a_dropped_annotation_survives() {
 ) -> bool {
   return false
 }
-"##;
+"#;
     assert_format(before, after);
 }
 
 #[test]
 fn dropping_an_annotation_keeps_the_program_checking_clean() {
-    let retry = r##"import "core"
+    let retry = r#"import "core"
 import "core:env"
 import "core:manual"
 import "core:time"
@@ -1456,7 +1456,7 @@ nightly :: service(manual) {
     if !ok { fail("cargo build failed") }
   }
 }
-"##;
+"#;
     let annotated = config_dir(&[MAIN, ("apps/retry.afkd", retry)]);
     assert_eq!(typecheck(annotated.path(), &[], &[]), "");
     let formatted = format(retry).unwrap();
@@ -1475,10 +1475,10 @@ nightly :: service(manual) {
 
 #[test]
 fn quoted_identifier_keys_unquote() {
-    let before = r##"SITES :: { "blog": 1, "web-ui": 2, "if": 3, "true": 4, "_x9": 5, "名前": 6 }
-"##;
-    let after = r##"SITES :: { blog: 1, "web-ui": 2, "if": 3, "true": 4, _x9: 5, "名前": 6 }
-"##;
+    let before = r#"SITES :: { "blog": 1, "web-ui": 2, "if": 3, "true": 4, "_x9": 5, "名前": 6 }
+"#;
+    let after = r#"SITES :: { blog: 1, "web-ui": 2, "if": 3, "true": 4, _x9: 5, "名前": 6 }
+"#;
     assert_format(before, after);
 }
 
@@ -1488,7 +1488,7 @@ fn quoted_identifier_keys_unquote() {
 fn a_bare_sh_statement_stays_a_call() {
     // A `$` line fails the run on a failure where a bare `sh(…)` does not (§7.9), so fmt
     // leaves the statement a call, wherever it stands.
-    let before = r##"ship :: proc() {
+    let before = r#"ship :: proc() {
   sh("git fetch origin master")
   sh(  "mkdir -p /srv/キャッシュ"  )
   sh("echo \"hi 日本\" && printf 'a\\tb' > \"$AFKD_SCRATCH_DIR/out.txt\"")
@@ -1499,8 +1499,8 @@ fn a_bare_sh_statement_stays_a_call() {
     }
   }
 }
-"##;
-    let after = r##"ship :: proc() {
+"#;
+    let after = r#"ship :: proc() {
   sh("git fetch origin master")
   sh("mkdir -p /srv/キャッシュ")
   sh("echo \"hi 日本\" && printf 'a\\tb' > \"$AFKD_SCRATCH_DIR/out.txt\"")
@@ -1511,14 +1511,14 @@ fn a_bare_sh_statement_stays_a_call() {
     }
   }
 }
-"##;
+"#;
     assert_format(before, after);
     assert_format(after, after);
 }
 
 #[test]
 fn sh_values_become_dollar_values() {
-    let before = r##"import "core"
+    let before = r#"import "core"
 
 ship :: proc() -> core.Process_Result {
   r := sh("cargo test --workspace")
@@ -1532,8 +1532,8 @@ ship :: proc() -> core.Process_Result {
   }
   return sh("cargo build --release")
 }
-"##;
-    let after = r##"import "core"
+"#;
+    let after = r#"import "core"
 
 ship :: proc() -> core.Process_Result {
   r := $ cargo test --workspace
@@ -1547,7 +1547,7 @@ ship :: proc() -> core.Process_Result {
   }
   return $ cargo build --release
 }
-"##;
+"#;
     assert_format(before, after);
     // The `//` of the URL stayed shell text: no comment came out of it.
     assert!(!tree(after).contains("comment"), "{}", tree(after));
@@ -1559,7 +1559,7 @@ ship :: proc() -> core.Process_Result {
 
 #[test]
 fn sh_inside_an_expression_stays_a_call() {
-    let canonical = r##"probe :: proc() -> int {
+    let canonical = r#"probe :: proc() -> int {
   if sh("test -f v2.flag").error == nil {
     report(sh("git status --porcelain"))
   }
@@ -1570,20 +1570,20 @@ fn sh_inside_an_expression_stays_a_call() {
   total += sh("wc -l").code
   return sh("make").code
 }
-"##;
+"#;
     assert_format(canonical, canonical);
 }
 
 #[test]
 fn sh_with_options_stays_a_call() {
-    let canonical = r##"ship :: proc() {
+    let canonical = r#"ship :: proc() {
   sh("cargo test", timeout=30m)
   sh("npm run dev", detached=true)
   out := sh("git rev-parse HEAD", capture=true)
   sh("make", cwd="/srv/リポジトリ")
   _ = sh("make", env={ CI: "1" })
 }
-"##;
+"#;
     assert_format(canonical, canonical);
 }
 
@@ -1609,13 +1609,13 @@ ship :: proc(dir: string) -> core.Process_Result {
 
 #[test]
 fn sh_of_a_constant_stays_a_call() {
-    let canonical = r##"CMD :: "make"
+    let canonical = r#"CMD :: "make"
 
 ship :: proc(cmd: string) {
   sh(CMD)
   r := sh(cmd)
 }
-"##;
+"#;
     assert_format(canonical, canonical);
 }
 
@@ -1635,12 +1635,12 @@ fn sh_of_a_backtick_string_stays_a_call() {
 fn sh_with_interpolation_stays_a_call() {
     // `sh` inserts `#{path}` as it is, a `$` line shell-quotes it; a literal `#{` keeps
     // the call too.
-    let canonical = r##"ship :: proc(path: string) {
+    let canonical = r#"ship :: proc(path: string) {
   sh("touch #{path}")
   r := sh("cp -r #{path} /srv/キャッシュ")
   sh("echo ##{x}")
 }
-"##;
+"#;
     assert_format(canonical, canonical);
 }
 
@@ -1661,7 +1661,7 @@ fn sh_a_dollar_line_cannot_spell_stays_a_call() {
 
 #[test]
 fn a_trailing_comment_moves_above_the_dollar_line() {
-    let before = r##"ship :: proc() {
+    let before = r#"ship :: proc() {
   fetch()
 
   // the build itself
@@ -1673,8 +1673,8 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
     _ = sh("make clean")   // start over
   }
 }
-"##;
-    let after = r##"ship :: proc() {
+"#;
+    let after = r"ship :: proc() {
   fetch()
 
   // the build itself
@@ -1690,7 +1690,7 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
     _ = $ make clean
   }
 }
-"##;
+";
     assert_format(before, after);
     // A blank line between the leading comment and the call stays before the moved one.
     assert_format(
@@ -1701,7 +1701,7 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
 
 #[test]
 fn a_comment_inside_the_call_keeps_the_call() {
-    let canonical = r##"ship :: proc() {
+    let canonical = r#"ship :: proc() {
   sh(
     "make", // why
   )
@@ -1713,13 +1713,13 @@ fn a_comment_inside_the_call_keeps_the_call() {
     /* why */ "make",
   )
 }
-"##;
+"#;
     assert_format(canonical, canonical);
 }
 
 #[test]
 fn a_one_line_block_holding_the_call_expands() {
-    let before = r##"nightly :: service(daily) {
+    let before = r#"nightly :: service(daily) {
   at [ "02:30" ]
   on_run proc(run: core.Run) { _ = sh("make") }
 }
@@ -1732,8 +1732,8 @@ ship :: proc(ok: bool) -> core.Process_Result? {
   with git.worktree("origin/main") { parallel { _ = sh("make a") } }
   return nil
 }
-"##;
-    let after = r##"nightly :: service(daily) {
+"#;
+    let after = r#"nightly :: service(daily) {
   at "02:30"
 
   on_run proc(run: core.Run) {
@@ -1761,7 +1761,7 @@ ship :: proc(ok: bool) -> core.Process_Result? {
   }
   return nil
 }
-"##;
+"#;
     assert_format(before, after);
 }
 
@@ -1769,7 +1769,7 @@ ship :: proc(ok: bool) -> core.Process_Result? {
 
 #[test]
 fn if_else_keeps_close_brace_and_else_on_one_line() {
-    let before = r##"plan :: proc(verdict: string) {
+    let before = r#"plan :: proc(verdict: string) {
   if verdict == "blocked" {
     fail("card unimplementable as written")
   }   else if verdict == "rejected" {
@@ -1778,8 +1778,8 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
     return
   }
 }
-"##;
-    let after = r##"plan :: proc(verdict: string) {
+"#;
+    let after = r#"plan :: proc(verdict: string) {
   if verdict == "blocked" {
     fail("card unimplementable as written")
   } else if verdict == "rejected" {
@@ -1788,7 +1788,7 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
     return
   }
 }
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
@@ -1880,12 +1880,12 @@ fn backtick_strings_reindent_with_their_block() {
 
 #[test]
 fn quoted_strings_and_numbers_keep_their_spelling() {
-    let before = r##"LIMITS :: [1_000, 1_250.50, 500ms, -0.0, 007]
+    let before = r#"LIMITS :: [1_000, 1_250.50, 500ms, -0.0, 007]
 TAB :: "a\tb ##{x} \"q\" #{  LIMITS[0]  }"
-"##;
-    let after = r##"LIMITS :: [ 1_000, 1_250.50, 500ms, -0.0, 007 ]
+"#;
+    let after = r#"LIMITS :: [ 1_000, 1_250.50, 500ms, -0.0, 007 ]
 TAB    :: "a\tb ##{x} \"q\" #{  LIMITS[0]  }"
-"##;
+"#;
     assert_format_keeps_values(before, after);
 }
 
@@ -2258,7 +2258,7 @@ go :: proc() {
 
 #[test]
 fn settings_files_format() {
-    let before = r##"// top.afkd - where `afkd top` connects, and its keymap.
+    let before = r#"// top.afkd - where `afkd top` connects, and its keymap.
 
 
 endpoint "orion:8788"   // a remote daemon
@@ -2272,8 +2272,8 @@ keys {
   info { back [ "i", "esc" ] }    // return to the overview
   modal { "accept": [ "y" ] }
 }
-"##;
-    let after = r##"// top.afkd - where `afkd top` connects, and its keymap.
+"#;
+    let after = r#"// top.afkd - where `afkd top` connects, and its keymap.
 
 endpoint "orion:8788" // a remote daemon
 color    truecolor
@@ -2286,7 +2286,7 @@ keys {
   info { back "i", "esc" } // return to the overview
   modal { accept: [ "y" ] }
 }
-"##;
+"#;
     assert_settings_format(before, after);
 }
 
@@ -2295,7 +2295,7 @@ fn a_file_with_a_syntax_error_is_not_formatted() {
     let Err(FormatError::Syntax(diagnostics)) = format("TOOLS :: [ \"Bash\",\nA :: 1\n") else {
         panic!("a syntax error formats");
     };
-    assert!(!diagnostics.is_empty());
+    assert_ne!(diagnostics, Vec::<Diagnostic>::new());
     assert!(matches!(
         format_settings("import \"shared\"\n"),
         Err(FormatError::Syntax(_))
@@ -2346,7 +2346,7 @@ go :: proc(name: string, t: Target) {
 fn a_typed_local_keeps_its_annotation() {
     // Unlike a parameter's default, a local's type is the author's: fmt never drops it.
     assert_format_keeps_values(
-        r##"import "vendor:claude"
+        r#"import "vendor:claude"
 
 implement :: proc(a: claude.Agent, task: string) -> bool {
   reply:claude.Reply=a <- task
@@ -2358,8 +2358,8 @@ implement :: proc(a: claude.Agent, task: string) -> bool {
   if reply.error == nil { last: string? = nil }
   return reply.error == nil && len(notes) > 0 && prompt != ""
 }
-"##,
-        r##"import "vendor:claude"
+"#,
+        r#"import "vendor:claude"
 
 implement :: proc(a: claude.Agent, task: string) -> bool {
   reply: claude.Reply = a <- task
@@ -2371,6 +2371,6 @@ implement :: proc(a: claude.Agent, task: string) -> bool {
   if reply.error == nil { last: string? = nil }
   return reply.error == nil && len(notes) > 0 && prompt != ""
 }
-"##,
+"#,
     );
 }

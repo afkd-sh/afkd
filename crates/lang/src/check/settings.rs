@@ -109,7 +109,7 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
             key: &key.name,
             takes: &takes,
         };
-        self.checker.mismatch(self.sc, expr, want, found, why);
+        self.checker.mismatch(self.sc, expr, want, found, &why);
     }
 
     fn near(&self, name: &str, ty: &ValueType) -> Option<String> {
@@ -227,7 +227,7 @@ impl<'a> CheckerCx<'_, 'a> {
             .settings
             .iter()
             .position(|setting| match &setting.value {
-                SettingValue::Slot(slot) => std::ptr::eq(&slot.body, block),
+                SettingValue::Slot(slot) => std::ptr::eq(&raw const slot.body, block),
                 SettingValue::Block(body) => std::ptr::eq(body, block),
                 _ => false,
             });

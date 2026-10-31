@@ -18,6 +18,16 @@
 //! contacted — the run mode only describes services and the fault paths never reach
 //! the worker seam.
 
+#![allow(
+    clippy::borrow_as_ptr,
+    clippy::manual_let_else,
+    clippy::map_unwrap_or,
+    clippy::needless_raw_string_hashes,
+    clippy::ptr_as_ptr,
+    clippy::single_match_else,
+    reason = "cleared by the next change"
+)]
+
 use assert_cmd::Command;
 use common::{bin_dir_with_stubs, write_sibling, Daemon};
 use predicates::prelude::*;

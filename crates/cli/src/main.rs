@@ -10,6 +10,17 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
+#![allow(
+    clippy::match_bool,
+    clippy::needless_pass_by_value,
+    clippy::nonminimal_bool,
+    clippy::redundant_closure_for_method_calls,
+    clippy::semicolon_if_nothing_returned,
+    clippy::similar_names,
+    clippy::single_match_else,
+    clippy::unnecessary_wraps,
+    reason = "cleared by the next change"
+)]
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};

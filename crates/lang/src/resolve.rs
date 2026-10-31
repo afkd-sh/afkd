@@ -691,24 +691,21 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 continue;
             }
             let leaf = leaf(install);
-            let (used, used_span) = match &import.alias {
-                Some(alias) => {
-                    if is_reserved_word(&alias.name) {
-                        self.reserved(id, alias.span, &alias.name);
-                        continue;
-                    }
-                    if alias.name == leaf {
-                        self.push(id, renames_nothing(alias.span, leaf));
-                    }
-                    (alias.name.as_str(), alias.span)
+            let (used, used_span) = if let Some(alias) = &import.alias {
+                if is_reserved_word(&alias.name) {
+                    self.reserved(id, alias.span, &alias.name);
+                    continue;
                 }
-                None => {
-                    if is_reserved_word(leaf) {
-                        self.reserved(id, import.path_span, leaf);
-                        continue;
-                    }
-                    (leaf, import.path_span)
+                if alias.name == leaf {
+                    self.push(id, renames_nothing(alias.span, leaf));
                 }
+                (alias.name.as_str(), alias.span)
+            } else {
+                if is_reserved_word(leaf) {
+                    self.reserved(id, import.path_span, leaf);
+                    continue;
+                }
+                (leaf, import.path_span)
             };
             let index = installed.iter().position(|p| p.name == install);
             if let Some(package) = names.packages.get(used) {
@@ -769,7 +766,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 .iter()
                 .map(|(name, p)| (name.to_string(), p.pkg.to_owned()))
                 .collect(),
-            unloaded: names.unloaded.iter().map(|n| n.to_string()).collect(),
+            unloaded: names.unloaded.iter().map(ToString::to_string).collect(),
             std: names.std.clone(),
             plugins: names
                 .plugins
@@ -886,7 +883,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     }
                     _ => None,
                 },
-                _ => None,
+                Item::Daemon(_) => None,
             });
             let imports = names.std.retired_imports(kinds);
             self.push(id, collection::schedule_split(span, &imports));
@@ -1339,7 +1336,7 @@ impl<'p> Resolver<'p, '_> {
                     match item {
                         Item::Decl(decl) => self.walk_decl(&mut walk, decl),
                         Item::Daemon(daemon) => {
-                            self.walk_body(&mut walk, &daemon.body, None, In::Slot)
+                            self.walk_body(&mut walk, &daemon.body, None, In::Slot);
                         }
                     }
                 }
@@ -1475,7 +1472,7 @@ impl<'p> Resolver<'p, '_> {
     fn walk_type(&mut self, file: FileId, ty: &'p ast::Type, used: TypeUse) {
         match &ty.kind {
             TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => {
-                self.walk_type(file, item, used)
+                self.walk_type(file, item, used);
             }
             TypeKind::Named(name) => self.check_type_name(file, name, used),
             // A proc type's parts are a signature's, wherever it is written (§8.1).
@@ -2240,7 +2237,7 @@ impl<'p> Resolver<'p, '_> {
         let Some(target) = self.lookup_at(w.file, name, root.span) else {
             let called = match member {
                 Member::Name(called) => Some(called.name.as_str()),
-                _ => None,
+                Member::Copy { .. } => None,
             };
             self.unbound(w, root.span, name, called);
             return;

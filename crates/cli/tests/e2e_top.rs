@@ -19,6 +19,14 @@
 //! `socket_path()` resolves to the daemon's socket. Client keys drive the wire; daemon
 //! side effects (a reload marker) and the client's rendered screen are the observables.
 
+#![allow(
+    clippy::items_after_statements,
+    clippy::map_unwrap_or,
+    clippy::redundant_closure_for_method_calls,
+    clippy::single_char_pattern,
+    reason = "cleared by the next change"
+)]
+
 use std::fmt::Write as _;
 use std::time::Duration;
 

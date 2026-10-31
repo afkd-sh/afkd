@@ -115,7 +115,7 @@ fn the_local_definitions_example_hoists() {
 #[test]
 fn a_local_definition_is_visible_in_its_whole_block_and_nested_blocks() {
     let program = ir_of(
-        r##"import "vendor:claude"
+        r#"import "vendor:claude"
 
 review :: proc(diff: string) {
   early := critic <- "before the declaration"
@@ -144,7 +144,7 @@ review :: proc(diff: string) {
     twin <- "two"
   }
 }
-"##,
+"#,
     );
     let agents: Vec<(&str, &SettingValue)> = program
         .agents

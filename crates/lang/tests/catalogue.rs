@@ -178,9 +178,10 @@ fn import_chain(depth: usize) -> Vec<(String, String)> {
     let import = |i: usize| format!("import \"p{i}\"\n");
     std::iter::once((D.to_owned(), import(1)))
         .chain((1..=depth).map(|i| {
-            let text = match i < depth {
-                true => import(i + 1),
-                false => "X :: 1\n".to_owned(),
+            let text = if i < depth {
+                import(i + 1)
+            } else {
+                "X :: 1\n".to_owned()
             };
             (format!("p{i}/p{i}.afkd"), text)
         }))

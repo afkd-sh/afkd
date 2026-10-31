@@ -7,6 +7,11 @@
 //! judge, each fixture is also checked to need formatting at all, and one hand-written line of
 //! the canonical text (the joined `env` map) is asserted outright.
 
+#![allow(
+    clippy::duration_suboptimal_units,
+    reason = "cleared by the next change"
+)]
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;

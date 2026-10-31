@@ -115,8 +115,9 @@ fn same_comments(src: &str, out: &str) -> Result<(), FormatError> {
         all.sort();
         all
     };
-    match comments(src) == comments(out) {
-        true => Ok(()),
-        false => Err(unsound("loses or repeats a comment")),
+    if comments(src) == comments(out) {
+        Ok(())
+    } else {
+        Err(unsound("loses or repeats a comment"))
     }
 }

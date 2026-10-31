@@ -602,13 +602,14 @@ fn types_hint(package: &StdPackage, name: &str, ty: &str) -> String {
     match package.types {
         [] => format!("{} declares no types", package.path),
         [only] => format!("{name}'s only type is {name}.{only}"),
-        types => match nearest(ty, types) {
-            Some(near) => format!("did you mean \"{name}.{near}\"?"),
-            None => {
+        types => {
+            if let Some(near) = nearest(ty, types) {
+                format!("did you mean \"{name}.{near}\"?")
+            } else {
                 let all: Vec<String> = types.iter().map(|t| format!("{name}.{t}")).collect();
                 format!("the {} types are {}", package.path, all.join(", "))
             }
-        },
+        }
     }
 }
 

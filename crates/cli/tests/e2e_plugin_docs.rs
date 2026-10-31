@@ -25,6 +25,12 @@
 //! The two python-driven halves gate on `python3` and skip loudly without it, the idiom
 //! `e2e_pipeline.rs` already uses.
 
+#![allow(
+    clippy::redundant_closure_for_method_calls,
+    clippy::similar_names,
+    reason = "cleared by the next change"
+)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;

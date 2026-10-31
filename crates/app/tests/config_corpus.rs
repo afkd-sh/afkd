@@ -15,6 +15,14 @@
 //! validate_report, service_plan}` and the re-exported config types — so the corpus
 //! stays an independent integration test.
 
+#![allow(
+    clippy::map_unwrap_or,
+    clippy::redundant_closure_for_method_calls,
+    clippy::semicolon_if_nothing_returned,
+    clippy::similar_names,
+    reason = "cleared by the next change"
+)]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

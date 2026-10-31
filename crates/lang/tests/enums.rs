@@ -47,7 +47,7 @@ fn the_enum_program_formats_as_written_and_folds_to_names() {
         consts,
         [
             r#"FIRST [apps.FIRST] = apps.Release{ locale: "ja_jp", target: "staging" }"#,
-            r#"PORTS [apps.PORTS] = { production: 443, staging: 8080 }"#,
+            r"PORTS [apps.PORTS] = { production: 443, staging: 8080 }",
             r#"PROD [apps.PROD] = "production""#,
         ]
     );

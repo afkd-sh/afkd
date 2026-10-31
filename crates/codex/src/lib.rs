@@ -16,6 +16,13 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
+#![allow(
+    clippy::items_after_statements,
+    clippy::match_bool,
+    clippy::redundant_closure_for_method_calls,
+    clippy::used_underscore_binding,
+    reason = "cleared by the next change"
+)]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

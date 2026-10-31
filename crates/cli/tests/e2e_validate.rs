@@ -9,6 +9,12 @@
 //! controlled `$HOME` [`dir_with_config`] seeds. Captures are piped (non-TTY), so colour is
 //! auto-stripped and the asserted bytes are the plain text.
 
+#![allow(
+    clippy::assert_is_empty,
+    clippy::nonminimal_bool,
+    reason = "cleared by the next change"
+)]
+
 use std::path::{Path, PathBuf};
 
 use common::*;

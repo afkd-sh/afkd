@@ -14,6 +14,11 @@
 //! its arguments, so the developer's user manager is never reached. Skips loudly without
 //! `git`.
 
+#![allow(
+    clippy::semicolon_if_nothing_returned,
+    reason = "cleared by the next change"
+)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};

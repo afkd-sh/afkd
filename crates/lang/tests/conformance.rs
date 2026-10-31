@@ -273,15 +273,16 @@ fn run(kind: Kind) {
         match case {
             Ok(case) if case.kind == kind => {
                 ran += 1;
-                let found = match case.plugins.is_empty() {
-                    true => check_case(&case, &plugins),
-                    false => match installed(&shared, &case.plugins) {
+                let found = if case.plugins.is_empty() {
+                    check_case(&case, &plugins)
+                } else {
+                    match installed(&shared, &case.plugins) {
                         Ok(own) => check_case(&case, &own),
                         Err(problem) => {
                             failures.push(format!("{}: {problem}", case.shown));
                             continue;
                         }
-                    },
+                    }
                 };
                 failures.extend(skipped(&case, verdict(&case, &found)));
             }
@@ -521,7 +522,7 @@ fn a_cases_own_plugin_is_named_by_its_path_and_shaped_by_its_manifest() {
         "plugins/@local/a/b/afkd-plugin.toml",
     ] {
         assert_eq!(
-            own_plugin(shown, path, companion).map(|plugin| plugin.err()),
+            own_plugin(shown, path, companion).map(Result::err),
             Some(Some(format!(
                 "{shown}/{path}: a case's own plugin is plugins/@scope/name/afkd-plugin.toml"
             ))),
@@ -565,7 +566,7 @@ fn a_golden_sits_beside_its_run_case_and_nowhere_else() {
         .iter()
         .flatten()
         .filter(|case| case.kind == Kind::Run)
-        .map(|case| case.golden())
+        .map(Case::golden)
         .collect();
     assert_eq!(
         goldens,

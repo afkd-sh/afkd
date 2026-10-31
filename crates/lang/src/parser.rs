@@ -93,6 +93,10 @@ pub struct Parsed {
 /// Parses one package file's text.
 #[must_use]
 pub fn parse(src: &str) -> Parsed {
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "`Parser::file` names one parser lifetime; `run` takes a step for any"
+    )]
     let (mut file, diagnostics, rest) = run(src, |parser| parser.file());
     trivia::attach_file(&mut file, src, &rest.tokens, &rest.comments);
     Parsed { file, diagnostics }
@@ -279,9 +283,8 @@ impl Noun {
         match self {
             Self::List | Self::Args => starts_expr(kind),
             Self::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
-            Self::Fields | Self::Members => matches!(kind, TokenKind::Ident(_)),
+            Self::Fields | Self::Members | Self::Returns => matches!(kind, TokenKind::Ident(_)),
             Self::Params => matches!(kind, TokenKind::Ident(_) | TokenKind::Tilde),
-            Self::Returns => matches!(kind, TokenKind::Ident(_)),
         }
     }
 }
@@ -325,9 +328,10 @@ impl Pieces {
     fn push(&mut self, src: &str, piece: Piece) {
         let gap = &src[self.last.span.end..piece.span.start];
         // A closing fence ends its line, so that line break is the string's own.
-        let gap = match self.last.fenced {
-            true => gap.split_once('\n').map_or("", |(_, rest)| rest),
-            false => gap,
+        let gap = if self.last.fenced {
+            gap.split_once('\n').map_or("", |(_, rest)| rest)
+        } else {
+            gap
         };
         self.spans_lines |= gap.contains('\n');
         self.before = self.last.span.end;
@@ -669,12 +673,11 @@ impl<'s> Parser<'s> {
         error: impl FnOnce(Span) -> T,
     ) -> PResult<T> {
         let start = self.peek().span.start;
-        match read(self) {
-            Ok(part) => Ok(part),
-            Err(Bail) => {
-                self.recover_item(close)?;
-                Ok(error(self.since(start)))
-            }
+        if let Ok(part) = read(self) {
+            Ok(part)
+        } else {
+            self.recover_item(close)?;
+            Ok(error(self.since(start)))
         }
     }
 
@@ -1106,9 +1109,10 @@ impl<'s> Parser<'s> {
             .iter()
             .map(|ty| {
                 let text = &self.src[ty.span.start..ty.span.end];
-                match text.ends_with('?') {
-                    true => text.to_owned(),
-                    false => format!("{text}?"),
+                if text.ends_with('?') {
+                    text.to_owned()
+                } else {
+                    format!("{text}?")
                 }
             })
             .collect();
@@ -1136,12 +1140,11 @@ impl<'s> Parser<'s> {
         let start = self.peek().span.start;
         let named_only = self.eat(&TokenKind::Tilde);
         let name = self.ident("a parameter name")?;
-        let (ty, default) = match self.param_tail(&name) {
-            Ok(tail) => tail,
-            Err(Bail) => {
-                self.recover_item(&TokenKind::RParen)?;
-                (None, None)
-            }
+        let (ty, default) = if let Ok(tail) = self.param_tail(&name) {
+            tail
+        } else {
+            self.recover_item(&TokenKind::RParen)?;
+            (None, None)
         };
         Ok(Param {
             named_only,
@@ -1742,15 +1745,14 @@ impl<'s> Parser<'s> {
                 }),
                 false => None,
             };
-            match item {
-                Some(item) => items.push(item),
-                None => {
-                    (self.pos, self.last_end, self.depth, self.too_deep) =
-                        (pos, last_end, depth, too_deep);
-                    self.diags.truncate(diags);
-                    self.dangling_comma(key, comma);
-                    break;
-                }
+            if let Some(item) = item {
+                items.push(item);
+            } else {
+                (self.pos, self.last_end, self.depth, self.too_deep) =
+                    (pos, last_end, depth, too_deep);
+                self.diags.truncate(diags);
+                self.dangling_comma(key, comma);
+                break;
             }
         }
         Ok(Expr::new(ExprKind::List(items), self.since(start)))
@@ -1819,8 +1821,10 @@ impl<'s> Parser<'s> {
     /// without its `proc`, `key(params) {`, rather than a parenthesized value.
     fn at_slot(&self) -> bool {
         match (self.nth(1), self.nth(2)) {
-            (TokenKind::RParen, _) => true,
-            (TokenKind::Ident(_), TokenKind::Comma | TokenKind::Colon | TokenKind::LBrace) => true,
+            (TokenKind::RParen, _)
+            | (TokenKind::Ident(_), TokenKind::Comma | TokenKind::Colon | TokenKind::LBrace) => {
+                true
+            }
             _ => self.after_brackets(self.index(0)) == Some(&TokenKind::LBrace),
         }
     }
@@ -2223,18 +2227,17 @@ impl<'s> Parser<'s> {
 
     /// The name a `:=` declares, which must be a plain one.
     fn plain_name(&mut self, target: Expr) -> PResult<Ident> {
-        match target.kind {
-            ExprKind::Name(name) => Ok(Ident {
+        if let ExprKind::Name(name) = target.kind {
+            Ok(Ident {
                 name,
                 span: target.span,
-            }),
-            _ => {
-                self.diags.push(
-                    Diagnostic::error(target.span, "`:=` declares a plain name")
-                        .hint("assign into a field or index with `=`"),
-                );
-                Err(Bail)
-            }
+            })
+        } else {
+            self.diags.push(
+                Diagnostic::error(target.span, "`:=` declares a plain name")
+                    .hint("assign into a field or index with `=`"),
+            );
+            Err(Bail)
         }
     }
 
@@ -2804,22 +2807,19 @@ impl<'s> Parser<'s> {
     /// and its closer. On an error it skips to the closer and stands in an `Error`.
     fn bracketed(&mut self, open: Span, close: &TokenKind, opener: &str, closer: &str) -> Expr {
         let start = self.peek().span.start;
-        match self.expr() {
-            Ok(expr) => {
-                if self.eat(close).is_none() {
-                    if matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
-                        self.unclosed(open, opener, closer);
-                    } else {
-                        self.expected(&format!("`{closer}`"));
-                        self.skip_to_closer(close);
-                    }
+        if let Ok(expr) = self.expr() {
+            if self.eat(close).is_none() {
+                if matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+                    self.unclosed(open, opener, closer);
+                } else {
+                    self.expected(&format!("`{closer}`"));
+                    self.skip_to_closer(close);
                 }
-                expr
             }
-            Err(Bail) => {
-                self.skip_to_closer(close);
-                Expr::new(ExprKind::Error, self.since(start))
-            }
+            expr
+        } else {
+            self.skip_to_closer(close);
+            Expr::new(ExprKind::Error, self.since(start))
         }
     }
 
@@ -2876,34 +2876,31 @@ impl<'s> Parser<'s> {
                 _ => {}
             }
             let start = self.peek().span.start;
-            match item(self) {
-                Ok(value) => {
-                    // Room for one first, which most literals hold.
-                    if items.capacity() == 0 {
-                        items.reserve_exact(1);
-                    }
-                    items.push(value);
-                    shell |= self.tokens[..self.pos]
-                        .iter()
-                        .rfind(|token| token.kind != TokenKind::Newline)
-                        .is_some_and(|token| matches!(token.kind, TokenKind::Shell(_)));
-                    pieces.push(
-                        self.src,
-                        Piece {
-                            span: self.since(start),
-                            fenced: matches!(self.tokens[self.pos - 1].kind, TokenKind::Fenced(_)),
-                        },
-                    );
+            if let Ok(value) = item(self) {
+                // Room for one first, which most literals hold.
+                if items.capacity() == 0 {
+                    items.reserve_exact(1);
                 }
-                Err(Bail) => {
-                    whole = false;
-                    self.skip_to_item_end(&close);
-                    if self.eat(&TokenKind::Comma).is_some() {
-                        continue;
-                    }
-                    self.eat(&close);
-                    break;
+                items.push(value);
+                shell |= self.tokens[..self.pos]
+                    .iter()
+                    .rfind(|token| token.kind != TokenKind::Newline)
+                    .is_some_and(|token| matches!(token.kind, TokenKind::Shell(_)));
+                pieces.push(
+                    self.src,
+                    Piece {
+                        span: self.since(start),
+                        fenced: matches!(self.tokens[self.pos - 1].kind, TokenKind::Fenced(_)),
+                    },
+                );
+            } else {
+                whole = false;
+                self.skip_to_item_end(&close);
+                if self.eat(&TokenKind::Comma).is_some() {
+                    continue;
                 }
+                self.eat(&close);
+                break;
             }
             trailing = None;
             let next = self.peek();

@@ -17,6 +17,39 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
+#![allow(
+    clippy::assert_is_empty,
+    clippy::borrow_as_ptr,
+    clippy::case_sensitive_file_extension_comparisons,
+    clippy::cast_lossless,
+    clippy::duration_suboptimal_units,
+    clippy::implicit_clone,
+    clippy::items_after_statements,
+    clippy::manual_let_else,
+    clippy::manual_string_new,
+    clippy::map_unwrap_or,
+    clippy::match_bool,
+    clippy::match_same_arms,
+    clippy::match_wildcard_for_single_variants,
+    clippy::needless_continue,
+    clippy::needless_pass_by_value,
+    clippy::needless_raw_string_hashes,
+    clippy::ptr_as_ptr,
+    clippy::redundant_closure_for_method_calls,
+    clippy::ref_as_ptr,
+    clippy::ref_option,
+    clippy::semicolon_if_nothing_returned,
+    clippy::similar_names,
+    clippy::single_match_else,
+    clippy::struct_excessive_bools,
+    clippy::struct_field_names,
+    clippy::trivially_copy_pass_by_ref,
+    clippy::unchecked_time_subtraction,
+    clippy::unnecessary_wraps,
+    clippy::unreadable_literal,
+    clippy::unused_self,
+    reason = "cleared by the next change"
+)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal;

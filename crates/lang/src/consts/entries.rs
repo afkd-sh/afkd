@@ -187,7 +187,7 @@ mod tests {
             ("z".into(), int(1)),
             ("a".into(), int(2)),
             ("日本 ✓".into(), Value::List(vec![int(3)])),
-            ("".into(), Value::Map(Entries::new())),
+            (String::new(), Value::Map(Entries::new())),
             ("a".into(), int(4)),
         ]
     }

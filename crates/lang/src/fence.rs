@@ -125,6 +125,10 @@ impl Shape {
 
 /// Why `path` cannot name a file of a package tree, or `None` when it can: it must be
 /// relative to the config directory, stay inside it, and end in `.afkd` (lang-v2 §2.1).
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "a package file ends in `.afkd` exactly; `.AFKD` is not one"
+)]
 pub fn tree_path_fault(path: &str) -> Option<&'static str> {
     if path.starts_with('/') {
         Some("it is absolute")
@@ -229,17 +233,14 @@ impl Frame {
             let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
             let line = tail[..digits].parse::<usize>().ok();
             out.push_str(&rest[..at]);
-            match (line, tail[digits..].strip_prefix(')')) {
-                (Some(line), Some(after)) => {
-                    if (before + 1..=before + lines).contains(&line) {
-                        let _ = write!(out, "{open}{})", line - before);
-                    }
-                    rest = after;
+            if let (Some(line), Some(after)) = (line, tail[digits..].strip_prefix(')')) {
+                if (before + 1..=before + lines).contains(&line) {
+                    let _ = write!(out, "{open}{})", line - before);
                 }
-                _ => {
-                    out.push_str(&open);
-                    rest = tail;
-                }
+                rest = after;
+            } else {
+                out.push_str(&open);
+                rest = tail;
             }
         }
         out.push_str(rest);
@@ -273,9 +274,12 @@ fn format_steps(block: &str) -> Result<String, FormatError> {
     let indented: Vec<String> = block
         .trim_end_matches('\n')
         .lines()
-        .map(|line| match line.is_empty() {
-            true => String::new(),
-            false => format!("{STEPS_INDENT}{line}"),
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("{STEPS_INDENT}{line}")
+            }
         })
         .collect();
     let framed = format!("{STEPS_OPEN}{}{STEPS_CLOSE}", indented.join("\n"));
@@ -371,9 +375,10 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
         .map(|d| {
             // Only the block is the reader's: a diagnostic in a file the frame alone holds
             // points at the block's start.
-            let diagnostic = match program.source(d.file).path() == path {
-                true => frame.diagnostic(&d.diagnostic),
-                false => outside(&d.diagnostic),
+            let diagnostic = if program.source(d.file).path() == path {
+                frame.diagnostic(&d.diagnostic)
+            } else {
+                outside(&d.diagnostic)
             };
             Found {
                 file: Arc::clone(&block),

@@ -7,6 +7,12 @@
 //! *liveness* observable — what turns "the parked add never ran" from a sleep into a barrier
 //! ([`wait_for_further_runs`]).
 
+#![allow(
+    clippy::map_unwrap_or,
+    clippy::needless_raw_string_hashes,
+    reason = "cleared by the next change"
+)]
+
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;

@@ -243,8 +243,9 @@ impl ConfigError {
                 .as_ref()
                 .map(|s| format!("Did you mean `{s}`?"))
                 .unwrap_or_default(),
-            // The provider's own suggestion is already folded into `problem`.
-            Self::InvalidSetting { .. } => String::new(),
+            // The provider's own suggestion is already folded into `problem`, and a
+            // language error's hints ride inside the rendered block.
+            Self::InvalidSetting { .. } | Self::Lang { .. } => String::new(),
             Self::KeyUnknownScope { .. } => {
                 "Valid scopes: global, overview, output, info, confirm".to_owned()
             }
@@ -262,8 +263,6 @@ impl ConfigError {
                 chord.to_ascii_lowercase()
             ),
             Self::KeyCollision { .. } => "Rebind one of the two actions".to_owned(),
-            // The hints ride inside the rendered block.
-            Self::Lang { .. } => String::new(),
         }
     }
 }

@@ -692,6 +692,10 @@ impl Expr {
     /// the reason, if one is given, when this is `fail(…)`, parentheses stripped. `fail`
     /// is reserved, so the bare name can only be the prelude's.
     #[must_use]
+    #[expect(
+        clippy::option_option,
+        reason = "`None` is no `fail` call and `Some(None)` is `fail()` with no reason"
+    )]
     pub fn fail_call(&self) -> Option<Option<&Self>> {
         match &self.kind {
             ExprKind::Paren(inner) => inner.fail_call(),

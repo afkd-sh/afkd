@@ -114,7 +114,7 @@ pub struct OrdinalDayToken {
 impl OrdinalDayToken {
     /// The canonical `first-mon` spelling, the one place it is rendered.
     #[must_use]
-    pub fn token(&self) -> String {
+    pub fn token(self) -> String {
         format!("{}-{}", self.ordinal.token(), self.target.token())
     }
 }
@@ -151,6 +151,7 @@ impl MonthlyConfig {
     pub fn overshoot_ordinals(&self) -> Vec<String> {
         self.ordinals
             .iter()
+            .copied()
             .filter(|o| {
                 o.ordinal == OrdinalToken::Fifth && matches!(o.target, DayTargetToken::Named(_))
             })
@@ -618,7 +619,7 @@ mod tests {
             key: key.into(),
             line: 5,
             value: Some(SettingsValue::List(
-                items.iter().map(|s| s.to_string()).collect(),
+                items.iter().map(ToString::to_string).collect(),
             )),
             block: None,
         }
@@ -696,8 +697,8 @@ mod tests {
     fn daily_single_at_reads_as_one_element() {
         let cfg = daily_config(&tree(vec![scalar("at", "02:00")])).expect("valid");
         assert_eq!(cfg.at, vec![120]);
-        assert!(cfg.days.is_empty()); // default: every day
-        assert!(cfg.timezone.is_empty());
+        assert_eq!(cfg.days, Vec::<u8>::new()); // default: every day
+        assert_eq!(cfg.timezone, "");
     }
 
     #[test]
@@ -781,9 +782,9 @@ mod tests {
         // overshoot (`last` never warns).
         let cfg = monthly_config(&tree(vec![scalar("day", "last"), scalar("at", "09:00")]))
             .expect("day last parses");
-        assert!(cfg.days.is_empty());
+        assert_eq!(cfg.days, Vec::<u8>::new());
         assert!(cfg.last);
-        assert!(cfg.overshoot_days().is_empty());
+        assert_eq!(cfg.overshoot_days(), Vec::<u8>::new());
     }
 
     #[test]
@@ -841,7 +842,12 @@ mod tests {
                 ord(OrdinalToken::Last, 5),
             ]
         );
-        let spelled: Vec<String> = cfg.ordinals.iter().map(OrdinalDayToken::token).collect();
+        let spelled: Vec<String> = cfg
+            .ordinals
+            .iter()
+            .copied()
+            .map(OrdinalDayToken::token)
+            .collect();
         assert_eq!(
             spelled,
             vec![
@@ -912,7 +918,7 @@ mod tests {
             scalar("at", "09:00"),
         ]))
         .expect("valid");
-        assert!(quiet.overshoot_ordinals().is_empty());
+        assert_eq!(quiet.overshoot_ordinals(), Vec::<String>::new());
 
         let loud = monthly_config(&tree(vec![
             list("day", &["fifth-mon", "first-tue", "fifth-fri"]),
@@ -930,7 +936,7 @@ mod tests {
             scalar("at", "09:00"),
         ]))
         .expect("day last-fri parses");
-        assert!(cfg.days.is_empty());
+        assert_eq!(cfg.days, Vec::<u8>::new());
         assert!(!cfg.last);
         assert_eq!(cfg.ordinals, vec![ord(OrdinalToken::Last, 4)]);
     }
@@ -944,9 +950,9 @@ mod tests {
             scalar("at", "09:00"),
         ]))
         .expect("valid");
-        assert!(cfg.ordinals.is_empty());
-        assert!(cfg.overshoot_ordinals().is_empty());
-        assert!(cfg.overshoot_days().is_empty());
+        assert_eq!(cfg.ordinals, Vec::<OrdinalDayToken>::new());
+        assert_eq!(cfg.overshoot_ordinals(), Vec::<String>::new());
+        assert_eq!(cfg.overshoot_days(), Vec::<u8>::new());
     }
 
     /// The required-`day` message names the ordinal form alongside the numerics/`last`.
@@ -989,7 +995,12 @@ mod tests {
                 ord_class(OrdinalToken::Last),
             ]
         );
-        let spelled: Vec<String> = cfg.ordinals.iter().map(OrdinalDayToken::token).collect();
+        let spelled: Vec<String> = cfg
+            .ordinals
+            .iter()
+            .copied()
+            .map(OrdinalDayToken::token)
+            .collect();
         assert_eq!(
             spelled,
             vec![
@@ -1057,7 +1068,7 @@ mod tests {
             scalar("at", "09:00"),
         ]))
         .expect("valid");
-        assert!(quiet.overshoot_ordinals().is_empty());
+        assert_eq!(quiet.overshoot_ordinals(), Vec::<String>::new());
     }
 
     /// The required-`day` message names the class beside the named ordinal form, so an
@@ -1197,9 +1208,9 @@ mod tests {
         // and debounce defaults to 500ms.
         let cfg = fswatch_config(&tree(vec![scalar("paths", "content")])).expect("valid");
         assert_eq!(cfg.paths, vec!["content"]);
-        assert!(cfg.events.is_empty());
-        assert!(cfg.glob.is_empty());
-        assert!(cfg.ignore.is_empty());
+        assert_eq!(cfg.events, Vec::<EventKindToken>::new());
+        assert_eq!(cfg.glob, Vec::<String>::new());
+        assert_eq!(cfg.ignore, Vec::<String>::new());
         assert_eq!(cfg.debounce, WatchConfig::DEFAULT_DEBOUNCE);
     }
 
@@ -1299,7 +1310,7 @@ mod tests {
             vec![EventKindToken::Create, EventKindToken::Modify]
         );
         assert_eq!(cfg.debounce, Duration::from_millis(200));
-        assert!(cfg.ignore.is_empty());
+        assert_eq!(cfg.ignore, Vec::<String>::new());
     }
 
     /// A leading `~` in `paths` is a load error, not a literal directory named `~`:

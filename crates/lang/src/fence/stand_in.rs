@@ -363,7 +363,7 @@ pub fn stand_ins(plugins_md: &str, web_ui_manifest: &str) -> Result<Vec<StandIn>
         manifests.push((
             install.to_string(),
             doc_example(plugins_md, example)?,
-            skills.iter().map(|skill| skill.to_string()).collect(),
+            skills.iter().map(ToString::to_string).collect(),
         ));
     }
     manifests
@@ -451,7 +451,7 @@ impl Plugins {
         let mut plugins = Self {
             installed: Vec::new(),
             schemas: BTreeMap::new(),
-            skills: bundled.iter().map(|skill| skill.to_string()).collect(),
+            skills: bundled.iter().map(ToString::to_string).collect(),
             time_zones: None,
         };
         for stand_in in stand_ins {
@@ -481,7 +481,7 @@ impl Plugins {
     /// conformance runner). The browser gives none.
     #[must_use]
     pub fn with_time_zones(mut self, zones: &[&str]) -> Self {
-        self.time_zones = Some(zones.iter().map(|zone| zone.to_string()).collect());
+        self.time_zones = Some(zones.iter().map(ToString::to_string).collect());
         self
     }
 

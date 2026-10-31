@@ -166,7 +166,7 @@ impl ConfigWarning {
             Self::MonthlyDayOvershoot { service, days, .. } => {
                 let joined = days
                     .iter()
-                    .map(|d| d.to_string())
+                    .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(" ");
                 let months = skipped_months(days).join("/");
@@ -263,7 +263,6 @@ fn namespace_head(skill: &str) -> Option<&str> {
 /// The non-leap month names shorter than the largest overshoot day: `Feb/Apr/Jun/Sep/Nov`
 /// for 31, `Feb` alone for 29 or 30. Conservative for a leap February.
 fn skipped_months(days: &[u8]) -> Vec<&'static str> {
-    let max = days.iter().copied().max().unwrap_or(0);
     const MONTHS: [(&str, u8); 12] = [
         ("Jan", 31),
         ("Feb", 28),
@@ -278,6 +277,7 @@ fn skipped_months(days: &[u8]) -> Vec<&'static str> {
         ("Nov", 30),
         ("Dec", 31),
     ];
+    let max = days.iter().copied().max().unwrap_or(0);
     MONTHS
         .iter()
         .filter(|(_, len)| *len < max)
@@ -304,8 +304,7 @@ fn fifth_weekday_names(tokens: &[String]) -> Vec<String> {
             WEEKDAY_NAMES
                 .iter()
                 .find(|(short, _)| *short == suffix)
-                .map(|(_, long)| (*long).to_owned())
-                .unwrap_or_else(|| token.clone())
+                .map_or_else(|| token.clone(), |(_, long)| (*long).to_owned())
         })
         .collect()
 }

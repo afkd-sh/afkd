@@ -547,7 +547,7 @@ fn two_files_of_main_each_declare_their_own_main() {
         .iter()
         .map(|w| (w.name.as_str(), w.line))
         .collect();
-    names.sort();
+    names.sort_unstable();
     assert_eq!(
         names,
         [

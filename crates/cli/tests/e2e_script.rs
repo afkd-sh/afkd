@@ -3,6 +3,8 @@
 //! runs the real binary on a script in a temp dir of its own, under a temp `HOME` and a
 //! temp `TMPDIR`, so the scratch dirs it mints are this test's to read.
 
+#![allow(clippy::assert_is_empty, reason = "cleared by the next change")]
+
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

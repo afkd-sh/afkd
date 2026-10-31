@@ -91,7 +91,7 @@ pub fn v2_trigger_key<'a>(kind: &str, key: &'a str) -> &'a str {
 const AGENT_TYPED: [&str; 2] = ["timeout", "skills"];
 
 /// An agent's deadline when it names none (§9.1).
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const DEFAULT_TIMEOUT: Duration = Duration::from_hours(1);
 
 /// A service's `instances` operand as written: a fixed count expands at load, while
 /// `auto` yields copy 0 alone and leaves the rest to the app's pool controller.
@@ -522,42 +522,38 @@ impl Lowering {
 
     /// A setting that must be text: a path, an icon, a lane.
     fn text(&mut self, at: At<'_>, key: &str, value: &ir::SettingValue) -> Option<String> {
-        match value {
-            ir::SettingValue::Value(value @ Value::Str(_)) => self.atom(at, key, value),
-            _ => {
-                self.error(at, format!("{key}: expected text"));
-                None
-            }
+        if let ir::SettingValue::Value(value @ Value::Str(_)) = value {
+            self.atom(at, key, value)
+        } else {
+            self.error(at, format!("{key}: expected text"));
+            None
         }
     }
 
     fn bool(&mut self, at: At<'_>, key: &str, value: &ir::SettingValue) -> Option<bool> {
-        match value {
-            ir::SettingValue::Value(Value::Bool(value)) => Some(*value),
-            _ => {
-                self.error(at, format!("{key}: expected true or false"));
-                None
-            }
+        if let ir::SettingValue::Value(Value::Bool(value)) = value {
+            Some(*value)
+        } else {
+            self.error(at, format!("{key}: expected true or false"));
+            None
         }
     }
 
     fn word<'v>(&mut self, at: At<'_>, key: &str, value: &'v ir::SettingValue) -> Option<&'v str> {
-        match value {
-            ir::SettingValue::Word(word) => Some(word),
-            _ => {
-                self.error(at, format!("{key}: expected a bare word"));
-                None
-            }
+        if let ir::SettingValue::Word(word) = value {
+            Some(word)
+        } else {
+            self.error(at, format!("{key}: expected a bare word"));
+            None
         }
     }
 
     fn reference(&mut self, at: At<'_>, key: &str, value: &ir::SettingValue) -> Option<String> {
-        match value {
-            ir::SettingValue::Ref(def) => Some(def.identity.clone()),
-            _ => {
-                self.error(at, format!("{key}: expected a definition"));
-                None
-            }
+        if let ir::SettingValue::Ref(def) = value {
+            Some(def.identity.clone())
+        } else {
+            self.error(at, format!("{key}: expected a definition"));
+            None
         }
     }
 
@@ -600,7 +596,7 @@ impl Lowering {
             namespace: namespace(origin),
             line: origin.line,
             file: origin.file.clone(),
-            policy: bind_scratch(policy, origin.line),
+            policy: bind_scratch(&policy, origin.line),
             order,
         }
     }
@@ -652,14 +648,15 @@ impl Lowering {
                 word.to_owned()
             })
         };
-        let settings = session_key(settings);
-        let plugin_settings = match plugin {
-            true => others
+        let settings = session_key(&settings);
+        let plugin_settings = if plugin {
+            others
                 .entries
                 .iter()
                 .map(|setting| (setting.key.clone(), setting.value.clone()))
-                .collect(),
-            false => Vec::new(),
+                .collect()
+        } else {
+            Vec::new()
         };
         Agent {
             name: origin.identity.clone(),
@@ -879,7 +876,7 @@ impl Lowering {
 /// `policy` with the run's scratch dir bound read-write (§10.1): appended to the one
 /// `read_write` entry, or as its own entry at `line` when none is written. A policy
 /// that lists it already is left as it is.
-fn bind_scratch(policy: SettingsTree, line: usize) -> SettingsTree {
+fn bind_scratch(policy: &SettingsTree, line: usize) -> SettingsTree {
     let mut entries = policy.entries().to_vec();
     match entries.iter_mut().find(|entry| entry.key == "read_write") {
         Some(entry) => {
@@ -906,7 +903,7 @@ fn bind_scratch(policy: SettingsTree, line: usize) -> SettingsTree {
 /// An agent's settings with `session`'s word as the key the worker keeps its
 /// conversation under (§9.4): no key for `fresh`, the claim's thread for `per_claim`,
 /// and `shared` as it is.
-fn session_key(settings: SettingsTree) -> SettingsTree {
+fn session_key(settings: &SettingsTree) -> SettingsTree {
     let entries = settings
         .entries()
         .iter()
@@ -964,13 +961,13 @@ mod tests {
         }
     }
 
-    fn entry(value: ir::SettingValue) -> (Option<SettingsEntry>, Vec<LowerError>) {
+    fn entry(value: &ir::SettingValue) -> (Option<SettingsEntry>, Vec<LowerError>) {
         let mut lowering = Lowering::default();
-        let entry = lowering.entry(at(), "key", &value, &|w| w.to_owned());
+        let entry = lowering.entry(at(), "key", value, &|w| w.to_owned());
         (entry, lowering.errors)
     }
 
-    fn scalar(value: ir::SettingValue) -> Option<SettingsValue> {
+    fn scalar(value: &ir::SettingValue) -> Option<SettingsValue> {
         let (entry, errors) = entry(value);
         assert!(errors.is_empty(), "{errors:?}");
         entry.and_then(|e| e.value)
@@ -999,33 +996,33 @@ mod tests {
         let list = |items: Vec<Value>| ir::SettingValue::Value(Value::List(items));
         let text = |t: &str| Value::Str(t.into());
         assert_eq!(
-            scalar(ir::SettingValue::Value(Value::Duration(90 * 60_000))),
+            scalar(&ir::SettingValue::Value(Value::Duration(90 * 60_000))),
             Some(SettingsValue::Scalar("90m".into()))
         );
         assert_eq!(
-            scalar(list(vec![text("日本語 ツール")])),
+            scalar(&list(vec![text("日本語 ツール")])),
             Some(SettingsValue::Scalar("日本語 ツール".into()))
         );
         assert_eq!(
-            scalar(list(vec![text("Edit"), text("Bash(git push *)")])),
+            scalar(&list(vec![text("Edit"), text("Bash(git push *)")])),
             Some(SettingsValue::List(vec![
                 "Edit".into(),
                 "Bash(git push *)".into()
             ]))
         );
         assert_eq!(
-            scalar(list(Vec::new())),
+            scalar(&list(Vec::new())),
             Some(SettingsValue::List(Vec::new()))
         );
         assert_eq!(
-            scalar(ir::SettingValue::Jitter(
+            scalar(&ir::SettingValue::Jitter(
                 Value::Duration(120_000),
                 Value::Duration(180_000)
             )),
             Some(SettingsValue::Scalar("2m..3m".into()))
         );
         assert_eq!(
-            scalar(ir::SettingValue::Value(Value::Bool(false))),
+            scalar(&ir::SettingValue::Value(Value::Bool(false))),
             Some(SettingsValue::Scalar("false".into()))
         );
     }
@@ -1038,7 +1035,7 @@ mod tests {
                 .map(|(key, atoms)| SettingsEntry {
                     key: key.to_string(),
                     line: 3,
-                    value: Some(atoms_value(atoms.iter().map(|a| a.to_string()).collect())),
+                    value: Some(atoms_value(atoms.iter().map(ToString::to_string).collect())),
                     block: None,
                 })
                 .collect(),
@@ -1049,7 +1046,7 @@ mod tests {
     fn every_sandbox_binds_the_scratch_dir_once() {
         // Appended to what was written, one path or several…
         let one = bind_scratch(
-            tree_of(&[("network", &["off"]), ("read_write", &["/srv/リポ"])]),
+            &tree_of(&[("network", &["off"]), ("read_write", &["/srv/リポ"])]),
             9,
         );
         assert_eq!(
@@ -1059,33 +1056,33 @@ mod tests {
                 ("read_write", &["/srv/リポ", SCRATCH_BIND]),
             ])
         );
-        let many = bind_scratch(tree_of(&[("read_write", &["/a", "/b c"])]), 9);
+        let many = bind_scratch(&tree_of(&[("read_write", &["/a", "/b c"])]), 9);
         assert_eq!(many.list("read_write"), ["/a", "/b c", SCRATCH_BIND]);
         // …its own entry when none is written, and never twice.
-        let none = bind_scratch(tree_of(&[("read_only", &["/usr/"])]), 9);
+        let none = bind_scratch(&tree_of(&[("read_only", &["/usr/"])]), 9);
         assert_eq!(none.opt_scalar("read_write"), Some(SCRATCH_BIND));
         assert_eq!(none.line_of("read_write"), 9);
-        assert_eq!(bind_scratch(none.clone(), 9), none);
+        assert_eq!(bind_scratch(&none, 9), none);
     }
 
     #[test]
     fn session_words_become_the_key_a_worker_keeps() {
         let session = |word: &str| {
-            session_key(tree_of(&[("model", &["opus"]), ("session", &[word])]))
+            session_key(&tree_of(&[("model", &["opus"]), ("session", &[word])]))
                 .opt_scalar("session")
                 .map(str::to_owned)
         };
         assert_eq!(session("fresh"), None);
         assert_eq!(session("per_claim").as_deref(), Some(CLAIM_SESSION));
         assert_eq!(session("shared").as_deref(), Some("shared"));
-        let kept = session_key(tree_of(&[("model", &["opus"]), ("session", &["fresh"])]));
+        let kept = session_key(&tree_of(&[("model", &["opus"]), ("session", &["fresh"])]));
         assert_eq!(kept, tree_of(&[("model", &["opus"])]));
     }
 
     #[test]
     fn what_the_late_binder_would_misread_is_an_error() {
         let literal = ir::SettingValue::Value(Value::Str("keep @{run:name} literal".into()));
-        let (entry_of, errors) = entry(literal);
+        let (entry_of, errors) = entry(&literal);
         assert_eq!(entry_of, None);
         assert_eq!(
             errors[0].to_string(),

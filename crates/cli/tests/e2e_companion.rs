@@ -16,6 +16,8 @@
 //!
 //! No network anywhere; the only socket is the daemon's own.
 
+#![allow(clippy::match_bool, reason = "cleared by the next change")]
+
 use std::path::Path;
 use std::time::Duration;
 

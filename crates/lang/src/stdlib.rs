@@ -659,7 +659,7 @@ mod tests {
         assert!(!fail.params[0].named_only);
         assert_eq!(fail.params[0].presence, Presence::Default);
         assert_eq!(fail.rets, [Type::Never]);
-        assert!(namespaces_of("fail").is_empty());
+        assert_eq!(namespaces_of("fail"), Vec::<&str>::new());
     }
 
     #[test]
@@ -701,15 +701,15 @@ mod tests {
             assert!(lookup(None, name).is_none(), "{name}");
             assert_eq!(namespaces_of(name), ["io"], "{name}");
         }
-        assert!(members("svc").is_empty());
-        assert!(members("queue").is_empty());
-        assert!(members("afkd").is_empty());
+        assert_eq!(members("svc"), Vec::<&str>::new());
+        assert_eq!(members("queue"), Vec::<&str>::new());
+        assert_eq!(members("afkd"), Vec::<&str>::new());
         assert_eq!(namespaces_of("reload"), ["daemon"]);
         assert_eq!(namespaces_of("run"), ["daemon"]);
         assert_eq!(namespaces_of("set_capacity"), ["daemon"]);
         assert_eq!(namespaces_of("session_open"), ["claude", "codex"]);
         assert_eq!(members("claude"), ["session_open"]);
-        assert!(namespaces_of("sh").is_empty());
+        assert_eq!(namespaces_of("sh"), Vec::<&str>::new());
         assert!(lookup(Some("fs"), "sh").is_none());
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();
         assert_eq!(is_merged.params[1].presence, Presence::Required);

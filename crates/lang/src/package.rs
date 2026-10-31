@@ -1161,13 +1161,13 @@ impl<'a> Loader<'a> {
                     "install the plugin, or delete the file".into(),
                 ),
             };
-            self.warn_ignored(&path, why, hint);
+            self.warn_ignored(&path, &why, hint);
         }
         configs
     }
 
     /// Warns that nothing reads the file at `path`, because of `why`.
-    fn warn_ignored(&mut self, path: &Path, why: String, hint: String) {
+    fn warn_ignored(&mut self, path: &Path, why: &str, hint: String) {
         // Not read: the warning is about the file, not its text.
         let id = self.add_source(SourceFile::new(self.display(path), ""));
         self.push(
@@ -1344,9 +1344,10 @@ impl Tree<'_> {
                 let text = memory_key(path)
                     .and_then(|key| files.get(&key))
                     .ok_or_else(|| cannot(io::ErrorKind::NotFound.into()))?;
-                return match text.len() as u64 > MAX_FILE_BYTES {
-                    true => Err(too_large()),
-                    false => Ok(text.clone()),
+                return if text.len() as u64 > MAX_FILE_BYTES {
+                    Err(too_large())
+                } else {
+                    Ok(text.clone())
                 };
             }
         };

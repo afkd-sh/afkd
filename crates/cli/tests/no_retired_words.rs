@@ -38,6 +38,16 @@
 //! (`misfire`, `workflow_id`). This file is test code, outside every surface it reads,
 //! so it spells the words it forbids.
 
+#![allow(
+    clippy::assert_is_empty,
+    clippy::case_sensitive_file_extension_comparisons,
+    clippy::needless_pass_by_value,
+    clippy::semicolon_if_nothing_returned,
+    clippy::similar_names,
+    clippy::single_match_else,
+    reason = "cleared by the next change"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;

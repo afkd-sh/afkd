@@ -33,7 +33,7 @@ pub(super) fn apply(file: &mut File) {
                 DeclValue::Const(value) => Some((decl.name.name.clone(), value.clone())),
                 _ => None,
             },
-            _ => None,
+            Item::Daemon(_) => None,
         })
         .collect();
     let canon = Canon { consts };
@@ -67,7 +67,7 @@ impl Canon {
     /// [`Self::consts`], so a default naming one keeps its annotation.
     fn decl(&self, decl: &mut Decl) {
         match &mut decl.value {
-            DeclValue::Const(value) => self.expr(value),
+            DeclValue::Const(value) => Self::expr(value),
             DeclValue::Def(def) => {
                 if let Some(body) = &mut def.body {
                     self.body(body);
@@ -81,7 +81,7 @@ impl Canon {
             }
             DeclValue::Schema(decl) => {
                 for default in decl.fields.iter_mut().filter_map(|f| f.default.as_mut()) {
-                    self.expr(default);
+                    Self::expr(default);
                 }
             }
             DeclValue::Instance(decl) => self.body(&mut decl.body),
@@ -93,7 +93,7 @@ impl Canon {
         let Some(default) = &mut param.default else {
             return;
         };
-        self.expr(default);
+        Self::expr(default);
         if let Some(ty) = &param.ty {
             let given = self.infer(default, &mut Vec::new());
             if given.is_some_and(|kind| shape::same_type(&synthesized(kind), ty)) {
@@ -107,11 +107,11 @@ impl Canon {
             match &mut setting.value {
                 SettingValue::Expr(value) => {
                     unwrap_one(value);
-                    self.expr(value);
+                    Self::expr(value);
                 }
                 SettingValue::Jitter { lo, hi, .. } => {
-                    self.expr(lo);
-                    self.expr(hi);
+                    Self::expr(lo);
+                    Self::expr(hi);
                 }
                 SettingValue::Block(block) => self.block(block),
                 SettingValue::Slot(slot) => self.block(&mut slot.body),
@@ -128,21 +128,23 @@ impl Canon {
 
     fn stmt(&self, stmt: &mut Stmt) {
         match &mut stmt.kind {
-            StmtKind::Let { value, .. } | StmtKind::LetMany { value, .. } => self.expr(value),
+            StmtKind::Let { value, .. }
+            | StmtKind::LetMany { value, .. }
+            | StmtKind::Expr(value) => Self::expr(value),
             StmtKind::Assign { target, value, .. } => {
-                self.expr(target);
-                self.expr(value);
+                Self::expr(target);
+                Self::expr(value);
             }
             StmtKind::AssignMany { targets, value } => {
                 for target in targets {
-                    self.expr(target);
+                    Self::expr(target);
                 }
-                self.expr(value);
+                Self::expr(value);
             }
             StmtKind::If(stmt) => {
                 let mut at = stmt;
                 loop {
-                    self.expr(&mut at.cond);
+                    Self::expr(&mut at.cond);
                     self.block(&mut at.then);
                     match &mut at.else_ {
                         Some(Else::If(next)) => at = next,
@@ -154,7 +156,7 @@ impl Canon {
             StmtKind::For(stmt) => self.for_stmt(stmt),
             StmtKind::Parallel { max, body } => {
                 if let Some(max) = max {
-                    self.expr(max);
+                    Self::expr(max);
                 }
                 match body {
                     ParallelBody::Block(block) => self.block(block),
@@ -162,15 +164,14 @@ impl Canon {
                 }
             }
             StmtKind::With { scope, body } => {
-                self.expr(scope);
+                Self::expr(scope);
                 self.block(body);
             }
             StmtKind::Return(values) => {
                 for value in values {
-                    self.expr(value);
+                    Self::expr(value);
                 }
             }
-            StmtKind::Expr(value) => self.expr(value),
             StmtKind::Block(block) => self.block(block),
             StmtKind::Decl(decl) => self.decl(decl),
             StmtKind::Break | StmtKind::Shell(_) => {}
@@ -180,47 +181,49 @@ impl Canon {
 
     fn for_stmt(&self, stmt: &mut ForStmt) {
         match &mut stmt.head.iter {
-            ForIter::Expr(value) => self.expr(value),
+            ForIter::Expr(value) => Self::expr(value),
             ForIter::Range { lo, hi } => {
-                self.expr(lo);
-                self.expr(hi);
+                Self::expr(lo);
+                Self::expr(hi);
             }
         }
         self.block(&mut stmt.body);
     }
 
-    fn expr(&self, expr: &mut Expr) {
+    fn expr(expr: &mut Expr) {
         match &mut expr.kind {
-            ExprKind::List(items) => items.iter_mut().for_each(|item| self.expr(item)),
+            ExprKind::List(items) => items.iter_mut().for_each(Self::expr),
             ExprKind::Map(entries) => {
                 for entry in entries {
                     unquote(&mut entry.key);
-                    self.expr(&mut entry.value);
+                    Self::expr(&mut entry.value);
                 }
             }
             ExprKind::StructLit { fields, .. } => {
-                fields
-                    .iter_mut()
-                    .for_each(|field| self.expr(&mut field.value));
+                for field in fields {
+                    Self::expr(&mut field.value);
+                }
             }
-            ExprKind::Paren(inner) => self.expr(inner),
-            ExprKind::Unary { operand, .. } => self.expr(operand),
+            ExprKind::Paren(inner) => Self::expr(inner),
+            ExprKind::Unary { operand, .. } => Self::expr(operand),
             ExprKind::Binary { lhs, rhs, .. }
             | ExprKind::Send {
                 agent: lhs,
                 prompt: rhs,
             } => {
-                self.expr(lhs);
-                self.expr(rhs);
+                Self::expr(lhs);
+                Self::expr(rhs);
             }
-            ExprKind::Field { base, .. } => self.expr(base),
+            ExprKind::Field { base, .. } => Self::expr(base),
             ExprKind::Index { base, index } => {
-                self.expr(base);
-                self.expr(index);
+                Self::expr(base);
+                Self::expr(index);
             }
             ExprKind::Call { callee, args } => {
-                self.expr(callee);
-                args.iter_mut().for_each(|arg| self.expr(&mut arg.value));
+                Self::expr(callee);
+                for arg in args {
+                    Self::expr(&mut arg.value);
+                }
             }
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -244,11 +247,11 @@ impl Canon {
             ExprKind::Float(_) => TypeKind::Float,
             ExprKind::Duration { .. } => TypeKind::Duration,
             ExprKind::Str(_) => TypeKind::String,
-            ExprKind::Bool(_) => TypeKind::Bool,
-            ExprKind::Paren(inner) => self.infer(inner, seen)?,
-            ExprKind::Unary {
+            ExprKind::Bool(_)
+            | ExprKind::Unary {
                 op: UnaryOp::Not, ..
             } => TypeKind::Bool,
+            ExprKind::Paren(inner) => self.infer(inner, seen)?,
             ExprKind::Unary {
                 op: UnaryOp::Neg,
                 operand,

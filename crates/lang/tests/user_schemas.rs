@@ -49,9 +49,12 @@ fn instances(files: &[(&str, &str)], vars: &[(&str, &str)], pkg: &str) -> String
                     .iter()
                     .map(|(name, proc)| format!("{name} -> {proc}"))
                     .collect();
-                let braced = |items: Vec<String>| match items.is_empty() {
-                    true => "{ }".to_owned(),
-                    false => format!("{{ {} }}", items.join(", ")),
+                let braced = |items: Vec<String>| {
+                    if items.is_empty() {
+                        "{ }".to_owned()
+                    } else {
+                        format!("{{ {} }}", items.join(", "))
+                    }
                 };
                 let _ = writeln!(
                     out,
@@ -76,7 +79,7 @@ fn the_schema_example_prints_folds_and_formats() {
     let src = case_source(EXAMPLE);
     assert_text(
         &tree(src),
-        r##"import "core" Std
+        r#"import "core" Std
 Target :: schema { host: string, retries: int = 3, notify: string?, on_done: proc() }
 staging :: Target
   host "staging.example.com"
@@ -95,23 +98,23 @@ ship_all :: proc()
   production.on_done()
   for t in TARGETS
     $ echo #{t.host} #{t.retries} #{(t.notify ?? "–")}
-"##,
+"#,
     );
     // `production.retries` is 5 and `staging.retries` 3, its default; `notify`, left
     // out of both, is nil; a written slot is the proc `<instance>::<slot>`.
     assert_text(
         &instances(&[("daemon.afkd", src)], &[], "main"),
-        r##"TARGETS = [ staging, production ]
+        r#"TARGETS = [ staging, production ]
 production :: Target { host = "example.com", notify = nil, retries = 5 } slots { }
 staging :: Target { host = "staging.example.com", notify = nil, retries = 3 } slots { on_done -> staging::on_done }
-"##,
+"#,
     );
     // `afkd fmt` aligns an instance's keys and keeps a blank line around its slot, and
     // a schema's fields print one per line, as a struct's do.
     let formatted = format(src).expect("the example formats");
     assert_text(
         &formatted,
-        r##"import "core"
+        r#"import "core"
 
 Target :: schema {
   host: string,
@@ -148,7 +151,7 @@ ship_all :: proc() {
     $ echo #{t.host} #{t.retries} #{t.notify ?? "–"}
   }
 }
-"##,
+"#,
     );
     assert_eq!(format(&formatted).as_ref(), Ok(&formatted));
     assert_eq!(tree(&formatted), tree(src));
@@ -210,13 +213,13 @@ fn instances_across_packages() {
     );
     assert_text(
         &instances(&files, &[], "deploy"),
-        r##"deploy.staging :: deploy.Target { host = "staging.example.com" } slots { on_done -> deploy.staging::on_done }
-"##,
+        r#"deploy.staging :: deploy.Target { host = "staging.example.com" } slots { on_done -> deploy.staging::on_done }
+"#,
     );
     assert_text(
         &instances(&files, &[], "main"),
-        r##"local_target :: deploy.Target { host = "localhost" } slots { on_done -> local_target::on_done }
-"##,
+        r#"local_target :: deploy.Target { host = "localhost" } slots { on_done -> local_target::on_done }
+"#,
     );
 }
 
@@ -239,7 +242,7 @@ fn an_instance_setting_reads_a_constant_key_with_a_dot_or_brackets() {
     assert_eq!(fields("dotted"), fields("bracketed"));
     assert_eq!(
         fields("dotted").as_deref(),
-        Some(r##"Target { dir = "/srv/ブログ 📝", url = "https://ui — 日本/x" } slots { }"##)
+        Some(r#"Target { dir = "/srv/ブログ 📝", url = "https://ui — 日本/x" } slots { }"#)
     );
 }
 
@@ -256,8 +259,8 @@ fn settings_values_take_every_settings_form() {
     let home = [("HOME", "/home/ünï")];
     assert_text(
         &instances(&files, &home, "main"),
-        r##"pager :: Hook { command = "./page.sh --to 'on call'" } slots { }
+        r#"pager :: Hook { command = "./page.sh --to 'on call'" } slots { }
 staging :: Target { backup = pager, home = "/home/ünï", host = "staging.example.com", labels = { }, notify = nil, regions = [ "us-east" ], repo = Repo{ branch: "日本/main", path: "/srv/リポ" }, stage = "stable", stages = [ "canary" ] } slots { }
-"##,
+"#,
     );
 }

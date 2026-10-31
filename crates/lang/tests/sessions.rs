@@ -56,14 +56,14 @@ fn a_send_on_a_session_lowers_to_a_send() {
 fn session_open_lowers_to_the_vendor_packages_proc_under_any_import_name() {
     for (import, name) in [("", "claude"), (" as claude_agent", "claude_agent")] {
         let src = format!(
-            r##"import "vendor:claude"{import}
+            r#"import "vendor:claude"{import}
 
 coder :: agent(claude_agent) {{ model "opus" }}
 
 notes :: proc() -> {name}.Session {{
   return {name}.session_open(coder, "notes — メモ ✓")
 }}
-"##
+"#
         )
         .replace("agent(claude_agent)", &format!("agent({name})"));
         let (dir, installed) = tree(&src);

@@ -407,6 +407,7 @@ mod tests {
 
     #[test]
     fn a_settings_error_reads_as_the_tail_of_an_invalid_setting() {
+        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
         let err = SettingsError {
             key: "between".into(),
             line: 12,
@@ -423,7 +424,6 @@ mod tests {
             problem: err.problem.clone(),
         };
         assert_eq!(invalid.to_string(), format!("invalid hourly {err}"));
-        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
         is_error::<SettingsError>();
     }
 
@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(t.list("skills"), vec!["a".to_owned(), "b".to_owned()]);
         // A lone scalar reads as a one-element list; an absent key as an empty one.
         assert_eq!(t.list("model"), vec!["opus".to_owned()]);
-        assert!(t.list("missing").is_empty());
+        assert_eq!(t.list("missing"), Vec::<String>::new());
     }
 
     #[test]
@@ -765,7 +765,7 @@ mod tests {
         );
         // An absent key is still empty, and a key with a single occurrence reads
         // exactly as it always did — no repeat, no change.
-        assert!(t.list("read_only").is_empty());
+        assert_eq!(t.list("read_only"), Vec::<String>::new());
         assert_eq!(t.list("network"), vec!["off".to_owned()]);
         // The scalar side of a folded key stays first-wins.
         assert_eq!(t.line_of("read_write"), 3);
@@ -812,18 +812,18 @@ mod tests {
 
     /// Builds an entry at an explicit source line — the new-fault tests are about
     /// *which* line each diagnostic names, so they cannot use the line-`0` helpers.
-    fn entry_at(key: &str, line: usize, value: Option<SettingsValue>) -> SettingsEntry {
+    fn entry_at(key: &str, line: usize, value: SettingsValue) -> SettingsEntry {
         SettingsEntry {
             key: key.to_owned(),
             line,
-            value,
+            value: Some(value),
             block: None,
         }
     }
 
     /// A one-atom inline value.
-    fn scalar_value(v: &str) -> Option<SettingsValue> {
-        Some(SettingsValue::Scalar(v.to_owned()))
+    fn scalar_value(v: &str) -> SettingsValue {
+        SettingsValue::Scalar(v.to_owned())
     }
 
     /// A realistic sandbox-policy body: several distinct keys around the repeat, so

@@ -12,6 +12,26 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
+#![allow(
+    clippy::assert_is_empty,
+    clippy::case_sensitive_file_extension_comparisons,
+    clippy::default_trait_access,
+    clippy::implicit_clone,
+    clippy::items_after_statements,
+    clippy::map_unwrap_or,
+    clippy::match_bool,
+    clippy::needless_continue,
+    clippy::needless_pass_by_value,
+    clippy::needless_raw_string_hashes,
+    clippy::redundant_closure_for_method_calls,
+    clippy::semicolon_if_nothing_returned,
+    clippy::similar_names,
+    clippy::single_match_else,
+    clippy::trivially_copy_pass_by_ref,
+    clippy::unreadable_literal,
+    clippy::unused_self,
+    reason = "cleared by the next change"
+)]
 
 pub use clock::SystemClock;
 pub use fs::RealFileSystem;

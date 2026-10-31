@@ -67,7 +67,7 @@ fn a_renamed_kind_lowers_as_its_own() {
     // stays `webhook`. What the file reports is `packages/kinds_come_from_their_imports`.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core"
+        r#"import "core"
 import "core:webhook" as hook
 
 deploy :: service(hook) {
@@ -77,7 +77,7 @@ deploy :: service(hook) {
     $ echo #{request.path}
   }
 }
-"##,
+"#,
     )]);
     let program = build_ir(dir.path(), &[], &[]).expect("a renamed kind lowers");
     assert_eq!(program.services[0].kind, Kind::Builtin("webhook".into()));
@@ -85,7 +85,7 @@ deploy :: service(hook) {
 
 /// One service of each schedule kind, `service(<kind>)` written under the name each
 /// import binds: `interval` as `every`, `monthly` as `mo`, the rest by their own.
-const SCHEDULE_KINDS: &str = r##"import "core"
+const SCHEDULE_KINDS: &str = r#"import "core"
 import "core:daily"
 import "core:hourly"
 import "core:interval" as every
@@ -130,7 +130,7 @@ deploy :: service(manual) {
     $ ./deploy.sh
   }
 }
-"##;
+"#;
 
 #[test]
 fn each_schedule_kind_is_its_own_package() {
@@ -163,7 +163,7 @@ fn the_retired_schedule_import_s_hint_checks_clean_written_over_it() {
     // imports of the schedule kinds the file's services write bare, in place of it: written
     // over the import, the file checks clean. The error and its hints, with `as`, twice and
     // with no schedule kind, are `packages/the_retired_schedule_import_*`.
-    let src = r##"import "core"
+    let src = r#"import "core"
 import "core:schedule"
 
 nightly :: service(daily) {
@@ -179,7 +179,7 @@ deploy :: service(manual) {
     $ ./deploy.sh
   }
 }
-"##;
+"#;
     let dir = config_dir(&[("daemon.afkd", src)]);
     let program = load_dir(dir.path(), &[]);
     let resolved = resolve(&program, &with_env(&[], &env_of(&[])));
@@ -206,7 +206,7 @@ fn a_bare_hourly_service_does_not_lower() {
     // `packages/a_bare_hourly_service_is_an_error_naming_core_hourly`.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core"
+        r#"import "core"
 
 chime :: service(hourly) {
   at ":15"
@@ -223,7 +223,7 @@ again :: service(hourly) {
     $ echo 鐘
   }
 }
-"##,
+"#,
     )]);
     let errors = build_ir(dir.path(), &[], &[]).expect_err("a missing import fails the load");
     assert_eq!(errors.matches(": error: ").count(), 1, "{errors}");
@@ -288,7 +288,7 @@ fn time_sleep_is_core_time() {
 /// file's std imports `imports` and the package read off `ns`.
 fn stopwatch(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "core"; import "core:manual"{imports}
+        r#"import "core"; import "core:manual"{imports}
 
 later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
   return a < b
@@ -302,7 +302,7 @@ stopwatch :: service(manual) {{
     $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, start)}}"
   }}
 }}
-"##
+"#
     )
 }
 

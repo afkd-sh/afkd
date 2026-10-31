@@ -88,7 +88,7 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
             Paint::Word(name) => {
                 let after_dot = paint.src[..token.span.start].ends_with('.');
                 let next = |kind: TokenKind| paint.next_on_line(tokens, index, &kind);
-                let touching = |kind: TokenKind| paint.touching_next(tokens, index, &kind);
+                let touching = |kind: TokenKind| Painter::touching_next(tokens, index, &kind);
                 paint.span(token.span, word_role(name, after_dot, next, touching));
             }
             Paint::Ink => {}
@@ -159,14 +159,14 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
             | Keyword::Enum
             | Keyword::Schema
             | Keyword::SelfKw,
-        ) => Paint::Role(Role::Structure),
-        TokenKind::ColonEq | TokenKind::LArrow => Paint::Role(Role::Operator),
-        TokenKind::ColonColon
+        )
+        | TokenKind::ColonColon
         | TokenKind::QuestionQuestion
         | TokenKind::Question
         | TokenKind::Tilde
         | TokenKind::Arrow
         | TokenKind::DotDotLt => Paint::Role(Role::Structure),
+        TokenKind::ColonEq | TokenKind::LArrow => Paint::Role(Role::Operator),
         // The plain operators and the punctuation are the ink by design; a `.` that opens
         // an enum value is painted over by the enum pass.
         TokenKind::PlusEq
@@ -212,7 +212,6 @@ fn word_role(
     touching: impl Fn(TokenKind) -> bool,
 ) -> Role {
     match name {
-        "core" | "fs" | "git" | "env" => Role::Identity,
         "daemon" | "time" | "strconv" | "json" | "io" | "claude" | "codex" | "webhook"
             if next(TokenKind::Dot) =>
         {
@@ -220,10 +219,10 @@ fn word_role(
         }
         // A type, or before a `(` the prelude's conversion; after a `.`, a package's own.
         "int" | "float" if after_dot && !next(TokenKind::LParen) => Role::Plain,
-        "int" | "float" => Role::Identity,
         "bool" | "string" | "duration" if !after_dot => Role::Identity,
         "list" | "map" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
-        "sh" | "len" | "delete_key" | "has_key" | "contains" | "fail" => Role::Identity,
+        "core" | "fs" | "git" | "env" | "int" | "float" | "sh" | "len" | "delete_key"
+        | "has_key" | "contains" | "fail" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "agent" | "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         name if is_constant_name(name) || is_type_name(name) => Role::Identity,
@@ -594,7 +593,7 @@ impl<'a> Painter<'a> {
 
     /// Whether the token after `tokens[index]` is `kind` and starts where it ends: the
     /// grammar's `(?=\[)` lookahead.
-    fn touching_next(&self, tokens: &[Token], index: usize, kind: &TokenKind) -> bool {
+    fn touching_next(tokens: &[Token], index: usize, kind: &TokenKind) -> bool {
         let (Some(token), Some(next)) = (tokens.get(index), tokens.get(index + 1)) else {
             return false;
         };
@@ -688,9 +687,12 @@ impl<'a> Painter<'a> {
     /// on the line, paints the schema's whole name as a name, as a definition's kind is.
     fn instance_header(&mut self, tokens: &[Token], index: usize) {
         let first = |word: &str, upper: bool| {
-            word.starts_with(|c: char| match upper {
-                true => c.is_ascii_uppercase(),
-                false => c.is_ascii_lowercase() || c == '_',
+            word.starts_with(|c: char| {
+                if upper {
+                    c.is_ascii_uppercase()
+                } else {
+                    c.is_ascii_lowercase() || c == '_'
+                }
             })
         };
         let word = |at: usize| match tokens.get(at).map(|t| &t.kind) {

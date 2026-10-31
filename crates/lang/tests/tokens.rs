@@ -1,7 +1,8 @@
 //! Every token kind (lang-v2 §2, §21.2 "Tokens"), with the span each one carries.
 
 use afkd_lang::{
-    lex, DurationUnit, Float, Keyword, LabelKind, Segment, SourceFile, Span, Token, TokenKind,
+    lex, Diagnostic, DurationUnit, Float, Keyword, LabelKind, Segment, SourceFile, Span, Token,
+    TokenKind,
 };
 use proptest::prelude::*;
 
@@ -235,7 +236,7 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 29:1 Eof ""
 "##;
     assert_eq!(support::dump(EVERY_KIND), expected);
-    assert!(lex(EVERY_KIND).diagnostics.is_empty());
+    assert_eq!(lex(EVERY_KIND).diagnostics, Vec::<Diagnostic>::new());
 }
 
 /// The name of each kind, by an exhaustive match: a kind added to `TokenKind` fails
@@ -728,7 +729,7 @@ fn a_split_duration_stands_in_as_one_operand() {
     );
     // A number with no unit after a blank is not part of the duration: it is the next
     // token, and the parser reports the missing separator.
-    assert!(lex("1h 30").diagnostics.is_empty());
+    assert_eq!(lex("1h 30").diagnostics, Vec::<Diagnostic>::new());
     assert_eq!(
         support::kinds("1h 30"),
         [
@@ -742,7 +743,7 @@ fn a_split_duration_stands_in_as_one_operand() {
     );
     // A newline is not a blank: two lines, two durations.
     let lexed = lex("1h\n30m");
-    assert!(lexed.diagnostics.is_empty());
+    assert_eq!(lexed.diagnostics, Vec::<Diagnostic>::new());
     assert_eq!(lexed.tokens.len(), 4);
 }
 
@@ -750,7 +751,10 @@ fn a_split_duration_stands_in_as_one_operand() {
 fn the_lexers_duration_bound_is_the_longest_duration() {
     // A duration is `i64` milliseconds, and the lexer takes no longer literal, so the
     // load never meets one (`conformance/lexical/durations.afkd`).
-    assert!(lex("106751991167d7h12m55s807ms").diagnostics.is_empty());
+    assert_eq!(
+        lex("106751991167d7h12m55s807ms").diagnostics,
+        Vec::<Diagnostic>::new()
+    );
     let lexed = lex("106751991167d7h12m55s808ms");
     let [error] = lexed.diagnostics.as_slice() else {
         panic!("{:?}", lexed.diagnostics);

@@ -180,11 +180,10 @@ impl Type {
     #[must_use]
     pub fn fits(&self, expected: &Self) -> bool {
         match (self, expected) {
-            (Self::Unknown, _) | (_, Self::Unknown) => true,
-            (Self::Never, _) => true,
+            (Self::Unknown | Self::Never, _) | (_, Self::Unknown) => true,
             (Self::List(actual), Self::List(expected))
-            | (Self::Map(actual), Self::Map(expected)) => actual.fits(expected),
-            (Self::Optional(actual), Self::Optional(expected)) => actual.fits(expected),
+            | (Self::Map(actual), Self::Map(expected))
+            | (Self::Optional(actual), Self::Optional(expected)) => actual.fits(expected),
             (Self::Optional(_), _) => false,
             (actual, Self::Optional(expected)) => actual.fits(expected),
             (Self::Proc(actual), Self::Proc(expected)) => actual.same(expected),
@@ -197,6 +196,10 @@ impl Type {
     #[must_use]
     pub fn join(&self, other: &Self) -> Option<Self> {
         Some(match (self, other) {
+            #[expect(
+                clippy::match_same_arms,
+                reason = "`Never` is matched first, so it joined with `Unknown` is `Unknown`"
+            )]
             (Self::Never, other) | (other, Self::Never) => other.clone(),
             (Self::Unknown, other) | (other, Self::Unknown) => other.clone(),
             (a, b) if a == b => a.clone(),
@@ -698,12 +701,11 @@ pub(crate) struct Signature {
 
 /// `types` as a message shows them: `T` for one, `(A, B)` for several.
 pub(crate) fn show_types(types: &[Type]) -> String {
-    match types {
-        [ty] => ty.to_string(),
-        _ => {
-            let shown: Vec<_> = types.iter().map(Type::to_string).collect();
-            format!("({})", shown.join(", "))
-        }
+    if let [ty] = types {
+        ty.to_string()
+    } else {
+        let shown: Vec<_> = types.iter().map(Type::to_string).collect();
+        format!("({})", shown.join(", "))
     }
 }
 
@@ -774,7 +776,7 @@ mod tests {
         Type::Enum(Arc::new(EnumType {
             name: Some((pkg.into(), name.into())),
             local: None,
-            members: members.iter().map(|s| s.to_string()).collect(),
+            members: members.iter().map(ToString::to_string).collect(),
         }))
     }
 
@@ -782,7 +784,7 @@ mod tests {
         Type::Enum(Arc::new(EnumType {
             name: None,
             local: None,
-            members: members.iter().map(|s| s.to_string()).collect(),
+            members: members.iter().map(ToString::to_string).collect(),
         }))
     }
 

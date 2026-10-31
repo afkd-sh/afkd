@@ -15,6 +15,8 @@
 //! stop's `on_stop` runs in full. Only an abandon (`e2e_control.rs`) cuts a run, and only a
 //! second interrupt cuts a hook.
 
+#![allow(clippy::match_bool, reason = "cleared by the next change")]
+
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;

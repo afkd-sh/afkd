@@ -19,6 +19,8 @@
 //! a hyphen or a dot counts, one inside a longer identifier does not
 //! ([`a_name_inside_an_identifier_is_not_a_word`] pins that limit).
 
+#![allow(clippy::assert_is_empty, reason = "cleared by the next change")]
+
 use std::path::Path;
 use std::process::Command;
 

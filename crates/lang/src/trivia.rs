@@ -163,7 +163,9 @@ impl<'t> Tree<'t> {
     fn stmt(&mut self, stmt: &'t mut Stmt) {
         self.node(stmt.span, &mut stmt.trivia);
         match &mut stmt.kind {
-            StmtKind::Let { value, .. } | StmtKind::LetMany { value, .. } => self.expr(value),
+            StmtKind::Let { value, .. }
+            | StmtKind::LetMany { value, .. }
+            | StmtKind::Expr(value) => self.expr(value),
             StmtKind::Assign { target, value, .. } => {
                 self.expr(target);
                 self.expr(value);
@@ -195,7 +197,6 @@ impl<'t> Tree<'t> {
                 }
             }
             StmtKind::Block(block) => self.block(block),
-            StmtKind::Expr(value) => self.expr(value),
             StmtKind::Decl(decl) => self.decl_parts(&mut decl.value),
             // A string's `#{…}`s hold no recorded comment.
             StmtKind::Break | StmtKind::Shell(_) => {}
@@ -319,11 +320,11 @@ impl<'t> Tree<'t> {
             token_at: 0,
             node_at: 0,
         };
-        let placed: Vec<Place> = places.all(comments);
+        let comment_places: Vec<Place> = places.all(comments);
         // Comments come in runs, a block of `//` lines leading one node, so each run
         // is added at once.
         let mut at = 0;
-        for run in placed.chunk_by(|a, b| a == b) {
+        for run in comment_places.chunk_by(|a, b| a == b) {
             let spans = &comments[at..at + run.len()];
             at += run.len();
             let run_comments = spans.iter().map(|&span| Comment {

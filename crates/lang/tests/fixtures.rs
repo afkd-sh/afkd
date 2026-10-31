@@ -274,18 +274,18 @@ fn the_complete_example_reads_as_written() {
     // A `$` line continued with `\` is one statement, its text as the shell reads it.
     assert_eq!(
         excerpt(SELFDEV, "prep"),
-        r##"prep :: proc()
+        r#"prep :: proc()
   fetched := git.fetch("origin", "master")
   if (fetched.error != nil)
     fail("git fetch: #{fetched.error.message}")
   $ git reset --hard
   $ git checkout -B master origin/master
   $ rm -f $AFKD_SCRATCH_DIR/plan.md $AFKD_SCRATCH_DIR/*.ok \\\n      $AFKD_SCRATCH_DIR/*.blocked $AFKD_SCRATCH_DIR/*-feedback.md
-"##
+"#
     );
     assert_eq!(
         excerpt(SELFDEV, "discuss_task"),
-        r##"discuss_task :: proc()
+        r#"discuss_task :: proc()
   fetched := git.fetch("origin", "master")
   if (fetched.error != nil)
     fail("git fetch: #{fetched.error.message}")
@@ -293,7 +293,7 @@ fn the_complete_example_reads_as_written() {
     reply := (discusser <- DISCUSS_PROMPT)
     if (reply.error != nil)
       fail("discusser: #{reply.error.message}")
-"##
+"#
     );
     // Slots name their parameters; the item is passed to each action explicitly.
     let develop = excerpt(SELFDEV, "develop");
@@ -307,7 +307,7 @@ fn the_complete_example_reads_as_written() {
         });
     assert_eq!(
         hooks,
-        r##"  on_claim(card: kanban.Card)
+        r#"  on_claim(card: kanban.Card)
     added := kanban.add_member(card)
     if (added != nil)
       fail("kanban.add_member: #{added.message}")
@@ -332,7 +332,7 @@ fn the_complete_example_reads_as_written() {
     labelled := kanban.add_label(card, "Problem")
     if (labelled != nil)
       fail("kanban.add_label: #{labelled.message}")
-"##
+"#
     );
     assert!(
         develop.ends_with("  on_run(run: core.Run, card: kanban.Card)\n    task(run)\n"),

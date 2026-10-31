@@ -333,8 +333,7 @@ impl Keymap {
         self.bindings
             .iter()
             .find(|((s, a), _)| *s == scope && *a == action)
-            .map(|(_, chords)| chords.as_slice())
-            .unwrap_or(&[])
+            .map_or(&[], |(_, chords)| chords.as_slice())
     }
 
     /// The action `chord` fires in `scope`, or `None`; a merged keymap holds no collision, so
@@ -412,7 +411,7 @@ pub(crate) fn lower_keymap(
         let updates = walk_block(keys, file, errors);
         check_within_block(&updates, file, errors);
         for update in updates {
-            merger.merge(update, file, warnings);
+            merger.merge(&update, file, warnings);
         }
     }
     merger.keymap
@@ -580,7 +579,7 @@ impl Merger {
 
     /// Merges one update, last writer wins, warning for each chord taken from a different
     /// action. Rebinding the same action steals nothing.
-    fn merge(&mut self, update: Update, file: &Path, warnings: &mut Vec<ConfigWarning>) {
+    fn merge(&mut self, update: &Update, file: &Path, warnings: &mut Vec<ConfigWarning>) {
         let owner = (update.scope, update.action);
         let ctxs = update.scope.contexts();
         let new_chords = dedup_chords(&update.chords);

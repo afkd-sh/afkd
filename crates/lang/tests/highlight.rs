@@ -2,6 +2,7 @@
 //! the lexer. It is held to the rules one construct at a time, and to tiling any input at all.
 
 use afkd_lang::highlight::{highlight, Role};
+use afkd_lang::Span;
 use proptest::prelude::*;
 
 /// The role over `needle`'s `nth` occurrence in `src`; fails if the needle straddles two.
@@ -542,7 +543,7 @@ fn a_piece_is_cut_where_a_token_or_its_role_ends() {
             ("\n", Role::Plain),
         ]
     );
-    assert!(highlight("").is_empty());
+    assert_eq!(highlight(""), Vec::<(Span, Role)>::new());
     let names: Vec<&str> = Role::ALL.iter().map(|role| role.as_str()).collect();
     assert_eq!(
         names,

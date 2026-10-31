@@ -207,7 +207,7 @@ fn a_jitter_range_is_lo_tilde_hi_with_or_without_spaces() {
 fn a_tilde_is_a_named_only_marker_in_params_and_a_jitter_range_in_a_setting() {
     // The two never meet, so position tells them apart (§2.6, §8.1).
     assert_tree(
-        r##"wait :: proc(cmd: string, ~at: duration = 1m) -> bool {
+        r#"wait :: proc(cmd: string, ~at: duration = 1m) -> bool {
   return true
 }
 poll :: service(interval) {
@@ -216,14 +216,14 @@ poll :: service(interval) {
     wait("make — 構築", at=5m)
   }
 }
-"##,
-        r##"wait :: proc(cmd: string, ~at: duration = 1m) -> bool
+"#,
+        r#"wait :: proc(cmd: string, ~at: duration = 1m) -> bool
   return true
 poll :: service(interval)
   every 4m~7m
   on_run()
     wait("make — 構築", at=5m)
-"##,
+"#,
     );
 }
 
@@ -299,17 +299,17 @@ fn code_slot_or_body_after_an_index() {
     // `key { IDENT [ … ] … }` looks past the `]`: a call, send, field or assignment
     // through the index is a code block, as in slots written without their proc,
     // which the checker reports ...
-    let src = r##"ci :: service(interval) {
+    let src = r#"ci :: service(interval) {
   every 1h
   on_run { builds[REPO]() }
   on_done { reviewers[REPO] <- "review #{DIRS["日本"]}" }
   on_start { hooks[REPO].run() }
   on_stop { counts[REPO] += 1 }
 }
-"##;
+"#;
     assert_tree(
         src,
-        r##"ci :: service(interval)
+        r#"ci :: service(interval)
   every 1h
   on_run {code}
     builds[REPO]()
@@ -319,7 +319,7 @@ fn code_slot_or_body_after_an_index() {
     hooks[REPO].run()
   on_stop {code}
     counts[REPO] += 1
-"##,
+"#,
     );
     // ... while a list followed by the end of the setting, a new line or a binary
     // operator is a nested body whose first value is that list.
@@ -331,7 +331,7 @@ fn code_slot_or_body_after_an_index() {
 
 #[test]
 fn every_statement_form() {
-    let body = r##"  verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
+    let body = r#"  verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
   tries = tries - 1
   xs += [ item ]
   wait -= 1s
@@ -369,10 +369,10 @@ fn every_statement_form() {
     `
   coder <- "implement task.md, try #{attempt + 1} of #{tries}"
   $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
-  return reply.error == nil && reply.text == "yes""##;
+  return reply.error == nil && reply.text == "yes""#;
     assert_body(
         body,
-        r##"verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
+        r#"verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
 tries = (tries - 1)
 xs += [item]
 wait -= 1s
@@ -403,7 +403,7 @@ with sandbox(repo_jail)
 reply := (critic <- `Is this diff safe to ship? Answer yes or no.`)
 (coder <- "implement task.md, try #{(attempt + 1)} of #{tries}")
 $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
-return ((reply.error == nil) && (reply.text == "yes"))"##,
+return ((reply.error == nil) && (reply.text == "yes"))"#,
     );
 }
 
@@ -412,7 +412,7 @@ fn fail_written_as_a_keyword_reads_as_the_call() {
     // The keyword form fail was (lang-v2 §7.10) is an error each time, whose hint writes
     // the call (`conformance/syntax/fail_is_a_call.afkd`), and it still reads as that
     // call, so the checker reports nothing more; `fmt` refuses it.
-    let keyword = r##"import "core"
+    let keyword = r#"import "core"
 
 p :: proc(run: core.Run) {
   fail "失敗 ✗ #{run.id}"
@@ -423,8 +423,8 @@ p :: proc(run: core.Run) {
   fail; fail
   fail
 }
-"##;
-    let call = r##"import "core"
+"#;
+    let call = r#"import "core"
 
 p :: proc(run: core.Run) {
   fail("失敗 ✗ #{run.id}")
@@ -436,7 +436,7 @@ p :: proc(run: core.Run) {
   fail(); fail()
   fail()
 }
-"##;
+"#;
     assert_eq!(support::tree(keyword), support::tree(call));
     assert!(matches!(format(keyword), Err(FormatError::Syntax(_))));
 }
@@ -461,7 +461,7 @@ fn several_return_values_and_destructurings() {
     // One type in parentheses is the one-value form, multi-line with its trailing `,`.
     let one = |src: &str| match &parse(src).file.items[0] {
         Item::Decl(decl) => decl.value.clone(),
-        _ => panic!("a declaration"),
+        Item::Daemon(_) => panic!("a declaration"),
     };
     let (DeclValue::Proc(paren), DeclValue::Proc(bare)) = (
         one("f :: proc() -> (int) {\n  return 1\n}\n"),
@@ -603,7 +603,7 @@ fn interpolations(block: &Block) -> Vec<&Expr> {
 
 #[test]
 fn every_node_keeps_its_span() {
-    let src = r##"import "@test/kanban" as board
+    let src = r#"import "@test/kanban" as board
 retry :: proc(cmd: string, ~pause: duration = 5s) -> bool {
   r := sh("cargo test #{cmd}", timeout=10m)
   return r.error == nil || r.stdout == "名前 🦀"
@@ -612,7 +612,7 @@ develop :: service(kanban) {
   every 1m~3m
   env { GH_TOKEN: GH_TOKEN }
 }
-"##;
+"#;
     let parsed = parse(src);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let text = |span: Span| &src[span.start..span.end];
@@ -736,7 +736,7 @@ proptest! {
 fn a_typed_local_names_its_type_and_its_braces_are_a_block() {
     // `IDENT :` reaching a bare `=` on its line is a typed local, so the braces around it
     // are a block; a struct literal and a map keep their meaning.
-    let body = r##"reply: claude.Reply = coder <- `
+    let body = r#"reply: claude.Reply = coder <- `
     Review the café diff — 差分を確認.
     `
 home: string? = nil
@@ -749,10 +749,10 @@ if r == Repo{ path: p } {
 m := Repo{
   a: f(x, y=1),
   b: y,
-}"##;
+}"#;
     assert_body(
         body,
-        r##"reply: claude.Reply = (coder <- `Review the café diff — 差分を確認.`)
+        r#"reply: claude.Reply = (coder <- `Review the café diff — 差分を確認.`)
 home: string? = nil
 status: core.Process_Result = $ git status --short
 if ok
@@ -761,7 +761,7 @@ for x in xs
   n: list[int] = [len(x)]
 if (r == Repo{path: p})
   use(r)
-m := Repo{a: f(x, y=1), b: y}"##,
+m := Repo{a: f(x, y=1), b: y}"#,
     );
     let src = "s :: service(manual) {\n  steps { n: int = 1 }\n  env { A: f(x=1) }\n}\n";
     assert_tree(
@@ -850,7 +850,7 @@ fn a_line_ending_in_a_comma_carries_a_settings_list_on() {
 fn proc_types_and_their_optional_marks() {
     // A proc type goes wherever a type goes (§5.1). A return arrow after one belongs to
     // it, `?` binds to the nearest type, and a type in parentheses is the type itself.
-    let src = r#"Steps :: struct {
+    let src = r"Steps :: struct {
   run:    proc(dir: string) -> bool,
   hooks:  list[proc(name: string)],
   by_key: map[proc() -> (int, string)],
@@ -863,15 +863,15 @@ make :: proc() -> proc(x: int) -> bool {
 p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> (bool)?, e: (int)) -> (proc() -> bool)? {
   f: proc(x: int) -> proc() -> bool = make
 }
-"#;
+";
     assert_tree(
         src,
-        r#"Steps :: struct { run: proc(dir: string) -> bool, hooks: list[proc(name: string)], by_key: map[proc() -> (int, string)] }
+        r"Steps :: struct { run: proc(dir: string) -> bool, hooks: list[proc(name: string)], by_key: map[proc() -> (int, string)] }
 make :: proc() -> proc(x: int) -> bool
   return lint
 p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> bool?, e: int) -> (proc() -> bool)?
   f: proc(x: int) -> proc() -> bool = make
-"#,
+",
     );
     // What the dump shows, by structure: which type each `?` makes optional.
     let parsed = parse(src);
@@ -935,18 +935,18 @@ fn a_mark_after_several_return_types_is_eaten() {
 
 #[test]
 fn struct_literals_and_the_blocks_beside_them_parse_as_before() {
-    // `Name{` and `pkg.Name{` open a struct literal, with or without spaces, nested too.
-    assert_tree(
-        "W :: struct { a: W? }\nX :: W{a:W{a:nil}}\n",
-        "W :: struct { a: W? }\nX :: W{a: W{a: nil}}\n",
-    );
-    assert_expr(r#"shared.Repo{ path: "." }"#, r#"shared.Repo{path: "."}"#);
     // A broken source: its tree, then its diagnostics.
     #[track_caller]
     fn assert_broken(src: &str, tree: &str, diags: &str) {
         assert_eq!(support::tree(src), tree, "for {src:?}");
         assert_eq!(support::parse_diagnostics(src), diags, "for {src:?}");
     }
+    // `Name{` and `pkg.Name{` open a struct literal, with or without spaces, nested too.
+    assert_tree(
+        "W :: struct { a: W? }\nX :: W{a:W{a:nil}}\n",
+        "W :: struct { a: W? }\nX :: W{a: W{a: nil}}\n",
+    );
+    assert_expr(r#"shared.Repo{ path: "." }"#, r#"shared.Repo{path: "."}"#);
     // A name, then a block on the next line: the `{` is no literal's.
     assert_broken(
         "p :: proc(ok: bool) {\n  if ok\n  {\n    $ echo hi\n  }\n}\n",

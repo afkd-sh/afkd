@@ -26,6 +26,12 @@
 //! between the comment and the allow reads as unjustified — write the justification
 //! immediately above the attribute stack's allow, or trail it on the same line.
 
+#![allow(
+    clippy::assert_is_empty,
+    clippy::single_char_pattern,
+    reason = "cleared by the next change"
+)]
+
 use std::path::{Path, PathBuf};
 
 /// The crate root of the workspace, reached from this crate the way the `llms.txt`

@@ -425,7 +425,7 @@ p :: proc() {
 }
 ";
     let parsed = parse(src);
-    assert!(lex(src).comments.is_empty());
+    assert_eq!(lex(src).comments, Vec::<Span>::new());
     let holders = holders(&parsed.file);
     assert!(holders.iter().all(|h| h.trivia.leading().is_empty()));
     assert!(holders.iter().all(|h| h.trivia.trailing().is_empty()));
@@ -587,11 +587,15 @@ fn lits_in_expr(e: &Expr, out: &mut Vec<StrLit>) {
         ExprKind::List(items) => items.iter().for_each(|item| lits_in_expr(item, out)),
         ExprKind::Map(entries) => entries.iter().for_each(|e| lits_in_expr(&e.value, out)),
         ExprKind::StructLit { fields, .. } => {
-            fields.iter().for_each(|f| lits_in_expr(&f.value, out))
+            for f in fields {
+                lits_in_expr(&f.value, out);
+            }
         }
         ExprKind::Call { callee, args } => {
             lits_in_expr(callee, out);
-            args.iter().for_each(|arg| lits_in_expr(&arg.value, out));
+            for arg in args {
+                lits_in_expr(&arg.value, out);
+            }
         }
         ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => lits_in_expr(inner, out),
         ExprKind::Binary { lhs, rhs, .. }

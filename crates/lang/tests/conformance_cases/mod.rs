@@ -156,10 +156,15 @@ impl Case {
 
     /// Where the tree's `path` is shown: the case file itself, or the file in its
     /// directory.
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "a case file ends in `.afkd` exactly; `.AFKD` is not one"
+    )]
     pub(crate) fn shown_path(&self, path: &str) -> String {
-        match self.shown.ends_with(".afkd") {
-            true => self.shown.clone(),
-            false => format!("{}/{path}", self.shown),
+        if self.shown.ends_with(".afkd") {
+            self.shown.clone()
+        } else {
+            format!("{}/{path}", self.shown)
         }
     }
 
@@ -305,9 +310,10 @@ pub(crate) fn markers(text: &str) -> Result<Vec<Marker>, Vec<(usize, String)>> {
         marker.line = last + 1;
         found.push(marker);
     }
-    match problems.is_empty() {
-        true => Ok(found),
-        false => Err(problems),
+    if problems.is_empty() {
+        Ok(found)
+    } else {
+        Err(problems)
     }
 }
 
@@ -694,9 +700,10 @@ pub(crate) fn case(root: &Path, path: &Path) -> Result<Case, String> {
         .find(|(path, _)| path == ENTRY_FILE)
         .expect("the case's entry file")
         .1;
-    let header = match path.is_dir() {
-        true => header(&format!("{shown}/{ENTRY_FILE}"), entry)?,
-        false => header(&shown, entry)?,
+    let header = if path.is_dir() {
+        header(&format!("{shown}/{ENTRY_FILE}"), entry)?
+    } else {
+        header(&shown, entry)?
     };
     Ok(Case::new(path.to_path_buf(), shown, files, header, plugins))
 }
@@ -766,7 +773,7 @@ pub(crate) fn shared() -> Vec<StandIn> {
                 install: install.to_owned(),
                 shape,
                 manifest: manifest.to_owned(),
-                skills: skills.iter().map(|skill| skill.to_string()).collect(),
+                skills: skills.iter().map(ToString::to_string).collect(),
             }),
     );
     stand_ins

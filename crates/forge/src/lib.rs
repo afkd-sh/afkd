@@ -10,6 +10,17 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
+#![allow(
+    clippy::assert_is_empty,
+    clippy::duration_suboptimal_units,
+    clippy::items_after_statements,
+    clippy::manual_assert,
+    clippy::needless_pass_by_value,
+    clippy::redundant_closure_for_method_calls,
+    clippy::semicolon_if_nothing_returned,
+    clippy::used_underscore_binding,
+    reason = "cleared by the next issue"
+)]
 
 pub mod brief;
 pub mod claim;

@@ -214,7 +214,7 @@ mod tests {
         // A representable large duration still parses (no false rejection).
         assert_eq!(
             parse_duration("1000000h"),
-            Some(Duration::from_secs(3_600_000_000))
+            Some(Duration::from_hours(1_000_000))
         );
     }
 
@@ -246,8 +246,8 @@ mod tests {
     /// write reads, and nothing past one literal does.
     #[test]
     fn the_literal_grammar_is_the_language_s() {
-        assert_eq!(parse_duration("1h30m"), Some(Duration::from_secs(90 * 60)));
-        assert_eq!(parse_duration("1d"), Some(Duration::from_secs(86_400)));
+        assert_eq!(parse_duration("1h30m"), Some(Duration::from_mins(90)));
+        assert_eq!(parse_duration("1d"), Some(Duration::from_hours(24)));
         assert_eq!(parse_duration("1_000ms"), Some(Duration::from_secs(1)));
         for bad in [
             "", "5", "m", "-5m", "30m1h", "1h 30m", "5m5m", "1m~3m", "日本", "5ｍ",

@@ -1170,7 +1170,7 @@ impl<'p> Resolver<'p, '_> {
                 None if !cx.local && name != "run" => {
                     let called = match member {
                         Member::Name(called) => Some(called.name.as_str()),
-                        _ => None,
+                        Member::Copy { .. } => None,
                     };
                     self.undefined(cx.file, root.span, name, called, &[]);
                     return None;
@@ -1266,27 +1266,26 @@ impl<'p> Resolver<'p, '_> {
         let (list, at) = (self.eval(cx, base), self.eval(cx, index));
         match (list, at) {
             (Some(Value::List(items)), Some(Value::Int(at))) => {
-                match usize::try_from(at).ok().and_then(|i| items.get(i)) {
-                    Some(item) => Some(item.clone()),
-                    None => {
-                        let noun = if items.len() == 1 { "item" } else { "items" };
-                        let hint = match items.len() {
-                            0 => "the list is empty".to_owned(),
-                            n => format!("its indexes are 0 to {}", n - 1),
-                        };
-                        self.push(
-                            cx.file,
-                            Diagnostic::error(
-                                span,
-                                format!(
-                                    "index {at} is out of range for a list of {} {noun}",
-                                    items.len()
-                                ),
-                            )
-                            .hint(hint),
-                        );
-                        None
-                    }
+                if let Some(item) = usize::try_from(at).ok().and_then(|i| items.get(i)) {
+                    Some(item.clone())
+                } else {
+                    let noun = if items.len() == 1 { "item" } else { "items" };
+                    let hint = match items.len() {
+                        0 => "the list is empty".to_owned(),
+                        n => format!("its indexes are 0 to {}", n - 1),
+                    };
+                    self.push(
+                        cx.file,
+                        Diagnostic::error(
+                            span,
+                            format!(
+                                "index {at} is out of range for a list of {} {noun}",
+                                items.len()
+                            ),
+                        )
+                        .hint(hint),
+                    );
+                    None
                 }
             }
             (Some(Value::Map(mut entries)), Some(Value::Str(key))) => match entries.remove(&key) {
@@ -1676,6 +1675,7 @@ mod tests {
 
     #[test]
     fn an_op_fault_displays_its_message() {
+        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
         let overflow = apply_binary(BinaryOp::Mul, Value::Int(i64::MAX), Value::Int(2));
         let div_zero = apply_binary(BinaryOp::Div, Value::Int(1), Value::Int(0));
         for fault in [overflow, div_zero].map(|r| r.expect_err("faults")) {
@@ -1686,7 +1686,6 @@ mod tests {
             "float overflow"
         );
         assert_eq!(OpFault::DivZero.to_string(), "division by zero");
-        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
         is_error::<OpFault>();
     }
 

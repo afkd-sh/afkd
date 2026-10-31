@@ -37,6 +37,15 @@
 //! chokepoint (`afkd_sandbox::compose`, folding the working dir into the grant
 //! as read-write, §4.3) and handed to a real [`BwrapConfiner`].
 
+#![allow(
+    clippy::manual_assert,
+    clippy::manual_let_else,
+    clippy::map_unwrap_or,
+    clippy::needless_raw_string_hashes,
+    clippy::redundant_closure_for_method_calls,
+    reason = "cleared by the next change"
+)]
+
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;

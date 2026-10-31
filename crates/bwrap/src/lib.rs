@@ -17,6 +17,13 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
+#![allow(
+    clippy::items_after_statements,
+    clippy::map_unwrap_or,
+    clippy::match_same_arms,
+    clippy::needless_pass_by_value,
+    reason = "cleared by the next change"
+)]
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

@@ -21,6 +21,12 @@
 //! explicit `afkd reload`, none of which these tests send — if a config watcher ever lands, this
 //! is the test that becomes a race.
 
+#![allow(
+    clippy::bool_to_int_with_if,
+    clippy::needless_raw_string_hashes,
+    reason = "cleared by the next change"
+)]
+
 use std::time::Duration;
 
 use common::*;

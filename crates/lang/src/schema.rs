@@ -180,7 +180,7 @@ impl ValueType {
     /// Bare words `words`.
     #[must_use]
     pub fn words(words: &[&str]) -> Self {
-        Self::Enum(words.iter().map(|w| w.to_string()).collect())
+        Self::Enum(words.iter().map(ToString::to_string).collect())
     }
 
     /// A list of `item`.
@@ -197,18 +197,16 @@ impl ValueType {
             Self::Int { .. } => Type::Int,
             Self::Float => Type::Float,
             Self::Bool => Type::Bool,
-            Self::Str(_) => Type::String,
+            // What a password is written as; the daemon's `nil` is checked apart.
+            Self::Str(_) | Self::Password { .. } => Type::String,
             Self::Duration => Type::Duration,
             Self::Or(base, _) => return base.ty(),
             Self::List(item) => Type::List(Box::new(item.ty().unwrap_or(Type::Unknown))),
             Self::Map(item, _) => Type::Map(Box::new(item.ty().unwrap_or(Type::Unknown))),
-            Self::Optional(_, ty) => ty.clone(),
+            Self::Optional(_, ty) | Self::Typed(ty) => ty.clone(),
             Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
-            Self::Typed(ty) => ty.clone(),
             Self::Unread => Type::Unknown,
-            // What a password is written as; the daemon's `nil` is checked apart.
-            Self::Password { .. } => Type::String,
             Self::Enum(_) | Self::Tree(_) | Self::Slot(_) => return None,
         })
     }
@@ -871,12 +869,11 @@ fn unknown_key<'a, C: SettingsCx<'a>>(
             .hint(format!("remove it, or declare agent({kind})")),
         _ => {
             let names = schema.names();
-            match stands_for(name, &names) {
-                Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
-                None => {
-                    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-                    diag.hint(format!("its settings are {}", or_list(&names)))
-                }
+            if let Some(near) = stands_for(name, &names) {
+                diag.hint(format!("did you mean \"{near}\"?"))
+            } else {
+                let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+                diag.hint(format!("its settings are {}", or_list(&names)))
             }
         }
     };
@@ -1046,10 +1043,10 @@ fn check_value<'a, C: SettingsCx<'a>>(
         }
         ValueType::Optional(inner, _) => match (&**inner, &expr.kind) {
             (ValueType::List(item), kind) if !matches!(kind, ExprKind::List(_)) => {
-                list_value(cx, key, expr, item, true)
+                list_value(cx, key, expr, item, true);
             }
             (ValueType::Map(..), kind) if !matches!(kind, ExprKind::Map(_)) => {
-                scalar(cx, key, expr, ty, &[])
+                scalar(cx, key, expr, ty, &[]);
             }
             _ => check_value(cx, key, expr, inner, write),
         },
@@ -1343,7 +1340,6 @@ fn value_rules<'a, C: SettingsCx<'a>>(
             cx.push(Diagnostic::error(span, message));
         }
         (ValueType::Str(rule), Value::Str(text)) => match rule {
-            StrRule::Any => {}
             StrRule::Absolute if !text.starts_with('/') => cx.push(
                 Diagnostic::error(
                     span,
@@ -1370,7 +1366,7 @@ fn value_rules<'a, C: SettingsCx<'a>>(
                 ),
                 Some(_) => {}
             },
-            StrRule::Absolute | StrRule::Relative => {}
+            StrRule::Any | StrRule::Absolute | StrRule::Relative => {}
         },
         (ValueType::List(item), Value::List(items)) => {
             for value in items {
@@ -2233,7 +2229,7 @@ mod tests {
         );
         assert_eq!(default(sandbox(), "network"), Some(str_value("off")));
         let hint = |key: &str, word: &str, words: &[&str]| {
-            let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            let words: Vec<String> = words.iter().map(ToString::to_string).collect();
             let diag = word_error(Span::default(), key, word, &words, String::new(), key);
             diag.labels[0].message.clone()
         };
@@ -2324,7 +2320,7 @@ mod tests {
 
     #[test]
     fn lists_read_as_prose() {
-        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let words = |w: &[&str]| w.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(or_list(&words(&["a"])), "a");
         assert_eq!(or_list(&words(&["a", "b", "c"])), "a, b or c");
         assert!(or_list(&monthly_day_words()).ends_with(", …"));

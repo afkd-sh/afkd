@@ -54,6 +54,15 @@
 // The allow is per-file rather than per-item because that membership changes with
 // every test file added or removed.
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
+#![allow(
+    clippy::borrow_as_ptr,
+    clippy::map_unwrap_or,
+    clippy::ptr_as_ptr,
+    clippy::redundant_closure_for_method_calls,
+    clippy::ref_as_ptr,
+    clippy::single_match_else,
+    reason = "cleared by the next change"
+)]
 
 use std::fmt::Write as _;
 use std::io::{Read, Write};

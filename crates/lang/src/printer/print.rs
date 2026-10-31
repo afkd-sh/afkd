@@ -26,7 +26,7 @@ pub(super) fn file(file: &File, src: &str) -> String {
     let (header, imports) = printer.imports(&file.imports);
     sections.extend([header, imports]);
     let items = printer.items(&file.items);
-    sections.push(printer.lines(items, &file.end, 0));
+    sections.push(Printer::lines(items, &file.end, 0));
     finish(src, sections)
 }
 
@@ -34,7 +34,7 @@ pub(super) fn file(file: &File, src: &str) -> String {
 pub(super) fn settings(body: &Body, src: &str) -> String {
     let mut printer = Printer::new(src);
     let settings = printer.settings(&body.settings, 0);
-    let text = printer.lines(settings, &body.end, 0);
+    let text = Printer::lines(settings, &body.end, 0);
     finish(src, vec![text])
 }
 
@@ -171,7 +171,7 @@ impl<'s> Printer<'s> {
 
     /// Lays out `entries` at `indent`, then the comments of `end`, as lines joined by
     /// line breaks, each indented, with no break after the last.
-    fn lines(&self, mut entries: Vec<Entry<'_>>, end: &Trivia, indent: usize) -> String {
+    fn lines(mut entries: Vec<Entry<'_>>, end: &Trivia, indent: usize) -> String {
         let mut start = 0;
         for i in 1..=entries.len() {
             let breaks = i == entries.len()
@@ -282,7 +282,7 @@ impl<'s> Printer<'s> {
 
     /// The braces of a block laid out over lines: `inner` is its lines at one indent
     /// deeper than the item's.
-    fn braces(&self, inner: String) -> Doc {
+    fn braces(&self, inner: &str) -> Doc {
         if inner.is_empty() {
             return Doc::text("{ }");
         }
@@ -316,7 +316,7 @@ impl<'s> Printer<'s> {
                 .find(|&i| comments[i].blank_lines > 0)
                 .unwrap_or(0)
         };
-        let header = self.lines(Vec::new(), &header_trivia(&comments[..split]), 0);
+        let header = Self::lines(Vec::new(), &header_trivia(&comments[..split]), 0);
 
         let entries = imports
             .iter()
@@ -335,7 +335,7 @@ impl<'s> Printer<'s> {
                 entry
             })
             .collect();
-        (header, self.lines(entries, &Trivia::NONE, 0))
+        (header, Self::lines(entries, &Trivia::NONE, 0))
     }
 
     fn item<'t>(&mut self, item: &'t Item, blank: u32) -> Entry<'t> {
@@ -456,7 +456,7 @@ impl<'s> Printer<'s> {
                 })
             })
             .collect();
-        self.braces(self.lines(entries, end, indent))
+        self.braces(&Self::lines(entries, end, indent))
     }
 
     fn schema_field(&mut self, field: &SchemaField) -> Doc {
@@ -479,7 +479,7 @@ impl<'s> Printer<'s> {
         }
         let indent = self.indent + INDENT;
         let entries = self.settings(&body.settings, indent);
-        self.braces(self.lines(entries, &body.end, indent))
+        self.braces(&Self::lines(entries, &body.end, indent))
     }
 
     fn setting(&mut self, setting: &Setting) -> Code {
@@ -595,7 +595,7 @@ impl<'s> Printer<'s> {
                 })
             })
             .collect();
-        self.braces(self.lines(entries, &block.end, indent))
+        self.braces(&Self::lines(entries, &block.end, indent))
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> Doc {
@@ -930,9 +930,10 @@ impl<'s> Printer<'s> {
     }
 
     fn map_entry(&mut self, entry: &MapEntry) -> ListItem {
-        let key = match entry.key.quoted {
-            true => self.slice(entry.key.span),
-            false => entry.key.name.as_str(),
+        let key = if entry.key.quoted {
+            self.slice(entry.key.span)
+        } else {
+            entry.key.name.as_str()
         };
         let doc = Doc::Concat(vec![Doc::text(format!("{key}: ")), self.expr(&entry.value)]);
         self.list_item(&entry.trivia, doc)
@@ -962,12 +963,13 @@ impl<'s> Printer<'s> {
         let ticks = text.bytes().take_while(|&b| b == b'`').count();
         let body = text.find('\n').map_or(text.len(), |i| i + 1);
         let close_line = text.rfind('\n').map_or(0, |i| i + 1);
-        let lines = match body < close_line {
-            true => text[body..close_line - 1]
+        let lines = if body < close_line {
+            text[body..close_line - 1]
                 .split('\n')
                 .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
-                .collect(),
-            false => Vec::new(),
+                .collect()
+        } else {
+            Vec::new()
         };
         let close = &text[close_line..];
         let fence_indent = &close[..close.len() - ticks];
@@ -1040,9 +1042,10 @@ impl<'s> Printer<'s> {
         let mut docs = Vec::new();
         for comment in comments {
             let own_line = self.own_line(comment.span);
-            docs.push(match own_line {
-                true => Doc::HardLine,
-                false => Doc::text(" "),
+            docs.push(if own_line {
+                Doc::HardLine
+            } else {
+                Doc::text(" ")
             });
             docs.push(comment_doc(comment));
             if own_line || is_line_comment(comment) {
@@ -1117,9 +1120,10 @@ fn comma_group(open: &str, close: &str, empty: &str, items: Vec<ListItem>, space
     let mut inner = vec![line()];
     for (i, item) in items.into_iter().enumerate() {
         inner.push(item.doc);
-        inner.push(match i == last {
-            true => Doc::IfBreak(","),
-            false => Doc::text(","),
+        inner.push(if i == last {
+            Doc::IfBreak(",")
+        } else {
+            Doc::text(",")
         });
         inner.extend(item.trailing);
         if i != last {
@@ -1210,9 +1214,10 @@ fn comment_text(comment: &Comment) -> String {
 /// A comment as a document, breaking every group around it.
 fn comment_doc(comment: &Comment) -> Doc {
     let text = comment_text(comment);
-    let doc = match text.contains('\n') {
-        true => Doc::Raw(text),
-        false => Doc::Text(text),
+    let doc = if text.contains('\n') {
+        Doc::Raw(text)
+    } else {
+        Doc::Text(text)
     };
     Doc::Concat(vec![doc, Doc::BreakParent])
 }

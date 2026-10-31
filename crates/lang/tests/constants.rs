@@ -148,7 +148,7 @@ fn strings_join_in_a_constant() {
     // `+` on two strings folds at load like any other constant operator (§6.2).
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core:env"
+        r#"import "core:env"
 
 BASE  :: "/srv/日本"
 URL   :: BASE + "/api"
@@ -156,7 +156,7 @@ CHAIN :: "a" + BASE + "" + "🦀\n"
 EMPTY :: "" + ""
 CMP   :: "a" + "b" == "ab"
 HOST  :: (env.get("HOOK_SET") ?? "x") + ":8080"
-"##,
+"#,
     )]);
     let vars = [("HOOK_SET", "s3cret")];
     assert_check(dir.path(), &[], &vars, "");
@@ -243,7 +243,7 @@ fn a_failed_constant_has_no_value() {
     // The errors are `constants/value_errors`'s.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r#"
 
 SITES :: { blog: "/srv/blog" }
 DIV   :: 1 / 0
@@ -256,7 +256,7 @@ AT    :: [ 1, 2, 3 ][5]
 NEG   :: [ 1 ][-1]
 AFTER :: DIV + 1
 TYPE  :: "a" + 1
-"##,
+"#,
     )]);
     // A failed constant has no value, nor does anything that reads it.
     let out = evaluated(dir.path(), &[], &[], "main");
@@ -270,7 +270,7 @@ fn a_parenthesized_constant_read_is_plain_in_a_constant() {
     // `string` is expected.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r#"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 DIR :: (SITES)["blog"]["dir"]
 WEB :: ((SITES))["web-ui"]["dir"]
@@ -283,7 +283,7 @@ go :: proc() {
   need(DIR)
   need(WEB)
 }
-"##,
+"#,
     )]);
     assert_typecheck(dir.path(), &[], &[], "");
     assert_text(
@@ -302,14 +302,14 @@ fn env_empty_is_the_empty_string() {
     // Only an unset variable is absent: an empty one is a value, so `??` keeps it.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core:env"
+        r#"import "core:env"
 
 EMPTY   :: env.get("EMPTY_VAR")
 FALLS   :: env.get("EMPTY_VAR") ?? "x"
 UNSET   :: env.get("UNSET_VAR") ?? "x"
 CHAINED :: env.get("UNSET_VAR") ?? env.get("EMPTY_VAR") ?? "x"
 WRAPPED :: "[#{env.get("EMPTY_VAR") ?? "-"}] 挨拶 ✓"
-"##,
+"#,
     )]);
     let vars = [("EMPTY_VAR", "")];
     assert_check(dir.path(), &[], &vars, "");
@@ -330,14 +330,14 @@ fn a_computed_key_may_be_nil_in_a_constant() {
     // `constants/a_literal_key_is_never_nil_and_a_computed_one_may_be`.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r#"
 
 SITES :: { blog: "/srv/日本 blog" }
 BLOG  :: "blog"
 SHOP  :: "shop"
 HERE  :: SITES[BLOG] ?? "/srv/none"
 NONE  :: SITES[SHOP] ?? "/srv/none"
-"##,
+"#,
     )]);
     assert_check(dir.path(), &[], &[], "");
     assert_text(
@@ -382,7 +382,7 @@ fn an_instance_field_written_as_a_list_keeps_it_and_a_lone_item_is_a_list_of_it(
     // list is that list (§4.3, §5.11), at every level of a nested list type: a
     // `list[list[int]]` field written as a constant once came back a level deeper than
     // its type, and a four-deep one three levels deeper.
-    let main = r##"
+    let main = r#"
 A2   :: [ [ 1, 2 ], [ ] ]
 A4   :: [ [ [ [ 1 ] ], [ ] ], [ ] ]
 TAGS :: [ "日本 ✓", "b" ]
@@ -414,7 +414,7 @@ D :: big.deep
 W :: big.wrapped
 O :: big.one
 N :: big.names
-"##;
+"#;
     let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main.into())]);
     assert_text(&diagnostics, "");
     assert_eq!(value_of(&values, "A2"), "[ [ 1, 2 ], [ ] ]");
@@ -436,7 +436,7 @@ fn an_optional_list_or_map_field_written_nil_is_nil_and_a_lone_value_is_still_a_
     // a `list[list[int]?]` may be `nil` alike.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core:env"
+        r#"import "core:env"
 
 TAGS  :: [ "日本 ✓", "b" ]
 SET   :: env.get("LANG_SET")
@@ -479,7 +479,7 @@ S :: big.set
 U :: big.unset
 R :: big.rows
 F :: big.left
-"##,
+"#,
     )]);
     let vars = [("LANG_SET", "set ✓")];
     assert_typecheck(dir.path(), &[], &vars, "");
@@ -503,7 +503,7 @@ fn an_optional_enum_field_written_nil_is_nil_and_a_word_is_still_a_member() {
     // did-you-mean, as for an `E` field.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r"
 Color :: enum { red, green }
 
 Batch :: schema {
@@ -532,7 +532,7 @@ L   :: big.left
 O   :: big.order
 ONE :: big.one
 B   :: big.by
-"##,
+",
     )]);
     assert_typecheck(dir.path(), &[], &[], "");
     let values = evaluated(dir.path(), &[], &[], "main");
@@ -546,7 +546,7 @@ B   :: big.by
 
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r"
 Color :: enum { red, green }
 
 Batch :: schema {
@@ -558,7 +558,7 @@ big :: Batch {
   hue    redd
   pinned redd
 }
-"##,
+",
     )]);
     assert_typecheck(
         dir.path(),
@@ -587,7 +587,7 @@ fn a_map_field_of_a_user_enum_takes_its_members_bare_and_an_unknown_word_once() 
     // an `E` field.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r"
 Color :: enum { red, green }
 
 Batch :: schema {
@@ -605,7 +605,7 @@ big :: Batch {
 B :: big.by
 O :: big.opt
 M :: big.may
-"##,
+",
     )]);
     assert_typecheck(dir.path(), &[], &[], "");
     let values = evaluated(dir.path(), &[], &[], "main");
@@ -615,7 +615,7 @@ M :: big.may
 
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r"
 Color :: enum { red, green }
 
 Batch :: schema {
@@ -629,7 +629,7 @@ big :: Batch {
   opt { a: gren }
   may { a: redd }
 }
-"##,
+",
     )]);
     assert_typecheck(
         dir.path(),
@@ -663,7 +663,7 @@ fn a_dotted_member_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_ke
     // one red`.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r#"
 Color :: enum { red, green }
 
 Batch :: schema {
@@ -683,7 +683,7 @@ big :: Batch {
   may  { a: .red }
   q    { "x-y": .red }
 }
-"##,
+"#,
     )]);
     assert_typecheck(
         dir.path(),
@@ -726,7 +726,7 @@ fn an_unknown_word_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_ke
     // whole value and a list item keep `such as one red`.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r#"
 Color :: enum { red, green }
 
 Batch :: schema {
@@ -748,7 +748,7 @@ big :: Batch {
   may  { a: .blue }
   q    { "x-y": blue }
 }
-"##,
+"#,
     )]);
     assert_typecheck(
         dir.path(),

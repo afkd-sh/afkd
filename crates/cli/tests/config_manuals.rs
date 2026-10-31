@@ -79,6 +79,16 @@
 //! held to `afkd_lang::is_reserved_word` so a stale row reddens, and primitive type words;
 //! and the manuals' keymap scopes and actions, which `keymap.rs` keeps private.
 
+#![allow(
+    clippy::assert_is_empty,
+    clippy::map_unwrap_or,
+    clippy::match_bool,
+    clippy::needless_raw_string_hashes,
+    clippy::redundant_closure_for_method_calls,
+    clippy::semicolon_if_nothing_returned,
+    reason = "cleared by the next change"
+)]
+
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

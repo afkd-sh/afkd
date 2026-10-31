@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_lang::ir::{Arg, Callee, Expr, SettingValue, StmtKind};
+use afkd_lang::ir::{Arg, Callee, Expr, SettingValue, Stmt, StmtKind};
 use afkd_lang::schema::{
     hook_params, run_params, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
     PluginSchema, Schema, Schemas, SlotSig, Timing, ValueType,
@@ -237,8 +237,8 @@ fn declarative(config: &Config) -> Config {
 
 /// A slot's code, which the slot must hold.
 #[track_caller]
-fn code(slot: &Option<Arc<afkd_lang::ir::Code>>) -> &afkd_lang::ir::Code {
-    slot.as_deref().expect("the slot holds code")
+fn code(slot: Option<&Arc<afkd_lang::ir::Code>>) -> &afkd_lang::ir::Code {
+    slot.expect("the slot holds code")
 }
 
 #[test]
@@ -268,8 +268,8 @@ fn the_before_after_program_lowers() {
     assert_eq!(
         agents,
         [
-            ("builder", Duration::from_secs(45 * 60)),
-            ("critic", Duration::from_secs(20 * 60))
+            ("builder", Duration::from_mins(45)),
+            ("critic", Duration::from_mins(20))
         ]
     );
     assert_eq!(
@@ -286,7 +286,7 @@ fn the_before_after_program_lowers() {
     let params: Vec<&str> = task.code.params.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(params, ["run"]);
     let roadmap = &after.services[0];
-    let on_run = code(&roadmap.on_trigger);
+    let on_run = code(roadmap.on_trigger.as_ref());
     assert_eq!(on_run.slot_params, [Some("run".to_owned())]);
     assert_eq!(
         on_run
@@ -497,7 +497,7 @@ fn local_definitions_lower_under_their_hidden_identities() {
     write("daemon.afkd", "\n\nimport \"apps\"\n");
     write(
         "apps/review.afkd",
-        r##"import "core"; import "core:interval"; import "vendor:claude"
+        r#"import "core"; import "core:interval"; import "vendor:claude"
 
 review :: proc(run: core.Run, diff: string) -> bool {
   critic :: agent(claude) {
@@ -530,7 +530,7 @@ site :: service(interval) {
     $ echo #{ok}
   }
 }
-"##,
+"#,
     );
     let config =
         lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
@@ -772,8 +772,8 @@ groom :: service(kanban) {
         .map(|h| (h.name.as_str(), h.body.is_some()))
         .collect();
     assert_eq!(hooks, [("on_claim", false)]);
-    assert_eq!(code(&service.on_trigger).body.stmts.len(), 1);
-    assert!(config.workflows[0].code.body.stmts.is_empty());
+    assert_eq!(code(service.on_trigger.as_ref()).body.stmts.len(), 1);
+    assert_eq!(config.workflows[0].code.body.stmts, Vec::<Stmt>::new());
 }
 
 #[test]
@@ -830,7 +830,7 @@ odd :: service(manual) {
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
     let body = "import \"core\"; import \"core:fs\"; import \"core:manual\"\n\ns :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
-    let commented = v2(&body.replace("\n", "\n// a comment\n\n"), &[]);
+    let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");
     assert!(semantically_eq(&base, &commented));
 
@@ -912,7 +912,7 @@ fn a_providers_file_lowers_by_value_and_is_part_of_the_config() {
         }],
         "`@test/kanban` declares no config schema, so it has no entry"
     );
-    assert!(config.companions.is_empty());
+    assert_eq!(config.companions, Vec::<PluginConfig>::new());
 
     // A comment and a respelled duration move nothing; a changed value does, so a reload
     // that only edits the file is applied rather than taken for a no-op.
@@ -983,7 +983,7 @@ fn a_scripts_main_lowers_as_a_run_slot() {
         "import \"core\"\n\nmain :: proc(run: core.Run, words: list[string]) {\n  $ echo #{run.id} #{len(words)}\n}\n",
         &[],
     );
-    let main = code(&with_run.main);
+    let main = code(with_run.main.as_ref());
     assert_eq!(main.slot_params, [Some("run".into()), Some("words".into())]);
     assert!(main.passed_run);
     assert!(main.params.is_empty(), "a slot takes no proc parameters");
@@ -991,7 +991,7 @@ fn a_scripts_main_lowers_as_a_run_slot() {
     assert_eq!(with_run.workflows[0].name, "main");
 
     let args_only = v2("main :: proc(args: list[string]) {\n}\n", &[]);
-    let main = code(&args_only.main);
+    let main = code(args_only.main.as_ref());
     assert_eq!(main.slot_params, [Some("args".into())]);
     assert!(!main.passed_run);
 

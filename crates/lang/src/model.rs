@@ -123,7 +123,7 @@ pub enum LifecycleAction {
 impl LifecycleAction {
     /// The verb's keyword, the single source of the four strings.
     #[must_use]
-    pub fn keyword(&self) -> &'static str {
+    pub fn keyword(self) -> &'static str {
         match self {
             Self::Start => "afkd_start",
             Self::Stop => "afkd_stop",
@@ -591,10 +591,13 @@ mod tests {
         assert_eq!(family("bosse", &["bosse", "deploy"]), ["bosse"]);
         // A family is anchored on its copy 0: without one, no copy is addressable through
         // it (a lone `worker.3` stays reachable by its own name only).
-        assert!(family("bossey", &live).is_empty());
-        assert!(family("bosse", &["bosse.1", "bosse.2"]).is_empty());
-        assert!(family("nosuch", &live).is_empty());
-        assert!(family("bosse", &[]).is_empty());
+        assert_eq!(family("bossey", &live), Vec::<String>::new());
+        assert_eq!(
+            family("bosse", &["bosse.1", "bosse.2"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(family("nosuch", &live), Vec::<String>::new());
+        assert_eq!(family("bosse", &[]), Vec::<String>::new());
 
         // Full names throughout — a namespaced copy rsplits to its full base, and a
         // global `bosse.2` is not `ops.bosse`'s copy.
@@ -637,9 +640,15 @@ mod tests {
             family("münchen.bereitstellung", &wide),
             ["MÜNCHEN.Bereitstellung.0", "MÜNCHEN.Bereitstellung.1"]
         );
-        assert!(family("munchen.bereitstellung", &wide).is_empty());
+        assert_eq!(
+            family("munchen.bereitstellung", &wide),
+            Vec::<String>::new()
+        );
         // The suffix is ASCII digits and is not part of the fold's business: copies with
         // no copy 0 live are still no family.
-        assert!(family("afkd.develop", &["Afkd.Develop.1"]).is_empty());
+        assert_eq!(
+            family("afkd.develop", &["Afkd.Develop.1"]),
+            Vec::<String>::new()
+        );
     }
 }

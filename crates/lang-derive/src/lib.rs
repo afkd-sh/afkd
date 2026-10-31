@@ -5,6 +5,8 @@
 //! needed because a derive sees tokens, not types. Enums match every variant with no `_`
 //! arm, so a new variant breaks the build the same way.
 
+#![allow(clippy::needless_pass_by_value, reason = "cleared by the next change")]
+
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};

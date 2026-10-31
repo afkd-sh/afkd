@@ -22,6 +22,8 @@
 //! and binds it `read_write` in the policy, which is also what keeps v2's "`work_dir` is not
 //! under a path the sandbox binds" warning (lang-v2 §10.1) quiet.
 
+#![allow(clippy::map_unwrap_or, reason = "cleared by the next change")]
+
 mod common;
 
 use common::*;

@@ -4,7 +4,7 @@
 //! in one is an error is the conformance cases in `tests/conformance/config_files/`.
 
 use afkd_lang::ast::{ExprKind, SettingValue};
-use afkd_lang::{load_settings, parse_settings, SourceFile};
+use afkd_lang::{load_settings, parse_settings, Diagnostic, SourceFile};
 
 /// §17.2's example, verbatim.
 const TOP_CONF: &str = r#"// ~/.config/afkd/top.afkd
@@ -74,7 +74,7 @@ fn load_settings_reads_a_file_or_finds_none() {
     std::fs::write(&path, TOP_CONF).unwrap();
     let file = load_settings(&path, "top.afkd").expect("the file is there");
     assert_eq!(file.source.path(), "top.afkd");
-    assert!(file.diagnostics.is_empty());
+    assert_eq!(file.diagnostics, Vec::<Diagnostic>::new());
     assert_eq!(file.body.settings.len(), 4);
 
     std::fs::write(&path, b"color truecolor\n// caf\xe9\n").unwrap();

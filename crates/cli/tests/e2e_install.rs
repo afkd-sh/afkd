@@ -21,6 +21,8 @@
 //! and the in-use refusals read what it uses — a service on a plugin's trigger kind, and a
 //! file that imports a conf pack.
 
+#![allow(clippy::map_unwrap_or, reason = "cleared by the next change")]
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;

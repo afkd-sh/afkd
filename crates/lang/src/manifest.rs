@@ -226,19 +226,17 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
         if decl.main {
             schema.main = Some(decl.name.clone());
         }
-        let written = match decl.main {
-            true => leaf.to_owned(),
-            false => format!("{leaf}.{}", decl.name),
+        let written = if decl.main {
+            leaf.to_owned()
+        } else {
+            format!("{leaf}.{}", decl.name)
         };
-        let role = match worker {
-            true => {
-                schema.workers.insert(decl.name.clone(), kind);
-                "agent"
-            }
-            false => {
-                schema.triggers.insert(decl.name.clone(), kind);
-                "service"
-            }
+        let role = if worker {
+            schema.workers.insert(decl.name.clone(), kind);
+            "agent"
+        } else {
+            schema.triggers.insert(decl.name.clone(), kind);
+            "service"
         };
         listing.push(format!("{role} {written}"));
     }
@@ -398,12 +396,11 @@ impl Handles<'_> {
     /// ` or a handle type it declares (Card, Pull_Request)`, or nothing when it declares
     /// none: the tail of a fault listing what a `type` may be.
     fn listed(&self) -> String {
-        match self.declared.is_empty() {
-            true => String::new(),
-            false => {
-                let names: Vec<&str> = self.declared.keys().map(String::as_str).collect();
-                format!(" or a handle type it declares ({})", names.join(", "))
-            }
+        if self.declared.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<&str> = self.declared.keys().map(String::as_str).collect();
+            format!(" or a handle type it declares ({})", names.join(", "))
         }
     }
 }
@@ -463,12 +460,13 @@ fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool
 
     let reserved = schema::service_reserved();
     let service_key = |key: &str| -> Result<(), String> {
-        match !worker && reserved.key(key).is_some() {
-            true => Err(format!(
+        if !worker && reserved.key(key).is_some() {
+            Err(format!(
                 "declares `{key}`{owner}, a key every service has (lang-v2 §12.1); a trigger \
-                 kind cannot redeclare it"
-            )),
-            false => Ok(()),
+             kind cannot redeclare it"
+            ))
+        } else {
+            Ok(())
         }
     };
     let mut keys: Vec<Key> = Vec::with_capacity(decl.setting.len() + decl.slot.len());
@@ -663,13 +661,15 @@ fn read_slot(
             Timing::PostRun => "a slot run after the run",
             _ => "a slot run before the run",
         };
-        let kind = match claims {
-            true => "a claiming kind",
-            false => "a kind that claims nothing",
+        let kind = if claims {
+            "a claiming kind"
+        } else {
+            "a kind that claims nothing"
         };
-        let taking = match params.is_empty() {
-            true => "no parameters".to_owned(),
-            false => SlotSig::new(timing, params).shown(),
+        let taking = if params.is_empty() {
+            "no parameters".to_owned()
+        } else {
+            SlotSig::new(timing, params).shown()
         };
         let passes = match (timing, claims) {
             (Timing::PreRun, true) => format!(
@@ -871,9 +871,10 @@ fn value_type(
         })
     };
     let unknown = || {
-        let mut takes = match enums {
-            true => TYPES.to_owned(),
-            false => TYPES.replace(", enum", ""),
+        let mut takes = if enums {
+            TYPES.to_owned()
+        } else {
+            TYPES.replace(", enum", "")
         };
         if !handles.is_empty() {
             takes = takes.replace(" or map[T]", ", map[T]") + handles;

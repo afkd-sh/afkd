@@ -17,6 +17,11 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
+#![allow(
+    clippy::items_after_statements,
+    clippy::redundant_closure_for_method_calls,
+    reason = "cleared by the next change"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

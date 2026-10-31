@@ -48,7 +48,7 @@ pub fn bind_run_context(raw: &str, map: &BTreeMap<String, String>) -> Result<Str
         let key = &after[..end];
         if !CONTEXT_KEYS.contains(&key) {
             // Not ours to bind: copy the whole reference through.
-            out.push_str(&rest[..at + RUN_REF_OPEN.len() + end + 1]);
+            out.push_str(&rest[..=(at + RUN_REF_OPEN.len() + end)]);
             rest = &after[end + 1..];
             continue;
         }

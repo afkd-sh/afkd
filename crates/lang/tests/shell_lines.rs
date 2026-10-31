@@ -36,10 +36,10 @@ fn shell_lines(src: &str) -> Vec<Vec<String>> {
 
 #[test]
 fn comments_separators_and_braces_on_a_dollar_line_are_the_shells() {
+    use TokenKind::*;
     let src = "on_run proc(run) {\n  $ echo a // b; c } /* d\n}\n";
     assert_eq!(shell_lines(src), [["echo a // b; c } /* d"]]);
     // The `}` on the `$` line closes nothing: the block ends at the next line's.
-    use TokenKind::*;
     let kinds = support::kinds(src);
     assert!(matches!(kinds[7], Shell(_)), "{kinds:?}");
     assert_eq!(

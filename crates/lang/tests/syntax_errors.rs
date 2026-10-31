@@ -15,7 +15,7 @@ fn decl_names(src: &str) -> Vec<String> {
         .iter()
         .filter_map(|item| match item {
             Item::Decl(decl) => Some(decl.name.name.clone()),
-            _ => None,
+            Item::Daemon(_) => None,
         })
         .collect()
 }
@@ -139,7 +139,7 @@ fn a_package_line_in_any_line_position_leaves_the_rest_parsed() {
 #[test]
 fn a_top_level_for_is_skipped_and_the_file_goes_on() {
     // The whole `for`, its multi-line body included: nothing in it is declared.
-    let src = r##"REPOS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
+    let src = r#"REPOS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
 
 for repo, dir in REPOS {
   hooks[repo] :: service(webhook) {
@@ -151,7 +151,7 @@ for repo, dir in REPOS {
 }
 
 ok :: 1
-"##;
+"#;
     assert_eq!(decl_names(src), ["REPOS", "ok"]);
     // A nested one and a range included, a `daemon` block after them still parses.
     let src = "for _ in 0..<3 { for k in KEYS { x[k] :: 1 } }\nfor name in [ \"日本 ✓\" ] { }\ndaemon { }\n";
@@ -254,11 +254,11 @@ fn a_settings_file_list_ending_in_a_comma_no_item_follows() {
         .collect();
     assert_eq!(
         rendered,
-        r##"kanban/kanban.afkd:1:9: error: the list after `quit` ends in `,`, but no item follows
+        r#"kanban/kanban.afkd:1:9: error: the list after `quit` ends in `,`, but no item follows
 quit "q",
         ^
   hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there
-"##
+"#
     );
 }
 

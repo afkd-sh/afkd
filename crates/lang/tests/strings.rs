@@ -226,7 +226,7 @@ fn an_interpolation_nested_past_the_bound_is_one_error_and_the_next_line_lexes()
             .iter()
             .filter_map(|item| match item {
                 Item::Decl(decl) => Some(decl.name.name.as_str()),
-                _ => None,
+                Item::Daemon(_) => None,
             })
             .collect();
         assert_eq!(names, ["X", "Y"]);

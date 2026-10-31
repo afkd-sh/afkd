@@ -94,7 +94,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
             default: None,
         }]
     );
-    assert!(task.code.slot_params.is_empty());
+    assert_eq!(task.code.slot_params, Vec::<Option<String>>::new());
     let stmts = &task.code.body.stmts;
     assert_eq!(stmts.len(), 3);
 
@@ -716,7 +716,7 @@ fn a_settings_file_reads_set_empty_and_unset_variables() {
 fn env_get_folds_in_a_setting_and_stays_a_read_in_code() {
     // A setting and a parameter default are evaluated at load, so `env.get` reads then;
     // in code it is read when the line runs.
-    let src = r##"import "core"; import "core:env"; import "core:manual"
+    let src = r#"import "core"; import "core:env"; import "core:manual"
 
 notify :: proc(repo: string, p := env.get("AFKD_U") ?? "x") {
   h := env.get("HOOK_#{repo}")
@@ -729,7 +729,7 @@ site :: service(manual) {
     notify("ウェブ")
   }
 }
-"##;
+"#;
     let greeting = |program: &Program| match service(program, "site").get("env") {
         Some(SettingValue::Value(Value::Map(env))) => env.clone(),
         other => panic!("env is a map: {other:?}"),
@@ -828,7 +828,7 @@ w :: service(fswatch) {
         on_run.slot_params,
         [Some("run".to_owned()), Some("changes".to_owned())]
     );
-    assert!(on_run.params.is_empty());
+    assert_eq!(on_run.params, Vec::<Param>::new());
     let StmtKind::For(each) = &on_run.body.stmts[0].kind else {
         panic!("a for: {:?}", on_run.body.stmts);
     };
@@ -1364,7 +1364,7 @@ fn bare_and_bracketed_settings_lists_build_the_same() {
 #[test]
 fn a_lone_value_of_a_list_key_is_a_list_of_one_and_a_list_stays_one() {
     let program = ir_of(
-        r##"import "core"; import "core:fswatch"; import "core:monthly"
+        r#"import "core"; import "core:fswatch"; import "core:monthly"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 
@@ -1398,7 +1398,7 @@ end :: service(monthly) {
     $ make
   }
 }
-"##,
+"#,
         &[],
     );
     let docs = service(&program, "docs");

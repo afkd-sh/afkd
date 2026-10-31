@@ -20,6 +20,12 @@
 //! in a `where` clause or across a multi-line signature is not seen. Every input below that
 //! must be a hit is built at runtime, so no line of this file is one.
 
+#![allow(
+    clippy::assert_is_empty,
+    clippy::nonminimal_bool,
+    reason = "cleared by the next change"
+)]
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;

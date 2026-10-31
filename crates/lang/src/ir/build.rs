@@ -692,13 +692,14 @@ impl<'a> Builder<'a> {
                     None => schema::lone_value(item, self.fold(cx, expr)),
                 }
             }
-            (ValueType::Sandbox | ValueType::Queue, _) => match self.expr(cx, expr, VALUE) {
-                Expr::Def(def) => SettingValue::Ref(def),
-                _ => {
+            (ValueType::Sandbox | ValueType::Queue, _) => {
+                if let Expr::Def(def) = self.expr(cx, expr, VALUE) {
+                    SettingValue::Ref(def)
+                } else {
                     self.not_known(cx.file, expr.span);
                     SettingValue::Value(poisoned())
                 }
-            },
+            }
             _ => SettingValue::Value(self.fold(cx, expr)),
         }
     }
@@ -849,13 +850,14 @@ impl<'a> Builder<'a> {
             match part {
                 StrPart::Text(part) => text.push_str(part),
                 StrPart::Interp(inner) => match self.fold_value(cx, inner) {
-                    Some(value) => match value.interp_text() {
-                        Some(part) => text.push_str(&part),
-                        None => {
+                    Some(value) => {
+                        if let Some(part) = value.interp_text() {
+                            text.push_str(&part);
+                        } else {
                             self.not_known(cx.file, inner.span);
                             ok = false;
                         }
-                    },
+                    }
                     None => ok = false,
                 },
             }
@@ -872,13 +874,14 @@ impl<'a> Builder<'a> {
             Expr::Field { base, name } => match self.settle(file, span, *base)? {
                 Value::Map(mut entries) => entries.remove(&name).unwrap_or(Value::Nil),
                 // A struct has every field, which the checker saw to.
-                Value::Struct { mut fields, .. } => match fields.remove(&name) {
-                    Some(value) => value,
-                    None => {
+                Value::Struct { mut fields, .. } => {
+                    if let Some(value) = fields.remove(&name) {
+                        value
+                    } else {
                         self.not_known(file, span);
                         return None;
                     }
-                },
+                }
                 _ => {
                     self.not_known(file, span);
                     return None;
@@ -889,17 +892,15 @@ impl<'a> Builder<'a> {
                 let index = self.settle(file, span, *index)?;
                 match (base, index) {
                     (Value::List(items), Value::Int(at)) => {
-                        match usize::try_from(at).ok().and_then(|i| items.get(i)) {
-                            Some(item) => item.clone(),
-                            None => {
-                                let len = items.len();
-                                let noun = if len == 1 { "item" } else { "items" };
-                                let message = format!(
-                                    "index {at} is out of range for a list of {len} {noun}"
-                                );
-                                self.fault(file, span, message);
-                                return None;
-                            }
+                        if let Some(item) = usize::try_from(at).ok().and_then(|i| items.get(i)) {
+                            item.clone()
+                        } else {
+                            let len = items.len();
+                            let noun = if len == 1 { "item" } else { "items" };
+                            let message =
+                                format!("index {at} is out of range for a list of {len} {noun}");
+                            self.fault(file, span, message);
+                            return None;
                         }
                     }
                     (Value::Map(mut entries), Value::Str(key)) => {
@@ -912,13 +913,14 @@ impl<'a> Builder<'a> {
                 }
             }
             // `env.get(name)` is a `string?`: unset is `nil`.
-            Expr::EnvGet(name) => match self.settle(file, span, *name)? {
-                Value::Str(name) => (self.opts.env)(&name).map_or(Value::Nil, Value::Str),
-                _ => {
+            Expr::EnvGet(name) => {
+                if let Value::Str(name) = self.settle(file, span, *name)? {
+                    (self.opts.env)(&name).map_or(Value::Nil, Value::Str)
+                } else {
                     self.not_known(file, span);
                     return None;
                 }
-            },
+            }
             _ => {
                 self.not_known(file, span);
                 return None;
@@ -1230,13 +1232,14 @@ impl<'a> Builder<'a> {
     /// a read the checker counted against the load's read bound (§4.1).
     fn declared(&mut self, file: FileId, span: Span, declared: &Declared<'_>) -> Expr {
         match &declared.decl.value {
-            DeclValue::Const(_) | DeclValue::Instance(_) => match &declared.value {
-                Some(value) => Expr::Value(value.clone()),
-                None => {
+            DeclValue::Const(_) | DeclValue::Instance(_) => {
+                if let Some(value) = &declared.value {
+                    Expr::Value(value.clone())
+                } else {
                     self.not_known(file, span);
                     Expr::Value(poisoned())
                 }
-            },
+            }
             DeclValue::Def(def) => Expr::Def(DefRef {
                 kind: def.kind,
                 identity: declared.identity.clone(),
@@ -1257,19 +1260,19 @@ impl<'a> Builder<'a> {
     fn local(&mut self, cx: &Cx<'_>, span: Span, local: &LocalDef<'_>) -> Expr {
         let decl = local.decl;
         match &decl.value {
-            DeclValue::Const(_) => match local.value.clone() {
-                Some(value) => match name_local_procs(&self.hoisted, cx.file, value) {
-                    Some(value) => Expr::Value(value),
-                    None => {
+            DeclValue::Const(_) => {
+                if let Some(value) = local.value.clone() {
+                    if let Some(value) = name_local_procs(&self.hoisted, cx.file, value) {
+                        Expr::Value(value)
+                    } else {
                         self.not_known(cx.file, span);
                         Expr::Value(poisoned())
                     }
-                },
-                None => {
+                } else {
                     self.not_known(cx.file, span);
                     Expr::Value(poisoned())
                 }
-            },
+            }
             DeclValue::Def(def) => match self.hoisted(cx, decl) {
                 Some(identity) => Expr::Def(DefRef {
                     kind: def.kind,
@@ -1328,7 +1331,7 @@ impl<'a> Builder<'a> {
             },
             _ => (self.expr(cx, root, VALUE), 0),
         };
-        let constant = self.constant_path(cx, root);
+        let constant = Self::constant_path(cx, root);
         for (i, &(member, base_span)) in members.iter().enumerate().skip(used) {
             value = match (member, value) {
                 (Member::Name(name), Expr::Value(Value::Map(mut entries))) if constant => {
@@ -1386,7 +1389,7 @@ impl<'a> Builder<'a> {
 
     /// Whether `root`, the base of a chain or an index, is a literal key path off a
     /// constant (§5.7), whose reads are folded here and typed plain by the checker.
-    fn constant_path(&self, cx: &Cx<'_>, root: &ast::Expr) -> bool {
+    fn constant_path(cx: &Cx<'_>, root: &ast::Expr) -> bool {
         root.literal_path_root()
             .is_some_and(|(_, name)| name != "_" && !cx.is_local(name))
     }
@@ -1401,7 +1404,9 @@ impl<'a> Builder<'a> {
         nil_ok: bool,
     ) -> Expr {
         let built = self.expr(cx, base, VALUE);
-        let key = index.literal_key().filter(|_| self.constant_path(cx, base));
+        let key = index
+            .literal_key()
+            .filter(|_| Self::constant_path(cx, base));
         match (built, key) {
             (Expr::Value(Value::Map(mut entries)), Some(key)) => match entries.remove(&key) {
                 Some(item) => Expr::Value(item),

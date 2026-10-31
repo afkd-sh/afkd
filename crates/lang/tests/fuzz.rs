@@ -149,9 +149,16 @@ fn thread_cpu() -> Duration {
         tv_nsec: 0,
     };
     // SAFETY: `now` is a valid, writable timespec, and the clock id is a constant libc names.
-    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut now) };
     assert_eq!(read, 0, "the thread's CPU clock reads");
     Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
+/// The CPU time the calling thread has spent since [`thread_cpu`] read `start`.
+fn cpu_since(start: Duration) -> Duration {
+    thread_cpu()
+        .checked_sub(start)
+        .expect("the thread's CPU clock does not run backwards")
 }
 
 /// Whether `tree` keeps every invariant under `body`, run twice on a thread of
@@ -172,7 +179,7 @@ fn verdict(
             let timed = || {
                 let start = thread_cpu();
                 let run = body(&tree);
-                (run, thread_cpu() - start)
+                (run, cpu_since(start))
             };
             let first = timed();
             let second = timed();
@@ -290,18 +297,17 @@ fn fuzz(
 fn save(property: &str, tree: &Tree, dir: &Path) -> PathBuf {
     let name = format!("{property}_{:016x}", fnv1a(tree));
     let alone = matches!(tree.as_slice(), [(path, _)] if path == ENTRY_FILE);
-    let path = match alone {
-        true => dir.join(format!("{name}.afkd")),
-        false => dir.join(&name),
+    let path = if alone {
+        dir.join(format!("{name}.afkd"))
+    } else {
+        dir.join(&name)
     };
     for (file, text) in tree {
-        let to = match alone {
-            true => path.clone(),
-            false => path.join(file),
-        };
-        let text = match file == ENTRY_FILE {
-            true => format!("// case: fail\n{text}"),
-            false => text.clone(),
+        let to = if alone { path.clone() } else { path.join(file) };
+        let text = if file == ENTRY_FILE {
+            format!("// case: fail\n{text}")
+        } else {
+            text.clone()
         };
         fs::create_dir_all(to.parent().expect("a file sits in a directory"))
             .unwrap_or_else(|err| panic!("{}: {err}", dir.display()));
@@ -878,10 +884,7 @@ impl<'a> Writer<'a> {
         }
         if self.slip == Some(Slip::DuplicateName) {
             self.slip = None;
-            let twice = match program.consts.is_empty() {
-                true => 2,
-                false => 1,
-            };
+            let twice = if program.consts.is_empty() { 2 } else { 1 };
             self.out.push_str(&"CONST_0 :: 0\n".repeat(twice));
         }
         self.in_constant = false;
@@ -1080,7 +1083,7 @@ impl<'a> Writer<'a> {
             self.slip = None;
             return "nowhere".to_owned();
         }
-        let mut choices: Vec<String> = want.literals().iter().map(|l| l.to_string()).collect();
+        let mut choices: Vec<String> = want.literals().iter().map(ToString::to_string).collect();
         for (name, holds) in self.names() {
             if name.starts_with("p_") {
                 continue;
@@ -1088,10 +1091,10 @@ impl<'a> Writer<'a> {
             match *holds {
                 Holds::Value(ty, _) if ty == want => choices.push(name.clone()),
                 Holds::Value(Ty::Ints, false) if want == Ty::Int => {
-                    choices.push(format!("{name}[0]"))
+                    choices.push(format!("{name}[0]"));
                 }
                 Holds::Value(Ty::Texts, false) if want == Ty::Text => {
-                    choices.push(format!("({name}[\"k\"] ?? \"none\")"))
+                    choices.push(format!("({name}[\"k\"] ?? \"none\")"));
                 }
                 Holds::Record(of) => {
                     for (f, ty) in self.program.structs[of].iter().enumerate() {
@@ -1133,12 +1136,11 @@ impl<'a> Writer<'a> {
     fn binary(&mut self, op: Index, a: &Form, b: &Form, want: Ty) -> String {
         let arithmetic = |writer: &mut Self, symbol: &str, of: Ty| {
             let left = writer.operand(a, of);
-            let right = match writer.slip == Some(Slip::WrongOperand) {
-                true => {
-                    writer.slip = None;
-                    "true".to_owned()
-                }
-                false => writer.operand(b, of),
+            let right = if writer.slip == Some(Slip::WrongOperand) {
+                writer.slip = None;
+                "true".to_owned()
+            } else {
+                writer.operand(b, of)
             };
             format!("{left} {symbol} {right}")
         };
@@ -1322,9 +1324,12 @@ fn token_soups_never_break_the_front_end() {
 #[test]
 fn a_failing_input_is_shrunk_and_saved_as_an_adversarial_case() {
     let dir = tempfile::tempdir().unwrap();
-    let check = |tree: &Tree| match tree[0].1.contains("proc") {
-        true => Err("holds a proc".to_owned()),
-        false => Ok(()),
+    let check = |tree: &Tree| {
+        if tree[0].1.contains("proc") {
+            Err("holds a proc".to_owned())
+        } else {
+            Ok(())
+        }
     };
     let panic = std::panic::catch_unwind(|| fuzz("tokens", token_soup(), check, dir.path()))
         .expect_err("a soup holding `proc` fails");
@@ -1443,7 +1448,7 @@ fn a_hang_fails_at_the_wall_clock_backstop() {
 fn a_run_past_its_cpu_bound_fails() {
     fn spins(_: &Tree) -> Run {
         let start = thread_cpu();
-        while thread_cpu() - start < Duration::from_millis(40) {
+        while cpu_since(start) < Duration::from_millis(40) {
             std::hint::spin_loop();
         }
         quiet()

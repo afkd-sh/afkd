@@ -15,6 +15,8 @@
 //! arrives must **fail**, not hang. No network anywhere — the only sockets are the daemon's
 //! own and a loopback listener the example binds.
 
+#![allow(clippy::needless_continue, reason = "cleared by the next change")]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};

@@ -25,6 +25,15 @@
 //! imports from `main`, the parser's nesting bound, [`NESTING`], the values a
 //! constant's value holds, [`VALUES`], and the values a load's constants read, [`READS`].
 
+#![allow(
+    clippy::assert_is_empty,
+    clippy::borrow_as_ptr,
+    clippy::match_bool,
+    clippy::maybe_infinite_iter,
+    clippy::redundant_closure_for_method_calls,
+    reason = "cleared by the next change"
+)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;

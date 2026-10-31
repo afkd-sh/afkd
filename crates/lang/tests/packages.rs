@@ -12,8 +12,8 @@ use std::path::Path;
 
 use afkd_lang::package::MAX_FILE_BYTES;
 use afkd_lang::{
-    load, load_from, resolve, InstalledPlugin, LoadOptions, LoadedPackage, PackageOrigin,
-    PluginShape, Program, Tree,
+    load, load_from, resolve, Diagnostic, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage,
+    PackageOrigin, PluginShape, Program, Tree,
 };
 use support::{env_of, rendered, values, with_env};
 use tempfile::TempDir;
@@ -189,14 +189,14 @@ fn a_tree_without_package_lines_loads() {
     assert_eq!(rendered(&program, &resolved.diagnostics), "");
     assert_eq!(
         values(&resolved, "shared"),
-        r#"develop [shared.develop] = -
+        r"develop [shared.develop] = -
 greet [shared.greet] = -
-"#
+"
     );
     assert_eq!(
         values(&resolved, "acme"),
-        r#"y [acme.y] = -
-"#
+        r"y [acme.y] = -
+"
     );
     assert_eq!(
         values(&resolved, "main"),
@@ -330,7 +330,11 @@ fn an_unimported_directory_is_never_read() {
         ["shared/queues.afkd", "shared/top.afkd"]
     );
     // Only the files of loaded packages were read.
-    let read: Vec<&str> = program.sources.iter().map(|s| s.path()).collect();
+    let read: Vec<&str> = program
+        .sources
+        .iter()
+        .map(afkd_lang::SourceFile::path)
+        .collect();
     assert_eq!(
         read,
         ["daemon.afkd", "shared/queues.afkd", "shared/top.afkd"]
@@ -392,7 +396,7 @@ fn imports_are_per_file() {
     };
     assert_eq!(package_imports(apps, 0), [("shared", "shared", true)]);
     assert_eq!(plugins_of(0), [("@test/kanban", Some("board"))]);
-    assert!(package_imports(apps, 1).is_empty());
+    assert_eq!(package_imports(apps, 1), Vec::<(&str, &str, bool)>::new());
     assert_eq!(plugins_of(1), [("@acme/kanban", None)]);
     // Each import's span is its whole line.
     let agents = &apps.files[0];
@@ -517,7 +521,7 @@ fn companion_config_files_load() {
         ["@examples/web_ui", "@local/notifier", "@test/kanban"]
     );
     let kanban = &program.plugin_configs["@test/kanban"];
-    assert!(kanban.diagnostics.is_empty());
+    assert_eq!(kanban.diagnostics, Vec::<Diagnostic>::new());
     let keys: Vec<&str> = kanban
         .body
         .settings
@@ -526,7 +530,7 @@ fn companion_config_files_load() {
         .collect();
     assert_eq!(keys, ["token", "boards"]);
     let web_ui = &program.plugin_configs["@examples/web_ui"];
-    assert!(web_ui.diagnostics.is_empty());
+    assert_eq!(web_ui.diagnostics, Vec::<Diagnostic>::new());
     let keys: Vec<&str> = web_ui
         .body
         .settings
@@ -579,11 +583,11 @@ fn unreadable_files_are_errors() {
     assert_rendered(
         &dir,
         &[],
-        r#"apps/latin1.afkd:1:1: error: the file is not UTF-8 text
+        r"apps/latin1.afkd:1:1: error: the file is not UTF-8 text
 
 ^
   hint: save it as UTF-8
-"#,
+",
     );
 
     // A missing entry file loads an empty `main` and stops there.
@@ -593,7 +597,7 @@ fn unreadable_files_are_errors() {
         .render_diagnostics()
         .starts_with("daemon.afkd:1:1: error: cannot read the file: No such file or directory"));
     assert_eq!(packages(&program), ["main"]);
-    assert!(program.packages["main"].files.is_empty());
+    assert_eq!(program.packages["main"].files, Vec::<LoadedFile>::new());
 
     #[cfg(unix)]
     {
@@ -884,7 +888,11 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     let program = load(&tree.path().join("s.afkd"), &opts);
     assert!(program.script);
     assert_eq!(rendered(&program, &program.diagnostics), "");
-    let read: Vec<&str> = program.sources.iter().map(|s| s.path()).collect();
+    let read: Vec<&str> = program
+        .sources
+        .iter()
+        .map(afkd_lang::SourceFile::path)
+        .collect();
     assert_eq!(read, ["s.afkd"]);
     let config = load(&tree.path().join("daemon.afkd"), &opts);
     assert!(!config.script);

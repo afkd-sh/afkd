@@ -274,13 +274,12 @@ impl Paths<'_> {
             .values()
             .flat_map(|package| &package.files)
             .find(|file| file.path == error.file);
-        let (file, source) = match loaded {
-            Some(loaded) => (self.path(loaded.id), self.program.source(loaded.id).clone()),
-            None => {
-                let text = std::fs::read_to_string(&error.file).unwrap_or_default();
-                let shown = error.file.display().to_string();
-                (error.file.clone(), SourceFile::new(shown, text))
-            }
+        let (file, source) = if let Some(loaded) = loaded {
+            (self.path(loaded.id), self.program.source(loaded.id).clone())
+        } else {
+            let text = std::fs::read_to_string(&error.file).unwrap_or_default();
+            let shown = error.file.display().to_string();
+            (error.file.clone(), SourceFile::new(shown, text))
         };
         Finding {
             file,
