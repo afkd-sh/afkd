@@ -349,9 +349,9 @@ struct Scope<'a> {
     loops: Vec<usize>,
     /// The locals narrowed here, innermost last; a block drops those it added.
     narrowed: Vec<Narrowed<'a>>,
-    /// The map keys read with a dot in code along the field and index path being
-    /// typed, each as the span from its base's end to the key's end, and the key; `None`
-    /// outside a path (§6.5).
+    /// The map keys read with a dot along the field and index path being typed, each as
+    /// the span from its base's end to the key's end, and the key; `None` outside a path
+    /// (§6.5).
     key_dots: Option<Vec<(Span, String)>>,
 }
 
@@ -2486,9 +2486,7 @@ impl<'a> Checker<'a> {
                     );
                     return (Type::Unknown, root);
                 }
-                if let (Type::Map(_), Member::Name(name), true) =
-                    (&ty, member, sc.site != Site::Setting)
-                {
+                if let (Type::Map(_), Member::Name(name)) = (&ty, member) {
                     dots.push((Span::new(base.span.end, name.span.end), name.name.clone()));
                 }
                 if matches!(ty, Type::Map(_) | Type::Struct { .. } | Type::Unknown) {
@@ -3997,8 +3995,8 @@ impl<'a> Checker<'a> {
 
     /// `expr`, a field or index node, typed by `f`. The outermost node of a path (its
     /// run of fields, indexes and parentheses) reports the map keys read along it with
-    /// a dot in code once, over the whole path, with a hint that writes them in
-    /// brackets; the read is then of no type, so nothing after it is reported again.
+    /// a dot once, over the whole path, with a hint that writes them in brackets; the
+    /// read is then of no type, so nothing after it is reported again.
     fn path(
         &mut self,
         sc: &mut Scope<'a>,
@@ -4041,9 +4039,8 @@ impl<'a> Checker<'a> {
     /// A field chain, `a.b.c`: its static part, a package's member or a std
     /// namespace's, then each field of the value.
     /// A map key read along it is a `V?`, unless the chain is a literal key path off a
-    /// constant (§5.7). In code a map key is read with brackets, so there a key read
-    /// with a dot is noted for [`Checker::path`] to report; a settings line reads it
-    /// (`dir SITES.blog.dir`).
+    /// constant (§5.7). A map key is read with brackets, so a key read with a dot is
+    /// noted for [`Checker::path`] to report.
     fn chain(&mut self, sc: &mut Scope<'a>, expr: &'a Expr) -> Type {
         let slot_call = std::mem::take(&mut self.slot_call);
         let (root, members) = flatten(expr);
@@ -4116,7 +4113,7 @@ impl<'a> Checker<'a> {
                     next = next.non_nil().clone();
                 }
             }
-            if let (true, Member::Name(name)) = (key && sc.site != Site::Setting, member) {
+            if let (true, Member::Name(name)) = (key, member) {
                 let dot = (Span::new(base.end, name.span.end), name.name.clone());
                 sc.key_dots
                     .as_mut()
@@ -6138,7 +6135,7 @@ fn no_field(span: Span, ty: &Type, field: &str, fields: &[&str]) -> Diagnostic {
     }
 }
 
-/// A map key read or written with a dot in code at `span`, the whole path or target
+/// A map key read or written with a dot at `span`, the whole path or target
 /// (§6.5); `hint` writes it in brackets.
 fn key_dot(span: Span, hint: String) -> Diagnostic {
     Diagnostic::error(span, "a map key is read with brackets").hint(hint)

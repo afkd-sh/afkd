@@ -758,18 +758,13 @@ site :: service(manual) {
 }
 
 #[test]
-fn a_setting_reads_a_constant_key_with_a_dot_or_brackets() {
-    // A settings line keeps the dot (§4.3): it reads the key the brackets do, in an
-    // interpolation too.
+fn a_setting_reads_a_constant_key_with_brackets() {
+    // A settings line reads a constant's key with brackets (§4.3), in an interpolation
+    // too.
     let program = ir_of(
         r##"import "core"; import "service:manual"
 
 SITES :: { blog: { dir: "/srv/ブログ 📝 — 日本" }, "web-ui": { dir: "/srv/ui" } }
-
-dotted :: service(manual) {
-  work_dir SITES.blog.dir
-  on_run proc(run: core.Run) { }
-}
 
 bracketed :: service(manual) {
   work_dir SITES["blog"]["dir"]
@@ -777,7 +772,7 @@ bracketed :: service(manual) {
 }
 
 interpolated :: service(manual) {
-  work_dir "#{SITES.blog.dir}/x"
+  work_dir "#{SITES["blog"]["dir"]}/x"
   on_run proc(run: core.Run) { }
 }
 "##,
@@ -787,7 +782,6 @@ interpolated :: service(manual) {
         Some(SettingValue::Value(value)) => value.clone(),
         other => panic!("{identity}'s work_dir is a value: {other:?}"),
     };
-    assert_eq!(work_dir("dotted"), work_dir("bracketed"));
     assert_eq!(work_dir("bracketed"), text("/srv/ブログ 📝 — 日本"));
     assert_eq!(work_dir("interpolated"), text("/srv/ブログ 📝 — 日本/x"));
 }

@@ -1,0 +1,28 @@
+// case: check
+// spec: 4.3, 5.8, 5.11
+// A setting reads with a dot what code does: a struct constant's field, a schema
+// instance's field and a package's member, a package constant's field among them, in
+// an interpolation too, beside a map key read with brackets.
+import "core"; import "service:manual"
+import "shared"
+
+Checkout :: struct { path: string, labels: map[string] }
+
+REPO :: Checkout{ path: "/srv/日本 repo", labels: { "bug 🐞": "triage" } }
+
+Target :: schema { dir: string }
+
+blog :: Target { dir "#{shared.SITE.path}/ブログ 📝" }
+
+build :: service(manual) {
+  work_dir    REPO.path
+  description "#{blog.dir} · #{shared.GREETING} · #{REPO.labels["bug 🐞"]}"
+
+  on_run proc(run: core.Run) { }
+}
+
+publish :: service(manual) {
+  work_dir blog.dir
+
+  on_run proc(run: core.Run) { }
+}

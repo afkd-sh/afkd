@@ -948,10 +948,10 @@ fn parentheses_in_a_constant_read_are_kept() {
     let src = r#"SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
 go :: proc() {
-  a := (SITES).blog.dir
-  b := (SITES.blog).dir
-  c := ((SITES))["web-ui"].dir
-  d := SITES[("web-ui")].dir
+  a := (SITES)["blog"]["dir"]
+  b := (SITES["blog"])["dir"]
+  c := ((SITES))["web-ui"]["dir"]
+  d := SITES[("web-ui")]["dir"]
   $ echo #{a} #{b} #{c} #{d}
 }
 "#;

@@ -1172,7 +1172,7 @@ index = postfix '[' expr ']'
 ```
 
 - `a.b` reads a field of a struct, a schema instance, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (§10.6).
-- `m[key]` reads a map's key, whatever the key: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`. In code, `m.b` on a map is an error: a dot never reads a key. A setting's value may read `m.b` (§5.3).
+- `m[key]` reads a map's key, whatever the key: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
 - A key read is a `T?` (§2.6), except a path of literal keys off a constant, `SITES["blog"]["dir"]`, which is a plain `T` whose keys are checked at load.
 - `xs[i]` indexes a list from `0`. A negative or out-of-range index fails the run, and in a constant it is a load error.
 
@@ -1969,7 +1969,6 @@ The bodies of a queue, a sandbox, an agent, a service and a schema instance are 
   - Brackets stay legal, and `afkd fmt` drops them, writing one item per line under the first when the list does not fit on one.
   - Only a setting drops them. In code and in a constant, a list literal keeps its brackets.
 - **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, a bare word included.
-- **Dotted map reads.** A setting's value may read a constant map's key with a dot as well as with brackets, `work_dir SITES.blog.dir`, in an interpolation too. Code reads a key with brackets only (§3.6).
 - **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run: core.Run) { … }` (§10.3).
 - **Each key once.** An unknown key, and a key written twice, are errors. A required key left out is an error at the definition's name.
 - `afkd fmt` lines up the values of consecutive one-line settings, and sets each slot apart with a blank line.
@@ -1990,7 +1989,7 @@ docs :: service(fswatch) {
   ignore   "**/node_modules/**", "**/下書き/**", "*.tmp"
   debounce 2s
 
-  work_dir    SITES.blog.dir
+  work_dir    SITES["blog"]["dir"]
   autostart   false
   description "Rebuilds #{SITES["web-ui"]["dir"]} when the docs change — ドキュメント"
   env         { GH_TOKEN: TOKEN, LOG_LEVEL: "info" }

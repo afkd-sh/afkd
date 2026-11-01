@@ -12,7 +12,7 @@ gate :: proc() { }
 deploy :: proc(target: string) {
   for repo in [ "blog" ] {
     REPO = "/x" // error: cannot assign to constant "REPO" // hint: constants are immutable; copy it into a local with :=
-    SITES.blog = "/x" // error: cannot assign to constant "SITES" // hint: constants are immutable; copy it into a local with :=
+    SITES["blog"] = "/x" // error: cannot assign to constant "SITES" // hint: constants are immutable; copy it into a local with :=
     GIT_WRITES += [ "Bash(git reset *)" ] // error: cannot assign to constant "GIT_WRITES" // hint: constants are immutable; copy it into a local with :=
     builder = 1 // error: cannot assign to agent "builder" // hint: definitions are fixed at load
     gate = 1 // error: cannot assign to proc "gate" // hint: definitions are fixed at load

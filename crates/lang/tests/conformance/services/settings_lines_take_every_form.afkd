@@ -3,7 +3,7 @@
 // Every form a settings line takes: `key value` one per line or `;`-separated, a list
 // without brackets, a list of one, a constant that already is a list, a list carried
 // over lines by a trailing `,` past a comment and a blank line, the empty list in its
-// brackets, brackets kept, a map's dot read, `env.get(…) ?? …` for a string, and an
+// brackets, brackets kept, a map's bracket read, `env.get(…) ?? …` for a string, and an
 // `env { … }` map.
 import "core"; import "core:env"; import "service:fswatch"
 
@@ -23,7 +23,7 @@ docs :: service(fswatch) {
   work_dir REPO
   env {
     LOG_LEVEL: env.get("LOG_LEVEL") ?? "info",
-    SITE:      "#{SITES.blog.host} ✓",
+    SITE:      "#{SITES["blog"]["host"]} ✓",
   }
 
   on_run proc(run: core.Run, changes: list[string]) {
@@ -36,7 +36,7 @@ docs :: service(fswatch) {
 blog :: service(fswatch) {
   paths    [ "content", "templates" ]
   ignore   [ ]
-  work_dir SITES.blog.dir
+  work_dir SITES["blog"]["dir"]
 
   on_run proc(run: core.Run, changes: list[string]) {
     $ make build

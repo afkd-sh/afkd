@@ -1,7 +1,8 @@
 // case: fail
-// spec: 5.1, 6.5
+// spec: 4.3, 5.1, 6.5
 // A read gives one error per path, over the whole path, whose hint brackets every
-// map key along it; a write gives one per target. A settings line keeps the dot.
+// map key along it; a write gives one per target. A settings line, an interpolation in
+// one and an instance's setting are no different.
 import "core"; import "core:env"; import "service:webhook"
 
 SITES :: {
@@ -12,10 +13,12 @@ X :: SITES.blog.dir // error: a map key is read with brackets // hint: write SIT
 
 Cfg :: struct { name: string, ports: map[int] }
 
+WEB :: Cfg{ name: "web", ports: { web: 8080 } }
+
 Target :: schema { dir: string = SITES.blog.dir } // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
 
 blog :: Target {
-  dir SITES.blog.dir
+  dir SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
 }
 
 go :: proc(d: string = SITES.blog.dir) { // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
@@ -61,8 +64,13 @@ reads :: proc(m: map[string], ports: map[int], cfg: Cfg, cm: map[string], line: 
 }
 
 hook :: service(webhook) {
-  secret   "0123456789abcdef0123456789abcdef"
-  work_dir SITES.blog.dir
+  secret      "0123456789abcdef0123456789abcdef"
+  work_dir    SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
+  description "#{SITES.blog.dir} — ブログ 📝" // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
+  env {
+    SITE: "#{SITES["web-ui"].dir}", // error: a map key is read with brackets // hint: write SITES["web-ui"]["dir"]
+    PORT: "#{WEB.ports.web}", // error: a map key is read with brackets // hint: write WEB.ports["web"]
+  }
   on_run proc(run: core.Run, request: webhook.Request) {
     host := request.headers.host ?? "" // error: a map key is read with brackets // hint: write request.headers["host"]
     $ echo #{host}

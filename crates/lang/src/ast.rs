@@ -727,9 +727,9 @@ impl Expr {
     }
 
     /// The root of a literal key path, with its name: a name, then only literal-key
-    /// indexes and `.key` members (`SITES["blog"]["dir"]`, `SITES["web-ui"]`, and on a
-    /// settings line `SITES.blog.dir`). Off a constant every key along one is known at
-    /// load, so its read is never nil (lang-v2 §5.7). The value decides, not the
+    /// indexes and `.field` members (`SITES["blog"]["dir"]`, `SITES["web-ui"]`,
+    /// `AFKD_REPO.path`). Off a constant every key along one is known at load, so its
+    /// read is never nil (lang-v2 §5.7). The value decides, not the
     /// spelling: parentheses around the root, a part of the path or a key are seen
     /// through, so `(SITES["blog"])["dir"]` is one too. `None` for a
     /// computed or name-taken key and for any other root: a call, a map literal, `self`.

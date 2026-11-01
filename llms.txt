@@ -1427,7 +1427,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   enum, a `.member` with no enum expected, a string where an enum is expected; a non-`bool`
   condition; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted,
   `x := nil`; `??` on a left side that is never `nil`; untyped empty literals; a map key
-  read or written with a dot in code; interpolating a list, map, struct, schema instance,
+  read or written with a dot; interpolating a list, map, struct, schema instance,
   result or handle; an instance written as a struct literal, a slot read as a value; a
   proc value compared or interpolated, a proc with a `~` parameter or a built-in used as
   a value, a `proc(…)?` called unchecked.

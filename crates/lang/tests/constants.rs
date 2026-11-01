@@ -51,15 +51,15 @@ SITES  :: {
   blog:     { dir: "/srv/blog", port: 8080 },
   "web-ui": { dir: "/srv/ui", port: 8081 },
 }
-BLOG   :: SITES.blog.dir
-UI     :: SITES["web-ui"].port
+BLOG   :: SITES["blog"]["dir"]
+UI     :: SITES["web-ui"]["port"]
 LAST   :: LIST[2]
 SHARED :: shared.GREETING
 NOTES  :: notes.TRIAGE
 UNSET  :: env.get("HOOK_UNSET") ?? "dev-hook"
 EMPTY  :: (env.get("HOOK_EMPTY")) ?? "dev-hook"
 SET    :: env.get("HOOK_SET") ?? "dev-hook"
-KEY    :: SITES.shop ?? { dir: "/srv/shop", port: 1 }
+KEY    :: SITES["shop"] ?? { dir: "/srv/shop", port: 1 }
 "##,
         ),
         (
@@ -250,7 +250,6 @@ DIV   :: 1 / 0
 ADD   :: 9223372036854775807 + 1
 SUB   :: -9223372036854775807 - 2
 SUM   :: 2000000000000h + 2000000000000h
-KEY   :: SITES.blgo
 QUOTE :: SITES["nope"]
 AT    :: [ 1, 2, 3 ][5]
 NEG   :: [ 1 ][-1]
@@ -266,7 +265,7 @@ TYPE  :: "a" + 1
 
 #[test]
 fn a_parenthesized_constant_read_is_plain_in_a_constant() {
-    // `DIR` and `WEB` are plain strings, as `SITES.blog.dir` is, so they pass where a
+    // `DIR` and `WEB` are plain strings, as `SITES["blog"]["dir"]` is, so they pass where a
     // `string` is expected.
     let dir = config_dir(&[(
         "daemon.afkd",

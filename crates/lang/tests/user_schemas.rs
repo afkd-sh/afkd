@@ -227,12 +227,11 @@ fn instances_across_packages() {
 }
 
 #[test]
-fn an_instance_setting_reads_a_constant_key_with_a_dot_or_brackets() {
-    // The dot and the brackets read the same key, in an interpolation too.
+fn an_instance_setting_reads_a_constant_key_with_brackets() {
     let files = [(
         "daemon.afkd",
         case_source(include_str!(
-            "conformance/schemas/an_instance_setting_reads_a_constant_key_with_a_dot_or_brackets.afkd"
+            "conformance/schemas/an_instance_setting_reads_a_constant_key_with_brackets.afkd"
         )),
     )];
     let out = instances(&files, &[], "main");
@@ -242,9 +241,8 @@ fn an_instance_setting_reads_a_constant_key_with_a_dot_or_brackets() {
             .split_once(" :: ")
             .map(|(_, rest)| rest.to_owned())
     };
-    assert_eq!(fields("dotted"), fields("bracketed"));
     assert_eq!(
-        fields("dotted").as_deref(),
+        fields("bracketed").as_deref(),
         Some(r#"Target { dir = "/srv/ブログ 📝", url = "https://ui — 日本/x" } slots { }"#)
     );
 }
