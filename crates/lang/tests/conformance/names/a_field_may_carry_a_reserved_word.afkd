@@ -1,0 +1,22 @@
+// case: check
+// spec: 2.5
+// A field may carry a reserved word's name, such as the prelude's `len` or the
+// definition kind `service`: a struct or schema declares it, a struct literal, a map
+// literal and a settings line write it, and it is read after a `.`, where no name is
+// looked up.
+
+Row :: struct { keys: list[string], len: int, service: string }
+
+Limits :: schema { len: int, queue: string }
+
+lane_limits :: Limits {
+  len   3
+  queue "lane"
+}
+
+show :: proc(r: Row) -> int {
+  m := { keys: 1, len: 2 }
+  copy := Row{ keys: r.keys, len: r.len + lane_limits.len, service: r.service }
+  $ echo #{len(copy.keys)} #{copy.len} #{copy.service} #{m["keys"] ?? 0} #{lane_limits.queue}
+  return copy.len
+}

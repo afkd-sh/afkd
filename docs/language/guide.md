@@ -2787,7 +2787,7 @@ fetch_card :: proc(target: Deploy_Target) -> string {
 - A name splits into words at each `_` and where its case changes, so `fetchCard` is `fetch` and `Card`, and its hint is `fetch_card`.
 - Map keys are data, and are not checked: `{ "web-ui": 8788 }` is a fine map.
 - Words that afkd or a plugin defines are not checked either: a setting's words such as `bypass_permissions`, and a plugin's actions and fields.
-- The reserved words, such as `proc`, `service` and `len`, cannot be names at all.
+- The reserved words, such as `proc`, `service` and `len`, cannot be declared as names, though a field may carry one that is not a keyword: `r.len` is fine.
 
 Full rules: [naming conventions](reference.md#15-naming-conventions), [reserved words](reference.md#16-reserved-words).
 

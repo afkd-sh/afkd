@@ -3322,6 +3322,51 @@ fn every_language_word_is_named_by_the_reference_and_the_guide() {
     );
 }
 
+/// Reference §1.6's bullet on what a reserved word may not be declared as names every
+/// declaration lang-v2 §2.5 names, and lists `field` exactly when the spec does.
+#[test]
+fn the_reference_reserves_words_for_the_declarations_the_spec_names() {
+    const SPEC_OPENING: &str = "None of these may be declared as ";
+    const BULLET_OPENING: &str = "- No reserved word may be declared:";
+    let spec = doc_section(LANG_V2_MD, "### 2.5 Reserved words");
+    let sentence = spec
+        .lines()
+        .find_map(|line| line.strip_prefix(SPEC_OPENING))
+        .and_then(|rest| rest.split_once(", or name a package directory"))
+        .map(|(declarations, _)| declarations)
+        .expect("lang-v2 §2.5 has no `None of these may be declared as …` sentence");
+    let declarations: Vec<&str> = sentence
+        .split(", ")
+        .flat_map(|part| part.split(" or "))
+        .map(|term| term.strip_prefix("a ").unwrap_or(term))
+        .collect();
+    assert!(
+        declarations.len() > 1,
+        "lang-v2 §2.5's sentence names no declarations this test can read: {sentence:?}"
+    );
+    let reference = doc_section(REFERENCE_MD, "### 1.6 Reserved words");
+    let bullet = reference
+        .lines()
+        .find(|line| line.starts_with(BULLET_OPENING))
+        .expect("reference §1.6 has no `- No reserved word may be declared:` bullet");
+    assert_eq!(
+        bullet.contains("field"),
+        sentence.contains("field"),
+        "reference §1.6 and lang-v2 §2.5 disagree on whether a reserved word may be a \
+         field — bring the two into line:\n  reference: {bullet}\n  spec: {sentence}"
+    );
+    let missing: Vec<&str> = declarations
+        .iter()
+        .copied()
+        .filter(|term| !bullet.contains(term))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "reference §1.6 never names {missing:?}, which lang-v2 §2.5 says a reserved word \
+         may not be declared as:\n  reference: {bullet}"
+    );
+}
+
 #[test]
 fn the_manuals_send_the_reader_to_the_language_reference_and_guide() {
     // The manuals document afkd's features and leave the language to the reference and
@@ -4673,12 +4718,13 @@ fn install_name(source: &str) -> Option<&str> {
 }
 
 /// The body of the `##`/`###` section `heading` opens, up to the next heading of the same
-/// or a higher level — the section-scrape the CLI-page properties above share.
+/// or a higher level — the section-scrape the CLI-page properties and the reserved-word
+/// parity share.
 fn doc_section<'a>(doc: &'a str, heading: &str) -> &'a str {
     let level = heading.chars().take_while(|c| *c == '#').count();
     let start = doc
         .find(heading)
-        .unwrap_or_else(|| panic!("docs/cli.md has no `{heading}` section"));
+        .unwrap_or_else(|| panic!("no `{heading}` section"));
     let body = &doc[start + heading.len()..];
     let end = body
         .match_indices('\n')

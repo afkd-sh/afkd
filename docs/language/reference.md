@@ -261,7 +261,8 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 `sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12).
 
-- No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or field, not as an `import … as` name, and not as a package directory's name.
+- No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
+- A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
 - Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io` and the trigger kinds, are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
