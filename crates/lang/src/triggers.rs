@@ -222,33 +222,23 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
 
 /// A validated `webhook` trigger. The `id` is the secret of a capability URL, the setting a
 /// config writes `secret`; `listen` is the opaque `host:port` whose default the adapter
-/// applies. The lines let the app place the weak-secret warning and a bad-`listen` fault.
+/// applies. The `listen` line lets the app place a bad-`listen` fault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookConfig {
     /// The capability-URL secret, non-empty.
     pub id: String,
-    /// Source line of the `secret` setting.
-    pub id_line: usize,
     /// The opaque `host:port` the shared server binds; `None` takes the adapter's default.
     pub listen: Option<String>,
     /// Source line of the `listen` setting, `0` when absent.
     pub listen_line: usize,
 }
 
-impl WebhookConfig {
-    /// Whether the `id` is short enough to warn about, counting Unicode scalar values.
-    #[must_use]
-    pub fn is_weak_id(&self) -> bool {
-        self.id.chars().count() < crate::schema::MIN_SECRET_LEN
-    }
-}
-
 /// The lowered key a `webhook` trigger's secret is read from; the config writes it `secret`.
 const WEBHOOK_SECRET: &str = "id";
 
 /// Validates a `webhook` trigger's settings into a [`WebhookConfig`]. An empty secret would
-/// be an open door, so it faults; a short one only earns the weak-secret warning. A fault
-/// names the setting as the config wrote it, `secret`, not the lowered `id`.
+/// be an open door, so it faults; a short one is valid, and the checker warns about it. A
+/// fault names the setting as the config wrote it, `secret`, not the lowered `id`.
 ///
 /// # Errors
 ///
@@ -280,7 +270,6 @@ pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, Settings
     }
     Ok(WebhookConfig {
         id,
-        id_line: setting_line(settings, WEBHOOK_SECRET),
         listen: settings.opt_scalar("listen").map(str::to_owned),
         listen_line: setting_line(settings, "listen"),
     })
@@ -1442,28 +1431,6 @@ mod tests {
             err.problem
         );
         assert!(!has_word(&err.problem, "id"), "{}", err.problem);
-    }
-
-    #[test]
-    fn webhook_flags_a_short_id_and_accepts_a_long_one() {
-        // A short (but non-empty) id still validates — it is not a fault — but reports
-        // `is_weak_id`. A 32+-char id is strong.
-        let weak = webhook_config(&tree(vec![scalar("id", "short-id")])).expect("valid");
-        assert!(weak.is_weak_id(), "an 8-char id is weak");
-        let strong = webhook_config(&tree(vec![scalar(
-            "id",
-            "0123456789abcdef0123456789abcdef", // 32 chars
-        )]))
-        .expect("valid");
-        assert!(!strong.is_weak_id(), "a 32-char id is strong");
-    }
-
-    #[test]
-    fn webhook_carries_the_id_line() {
-        // The `id` line is carried for the weak-id warning's location (the test helpers
-        // stamp line 5).
-        let cfg = webhook_config(&tree(vec![scalar("id", "short")])).expect("valid");
-        assert_eq!(cfg.id_line, 5);
     }
 
     #[test]

@@ -2231,16 +2231,17 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
 
 /// The config warnings an applied [`reload_fixture`] frame carries, rendered through the
 /// config layer's own `Display` exactly as the daemon puts them on the wire rather than
-/// written out by hand: a weak webhook id in a file under a wide-unicode directory, and a
-/// suggestion-less unknown model — the one shape whose line has no `→` fix column.
+/// written out by hand: an unknown model with its near match, in a file under a wide-unicode
+/// directory, and a suggestion-less one — the one shape whose line has no `→` fix column.
 pub(crate) fn reload_warnings() -> Vec<String> {
     use afkd_lang::ConfigWarning;
     use std::path::PathBuf;
     [
-        ConfigWarning::WeakWebhookId {
-            service: "deploy·デプロイ".to_owned(),
-            id_len: 10,
+        ConfigWarning::UnknownModel {
+            agent: "deploy·デプロイ".to_owned(),
+            model: "opus-4-8".to_owned(),
             line: 7,
+            suggestion: Some("claude-opus-4-8".to_owned()),
             file: PathBuf::from("/srv/afkd/サービス/daemon.afkd"),
         },
         ConfigWarning::UnknownModel {
@@ -3131,10 +3132,11 @@ pub(crate) fn validation_fixture() -> crate::ValidateCard {
             ),
         ],
         // Between the root's two errors in source order.
-        warnings: vec![ConfigWarning::WeakWebhookId {
-            service: "lunchbox.develop".into(),
-            id_len: 10,
+        warnings: vec![ConfigWarning::UnknownModel {
+            agent: "lunchbox.develop".into(),
+            model: "opus-4-8".into(),
             line: 9,
+            suggestion: Some("claude-opus-4-8".into()),
             file: root.clone(),
         }],
         stopped_early: false,

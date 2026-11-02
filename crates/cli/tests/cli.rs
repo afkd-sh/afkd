@@ -1631,8 +1631,7 @@ fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
             webhook("\"short-id\""),
             0,
             5,
-            "Webhook secret in `deploy` is 8 characters — the secret is the only credential \
-             the trigger has  → Use a random secret of at least 32 characters",
+            ":5:10: warning: webhook secret is shorter than 32 characters",
             "id",
         ),
     ] {

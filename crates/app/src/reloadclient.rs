@@ -148,7 +148,7 @@ mod tests {
         assert!(
             warnings[0].starts_with("/srv/afkd/サービス/daemon.afkd:7  ")
                 && warnings[0].contains("→"),
-            "the webhook-id warning keeps its path and its fix: {:?}",
+            "the unknown-model warning keeps its path and its fix: {:?}",
             warnings[0]
         );
         assert!(

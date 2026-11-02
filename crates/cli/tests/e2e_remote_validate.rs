@@ -4,7 +4,8 @@
 //! The sibling of `e2e_doctor.rs` / `e2e_status.rs` — same two-home prologue, same `daemon_with`
 //! / `free_loopback_port` / `wait_for_log` barriers, no PTY: `validate` has no terminal, so the
 //! observables are the process's own stdout/stderr and its exit code. The **offline** arm is
-//! `e2e_validate.rs`.
+//! `e2e_validate.rs`. A running daemon's findings card and its own stderr each carry a short
+//! webhook secret's warning once.
 //!
 //! ## Why both arms name the daemon's own paths
 //!
@@ -108,17 +109,24 @@ fn daemon_config(port: u16) -> String {
 fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
     let dir = dir_with_config(config);
     write_sibling(dir.path(), FRAGMENT, CLEAN_FRAGMENT);
-    let daemon = spawn_headless(dir.path(), &[]);
+    let daemon = spawn_and_wait(dir.path());
+    (dir, daemon)
+}
+
+/// Starts a headless daemon on the home `dir` and waits for its control socket **and** its TCP
+/// endpoint.
+fn spawn_and_wait(dir: &std::path::Path) -> Daemon {
+    let daemon = spawn_headless(dir, &[]);
     assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
+        wait_for(&socket_path(dir), BUDGET),
         "the daemon never bound its control socket"
     );
     assert!(
-        wait_for_log(dir.path(), "tcp endpoint bound"),
+        wait_for_log(dir, "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",
-        log(dir.path())
+        log(dir)
     );
-    (dir, daemon)
+    daemon
 }
 
 /// The daemon's transcript so far.
@@ -152,16 +160,18 @@ fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
-/// Reaps the daemon on a first interrupt and asserts it drained cleanly.
-fn drain(daemon: Daemon) {
+/// Reaps the daemon on a first interrupt, asserts it drained cleanly, and returns its stderr,
+/// the headless log.
+fn drain(daemon: Daemon) -> String {
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(
         out.status.code(),
         Some(0),
-        "the daemon drains cleanly after the validate queries; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
+        "the daemon drains cleanly after the validate queries; stderr=\n{stderr}"
     );
+    stderr
 }
 
 // --- the remote card is the local one, over both verdicts --------------------------------
@@ -341,4 +351,63 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
     );
 
     drain(daemon);
+}
+
+/// A running daemon reports a short webhook secret once: its findings card, which a remote
+/// `validate` reads in text and in JSON, holds the checker's one warning and no wiring row
+/// repeating it, and its own stderr, the headless log, names the secret's line once.
+#[test]
+fn a_running_daemon_reports_a_short_webhook_secret_once() {
+    let port = free_loopback_port();
+    let hook_port = std::iter::repeat_with(free_loopback_port)
+        .find(|&p| p != port)
+        .expect("a second free port");
+    let config = format!(
+        "import \"core\"; import \"service:webhook\"\n\n\
+         daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"{PASSWORD}\"\n}}\n\n\
+         deploy :: service(webhook) {{\n  secret \"部署-short-secret\"\n  \
+         listen \"127.0.0.1:{hook_port}\"\n\n  \
+         on_run proc(run: core.Run, request: webhook.Request) {{\n    $ true\n  }}\n}}\n"
+    );
+    let dir = dir_with_config(&config);
+    let daemon = spawn_and_wait(dir.path());
+    let client = client_home(Some(PASSWORD));
+    let target = format!("@127.0.0.1:{port}");
+    let message = "webhook secret is shorter than 32 characters";
+
+    let (code, stdout, stderr) = afkd(client.path(), &[&target, "validate"]);
+    assert_eq!(code, Some(0), "stdout=\n{stdout}\nstderr=\n{stderr}");
+    assert_eq!(stderr.matches("warning: ").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(&format!("daemon.afkd:9:10: warning: {message}")),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains('⚠') && !stdout.contains('⚠'),
+        "no wiring row repeats the warning; stdout=\n{stdout}\nstderr=\n{stderr}"
+    );
+
+    let (code, stdout, stderr) = afkd(client.path(), &[&target, "validate", "--log-format=json"]);
+    assert_eq!(code, Some(0), "stdout=\n{stdout}\nstderr=\n{stderr}");
+    let warnings: Vec<serde_json::Value> = stderr
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("not one JSON object ({e}): {line}"))
+        })
+        .filter(|object: &serde_json::Value| object["severity"] == "warning")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{stderr}");
+    assert_eq!(warnings[0]["message"], message, "{stderr}");
+
+    let headless = drain(daemon);
+    assert_eq!(headless.matches(message).count(), 1, "{headless}");
+    assert_eq!(
+        headless
+            .lines()
+            .filter(|l| l.contains("daemon.afkd:9"))
+            .count(),
+        1,
+        "the secret's line is named once; stderr=\n{headless}"
+    );
 }

@@ -744,7 +744,8 @@ impl WebhookSource for DetachedWebhookSource {
 
 /// The `webhook` trigger's factory: resolve the bind address, validated on every path so a bad
 /// one faults at `validate`. On the run path the `secret`, lowered to `id`, registers against
-/// the shared server, the secret being the capability; a short secret earns a warning.
+/// the shared server, the secret being the capability. A short secret is the checker's
+/// warning, at its span.
 fn webhook_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -764,21 +765,12 @@ fn webhook_trigger_factory(
     } else {
         Box::new(DetachedWebhookSource)
     };
-    let mut warnings = Vec::new();
-    if cfg.is_weak_id() {
-        warnings.push(ConfigWarning::WeakWebhookId {
-            service: ctx.service_name.clone(),
-            id_len: cfg.id.chars().count(),
-            line: cfg.id_line,
-            file: PathBuf::new(),
-        });
-    }
     Ok(BuiltTrigger {
         trigger: Arc::new(WebhookTrigger::new(source, base)),
         prepares_scratch: false,
         manual: false,
         provides_claim: false,
-        warnings,
+        warnings: Vec::new(),
     })
 }
 
@@ -1539,24 +1531,16 @@ mod tests {
 
     #[test]
     fn webhook_trigger_factory_checks_its_id_and_listen() {
-        // A short id still builds the trigger (no scratch, not manual) but raises one
-        // weak-id warning naming the service and the id length, its `file` empty (stamped
-        // later at the wiring seam); a 32+-char id is silent. `webhook_bind: false` (the ctx
-        // default) uses the detached source, so no socket is bound. A missing `id` and a
-        // malformed `host:port` fault at build (so `validate` catches them too), tagged with
-        // the `webhook` kind and the key as the config writes it (`secret`, lowered to `id`).
+        // A short id still builds the trigger (no scratch, not manual) and raises no warning:
+        // the checker's span warning is the one; a 32+-char id is silent too. `webhook_bind:
+        // false` (the ctx default) uses the detached source, so no socket is bound. A missing
+        // `id` and a malformed `host:port` fault at build (so `validate` catches them too),
+        // tagged with the `webhook` kind and the key as the config writes it (`secret`,
+        // lowered to `id`).
         let groups = ChildProcessGroups::new();
         let strong = "0123456789abcdef0123456789abcdef";
         for (entries, want) in [
-            (
-                &[("id", "short-id")][..],
-                Ok(vec![ConfigWarning::WeakWebhookId {
-                    service: "deploy".into(),
-                    id_len: 8,
-                    line: 10,
-                    file: PathBuf::new(),
-                }]),
-            ),
+            (&[("id", "short-id")][..], Ok(vec![])),
             (&[("id", strong)], Ok(vec![])),
             (&[], Err("secret")),
             (

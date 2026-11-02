@@ -122,10 +122,11 @@ mod tests {
                 problem: "`1 hour` is not a duration".into(),
             },
         };
-        let warning = ConfigWarning::WeakWebhookId {
-            service: "媒体-ingest".into(),
-            id_len: 10,
+        let warning = ConfigWarning::UnknownModel {
+            agent: "媒体-ingest".into(),
+            model: "opus-4-8".into(),
             line,
+            suggestion: Some("claude-opus-4-8".into()),
             file: file.clone(),
         };
         assert_eq!(

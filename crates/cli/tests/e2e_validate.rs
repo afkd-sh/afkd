@@ -3,7 +3,8 @@
 //! read, no run artifacts), a §18.1 warning prints exactly once on a valid config, and
 //! `none` is no setting's word while `password nil` stays valid, and `daily` and `hourly`
 //! take `day`, with `days` an unknown setting, and a service kind imported from `core` is
-//! one error whose hint is its `service` import.
+//! one error whose hint is its `service` import. A webhook `secret` shorter than 32 characters
+//! warns once, in text and in JSON, and a 32-character one not at all.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -27,6 +28,17 @@ const MIN_SHIPPED_EXAMPLES: usize = 26;
 /// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
 fn validate(dir: &Path) -> (String, String, Option<i32>) {
     let out = run_subcommand(dir, "validate");
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code(),
+    )
+}
+
+/// `afkd validate --log-format=json` over the seeded default config, returning `(stdout,
+/// stderr, code)`: each finding is one JSON object on a stderr line of its own.
+fn validate_json(dir: &Path) -> (String, String, Option<i32>) {
+    let out = run_subcommand_args(dir, &["validate", "--log-format=json"]);
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -177,6 +189,7 @@ fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     let on_run = match kind {
         "fswatch" => "on_run proc(run: core.Run, changes: list[string])",
         "linear" => "on_run proc(run: core.Run, issue: linear.Issue)",
+        "webhook" => "on_run proc(run: core.Run, request: webhook.Request)",
         _ => "on_run proc(run: core.Run)",
     };
     format!("{name} :: service({kind}) {{\n{settings}\n  {on_run} {{\n{body}  }}\n}}\n")
@@ -432,6 +445,69 @@ fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
     );
     assert_warns_once(&stdout, &stderr);
     assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn a_short_webhook_secret_warns_once_in_text_and_json() {
+    // lang-v2 §11.7: a webhook `secret` under 32 characters is one warning at its span, in
+    // text and in JSON, and no wiring row repeats it; 32 characters is silent. The length is
+    // counted in characters, so the boundary rows are wide: 31 and 32 characters in 36 and 37
+    // bytes, which a byte count would get wrong both ways.
+    for (secret, chars, warns) in [
+        ("short-id", 8, true),
+        ("0123456789abcdef0123456789ab部署ö", 31, true),
+        ("0123456789abcdef0123456789abc部署ö", 32, false),
+        (
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            64,
+            false,
+        ),
+    ] {
+        assert_eq!(secret.chars().count(), chars, "{secret}");
+        let dir = dir_with_config(&main(&service(
+            "deploy",
+            "webhook",
+            &format!("  secret \"{secret}\"\n"),
+            "    $ echo \"デプロイ — deploy ✓\"\n",
+        )));
+
+        let (stdout, stderr, code) = validate(dir.path());
+        assert_eq!(code, Some(0), "{secret}: {stdout}{stderr}");
+        assert!(stdout.contains(": valid"), "{secret}: {stdout}");
+        if warns {
+            assert_warns_once(&stdout, &stderr);
+            assert!(
+                stderr.contains(
+                    "daemon.afkd:4:10: warning: webhook secret is shorter than 32 characters"
+                ),
+                "{secret}: {stderr}"
+            );
+        } else {
+            assert!(
+                !stderr.contains("warning: ") && !stderr.contains('⚠') && !stdout.contains('⚠'),
+                "{secret}: {stdout}{stderr}"
+            );
+        }
+
+        let (stdout, stderr, code) = validate_json(dir.path());
+        assert_eq!(code, Some(0), "{secret}: {stdout}{stderr}");
+        let warnings: Vec<serde_json::Value> = stderr
+            .lines()
+            .map(|line| {
+                serde_json::from_str(line)
+                    .unwrap_or_else(|e| panic!("{secret}: not one JSON object ({e}): {line}"))
+            })
+            .filter(|object: &serde_json::Value| object["severity"] == "warning")
+            .collect();
+        assert_eq!(warnings.len(), usize::from(warns), "{secret}: {stderr}");
+        if let Some(warning) = warnings.first() {
+            assert_eq!(warning["line"], 4, "{secret}: {warning}");
+            assert_eq!(
+                warning["message"], "webhook secret is shorter than 32 characters",
+                "{secret}: {warning}"
+            );
+        }
+    }
 }
 
 /// A manual service `name` running `$ true`.

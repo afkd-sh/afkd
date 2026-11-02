@@ -61,18 +61,6 @@ pub enum ConfigWarning {
         /// The source file, empty until stamped at the wiring seam.
         file: PathBuf,
     },
-    /// A `webhook` trigger's `secret` is short enough to guess. The secret is the capability
-    /// URL's, so a short one is close to an unauthenticated trigger; afkd only nudges.
-    WeakWebhookId {
-        /// Name of the service whose `webhook` trigger has a weak secret.
-        service: String,
-        /// The length of the configured secret, in characters.
-        id_len: usize,
-        /// Line the `secret` setting appears on.
-        line: usize,
-        /// The source file, empty until stamped at the wiring seam.
-        file: PathBuf,
-    },
     /// A `keys { … }` binding took a key already bound to a different action. Overriding is
     /// what a `keys` block is for, but a key silently changing action is worth naming.
     KeySteal {
@@ -127,7 +115,6 @@ impl ConfigWarning {
             | Self::MonthlyDayOvershoot { file, line, .. }
             | Self::MonthlyOrdinalOvershoot { file, line, .. }
             | Self::AutoInstancesWithoutClaims { file, line, .. }
-            | Self::WeakWebhookId { file, line, .. }
             | Self::KeySteal { file, line, .. }
             | Self::UnbundledSkill { file, line, .. }
             | Self::Lang { file, line, .. } => {
@@ -145,7 +132,6 @@ impl ConfigWarning {
             | Self::MonthlyDayOvershoot { file, .. }
             | Self::MonthlyOrdinalOvershoot { file, .. }
             | Self::AutoInstancesWithoutClaims { file, .. }
-            | Self::WeakWebhookId { file, .. }
             | Self::KeySteal { file, .. }
             | Self::UnbundledSkill { file, .. } => *file = source,
             // A v2 warning is located by the program that raised it, never stamped.
@@ -188,12 +174,6 @@ impl ConfigWarning {
             Self::AutoInstancesWithoutClaims { service, kind, .. } => format!(
                 "Service `{service}` grows an `instances auto` pool behind a `{kind}` \
                  trigger — a minted copy runs its own schedule, adding runs, not capacity"
-            ),
-            Self::WeakWebhookId {
-                service, id_len, ..
-            } => format!(
-                "Webhook secret in `{service}` is {id_len} characters — the secret is the \
-                 only credential the trigger has"
             ),
             Self::KeySteal {
                 key,
@@ -242,9 +222,6 @@ impl ConfigWarning {
             // A pool only helps a claim-bearing trigger, so the fix is the count meant.
             Self::AutoInstancesWithoutClaims { .. } => {
                 "Drop `instances auto`, or set a fixed count".to_owned()
-            }
-            Self::WeakWebhookId { .. } => {
-                "Use a random secret of at least 32 characters".to_owned()
             }
             Self::KeySteal { .. } => "Drop one binding, or rebind one action".to_owned(),
             Self::UnbundledSkill { skill, .. } => {
@@ -536,50 +513,6 @@ mod tests {
         assert_eq!(stamped.location(), "afkd.conf:9");
     }
 
-    /// The weak-webhook-secret nudge (ADR-0055) names the service + the secret's length,
-    /// spelling the setting `secret` as the config does, and why the length is what matters;
-    /// its fix names the 32-char floor. `location()` is the
-    /// shared `<file>:<line>`.
-    #[test]
-    fn weak_webhook_id_renders() {
-        let w = ConfigWarning::WeakWebhookId {
-            service: "deploy".to_owned(),
-            id_len: 10,
-            line: 4,
-            file: PathBuf::from("afkd.conf"),
-        };
-        assert_eq!(w.location(), "afkd.conf:4");
-        assert_eq!(
-            w.card_body(),
-            "Webhook secret in `deploy` is 10 characters — the secret is the only credential \
-             the trigger has"
-        );
-        assert_eq!(
-            w.card_fix(),
-            "Use a random secret of at least 32 characters"
-        );
-        assert_eq!(
-            w.to_string(),
-            "afkd.conf:4  Webhook secret in `deploy` is 10 characters — the secret is the only \
-             credential the trigger has  → Use a random secret of at least 32 characters",
-        );
-    }
-
-    /// The weak-id nudge is produced by the app factory with an empty `file`, stamped at
-    /// the wiring seam via `with_source_file` (like the monthly overshoots).
-    #[test]
-    fn weak_webhook_id_stamps_the_source_file() {
-        let unstamped = ConfigWarning::WeakWebhookId {
-            service: "deploy".to_owned(),
-            id_len: 10,
-            line: 9,
-            file: PathBuf::new(),
-        };
-        assert_eq!(unstamped.location(), ":9");
-        let stamped = unstamped.with_source_file(PathBuf::from("afkd.conf"));
-        assert_eq!(stamped.location(), "afkd.conf:9");
-    }
-
     /// The key-steal warning names the key + both actions **and**
     /// that the last binding wins in its body; the fix names the two edits that resolve
     /// it. Pins `card_body()`/`card_fix()` (the aligned-card surface) **and** the
@@ -732,7 +665,6 @@ mod tests {
             ConfigWarning::MonthlyDayOvershoot { .. } => "MonthlyDayOvershoot",
             ConfigWarning::MonthlyOrdinalOvershoot { .. } => "MonthlyOrdinalOvershoot",
             ConfigWarning::AutoInstancesWithoutClaims { .. } => "AutoInstancesWithoutClaims",
-            ConfigWarning::WeakWebhookId { .. } => "WeakWebhookId",
             ConfigWarning::KeySteal { .. } => "KeySteal",
             ConfigWarning::UnbundledSkill { .. } => "UnbundledSkill",
             ConfigWarning::Lang { .. } => "Lang",
@@ -740,13 +672,13 @@ mod tests {
     }
 
     /// The number of [`ConfigWarning`] variants [`specimens`] must witness.
-    const WARNING_VARIANT_COUNT: usize = 8;
+    const WARNING_VARIANT_COUNT: usize = 7;
 
     /// One specimen per [`ConfigWarning`] variant, plus a second (or third) wherever an
     /// arm **branches internally** and words each branch differently: `UnknownModel`
     /// with and without a suggestion, both `MonthlyOrdinalOvershoot` token arities, and
-    /// `UnbundledSkill` single-segment, namespaced and backslash-namespaced — the 12
-    /// specimens behind the 8 variants.
+    /// `UnbundledSkill` single-segment, namespaced and backslash-namespaced — the 11
+    /// specimens behind the 7 variants.
     ///
     /// The data is realistic rather than `foo`/`bar` — a CJK skill/agent pair, a
     /// backslash-namespaced long name, a real service name — so a wording that mangles
@@ -784,12 +716,6 @@ mod tests {
                 service: "sweep".to_owned(),
                 tokens: vec!["fifth-mon".to_owned(), "fifth-fri".to_owned()],
                 line: 9,
-                file: conf(),
-            },
-            ConfigWarning::WeakWebhookId {
-                service: "deploy".to_owned(),
-                id_len: 10,
-                line: 10,
                 file: conf(),
             },
             ConfigWarning::AutoInstancesWithoutClaims {

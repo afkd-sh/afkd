@@ -1561,11 +1561,13 @@ mod tests {
         }
     }
 
-    /// A `WeakWebhookId` warning fixture: a config-layer warning that carries a fix.
-    fn weak_id(file: &str, line: usize) -> ConfigWarning {
-        ConfigWarning::WeakWebhookId {
-            service: "hook".to_owned(),
-            id_len: 6,
+    /// A `KeySteal` warning fixture: a config-layer warning that carries a fix.
+    fn key_steal(file: &str, line: usize) -> ConfigWarning {
+        ConfigWarning::KeySteal {
+            key: "x".to_owned(),
+            loser: "service_stop".to_owned(),
+            winner: "service_run".to_owned(),
+            scope: "overview".to_owned(),
             line,
             file: PathBuf::from(file),
         }
@@ -1802,7 +1804,6 @@ mod tests {
                 line: 6,
                 file: PathBuf::from("pool.afkd"),
             },
-            weak_id("hook.afkd", 7),
             ConfigWarning::KeySteal {
                 key: "x".to_owned(),
                 loser: "service_stop".to_owned(),
@@ -1890,7 +1891,7 @@ mod tests {
             )
         };
         let v1_errors = vec![v1_error()];
-        let warnings = vec![weak_id("afkd.conf", 1)];
+        let warnings = vec![key_steal("afkd.conf", 1)];
         let errors = vec![v1_error(), lang_finding()];
         let mut buf = NoColor::new(Vec::new());
         write_findings_card(&mut buf, &card_rows(&errors, &warnings, "afkd.conf")).expect("write");
@@ -1932,7 +1933,7 @@ mod tests {
                 },
             ),
         ];
-        let warnings = vec![weak_id("afkd.conf", 1)];
+        let warnings = vec![key_steal("afkd.conf", 1)];
         let rows = card_rows(&errors, &warnings, "afkd.conf");
         let mut buf = NoColor::new(Vec::new());
         write_findings(&mut buf, &rows, true).expect("write");
@@ -1969,7 +1970,7 @@ mod tests {
                 suggestion: None,
             },
         )];
-        let warnings = vec![weak_id("afkd.conf", 7)];
+        let warnings = vec![key_steal("afkd.conf", 7)];
 
         let mut ansi = Ansi::new(Vec::new());
         write_findings_card(&mut ansi, &card_rows(&errors, &warnings, "afkd.conf")).expect("write");
