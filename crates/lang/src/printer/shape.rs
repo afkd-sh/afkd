@@ -322,6 +322,7 @@ fn expr(e: &mut Expr) {
             expr(agent);
             expr(prompt);
         }
+        ExprKind::Type(t) => ty(t),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Duration { .. }

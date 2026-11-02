@@ -280,6 +280,7 @@ impl<'t> Tree<'t> {
             | ExprKind::SelfRef
             | ExprKind::Name(_)
             | ExprKind::EnumValue(_)
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
         }
     }

@@ -1694,6 +1694,41 @@ daemon.afkd:4:40: error: invalid separator ";;": the separator is one character 
   rows, _ := csv.decode_rows(text, sep=";;")
                                        ^^^^
   hint: write one character, such as ";" or "\t"
+== check/type_argument_is_a_value ==
+daemon.afkd:5:29: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
+  a, _ := json.decode(text, n)
+                            ^
+  hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
+daemon.afkd:6:29: error: prelude function "len" is not a value
+  b, _ := json.decode(text, len)
+                            ^^^
+  hint: call it: len(…)
+daemon.afkd:6:29: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
+  b, _ := json.decode(text, len)
+                            ^^^
+  hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
+daemon.afkd:7:29: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
+  c, _ := json.decode(text, shared.LIMIT)
+                            ^^^^^^^^^^^^
+  hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
+== check/type_is_not_a_value ==
+daemon.afkd:4:14: error: a type is not a value
+  return len(list[Row]?) + len(list[Row?])
+             ^^^^^^^^^^
+  hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes
+daemon.afkd:4:32: error: a type is not a value
+  return len(list[Row]?) + len(list[Row?])
+                               ^^^^^^^^^^
+  hint: only json.decode takes a type, as its second argument: json.decode(text, list[Row])
+== check/decode_not_json_data ==
+daemon.afkd:6:32: error: json.decode reads JSON data, and Row.when is a duration
+  rows, _ := json.decode(text, list[Row])
+                               ^^^^^^^^^
+  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+daemon.afkd:7:29: error: json.decode reads JSON data, not a duration
+  d, _ := json.decode(text, duration)
+                            ^^^^^^^^
+  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/send_to_a_non_agent ==
 daemon.afkd:2:12: error: only an agent or a session can be sent to, found string
   reply := name <- "review — 査読"

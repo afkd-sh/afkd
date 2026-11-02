@@ -15,8 +15,9 @@
 //! - **Every other value of the wrong JSON type** is an error naming where it stands and
 //!   both types: `items[0].id is a number, not a string`.
 //!
-//! A typed agent's reply (§9.3) is read here too, whole, by [`reply`]: the same text
-//! limits, and the same phrasing of where a value falls short.
+//! A typed agent's reply (§9.3) is read here too, whole, by [`reply`], and so is the text
+//! `json.decode` reads as a type (§14.10), by [`decode`]: the same text limits, and the
+//! same phrasing of where a value falls short.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -271,6 +272,37 @@ pub(super) fn reply(text: &str, shape: &ReplyShape) -> Result<Val, String> {
         .map_err(misfit)
 }
 
+/// Where and why a text does not decode into a type (§14.10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Misfit {
+    /// Where the value falls short, in a getter's path syntax: `[1].reason`, or `""` for
+    /// the root and for the text itself.
+    pub(super) path: String,
+    /// Why: `[1].reason is missing, not a string`.
+    pub(super) message: String,
+}
+
+/// `json.decode(text, T)` (§14.10): the whole of `text` read as `shape`, as a typed reply's
+/// value is, with no object around it: all or nothing, an extra key on a struct a misfit,
+/// and a missing or `null` optional `nil`, at the root too. Within the getters' limits.
+pub(super) fn decode(text: &str, shape: &ReplyShape) -> Result<Val, Misfit> {
+    let document = document(text).map_err(|message| Misfit {
+        path: String::new(),
+        message,
+    })?;
+    let mut at = Vec::new();
+    Typed { shape }
+        .decode(Some(&document), &shape.root, &mut at)
+        .map_err(|message| Misfit {
+            path: if at.is_empty() {
+                String::new()
+            } else {
+                shown(&at, &[])
+            },
+            message,
+        })
+}
+
 /// A walk of a reply's value against its shape.
 struct Typed<'s> {
     shape: &'s ReplyShape,
@@ -278,7 +310,8 @@ struct Typed<'s> {
 
 impl Typed<'_> {
     /// `value`, found at `at`, as a value of `shape`; `None` for a member that is missing.
-    /// The recursion follows the document, which [`document`] bounds.
+    /// The recursion follows the document, which [`document`] bounds. On a misfit `at` is
+    /// left at the step where the value falls short.
     fn decode(
         &self,
         value: Option<&Value>,
@@ -1119,6 +1152,222 @@ mod tests {
         for (text, message) in rows {
             assert_eq!(reply(&text, &report()), Err(message), "{text}");
         }
+    }
+
+    /// `shape`'s structs with `root` as the value: what `json.decode(text, T)` reads.
+    fn decoding(root: Shape) -> ReplyShape {
+        ReplyShape {
+            shown: String::new(),
+            root,
+            ..report()
+        }
+    }
+
+    fn misfit(path: &str, message: &str) -> Misfit {
+        Misfit {
+            path: path.to_owned(),
+            message: message.to_owned(),
+        }
+    }
+
+    #[test]
+    fn decode_reads_a_whole_text_into_its_shape() {
+        let file = |path: &str, ok: bool| {
+            map(&[
+                ("path", s(path)),
+                ("score", f(0.25)),
+                ("ok", Val::Bool(ok)),
+                ("lines", map(&[("日本", Val::Int(7))])),
+            ])
+        };
+        let files = r#"[
+          {"path": "src/ünï.rs", "score": 0.25, "ok": false, "lines": {"日本": 7}},
+          {"path": "docs/a \"b\".md\nnext", "score": 0.25, "ok": true, "lines": {"日本": 7}}
+        ]"#;
+        // A struct, a list of structs, a map with unicode keys and an enum.
+        let list = decoding(Shape::List(Box::new(Shape::Struct(1))));
+        assert_eq!(
+            decode(files, &list),
+            Ok(Val::List(vec![
+                file("src/ünï.rs", false),
+                file("docs/a \"b\".md\nnext", true)
+            ]))
+        );
+        let one = decoding(Shape::Struct(1));
+        assert_eq!(
+            decode(
+                r#"{"path":"src/ünï.rs","score":0.25,"ok":false,"lines":{"日本":7}}"#,
+                &one
+            ),
+            Ok(file("src/ünï.rs", false))
+        );
+        let ints = decoding(Shape::Map(Box::new(Shape::Int)));
+        assert_eq!(
+            decode(r#"{"ünï": -9223372036854775808, "": 0, "a.b": 1}"#, &ints),
+            Ok(map(&[
+                ("ünï", Val::Int(i64::MIN)),
+                ("", Val::Int(0)),
+                ("a.b", Val::Int(1))
+            ]))
+        );
+        let level = decoding(Shape::Enum(vec!["low".into(), "high".into()]));
+        assert_eq!(decode(" \"high\"\n", &level), Ok(s("high")));
+        // An optional at the root: `null` is nil, and so is a list's `null` item.
+        let maybe = decoding(Shape::Optional(Box::new(Shape::Struct(1))));
+        assert_eq!(decode("null", &maybe), Ok(Val::Nil));
+        let items = decoding(Shape::List(Box::new(Shape::Optional(Box::new(
+            Shape::String,
+        )))));
+        assert_eq!(
+            decode(r#"["日本", null]"#, &items),
+            Ok(Val::List(vec![s("日本"), Val::Nil]))
+        );
+        // An optional field missing or `null` is nil, and a recursive struct reads to its
+        // leaves.
+        for tree in ["", r#","tree":null"#] {
+            let text = format!(r#"{{"level":"low","files":[],"counts":{{}}{tree}}}"#);
+            let want = map(&[
+                ("level", s("low")),
+                ("files", Val::List(vec![])),
+                ("tree", Val::Nil),
+                ("counts", map(&[])),
+            ]);
+            assert_eq!(
+                decode(&text, &decoding(Shape::Struct(0))),
+                Ok(want),
+                "{text}"
+            );
+        }
+        let tree = decoding(Shape::Struct(2));
+        assert_eq!(
+            decode(
+                r#"{"name":"root","kids":[{"name":"日本","kids":[]}]}"#,
+                &tree
+            ),
+            Ok(map(&[
+                ("name", s("root")),
+                (
+                    "kids",
+                    Val::List(vec![map(&[
+                        ("name", s("日本")),
+                        ("kids", Val::List(vec![]))
+                    ])])
+                ),
+            ]))
+        );
+    }
+
+    #[test]
+    fn decode_says_where_a_text_falls_short() {
+        let file = r#"{"path":"a","score":1,"ok":true,"lines":{}}"#;
+        let list = decoding(Shape::List(Box::new(Shape::Struct(1))));
+        let rows: Vec<(String, Misfit)> = vec![
+            (
+                format!(r#"[{file},{{"score":1,"ok":true,"lines":{{}}}}]"#),
+                misfit("[1].path", "[1].path is missing, not a string"),
+            ),
+            (
+                r#"[{"path":"a","score":1,"ok":true,"lines":{},"size":3}]"#.into(),
+                misfit("[0].size", "[0].size is not a field of Bad_File"),
+            ),
+            (
+                r#"[{"path":null,"score":1,"ok":true,"lines":{}}]"#.into(),
+                misfit("[0].path", "[0].path is null, not a string"),
+            ),
+            (
+                format!(
+                    r#"[{file},{file},{{"path":"c","score":1,"ok":true,"lines":{{"日本":1.5}}}}]"#
+                ),
+                misfit(
+                    r#"[2].lines["日本"]"#,
+                    r#"[2].lines["日本"] is 1.5, not an int"#,
+                ),
+            ),
+            (
+                "null".into(),
+                misfit("", "the document is null, not an array"),
+            ),
+            (
+                r#"{"files":[]}"#.into(),
+                misfit("", "the document is an object, not an array"),
+            ),
+            (
+                "[1, 2".into(),
+                misfit(
+                    "",
+                    "invalid JSON: EOF while parsing a list at line 1 column 5",
+                ),
+            ),
+            (
+                "{\"a\":".into(),
+                misfit(
+                    "",
+                    "invalid JSON: EOF while parsing a value at line 1 column 5",
+                ),
+            ),
+            (
+                "Found two files: src/ünï.rs".into(),
+                misfit("", "invalid JSON: expected value at line 1 column 1"),
+            ),
+        ];
+        for (text, want) in rows {
+            assert_eq!(decode(&text, &list), Err(want), "{text}");
+        }
+        let report = decoding(Shape::Struct(0));
+        assert_eq!(
+            decode(r#"{"level":"huge","files":[],"counts":{}}"#, &report),
+            Err(misfit(
+                "level",
+                r#"level is "huge", not one of "low", "high""#
+            ))
+        );
+        assert_eq!(
+            decode(
+                r#"{"level":"low","files":[],"counts":{},"tree":{"name":"r","kids":[{"name":7,"kids":[]}]}}"#,
+                &report
+            ),
+            Err(misfit(
+                "tree.kids[0].name",
+                "tree.kids[0].name is a number, not a string"
+            ))
+        );
+        // A key the getters' paths quote is quoted in the path too.
+        let ints = decoding(Shape::Map(Box::new(Shape::Int)));
+        assert_eq!(
+            decode(r#"{"a.b":"x"}"#, &ints),
+            Err(misfit(r#"["a.b"]"#, r#"["a.b"] is a string, not an int"#))
+        );
+    }
+
+    #[test]
+    fn decode_keeps_the_limits() {
+        let deep = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let nested = |depth: usize| {
+            let mut shape = Shape::List(Box::new(Shape::Int));
+            for _ in 1..depth {
+                shape = Shape::List(Box::new(shape));
+            }
+            decoding(shape)
+        };
+        assert_eq!(
+            decode(&deep(128), &nested(128)),
+            Ok((1..128).fold(Val::List(vec![]), |inner, _| Val::List(vec![inner])))
+        );
+        assert_eq!(
+            decode(&deep(129), &nested(129)),
+            Err(misfit(
+                "",
+                "invalid JSON: nested deeper than 128 levels at line 1 column 129"
+            ))
+        );
+        assert_eq!(
+            decode(&format!("{}1", " ".repeat(MAX_TEXT)), &nested(1)),
+            Err(misfit(
+                "",
+                "the text is 16777217 bytes, over the 16 MiB limit"
+            ))
+        );
+        assert!(decode(&"[".repeat(1_000_000), &nested(1)).is_err());
     }
 
     #[test]

@@ -1969,7 +1969,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return an error
 
-Some calls return an error value instead: the `fs` calls that can fail, `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv`'s parsers, the `json` getters, `hash.sha256_file`, the `re` calls and the `csv` decoders. It is `nil` when the call worked, and an error with a `message` when it did not.
+Some calls return an error value instead: the `fs` calls that can fail, `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv`'s parsers, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls and the `csv` decoders. It is `nil` when the call worked, and an error with a `message` when it did not.
 
 <!-- validate: steps -->
 ```afkd
@@ -2015,6 +2015,7 @@ for id in ids {
 
 - `"items[].id"` reads the `id` of every item of `items`, in order. A path that reaches nothing gives `[]` and no error, so an answer with no rows sends nothing.
 - `err` is set when the answer cannot be read as asked: text that is not JSON, or an item whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. The single getters, such as `json.string`, give `nil` for a value that is not there.
+- To read each row whole rather than field by field, declare its struct and decode the answer into a list of it: `rows, err := json.decode(page.stdout, list[Row])`. The error's `path` says where the answer falls short of the type, as in `[1].id`.
 
 Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
 

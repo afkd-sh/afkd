@@ -482,6 +482,7 @@ qualified_name = identifier [ '.' identifier ]
 - A std or vendor type is written under the name the file imports its package as, so a file that writes `core.Run` imports `"core"`.
 - There is no subtyping between any two types, and nothing converts implicitly.
 - A claude or codex agent, session or reply type names its reply's type after an arrow, `claude.Agent -> list[Bad_File]` (§2.8). A `?` after it is the reply type's, so an optional one is written `(claude.Agent -> list[Bad_File])?`.
+- A type is written as a parameter's, a return's, a field's or a local's type, and as the one argument that takes a type, `json.decode`'s second: `json.decode(text, list[Row])` (§3.7, §14.10).
 
 **Errors**
 
@@ -897,7 +898,7 @@ A call that can fail returns its failure as a value: its package's error type, `
 | `daemon.Error` | `message`, `service` | every `daemon.*` call |
 | `time.Error` | `message` | `time.parse`, beside its time |
 | `strconv.Error` | `message` | `strconv.parse_int` and `strconv.parse_float`, beside the number |
-| `json.Error` | `message`, `path` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints`, beside the value |
+| `json.Error` | `message`, `path` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode`, beside the value |
 | `hash.Error` | `message`, `path` | `hash.sha256_file`, beside its digest |
 | `re.Error` | `message` | `re.match`, `re.find_all` and `re.replace`, beside their answer |
 | `csv.Error` | `message`, `line`, `column` | `csv.decode` and `csv.decode_rows`, beside their rows |
@@ -1245,15 +1246,16 @@ first_check :: proc(checks: list[string]) -> string {
 ```text
 call = postfix '(' [ args ] ')'
 args = arg { ',' arg } [ ',' ]
-arg  = expr | identifier '=' expr
+arg  = [ identifier '=' ] ( expr | type )
 ```
 
 - Procs, values of a proc type, the prelude's functions, the std packages' functions and plugins' actions are callable. Agents are sent to with `<-` (§7.3), never called.
 - Arguments bind positionally, in order. A parameter declared with `~` is named-only, and is always passed as `name=value`: `sh("make", timeout=5m)`. A named argument follows every positional one.
+- **A type argument.** One call takes a type as an argument: `json.decode(text, T)`, whose `T` is written as §2.1 writes a type, `Row`, `list[Row]`, `map[int]`, `list[Row?]` or `shared.Repo` (§14.10). It is positional, as every std parameter without `~` is. Tokens that read as a type to the argument's end and not as an expression, such as `list[Row?]` and `Row?`, are a type wherever they stand, and only `json.decode`'s second argument takes one. A name, a `list[…]` or `map[…]` of one, or one in parentheses reads as both, and there it is read by what each name names: a primitive type word, a struct, enum or schema, a std or plugin type, or a name that names nothing is a type, the last an unknown one; a local, a parameter, `run`, a constant, a proc, a function, a package or a namespace is a value. So `json.decode(text, int)` decodes an int, and `json.decode(text, n)` is an error. `afkd fmt` prints a type argument as the type it is.
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
 - A call is an expression. A call that returns nothing stands only as a statement.
-- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters, `hash.sha256_file`, the `re` calls `re.match`, `re.find_all` and `re.replace`, and the `csv` decoders `csv.decode` and `csv.decode_rows`, are such calls.
+- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters and `json.decode`, `hash.sha256_file`, the `re` calls `re.match`, `re.find_all` and `re.replace`, and the `csv` decoders `csv.decode` and `csv.decode_rows`, are such calls.
 - A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose value is never used is a warning (§4.2).
 
 <!-- validate: decl -->
@@ -1291,7 +1293,9 @@ nightly :: proc() {
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `agent "<name>" is sent to, not called`. Hint: `send it a prompt: critic <- prompt`.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
-- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `items, err := json.strings(…)`, `digest, err := hash.sha256_file(…)`, `matched, err := re.match(…)` or `rows, err := csv.decode(…)`.
+- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `items, err := json.strings(…)`, `value, err := json.decode(…)`, `digest, err := hash.sha256_file(…)`, `matched, err := re.match(…)` or `rows, err := csv.decode(…)`.
+- `json.decode's second argument is a type, as in json.decode(text, list[Row])`, for a value there, the callee written as the file calls it, `j.decode` under `import "core:json" as j`. It stands beside the value's own error where it has one, such as `prelude function "len" is not a value`. Hint: `write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?`.
+- `a type is not a value`, for a type where a value goes, as in `len(list[int]?)`. Hint: `only json.decode takes a type, as its second argument: json.decode(text, list[Row])`, and for a `T?` ``?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes``.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
 - `plugin kanban has no action "<name>"`. Hint: `its actions are add_label, add_member, comment or move_to`, or the nearest.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`, for a function read without a call. Hint: `call it: sh(…)`.
@@ -1817,7 +1821,7 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, the `re` calls their answer and a `re.Error?`, and the `csv` decoders their rows and a `csv.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
+**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and `json.decode` the value it decodes, each with a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, the `re` calls their answer and a `re.Error?`, and the `csv` decoders their rows and a `csv.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
 
 <!-- validate: steps -->
 ```afkd
@@ -3869,7 +3873,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.get_capacity`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
 | `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Error` | §14.8 |
 | `import "core:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
-| `import "core:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.Error` | §14.10 |
+| `import "core:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.decode`, `json.Error` | §14.10 |
 | `import "core:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
 | `import "core:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
 | `import "core:hash"` | `hash` | `hash.sha256`, `hash.sha256_file`, `hash.Error` | §14.13 |
@@ -4738,6 +4742,7 @@ $ echo #{n} #{ratio}
 | `json.bool(text: string, path: string) -> (bool?, json.Error?)` | the same for a `bool` |
 | `json.strings(text: string, path: string) -> (list[string], json.Error?)` | the strings `path` reaches, in document order, and `nil`; or `[]` and why they cannot be read |
 | `json.ints(text: string, path: string) -> (list[int], json.Error?)` | the same for `int`s |
+| `json.decode(text: string, T) -> (T?, json.Error?)` | the whole of `text` as a value of type `T`, and `nil`; or `nil` and where it falls short of `T` |
 
 - **Parsed on every call.** `text` is one JSON value (RFC 8259) with only whitespace around it. Each call parses it again, and nothing is kept between calls. Where an object repeats a key, the last one wins.
 - **Paths.** `.` separates keys, `[n]` is an array's item from 0, and `[]` is every item of an array. A key holding `.`, `[` or `]` is written `["a.b"]`, whose only escapes are `\"` and `\\`. `""` is the whole document. A bare key holds any other character, spaces and unicode included.
@@ -4749,6 +4754,17 @@ $ echo #{n} #{ratio}
 - **Limits.** Text over 16 MiB (16 777 216 bytes), or nested deeper than 128 arrays and objects, is an error, never a crash.
 - **The error's `message`** says what went wrong, and its `path` is the path as the call was given it. Beside it a single getter's value is `nil` and a list getter's `[]`.
 - Each returns two values, so it stands only where several may: destructured, or under `_ =`. None has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13).
+
+**Decoding.** `json.decode(text, T)` reads the whole of `text` as a value of `T`, so a loop over an array of objects reads each row whole rather than each field by its own path.
+
+- **`T` is a type**, written as §2.1 writes one, as the call's second argument (§3.7): `Row`, `list[Row]`, `map[int]`, `list[Row?]`, `shared.Repo`. A value there is an error.
+- **`T` is JSON data**, the set a typed reply takes (§7.4): `string`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, a struct holding a list of itself included. Anything else is a load error. A schema (§5.4) is a settings type, so it is not one.
+- **The value is a `T?`**, `nil` beside an error. For a `T` that is optional already it stays `T?`, never `T??`.
+- **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct holds each of its fields and no other key. A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, as `json.int` reads it, and an enum is a string that names one of its members.
+- **A root `null`** is `nil` with no error when `T` is optional, and an error otherwise.
+- **The getters' limits hold**: 16 MiB of text and 128 levels of nesting.
+- **The error's `path`** is where the value fell short, in the getters' path syntax: `[1].reason`, `items[0].id`, `[0]["日本"]` for a map's key, and `""` for the root and for text that is not JSON or is over a limit. Its **`message`** says why, as a typed reply's misfit does without its lead: `[1].reason is missing, not a string`, `[0].size is not a field of Row`, `invalid JSON: EOF while parsing a value at line 1 column 5`.
+- A call opens no node in the run tree.
 
 Over the text `t` of `{"items":[{"id":"6ac7…","seats":5},{"id":"b2","seats":null}],"total":690,"a.b":true}`:
 
@@ -4768,6 +4784,21 @@ Over the text `t` of `{"items":[{"id":"6ac7…","seats":5},{"id":"b2","seats":nu
 | `json.string(t, "a..b")` | `nil` | `invalid path "a..b" at character 3: a key is empty` |
 | `json.string("{\"a\":", "a")` | `nil` | `invalid JSON: EOF while parsing a value at line 1 column 5` |
 
+With `Level :: enum { low, high }` and `Row :: struct { name: string, level: Level, seats: int? }`, over the text `r` of `[{"name":"Kia — 日本","level":"high","seats":5},{"name":"VW","level":"low","seats":null}]`, each error written as its `path`, then its `message`:
+
+| Call | Value | Error |
+| --- | --- | --- |
+| `json.decode(r, list[Row])` | `[ Row{ name: "Kia — 日本", level: .high, seats: 5 }, Row{ name: "VW", level: .low, seats: nil } ]` | `nil` |
+| `json.decode(r, list[map[string]])` | `nil` | `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
+| `json.decode("null", Row?)` | `nil` | `nil` |
+| `json.decode("null", Row)` | `nil` | `""`: `the document is null, not an object` |
+| `json.decode("{\"name\":\"a\",\"level\":\"low\"}", Row)` | `Row{ name: "a", level: .low, seats: nil }` | `nil` |
+| `json.decode("{\"name\":\"a\",\"level\":\"low\",\"size\":3}", Row)` | `nil` | `size`: `size is not a field of Row` |
+| `json.decode("[{\"level\":\"low\"}]", list[Row])` | `nil` | `[0].name`: `[0].name is missing, not a string` |
+| `json.decode("[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5}]", list[Row])` | `nil` | `[0].seats`: `[0].seats is 1.5, not an int` |
+| `json.decode("\"urgent\"", Level)` | `nil` | `""`: `the document is "urgent", not one of "low", "high"` |
+| `json.decode("[1, 2", list[int])` | `nil` | `""`: `invalid JSON: EOF while parsing a list at line 1 column 5` |
+
 <!-- validate: steps -->
 ```afkd
 page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
@@ -4782,14 +4813,49 @@ note, _ := json.string(page.stdout, "meta.note")
 $ echo #{note ?? "no note — 日本"}
 ```
 
+A row read whole, its optional seats `nil` where the answer leaves them out:
+
+```afkd
+import "core"
+import "core:json"
+import "service:manual"
+import "vendor:claude"
+
+Level :: enum { low, high }
+
+Row :: struct { id: string, title: string, level: Level, seats: int?, labels: map[string] }
+
+researcher :: agent(claude) { }
+
+catalog :: service(manual) {
+  on_run proc(run: core.Run) {
+    page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
+    if page.error != nil { fail("catalog: #{page.error.message}") }
+    rows, err := json.decode(page.stdout, list[Row])
+    if err != nil { fail("catalog: #{err.path}: #{err.message}") }
+    for row in rows ?? [ ] {
+      if row.level == .high {
+        reply := researcher <- "Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats."
+        if reply.error != nil { fail("researcher: #{reply.error.message}") }
+      }
+    }
+  }
+}
+```
+
 **Errors**
 
-- `json.string returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: value, err := json.string(…)`, and for a list getter `items, err := json.strings(…)`.
+- `json.string returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: value, err := json.string(…)`, for a list getter `items, err := json.strings(…)`, and for `json.decode` `value, err := json.decode(…)`.
 - `?? cannot read the error json.int returns`. Hint: `destructure it and check the error: value, err := json.int(…), then if err != nil { value = 0 }`.
 - `== nil cannot read the error json.bool returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := json.bool(…), then if err != nil { … }`.
 - `json.Error has no field "<field>"`. Hint: `its fields are message and path`.
-- `std namespace json has no member "<name>"`. Hint: `its members are string, int, float, bool, strings and ints`.
+- `std namespace json has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `json.decod`, or else `its members are string, int, float, bool, strings, ints and decode`.
 - `json is not imported in this file` (§12.5).
+- `json.decode reads JSON data, not a duration`, and for a struct's field `json.decode reads JSON data, and Row.when is a duration`, at the type. Hint: `declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them`.
+- `json.decode's second argument is a type, as in json.decode(text, list[Row])`, for a value there (§3.7). Hint: `write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?`.
+- `missing argument T of json.decode`, for `json.decode(text)`.
+- `unknown type "Rwo"`, for a type argument that names nothing. Hint: `did you mean "Row"?`, as for any written type (§2.1).
+- `T is positional`, for `json.decode(text, T=list[Row])`. Hint: `pass it without the name: list[Row]`.
 
 ### 14.11 `io`
 
@@ -5103,7 +5169,7 @@ main :: proc(args: list[string]) {
 - `expected string, found int`, for `column: string = err.column`. Hint: `interpolate it: "#{err.column}"`.
 - `std namespace csv has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `csv.decod`, or else `its members are decode, decode_rows and encode`.
 - `csv.decode is a function`, for `csv.decode` read without a call. Hint: `call it: csv.decode(…)`.
-- `unknown name "decode"`, for a bare `decode(…)`. Hint: `did you mean "csv.decode()"?`, with the file's `as` name for `core:csv`. A bare `decode_rows` or `encode` reads the same, its hint naming it.
+- `unknown name "decode"`, for a bare `decode(…)`. Hint: `did you mean "csv.decode()"?`, with the file's `as` name for `core:csv`, or `did you mean "json.decode()" or "csv.decode()"?` in a file that imports neither `core:csv` nor `core:json`. A bare `decode_rows` or `encode` reads the same, its hint naming it.
 - `csv is not imported in this file` (§12.5).
 - The call's error, a `csv.Error` whose `message` starts with where: `line 3, column 7: a quoted field is not closed`, at the opening quote; `line 2, column 3: a stray " in an unquoted field; quote the whole field and write "" for each "`; `line 2, column 4: a stray " in a quoted field; write "" for a " inside it`, for a closing quote followed by anything but the separator, a line break or the end; `line 4, column 1: the row has 2 fields, where the first row has 3`; and, from `csv.decode` only, `line 1, column 5: header field 2 is empty` and `line 1, column 9: header field 3 repeats "id" from line 1, column 1`. A text over 16 MiB is `the text is <n> bytes, over the 16 MiB limit`, at line 1, column 1.
 - Fails the run: `csv.decode: invalid separator ";;": the separator is one character other than a quote or a line break`, for a separator made at run time, and the same for `csv.decode_rows` and `csv.encode`.
@@ -5469,7 +5535,7 @@ Each run records a tree of what it did, one node per:
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines.
-- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters and `json.decode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 
 ```text

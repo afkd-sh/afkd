@@ -846,6 +846,9 @@ pub enum ExprKind {
     /// A `$` command as a value (lang-v2 §7.11): the whole right side of a `:=`, `=`
     /// or `return`; a `core.Process_Result`.
     Shell(StrLit),
+    /// A type written as a call's argument where it is not also an expression (lang-v2
+    /// §3.7): `list[Row?]`.
+    Type(Box<Type>),
     /// Stands in for what could not be parsed; the error is already reported.
     Error,
 }

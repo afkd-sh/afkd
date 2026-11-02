@@ -1,0 +1,14 @@
+// case: fail
+// spec: 14.10, 16.3
+// A plugin's member passed for json.decode's type is read by the plugin's manifest: an
+// action is a value, a handle type is a type that is not JSON data, and a name the
+// manifest does not declare is its undeclared handle type.
+import "core:json"
+import "@test/kanban"
+
+main :: proc(args: list[string]) {
+  t := args[0]
+  _ = json.decode(t, kanban.move_to) // error: kanban.move_to is an action of plugin kanban, not a value // hint: call it: kanban.move_to(…) // error: json.decode's second argument is a type, as in json.decode(text, list[Row])
+  _ = json.decode(t, kanban.Card) // error: json.decode reads JSON data, not a kanban.Card
+  _ = json.decode(t, kanban.Crad) // error: plugin kanban has no handle type "Crad" // hint: did you mean "kanban.Card"?
+}

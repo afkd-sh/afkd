@@ -5671,6 +5671,135 @@ fn the_json_example_loops_over_the_ids() {
     }
 }
 
+/// The §14.10 `json.decode` example, run with `catalog` as the `sh` call's answer.
+fn json_decode_example(catalog: &str) -> Harness {
+    let h = Harness::case(include_str!(
+        "../../../lang/tests/conformance/calls/json_decode_spec_example.afkd"
+    ));
+    h.commands.push_shell(ShellOutcome {
+        stdout: catalog.into(),
+        ..ShellOutcome::ok()
+    });
+    h
+}
+
+#[test]
+fn the_json_decode_example_sends_each_high_row() {
+    // One send per row of a high level, in the answer's order, its optional seats read as 0
+    // where the answer leaves them out or writes null.
+    let h = json_decode_example(
+        r#"[
+  { "id": "6ac7…", "title": "Kia Ceed — 日本 ✓", "level": "high", "seats": 5, "labels": {} },
+  { "id": "b2", "title": "VW \"ID.3\"", "level": "low", "labels": { "fuel": "el" } },
+  { "id": "c3", "title": "line one\nline two", "level": "high", "seats": null, "labels": {} }
+]"#,
+    );
+    for _ in 0..2 {
+        h.worker.push(finished(Some(1), None, "row filled ✓", None));
+    }
+    let body = Harness::slot(h.service("catalog").on_trigger.as_ref());
+    assert_eq!(h.run_body(&h.commands, &body, &h.ctx()), Signal::Proceed);
+    let prompts: Vec<String> = h.worker.tasks().into_iter().map(|t| t.prompt).collect();
+    assert_eq!(
+        prompts,
+        [
+            "Fill row 6ac7…, Kia Ceed — 日本 ✓: 5 seats.",
+            "Fill row c3, line one\nline two: 0 seats."
+        ]
+    );
+
+    // An answer that falls short of the rows fails the run before any send, naming where.
+    for (answer, reason) in [
+        (
+            "<html>502 Bad Gateway</html>",
+            "catalog: : invalid JSON: expected value at line 1 column 1",
+        ),
+        (
+            r#"[{"id":"a","title":"t","level":"high","labels":{}},{"id":"b","level":"low","labels":{}}]"#,
+            "catalog: [1].title: [1].title is missing, not a string",
+        ),
+        (
+            r#"[{"id":"a","title":"t","level":"urgent","labels":{}}]"#,
+            r#"catalog: [0].level: [0].level is "urgent", not one of "low", "high""#,
+        ),
+        (
+            r#"{"items":[]}"#,
+            "catalog: : the document is an object, not an array",
+        ),
+    ] {
+        let h = json_decode_example(answer);
+        let body = Harness::slot(h.service("catalog").on_trigger.as_ref());
+        assert_eq!(
+            h.run_body(&h.commands, &body, &h.ctx()),
+            h.fault("if err != nil", reason)
+        );
+        assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
+    }
+}
+
+const SHOW_DECODED: &str = r##"
+Level :: enum { low, high }
+Seat_Row :: struct { name: string, level: Level, seats: int?, tags: map[int] }
+
+show_rows :: proc(text: string) -> string {
+  rows, err := json.decode(text, list[Seat_Row])
+  if err != nil { return "#{rows == nil} <#{err.path}> #{err.message}" }
+  out := "#{len(rows ?? [])}:"
+  for row in rows ?? [] {
+    out = out + " [" + row.name + "|#{row.level}|#{row.seats ?? -1}|#{len(row.tags)}]"
+  }
+  return out
+}
+"##;
+
+#[test]
+fn json_decode_gives_a_value_and_an_error() {
+    // The value and `nil`, or `nil` and a `json.Error` whose `path` says where the text falls
+    // short and whose `message` says why; the run goes on past it (§14.10). The walk's rules
+    // are `json.rs`'s tables; here is how the language binds the two values, over text only a
+    // process hands a run.
+    let h = Harness::new(
+        r#"good := sh("cat rows.json").stdout
+$ echo #{show_rows(good)}
+bad := sh("cat bad.json").stdout
+$ echo #{show_rows(bad)} #{show_rows("null")} #{show_rows("[")}"#,
+        SHOW_DECODED,
+    );
+    h.commands.push_shell(ShellOutcome {
+        stdout:
+            "[{\"name\":\"Kia — 日本 ✓\",\"level\":\"high\",\"seats\":5,\"tags\":{\"日本\":1}},\n\
+                 {\"name\":\"VW\",\"level\":\"low\",\"tags\":{}}]\n"
+                .into(),
+        ..ShellOutcome::ok()
+    });
+    h.commands.push_shell(ShellOutcome {
+        stdout: "[{\"name\":\"a\",\"level\":\"low\",\"tags\":{}},{\"level\":\"low\",\"tags\":{}}]"
+            .into(),
+        ..ShellOutcome::ok()
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '2: [Kia — 日本 ✓|high|5|1] [VW|low|-1|0]'",
+            "echo 'true <[1].name> [1].name is missing, not a string' \
+             'true <> the document is null, not an array' \
+             'true <> invalid JSON: EOF while parsing a list at line 1 column 1'",
+        ]
+    );
+    let kinds: Vec<NodeKind> = h
+        .opened()
+        .into_iter()
+        .map(|(.., kind, _)| kind)
+        .filter(|kind| *kind != NodeKind::Workflow)
+        .collect();
+    assert_eq!(
+        kinds,
+        [NodeKind::Cmd; 4],
+        "a json.decode call opens no node of its own"
+    );
+}
+
 #[test]
 fn self_passed_to_a_proc_is_the_running_service() {
     // The run case checks the service passes; the slot running for another service

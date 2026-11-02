@@ -1,14 +1,19 @@
 //! The checker's half of an agent's reply type (lang-v2 §9.3): the `-> T` of
 //! `agent(kind) -> T` names JSON data, on a kind whose CLI takes a schema, and its shape
 //! is what the IR hands the engine to decode a reply with. The `-> T` of a written agent,
-//! session or reply type, `claude.Agent -> T`, is judged here too.
+//! session or reply type, `claude.Agent -> T`, is judged here too, and so is the type
+//! `json.decode(text, T)` reads its text as (§14.10), whose shape is a reply's.
 
-use super::{key, Checker};
-use crate::ast::{self, Definition, QName};
+use super::{key, worker_types, Checker, PluginOf, Scope, VALUE};
+use crate::ast::{self, Arg, Definition, Expr, QName};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
 use crate::reply::{ReplyShape, ReplyStruct, Shape};
+use crate::resolve::TypeArg;
 use crate::types::{with_article as a, AgentKind, Type};
+
+/// How a reply's error names what must be JSON data.
+const REPLY_LEAD: &str = "a reply is";
 
 /// Why a reply type has no shape.
 enum Misfit {
@@ -75,7 +80,102 @@ impl<'a> Checker<'a> {
                 };
                 self.agent_replies.insert((file, decl.name.span), shape);
             }
-            Err(Misfit::Data(at)) => self.push(file, not_data(ret.span, at, &ty)),
+            Err(Misfit::Data(at)) => self.push(file, not_data(REPLY_LEAD, ret.span, at, &ty)),
+            Err(Misfit::Unknown) => {}
+        }
+    }
+
+    /// The type `arg`, passed for a type parameter of the call written `shown` (§3.7),
+    /// names, as the resolver read it; `Unknown` for a value, which is reported, and for a
+    /// failed import, which is reported already.
+    pub(super) fn type_argument(&mut self, sc: &mut Scope<'a>, arg: &'a Arg, shown: &str) -> Type {
+        let read = self.resolved.type_args.get(&(sc.file, arg.value.span));
+        match read {
+            Some(TypeArg::Type(ty)) if !self.plugin_member_value(sc.file, ty) => {
+                // A fault inside the type is the one to fix first, so the whole type is
+                // judged only once nothing in it is reported.
+                let before = self.diags.len();
+                self.written_type_faults(sc.file, ty);
+                if self.diags.len() > before {
+                    return Type::Unknown;
+                }
+                return self.written_type(sc.file, ty);
+            }
+            Some(_) => {
+                self.expr(sc, &arg.value, None, VALUE);
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        arg.value.span,
+                        format!(
+                            "{shown}'s second argument is a type, as in {shown}(text, list[Row])"
+                        ),
+                    )
+                    .hint(
+                        "write a type, as a parameter's is written: string, Row, list[Row], \
+                         map[int] or Row?",
+                    ),
+                );
+            }
+            None => {
+                self.expr(sc, &arg.value, None, VALUE);
+            }
+        }
+        Type::Unknown
+    }
+
+    /// Whether `ty`, written in `file`, is a member of a provider plugin that its manifest
+    /// declares as an action, withable, trigger kind or worker kind, and not as a type: a
+    /// value, which the resolver cannot tell without the manifest.
+    fn plugin_member_value(&self, file: FileId, ty: &ast::Type) -> bool {
+        let ast::TypeKind::Named(QName { segments, .. }) = &ty.kind else {
+            return false;
+        };
+        let [plugin, member] = segments.as_slice() else {
+            return false;
+        };
+        let Some(PluginOf {
+            install, schema, ..
+        }) = self.plugin_of(file, &plugin.name)
+        else {
+            return false;
+        };
+        let name = &member.name;
+        let typed = name == "Error"
+            || schema.handles.contains_key(name)
+            || worker_types(install, schema).iter().any(|(n, _)| n == name);
+        let valued = schema.actions.contains_key(name)
+            || schema.withables.contains_key(name)
+            || schema.triggers.contains_key(name)
+            || schema.workers.contains_key(name);
+        valued && !typed
+    }
+
+    /// Checks `ty`, the type the call written `shown`, its callee at `callee` of `file`,
+    /// decodes into (§14.10): JSON data, as a reply's type is, whose shape is kept for the
+    /// IR by the callee. A misfit is reported at `arg`, the type's argument.
+    pub(super) fn decode_target(
+        &mut self,
+        file: FileId,
+        callee: Span,
+        arg: &Expr,
+        shown: &str,
+        ty: &Type,
+    ) {
+        let mut structs = Vec::new();
+        match self.shape(ty, &mut structs) {
+            Ok(root) => {
+                let shape = ReplyShape {
+                    shown: ty.to_string(),
+                    root,
+                    structs: structs.into_iter().map(|(_, s)| s).collect(),
+                };
+                self.decode_shapes.insert((file, callee), shape);
+            }
+            Err(Misfit::Data(at)) => {
+                let lead = format!("{shown} reads");
+                self.push(file, not_data(&lead, arg.span, at, ty));
+            }
             Err(Misfit::Unknown) => {}
         }
     }
@@ -119,7 +219,7 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 if let Err(Misfit::Data(at)) = self.shape(&ty, &mut Vec::new()) {
-                    self.push(file, not_data(reply.span, at, &ty));
+                    self.push(file, not_data(REPLY_LEAD, reply.span, at, &ty));
                 }
                 return;
             }
@@ -193,12 +293,13 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The error for reply type `ty`, at `span`, that is not JSON data: the struct field `at`
-/// names and its type, or the whole type.
-fn not_data(span: Span, at: Option<(String, Type)>, ty: &Type) -> Diagnostic {
+/// The error for type `ty`, at `span`, that is not JSON data where `lead` says it must be,
+/// `a reply is` or `json.decode reads`: the struct field `at` names and its type, or the
+/// whole type.
+fn not_data(lead: &str, span: Span, at: Option<(String, Type)>, ty: &Type) -> Diagnostic {
     let message = match at {
-        Some((at, ty)) => format!("a reply is JSON data, and {at} is {}", a(&ty)),
-        None => format!("a reply is JSON data, not {}", a(ty)),
+        Some((at, ty)) => format!("{lead} JSON data, and {at} is {}", a(&ty)),
+        None => format!("{lead} JSON data, not {}", a(ty)),
     };
     Diagnostic::error(span, message).hint(
         "declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them",

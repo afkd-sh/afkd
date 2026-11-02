@@ -136,7 +136,8 @@ fn section<'a>(
 /// A function's signature as the reference writes it:
 /// `fs.read_file(path: string) -> (string, fs.Error?)`. A function that returns nothing, or
 /// never returns, writes no arrow; one whose type is taken from its collection writes
-/// `list[T]`, and one that returns the number it was given writes `int or float`.
+/// `list[T]`, one that returns the number it was given writes `int or float`, and one that
+/// returns a value of the type it was given writes `T?`.
 fn written(f: &StdFn) -> String {
     let params: Vec<String> = f.params.iter().map(written_param).collect();
     let mut text = format!("{}({})", qualified(f), params.join(", "));
@@ -147,6 +148,9 @@ fn written(f: &StdFn) -> String {
     match f.signature().rets.as_slice() {
         [] | [Type::Never] => {}
         _ if f.returns_its_number() => text.push_str(" -> int or float"),
+        [_, error] if f.takes_a_type() => {
+            let _ = write!(text, " -> (T?, {error})");
+        }
         rets => {
             let _ = write!(text, " -> {}", show_types(rets));
         }
@@ -278,6 +282,10 @@ mod tests {
         assert_eq!(
             written_as(Some("json"), "strings"),
             "json.strings(text: string, path: string) -> (list[string], json.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("json"), "decode"),
+            "json.decode(text: string, T) -> (T?, json.Error?)"
         );
         assert_eq!(
             written_as(Some("claude"), SESSION_OPEN),

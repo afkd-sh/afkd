@@ -64,6 +64,9 @@ pub struct Checked {
     /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
     /// name: what the IR builder hands the engine to decode a reply with.
     pub(crate) agent_replies: HashMap<(FileId, Span), ReplyShape>,
+    /// The shape of the type each `json.decode` call names (§14.10), by the callee's file
+    /// and span: what the IR builder hands the engine to decode the text with.
+    pub(crate) decode_shapes: HashMap<(FileId, Span), ReplyShape>,
 }
 
 /// What [`check`] needs besides the program.
@@ -234,6 +237,8 @@ struct Checker<'a> {
     float_sums: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
+    /// The shape of the type each `json.decode` call names, by the callee's file and span.
+    decode_shapes: HashMap<(FileId, Span), ReplyShape>,
     edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
@@ -613,6 +618,7 @@ impl<'a> Checker<'a> {
             value_calls: HashSet::new(),
             float_sums: HashSet::new(),
             agent_replies: HashMap::new(),
+            decode_shapes: HashMap::new(),
             edges: Vec::new(),
             slots: Vec::new(),
             calls: Vec::new(),
@@ -2930,6 +2936,23 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Send { agent, prompt } => self.send(sc, expr, agent, prompt),
+            ExprKind::Type(ty) => {
+                let hint = match ty.kind {
+                    ast::TypeKind::Optional(_) => {
+                        "?? gives a fallback for nil; `T?` is an optional type, which only \
+                         json.decode's second argument takes"
+                    }
+                    _ => {
+                        "only json.decode takes a type, as its second argument: \
+                         json.decode(text, list[Row])"
+                    }
+                };
+                self.push(
+                    sc.file,
+                    Diagnostic::error(expr.span, "a type is not a value").hint(hint),
+                );
+                Type::Unknown
+            }
             ExprKind::Error => Type::Unknown,
         }
     }
@@ -4690,8 +4713,19 @@ impl<'a> Checker<'a> {
                 rets = vec![ty];
             }
         }
-        // A session replies with the type the agent it is opened on replies with (§9.5).
-        if let [Type::Session(_, open)] = rets.as_mut_slice() {
+        // `json.decode` gives a value of the type it is passed, or nil (§14.10).
+        if std.is_some_and(StdFn::takes_a_type) {
+            let target = bound.follows.unwrap_or(Type::Unknown);
+            let at = sig
+                .params
+                .iter()
+                .position(|p| matches!(p.ty, ParamTy::Type));
+            if let Some(arg) = at.and_then(|i| bound.args[i]) {
+                self.decode_target(sc.file, callee.span, &arg.value, shown, &target);
+            }
+            rets[0] = Type::optional(target);
+        } else if let [Type::Session(_, open)] = rets.as_mut_slice() {
+            // A session replies with the type the agent it is opened on replies with (§9.5).
             if let Some(reply) = bound.follows {
                 **open = reply;
             }
@@ -5481,6 +5515,7 @@ impl<'a> Checker<'a> {
                 }
                 ParamTy::Key => self.map_key(sc, &arg.value),
                 ParamTy::Command => self.command(sc, &arg.value, param, shown, pos),
+                ParamTy::Type => follows = Some(self.type_argument(sc, arg, shown)),
                 ParamTy::AnyList if has_item && is_empty_literal(&arg.value) => {
                     deferred = Some(arg);
                 }
@@ -6003,6 +6038,7 @@ impl<'a> Checker<'a> {
             value_calls: self.value_calls,
             float_sums: self.float_sums,
             agent_replies: self.agent_replies,
+            decode_shapes: self.decode_shapes,
         }
     }
 }

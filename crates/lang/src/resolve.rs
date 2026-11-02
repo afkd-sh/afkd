@@ -23,7 +23,7 @@ use crate::package::{
     is_main, leaf, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin,
     PluginShape, Program, MAIN,
 };
-use crate::parser::{ITEM_TYPES, PRIMITIVE_TYPES};
+use crate::parser::{self, ITEM_TYPES, PRIMITIVE_TYPES};
 use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
@@ -160,6 +160,18 @@ pub struct Resolved<'p> {
     /// What the constants read in all (§4.1), which code's and settings' reads count on
     /// from.
     pub(crate) reads: ReadBudget,
+    /// What each type argument's value is read as (§3.7), by file and the value's span.
+    pub(crate) type_args: HashMap<(FileId, Span), TypeArg>,
+}
+
+/// What a type argument (§3.7), `json.decode`'s `T`, is read as.
+#[derive(Debug)]
+pub(crate) enum TypeArg {
+    /// A type: written as one, `list[Row?]`, or an expression that spells one and names
+    /// nothing but types, `list[Row]`.
+    Type(ast::Type),
+    /// A value, which the checker reports where a type goes.
+    Value,
 }
 
 /// Every local definition (§4.4), and where each is used: what the checker and the IR
@@ -387,6 +399,15 @@ pub(crate) enum TypeUse {
     Literal,
     /// The schema an instance fills in, `name :: Target { … }` (§5.11): only a schema.
     Instance,
+    /// A type argument (§3.7): what is not JSON data the checker reports.
+    Argument,
+}
+
+/// What a type argument's expression, or one name in it, is read as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArgKind {
+    Type,
+    Value,
 }
 
 /// A local, parameter or loop variable in the code walk.
@@ -543,6 +564,8 @@ pub(crate) struct Resolver<'p, 'o> {
     captured: HashSet<(FileId, usize)>,
     /// The locals set aside by the local definitions being walked, innermost last.
     hidden: Vec<Hidden<'p>>,
+    /// What each type argument's value is read as, by file and the value's span.
+    type_args: HashMap<(FileId, Span), TypeArg>,
 }
 
 impl<'p, 'o> Resolver<'p, 'o> {
@@ -571,6 +594,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             uses: HashMap::new(),
             captured: HashSet::new(),
             hidden: Vec::new(),
+            type_args: HashMap::new(),
         }
     }
 
@@ -1484,7 +1508,7 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    fn walk_type(&mut self, file: FileId, ty: &'p ast::Type, used: TypeUse) {
+    fn walk_type(&mut self, file: FileId, ty: &ast::Type, used: TypeUse) {
         match &ty.kind {
             TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => {
                 self.walk_type(file, item, used);
@@ -1616,8 +1640,8 @@ impl<'p> Resolver<'p, '_> {
                 let message = match used {
                     TypeUse::Signature => format!("{written} cannot be a parameter or return type"),
                     TypeUse::Field => format!("{written} cannot be a struct field's type"),
-                    // Building one is the checker's to report.
-                    TypeUse::Literal | TypeUse::Instance => return,
+                    // Building one, or decoding one, is the checker's to report.
+                    TypeUse::Literal | TypeUse::Instance | TypeUse::Argument => return,
                 };
                 self.push(
                     file,
@@ -2055,6 +2079,8 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Bool(_)
             | ExprKind::Nil
             | ExprKind::EnumValue(_)
+            // A type where a value goes is the checker's to report.
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::SelfRef => match w.at {
                 In::Slot | In::Bare => {}
@@ -2116,7 +2142,19 @@ impl<'p> Resolver<'p, '_> {
                 } else {
                     self.walk_expr(w, callee, VALUE);
                 }
+                let type_param = self.type_param(w, callee);
+                let mut positional = 0;
                 for arg in args {
+                    let at = if let Some(name) = &arg.name {
+                        type_param.is_some_and(|(_, param)| name.name == param)
+                    } else {
+                        positional += 1;
+                        type_param.is_some_and(|(index, _)| positional == index + 1)
+                    };
+                    if at {
+                        self.type_argument(w, &arg.value);
+                        continue;
+                    }
                     let pos = if enums { ENUM } else { VALUE };
                     self.walk_expr(w, &arg.value, pos);
                 }
@@ -2234,6 +2272,158 @@ impl<'p> Resolver<'p, '_> {
                 self.lookup(w.file, name),
                 Some(Target::Std(_) | Target::Plugin)
             )
+    }
+
+    /// The type parameter of the std function `callee` names (§3.7), as its place among the
+    /// positional parameters and its name: `json.decode`'s `T`.
+    fn type_param(&self, w: &Walk<'p>, callee: &Expr) -> Option<(usize, &'static str)> {
+        let ExprKind::Field {
+            base,
+            member: Member::Name(member),
+        } = &callee.kind
+        else {
+            return None;
+        };
+        let ExprKind::Name(name) = &base.kind else {
+            return None;
+        };
+        if w.local(name).is_some() {
+            return None;
+        }
+        let Some(Target::Std(ns)) = self.lookup(w.file, name) else {
+            return None;
+        };
+        stdlib::lookup(Some(ns), &member.name)?.type_param()
+    }
+
+    /// Resolves `value`, passed for a type parameter (§3.7), and records what it is read
+    /// as: a type, whose names are checked as a written type's, or a value, which is walked
+    /// as one. A failed import is reported already, and records nothing.
+    fn type_argument(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
+        let kind = match &value.kind {
+            ExprKind::Type(_) => Some(ArgKind::Type),
+            _ => self.arg_kind(w, value),
+        };
+        match kind {
+            Some(ArgKind::Type) => {
+                let ty = parser::expr_type(value).expect("an expression read as a type spells one");
+                self.walk_type(w.file, &ty, TypeUse::Argument);
+                self.type_args
+                    .insert((w.file, value.span), TypeArg::Type(ty));
+            }
+            Some(ArgKind::Value) => {
+                self.type_args.insert((w.file, value.span), TypeArg::Value);
+                self.walk_value_arg(w, value);
+            }
+            None => self.walk_expr(w, value, VALUE),
+        }
+    }
+
+    /// Walks `value`, passed for a type parameter and read as a value, but for what the
+    /// checker's one error says already: the `list` or `map` of a `list[n]`, and a
+    /// package's, plugin's or namespace's bare name.
+    fn walk_value_arg(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
+        match &value.kind {
+            ExprKind::Paren(inner) => self.walk_value_arg(w, inner),
+            ExprKind::Index { base, index }
+                if matches!(&base.kind, ExprKind::Name(word)
+                    if w.local(word).is_none() && ITEM_TYPES.iter().any(|(item, _)| item == word)) =>
+            {
+                self.walk_value_arg(w, index);
+            }
+            ExprKind::Name(name)
+                if w.local(name).is_none()
+                    && matches!(
+                        self.lookup(w.file, name),
+                        Some(Target::Package(_) | Target::Plugin | Target::Std(_))
+                    ) => {}
+            _ => self.walk_expr(w, value, VALUE),
+        }
+    }
+
+    /// What `expr`, passed for a type parameter, is read as (§3.7): a type when each name
+    /// it spells names a type or nothing, else a value; `None` where a name's import
+    /// failed, which is reported already.
+    fn arg_kind(&self, w: &Walk<'p>, expr: &Expr) -> Option<ArgKind> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.arg_kind(w, inner),
+            ExprKind::Name(word) => self.word_kind(w, word),
+            ExprKind::Field {
+                base,
+                member: Member::Name(member),
+            } => match &base.kind {
+                ExprKind::Name(first) => self.member_kind(w, first, &member.name),
+                _ => Some(ArgKind::Value),
+            },
+            ExprKind::Index { base, index } => match &base.kind {
+                ExprKind::Name(word)
+                    if w.local(word).is_none()
+                        && ITEM_TYPES.iter().any(|(item, _)| item == word) =>
+                {
+                    self.arg_kind(w, index)
+                }
+                _ => Some(ArgKind::Value),
+            },
+            _ => Some(ArgKind::Value),
+        }
+    }
+
+    /// What the bare word `word`, in a type argument, is read as: a primitive type word, a
+    /// struct, enum or schema, or a name that names nothing is a type; a local, `_`, `run`
+    /// and anything else a name binds is a value.
+    fn word_kind(&self, w: &Walk<'p>, word: &str) -> Option<ArgKind> {
+        if word == "_" || word == "run" || w.local(word).is_some() {
+            return Some(ArgKind::Value);
+        }
+        // A primitive type word before the prelude's `int` and `float`, which convert.
+        if is_primitive(word) {
+            return Some(ArgKind::Type);
+        }
+        match self.lookup(w.file, word) {
+            None => Some(ArgKind::Type),
+            Some(Target::Decl { decl, .. }) => Some(decl_kind(&decl.value)),
+            Some(Target::Unknown) => None,
+            Some(Target::Package(_) | Target::Plugin | Target::Std(_) | Target::Prelude(_)) => {
+                Some(ArgKind::Value)
+            }
+        }
+    }
+
+    /// What `first.member`, in a type argument, is read as: a package's struct, enum or
+    /// schema, a std package's type, a plugin's member, which the checker judges by its
+    /// manifest, or a member that names nothing is a type; a member of a local, `_` or
+    /// `run`, a package's other declarations and a std namespace's functions are values.
+    fn member_kind(&self, w: &Walk<'p>, first: &str, member: &str) -> Option<ArgKind> {
+        if first == "_" || first == "run" || w.local(first).is_some() {
+            return Some(ArgKind::Value);
+        }
+        match self.lookup(w.file, first) {
+            None | Some(Target::Plugin) => Some(ArgKind::Type),
+            Some(Target::Unknown) => None,
+            Some(Target::Decl { .. } | Target::Prelude(_)) => Some(ArgKind::Value),
+            Some(Target::Package(pkg)) => Some(
+                self.tables[pkg]
+                    .get(member)
+                    .map_or(ArgKind::Type, |top| decl_kind(&top.decl.value)),
+            ),
+            Some(Target::Std(ns)) => {
+                let std = &self.names[&w.file].std;
+                if let StdType::Found(..) = std.std_type(&[first, member]) {
+                    return Some(ArgKind::Type);
+                }
+                // A namespace whose package declares no types has values only, whose own
+                // error says more than an unknown type's would.
+                let typeless = collection::PACKAGES
+                    .iter()
+                    .find(|p| p.binds == ns)
+                    .is_some_and(|p| p.types.is_empty());
+                if typeless || stdlib::lookup(Some(ns), member).is_some() {
+                    Some(ArgKind::Value)
+                } else {
+                    Some(ArgKind::Type)
+                }
+            }
+        }
     }
 
     /// A field chain, `a.b.c`: its root is resolved, and the member a package must have
@@ -2667,7 +2857,17 @@ impl<'p> Resolver<'p, '_> {
                 captured: self.captured,
             },
             reads: memo.reads(),
+            type_args: self.type_args,
         }
+    }
+}
+
+/// What a type argument naming the declaration `value` is read as: a type for a struct,
+/// enum or schema, a value for a constant, proc or definition.
+fn decl_kind(value: &DeclValue) -> ArgKind {
+    match value {
+        DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => ArgKind::Type,
+        _ => ArgKind::Value,
     }
 }
 
@@ -2821,16 +3021,35 @@ pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
     Diagnostic::error(span, "unknown name \"run\"").hint(hint)
 }
 
-/// A did-you-mean naming the one std function called `member`, as a file with std
-/// imports `std` reads it, for an unknown name read as `name.member` or a bare unknown
-/// `member`: `svc.stop()` is `daemon.stop()`, and `read_line()` is `io.read_line()`.
+/// A did-you-mean naming the std functions called `member`, as a file with std imports
+/// `std` reads them, for an unknown name read as `name.member` or a bare unknown `member`:
+/// `svc.stop()` is `daemon.stop()`, and `read_line()` is `io.read_line()`. Where several
+/// namespaces hold one, the one the file imports is meant; where it imports none of them,
+/// each is named: `decode()` is `csv.decode()` or `json.decode()`.
 pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
-    match stdlib::namespaces_of(member)[..] {
-        [ns] => {
-            let ns = std.namespace_name(ns);
-            Some(format!("did you mean \"{ns}.{member}()\"?"))
-        }
-        _ => None,
+    let namespaces = stdlib::namespaces_of(member);
+    let imported: Vec<&str> = namespaces
+        .iter()
+        .copied()
+        .filter(|ns| {
+            collection::PACKAGES
+                .iter()
+                .any(|p| p.binds == *ns && std.imports(p.path))
+        })
+        .collect();
+    let meant = match imported.as_slice() {
+        [] => namespaces,
+        [_] => imported,
+        _ => return None,
+    };
+    let calls: Vec<String> = meant
+        .iter()
+        .map(|ns| format!("\"{}.{member}()\"", std.namespace_name(ns)))
+        .collect();
+    match calls.as_slice() {
+        [] => None,
+        [one] => Some(format!("did you mean {one}?")),
+        [rest @ .., last] => Some(format!("did you mean {} or {last}?", rest.join(", "))),
     }
 }
 
@@ -2947,6 +3166,7 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
         | ExprKind::Call { .. }
         | ExprKind::Send { .. }
         | ExprKind::Shell(_)
+        | ExprKind::Type(_)
         | ExprKind::Error => {}
     }
 }

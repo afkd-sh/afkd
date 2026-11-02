@@ -1213,6 +1213,71 @@ main :: proc(args: list[string]) {
 }
 
 #[test]
+fn json_decode_reads_rows_through_a_script() {
+    // An API answer saved to a file is decoded whole into a list of its rows, unicode and
+    // all, an optional field left out or `null` reading as nil; an answer whose row falls
+    // short of the type is a `json.Error` naming where, which the script prints before it
+    // fails the run.
+    let place = Place::new();
+    let script = place.write(
+        "rader — 日本.afkd",
+        r##"import "core:fs"
+import "core:io"
+import "core:json"
+
+Level :: enum { low, high }
+
+Row :: struct { name: string, level: Level, seats: int?, tags: map[int] }
+
+main :: proc(args: list[string]) {
+  text, err := fs.read_file(args[0])
+  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+  rows, bad := json.decode(text, list[Row])
+  if bad != nil {
+    io.println("path=#{bad.path} #{bad.message}")
+    fail("#{args[0]} is no list of rows")
+  }
+  for row in rows ?? [ ] {
+    io.println("#{row.name} | #{row.level} | #{row.seats ?? 0} | #{len(row.tags)}")
+  }
+}
+"##,
+    );
+    place.write(
+        "rader.json",
+        "[\n  {\"name\": \"Kia Ceed — 日本 ✓\", \"level\": \"high\", \"seats\": 5, \
+         \"tags\": {\"日本\": 1, \"a.b\": 2}},\n  {\"name\": \"VW \\\"ID.3\\\"\", \"level\": \
+         \"low\", \"seats\": null, \"tags\": {}},\n  {\"name\": \"Volvo\", \"level\": \"low\", \
+         \"tags\": {}}\n]\n",
+    );
+    place.write(
+        "trasig.json",
+        "[{\"name\": \"a\", \"level\": \"low\", \"tags\": {}}, {\"name\": \"b\", \"level\": \
+         \"urgent\", \"tags\": {}}]",
+    );
+    let script = script.to_str().unwrap();
+
+    let out = place.run(&[script, "rader.json"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Kia Ceed — 日本 ✓ | high | 5 | 2\nVW \"ID.3\" | low | 0 | 0\nVolvo | low | 0 | 0\n"
+    );
+
+    let out = place.run(&[script, "trasig.json"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert_eq!(
+        text(&out.stdout),
+        "path=[1].level [1].level is \"urgent\", not one of \"low\", \"high\"\n"
+    );
+    assert!(
+        stderr.contains("trasig.json is no list of rows"),
+        "stderr=\n{stderr}"
+    );
+}
+
+#[test]
 fn os_reads_the_platform_the_host_and_the_path() {
     // `os.which` searches the `PATH` a `$` line would: afkd's own, then an `env.vars`
     // overlay's, in a dir with a space and wide glyphs; a file without an execute bit is no

@@ -9,7 +9,7 @@ use afkd_lang::ir::{
     Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, PluginConfig, Program, Setting,
     SettingValue, Settings, StmtKind,
 };
-use afkd_lang::{Float, Value};
+use afkd_lang::{Float, ReplyShape, ReplyStruct, Shape, Value};
 use support::{build_ir, companion, config_dir, provider};
 
 mod support;
@@ -763,6 +763,73 @@ totals :: proc(oere: list[int], kronor: list[float]) {{
                     &[local("kronor"), zero(Value::Float(Float::from_int(0)))]
                 ),
                 ("c", &math("min"), &[local("kronor")]),
+            ],
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn json_decode_lowers_to_its_shape() {
+    // The IR builder has no types, so a `json.decode` lowers to its text and the shape of
+    // the type it names, which the checker kept, through whatever name the file binds
+    // `core:json` as (§14.10). No expression stands for the type.
+    for (import, ns) in [("", "json"), (" as j", "j")] {
+        let src = format!(
+            r#"import "core:json"{import}
+
+Level :: enum {{ low, high }}
+Row :: struct {{ name: string, level: Level, note: string?, tags: map[int] }}
+
+read :: proc(text: string) {{
+  rows, err := {ns}.decode(text, list[Row])
+  maybe, _ := {ns}.decode("null — 日本 ✓", Row?)
+}}
+"#
+        );
+        let program = ir_of(&src, &[]);
+        let decoded: Vec<(&Expr, &ReplyShape)> = program.procs[0].code.body.stmts[..2]
+            .iter()
+            .map(|stmt| match &stmt.kind {
+                StmtKind::LetMany {
+                    value: Expr::JsonDecode { text, shape },
+                    ..
+                } => (&**text, &**shape),
+                other => panic!("a decode bound to two locals: {other:?}"),
+            })
+            .collect();
+        let row = ReplyStruct {
+            name: "Row".into(),
+            def: "Row".into(),
+            fields: vec![
+                ("name".into(), Shape::String),
+                (
+                    "level".into(),
+                    Shape::Enum(vec!["low".into(), "high".into()]),
+                ),
+                ("note".into(), Shape::Optional(Box::new(Shape::String))),
+                ("tags".into(), Shape::Map(Box::new(Shape::Int))),
+            ],
+        };
+        assert_eq!(
+            decoded,
+            [
+                (
+                    &Expr::Local("text".into()),
+                    &ReplyShape {
+                        shown: "list[Row]".into(),
+                        root: Shape::List(Box::new(Shape::Struct(0))),
+                        structs: vec![row.clone()],
+                    }
+                ),
+                (
+                    &Expr::Value(text("null — 日本 ✓")),
+                    &ReplyShape {
+                        shown: "Row?".into(),
+                        root: Shape::Optional(Box::new(Shape::Struct(0))),
+                        structs: vec![row],
+                    }
+                ),
             ],
             "{src}"
         );

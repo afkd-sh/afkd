@@ -3,19 +3,19 @@
 //! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
 //! package's error, or a `core.Process_Result`; and the vendor packages' `session_open`
 //! (§9.5), which only makes a value. `time.now` reads both clocks, and it, the other `time`
-//! calls but `time.sleep`, the json getters, `daemon.get_capacity`, `io.read_line`, which
-//! asks the run's reporter, `io.print`, `io.println` and `io.eprintln`, which write through
-//! the command seam, `os.platform`, `os.hostname` and `os.which`, which read the host seam,
-//! `hash.sha256` and `hash.sha256_file`, which reads through the file seam, and the `re`,
-//! `math` and `csv` calls open no node.
+//! calls but `time.sleep`, the json getters and `json.decode`, `daemon.get_capacity`,
+//! `io.read_line`, which asks the run's reporter, `io.print`, `io.println` and
+//! `io.eprintln`, which write through the command seam, `os.platform`, `os.hostname` and
+//! `os.which`, which read the host seam, `hash.sha256` and `hash.sha256_file`, which reads
+//! through the file seam, and the `re`, `math` and `csv` calls open no node.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::time::{Duration, Instant};
 
 use afkd_lang::ast::{BinaryOp, DefKind};
-use afkd_lang::ir::{Arg, DefRef};
-use afkd_lang::{Float, LifecycleAction, MAX_QUEUE_CAPACITY};
+use afkd_lang::ir::{self, Arg, DefRef};
+use afkd_lang::{Float, LifecycleAction, ReplyShape, MAX_QUEUE_CAPACITY};
 
 use super::csv;
 use super::frame::Frame;
@@ -293,6 +293,27 @@ impl Evaluator<'_, '_> {
                 };
                 let error = CallError::new(message).with("path", path);
                 vec![empty, Val::Error(Box::new(error))]
+            }
+        }))
+    }
+
+    /// `json.decode(text, T)`'s two values (§14.10): the text as a value of `shape`, the
+    /// shape of `T`, and `nil`; or `nil` and the `json.Error` of where it falls short,
+    /// whose `path` is that place, `""` for the root and the text itself.
+    pub(super) fn json_decode(
+        &self,
+        frame: &mut Frame,
+        text: &ir::Expr,
+        shape: &ReplyShape,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let text = self.eval(frame, text, ctx)?;
+        let text = string(frame, Some(text), "the JSON text")?;
+        Ok(Val::Values(match json::decode(&text, shape) {
+            Ok(value) => vec![value, Val::Nil],
+            Err(misfit) => {
+                let error = CallError::new(misfit.message).with("path", misfit.path);
+                vec![Val::Nil, Val::Error(Box::new(error))]
             }
         }))
     }

@@ -1,0 +1,40 @@
+// case: fail
+// spec: 14.10, 6.6
+// json.decode's second argument is a type: a local, a parameter, a constant, a proc, a
+// function or a namespace there is a value, reported beside its own error where it has
+// one; a missing one is named; and the call returns two values, as every getter does. A
+// type anywhere else is no value.
+import "core:env"
+import "core:io"
+import "core:json"
+
+Row :: struct { name: string }
+LIMIT :: 3
+
+helper :: proc() -> int {
+  return 1
+}
+
+main :: proc(args: list[string]) {
+  t := args[0]
+  n := 1
+  _ = json.decode(t, n) // error: json.decode's second argument is a type, as in json.decode(text, list[Row]) // hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
+  _ = json.decode(t, args) // error: json.decode's second argument is a type
+  _ = json.decode(t, LIMIT) // error: json.decode's second argument is a type
+  _ = json.decode(t, helper) // error: json.decode's second argument is a type
+  _ = json.decode(t, len) // error: prelude function "len" is not a value // error: json.decode's second argument is a type
+  _ = json.decode(t, list[n]) // error: json.decode's second argument is a type
+  _ = json.decode(t, json.string) // error: json.string is a function // error: json.decode's second argument is a type
+  _ = json.decode(t, json) // error: json.decode's second argument is a type
+  _ = json.decode(t, run.id) // error: unknown name "run" // error: json.decode's second argument is a type
+  _ = json.decode(t, env.HOME) // error: env.HOME is now env.get("HOME") // error: json.decode's second argument is a type
+  _ = json.decode(t) // error: missing argument T of json.decode
+  _ = json.decod(t, "日本 ✓") // error: std namespace json has no member "decod" // hint: did you mean "decode"?
+  x := json.decode(t, Row) // error: json.decode returns 2 values, where one value is expected // hint: destructure them first, one name per value: value, err := json.decode(…)
+  y := json.decode(t, Row) ?? nil // error: ?? cannot read the error json.decode returns
+  _ = json.decode(t, Rwo) // error: unknown type "Rwo" // hint: did you mean "Row"?
+  _ = json.decode(t, T=list[Row?]) // error: T is positional // hint: pass it without the name: list[Row?]
+  _ = json.decode(t, Row??) // error: a type is optional once // hint: write `Row?`
+  _ = len(list[int]?) // error: a type is not a value // hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes
+  io.println(list[Row?]) // error: a type is not a value // hint: only json.decode takes a type, as its second argument: json.decode(text, list[Row])
+}

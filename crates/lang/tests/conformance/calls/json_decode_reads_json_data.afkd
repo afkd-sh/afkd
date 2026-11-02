@@ -1,0 +1,43 @@
+// case: check
+// spec: 14.10, 6.6
+// json.decode reads every type a typed reply takes: a primitive, read as a type even where
+// the prelude converts by its name, an enum, a struct, and a list, map or optional of them,
+// nested and recursive. Its value is the type made optional, once, narrowed as any `T?`.
+import "core:json"
+
+Level :: enum { low, high }
+Row :: struct { name: string, level: Level, seats: int?, tags: map[float] }
+Tree :: struct { name: string, kids: list[Tree] }
+
+main :: proc(args: list[string]) {
+  t := args[0]
+  s, _ := json.decode(t, string)
+  i, _ := json.decode(t, int)
+  f, _ := json.decode(t, float)
+  b, _ := json.decode(t, bool)
+  level, _ := json.decode(t, Level)
+  row, _ := json.decode(t, Row)
+  rows, _ := json.decode(t, list[Row])
+  counts, _ := json.decode(t, map[int])
+  maybe_rows, _ := json.decode(t, list[Row?])
+  maybe, _ := json.decode(t, Row?)
+  nested, _ := json.decode(t, map[list[Row]])
+  tree, _ := json.decode(t, (Tree))
+  text: string? = s
+  n: int? = i
+  x: float? = f
+  ok: bool? = b
+  lv: Level? = level
+  all: list[Row]? = rows
+  some: list[Row?]? = maybe_rows
+  one: Row? = maybe
+  by_key: map[list[Row]]? = nested
+  per_key: map[int]? = counts
+  if row != nil {
+    name := row.name
+    seats := row.seats ?? 0
+  }
+  if tree != nil {
+    kids := len(tree.kids)
+  }
+}

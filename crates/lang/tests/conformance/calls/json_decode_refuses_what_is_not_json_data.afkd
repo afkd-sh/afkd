@@ -1,0 +1,19 @@
+// case: fail
+// spec: 14.10, 9.3
+// json.decode reads JSON data, as a typed reply does: a duration, a struct with a field
+// that is not data, a schema, a core type and an agent type are each refused at the type.
+import "core"
+import "core:json"
+import "vendor:claude"
+
+Row :: struct { name: string, when: duration }
+Repo :: schema { url: string }
+
+main :: proc(args: list[string]) {
+  t := args[0]
+  _ = json.decode(t, duration) // error: json.decode reads JSON data, not a duration // hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = json.decode(t, list[Row]) // error: json.decode reads JSON data, and Row.when is a duration // hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = json.decode(t, Repo) // error: json.decode reads JSON data, not a Repo
+  _ = json.decode(t, core.Run) // error: json.decode reads JSON data, not a core.Run
+  _ = json.decode(t, claude.Agent?) // error: json.decode reads JSON data, not a claude.Agent?
+}

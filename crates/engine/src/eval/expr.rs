@@ -235,6 +235,7 @@ impl Evaluator<'_, '_> {
                     Err(VarError::NotPresent) => Val::Nil,
                 }
             }
+            Expr::JsonDecode { text, shape } => self.json_decode(frame, text, shape, ctx)?,
             Expr::Send { agent, prompt } => self.send(frame, agent, prompt, ctx)?,
             Expr::Shell(parts) => Val::Result(Box::new(self.dollar_value(frame, parts, ctx)?)),
             Expr::Fail(reason) => return Err(self.fail(frame, reason.as_deref(), ctx)),

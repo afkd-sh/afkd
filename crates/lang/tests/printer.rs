@@ -139,6 +139,33 @@ fn every_v2_file_in_the_repo_is_formatted() {
 // --- Layout --------------------------------------------------------------------------
 
 #[test]
+fn fmt_keeps_a_type_argument_as_written() {
+    // A type passed as an argument (§3.7) prints as the type it is, and an expression that
+    // spells one prints as the expression, either way a type once more when read again.
+    let before = "import \"core:json\" as j\n\nmain :: proc(args: list[string]) {\n  \
+                  a, _ := j.decode(args[0],list[ Row? ])\n  \
+                  b, _ := j.decode(args[0], map[ int ])\n  \
+                  c, _ := j.decode(args[0], shared.Repo)\n  \
+                  d, _ := j.decode(args[0], ( Row )?)\n  \
+                  e, _ := j.decode(args[0], T = map[list[Row]]?)\n}\n";
+    let after = "import \"core:json\" as j\n\nmain :: proc(args: list[string]) {\n  \
+                 a, _ := j.decode(args[0], list[Row?])\n  \
+                 b, _ := j.decode(args[0], map[int])\n  \
+                 c, _ := j.decode(args[0], shared.Repo)\n  \
+                 d, _ := j.decode(args[0], Row?)\n  \
+                 e, _ := j.decode(args[0], T=map[list[Row]]?)\n}\n";
+    assert_format(before, after);
+    let tree = tree(after);
+    for ty in [
+        "<type list[Row?]>",
+        "<type Row?>",
+        "T=<type map[list[Row]]?>",
+    ] {
+        assert!(tree.contains(ty), "{ty} in {tree}");
+    }
+}
+
+#[test]
 fn indent_is_two_spaces() {
     let before = "builder :: agent(claude) {\n\tmodel \"opus\"\n\tskills \"review\"\n}
 

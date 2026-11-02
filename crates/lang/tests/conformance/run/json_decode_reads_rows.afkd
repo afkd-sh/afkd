@@ -1,0 +1,40 @@
+// case: run
+// spec: 14.10
+// json.decode reads a whole text as a type: a list of structs looped over, a map, an enum, an
+// optional at the root and in a field, and, for a text that falls short, nil and an error
+// whose path says where and whose message says why.
+import "core"; import "service:manual"; import "core:json"
+
+Level :: enum { low, high }
+Row :: struct { name: string, level: Level, seats: int, note: string?, tags: map[int] }
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    page := sh("printf '%s\\n' '[{\"name\":\"Kia — 日本 ✓\",\"level\":\"high\",\"seats\":5,\"tags\":{\"日本\":1,\"a.b\":2}},{\"name\":\"VW \\\"ID.3\\\"\",\"level\":\"low\",\"seats\":4,\"note\":null,\"tags\":{}}]'")
+    rows, err := json.decode(page.stdout, list[Row])
+    if err != nil { fail("#{err.path}: #{err.message}") }
+    for row in rows ?? [] {
+      $ echo #{row.name} / #{row.level} / #{row.seats} / #{row.note ?? "no note"} / #{len(row.tags)}
+    }
+    counts, _ := json.decode("{\"ünï\": 9223372036854775807, \"\": -1}", map[int])
+    $ echo #{(counts ?? {})["ünï"] ?? 0} #{(counts ?? {})[""] ?? 0}
+    level, _ := json.decode("\"high\"", Level)
+    $ echo #{level ?? .low}
+    none, nothing := json.decode("null", Row?)
+    $ echo #{none == nil} #{nothing == nil}
+    for text in [
+      "[{\"name\":\"a\",\"level\":\"low\",\"seats\":1,\"tags\":{}},{\"level\":\"low\",\"seats\":1,\"tags\":{}}]",
+      "[{\"name\":\"a\",\"level\":\"low\",\"seats\":1,\"tags\":{},\"size\":3}]",
+      "[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5,\"tags\":{}}]",
+      "[{\"name\":\"a\",\"level\":\"huge\",\"seats\":1,\"tags\":{}}]",
+      "[{\"name\":\"a\",\"level\":\"low\",\"seats\":1,\"tags\":{\"日本\":\"x\"}}]",
+      "null",
+      "[1, 2",
+    ] {
+      bad, why := json.decode(text, list[Row])
+      if why != nil {
+        $ echo #{bad == nil} path=#{why.path} #{why.message}
+      }
+    }
+  }
+}

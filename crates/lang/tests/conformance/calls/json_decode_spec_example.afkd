@@ -1,0 +1,27 @@
+// case: check
+// spec: 14.10
+import "core"
+import "core:json"
+import "service:manual"
+import "vendor:claude"
+
+Level :: enum { low, high }
+
+Row :: struct { id: string, title: string, level: Level, seats: int?, labels: map[string] }
+
+researcher :: agent(claude) { }
+
+catalog :: service(manual) {
+  on_run proc(run: core.Run) {
+    page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
+    if page.error != nil { fail("catalog: #{page.error.message}") }
+    rows, err := json.decode(page.stdout, list[Row])
+    if err != nil { fail("catalog: #{err.path}: #{err.message}") }
+    for row in rows ?? [ ] {
+      if row.level == .high {
+        reply := researcher <- "Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats."
+        if reply.error != nil { fail("researcher: #{reply.error.message}") }
+      }
+    }
+  }
+}

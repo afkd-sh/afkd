@@ -1,0 +1,20 @@
+// case: check
+// spec: 14.10, 3.4
+// Under `as`, json.decode is called by the file's own name for its package, and its type
+// argument names a struct of another package as a parameter's type does.
+import "core"; import "service:manual"; import "core:json" as j
+import "shared"
+
+stars :: service(manual) {
+  on_run proc(run: core.Run) {
+    page := sh("printf '[]'")
+    repos, err := j.decode(page.stdout, list[shared.Repo])
+    if err != nil { fail("#{err.path}: #{err.message}") }
+    for repo in repos ?? [] {
+      $ echo #{repo.url} #{repo.stars}
+    }
+    one, _ := j.decode(page.stdout, shared.Repo?)
+    first: shared.Repo? = one
+    $ echo #{first == nil}
+  }
+}

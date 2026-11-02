@@ -57,6 +57,54 @@ pub fn type_words() -> Vec<&'static str> {
         .collect()
 }
 
+/// The type expression `expr` spells, when it spells one (§3.7): a type argument's own
+/// type; a name, `Row` or `string`; a qualified name, `shared.Repo`; `list[…]` or `map[…]`
+/// of one; or one in parentheses. Each part takes its expression's span.
+pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
+    let kind = match &expr.kind {
+        ExprKind::Type(ty) => return Some((**ty).clone()),
+        ExprKind::Name(word) => match PRIMITIVE_TYPES.iter().find(|(name, _)| name == word) {
+            Some((_, kind)) => kind.clone(),
+            None => TypeKind::Named(QName {
+                segments: vec![Ident {
+                    name: word.clone(),
+                    span: expr.span,
+                }],
+                span: expr.span,
+            }),
+        },
+        ExprKind::Field {
+            base,
+            member: Member::Name(member),
+        } => {
+            let ExprKind::Name(first) = &base.kind else {
+                return None;
+            };
+            let first = Ident {
+                name: first.clone(),
+                span: base.span,
+            };
+            TypeKind::Named(QName {
+                segments: vec![first, member.clone()],
+                span: expr.span,
+            })
+        }
+        ExprKind::Index { base, index } => {
+            let ExprKind::Name(word) = &base.kind else {
+                return None;
+            };
+            let (_, build) = ITEM_TYPES.iter().find(|(name, _)| name == word)?;
+            build(Box::new(expr_type(index)?))
+        }
+        ExprKind::Paren(inner) => expr_type(inner)?.kind,
+        _ => return None,
+    };
+    Some(Type {
+        kind,
+        span: expr.span,
+    })
+}
+
 /// "nesting deeper than [`MAX_DEPTH`]" at `span`; the lexer reports a `#{…}` nested
 /// past it with the same error.
 pub(crate) fn nesting_too_deep(span: Span) -> Diagnostic {
@@ -346,6 +394,16 @@ impl Pieces {
         self.before = self.last.span.end;
         self.last = piece;
     }
+}
+
+/// A parser's place and what it has reported, which [`Parser::rewind`] goes back to.
+struct Mark {
+    pos: usize,
+    last_end: usize,
+    diags: usize,
+    depth: usize,
+    too_deep: bool,
+    map_depth: usize,
 }
 
 struct Parser<'s> {
@@ -3015,13 +3073,76 @@ impl<'s> Parser<'s> {
             }
             _ => None,
         };
-        let value = self.item_expr(&TokenKind::RParen)?;
+        let value = self.arg_value()?;
         Ok(Arg {
             name,
             value,
             span: self.since(start),
             trivia: Trivia::NONE,
         })
+    }
+
+    /// An argument's value: an expression, or a type where its tokens read as a type up
+    /// to the argument's end and not as a whole expression (§3.7), `list[Row?]`. Either way the
+    /// tokens are read once more at most, so nested calls parse in linear time. A value
+    /// that fails to parse is skipped and an `Error` stands in, as
+    /// [`item_expr`](Self::item_expr) reads it.
+    fn arg_value(&mut self) -> PResult<Expr> {
+        let start = self.peek().span.start;
+        let before = self.mark();
+        let expr = self.expr();
+        if expr.is_ok() && self.diags.len() == before.diags && self.at_arg_end() {
+            return expr;
+        }
+        // Read the same tokens as a type, and keep the expression's reading to go back to.
+        let after = self.mark();
+        let expr_diags = self.diags.split_off(before.diags);
+        self.rewind(&before);
+        if let Ok(ty) = self.ty(None) {
+            // A set of strings is a type only to say it is not one.
+            if ty.kind != TypeKind::Error && self.at_arg_end() {
+                return Ok(Expr::new(ExprKind::Type(Box::new(ty)), self.since(start)));
+            }
+        }
+        self.rewind(&before);
+        self.diags.extend(expr_diags);
+        self.rewind(&after);
+        if let Ok(expr) = expr {
+            return Ok(expr);
+        }
+        self.recover_item(&TokenKind::RParen)?;
+        Ok(Expr::new(ExprKind::Error, self.since(start)))
+    }
+
+    /// Whether the next token ends a call's argument: its `,`, the `)` that closes the
+    /// call, or a line break.
+    fn at_arg_end(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Comma | TokenKind::RParen | TokenKind::Newline
+        )
+    }
+
+    /// Where the parse is, for a speculative read to go back to.
+    fn mark(&self) -> Mark {
+        Mark {
+            pos: self.pos,
+            last_end: self.last_end,
+            diags: self.diags.len(),
+            depth: self.depth,
+            too_deep: self.too_deep,
+            map_depth: self.map_depth,
+        }
+    }
+
+    /// Goes back to `mark`, dropping every diagnostic reported since.
+    fn rewind(&mut self, mark: &Mark) {
+        self.pos = mark.pos;
+        self.last_end = mark.last_end;
+        self.diags.truncate(mark.diags);
+        self.depth = mark.depth;
+        self.too_deep = mark.too_deep;
+        self.map_depth = mark.map_depth;
     }
 
     /// `key: value`, where the key is an identifier or a plain string.

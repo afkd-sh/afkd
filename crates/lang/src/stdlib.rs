@@ -81,6 +81,10 @@ enum StdTy {
     Number,
     /// A `list[int]` or a `list[float]`.
     Numbers,
+    /// A type written as the argument (§3.7): `json.decode`'s `T`.
+    TypeArg,
+    /// `T?`, of the type the call's `TypeArg` argument names.
+    Decoded,
 }
 
 impl StdTy {
@@ -97,6 +101,7 @@ impl StdTy {
             Self::Command => ParamTy::Command,
             Self::Number => ParamTy::Number,
             Self::Numbers => ParamTy::Numbers,
+            Self::TypeArg => ParamTy::Type,
             ty => ParamTy::Is(ty.ty()),
         }
     }
@@ -139,7 +144,9 @@ impl StdTy {
             | Self::Values
             | Self::Command
             | Self::Number
-            | Self::Numbers => Type::Unknown,
+            | Self::Numbers
+            | Self::TypeArg
+            | Self::Decoded => Type::Unknown,
         }
     }
 }
@@ -222,6 +229,23 @@ impl StdFn {
             }))),
             _ => None,
         }
+    }
+
+    /// Its type parameter (§3.7), as its place among the positional parameters and its
+    /// name: `json.decode`'s `T`.
+    pub(crate) fn type_param(&self) -> Option<(usize, &'static str)> {
+        self.params
+            .iter()
+            .filter(|p| !p.named_only)
+            .enumerate()
+            .find(|(_, p)| matches!(p.ty, StdTy::TypeArg))
+            .map(|(index, p)| (index, p.name))
+    }
+
+    /// Whether it takes a type as an argument (§3.7) and returns a value of it:
+    /// `json.decode` (§14.10).
+    pub(crate) fn takes_a_type(&self) -> bool {
+        matches!(self.ret, Some(StdTy::Decoded))
     }
 
     /// Whether it returns the int or float its number argument is, or its list of numbers
@@ -828,6 +852,17 @@ static FUNCTIONS: &[StdFn] = &[
             "the same for `int`s",
         )
     },
+    StdFn {
+        error_value: Some(JSON_ONE),
+        ..fun(
+            Some("json"),
+            "decode",
+            &[pos("text", StdTy::Str), pos("T", StdTy::TypeArg)],
+            Some(StdTy::Decoded),
+            "the whole of `text` as a value of type `T`, and `nil`; or `nil` and where it \
+             falls short of `T`",
+        )
+    },
     // §14.11
     fun(
         Some("io"),
@@ -1246,9 +1281,10 @@ mod tests {
         assert!(lookup(None, "parse_int").is_none());
         assert_eq!(
             members("json"),
-            ["string", "int", "float", "bool", "strings", "ints"]
+            ["string", "int", "float", "bool", "strings", "ints", "decode"]
         );
         assert!(lookup(None, "strings").is_none());
+        assert_eq!(namespaces_of("decode"), ["json", "csv"]);
         assert_eq!(members("io"), ["read_line", "print", "println", "eprintln"]);
         for name in ["read_line", "print", "println", "eprintln"] {
             assert!(lookup(None, name).is_none(), "{name}");
@@ -1278,8 +1314,10 @@ mod tests {
         assert_eq!(members("csv"), ["decode", "decode_rows", "encode"]);
         for name in ["decode", "decode_rows", "encode"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name), ["csv"], "{name}");
+            assert!(namespaces_of(name).contains(&"csv"), "{name}");
         }
+        assert_eq!(namespaces_of("decode_rows"), ["csv"]);
+        assert_eq!(namespaces_of("encode"), ["csv"]);
         assert_eq!(members("svc"), Vec::<&str>::new());
         assert_eq!(members("queue"), Vec::<&str>::new());
         assert_eq!(members("afkd"), Vec::<&str>::new());
@@ -1339,6 +1377,7 @@ mod tests {
                 (Some("json"), "bool", "value"),
                 (Some("json"), "strings", "items"),
                 (Some("json"), "ints", "items"),
+                (Some("json"), "decode", "value"),
                 (Some("hash"), "sha256_file", "digest"),
                 (Some("re"), "match", "matched"),
                 (Some("re"), "find_all", "found"),
@@ -1437,6 +1476,37 @@ mod tests {
                 "json.{name}"
             );
         }
+    }
+
+    #[test]
+    fn json_decode_takes_text_and_a_type() {
+        let decode = lookup(Some("json"), "decode").unwrap();
+        assert!(decode.takes_a_type());
+        assert_eq!(decode.type_param(), Some((1, "T")));
+        let sig = decode.signature();
+        assert_eq!(
+            sig.rets,
+            [
+                Type::Unknown,
+                Type::optional(Type::Error(ErrorOf::Std("json")))
+            ]
+        );
+        let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+        assert_eq!(
+            shapes,
+            [
+                ("text", Some(&Type::String), false, Presence::Required),
+                ("T", None, false, Presence::Required),
+            ]
+        );
+        assert!(matches!(sig.params[1].ty, ParamTy::Type));
+        // No other function takes a type.
+        let typed: Vec<_> = FUNCTIONS
+            .iter()
+            .filter(|f| f.takes_a_type() || f.type_param().is_some())
+            .map(|f| (f.ns, f.name))
+            .collect();
+        assert_eq!(typed, [(Some("json"), "decode")]);
     }
 
     #[test]

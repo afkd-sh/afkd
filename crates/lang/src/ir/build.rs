@@ -69,6 +69,7 @@ pub fn build<'p>(
         value_calls: &checked.value_calls,
         float_sums: &checked.float_sums,
         agent_replies: &checked.agent_replies,
+        decode_shapes: &checked.decode_shapes,
         diags: Vec::new(),
         out: Program {
             script: program.script,
@@ -105,6 +106,8 @@ struct Builder<'a> {
     float_sums: &'a HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
+    /// The shape of the type each `json.decode` call names, by the callee's file and span.
+    decode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
     diags: Vec<FileDiagnostic>,
     out: Program,
     /// Every identity given out: the top level's, and each hoisted one's (§4.4).
@@ -793,6 +796,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Call { .. }
             | ExprKind::Send { .. }
             | ExprKind::Shell(_)
+            | ExprKind::Type(_)
             | ExprKind::Error => {
                 self.not_known(file, expr.span);
                 return None;
@@ -1187,7 +1191,8 @@ impl<'a> Builder<'a> {
                 prompt: Box::new(self.expr(cx, prompt, VALUE)),
             },
             ExprKind::Shell(line) => Expr::Shell(self.parts(cx, line)),
-            ExprKind::Error => {
+            // A type outside json.decode's second argument is a checker error.
+            ExprKind::Type(_) | ExprKind::Error => {
                 self.not_known(cx.file, expr.span);
                 Expr::Value(poisoned())
             }
@@ -1440,6 +1445,16 @@ impl<'a> Builder<'a> {
         if self.is_env_get(cx, callee) {
             if let [arg] = args {
                 return Expr::EnvGet(Box::new(self.expr(cx, &arg.value, VALUE)));
+            }
+        }
+        if let Some(shape) = self.decode_shapes.get(&(cx.file, callee.span)) {
+            // The type argument is in the shape; the text is the one positional argument
+            // left.
+            if let Some(text) = args.iter().find(|arg| arg.name.is_none()) {
+                return Expr::JsonDecode {
+                    text: Box::new(self.expr(cx, &text.value, VALUE)),
+                    shape: Box::new(shape.clone()),
+                };
             }
         }
         let float_sum = self.float_sums.contains(&(cx.file, callee.span));

@@ -52,6 +52,57 @@ fn imports() {
 }
 
 #[test]
+fn a_call_argument_that_is_only_a_type_parses_as_one() {
+    // Tokens that read as a type up to the argument's end, and not as a whole expression,
+    // are a type (§3.7), positional or named; the checker says where one may stand.
+    assert_expr(
+        "json.decode(t, list[Row?])",
+        "json.decode(t, <type list[Row?]>)",
+    );
+    assert_expr("json.decode(t, Row?)", "json.decode(t, <type Row?>)");
+    assert_expr("json.decode(t, (Row)?)", "json.decode(t, <type Row?>)");
+    assert_expr(
+        "json.decode(t, map[list[shared.Repo?]]?)",
+        "json.decode(t, <type map[list[shared.Repo?]]?>)",
+    );
+    assert_expr(
+        "f(claude.Agent -> Row, 1)",
+        "f(<type claude.Agent -> Row>, 1)",
+    );
+    assert_expr(
+        "json.decode(t, T=list[Row?])",
+        "json.decode(t, T=<type list[Row?]>)",
+    );
+    assert_expr("len(list[int]?)", "len(<type list[int]?>)");
+    // An expression that also spells a type stays an expression, as today: the resolver
+    // reads what it names.
+    assert_expr("json.decode(t, list[Row])", "json.decode(t, list[Row])");
+    assert_expr("json.decode(t, Row)", "json.decode(t, Row)");
+    assert_expr("json.decode(t, shared.Repo)", "json.decode(t, shared.Repo)");
+    assert_expr("f(x + 1, (y))", "f((x + 1), (y))");
+    // A `T??` is a type whose extra mark is reported once.
+    assert_eq!(
+        support::tree("X :: json.decode(t, Row??)\n"),
+        "X :: json.decode(t, <type Row?>)\n"
+    );
+    assert!(
+        support::parse_diagnostics("X :: json.decode(t, Row??)\n")
+            .contains("error: a type is optional once"),
+        "the extra mark is reported"
+    );
+    // What reads as neither keeps the expression's own error.
+    for (src, error) in [
+        ("X :: f(x[0]?)\n", "error: unexpected `?`"),
+        ("X :: f(a b)\n", "error: missing `,` between arguments"),
+        ("X :: f(\"a\" | \"b\")\n", "error: unexpected `|`"),
+    ] {
+        let found = support::parse_diagnostics(src);
+        assert!(found.contains(error), "{src:?}: {found}");
+        assert!(!found.contains("a type"), "{src:?}: {found}");
+    }
+}
+
+#[test]
 fn every_declaration_form() {
     let src = r#"REPO   :: "/srv/名前 🦀"
 TRIES  :: 3

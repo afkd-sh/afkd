@@ -1931,6 +1931,27 @@ fn cases() -> Vec<Case> {
             "invalid separator \";;\": the separator is one character other than a quote or a line break",
             "import \"core:csv\"\n\ngo :: proc(text: string) -> int {\n  rows, _ := csv.decode_rows(text, sep=\";;\")\n  return len(rows)\n}\n",
         ),
+        case(
+            "check/type_argument_is_a_value",
+            "json.decode's second argument is a type, as in json.decode(text, list[Row])",
+            &[
+                (
+                    D,
+                    "import \"core:json\"\nimport \"shared\"\n\ngo :: proc(text: string, n: int) {\n  a, _ := json.decode(text, n)\n  b, _ := json.decode(text, len)\n  c, _ := json.decode(text, shared.LIMIT)\n}\n",
+                ),
+                ("shared/shared.afkd", "LIMIT :: 50\n"),
+            ],
+        ),
+        main_case(
+            "check/type_is_not_a_value",
+            "a type is not a value",
+            "Row :: struct { name: string }\n\ngo :: proc() -> int {\n  return len(list[Row]?) + len(list[Row?])\n}\n",
+        ),
+        main_case(
+            "check/decode_not_json_data",
+            "json.decode reads JSON data, and Row.when is a duration",
+            "import \"core:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(text: string) {\n  rows, _ := json.decode(text, list[Row])\n  d, _ := json.decode(text, duration)\n}\n",
+        ),
         main_case(
             "check/send_to_a_non_agent",
             "only an agent or a session can be sent to",
@@ -2552,7 +2573,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 337;
+const SITES: usize = 339;
 
 #[test]
 fn the_catalogue_covers_every_site() {

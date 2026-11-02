@@ -837,6 +837,8 @@ pub(crate) enum ParamTy {
     Number,
     /// A `list[int]` or a `list[float]`: `math.min`'s, `math.max`'s and `math.sum`'s.
     Numbers,
+    /// A type, written as the argument (§3.7): `json.decode`'s `T`.
+    Type,
 }
 
 impl ParamTy {
@@ -855,7 +857,8 @@ impl ParamTy {
             | Self::Sliceable
             | Self::Command
             | Self::Number
-            | Self::Numbers => Type::Unknown,
+            | Self::Numbers
+            | Self::Type => Type::Unknown,
         }
     }
 }

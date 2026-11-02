@@ -545,6 +545,7 @@ fn expr(e: &Expr) -> String {
             format!("{}({})", expr(callee), args.join(", "))
         }
         ExprKind::Send { agent, prompt } => format!("({} <- {})", expr(agent), expr(prompt)),
+        ExprKind::Type(t) => format!("<type {}>", ty(t)),
         ExprKind::Error => "<error>".into(),
     }
 }
@@ -990,6 +991,7 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         | ExprKind::SelfRef
         | ExprKind::Name(_)
         | ExprKind::EnumValue(_)
+        | ExprKind::Type(_)
         | ExprKind::Error => {}
     }
 }

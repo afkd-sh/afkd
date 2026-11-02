@@ -323,6 +323,10 @@ fn expr_refs<'a>(
         // A local's binding site is walked.
         ir::Expr::Local(_) | ir::Expr::SelfRef => {}
         ir::Expr::EnvGet(inner)
+        | ir::Expr::JsonDecode {
+            text: inner,
+            shape: _,
+        }
         | ir::Expr::Field {
             base: inner,
             name: _,
