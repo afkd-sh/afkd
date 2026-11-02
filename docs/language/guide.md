@@ -3202,6 +3202,8 @@ main :: proc(args: list[string]) {
 - It can look at the machine it runs on through the `os` package, `import "core:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
 - It can tell whether something changed through the `hash` package, `import "core:hash"`: `hash.sha256(text)` and `hash.sha256_file(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `hash.sha256_file` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns its error beside the checksum: `digest, err := hash.sha256_file("dist/site.tar")`.
 
+- It matches text without `grep` or `sed` through the `re` package, `import "core:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns its answer and a `re.Error?`, so `ids, err := re.find_all("PROJ-(\\d+)", log)`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
+
 ### 14.4 Handing its services to the daemon
 
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:

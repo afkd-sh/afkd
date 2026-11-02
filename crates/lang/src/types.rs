@@ -640,7 +640,7 @@ pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
 /// The fields of a `daemon.Error` (§5.4).
 pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
 
-/// The fields of a `git.Error`, a `strconv.Error`, a `core.Error`, a vendor's
+/// The fields of a `git.Error`, a `strconv.Error`, a `re.Error`, a `core.Error`, a vendor's
 /// `claude.Error` and a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
@@ -1036,6 +1036,7 @@ mod tests {
             ErrorOf::Std("strconv"),
             ErrorOf::Std("json"),
             ErrorOf::Std("hash"),
+            ErrorOf::Std("re"),
             kanban,
         ]
         .into_iter()
@@ -1050,6 +1051,7 @@ mod tests {
                 "strconv.Error",
                 "json.Error",
                 "hash.Error",
+                "re.Error",
                 "kanban.Error"
             ]
         );
@@ -1068,6 +1070,10 @@ mod tests {
         assert_eq!(
             with_article(&Type::optional(Type::Error(ErrorOf::Std("json")))),
             "a json.Error?"
+        );
+        assert_eq!(
+            with_article(&Type::optional(Type::Error(ErrorOf::Std("re")))),
+            "a re.Error?"
         );
         assert!(!Type::Error(ErrorOf::Std("fs")).comparable());
         assert!(!Type::Error(ErrorOf::Std("fs")).interpolates());

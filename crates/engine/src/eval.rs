@@ -48,6 +48,7 @@ mod json;
 mod leaves;
 mod node;
 mod parallel;
+mod re;
 mod scope;
 mod slot;
 mod stdlib;

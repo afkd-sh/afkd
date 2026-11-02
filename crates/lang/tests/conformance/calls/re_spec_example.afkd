@@ -1,0 +1,18 @@
+// case: check
+// spec: 14.14, 3.7
+import "core:re"
+
+main :: proc(args: list[string]) {
+  log := $ git log --format=%s origin/main..HEAD
+  ids, err := re.find_all("(?i)\\bproj-(\\d+)\\b", log.stdout)
+  if err != nil { fail(err.message) }
+  for id in ids {
+    $ echo closes PROJ-#{id}
+  }
+  breaking, _ := re.match("(?m)^\\w+(\\([^)]*\\))?!:", log.stdout)
+  if breaking {
+    $ echo a breaking change — 日本 ✓
+  }
+  title, _ := re.replace("^(\\w+)\\(([^)]*)\\): ", log.stdout, "$2: ")
+  $ echo #{title}
+}

@@ -1900,6 +1900,27 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message names the range"),
         main_case(
+            "check/invalid_pattern",
+            "invalid pattern \"日本(語\" at character 3: unclosed group",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  matched, _ := re.match(\"日本(語\", text)\n  return matched\n}\n",
+        ),
+        main_case(
+            "check/unsupported_pattern",
+            "backreferences are not supported",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> list[string] {\n  found, _ := re.find_all(\"(\\\\w+) \\\\1\", text)\n  return found\n}\n",
+        ),
+        main_case(
+            "check/pattern_class_not_found",
+            "Unicode property not found",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  matched, _ := re.match(\"\\\\p{Klingon}\", text)\n  return matched\n}\n",
+        )
+        .bare("the message names the class and where it stands"),
+        main_case(
+            "check/pattern_too_big",
+            "the pattern compiles past the 10 MiB size limit",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> string {\n  replaced, _ := re.replace(\"\\\\w{1000}{1000}\", text, \"—\")\n  return replaced\n}\n",
+        ),
+        main_case(
             "check/send_to_a_non_agent",
             "only an agent or a session can be sent to",
             "go :: proc(name: string) {\n  reply := name <- \"review — 査読\"\n}\n",
@@ -2520,7 +2541,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 335;
+const SITES: usize = 336;
 
 #[test]
 fn the_catalogue_covers_every_site() {

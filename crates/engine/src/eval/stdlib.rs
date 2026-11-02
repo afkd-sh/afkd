@@ -1,12 +1,12 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.13) and `float`, `int`, `has_key`
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.14) and `float`, `int`, `has_key`
 //! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
 //! both clocks, and it, `time.since`, `time.to_unix`, the json getters,
 //! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
 //! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
-//! `os.hostname` and `os.which`, which read the host seam, and `hash.sha256` and
-//! `hash.sha256_file`, which reads through the file seam, open no node.
+//! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
+//! `hash.sha256_file`, which reads through the file seam, and the `re` calls open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -20,6 +20,7 @@ use super::frame::Frame;
 use super::hash;
 use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
+use super::re;
 use super::value::{self, CallError, CallResult, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
 use crate::command::{shell_quote, ShellRequest};
@@ -268,6 +269,34 @@ impl Evaluator<'_, '_> {
                 Ok(Val::Str(hash::sha256_text(&text)))
             }
             (Some("hash"), "sha256_file") => self.hash_sha256_file(frame, args, ctx),
+            (Some("re"), "match") => {
+                let [pattern, text] = self.bind(frame, args, ["pattern", "s"], ctx)?;
+                let pattern = string(frame, pattern, "re.match's pattern")?;
+                let text = string(frame, text, "re.match's text")?;
+                Ok(matched(
+                    re::is_match(&pattern, &text).map(Val::Bool),
+                    Val::Bool(false),
+                ))
+            }
+            (Some("re"), "find_all") => {
+                let [pattern, text] = self.bind(frame, args, ["pattern", "s"], ctx)?;
+                let pattern = string(frame, pattern, "re.find_all's pattern")?;
+                let text = string(frame, text, "re.find_all's text")?;
+                let found = re::find_all(&pattern, &text)
+                    .map(|found| Val::List(found.into_iter().map(Val::Str).collect()));
+                Ok(matched(found, Val::List(Vec::new())))
+            }
+            (Some("re"), "replace") => {
+                let [pattern, text, replacement] =
+                    self.bind(frame, args, ["pattern", "s", "replacement"], ctx)?;
+                let pattern = string(frame, pattern, "re.replace's pattern")?;
+                let text = string(frame, text, "re.replace's text")?;
+                let replacement = string(frame, replacement, "re.replace's replacement")?;
+                Ok(matched(
+                    re::replace(&pattern, &text, &replacement).map(Val::Str),
+                    Val::Str(String::new()),
+                ))
+            }
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -662,6 +691,15 @@ fn parsed(number: Result<Val, &'static str>, zero: Val) -> Val {
     })
 }
 
+/// An `re` call's two values (§14.14): its value and `nil`, or `zero` and an `re.Error` whose
+/// `message` says why the pattern is invalid.
+fn matched(value: Result<Val, String>, zero: Val) -> Val {
+    Val::Values(match value {
+        Ok(value) => vec![value, Val::Nil],
+        Err(message) => vec![zero, Val::Error(Box::new(CallError::new(message)))],
+    })
+}
+
 /// `strconv.parse_int(s)` (§14.9): `s`, whitespace trimmed, as one decimal int with an
 /// optional sign and `_` between digits; [`NOT_A_NUMBER`] when it is anything else, and
 /// [`OUT_OF_RANGE`] when it is outside the 64-bit range.
@@ -793,6 +831,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("io", _) => "14.11",
         ("os", _) => "14.12",
         ("hash", _) => "14.13",
+        ("re", _) => "14.14",
         _ => "14",
     }
 }

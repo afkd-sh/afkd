@@ -1,0 +1,17 @@
+// case: fail
+// spec: 14.14, 18.2
+// A pattern written as a literal is compiled at load, so an invalid one is an error at the
+// literal with the message the call would give, its character counted in characters: a
+// syntax error, a backreference or look-around the linear-time engine cannot run, an unknown
+// Unicode class and a pattern past the size limit. A pattern made at run time is not judged.
+import "core:re"
+
+scan :: proc(text: string) -> string {
+  a, _ := re.match("日本(語", text) // error: invalid pattern "日本(語" at character 3: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
+  b, _ := re.find_all("(\\w+) \\1", text) // error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported // hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
+  c, _ := re.replace(("foo(?=bar)"), text, "") // error: invalid pattern "foo(?=bar)" at character 4: look-around, including look-ahead and look-behind, is not supported // hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
+  d, _ := re.match("\\p{Klingon}+", text) // error: invalid pattern "\p{Klingon}+" at character 1: Unicode property not found
+  e, _ := re.find_all("\\w{1000}{1000}", text) // error: the pattern compiles past the 10 MiB size limit // hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
+  f, _ := re.match("(" + text, text)
+  return "#{a} #{len(b)} #{c} #{d} #{len(e)} #{f}"
+}

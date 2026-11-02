@@ -27,6 +27,7 @@ use crate::package::{
     is_main, settle, FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program, MAIN,
 };
 use crate::parser::{self, MAX_DEPTH};
+use crate::re::{self, PatternErrorKind};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, reads, slot_identity, std_member_hint,
@@ -5671,8 +5672,48 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            (Some("re"), _) => {
+                if let Some(pattern) = arg("pattern") {
+                    self.re_pattern(sc, &pattern.value);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// §14.14: a pattern written as a literal, refused at load as the call would refuse it.
+    /// A pattern built when the run gets there is judged then, its error the call's
+    /// `re.Error`.
+    fn re_pattern(&mut self, sc: &Scope<'a>, pattern: &Expr) {
+        let ExprKind::Str(lit) = &strip_parens(pattern).kind else {
+            return;
+        };
+        let Some(err) = lit.plain().and_then(|text| re::load_check(&text).err()) else {
+            return;
+        };
+        let mut diag = Diagnostic::error(pattern.span, err.message);
+        match err.kind {
+            PatternErrorKind::Syntax => {
+                diag = diag.hint(
+                    "escape a character the pattern reads as syntax to match it as itself: \
+                     \"\\\\(\" matches (",
+                );
+            }
+            PatternErrorKind::Unsupported => {
+                diag = diag.hint(
+                    "re runs in linear time and has no backreferences or look-around: match \
+                     the parts separately and compare them in code",
+                );
+            }
+            PatternErrorKind::TooBig => {
+                diag = diag.hint(
+                    "a counted repetition compiles to a copy per count: repeat less, or match \
+                     in steps",
+                );
+            }
+            PatternErrorKind::Meaning => {}
+        }
+        self.push(sc.file, diag);
     }
 
     /// `sh`'s command (§14.1): a string, or a `list[string]` whose literal is typed item by

@@ -137,7 +137,7 @@ pub(crate) struct StdFn {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ErrorValue {
     /// Its package's error type, `nil` when the call worked: `fs.Error?`, `git.Error?`,
-    /// `strconv.Error?`, `json.Error?`.
+    /// `strconv.Error?`, `json.Error?`, `re.Error?`.
     error: StdTy,
     /// What a hint names the first value in a destructuring: `text`, `merged`, `n`.
     pub(crate) name: &'static str,
@@ -250,6 +250,27 @@ const JSON_LIST: ErrorValue = ErrorValue {
 
 /// A json getter's parameters: the JSON text, then the path to read (§14.10).
 const JSON_GET: &[StdParam] = &[pos("text", StdTy::Str), pos("path", StdTy::Str)];
+
+/// `re.match`'s failure (§14.14): the bool beside it is `false`.
+const RE_MATCH: ErrorValue = ErrorValue {
+    error: StdTy::Error("re"),
+    name: "matched",
+};
+
+/// `re.find_all`'s failure (§14.14): the list beside it is empty.
+const RE_FIND: ErrorValue = ErrorValue {
+    error: StdTy::Error("re"),
+    name: "found",
+};
+
+/// `re.replace`'s failure (§14.14): the string beside it is `""`.
+const RE_REPLACE: ErrorValue = ErrorValue {
+    error: StdTy::Error("re"),
+    name: "replaced",
+};
+
+/// A pattern call's first parameters: the pattern, then the text it reads (§14.14).
+const RE_READ: &[StdParam] = &[pos("pattern", StdTy::Str), pos("s", StdTy::Str)];
 
 /// The proc a vendor package opens a conversation with (§9.5).
 pub(crate) const SESSION_OPEN: &str = "session_open";
@@ -709,6 +730,44 @@ static FUNCTIONS: &[StdFn] = &[
             "the SHA-256 of the file's bytes and `nil`; or `\"\"` and why it could not be read",
         )
     },
+    // §14.14
+    StdFn {
+        error_value: Some(RE_MATCH),
+        ..fun(
+            Some("re"),
+            "match",
+            RE_READ,
+            Some(StdTy::Bool),
+            "whether `pattern` matches anywhere in `s`, and `nil`; or `false` and why the \
+             pattern is invalid",
+        )
+    },
+    StdFn {
+        error_value: Some(RE_FIND),
+        ..fun(
+            Some("re"),
+            "find_all",
+            RE_READ,
+            Some(StdTy::StrList),
+            "every match in `s`, or its first group's text when the pattern has a group, and \
+             `nil`; or `[]` and why the pattern is invalid",
+        )
+    },
+    StdFn {
+        error_value: Some(RE_REPLACE),
+        ..fun(
+            Some("re"),
+            "replace",
+            &[
+                pos("pattern", StdTy::Str),
+                pos("s", StdTy::Str),
+                pos("replacement", StdTy::Str),
+            ],
+            Some(StdTy::Str),
+            "`s` with every match replaced, `$1` naming a group, and `nil`; or `\"\"` and why \
+             the pattern is invalid",
+        )
+    },
     // §9.5
     fun(
         Some("claude"),
@@ -903,6 +962,11 @@ mod tests {
             assert!(lookup(None, name).is_none(), "{name}");
             assert_eq!(namespaces_of(name), ["hash"], "{name}");
         }
+        assert_eq!(members("re"), ["match", "find_all", "replace"]);
+        for name in ["match", "find_all", "replace"] {
+            assert!(lookup(None, name).is_none(), "{name}");
+            assert_eq!(namespaces_of(name), ["re"], "{name}");
+        }
         assert_eq!(members("svc"), Vec::<&str>::new());
         assert_eq!(members("queue"), Vec::<&str>::new());
         assert_eq!(members("afkd"), Vec::<&str>::new());
@@ -961,7 +1025,10 @@ mod tests {
                 (Some("json"), "bool", "value"),
                 (Some("json"), "strings", "values"),
                 (Some("json"), "ints", "values"),
-                (Some("hash"), "sha256_file", "digest")
+                (Some("hash"), "sha256_file", "digest"),
+                (Some("re"), "match", "matched"),
+                (Some("re"), "find_all", "found"),
+                (Some("re"), "replace", "replaced")
             ]
         );
         assert!(lookup(Some("fs"), "read").is_none());
@@ -1139,6 +1206,40 @@ mod tests {
                 Type::optional(Type::Error(ErrorOf::Std("hash")))
             ]
         );
+    }
+
+    #[test]
+    fn re_calls_return_a_value_and_an_error() {
+        // Each takes its pattern and its text first, and hands back an `re.Error?` beside its
+        // value, as `fs.read_file` does (§14.14).
+        let re_error = Type::optional(Type::Error(ErrorOf::Std("re")));
+        let read = [
+            ("pattern", Some(&Type::String), false, Presence::Required),
+            ("s", Some(&Type::String), false, Presence::Required),
+        ];
+        for (name, ret, params) in [
+            ("match", Type::Bool, &read[..]),
+            ("find_all", Type::List(Box::new(Type::String)), &read[..]),
+            (
+                "replace",
+                Type::String,
+                &[
+                    read[0],
+                    read[1],
+                    (
+                        "replacement",
+                        Some(&Type::String),
+                        false,
+                        Presence::Required,
+                    ),
+                ][..],
+            ),
+        ] {
+            let sig = lookup(Some("re"), name).unwrap().signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "re.{name}");
+            assert_eq!(sig.rets, [ret, re_error.clone()], "re.{name}");
+        }
     }
 
     #[test]

@@ -488,9 +488,10 @@ fn time_reads_are_core_time() {
 
 /// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file`, §14.8's
 /// time-bounded loop, §14.10's loop over an API answer, §14.11's asking script, §14.12's
-/// script that checks for its program and §14.13's review that skips an unchanged diff, as
-/// check cases: each case's body after its two header lines.
-const SPEC_EXAMPLES: [&str; 8] = [
+/// script that checks for its program, §14.13's review that skips an unchanged diff and
+/// §14.14's script that reads its commits, as check cases: each case's body after its two
+/// header lines.
+const SPEC_EXAMPLES: [&str; 9] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
@@ -499,6 +500,7 @@ const SPEC_EXAMPLES: [&str; 8] = [
     include_str!("conformance/calls/io_print_spec_example.afkd"),
     include_str!("conformance/calls/os_spec_example.afkd"),
     include_str!("conformance/calls/hash_spec_example.afkd"),
+    include_str!("conformance/calls/re_spec_example.afkd"),
 ];
 
 #[test]
@@ -751,6 +753,48 @@ fn hash_is_core_hash() {
     let aliased = config_dir(&[(
         "daemon.afkd",
         &fingerprinter("; import \"core:hash\" as digests", "digests"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that reads its commit subjects with `core:re`, the file's std imports `imports`
+/// and the package read off `ns`.
+fn subjects(imports: &str, ns: &str) -> String {
+    format!(
+        r#"import "core"; import "service:manual"{imports}
+
+subjects :: service(manual) {{
+  on_run proc(run: core.Run) {{
+    log := $ git log --format=%s
+    breaking, err := {ns}.match("(?m)^\\w+!:", log.stdout)
+    if err != nil {{ fail(err.message) }}
+    ids, _ := {ns}.find_all("(?i)proj-(\\d+)", log.stdout)
+    tidy, _ := {ns}.replace("(?m)^(\\w+)\\(([^)]*)\\):", log.stdout, "[$2] $1:")
+    $ echo #{{breaking}} #{{len(ids)}} #{{tidy}} — 日本 ✓
+  }}
+}}
+"#
+    )
+}
+
+#[test]
+fn re_is_core_re() {
+    // `re.match`, `re.find_all` and `re.replace` are `core:re`'s (§14.14), read off the name
+    // the file binds. Without the import it is an error, and so is a bare `find_all`:
+    // `packages/re_not_imported`.
+    let reads = [
+        (Some("re"), "match"),
+        (Some("re"), "find_all"),
+        (Some("re"), "replace"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &subjects("; import \"core:re\"", "re"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &subjects("; import \"core:re\" as regex", "regex"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);

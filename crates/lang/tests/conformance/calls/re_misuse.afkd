@@ -1,0 +1,23 @@
+// case: fail
+// spec: 14.14
+// Each call takes its pattern and its text as strings, and `re.replace` its replacement too;
+// a misspelt member is the std namespace's no-member error, near a member or not, and a
+// function is called, not read.
+import "core"; import "service:manual"; import "core:re"
+
+scanner :: service(manual) {
+  on_run proc(run: core.Run) {
+    a, _ := re.match("^fix") // error: missing argument s of re.match
+    b, _ := re.replace("\\s+", "a  b") // error: missing argument replacement of re.replace
+    c, _ := re.find_all(42, "日本 ✓") // error: expected string, found int // note: parameter pattern of re.find_all takes a string // hint: write "42"
+    d, _ := re.match("x", "y", "z") // error: re.match takes 2 positional arguments // hint: remove the extra argument
+    e, _ := re.matches("x", "y") // error: std namespace re has no member "matches" // hint: did you mean "match"?
+    f, _ := re.split(",", "a,b") // error: std namespace re has no member "split" // hint: its members are match, find_all and replace
+    g := re.match // error: re.match is a function // hint: call it: re.match(…)
+    _, err := re.find_all("\\d+", "1 2")
+    if err != nil {
+      $ echo #{err.pattern} // error: re.Error has no field "pattern" // hint: its fields are message
+    }
+    $ echo #{a} #{b} #{len(c)} #{d} #{e} #{len(f)} 日本
+  }
+}

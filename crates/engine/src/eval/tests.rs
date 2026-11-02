@@ -271,6 +271,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:io", &["io."]),
         ("core:os", &["os."]),
         ("core:hash", &["hash."]),
+        ("core:re", &["re."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -5113,6 +5114,79 @@ $ echo #{x}"#,
             "echo '-0.0025: true' '0.0: not a number' '0.0: out of range'",
             "echo '0.0'",
         ]
+    );
+}
+
+/// Procs showing what an `re` call gives: its value, then `nil` or its error's `message`.
+const SHOW_RE: &str = r##"
+show_match :: proc(pattern: string, text: string) -> string {
+  matched, err := re.match(pattern, text)
+  if err != nil { return "#{matched}: #{err.message}" }
+  return "#{matched}"
+}
+
+show_found :: proc(pattern: string, text: string) -> string {
+  found, err := re.find_all(pattern, text)
+  if err != nil { return "#{len(found)}: #{err.message}" }
+  out := "#{len(found)}:"
+  for f in found { out = out + " <" + f + ">" }
+  return out
+}
+
+show_replaced :: proc(pattern: string, text: string, with_text: string) -> string {
+  replaced, err := re.replace(pattern, text, with_text)
+  if err != nil { return "<#{replaced}>: #{err.message}" }
+  return replaced
+}
+"##;
+
+#[test]
+fn re_calls_give_a_value_and_an_error() {
+    // The value and `nil`, or `false`, `[]` or `""` and an `re.Error` for a pattern built at
+    // run time, which the checker cannot see (§14.14); the run goes on past it. Pattern
+    // syntax and the matching rules are `re.rs`'s tables; here is how the language binds
+    // the two values.
+    let h = Harness::new(
+        r#"log := sh("git log --format=%s").stdout
+open := "("
+$ echo #{show_match("(?m)^fix\\(", log)} #{show_match("^deploy", log)} #{show_match(open + "日本", log)}
+$ echo #{show_found("PROJ-[0-9]+", log)} #{show_found("(?i)proj-([0-9]+)", log)} #{show_found(open, log)}
+$ echo #{show_replaced("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] $1:")} #{show_replaced(open, log, "x")}"#,
+        SHOW_RE,
+    );
+    h.commands.push_shell(ShellOutcome {
+        stdout: "feat(lang): PROJ-41 core:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n".into(),
+        ..ShellOutcome::ok()
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    let unclosed =
+        |pattern: &str| format!("invalid pattern \"{pattern}\" at character 1: unclosed group");
+    assert_eq!(
+        h.commands.seen(),
+        [
+            format!("echo 'true' 'false' 'false: {}'", unclosed("(日本")),
+            format!(
+                "echo '2: <PROJ-41> <PROJ-12>' '3: <41> <7> <12>' '0: {}'",
+                unclosed("(")
+            ),
+            format!(
+                "echo '[lang] feat: PROJ-41 core:re — 日本 ✓\n[app] fix: proj-7 and PROJ-12\n' \
+                 '<>: {}'",
+                unclosed("(")
+            ),
+        ]
+    );
+    // The `show_*` procs open their own nodes; the calls inside them open none.
+    let kinds: Vec<NodeKind> = h
+        .opened()
+        .into_iter()
+        .map(|(.., kind, _)| kind)
+        .filter(|kind| *kind != NodeKind::Workflow)
+        .collect();
+    assert_eq!(
+        kinds,
+        [NodeKind::Cmd; 4],
+        "an re call opens no node of its own"
     );
 }
 

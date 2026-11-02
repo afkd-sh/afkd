@@ -1,0 +1,9 @@
+true false true
+2 PROJ-41 PROJ-12 3 41 7 12 2 [x] []
+[lang] featx: PROJ-41 core:re — 日本 ✓
+[app] fixx: proj-7 and PROJ-12
+$ of $ — 日本
+false 0 []
+invalid pattern "(日本" at character 1: unclosed group
+invalid pattern "(" at character 1: unclosed group
+32768 false

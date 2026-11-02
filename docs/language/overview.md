@@ -107,7 +107,7 @@ A config is a tree of `.afkd` files. The entry file is `daemon.afkd`; its direct
 
 `import "shared"` loads the package in `shared/`, by its path from the config root, and its names are then read as `shared.name`. Every top-level name in a package is visible to all of its files and to every file that imports it. `import "@scope/name"` imports an installed plugin instead.
 
-`import "core"` and `import "core:fs"` import a std package, from afkd's own `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without one: `core` holds the runtime's types, such as `core.Run`; `core:fs`, `core:git`, `core:env`, `core:daemon`, `core:time`, `core:strconv`, `core:json`, `core:io`, `core:os` and `core:hash` hold `fs.read_file`, `git.fetch`, `env.get`, `daemon.start`, `time.sleep`, `strconv.parse_int`, `json.string`, `io.read_line`, `os.which` and `hash.sha256`; and each service kind comes from its own package of the `service` collection: `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch` and `service:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "core:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
+`import "core"` and `import "core:fs"` import a std package, from afkd's own `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without one: `core` holds the runtime's types, such as `core.Run`; `core:fs`, `core:git`, `core:env`, `core:daemon`, `core:time`, `core:strconv`, `core:json`, `core:io`, `core:os`, `core:hash` and `core:re` hold `fs.read_file`, `git.fetch`, `env.get`, `daemon.start`, `time.sleep`, `strconv.parse_int`, `json.string`, `io.read_line`, `os.which`, `hash.sha256` and `re.match`; and each service kind comes from its own package of the `service` collection: `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch` and `service:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "core:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
 
 <!-- validate: file daemon.afkd -->
 ```afkd
@@ -666,6 +666,7 @@ What a call returns is a type of its own: `sh` returns a `core.Process_Result`, 
 | `git.Error?` | `message` | `git.is_merged`'s second value |
 | `strconv.Error?` | `message` | `strconv.parse_int`'s and `strconv.parse_float`'s second value |
 | `json.Error?` | `message`, `path` | the second value of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints` |
+| `re.Error?` | `message` | the second value of `re.match`, `re.find_all` and `re.replace` |
 | `core.Process_Error?` | `message`, `code` | a `core.Process_Result`'s `error` |
 | `claude.Error?`, `codex.Error?` | `message` | a reply's `error` |
 | `core.Error?` | `message` | a `core.Outcome`'s `error` |

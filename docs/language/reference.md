@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [trigger packages](#1414-trigger-packages), [vendor packages](#1415-vendor-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [trigger packages](#1415-trigger-packages), [vendor packages](#1416-vendor-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -896,6 +896,7 @@ A call that can fail returns its failure as a value: its package's error type, `
 | `daemon.Error` | `message`, `service` | every `daemon.*` call |
 | `strconv.Error` | `message` | `strconv.parse_int` and `strconv.parse_float`, beside the number |
 | `json.Error` | `message`, `path` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints`, beside the value |
+| `re.Error` | `message` | `re.match`, `re.find_all` and `re.replace`, beside their answer |
 | `<leaf>.Error` | `message` | every action of a plugin, such as `kanban.Error`; and the `error` of a reply from the plugin's worker kinds |
 | `core.Process_Error` | `message`, `code` | the `error` of a `core.Process_Result` |
 | `core.Error` | `message` | the `error` of a `core.Outcome` |
@@ -927,7 +928,7 @@ $ echo #{n}
 - `a condition is a bool, found kanban.Error?`. Hint: `compare it with nil: moved != nil`.
 - `cannot interpolate an fs.Error`. Hint: `interpolate one of its fields: #{err.<field>}`. Before the check it is `cannot interpolate an fs.Error?`, hint `err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }`.
 - `unknown type "fs.Eror"`. Hint: `fs's only type is fs.Error`.
-- `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, or <plugin>.Error for a plugin's actions`.
+- `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, re.Error, or <plugin>.Error for a plugin's actions`.
 
 ### 2.10 Plugin handle types
 
@@ -1812,7 +1813,7 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, and the `json` getters the value they read and a `json.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
+**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and a `json.Error?`, and the `re` calls their answer and a `re.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
 
 <!-- validate: steps -->
 ```afkd
@@ -3868,6 +3869,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
 | `import "core:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
 | `import "core:hash"` | `hash` | `hash.sha256`, `hash.sha256_file`, `hash.Error` | §14.13 |
+| `import "core:re"` | `re` | `re.match`, `re.find_all`, `re.replace`, `re.Error` | §14.14 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -3875,8 +3877,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.15 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.15 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.16 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.16 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -3919,7 +3921,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from vendor, as in import "vendor:claude"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
@@ -4248,8 +4250,9 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `core:io` | `io` | the terminal: reading a line, printing | §14.11 |
 | `core:os` | `os` | the host: its platform, its name and the programs on its `PATH` | §14.12 |
 | `core:hash` | `hash` | checksums of text and files | §14.13 |
-| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.14 |
-| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.15 |
+| `core:re` | `re` | text: matching and replacing by regular expression | §14.14 |
+| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.15 |
+| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.16 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -4820,7 +4823,60 @@ main :: proc(args: list[string]) {
 - `unknown name "sha256"`, for a bare `sha256(…)`. Hint: `did you mean "hash.sha256()"?`, with the file's `as` name for `core:hash`. A bare `sha256_file` reads the same, its hint naming it.
 - `hash is not imported in this file` (§12.5).
 
-### 14.14 Trigger packages
+### 14.14 `re`
+
+| Signature | Does |
+| --- | --- |
+| `re.match(pattern: string, s: string) -> (bool, re.Error?)` | whether `pattern` matches anywhere in `s`, and `nil`; or `false` and why the pattern is invalid |
+| `re.find_all(pattern: string, s: string) -> (list[string], re.Error?)` | every match in `s`, or its first group's text when the pattern has a group, and `nil`; or `[]` and why the pattern is invalid |
+| `re.replace(pattern: string, s: string, replacement: string) -> (string, re.Error?)` | `s` with every match replaced, `$1` naming a group, and `nil`; or `""` and why the pattern is invalid |
+
+- **The syntax** is that of Rust's `regex` crate, and it is Unicode-aware: `.`, `\w` and `\d` take any Unicode character, letter or digit, `[0-9]` takes the ASCII digits only, and `(?i)`, `(?m)`, `(?s)` and `(?x)` set flags. A `"…"` string writes a backslash as `\\` (§1.8), so the pattern `\d+` is written `"\\d+"`.
+- **Linear time.** A match takes time linear in the length of `s`, whatever the pattern, so no pattern can hang a run. There are no backreferences and no look-around, which only a backtracking engine runs, so a pattern with one is invalid.
+- **A search.** `re.match` is `true` when the pattern matches anywhere in `s`. `^` and `$` anchor it to the start and the end of `s`, or of each line under `(?m)`.
+- **Matches** are found from left to right and never overlap. `re.find_all` gives each whole match, or, when the pattern has a capturing group, each match's group 1, `""` in a match the group took no part in. `(?:…)` groups without capturing. An empty match counts only where no other match covers it: `re.find_all("a*", "baaac")` is `["", "aaa", ""]`.
+- **Replacement.** `re.replace` replaces every match. In `replacement`, `$1` and `${1}` write group 1's text, `$name` and `${name}` that of the group `(?P<name>…)` names, and `$$` writes a `$`. A group that does not exist, or took no part, writes nothing. The name after `$` is read as far as it goes, so `$1a` names a group `1a`: write `${1}a`. Nothing else in `replacement` is special.
+- **A pattern written as a literal is checked at load**: a string literal with no interpolation, in parentheses or not. An invalid one is a load error at the literal, with the message the call would give. A pattern made at run time, from a constant, a local, an interpolation or a `+`, is checked when the call runs, and an invalid one is the call's error.
+- **The error's `message`** is `invalid pattern "<pattern>" at character <n>: <what>`, `<n>` counting characters from 1 in the pattern as shown, where a line break or a tab is written `\n` or `\t`, or `the pattern compiles past the 10 MiB size limit` for a pattern such as `\w{1000}{1000}`, whose compiled form outgrows 10 MiB. The value beside it is `false`, `[]` or `""`.
+- Each returns two values, so it stands only where several may: destructured, or under `_ =`. None has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13).
+- A pattern is compiled on every call, and nothing is kept between calls. A call opens no node in the run tree.
+
+```afkd
+import "core:re"
+
+main :: proc(args: list[string]) {
+  log := $ git log --format=%s origin/main..HEAD
+  ids, err := re.find_all("(?i)\\bproj-(\\d+)\\b", log.stdout)
+  if err != nil { fail(err.message) }
+  for id in ids {
+    $ echo closes PROJ-#{id}
+  }
+  breaking, _ := re.match("(?m)^\\w+(\\([^)]*\\))?!:", log.stdout)
+  if breaking {
+    $ echo a breaking change — 日本 ✓
+  }
+  title, _ := re.replace("^(\\w+)\\(([^)]*)\\): ", log.stdout, "$2: ")
+  $ echo #{title}
+}
+```
+
+**Errors**
+
+- `invalid pattern "<pattern>" at character <n>: <what>`, at a literal pattern, such as `invalid pattern "日本(語" at character 3: unclosed group`. Hint: `escape a character the pattern reads as syntax to match it as itself: "\\(" matches (`. For a backreference or look-around, such as `invalid pattern "(\w+) \1" at character 7: backreferences are not supported`, the hint is `re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code`. An unknown class, `invalid pattern "\p{Klingon}" at character 1: Unicode property not found`, has no hint.
+- `the pattern compiles past the 10 MiB size limit`, at a literal pattern. Hint: `a counted repetition compiles to a copy per count: repeat less, or match in steps`.
+- `missing argument s of re.match`, for `re.match("^fix")`, and `missing argument replacement of re.replace` for a replacement left out.
+- `expected string, found int`, with the note `parameter pattern of re.find_all takes a string`, for a pattern of another type, such as `re.find_all(42, s)`. Hint: `write "42"` for that literal.
+- `re.match takes 2 positional arguments`, for a third argument. Hint: `remove the extra argument`.
+- `re.match returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: matched, err := re.match(…)`, and `found, err := re.find_all(…)` or `replaced, err := re.replace(…)` for the others.
+- `?? cannot read the error re.replace returns`. Hint: `destructure it and check the error: replaced, err := re.replace(…), then if err != nil { replaced = text }`, with the fallback the code wrote.
+- `== nil cannot read the error re.match returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := re.match(…), then if err != nil { … }`.
+- `re.Error has no field "<field>"`. Hint: `its fields are message`.
+- `std namespace re has no member "<name>"`. Hint: the member it is close to, `did you mean "match"?` for `re.matches`, or else `its members are match, find_all and replace`.
+- `re.match is a function`, for `re.match` read without a call. Hint: `call it: re.match(…)`.
+- `unknown name "find_all"`, for a bare `find_all(…)`. Hint: `did you mean "re.find_all()"?`, with the file's `as` name for `core:re`. A bare `match` or `replace` reads the same, its hint naming it.
+- `re is not imported in this file` (§12.5).
+
+### 14.15 Trigger packages
 
 Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
 
@@ -4844,7 +4900,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.15 Vendor packages
+### 14.16 Vendor packages
 
 `vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
 

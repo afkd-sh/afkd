@@ -9,7 +9,7 @@ notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? { // error: a
   return nil
 }
 
-keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, or <plugin>.Error for a plugin's actions
+keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, re.Error, or <plugin>.Error for a plugin's actions
 
 hook :: service(webhook) { // error: service kind webhook is not imported in this file // hint: add import "service:webhook" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   secret "0123456789abcdef0123456789abcdef"

@@ -471,7 +471,7 @@ daemon.afkd:1:8: error: unknown std package "core:filesystem"
 import "core:filesystem"
        ^^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash
+  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re
 == package/unknown_vendor_package ==
 daemon.afkd:1:8: error: unknown vendor package "vendor:gemini"
 import "vendor:gemini"
@@ -1666,6 +1666,25 @@ daemon.afkd:10:40: error: timeout bounds a wait, and this call does not wait
 daemon.afkd:5:34: error: capacity must be 0 to 32, not 33
   _ = daemon.set_capacity(heavy, 33)
                                  ^^
+== check/invalid_pattern ==
+daemon.afkd:4:26: error: invalid pattern "日本(語" at character 3: unclosed group
+  matched, _ := re.match("日本(語", text)
+                         ^^^^^^^^^
+  hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
+== check/unsupported_pattern ==
+daemon.afkd:4:27: error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported
+  found, _ := re.find_all("(\\w+) \\1", text)
+                          ^^^^^^^^^^^^
+  hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
+== check/pattern_class_not_found ==
+daemon.afkd:4:26: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
+  matched, _ := re.match("\\p{Klingon}", text)
+                         ^^^^^^^^^^^^^^
+== check/pattern_too_big ==
+daemon.afkd:4:29: error: the pattern compiles past the 10 MiB size limit
+  replaced, _ := re.replace("\\w{1000}{1000}", text, "—")
+                            ^^^^^^^^^^^^^^^^^
+  hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
 == check/send_to_a_non_agent ==
 daemon.afkd:2:12: error: only an agent or a session can be sent to, found string
   reply := name <- "review — 査読"

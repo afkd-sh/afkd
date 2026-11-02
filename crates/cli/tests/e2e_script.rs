@@ -356,6 +356,11 @@ fn a_broken_script_prints_what_validate_prints() {
             "main :: proc(args: list[int]) -> int {\n  return len(args)\n}\n",
             "a script's main takes (run: core.Run, args: list[string]) or (args: list[string])",
         ),
+        (
+            "re.afkd",
+            "import \"core:re\"\n\nmain :: proc(args: list[string]) {\n  hit, _ := re.match(\"(日本\", args[0])\n  $ echo #{hit}\n}\n",
+            "invalid pattern \"(日本\" at character 1: unclosed group",
+        ),
     ];
     for (name, source, headline) in cases {
         let path = place.write(name, source);
@@ -1042,6 +1047,49 @@ fn the_io_print_example_writes_stdout_and_stderr() {
     assert_eq!(
         text(&out.stdout),
         "$HOME `id` 'q' * ; ls\na: b\nc\n日本 ✓\n\n"
+    );
+}
+
+#[test]
+fn re_matches_finds_and_replaces_in_a_script() {
+    // The three calls over multi-line, wide text read from a file, and a pattern known only
+    // when the script runs, its first argument, handed back as the call's error with the
+    // message a literal one gets at load, while the script goes on.
+    let place = Place::new();
+    place.write(
+        "log — 日本.txt",
+        "feat(lang): PROJ-41 core:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n",
+    );
+    let script = place.write(
+        "subjects.afkd",
+        r##"import "core:fs"
+import "core:io"
+import "core:re"
+
+main :: proc(args: list[string]) {
+  log, _ := fs.read_file("log — 日本.txt")
+  fix, _ := re.match("(?m)^fix\\(", log)
+  ids, _ := re.find_all("(?i)proj-(\\d+)", log)
+  tidy, _ := re.replace("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] ${1}:")
+  io.println("#{fix} #{len(ids)} #{ids[0]} #{ids[2]}")
+  io.print(tidy)
+  hit, err := re.match(args[0], log)
+  if err != nil {
+    io.println("#{hit}: #{err.message}")
+  }
+  io.println("still running")
+}
+"##,
+    );
+    let out = place.run(&[script.to_str().unwrap(), "(日本"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "true 3 41 12\n\
+         [lang] feat: PROJ-41 core:re — 日本 ✓\n\
+         [app] fix: proj-7 and PROJ-12\n\
+         false: invalid pattern \"(日本\" at character 1: unclosed group\n\
+         still running\n"
     );
 }
 
