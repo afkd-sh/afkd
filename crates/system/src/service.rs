@@ -30,6 +30,7 @@ use afkd_lang::{Agent, EnvBinding, QueuePriority, Workflow};
 use crate::clock::SystemClock;
 use crate::command::ShellCommandRunner;
 use crate::fs::{dispose_run_dir, RealFileSystem};
+use crate::host::SystemHost;
 use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
 use crate::subprocess::ChildProcessGroups;
@@ -76,6 +77,8 @@ pub struct ServiceRunner {
     clock: SystemClock,
     /// The wall reading `time.now` takes, in the daemon's own zone.
     unix_clock: SystemWallClock,
+    /// The machine `os.hostname` and `os.which` read.
+    host: SystemHost,
     workflows: Vec<Workflow>,
     agents: Vec<Agent>,
     /// The run body; `init`/`cleanup` reach [`StepsRunner::run_body`] directly.
@@ -141,6 +144,7 @@ impl std::fmt::Debug for ServiceRunner {
             .field("process_groups", &self.process_groups)
             .field("clock", &self.clock)
             .field("unix_clock", &self.unix_clock)
+            .field("host", &self.host)
             .field("workflows", &self.workflows)
             .field("agents", &self.agents)
             .field("on_trigger", &self.on_trigger)
@@ -191,6 +195,7 @@ impl ServiceRunner {
             process_groups,
             clock: SystemClock,
             unix_clock: SystemWallClock,
+            host: SystemHost,
             workflows,
             agents,
             on_trigger,
@@ -466,6 +471,7 @@ impl ServiceRunner {
             self.process_groups.as_ref(),
             &self.clock,
             &self.unix_clock,
+            &self.host,
             &self.sandboxes,
             &self.skill_prep,
         )

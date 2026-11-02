@@ -26,6 +26,7 @@ pub mod duejournal;
 pub mod eval;
 pub mod filesystem;
 pub mod fswatch;
+pub mod host;
 pub mod inbox;
 pub mod interrupt;
 pub mod jitter;

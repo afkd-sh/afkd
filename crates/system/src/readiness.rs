@@ -356,7 +356,7 @@ pub fn which_on_path(program: &str) -> Option<PathBuf> {
 
 /// Whether `path` is a regular file the current user may execute (`+x`). A best
 /// guess sufficient for a `PATH` probe; the spawn is the real test.
-fn is_executable_file(path: &std::path::Path) -> bool {
+pub(crate) fn is_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(path) {
         Ok(meta) => meta.is_file() && (meta.permissions().mode() & 0o111 != 0),

@@ -666,6 +666,28 @@ static FUNCTIONS: &[StdFn] = &[
         None,
         "writes `text` and a newline to stderr",
     ),
+    // §14.12
+    fun(
+        Some("os"),
+        "platform",
+        &[],
+        Some(StdTy::Str),
+        "the system afkd was built for: `\"linux\"`, `\"macos\"` or `\"windows\"`",
+    ),
+    fun(
+        Some("os"),
+        "hostname",
+        &[],
+        Some(StdTy::Str),
+        "the machine's name",
+    ),
+    fun(
+        Some("os"),
+        "which",
+        &[pos("name", StdTy::Str)],
+        Some(StdTy::OptStr),
+        "the path of program `name` on `PATH`; `nil` when it is not there",
+    ),
     // §9.5
     fun(
         Some("claude"),
@@ -849,6 +871,11 @@ mod tests {
         for name in ["read_line", "print", "println", "eprintln"] {
             assert!(lookup(None, name).is_none(), "{name}");
             assert_eq!(namespaces_of(name), ["io"], "{name}");
+        }
+        assert_eq!(members("os"), ["platform", "hostname", "which"]);
+        for name in ["platform", "hostname", "which"] {
+            assert!(lookup(None, name).is_none(), "{name}");
+            assert_eq!(namespaces_of(name), ["os"], "{name}");
         }
         assert_eq!(members("svc"), Vec::<&str>::new());
         assert_eq!(members("queue"), Vec::<&str>::new());
@@ -1037,6 +1064,27 @@ mod tests {
     }
 
     #[test]
+    fn os_reads_take_no_argument_but_which_s_name() {
+        // None of the three can fail (§14.12), so none hands back an error value.
+        for (name, ret) in [("platform", Type::String), ("hostname", Type::String)] {
+            let read = lookup(Some("os"), name).unwrap();
+            assert!(read.error_value.is_none(), "{name}");
+            let sig = read.signature();
+            assert!(sig.params.is_empty(), "os.{name}");
+            assert_eq!(sig.rets, [ret], "os.{name}");
+        }
+        let which = lookup(Some("os"), "which").unwrap();
+        assert!(which.error_value.is_none());
+        let sig = which.signature();
+        let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+        assert_eq!(
+            shapes,
+            [("name", Some(&Type::String), false, Presence::Required)]
+        );
+        assert_eq!(sig.rets, [Type::optional(Type::String)]);
+    }
+
+    #[test]
     fn time_reads_take_and_give_a_time() {
         let now = lookup(Some("time"), "now").unwrap();
         assert!(now.error_value.is_none());
@@ -1070,6 +1118,7 @@ mod tests {
             (Some("json"), "float"),
             (Some("json"), "bool"),
             (Some("io"), "read_line"),
+            (Some("os"), "which"),
         ];
         let optional: Vec<_> = FUNCTIONS
             .iter()

@@ -3179,6 +3179,8 @@ main :: proc(args: list[string]) {
 }
 ```
 
+- It can look at the machine it runs on through the `os` package, `import "core:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
+
 ### 14.4 Handing its services to the daemon
 
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:

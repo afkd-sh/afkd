@@ -487,15 +487,17 @@ fn time_reads_are_core_time() {
 }
 
 /// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file`, §14.8's
-/// time-bounded loop, §14.10's loop over an API answer and §14.11's asking script, as
-/// check cases: each case's body after its two header lines.
-const SPEC_EXAMPLES: [&str; 6] = [
+/// time-bounded loop, §14.10's loop over an API answer, §14.11's asking script and §14.12's
+/// script that checks for its program, as check cases: each case's body after its two
+/// header lines.
+const SPEC_EXAMPLES: [&str; 7] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
     include_str!("conformance/calls/time_spec_example.afkd"),
     include_str!("conformance/calls/io_spec_example.afkd"),
     include_str!("conformance/calls/io_print_spec_example.afkd"),
+    include_str!("conformance/calls/os_spec_example.afkd"),
 ];
 
 #[test]
@@ -667,6 +669,47 @@ fn io_is_core_io() {
     let aliased = config_dir(&[(
         "daemon.afkd",
         &asker("; import \"core:io\" as term", "term"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that checks the host with `core:os` before it deploys, the file's std imports
+/// `imports` and the package read off `ns`.
+fn deployer(imports: &str, ns: &str) -> String {
+    format!(
+        r#"import "core"; import "service:manual"{imports}
+
+deployer :: service(manual) {{
+  on_run proc(run: core.Run) {{
+    platform := {ns}.platform()
+    host := {ns}.hostname()
+    rsync := {ns}.which("rsync")
+    if rsync == nil {{ fail("rsync is missing on #{{host}} — 日本 ✓") }}
+    $ #{{rsync}} -a ./site/ deploy@#{{host}}:/srv/#{{platform}}/
+  }}
+}}
+"#
+    )
+}
+
+#[test]
+fn os_is_core_os() {
+    // `os.platform`, `os.hostname` and `os.which` are `core:os`'s (§14.12), read off the
+    // name the file binds. Without the import it is an error, and so is a bare `hostname`
+    // or `which`: `packages/os_not_imported`.
+    let reads = [
+        (Some("os"), "platform"),
+        (Some("os"), "hostname"),
+        (Some("os"), "which"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &deployer("; import \"core:os\"", "os"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &deployer("; import \"core:os\" as machine", "machine"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);

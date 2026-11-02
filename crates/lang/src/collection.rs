@@ -69,7 +69,7 @@ const fn vendor(path: &'static str, kind: &'static str) -> StdPackage {
 }
 
 /// The std collections, `core` first, then `service`, then `vendor`.
-pub const PACKAGES: [StdPackage; 18] = [
+pub const PACKAGES: [StdPackage; 19] = [
     core("core", "core", &crate::types::CORE_TYPES, false),
     core("core:fs", "fs", &["Error"], true),
     core("core:git", "git", &["Error"], true),
@@ -79,6 +79,7 @@ pub const PACKAGES: [StdPackage; 18] = [
     core("core:strconv", "strconv", &["Error"], true),
     core("core:json", "json", &["Error"], true),
     core("core:io", "io", &[], true),
+    core("core:os", "os", &[], true),
     kind("service:interval", "interval"),
     kind("service:daily", "daily"),
     kind("service:hourly", "hourly"),
@@ -133,7 +134,7 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 }
 
 /// The names the std imports bind by default, in the collections' order: `core`, `fs`,
-/// `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `interval`, `daily`,
+/// `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `interval`, `daily`,
 /// `hourly`, `monthly`, `manual`, `fswatch`, `webhook`, `claude`, `codex`.
 #[must_use]
 pub fn std_names() -> Vec<&'static str> {
@@ -767,6 +768,7 @@ mod tests {
                 "core:strconv",
                 "core:json",
                 "core:io",
+                "core:os",
                 "service:interval",
                 "service:daily",
                 "service:hourly",
@@ -781,8 +783,9 @@ mod tests {
         assert_eq!(
             std_names(),
             [
-                "core", "fs", "git", "env", "daemon", "time", "strconv", "json", "io", "interval",
-                "daily", "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
+                "core", "fs", "git", "env", "daemon", "time", "strconv", "json", "io", "os",
+                "interval", "daily", "hourly", "monthly", "manual", "fswatch", "webhook", "claude",
+                "codex"
             ]
         );
         let agents: Vec<&str> = PACKAGES.iter().filter_map(|p| p.agent).collect();
@@ -883,7 +886,7 @@ mod tests {
         assert_eq!(
             core.labels[1].message,
             "the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, \
-             core:strconv, core:json, core:io"
+             core:strconv, core:json, core:io, core:os"
         );
         let near = find("service:dialy", Span::default()).unwrap_err();
         assert_eq!(near.message, "unknown service package \"service:dialy\"");

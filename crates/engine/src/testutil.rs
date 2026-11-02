@@ -46,6 +46,7 @@ use crate::command::{CommandOutcome, CommandRunner, CommandStatus, ShellOutcome,
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
 use crate::fswatch::{FsWatch, PathEvent, WatchOutcome};
+use crate::host::Host;
 use crate::interrupt::{Interrupt, SignalSource};
 use crate::log::{LogSink, LogStream};
 use crate::process::ProcessGroups;
@@ -922,6 +923,52 @@ impl UnixClock for FakeUnixClock {
             }
             None => lock(&self.last).clone(),
         }
+    }
+}
+
+/// A fixed [`Host`]: its `hostname`, and the programs `which` finds, each at its path,
+/// whatever `PATH` it is asked over. Records every `which` call as (program, `PATH`).
+#[derive(Debug)]
+pub struct FakeHost {
+    hostname: String,
+    programs: BTreeMap<String, String>,
+    seen: Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl FakeHost {
+    /// A host named `hostname` on which `which` finds each of `programs` (program, path).
+    pub fn new<'p>(hostname: &str, programs: impl IntoIterator<Item = (&'p str, &'p str)>) -> Self {
+        Self {
+            hostname: hostname.to_owned(),
+            programs: programs
+                .into_iter()
+                .map(|(program, path)| (program.to_owned(), path.to_owned()))
+                .collect(),
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every `which` call so far, in order: the program and the `PATH` it was asked over.
+    pub fn seen(&self) -> Vec<(String, Option<String>)> {
+        lock(&self.seen).clone()
+    }
+}
+
+impl Default for FakeHost {
+    /// `afkd-test-host`, on which `which` finds nothing.
+    fn default() -> Self {
+        Self::new("afkd-test-host", [])
+    }
+}
+
+impl Host for FakeHost {
+    fn hostname(&self) -> String {
+        self.hostname.clone()
+    }
+
+    fn which(&self, program: &str, path: Option<&str>) -> Option<String> {
+        lock(&self.seen).push((program.to_owned(), path.map(str::to_owned)));
+        self.programs.get(program).cloned()
     }
 }
 

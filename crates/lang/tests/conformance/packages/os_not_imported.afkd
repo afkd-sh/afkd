@@ -1,0 +1,15 @@
+// case: fail
+// spec: 3.4, 14.12
+// `os` is `core:os`'s (§14.12): without the import it is an error like every `core:`
+// namespace's, and a bare `hostname` or `which` is an unknown name whose hint is the std
+// one.
+import "core"; import "service:manual"
+
+finder :: service(manual) {
+  on_run proc(run: core.Run) {
+    p := os.platform() // error: os is not imported in this file // hint: add import "core:os" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    h := hostname() // error: unknown name "hostname" // hint: did you mean "os.hostname()"?
+    w := which("git") // error: unknown name "which" // hint: did you mean "os.which()"?
+    $ echo #{p} #{h} #{w ?? "日本 ✓"}
+  }
+}

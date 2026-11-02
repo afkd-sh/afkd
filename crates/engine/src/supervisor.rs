@@ -1555,7 +1555,7 @@ mod tests {
         MockProcessGroups, RecordingDueJournal, RecordingRunner, RecordingSink, ScriptedSignals,
         Tick,
     };
-    use crate::testutil::{FakeUnixClock, MockCommands, MockFs, MockWorktrees};
+    use crate::testutil::{FakeHost, FakeUnixClock, MockCommands, MockFs, MockWorktrees};
     use crate::trigger::{IntervalTrigger, ManualTrigger};
 
     fn base() -> RunContext {
@@ -1973,6 +1973,7 @@ mod tests {
         process: MockProcessGroups,
         clock: FakeClock,
         unix: FakeUnixClock,
+        host: FakeHost,
         workflows: Vec<Workflow>,
         agents: Vec<Agent>,
         sandboxes: Vec<(String, SandboxPolicy)>,
@@ -1993,6 +1994,7 @@ mod tests {
                 process: MockProcessGroups::new(),
                 clock,
                 unix: FakeUnixClock::default(),
+                host: FakeHost::default(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 sandboxes: Vec::new(),
@@ -2011,6 +2013,7 @@ mod tests {
                 &self.process,
                 &self.clock,
                 &self.unix,
+                &self.host,
                 &self.sandboxes,
                 &self.skill_prep,
             )

@@ -299,6 +299,18 @@ fn io_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
+fn os_is_a_namespace_only_before_a_dot() {
+    // Like `io`, `os` paints as the std package only when a `.` follows it.
+    let src = "find :: proc(os: string) -> string {\n  path := os.which(os) ?? os\n  return path // 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "os", 0), Role::Plain);
+    assert_eq!(role_of(src, "os", 1), Role::Identity);
+    assert_eq!(role_of(src, "which", 0), Role::Plain);
+    assert_eq!(role_of(src, "os", 2), Role::Plain);
+    assert_eq!(role_of(src, "os", 3), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn a_dollar_value_paints_as_a_dollar_line() {
     // After `:=`, `=` and `return` the `$` is the operator and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the command word is a name, a flag a

@@ -52,7 +52,7 @@ fn rendered(found: &[Found]) -> String {
 const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:git\"\n\
                              import \"core:env\"\nimport \"core:daemon\"\n\
                              import \"core:time\"\nimport \"core:strconv\"\n\
-                             import \"core:json\"\nimport \"core:io\"\n\
+                             import \"core:json\"\nimport \"core:io\"\nimport \"core:os\"\n\
                              import \"service:interval\"\nimport \"service:daily\"\n\
                              import \"service:hourly\"\nimport \"service:monthly\"\n\
                              import \"service:manual\"\nimport \"service:fswatch\"\n\

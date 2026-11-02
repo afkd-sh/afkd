@@ -1,0 +1,13 @@
+// case: fail
+// spec: 3.4, 14.12
+// Under `as`, the std hint for a bare `platform` names the file's own spelling, and the
+// default name is no longer bound.
+import "core"; import "service:manual"; import "core:os" as host
+
+finder :: service(manual) {
+  on_run proc(run: core.Run) {
+    p := platform() // error: unknown name "platform" // hint: did you mean "host.platform()"?
+    w := os.which("git") // error: unknown name "os" // hint: this file imports "core:os" as host: write host.which
+    $ echo #{p} #{w ?? "日本 ✓"}
+  }
+}

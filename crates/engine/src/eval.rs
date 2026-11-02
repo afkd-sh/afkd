@@ -18,6 +18,7 @@ use crate::command::{shell_quote, CommandRunner, ShellCommand, ShellEnd, ShellRe
 use crate::context::RunContext;
 use crate::control::ServiceControl;
 use crate::filesystem::FileSystem;
+use crate::host::Host;
 use crate::narrate::signal_name;
 use crate::process::ProcessGroups;
 use crate::queue::QueueRegistry;
@@ -73,6 +74,8 @@ pub struct Interpreter<'a> {
     clock: &'a (dyn Clock + Sync),
     /// `time.now`'s wall reading (§14.8), beside the monotonic one `clock` gives.
     unix: &'a (dyn UnixClock + Sync),
+    /// The machine `os.hostname` and `os.which` read (§14.12).
+    host: &'a (dyn Host + Sync),
     /// Every proc, as the workflow it lowered to: named by identity, holding its code.
     procs: &'a [Workflow],
     /// The agents sends name.
@@ -126,6 +129,7 @@ impl<'a> Interpreter<'a> {
         process: &'a (dyn ProcessGroups + Sync),
         clock: &'a (dyn Clock + Sync),
         unix: &'a (dyn UnixClock + Sync),
+        host: &'a (dyn Host + Sync),
         sandboxes: &'a [(String, SandboxPolicy)],
         skill_prep: &'a SkillPrep,
     ) -> Self {
@@ -137,6 +141,7 @@ impl<'a> Interpreter<'a> {
             process,
             clock,
             unix,
+            host,
             procs,
             agents,
             sandboxes,

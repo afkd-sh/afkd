@@ -1,0 +1,13 @@
+// case: check
+// spec: 14.12, 3.7
+import "core:os"
+
+main :: proc(args: list[string]) {
+  if os.which("rsync") == nil {
+    fail("rsync is not installed on #{os.hostname()}")
+  }
+  $ rsync -a ./site/ backup:/srv/site/
+  opener := "xdg-open"
+  if os.platform() == "macos" { opener = "open" }
+  $ #{opener} "rapport — 日本.html"
+}

@@ -53,7 +53,7 @@ use crate::skills::SkillPrep;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::StopToken;
 use crate::testutil::{
-    FakeClock, FakeUnixClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees,
+    FakeClock, FakeHost, FakeUnixClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees,
     RecordingReporter, RecordingWorker, Tick,
 };
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
@@ -269,6 +269,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:strconv", &["strconv."]),
         ("core:json", &["json."]),
         ("core:io", &["io."]),
+        ("core:os", &["os."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -356,6 +357,9 @@ struct Harness {
     /// What `time.now` reads beside `clock`: 2026-10-09T15:16:00+02:00 unless a test
     /// scripts it.
     unix: FakeUnixClock,
+    /// What `os.hostname` and `os.which` read: `afkd-test-host`, with no programs, unless a
+    /// test gives it some.
+    host: FakeHost,
     /// What the run reported, `afkd.*` and `queue.*` among it.
     reporter: Arc<RecordingReporter>,
     /// The declared queues the interpreter is given: the program's, unless a test
@@ -410,6 +414,7 @@ impl Harness {
             fs: MockFs::new(),
             clock: SteppingClock::new([], Duration::ZERO),
             unix: FakeUnixClock::default(),
+            host: FakeHost::default(),
             reporter: RecordingReporter::shared(),
             queues,
             lanes,
@@ -526,6 +531,7 @@ impl Harness {
             process,
             &self.clock,
             &self.unix,
+            &self.host,
             &self.sandboxes,
             &self.skill_prep,
         )
@@ -4894,6 +4900,53 @@ fn time_readings_compare_and_measure_on_the_monotonic_clock() {
 }
 
 #[test]
+fn os_reads_the_platform_the_host_and_which_through_the_host() {
+    // The platform is afkd's build target; the name and the programs are the host seam's,
+    // and an empty name or one holding a `/` is `nil` before the host is asked.
+    let mut h = Harness::new(
+        "$ echo #{os.platform()} #{os.hostname()} #{os.which(\"git\") ?? \"none\"} #{os.which(\"nope\") ?? \"none\"} #{os.which(\"\") ?? \"none\"} #{os.which(\"./git\") ?? \"none\"}",
+        "",
+    );
+    h.host = FakeHost::new("build-01-日本", [("git", "/opt/my tools/git")]);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [format!(
+            "echo '{}' 'build-01-日本' '/opt/my tools/git' 'none' 'none' 'none'",
+            std::env::consts::OS
+        )]
+    );
+    assert_eq!(
+        h.host.seen(),
+        [("git".to_owned(), None), ("nope".to_owned(), None)]
+    );
+    let kinds: Vec<NodeKind> = h.opened().into_iter().map(|(.., kind, _)| kind).collect();
+    assert_eq!(kinds, [NodeKind::Cmd], "an os call opens no node");
+}
+
+#[test]
+fn os_which_searches_the_path_a_dollar_line_would() {
+    // Inside `env.vars` the overlay's `PATH`, after it the daemon's own (`None`).
+    let mut h = Harness::new(
+        "with env.vars({ PATH: \"/opt/bin:/usr/bin\" }) {\n  $ echo #{os.which(\"git\") ?? \"none\"}\n}\n$ echo #{os.which(\"git\") ?? \"none\"}",
+        "",
+    );
+    h.host = FakeHost::new("afkd-test-host", [("git", "/usr/bin/git")]);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '/usr/bin/git'", "echo '/usr/bin/git'"]
+    );
+    assert_eq!(
+        h.host.seen(),
+        [
+            ("git".to_owned(), Some("/opt/bin:/usr/bin".to_owned())),
+            ("git".to_owned(), None)
+        ]
+    );
+}
+
+#[test]
 fn since_a_reading_ahead_of_the_clock_is_zero() {
     let h = Harness::new(
         "t := time.now()\n$ echo #{time.since(t)} #{time.since(t) >= 0s}",
@@ -4913,6 +4966,7 @@ fn since_a_reading_ahead_of_the_clock_is_zero() {
         &h.process,
         &rewinding,
         &h.unix,
+        &h.host,
         &h.sandboxes,
         &h.skill_prep,
     );

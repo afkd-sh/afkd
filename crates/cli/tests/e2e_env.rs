@@ -1,7 +1,8 @@
 //! End-to-end **environment** test through the real binary: `env.get` (lang-v2 §14.6)
 //! reads the daemon's own process environment at every site it may stand — a constant
 //! and a setting at load, code when the line runs — and the service-level `env { … }`
-//! baseline carries a load-time read to a spawned `$` line.
+//! baseline carries a load-time read to a spawned `$` line, and the `PATH` `os.which`
+//! (lang-v2 §14.12) searches.
 //!
 //! It uses the sentinel-guard + `wait_or_kill` idioms from `common`, so its assertions
 //! are invariant to how many times the interval runs.
@@ -53,6 +54,47 @@ worker :: service(interval) {
     assert_eq!(
         read_trimmed(dir.path(), "env-get.txt"),
         "ウェブ ✓|fallback|[]|nil-ok",
+        "stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `os.which` searches the `PATH` the service's `env` setting gives its commands, not the
+/// daemon's own, through the whole binary: a program in a dir with a space and wide glyphs
+/// that only the service's `PATH` names is found there, and one in no dir is `nil`.
+#[test]
+fn os_which_searches_the_path_the_service_env_sets() {
+    let tools = tempfile::TempDir::new().expect("a tools tempdir");
+    let bin = tools.path().join("deploy tools — 日本");
+    std::fs::create_dir_all(&bin).expect("mk the tools dir");
+    let deploy = bin.join("deploy-tool");
+    write_executable(&deploy, "#!/bin/sh\n");
+    let dir = dir_with_config(&format!(
+        r#"import "core"; import "core:os"; import "service:interval"
+
+worker :: service(interval) {{
+  every 100ms
+  env   {{ PATH: "{bin}:/usr/bin:/bin" }}
+
+  on_run proc(run: core.Run) {{
+    if sh("test ! -f done.marker").error == nil {{
+      found := os.which("deploy-tool") ?? "none"
+      missing := os.which("afkd-no-such-program") ?? "none"
+      $ printf '%s|%s' #{{found}} #{{missing}} > which.txt
+      $ touch done.marker
+    }}
+  }}
+}}
+"#,
+        bin = bin.display()
+    ));
+
+    let out = run_observing_with_env(dir.path(), &[("PATH", "/usr/bin:/bin")], DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "which.txt"),
+        format!("{}|none", deploy.display()),
         "stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );

@@ -15,6 +15,7 @@
 pub use clock::SystemClock;
 pub use fs::RealFileSystem;
 pub use fswatch::LazyFsWatch;
+pub use host::SystemHost;
 pub use logclock::SystemLogClock;
 pub use prefix::{drain_capturing, source_prefix, LinePrefix};
 pub use readiness::{memory_finding, probe_host, ProbeFinding, ProbeOutcome, ReadinessReport};
@@ -33,6 +34,7 @@ pub mod clock;
 pub mod command;
 pub mod fs;
 pub mod fswatch;
+pub mod host;
 pub mod hostload;
 pub mod logclock;
 pub mod prefix;

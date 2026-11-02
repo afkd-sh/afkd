@@ -1,10 +1,11 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.11) and `float`, `int`, `has_key`
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.12) and `float`, `int`, `has_key`
 //! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
 //! both clocks, and it, `time.since`, `time.to_unix`, the json getters,
-//! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, and `io.print`,
-//! `io.println` and `io.eprintln`, which write through the command seam, open no node.
+//! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
+//! `io.println` and `io.eprintln`, which write through the command seam, and `os.platform`,
+//! `os.hostname` and `os.which`, which read the host seam, open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -150,6 +151,18 @@ impl Evaluator<'_, '_> {
         }
     }
 
+    /// `os.which(name)` (§14.12): the program's path on the `PATH` a `$` line here would
+    /// search, the run's `env` overlay's when it sets one, else the daemon's own; `nil` when
+    /// no directory holds it, and for an empty name or one holding a `/`, which is no
+    /// program name.
+    fn os_which(&self, name: &str, ctx: &RunContext) -> Val {
+        if name.is_empty() || name.contains('/') {
+            return Val::Nil;
+        }
+        let path = ctx.extra_env.get("PATH").map(String::as_str);
+        self.seams.host.which(name, path).map_or(Val::Nil, Val::Str)
+    }
+
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
     /// `None`, that `sh`, `len` and `delete_key` aside.
     pub(super) fn std(
@@ -212,6 +225,19 @@ impl Evaluator<'_, '_> {
                     .map_or(Val::Nil, Val::Str))
             }
             (Some("io"), "print" | "println" | "eprintln") => self.io_print(frame, name, args, ctx),
+            (Some("os"), "platform") => {
+                self.bind(frame, args, [], ctx)?;
+                Ok(Val::Str(std::env::consts::OS.to_owned()))
+            }
+            (Some("os"), "hostname") => {
+                self.bind(frame, args, [], ctx)?;
+                Ok(Val::Str(self.seams.host.hostname()))
+            }
+            (Some("os"), "which") => {
+                let [name] = self.bind(frame, args, ["name"], ctx)?;
+                let name = string(frame, name, "os.which's name")?;
+                Ok(self.os_which(&name, ctx))
+            }
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -735,6 +761,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("strconv", _) => "14.9",
         ("json", _) => "14.10",
         ("io", _) => "14.11",
+        ("os", _) => "14.12",
         _ => "14",
     }
 }

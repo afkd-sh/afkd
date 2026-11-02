@@ -29,6 +29,7 @@ use afkd_lang::{Config, QueuePriority};
 use afkd_system::clock::SystemClock;
 use afkd_system::command::ShellCommandRunner;
 use afkd_system::fs::RealFileSystem;
+use afkd_system::host::SystemHost;
 use afkd_system::prefix::LinePrefix;
 use afkd_system::subprocess::ChildProcessGroups;
 use afkd_system::wallclock::SystemWallClock;
@@ -169,6 +170,7 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
     let fs = RealFileSystem;
     let clock = SystemClock;
     let unix = SystemWallClock;
+    let host = SystemHost;
     let skill_prep = SkillPrep::default();
     // The case's lanes at their declared capacities, as the daemon applies them at boot.
     let lanes = QueueRegistry::new();
@@ -183,6 +185,7 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
         groups.as_ref(),
         &clock,
         &unix,
+        &host,
         &sandboxes,
         &skill_prep,
     )

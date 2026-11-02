@@ -968,6 +968,61 @@ fn the_io_print_example_writes_stdout_and_stderr() {
 }
 
 #[test]
+fn os_reads_the_platform_the_host_and_the_path() {
+    // `os.which` searches the `PATH` a `$` line would: afkd's own, then an `env.vars`
+    // overlay's, in a dir with a space and wide glyphs; a file without an execute bit is no
+    // program.
+    let place = Place::new();
+    let deploy = place.write_executable("tools — 日本/deploy-tool", "#!/bin/sh\n");
+    place.write("tools — 日本/notes", "#!/bin/sh\n");
+    let extra = place.write_executable("more bin/extra-tool", "#!/bin/sh\n");
+    let script = place.write(
+        "host.afkd",
+        r#"import "core:env"
+import "core:io"
+import "core:os"
+
+main :: proc(args: list[string]) {
+  io.println(os.platform())
+  io.println(os.hostname())
+  io.println(os.which("deploy-tool") ?? "none")
+  io.println(os.which("notes") ?? "none")
+  io.println(os.which("extra-tool") ?? "none")
+  with env.vars({ PATH: "/nonexistent" }) {
+    io.println(os.which("deploy-tool") ?? "none")
+  }
+  with env.vars({ PATH: args[0] }) {
+    io.println(os.which("extra-tool") ?? "none")
+  }
+}
+"#,
+    );
+    let tools = deploy.parent().expect("the tools dir");
+    let more = extra.parent().expect("the extra dir");
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let out = place.run_with_env(
+        &[script.to_str().unwrap(), more.to_str().unwrap()],
+        &[("PATH", &path)],
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let uname = Command::new("uname")
+        .arg("-n")
+        .output()
+        .expect("run uname -n");
+    let hostname = text(&uname.stdout);
+    let expected = [
+        std::env::consts::OS,
+        hostname.trim_end(),
+        deploy.to_str().unwrap(),
+        "none",
+        "none",
+        "none",
+        extra.to_str().unwrap(),
+    ];
+    assert_eq!(text(&out.stdout), format!("{}\n", expected.join("\n")));
+}
+
+#[test]
 fn a_closed_stdout_ends_the_script_quietly() {
     // As a CLI piped into `head`: once stdout is gone the script ends there with status 0,
     // saying nothing, and its scratch dir goes as a finished run's does.
