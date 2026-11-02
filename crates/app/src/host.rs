@@ -2099,9 +2099,9 @@ const DOCTOR_DEADLINE: Duration = Duration::from_secs(20);
 /// against its config. The one query that executes, so it refuses in turn: a `gated`
 /// ([`Auth::Open`]) connection, before any work, since a public endpoint must not make the
 /// daemon fork; a host with no config path; a pass already in flight (immediate, not
-/// queued); and, in [`pass_answer`], the deadline. The pass runs on its own thread so an
-/// RAII drop clears the guard even on panic; blocking this reader thread is safe, since
-/// every connection has its own reader and writer.
+/// queued); and, in [`pass_answer`], the deadline. The pass runs on its own thread, which
+/// clears the guard before it sends the answer, and an RAII drop clears it even on panic;
+/// blocking this reader thread is safe, since every connection has its own reader and writer.
 fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
     if gated {
         return error_answer(
@@ -2134,13 +2134,20 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
         // the nesting bound.
         .stack_size(afkd_lang::parser::LOAD_STACK)
         .spawn(move || {
-            let _clear = ClearOnDrop(clear);
-            // The receiver may already have given up on the deadline, so the send is
-            // best-effort. Discovery runs on this thread, so a remote and a local `doctor`
-            // see the same registry; a broken manifest is the answer.
-            let answer = crate::ProviderRegistry::installed_strict()
-                .and_then(|providers| crate::doctor(&path, &providers, &ceilings));
-            let _ = tx.send(answer);
+            finish_pass(
+                ClearOnDrop(clear),
+                // Discovery runs on this thread, so a remote and a local `doctor` see the
+                // same registry; a broken manifest is the answer.
+                || {
+                    crate::ProviderRegistry::installed_strict()
+                        .and_then(|providers| crate::doctor(&path, &providers, &ceilings))
+                },
+                // The receiver may already have given up on the deadline, so the send is
+                // best-effort.
+                |answer| {
+                    let _ = tx.send(answer);
+                },
+            );
         });
     if spawned.is_err() {
         // No thread means no RAII clear, so release the guard here.
@@ -2150,8 +2157,19 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
     pass_answer(rx.recv_timeout(DOCTOR_DEADLINE))
 }
 
-/// Clears the single-flight guard when the pass's thread unwinds or returns, so a probe that
-/// panics past `catch_unwind` still releases it.
+/// Runs one readiness pass on its thread's behalf: computes the answer, releases the
+/// single-flight guard, then hands the answer to `deliver`. The guard goes first, so a query
+/// the reader serves right after this answer finds no pass in flight; it is owned here, so a
+/// `pass` that panics still releases it as it unwinds.
+fn finish_pass<T>(guard: ClearOnDrop, pass: impl FnOnce() -> T, deliver: impl FnOnce(T)) {
+    let answer = pass();
+    drop(guard);
+    deliver(answer);
+}
+
+/// Clears the single-flight guard when it is dropped: by [`finish_pass`] before the answer is
+/// handed on, or as the pass's thread unwinds, so a probe that panics past `catch_unwind`
+/// still releases it.
 struct ClearOnDrop(Arc<AtomicBool>);
 
 impl Drop for ClearOnDrop {
@@ -5694,10 +5712,90 @@ mod tests {
             ),
             "the same call proceeds once the guard is clear",
         );
-        // …and the pass released the guard on its way out, so the daemon is not wedged into
-        // refusing forever.
-        wait_until(|| !running.load(Ordering::SeqCst));
+        // …and the pass released the guard before its answer came back, so the daemon is not
+        // wedged into refusing forever.
+        assert!(
+            !running.load(Ordering::SeqCst),
+            "the guard is clear by the time the pass's answer is back"
+        );
         drop(host);
+    }
+
+    #[test]
+    fn a_query_right_after_an_answer_is_served() {
+        // The pass releases the guard before it hands its answer on, so a query the reader
+        // serves at the instant an answer arrives is not refused as a pass still in flight.
+        // Driven at the seam: `deliver` is that instant, and the second query runs inside it.
+        let (_config_dir, config_path) = probeless_config();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host = SocketHost::start(
+            &path,
+            &sender,
+            &Triggers::inert(),
+            &[],
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
+        host.set_config_path(&config_path);
+        let running = Arc::clone(&lock(&host.shared).doctor_running);
+
+        running.store(true, Ordering::SeqCst);
+        let mut second = None;
+        finish_pass(
+            ClearOnDrop(Arc::clone(&running)),
+            || "first",
+            |_first| second = Some(doctor_answer(&host.shared, false)),
+        );
+        let second = second.expect("the first answer was delivered");
+        let second = proto::from_line::<Frame>(second.trim_end()).unwrap();
+        assert!(
+            matches!(second, Frame::Meta(Meta::Doctor { .. })),
+            "a query right after an answer is served, not refused: {second:?}"
+        );
+        assert!(!running.load(Ordering::SeqCst));
+        drop(host);
+    }
+
+    #[test]
+    fn a_pass_releases_the_guard_when_it_panics_or_its_reader_is_gone() {
+        let guard = Arc::new(AtomicBool::new(true));
+        let delivered = AtomicBool::new(false);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            finish_pass(
+                ClearOnDrop(Arc::clone(&guard)),
+                || -> () { panic!("a probe panicked") },
+                |()| delivered.store(true, Ordering::SeqCst),
+            );
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            !delivered.load(Ordering::SeqCst),
+            "a pass that panics delivers nothing"
+        );
+        assert!(
+            !guard.load(Ordering::SeqCst),
+            "a pass that panics still releases the guard"
+        );
+
+        // The reader gave up on the deadline: its receiver is gone and the send fails.
+        guard.store(true, Ordering::SeqCst);
+        let (tx, rx) = sync_channel(1);
+        drop(rx);
+        finish_pass(
+            ClearOnDrop(Arc::clone(&guard)),
+            || 1,
+            |answer| {
+                assert!(tx.send(answer).is_err());
+            },
+        );
+        assert!(
+            !guard.load(Ordering::SeqCst),
+            "a pass whose reader gave up still releases the guard"
+        );
     }
 
     #[test]
