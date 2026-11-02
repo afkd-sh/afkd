@@ -898,13 +898,14 @@ A call that can fail returns its failure as a value: its package's error type, `
 | `time.Error` | `message` | `time.parse`, beside its time |
 | `strconv.Error` | `message` | `strconv.parse_int` and `strconv.parse_float`, beside the number |
 | `json.Error` | `message`, `path` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints`, beside the value |
+| `hash.Error` | `message`, `path` | `hash.sha256_file`, beside its digest |
 | `re.Error` | `message` | `re.match`, `re.find_all` and `re.replace`, beside their answer |
 | `<leaf>.Error` | `message` | every action of a plugin, such as `kanban.Error`; and the `error` of a reply from the plugin's worker kinds |
 | `core.Process_Error` | `message`, `code` | the `error` of a `core.Process_Result` |
 | `core.Error` | `message` | the `error` of a `core.Outcome` |
 | `claude.Error`, `codex.Error` | `message` | the `error` of a `claude.Reply`, a `codex.Reply` |
 
-- `message` is why the call failed, in words. `path` is the path as the call was given it: a file's for `fs`, the JSON path for `json`. `service` names the service a `daemon` call named, and is `""` for a call that names none. `code` is the program's exit status, as the result's is.
+- `message` is why the call failed, in words. `path` is the path as the call was given it: a file's for `fs` and `hash`, the JSON path for `json`. `service` names the service a `daemon` call named, and is `""` for a call that names none. `code` is the program's exit status, as the result's is.
 - An error is tested against `nil`, which narrows it (§2.6), and so does a result's, a reply's or an outcome's `error` read off a local. It has no `ok` and no `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
 - An error type is an ordinary type, as §2.8's are: a parameter, a return value, a field, a `T?`.
 - When a failure ends the run, and when it does not, is §4.13.
@@ -1251,7 +1252,7 @@ arg  = expr | identifier '=' expr
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
 - A call is an expression. A call that returns nothing stands only as a statement.
-- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters and the `re` calls `re.match`, `re.find_all` and `re.replace`, are such calls.
+- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters, `hash.sha256_file` and the `re` calls `re.match`, `re.find_all` and `re.replace`, are such calls.
 - A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose value is never used is a warning (§4.2).
 
 <!-- validate: decl -->
@@ -1289,7 +1290,7 @@ nightly :: proc() {
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `agent "<name>" is sent to, not called`. Hint: `send it a prompt: critic <- prompt`.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
-- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `values, err := json.strings(…)` or `matched, err := re.match(…)`.
+- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `values, err := json.strings(…)`, `digest, err := hash.sha256_file(…)` or `matched, err := re.match(…)`.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
 - `plugin kanban has no action "<name>"`. Hint: `its actions are add_label, add_member, comment or move_to`, or the nearest.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`, for a function read without a call. Hint: `call it: sh(…)`.
@@ -1815,7 +1816,7 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and a `json.Error?`, and the `re` calls their answer and a `re.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
+**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, and the `re` calls their answer and a `re.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
 
 <!-- validate: steps -->
 ```afkd

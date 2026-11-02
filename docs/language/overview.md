@@ -667,6 +667,7 @@ What a call returns is a type of its own: `sh` returns a `core.Process_Result`, 
 | `time.Error?` | `message` | `time.parse`'s second value |
 | `strconv.Error?` | `message` | `strconv.parse_int`'s and `strconv.parse_float`'s second value |
 | `json.Error?` | `message`, `path` | the second value of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints` |
+| `hash.Error?` | `message`, `path` | `hash.sha256_file`'s second value |
 | `re.Error?` | `message` | the second value of `re.match`, `re.find_all` and `re.replace` |
 | `core.Process_Error?` | `message`, `code` | a `core.Process_Result`'s `error` |
 | `claude.Error?`, `codex.Error?` | `message` | a reply's `error` |
@@ -1058,7 +1059,7 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file`, `git.is_merged`, `time.parse`, the `strconv` parses, the `json` getters and the `re` calls return their value and then their error. Wherever the call stands, the run carries on, and the failure is yours to handle: a result's or a reply's `.error` is not `nil` and its `.message` says why, and so is an error and its `.message`. To stop the run on one, check it with `if` and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file`, `git.is_merged`, `daemon.get_capacity`, `time.parse`, the `strconv` parses, the `json` getters, `hash.sha256_file` and the `re` calls return their value and then their error. Wherever the call stands, the run carries on, and the failure is yours to handle: a result's or a reply's `.error` is not `nil` and its `.message` says why, and so is an error and its `.message`. To stop the run on one, check it with `if` and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
 A call whose value is never used, standing alone as a statement, is a load warning whose hint writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
