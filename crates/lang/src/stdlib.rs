@@ -1,6 +1,7 @@
 //! The signatures of lang-v2 §14: the prelude and the std namespaces' functions, as the
 //! checker binds calls against them. A std function that can fail returns its result or
-//! its package's error and never fails the run by itself (§7.9); every optional
+//! its package's error, and the only faults it raises are the run-time faults its section
+//! lists, such as `int`'s range and `math.min` of an empty list (§7.9). Every optional
 //! parameter writes its default in its signature, as a proc's does. The table also carries
 //! each function's one-line description and its defaults' values, which the site's lexicon
 //! of the standard library is generated from ([`std_lexicon`]).
@@ -61,6 +62,11 @@ enum StdTy {
     Never,
     /// `sh`'s command: a string or a `list[string]`.
     Command,
+    /// An int or a float. As a return, the int or float the call's `Number` argument is,
+    /// or the item type of its `Numbers` argument.
+    Number,
+    /// A `list[int]` or a `list[float]`.
+    Numbers,
 }
 
 impl StdTy {
@@ -72,6 +78,8 @@ impl StdTy {
             Self::AnyList => ParamTy::AnyList,
             Self::Item => ParamTy::Item,
             Self::Command => ParamTy::Command,
+            Self::Number => ParamTy::Number,
+            Self::Numbers => ParamTy::Numbers,
             ty => ParamTy::Is(ty.ty()),
         }
     }
@@ -100,9 +108,14 @@ impl StdTy {
             Self::Agent(kind) => Type::Agent(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
             Self::Session(kind) => Type::Session(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
             Self::Never => Type::Never,
-            Self::Sized | Self::AnyMap | Self::Key | Self::AnyList | Self::Item | Self::Command => {
-                Type::Unknown
-            }
+            Self::Sized
+            | Self::AnyMap
+            | Self::Key
+            | Self::AnyList
+            | Self::Item
+            | Self::Command
+            | Self::Number
+            | Self::Numbers => Type::Unknown,
         }
     }
 }
@@ -167,6 +180,12 @@ impl StdFn {
             rets: self.ret.map(StdTy::ty).into_iter().chain(error).collect(),
             at: None,
         }
+    }
+
+    /// Whether it returns the int or float its number argument is, or its list of numbers
+    /// holds: `math.abs`, `math.min`, `math.max` and `math.sum` (§14.15).
+    pub(crate) fn returns_its_number(&self) -> bool {
+        matches!(self.ret, Some(StdTy::Number))
     }
 }
 
@@ -817,6 +836,67 @@ static FUNCTIONS: &[StdFn] = &[
              the pattern is invalid",
         )
     },
+    // §14.15
+    fun(
+        Some("math"),
+        "round",
+        &[
+            pos("x", StdTy::Float),
+            named_default("places", StdTy::Int, "0"),
+        ],
+        Some(StdTy::Float),
+        "`x` rounded half away from zero to `places` decimals",
+    ),
+    fun(
+        Some("math"),
+        "floor",
+        &[pos("x", StdTy::Float)],
+        Some(StdTy::Float),
+        "the greatest whole number not above `x`",
+    ),
+    fun(
+        Some("math"),
+        "ceil",
+        &[pos("x", StdTy::Float)],
+        Some(StdTy::Float),
+        "the least whole number not below `x`",
+    ),
+    fun(
+        Some("math"),
+        "abs",
+        &[pos("x", StdTy::Number)],
+        Some(StdTy::Number),
+        "`x` without its sign, an `int` for an `int` and a `float` for a `float`",
+    ),
+    fun(
+        Some("math"),
+        "pow",
+        &[pos("x", StdTy::Float), pos("y", StdTy::Float)],
+        Some(StdTy::Float),
+        "`x` to the power `y`",
+    ),
+    fun(
+        Some("math"),
+        "min",
+        &[pos("xs", StdTy::Numbers)],
+        Some(StdTy::Number),
+        "the least item of a `list[int]` or a `list[float]`, the first of equals",
+    ),
+    fun(
+        Some("math"),
+        "max",
+        &[pos("xs", StdTy::Numbers)],
+        Some(StdTy::Number),
+        "the greatest item of a `list[int]` or a `list[float]`, the first of equals",
+    ),
+    fun(
+        Some("math"),
+        "sum",
+        &[pos("xs", StdTy::Numbers)],
+        Some(StdTy::Number),
+        "the items of a `list[int]` or a `list[float]` added from left to right; `0` or `0.0` \
+         when it is empty",
+    ),
     // §9.5
     fun(
         Some("claude"),
@@ -1029,6 +1109,12 @@ mod tests {
         for name in ["match", "find_all", "replace"] {
             assert!(lookup(None, name).is_none(), "{name}");
             assert_eq!(namespaces_of(name), ["re"], "{name}");
+        }
+        let math = ["round", "floor", "ceil", "abs", "pow", "min", "max", "sum"];
+        assert_eq!(members("math"), math);
+        for name in math {
+            assert!(lookup(None, name).is_none(), "{name}");
+            assert_eq!(namespaces_of(name), ["math"], "{name}");
         }
         assert_eq!(members("svc"), Vec::<&str>::new());
         assert_eq!(members("queue"), Vec::<&str>::new());
@@ -1270,6 +1356,53 @@ mod tests {
                 Type::optional(Type::Error(ErrorOf::Std("hash")))
             ]
         );
+    }
+
+    #[test]
+    fn math_signatures_take_numbers() {
+        // No math function hands back an error: each fault fails the run (§14.15). `abs`
+        // takes an int or a float, and `min`, `max` and `sum` a list of either, each
+        // returning the number it got; the rest take and give floats.
+        let float = |name| (name, Some(&Type::Float), false, Presence::Required);
+        for (name, params) in [
+            (
+                "round",
+                vec![
+                    float("x"),
+                    ("places", Some(&Type::Int), true, Presence::Default),
+                ],
+            ),
+            ("floor", vec![float("x")]),
+            ("ceil", vec![float("x")]),
+            ("pow", vec![float("x"), float("y")]),
+        ] {
+            let f = lookup(Some("math"), name).unwrap();
+            assert!(f.error_value.is_none(), "math.{name}");
+            assert!(!f.returns_its_number(), "math.{name}");
+            let sig = f.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "math.{name}");
+            assert_eq!(sig.rets, [Type::Float], "math.{name}");
+        }
+        for (name, param) in [("abs", "x"), ("min", "xs"), ("max", "xs"), ("sum", "xs")] {
+            let f = lookup(Some("math"), name).unwrap();
+            assert!(f.error_value.is_none(), "math.{name}");
+            assert!(f.returns_its_number(), "math.{name}");
+            let sig = f.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(
+                shapes,
+                [(param, None, false, Presence::Required)],
+                "math.{name}"
+            );
+            let kind = &sig.params[0].ty;
+            if name == "abs" {
+                assert!(matches!(kind, ParamTy::Number), "{kind:?}");
+            } else {
+                assert!(matches!(kind, ParamTy::Numbers), "math.{name}: {kind:?}");
+            }
+            assert_eq!(sig.rets, [Type::Unknown], "math.{name}");
+        }
     }
 
     #[test]

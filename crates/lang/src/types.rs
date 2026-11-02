@@ -816,6 +816,10 @@ pub(crate) enum ParamTy {
     Item,
     /// `sh`'s command: a string or a `list[string]`.
     Command,
+    /// An int or a float: `math.abs`'s.
+    Number,
+    /// A `list[int]` or a `list[float]`: `math.min`'s, `math.max`'s and `math.sum`'s.
+    Numbers,
 }
 
 impl ParamTy {
@@ -824,9 +828,14 @@ impl ParamTy {
     pub(crate) fn ty(&self) -> Type {
         match self {
             Self::Is(ty) => ty.clone(),
-            Self::Sized | Self::AnyMap | Self::Key | Self::AnyList | Self::Item | Self::Command => {
-                Type::Unknown
-            }
+            Self::Sized
+            | Self::AnyMap
+            | Self::Key
+            | Self::AnyList
+            | Self::Item
+            | Self::Command
+            | Self::Number
+            | Self::Numbers => Type::Unknown,
         }
     }
 }

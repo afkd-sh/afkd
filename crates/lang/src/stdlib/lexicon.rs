@@ -135,12 +135,14 @@ fn section<'a>(
 
 /// A function's signature as the reference writes it:
 /// `fs.read_file(path: string) -> (string, fs.Error?)`. A function that returns nothing, or
-/// never returns, writes no arrow.
+/// never returns, writes no arrow, and one that returns the number it was given writes
+/// `int or float`.
 fn written(f: &StdFn) -> String {
     let params: Vec<String> = f.params.iter().map(written_param).collect();
     let mut text = format!("{}({})", qualified(f), params.join(", "));
     match f.signature().rets.as_slice() {
         [] | [Type::Never] => {}
+        _ if f.returns_its_number() => text.push_str(" -> int or float"),
         rets => {
             let _ = write!(text, " -> {}", show_types(rets));
         }
@@ -282,6 +284,18 @@ mod tests {
             "io.println(text := \"\")"
         );
         assert_eq!(written_as(Some("time"), "now"), "time.now() -> time.Time");
+        assert_eq!(
+            written_as(Some("math"), "round"),
+            "math.round(x: float, ~places := 0) -> float"
+        );
+        assert_eq!(
+            written_as(Some("math"), "abs"),
+            "math.abs(x) -> int or float"
+        );
+        assert_eq!(
+            written_as(Some("math"), "sum"),
+            "math.sum(xs) -> int or float"
+        );
     }
 
     /// The page and the hand-written reference write every signature alike, so neither can

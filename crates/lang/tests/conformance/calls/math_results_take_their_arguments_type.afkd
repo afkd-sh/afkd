@@ -1,0 +1,25 @@
+// case: check
+// spec: 14.15
+// `round`, `floor`, `ceil` and `pow` give a float; `abs` gives the type it takes, and
+// `min`, `max` and `sum` their list's item type, so each result is assigned where that type
+// is wanted.
+import "core"; import "service:manual"; import "core:math"
+
+ledger :: service(manual) {
+  on_run proc(run: core.Run) {
+    oere: list[int] = [ 1250, 87, 3, 4999 ]
+    costs: list[float] = [ 0.42, 1.5, 0.08 ]
+    r: float = math.round(2.675, places=2)
+    f: float = math.floor(2.7)
+    c: float = math.ceil(-2.7)
+    p: float = math.pow(1.05, 10.0)
+    n: int = math.abs(-3)
+    x: float = math.abs(-2.5)
+    top: int = math.max(oere)
+    total: int = math.sum(oere)
+    low: float = math.min(costs)
+    t: float = math.sum(costs)
+    pages: int = int(math.ceil(float(total) / 50.0)) + math.abs(n)
+    $ echo #{r} #{f} #{c} #{p} #{n} #{x} #{top} #{low} #{t} #{pages} — 日本 ✓
+  }
+}

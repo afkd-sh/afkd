@@ -46,6 +46,7 @@ mod frame;
 mod hash;
 mod json;
 mod leaves;
+mod math;
 mod node;
 mod parallel;
 mod re;

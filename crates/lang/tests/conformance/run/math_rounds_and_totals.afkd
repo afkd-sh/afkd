@@ -1,0 +1,24 @@
+// case: run
+// spec: 14.15
+// Each function's value as a run writes it: rounding half away from zero on the decimal
+// the float shows, no negative zero from a rounding, `abs` of its argument's type, `pow`
+// down to `0.0`, and `min`, `max` and `sum` of a list's item type, an empty one summing to
+// the zero of the type it was declared with.
+import "core"; import "service:manual"; import "core:math"
+
+ledger :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ echo round #{math.round(2.5)} #{math.round(-2.5)} #{math.round(2.675, places=2)} #{math.round(1.005, places=2)} #{math.round(9.995, places=2)} #{math.round(1.25, places=5)}
+    $ echo floor #{math.floor(2.7)} #{math.floor(-2.7)} ceil #{math.ceil(2.7)} #{math.ceil(-2.7)} #{math.ceil(-0.5)} #{math.round(-0.004, places=2)}
+    $ echo abs #{math.abs(-3)} #{math.abs(-2.5)} #{math.abs(-0.0)} #{math.abs(9223372036854775807)}
+    $ echo pow #{math.pow(2.0, 10.0)} #{math.pow(2.0, -1.0)} #{math.pow(9.0, 0.5)} #{math.pow(10.0, -400.0)}
+    oere := [ 1250, 87, 3, 4999, 87 ]
+    ratios := [ 0.25, 1.5, 0.75 ]
+    none: list[int] = []
+    nothing: list[float] = []
+    $ echo ints #{math.min(oere)} #{math.max(oere)} #{math.sum(oere)} #{math.sum(none)}
+    $ echo floats #{math.min(ratios)} #{math.max(ratios)} #{math.sum(ratios)} #{math.sum([ 0.1, 0.2 ])} #{math.sum(nothing)}
+    total := math.sum(oere)
+    $ echo spent #{math.round(float(total) / 100.0, places=1)} kr — 日本 ✓
+  }
+}

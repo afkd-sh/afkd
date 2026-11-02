@@ -507,9 +507,9 @@ fn time_reads_are_core_time() {
 /// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file`, §14.8's
 /// time-bounded loop and its dated stamp, §14.10's loop over an API answer, §14.11's asking
 /// script, §14.12's script that checks for its program, §14.13's review that skips an
-/// unchanged diff and §14.14's script that reads its commits, as check cases: each case's
-/// body after its two header lines.
-const SPEC_EXAMPLES: [&str; 10] = [
+/// unchanged diff, §14.14's script that reads its commits and §14.15's script that totals its
+/// runs' cost, as check cases: each case's body after its two header lines.
+const SPEC_EXAMPLES: [&str; 11] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
@@ -520,6 +520,7 @@ const SPEC_EXAMPLES: [&str; 10] = [
     include_str!("conformance/calls/os_spec_example.afkd"),
     include_str!("conformance/calls/hash_spec_example.afkd"),
     include_str!("conformance/calls/re_spec_example.afkd"),
+    include_str!("conformance/calls/math_spec_example.afkd"),
 ];
 
 #[test]
@@ -814,6 +815,50 @@ fn re_is_core_re() {
     let aliased = config_dir(&[(
         "daemon.afkd",
         &subjects("; import \"core:re\" as regex", "regex"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that totals and rounds its runs' cost with `core:math`, the file's std imports
+/// `imports` and the package read off `ns`.
+fn ledger(imports: &str, ns: &str) -> String {
+    format!(
+        r#"import "core"; import "service:manual"{imports}
+
+ledger :: service(manual) {{
+  on_run proc(run: core.Run) {{
+    oere := [ 1250, 87, 3, 4999 ]
+    costs := [ 0.42, 1.5, 0.08 ]
+    total := {ns}.sum(oere)
+    kronor := {ns}.round(float(total) / 100.0, places=2)
+    down := {ns}.floor(kronor)
+    up := {ns}.ceil(kronor)
+    drift := {ns}.abs(-3)
+    grows := {ns}.pow(1.05, 10.0)
+    low := {ns}.min(costs)
+    high := {ns}.max(oere)
+    $ echo #{{kronor}} #{{down}} #{{up}} #{{drift}} #{{grows}} #{{low}} #{{high}} — 日本 ✓
+  }}
+}}
+"#
+    )
+}
+
+#[test]
+fn math_is_core_math() {
+    // The eight math functions are `core:math`'s (§14.15), read off the name the file binds.
+    // Without the import it is an error, and so is a bare `round` or `sum`:
+    // `packages/math_not_imported`.
+    let reads = ["sum", "round", "floor", "ceil", "abs", "pow", "min", "max"]
+        .map(|name| (Some("math"), name));
+    let imported = config_dir(&[("daemon.afkd", &ledger("; import \"core:math\"", "math"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &ledger("; import \"core:math\" as numbers", "numbers"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);

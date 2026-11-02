@@ -469,7 +469,9 @@ pub enum Expr {
     Call {
         /// What is called.
         callee: Callee,
-        /// The arguments, as written.
+        /// The arguments, as written; a `math.sum` gets one more, named `zero`, the `0` or
+        /// `0.0` an empty list sums to, since a list at run time does not carry its item type
+        /// (§14.15).
         args: Vec<Arg>,
     },
     /// `agent <- prompt` (§9.3).

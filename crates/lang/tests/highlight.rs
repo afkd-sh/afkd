@@ -334,6 +334,17 @@ fn re_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
+fn math_is_a_namespace_only_before_a_dot() {
+    // Like `os`, `math` paints as the std package only when a `.` follows it.
+    let src = "total :: proc(math: list[int]) -> int {\n  sum := math.sum(math)\n  return sum // math 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "math", 0), Role::Plain);
+    assert_eq!(role_of(src, "math", 1), Role::Identity);
+    assert_eq!(role_of(src, "sum", 1), Role::Plain);
+    assert_eq!(role_of(src, "math", 2), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn a_dollar_value_paints_as_a_dollar_line() {
     // After `:=`, `=` and `return` the `$` is the operator and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the command word is a name, a flag a

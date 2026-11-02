@@ -57,6 +57,9 @@ pub struct Checked {
     /// The callee of each call through a value of a proc type (§8.1), by file and span:
     /// what tells the IR builder, which has no types, `c.run()` from a schema slot's call.
     pub(crate) value_calls: HashSet<(FileId, Span)>,
+    /// The callee of each `math.sum` over a `list[float]` (§14.15), by file and span: an
+    /// empty list sums to `0.0` there, not `0`.
+    pub(crate) float_sums: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
     /// name: what the IR builder hands the engine to decode a reply with.
     pub(crate) agent_replies: HashMap<(FileId, Span), ReplyShape>,
@@ -226,6 +229,8 @@ struct Checker<'a> {
     proc_values: Vec<(DeclKey, Arc<ProcSig>)>,
     /// The callee of each call through a value of a proc type, by file and span.
     value_calls: HashSet<(FileId, Span)>,
+    /// The callee of each `math.sum` over a `list[float]`, by file and span.
+    float_sums: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
     edges: Vec<Edge>,
@@ -594,6 +599,7 @@ impl<'a> Checker<'a> {
             field_typing: HashSet::new(),
             proc_values: Vec::new(),
             value_calls: HashSet::new(),
+            float_sums: HashSet::new(),
             agent_replies: HashMap::new(),
             edges: Vec::new(),
             slots: Vec::new(),
@@ -4663,14 +4669,23 @@ impl<'a> Checker<'a> {
             }
         };
         let shown = self.text(sc.file, callee.span);
-        let (bound, reply) = self.bind(sc, expr.span, &sig, args, shown, words);
+        let (bound, follows) = self.bind(sc, expr.span, &sig, args, shown, words);
         if let Some(f) = std {
             self.std_rules(sc, f, &sig, &bound);
         }
         let mut rets = sig.rets.clone();
         // A session replies with the type the agent it is opened on replies with (§9.5).
-        if let (Some(reply), [Type::Session(_, open)]) = (reply, rets.as_mut_slice()) {
-            **open = reply;
+        if let [Type::Session(_, open)] = rets.as_mut_slice() {
+            if let Some(reply) = follows {
+                **open = reply;
+            }
+        } else if let Some(f) = std.filter(|f| f.returns_its_number()) {
+            // An empty `list[float]` sums to `0.0`, which the IR builder, having no types, is
+            // told by the callee (§14.15).
+            if f.name == "sum" && follows == Some(Type::Float) {
+                self.float_sums.insert((sc.file, callee.span));
+            }
+            rets = vec![follows.unwrap_or(Type::Unknown)];
         }
         if sig.rets == [Type::Scope] && !pos.with_operand {
             self.push(
@@ -5283,8 +5298,9 @@ impl<'a> Checker<'a> {
     }
 
     /// Binds `args` to `sig`'s parameters (§6.6, §8.1) and checks each against its
-    /// type. Returns the argument each parameter got, and the reply type of the agent
-    /// passed for a parameter that takes an agent of any reply type.
+    /// type. Returns the argument each parameter got, and the type a return follows: the
+    /// reply type of the agent passed for a parameter that takes an agent of any reply
+    /// type, or the int or float a number parameter got (§14.15).
     fn bind(
         &mut self,
         sc: &mut Scope<'a>,
@@ -5307,7 +5323,7 @@ impl<'a> Checker<'a> {
         // empty `[ ]` that takes its item type from the item.
         let mut item: Option<Type> = None;
         let mut deferred: Option<&'a Arg> = None;
-        let mut reply: Option<Type> = None;
+        let mut follows: Option<Type> = None;
         for arg in args {
             let slot = match &arg.name {
                 None => {
@@ -5442,7 +5458,7 @@ impl<'a> Checker<'a> {
                     );
                     if let (Type::Agent(_, any), Type::Agent(_, value)) = (ty, got) {
                         if **any == Type::Unknown {
-                            reply = Some(*value);
+                            follows = Some(*value);
                         }
                     }
                 }
@@ -5475,7 +5491,11 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                ParamTy::Sized | ParamTy::AnyMap | ParamTy::AnyList => {
+                ParamTy::Sized
+                | ParamTy::AnyMap
+                | ParamTy::AnyList
+                | ParamTy::Number
+                | ParamTy::Numbers => {
                     let ty = self.expr(sc, &arg.value, None, pos);
                     let (fits, wanted) = match param.ty {
                         ParamTy::Sized => (
@@ -5492,6 +5512,27 @@ impl<'a> Checker<'a> {
                             });
                             let fits = matches!(ty, Type::List(_) | Type::Never | Type::Unknown);
                             (fits, "a list")
+                        }
+                        ParamTy::Number => {
+                            let fits = matches!(ty, Type::Int | Type::Float);
+                            if fits {
+                                follows = Some(ty.clone());
+                            }
+                            (
+                                fits || matches!(ty, Type::Never | Type::Unknown),
+                                "an int or a float",
+                            )
+                        }
+                        ParamTy::Numbers => {
+                            let fits = match &ty {
+                                Type::List(item) if matches!(**item, Type::Int | Type::Float) => {
+                                    follows = Some((**item).clone());
+                                    true
+                                }
+                                Type::List(item) => **item == Type::Unknown,
+                                _ => matches!(ty, Type::Never | Type::Unknown),
+                            };
+                            (fits, "a list[int] or a list[float]")
                         }
                         _ => (
                             matches!(ty, Type::Map(_) | Type::Never | Type::Unknown),
@@ -5539,7 +5580,7 @@ impl<'a> Checker<'a> {
             }
             self.push(sc.file, diag);
         }
-        (bound, reply)
+        (bound, follows)
     }
 
     /// The hint for `expr`, a `T?` used where a `T` is needed (§5.7).
@@ -5892,6 +5933,7 @@ impl<'a> Checker<'a> {
         Checked {
             diagnostics: self.diags,
             value_calls: self.value_calls,
+            float_sums: self.float_sums,
             agent_replies: self.agent_replies,
         }
     }

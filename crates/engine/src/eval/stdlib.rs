@@ -1,4 +1,4 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.14) and `float`, `int`, `has_key`
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.15) and `float`, `int`, `has_key`
 //! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
@@ -6,13 +6,14 @@
 //! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
 //! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
 //! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
-//! `hash.sha256_file`, which reads through the file seam, and the `re` calls open no node.
+//! `hash.sha256_file`, which reads through the file seam, and the `re` and `math` calls open
+//! no node.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::time::{Duration, Instant};
 
-use afkd_lang::ast::DefKind;
+use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::ir::{Arg, DefRef};
 use afkd_lang::{Float, LifecycleAction, MAX_QUEUE_CAPACITY};
 
@@ -20,6 +21,7 @@ use super::frame::Frame;
 use super::hash;
 use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
+use super::math;
 use super::re;
 use super::value::{self, CallError, CallResult, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
@@ -80,6 +82,74 @@ impl Evaluator<'_, '_> {
                 vec![Val::Str(String::new()), Val::Error(Box::new(error))]
             }
         }))
+    }
+
+    /// A `math` call's value (§14.15), or the fault of why it has none, named for the
+    /// function: no math function hands back an error. A fault of another wording is an
+    /// argument the checker rules out.
+    fn math(
+        &self,
+        frame: &mut Frame,
+        name: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let done = match name {
+            "round" => {
+                let [x, places] = self.bind(frame, args, ["x", "places"], ctx)?;
+                let x = float(frame, x, "math.round's x")?;
+                let places = match places {
+                    None => 0,
+                    Some(Val::Int(n)) => n,
+                    Some(other) => {
+                        return Err(frame.fault(expected("math.round's places", "an int", &other)))
+                    }
+                };
+                math::round(x, places).map(Val::Float)
+            }
+            "floor" | "ceil" => {
+                let [x] = self.bind(frame, args, ["x"], ctx)?;
+                let x = float(frame, x, &format!("math.{name}'s x"))?;
+                let whole = if name == "floor" {
+                    math::floor(x)
+                } else {
+                    math::ceil(x)
+                };
+                whole.map(Val::Float)
+            }
+            "pow" => {
+                let [x, y] = self.bind(frame, args, ["x", "y"], ctx)?;
+                let x = float(frame, x, "math.pow's x")?;
+                let y = float(frame, y, "math.pow's y")?;
+                math::pow(x, y).map(Val::Float)
+            }
+            "abs" => match self.bind(frame, args, ["x"], ctx)? {
+                [Some(x @ (Val::Int(_) | Val::Float(_)))] => math::abs(x),
+                [other] => {
+                    return Err(frame.fault(expected_opt(
+                        "math.abs's x",
+                        "an int or a float",
+                        other,
+                    )))
+                }
+            },
+            "sum" => {
+                let [xs, zero] = self.bind(frame, args, ["xs", "zero"], ctx)?;
+                let xs = numbers(frame, xs, "math.sum's xs")?;
+                math::sum(xs, zero.unwrap_or(Val::Int(0)))
+            }
+            _ => {
+                let [xs] = self.bind(frame, args, ["xs"], ctx)?;
+                let xs = numbers(frame, xs, &format!("math.{name}'s xs"))?;
+                let beats = if name == "min" {
+                    BinaryOp::Lt
+                } else {
+                    BinaryOp::Gt
+                };
+                math::extreme(xs, beats)
+            }
+        };
+        done.map_err(|reason| frame.fault(format!("math.{name}: {reason}")))
     }
 
     /// `fs.write_file(path, text)` (§14.2) as its own node: `nil`, or the `fs.Error` of why
@@ -339,6 +409,9 @@ impl Evaluator<'_, '_> {
                     re::replace(&pattern, &text, &replacement).map(Val::Str),
                     Val::Str(String::new()),
                 ))
+            }
+            (Some("math"), "round" | "floor" | "ceil" | "abs" | "pow" | "min" | "max" | "sum") => {
+                self.math(frame, name, args, ctx)
             }
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
@@ -893,6 +966,35 @@ fn time(frame: &Frame, value: Option<Val>, what: &str) -> Result<Box<Time>, Faul
     }
 }
 
+/// A float argument.
+fn float(frame: &Frame, value: Option<Val>, what: &str) -> Result<Float, Fault> {
+    match value {
+        Some(Val::Float(x)) => Ok(x),
+        other => Err(frame.fault(expected_opt(what, "a float", other))),
+    }
+}
+
+/// A `list[int]` or `list[float]` argument: its items, each checked to be a number, so no
+/// `+` or `<` over them reaches another kind of value.
+fn numbers(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Val>, Fault> {
+    match value {
+        Some(Val::List(items)) => {
+            match items
+                .iter()
+                .find(|item| !matches!(item, Val::Int(_) | Val::Float(_)))
+            {
+                Some(item) => Err(frame.fault(expected(
+                    &format!("an item of {what}"),
+                    "an int or a float",
+                    item,
+                ))),
+                None => Ok(items),
+            }
+        }
+        other => Err(frame.fault(expected_opt(what, "a list", other))),
+    }
+}
+
 /// A named-only bool argument, `false` when left out.
 fn flag(frame: &Frame, value: Option<Val>, what: &str) -> Result<bool, Fault> {
     match value {
@@ -939,6 +1041,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("os", _) => "14.12",
         ("hash", _) => "14.13",
         ("re", _) => "14.14",
+        ("math", _) => "14.15",
         _ => "14",
     }
 }

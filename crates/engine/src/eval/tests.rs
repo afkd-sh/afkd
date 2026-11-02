@@ -272,6 +272,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:os", &["os."]),
         ("core:hash", &["hash."]),
         ("core:re", &["re."]),
+        ("core:math", &["math."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -5336,6 +5337,77 @@ $ echo #{show_replaced("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] $1:")} #{show_rep
         [NodeKind::Cmd; 4],
         "an re call opens no node of its own"
     );
+}
+
+#[test]
+fn math_gives_numbers_of_its_arguments_type() {
+    // Each function's value as the run shows it: a sum of an empty `list[float]` is `0.0`
+    // and of an empty `list[int]` is `0`, the zero the builder lowered beside it, since the
+    // list itself carries no item type. No call is a node of its own.
+    let h = Harness::new(
+        r"oere := [ 1250, 87, 3, 4999 ]
+none: list[int] = []
+nothing: list[float] = []
+$ echo #{math.sum(oere)} #{math.min(oere)} #{math.max(oere)} #{math.sum(none)} #{math.sum(nothing)}
+$ echo #{math.round(float(math.sum(oere)) / 100.0, places=1)} #{math.round(-2.5)} #{math.floor(-2.7)} #{math.ceil(-0.5)}
+$ echo #{math.abs(-3)} #{math.abs(-2.5)} #{math.pow(2.0, 10.0)} #{math.sum([ 0.1, 0.2 ])} — 日本 ✓",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '6339' '3' '4999' '0' '0.0'",
+            "echo '63.4' '-3.0' '-3.0' '0.0'",
+            "echo '3' '2.5' '1024.0' '0.30000000000000004' — 日本 ✓",
+        ]
+    );
+    assert!(h
+        .opened()
+        .iter()
+        .all(|(_, _, kind, _)| *kind == NodeKind::Cmd));
+}
+
+#[test]
+fn math_faults_fail_the_run() {
+    // No math function hands back an error (§14.15): each of these fails the run, its
+    // message named for the function.
+    for (body, message) in [
+        (
+            "costs: list[int] = []\nlow := math.min(costs)",
+            "math.min: the list is empty",
+        ),
+        (
+            "costs: list[float] = []\nlow := math.max(costs)",
+            "math.max: the list is empty",
+        ),
+        (
+            "big := [ 9223372036854775807, 1, -2 ]\nlow := math.sum(big)",
+            "math.sum: integer overflow",
+        ),
+        (
+            "big := math.pow(10.0, 308.0)\nlow := math.sum([ big, big ])",
+            "math.sum: float overflow",
+        ),
+        (
+            "least := -9223372036854775807 - 1\nlow := math.abs(least)",
+            "math.abs: integer overflow",
+        ),
+        ("low := math.pow(10.0, 400.0)", "math.pow: float overflow"),
+        ("low := math.pow(0.0, -1.0)", "math.pow: division by zero"),
+        (
+            "low := math.pow(-8.0, 0.5)",
+            "math.pow: -8.0 to the power 0.5 is not a real number",
+        ),
+        (
+            "n := -1\nlow := math.round(2.5, places=n)",
+            "math.round: places cannot be negative, found -1",
+        ),
+    ] {
+        let h = Harness::new(&format!("{body}\n$ echo #{{low}}"), "");
+        assert_eq!(h.run(), h.fault("low :=", message), "{body}");
+        assert_eq!(h.commands.seen(), Vec::<String>::new(), "{body}");
+    }
 }
 
 /// Procs showing what a getter gives: its value, `nil`, or its error's `path` and

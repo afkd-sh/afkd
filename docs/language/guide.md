@@ -3205,6 +3205,8 @@ main :: proc(args: list[string]) {
 
 - It matches text without `grep` or `sed` through the `re` package, `import "core:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns its answer and a `re.Error?`, so `ids, err := re.find_all("PROJ-(\\d+)", log)`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
 
+- It adds up and rounds numbers through the `math` package, `import "core:math"`: `math.sum(oere)` totals a list, `math.min` and `math.max` pick its least and greatest item, and `math.round(float(total) / 100.0, places=2)` shows öre as kronor, rounding half away from zero. Money is best kept as whole öre in an `int` and rounded only to show it, since `0.1 + 0.2` is `0.30000000000000004` in a float. `math.floor`, `math.ceil`, `math.abs` and `math.pow` are there too. None returns an error: `math.min` of an empty list, for one, fails the run.
+
 ### 14.4 Handing its services to the daemon
 
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:

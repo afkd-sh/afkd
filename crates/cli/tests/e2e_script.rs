@@ -1094,6 +1094,51 @@ main :: proc(args: list[string]) {
 }
 
 #[test]
+fn math_totals_and_rounds_through_a_script() {
+    // Öre from the command line, parsed, totalled and shown in kronor, with the least and
+    // greatest item and a power; with no öre the list is empty, and `math.min` of it fails
+    // the run with its located reason, after the empty sum printed `0`.
+    let place = Place::new();
+    let script = place.write(
+        "ledger — 日本.afkd",
+        r#"import "core:io"
+import "core:math"
+import "core:strconv"
+
+main :: proc(args: list[string]) {
+  oere: list[int] = []
+  for arg in args {
+    n, err := strconv.parse_int(arg)
+    if err != nil { fail("not öre: #{arg}") }
+    oere += [ n ]
+  }
+  total := math.sum(oere)
+  io.println("総計 ✓ #{total} öre = #{math.round(float(total) / 100.0, places=2)} kr")
+  io.println("cheapest #{math.min(oere)}, dearest #{math.max(oere)}")
+  io.println("doubled ten times: #{math.pow(2.0, 10.0)}")
+}
+"#,
+    );
+    let script = script.to_str().unwrap();
+    let out = place.run(&[script, "1250", "87", "3", "4999"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "総計 ✓ 6339 öre = 63.39 kr\ncheapest 3, dearest 4999\ndoubled ten times: 1024.0\n"
+    );
+
+    let out = place.run(&[script]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert_eq!(text(&out.stdout), "総計 ✓ 0 öre = 0.0 kr\n");
+    let reason = format!("afkd: {script}:14: math.min: the list is empty");
+    assert!(
+        stderr.lines().any(|line| line == reason),
+        "stderr=\n{stderr}"
+    );
+}
+
+#[test]
 fn os_reads_the_platform_the_host_and_the_path() {
     // `os.which` searches the `PATH` a `$` line would: afkd's own, then an `env.vars`
     // overlay's, in a dir with a space and wide glyphs; a file without an execute bit is no

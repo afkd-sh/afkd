@@ -22,6 +22,7 @@ use crate::ast::{
 use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
 use crate::consts::{self, apply_binary, apply_unary, Entries, OpFault, ProcRef, Value};
 use crate::diag::{Diagnostic, Severity, Span};
+use crate::float::Float;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
 use crate::reply::ReplyShape;
 use crate::resolve::{
@@ -66,6 +67,7 @@ pub fn build<'p>(
         resolved,
         opts,
         value_calls: &checked.value_calls,
+        float_sums: &checked.float_sums,
         agent_replies: &checked.agent_replies,
         diags: Vec::new(),
         out: Program {
@@ -99,6 +101,8 @@ struct Builder<'a> {
     opts: &'a CheckOptions<'a>,
     /// The callee of each call through a value of a proc type, by file and span.
     value_calls: &'a HashSet<(FileId, Span)>,
+    /// The callee of each `math.sum` over a `list[float]`, by file and span.
+    float_sums: &'a HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
     diags: Vec<FileDiagnostic>,
@@ -1438,14 +1442,31 @@ impl<'a> Builder<'a> {
                 return Expr::EnvGet(Box::new(self.expr(cx, &arg.value, VALUE)));
             }
         }
+        let float_sum = self.float_sums.contains(&(cx.file, callee.span));
         let callee = self.callee(cx, callee);
-        let args = args
+        let mut args: Vec<Arg> = args
             .iter()
             .map(|arg| Arg {
                 name: arg.name.as_ref().map(|name| name.name.clone()),
                 value: self.expr(cx, &arg.value, VALUE),
             })
             .collect();
+        // An empty list's sum is its item type's zero, which the list does not carry.
+        if let Callee::Std {
+            ns: Some("math"),
+            name: "sum",
+        } = callee
+        {
+            let zero = if float_sum {
+                Value::Float(Float::from_int(0))
+            } else {
+                Value::Int(0)
+            };
+            args.push(Arg {
+                name: Some("zero".to_owned()),
+                value: Expr::Value(zero),
+            });
+        }
         Expr::Call { callee, args }
     }
 

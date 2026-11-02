@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [trigger packages](#1415-trigger-packages), [vendor packages](#1416-vendor-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [trigger packages](#1416-trigger-packages), [vendor packages](#1417-vendor-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -1811,7 +1811,7 @@ deploy :: service(manual) {
 - a `$` line on its own (§4.10) that exits non-zero, is killed by a signal, or times out;
 - `fail(…)` (§4.9);
 - a proc whose body failed: a proc's failure reaches its caller, which cannot catch it;
-- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, an `sh` list that is empty when it runs, and a `parallel` `max` below 1.
+- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, an `sh` list that is empty when it runs, a `parallel` `max` below 1, and a `math` function's faults: `min` or `max` of an empty list, a `pow` with no finite real value, and a negative `round` `places` (§14.15).
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
@@ -1836,7 +1836,7 @@ if !merged { fail("the push did not land") }
 - `?? cannot read the error <callee> returns` (§3.5).
 - `== nil cannot read the error git.is_merged returns`, and `!= nil`. Hint: `destructure it and test the error, nil when the call worked: _, err := git.is_merged(…), then if err != nil { … }`.
 - `<callee> returns 2 values, where one value is expected` (§3.7).
-- Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `sh's command list is empty`, and `max must be at least 1, not 0`.
+- Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `sh's command list is empty`, `math.min: the list is empty`, `math.max: the list is empty`, `math.sum: integer overflow`, `math.sum: float overflow`, `math.abs: integer overflow`, `math.pow: <x> to the power <y> is not a real number`, `math.pow: float overflow`, `math.pow: division by zero`, `math.round: places cannot be negative, found <n>`, and `max must be at least 1, not 0`.
 
 ## 5. Declarations and constants
 
@@ -3872,6 +3872,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
 | `import "core:hash"` | `hash` | `hash.sha256`, `hash.sha256_file`, `hash.Error` | §14.13 |
 | `import "core:re"` | `re` | `re.match`, `re.find_all`, `re.replace`, `re.Error` | §14.14 |
+| `import "core:math"` | `math` | `math.round`, `math.floor`, `math.ceil`, `math.abs`, `math.pow`, `math.min`, `math.max`, `math.sum` | §14.15 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -3879,8 +3880,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.16 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.16 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.17 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.17 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -3923,7 +3924,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from vendor, as in import "vendor:claude"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
@@ -4253,8 +4254,9 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `core:os` | `os` | the host: its platform, its name and the programs on its `PATH` | §14.12 |
 | `core:hash` | `hash` | checksums of text and files | §14.13 |
 | `core:re` | `re` | text: matching and replacing by regular expression | §14.14 |
-| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.15 |
-| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.16 |
+| `core:math` | `math` | numbers: rounding, absolute values, powers, and a list's least, greatest and total | §14.15 |
+| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.16 |
+| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.17 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -4946,7 +4948,57 @@ main :: proc(args: list[string]) {
 - `unknown name "find_all"`, for a bare `find_all(…)`. Hint: `did you mean "re.find_all()"?`, with the file's `as` name for `core:re`. A bare `match` or `replace` reads the same, its hint naming it.
 - `re is not imported in this file` (§12.5).
 
-### 14.15 Trigger packages
+### 14.15 `math`
+
+| Signature | Does |
+| --- | --- |
+| `math.round(x: float, ~places := 0) -> float` | `x` rounded half away from zero to `places` decimals |
+| `math.floor(x: float) -> float` | the greatest whole number not above `x` |
+| `math.ceil(x: float) -> float` | the least whole number not below `x` |
+| `math.abs(x) -> int or float` | `x` without its sign, an `int` for an `int` and a `float` for a `float` |
+| `math.pow(x: float, y: float) -> float` | `x` to the power `y` |
+| `math.min(xs) -> int or float` | the least item of a `list[int]` or a `list[float]`, the first of equals |
+| `math.max(xs) -> int or float` | the greatest item of a `list[int]` or a `list[float]`, the first of equals |
+| `math.sum(xs) -> int or float` | the items of a `list[int]` or a `list[float]` added from left to right; `0` or `0.0` when it is empty |
+
+- **`round`, `floor`, `ceil` and `pow` take floats.** Nothing converts an int to a float by itself (§3.2), and an int needs no rounding. `int(math.floor(x))` gives an int back.
+- **The result follows the argument.** `math.abs(-3)` is an `int` and `math.abs(-2.5)` a `float`. `math.min`, `math.max` and `math.sum` give their list's item type, so the sum of a `list[float]` is a `float`.
+- **`round` is half away from zero, on the decimal the float is written as** (§1.8), not on the double just below it. So `math.round(2.675, places=2)` is `2.68`, `math.round(1.005, places=2)` is `1.01` and `math.round(-2.5)` is `-3.0`. A float that shows no more than `places` decimals is returned as it is.
+- **No `-0.0`.** `round`, `floor` and `ceil` give `0.0` where the result is zero, so `math.ceil(-0.5)` and `math.round(-0.004, places=2)` are `0.0`.
+- **`sum` adds from left to right, as `+` does** (§3.2), with `+`'s rounding: `math.sum([ 0.1, 0.2 ])` is `0.30000000000000004`. So money is best kept as whole öre in an `int`, and rounded only to show it. A partial sum past the range fails the run, even where a later item would bring it back. An empty list sums to `0`, or `0.0` for a `list[float]`.
+- **`min` and `max` give the first of equal items.** An empty list has neither, so it fails the run.
+- **No math function returns an error.** Each failure fails the run (§4.13), with the messages below. A result too small for a float is `0.0`, which is no failure. A call opens no node in the run tree.
+
+```afkd
+import "core:math"
+
+main :: proc(args: list[string]) {
+  oere := [ 1250, 87, 3, 4999 ]
+  total := math.sum(oere)
+  kronor := math.round(float(total) / 100.0, places=2)
+  $ echo spent #{kronor} kr — 日本 ✓, the dearest run #{math.max(oere)} öre
+  ratios := [ 0.25, 1.5, 0.75 ]
+  $ echo spread #{math.max(ratios) - math.min(ratios)}, drift #{math.abs(-0.125)}
+  $ echo grows to #{math.pow(1.05, 10.0)}, pages #{int(math.ceil(float(total) / 50.0))}
+}
+```
+
+**Errors**
+
+- `expected float, found int`, with the note `parameter x of math.floor takes a float`, for an int passed to `round`, `floor`, `ceil` or `pow`, such as `math.floor(3)`. Hint: `write 3.0` for that literal.
+- `expected an int or a float, found string`, for `math.abs("3")`. For an `int?`, the hint says to check it for `nil` first.
+- `expected a list[int] or a list[float], found list[string]`, for `math.sum([ "a", "b" ])`, and `cannot infer the item type of an empty list` for `math.sum([])`.
+- `expected float, found int`, for an int result where a float is wanted, such as `w: float = math.abs(-3)`. Hint: `write float(math.abs(-3))`.
+- `missing argument y of math.pow`, for `math.pow(2.0)`, and `missing argument x of math.round`, for `math.round()`.
+- `places is named-only`, for `math.round(2.5, 1)`. Hint: `pass it by name: places=1`. And `expected int, found float`, for `math.round(2.5, places=1.0)`.
+- `math.pow takes 2 positional arguments`, for a third argument. Hint: `remove the extra argument`.
+- `std namespace math has no member "<name>"`. Hint: the member it is close to, `did you mean "round"?` for `math.rond` and `did you mean "sum"?` for `math.summ`, or else `its members are round, floor, ceil, abs, pow, min, max and sum`.
+- `math.abs is a function`, for `math.abs` read without a call. Hint: `call it: math.abs(…)`.
+- `unknown name "round"`, for a bare `round(…)`. Hint: `did you mean "math.round()"?`, with the file's `as` name for `core:math`. A bare `sum` or any other member reads the same, its hint naming it.
+- `math is not imported in this file` (§12.5).
+- Fails the run: `math.min: the list is empty` and `math.max: the list is empty`; `math.sum: integer overflow` and `math.sum: float overflow`; `math.abs: integer overflow`, for `-9223372036854775808`; `math.pow: <x> to the power <y> is not a real number`, for a negative `x` and a fractional `y`, such as `math.pow: -8.0 to the power 0.5 is not a real number`; `math.pow: float overflow`, for a result too large for a float; `math.pow: division by zero`, for a zero `x` and a negative `y`; and `math.round: places cannot be negative, found <n>`.
+
+### 14.16 Trigger packages
 
 Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
 
@@ -4970,7 +5022,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.16 Vendor packages
+### 14.17 Vendor packages
 
 `vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
 

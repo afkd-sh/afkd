@@ -9,7 +9,7 @@ use afkd_lang::ir::{
     Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, PluginConfig, Program, Setting,
     SettingValue, Settings, StmtKind,
 };
-use afkd_lang::Value;
+use afkd_lang::{Float, Value};
 use support::{build_ir, companion, config_dir, provider};
 
 mod support;
@@ -708,6 +708,63 @@ fn a_settings_file_reads_set_empty_and_unset_variables() {
                 line: 2,
             }],
             "{vars:?}"
+        );
+    }
+}
+
+#[test]
+fn math_sum_lowers_with_its_zero() {
+    // A list at run time carries no item type, so each `math.sum` is lowered with the zero
+    // an empty list sums to, `0.0` for a `list[float]`, through whatever name the file
+    // binds `core:math` as (§14.15). `math.min` takes no zero: an empty list fails it.
+    for (import, ns) in [("", "math"), (" as numbers", "numbers")] {
+        let src = format!(
+            r#"import "core:math"{import}
+
+totals :: proc(oere: list[int], kronor: list[float]) {{
+  a := {ns}.sum(oere)
+  b := {ns}.sum(kronor)
+  c := {ns}.min(kronor)
+  $ echo #{{a}} #{{b}} #{{c}} — 日本 ✓
+}}
+"#
+        );
+        let program = ir_of(&src, &[]);
+        let calls: Vec<(&str, &Callee, &[Arg])> = program.procs[0].code.body.stmts[..3]
+            .iter()
+            .map(|stmt| match &stmt.kind {
+                StmtKind::Let {
+                    name,
+                    value: Expr::Call { callee, args },
+                } => (name.as_str(), callee, args.as_slice()),
+                other => panic!("a call bound to a local: {other:?}"),
+            })
+            .collect();
+        let zero = |value| Arg {
+            name: Some("zero".into()),
+            value: Expr::Value(value),
+        };
+        let local = |name: &str| arg(Expr::Local(name.into()));
+        let math = |name| Callee::Std {
+            ns: Some("math"),
+            name,
+        };
+        assert_eq!(
+            calls,
+            [
+                (
+                    "a",
+                    &math("sum"),
+                    [local("oere"), zero(Value::Int(0))].as_slice()
+                ),
+                (
+                    "b",
+                    &math("sum"),
+                    &[local("kronor"), zero(Value::Float(Float::from_int(0)))]
+                ),
+                ("c", &math("min"), &[local("kronor")]),
+            ],
+            "{src}"
         );
     }
 }
