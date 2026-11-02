@@ -89,6 +89,7 @@ pub use schema::{
 pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 pub use size::{format_size, parse_size};
+pub use stdlib::std_lexicon;
 pub use suggest::nearest as nearest_keyword;
 pub use triggers::{
     daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, DailyConfig,

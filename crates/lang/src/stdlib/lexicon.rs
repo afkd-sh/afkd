@@ -1,0 +1,339 @@
+//! A signature is written as the reference's §14 writes it, so the page and the reference
+//! read the same; a test holds them to it.
+
+use std::fmt::Write as _;
+
+use super::{StdFn, StdParam, FUNCTIONS};
+use crate::collection::{StdPackage, PACKAGES};
+use crate::types::{show_types, ParamTy, Type};
+
+/// The page's title and its opening prose, which the site lifts into the page's frontmatter.
+const INTRO: &str = "# Standard library
+
+Every function of afkd's standard library, package by package, with the signature the checker \
+binds a call against and what it does. This page is generated from the checker's own table when \
+the site is built.
+
+In a signature, `~` marks a named-only parameter and a default is written as a parameter's is. \
+A § number is a section of the [language reference](reference.md#14-standard-library), which says \
+how each function behaves in full.
+";
+
+/// The lexicon of the standard library as one markdown page: the prelude, then every std
+/// package in the collections' order, each with a table of its functions' signatures and
+/// descriptions.
+///
+/// # Errors
+///
+/// A one-line message naming every function whose description is empty, spans lines or holds
+/// a `|`, which would break its table row; or every function whose namespace no package binds,
+/// which would have no place on the page.
+pub fn std_lexicon() -> Result<String, String> {
+    render(FUNCTIONS, &PACKAGES)
+}
+
+/// The lexicon of `functions`, grouped under the prelude and `packages`.
+fn render(functions: &[StdFn], packages: &[StdPackage]) -> Result<String, String> {
+    let undescribed: Vec<String> = functions
+        .iter()
+        .filter(|f| !is_one_line(f.description))
+        .map(qualified)
+        .collect();
+    if !undescribed.is_empty() {
+        return Err(format!(
+            "std functions without a one-line description: {}",
+            undescribed.join(", ")
+        ));
+    }
+    let homeless: Vec<String> = functions
+        .iter()
+        .filter(|f| {
+            f.ns.is_some_and(|ns| !packages.iter().any(|p| p.binds == ns))
+        })
+        .map(qualified)
+        .collect();
+    if !homeless.is_empty() {
+        return Err(format!(
+            "std functions in a namespace no package binds: {}",
+            homeless.join(", ")
+        ));
+    }
+
+    let mut page = INTRO.to_owned();
+    section(
+        &mut page,
+        "The prelude",
+        "Built in: every file calls these without an import.",
+        functions.iter().filter(|f| f.ns.is_none()),
+    );
+    for package in packages {
+        section(
+            &mut page,
+            &format!("`{}`", package.path),
+            &provides(package),
+            functions.iter().filter(|f| f.ns == Some(package.binds)),
+        );
+    }
+    Ok(page)
+}
+
+/// Whether `description` fits one table cell: some text, on one line, with no `|`.
+fn is_one_line(description: &str) -> bool {
+    !description.trim().is_empty() && !description.contains(['\n', '|'])
+}
+
+/// A function's name as code writes it: `fs.exists`, or `sh` for the prelude's.
+fn qualified(f: &StdFn) -> String {
+    match f.ns {
+        Some(ns) => format!("{ns}.{}", f.name),
+        None => f.name.to_owned(),
+    }
+}
+
+/// A package's line under its heading: what its import binds, the kind it provides and the
+/// types it declares.
+fn provides(package: &StdPackage) -> String {
+    let mut line = format!("`import \"{}\"` binds `{}`.", package.path, package.binds);
+    if let Some(kind) = package.kind {
+        let _ = write!(line, " Provides the service kind `{kind}`.");
+    }
+    if let Some(agent) = package.agent {
+        let _ = write!(line, " Provides the agent kind `{agent}`.");
+    }
+    if !package.types.is_empty() {
+        let types: Vec<String> = package
+            .types
+            .iter()
+            .map(|ty| format!("`{}.{ty}`", package.binds))
+            .collect();
+        let _ = write!(line, " Types: {}.", types.join(", "));
+    }
+    line
+}
+
+/// Writes one package's section: its heading, its line and a table of `functions`, or
+/// `No functions.` when it has none.
+fn section<'a>(
+    page: &mut String,
+    heading: &str,
+    about: &str,
+    functions: impl Iterator<Item = &'a StdFn>,
+) {
+    let _ = write!(page, "\n## {heading}\n\n{about}\n\n");
+    let rows: Vec<String> = functions
+        .map(|f| format!("| `{}` | {} |", written(f), f.description))
+        .collect();
+    if rows.is_empty() {
+        page.push_str("No functions.\n");
+    } else {
+        page.push_str("| Signature | Does |\n| --- | --- |\n");
+        for row in rows {
+            let _ = writeln!(page, "{row}");
+        }
+    }
+}
+
+/// A function's signature as the reference writes it:
+/// `fs.read_file(path: string) -> (string, fs.Error?)`. A function that returns nothing, or
+/// never returns, writes no arrow.
+fn written(f: &StdFn) -> String {
+    let params: Vec<String> = f.params.iter().map(written_param).collect();
+    let mut text = format!("{}({})", qualified(f), params.join(", "));
+    match f.signature().rets.as_slice() {
+        [] | [Type::Never] => {}
+        rets => {
+            let _ = write!(text, " -> {}", show_types(rets));
+        }
+    }
+    text
+}
+
+/// A parameter as a signature writes it: `~` before a named-only one, no type for one that
+/// takes several kinds of value, and a default written `name := value`, as `afkd fmt` prints
+/// one whose type is the default's, else `name: T = value`, as for `nil` or `{ }`.
+fn written_param(p: &StdParam) -> String {
+    let mark = if p.named_only { "~" } else { "" };
+    let name = p.name;
+    let ParamTy::Is(ty) = p.ty.param() else {
+        return match p.default {
+            Some(value) => format!("{mark}{name} := {value}"),
+            None => format!("{mark}{name}"),
+        };
+    };
+    match p.default {
+        None => format!("{mark}{name}: {ty}"),
+        Some(value) if matches!(ty, Type::Optional(_) | Type::Map(_)) => {
+            format!("{mark}{name}: {ty} = {value}")
+        }
+        Some(value) => format!("{mark}{name} := {value}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stdlib::{fun, lookup, SESSION_OPEN};
+
+    /// The reference's §14, from its heading to §15's.
+    fn reference_14() -> &'static str {
+        let reference = include_str!("../../../../docs/language/reference.md");
+        let start = reference
+            .find("\n## 14. ")
+            .expect("the reference has a §14");
+        let end = reference[start..]
+            .find("\n## 15. ")
+            .expect("the reference has a §15");
+        &reference[start..start + end]
+    }
+
+    /// The `## ` headings of `page`, in order.
+    fn headings(page: &str) -> Vec<&str> {
+        page.lines().filter_map(|l| l.strip_prefix("## ")).collect()
+    }
+
+    #[test]
+    fn lists_every_package_and_every_function() {
+        let page = std_lexicon().unwrap();
+        let mut expected = vec!["The prelude".to_owned()];
+        expected.extend(PACKAGES.iter().map(|p| format!("`{}`", p.path)));
+        assert_eq!(headings(&page), expected, "{page}");
+
+        // Each function's row sits under its own package's heading.
+        let mut rows = 0;
+        let mut heading = "";
+        for line in page.lines() {
+            if let Some(h) = line.strip_prefix("## ") {
+                heading = h;
+            } else if let Some(row) = line.strip_prefix("| `") {
+                rows += 1;
+                let name = row.split('(').next().unwrap();
+                let f = match name.split_once('.') {
+                    Some((ns, name)) => lookup(Some(ns), name),
+                    None => lookup(None, name),
+                };
+                let f = f.unwrap_or_else(|| panic!("a row for no function: {line}"));
+                let home = match f.ns {
+                    None => "The prelude".to_owned(),
+                    Some(ns) => {
+                        let package = PACKAGES.iter().find(|p| p.binds == ns).unwrap();
+                        format!("`{}`", package.path)
+                    }
+                };
+                assert_eq!(heading, home, "{line}");
+                assert!(line.ends_with(&format!(" {} |", f.description)), "{line}");
+            }
+        }
+        assert_eq!(rows, FUNCTIONS.len(), "{page}");
+
+        assert!(
+            page.contains(
+                "## `core`\n\n`import \"core\"` binds `core`. Types: `core.Run`, \
+                 `core.Outcome`, `core.Scope`, `core.Service`, `core.Sandbox`, `core.Queue`, \
+                 `core.Process_Result`, `core.Process_Error`, `core.Error`.\n\nNo functions.\n"
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                "## `service:daily`\n\n`import \"service:daily\"` binds `daily`. Provides the \
+                 service kind `daily`.\n\nNo functions.\n"
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                "## `vendor:claude`\n\n`import \"vendor:claude\"` binds `claude`. Provides \
+                 the agent kind `claude`. Types: `claude.Agent`, `claude.Reply`, \
+                 `claude.Session`, `claude.Error`.\n\n| Signature | Does |\n"
+            ),
+            "{page}"
+        );
+        assert!(page.starts_with("# Standard library\n\n"), "{page}");
+    }
+
+    #[test]
+    fn signatures_write_named_only_marks_and_defaults() {
+        let written_as = |ns, name| written(lookup(ns, name).unwrap());
+        assert_eq!(
+            written_as(None, "sh"),
+            "sh(cmd, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := \".\", \
+             ~env: map[string] = { }) -> core.Process_Result"
+        );
+        assert_eq!(
+            written_as(Some("daemon"), "start"),
+            "daemon.start(s: core.Service, ~wait: bool? = nil, ~timeout := 10m) -> daemon.Error?"
+        );
+        assert_eq!(
+            written_as(Some("git"), "is_merged"),
+            "git.is_merged(commit: string, ~into: string) -> (bool, git.Error?)"
+        );
+        assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\")");
+        assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");
+        assert_eq!(
+            written_as(Some("json"), "strings"),
+            "json.strings(text: string, path: string) -> (list[string], json.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("claude"), SESSION_OPEN),
+            "claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session"
+        );
+        assert_eq!(
+            written_as(Some("io"), "println"),
+            "io.println(text := \"\")"
+        );
+        assert_eq!(written_as(Some("time"), "now"), "time.now() -> time.Time");
+    }
+
+    /// The page and the hand-written reference write every signature alike, so neither can
+    /// drift from the other.
+    #[test]
+    fn every_signature_is_reference_14s() {
+        let reference = reference_14();
+        let missing: Vec<String> = FUNCTIONS
+            .iter()
+            .map(written)
+            .filter(|sig| !reference.contains(&format!("`{sig}`")))
+            .collect();
+        assert_eq!(
+            missing,
+            Vec::<String>::new(),
+            "signatures §14 does not write"
+        );
+    }
+
+    #[test]
+    fn every_std_function_has_a_one_line_description() {
+        let undescribed: Vec<String> = FUNCTIONS
+            .iter()
+            .filter(|f| !is_one_line(f.description))
+            .map(qualified)
+            .collect();
+        assert_eq!(undescribed, Vec::<String>::new());
+    }
+
+    #[test]
+    fn refuses_a_function_without_a_description() {
+        let functions = [
+            fun(Some("fs"), "exists", &[], None, ""),
+            fun(None, "len", &[], None, "whether it is there"),
+            fun(Some("io"), "print", &[], None, "writes `text`\nto stdout"),
+            fun(None, "sh", &[], None, "runs `a | b`"),
+        ];
+        assert_eq!(
+            render(&functions, &PACKAGES),
+            Err("std functions without a one-line description: fs.exists, io.print, sh".to_owned())
+        );
+    }
+
+    #[test]
+    fn refuses_a_function_no_package_holds() {
+        let functions = [
+            fun(None, "len", &[], None, "counts"),
+            fun(Some("net"), "get", &[], None, "fetches a page"),
+        ];
+        assert_eq!(
+            render(&functions, &PACKAGES),
+            Err("std functions in a namespace no package binds: net.get".to_owned())
+        );
+    }
+}

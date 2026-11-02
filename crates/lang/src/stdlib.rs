@@ -1,9 +1,15 @@
 //! The signatures of lang-v2 §14: the prelude and the std namespaces' functions, as the
 //! checker binds calls against them. A std function that can fail returns its result or
 //! its package's error and never fails the run by itself (§7.9); every optional
-//! parameter writes its default in its signature, as a proc's does.
+//! parameter writes its default in its signature, as a proc's does. The table also carries
+//! each function's one-line description and its defaults' values, which the site's lexicon
+//! of the standard library is generated from ([`std_lexicon`]).
+
+pub use lexicon::std_lexicon;
 
 use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, SigParam, Signature, Type};
+
+mod lexicon;
 
 /// A type a std signature names, in a form a `static` can hold.
 #[derive(Debug, Clone, Copy)]
@@ -107,7 +113,9 @@ struct StdParam {
     name: &'static str,
     ty: StdTy,
     named_only: bool,
-    presence: Presence,
+    /// Its default as the language writes it, `10m`, `"failed"`, `nil`; `None` when a call
+    /// must pass it.
+    default: Option<&'static str>,
 }
 
 /// A prelude or std function (§14).
@@ -119,6 +127,8 @@ pub(crate) struct StdFn {
     pub(crate) name: &'static str,
     params: &'static [StdParam],
     ret: Option<StdTy>,
+    /// What it does, in one line, as the reference's §14 words it.
+    description: &'static str,
     /// Hands its failure back as a last value beside its first (§5.4, §7.9).
     pub(crate) error_value: Option<ErrorValue>,
 }
@@ -143,7 +153,11 @@ impl StdFn {
                 name: p.name.to_owned(),
                 ty: p.ty.param(),
                 named_only: p.named_only,
-                presence: p.presence,
+                presence: if p.default.is_some() {
+                    Presence::Default
+                } else {
+                    Presence::Required
+                },
                 at: None,
             })
             .collect();
@@ -156,31 +170,37 @@ impl StdFn {
     }
 }
 
+/// A positional parameter a call must pass.
 const fn pos(name: &'static str, ty: StdTy) -> StdParam {
     StdParam {
         name,
         ty,
         named_only: false,
-        presence: Presence::Required,
+        default: None,
     }
 }
 
-/// A positional parameter whose default its signature writes.
-const fn default(name: &'static str, ty: StdTy) -> StdParam {
+/// A positional parameter whose default `value` its signature writes.
+const fn default(name: &'static str, ty: StdTy, value: &'static str) -> StdParam {
     StdParam {
-        name,
-        ty,
-        named_only: false,
-        presence: Presence::Default,
+        default: Some(value),
+        ..pos(name, ty)
     }
 }
 
-const fn named(name: &'static str, ty: StdTy, presence: Presence) -> StdParam {
+/// A named-only parameter a call must pass.
+const fn named(name: &'static str, ty: StdTy) -> StdParam {
     StdParam {
-        name,
-        ty,
         named_only: true,
-        presence,
+        ..pos(name, ty)
+    }
+}
+
+/// A named-only parameter whose default `value` its signature writes.
+const fn named_default(name: &'static str, ty: StdTy, value: &'static str) -> StdParam {
+    StdParam {
+        named_only: true,
+        ..default(name, ty, value)
     }
 }
 
@@ -188,8 +208,8 @@ const fn named(name: &'static str, ty: StdTy, presence: Presence) -> StdParam {
 /// `nil` (the automatic choice), and `timeout`, which defaults to 10m (§14.3).
 const SERVICE_ACTION: &[StdParam] = &[
     pos("s", StdTy::Service),
-    named("wait", StdTy::OptBool, Presence::Default),
-    named("timeout", StdTy::Duration, Presence::Default),
+    named_default("wait", StdTy::OptBool, "nil"),
+    named_default("timeout", StdTy::Duration, "10m"),
 ];
 
 const fn fun(
@@ -197,12 +217,14 @@ const fn fun(
     name: &'static str,
     params: &'static [StdParam],
     ret: Option<StdTy>,
+    description: &'static str,
 ) -> StdFn {
     StdFn {
         ns,
         name,
         params,
         ret,
+        description,
         error_value: None,
     }
 }
@@ -240,47 +262,78 @@ static FUNCTIONS: &[StdFn] = &[
         "sh",
         &[
             pos("cmd", StdTy::Command),
-            named("timeout", StdTy::Duration, Presence::Default),
-            named("detached", StdTy::Bool, Presence::Default),
-            named("capture", StdTy::Bool, Presence::Default),
-            named("cwd", StdTy::Str, Presence::Default),
-            named("env", StdTy::Env, Presence::Default),
+            named_default("timeout", StdTy::Duration, "10m"),
+            named_default("detached", StdTy::Bool, "false"),
+            named_default("capture", StdTy::Bool, "true"),
+            named_default("cwd", StdTy::Str, "\".\""),
+            named_default("env", StdTy::Env, "{ }"),
         ],
         Some(StdTy::ProcessResult),
+        "runs a command, `cmd` a `string` or a `list[string]`",
     ),
     fun(
         None,
         "sandbox",
         &[pos("s", StdTy::Sandbox)],
         Some(StdTy::Scope),
+        "a withable: confines its block to `s` (§8.2)",
     ),
-    fun(None, "queue", &[pos("q", StdTy::Queue)], Some(StdTy::Scope)),
-    fun(None, "len", &[pos("x", StdTy::Sized)], Some(StdTy::Int)),
+    fun(
+        None,
+        "queue",
+        &[pos("q", StdTy::Queue)],
+        Some(StdTy::Scope),
+        "a withable: runs its block on one place of lane `q` (§9.4)",
+    ),
+    fun(
+        None,
+        "len",
+        &[pos("x", StdTy::Sized)],
+        Some(StdTy::Int),
+        "the items of a list, the entries of a map, the characters of a string (§2.2)",
+    ),
     fun(
         None,
         "delete_key",
         &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
         None,
+        "removes `key`, a `string` or an enum value, from a map that a local holds (§4.4); a \
+         statement only",
     ),
     fun(
         None,
         "has_key",
         &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
         Some(StdTy::Bool),
+        "whether map `m` holds `key` (§3.3)",
     ),
     fun(
         None,
         "contains",
         &[pos("xs", StdTy::AnyList), pos("x", StdTy::Item)],
         Some(StdTy::Bool),
+        "whether an item of list `xs` equals `x` (§3.3)",
     ),
-    fun(None, "int", &[pos("x", StdTy::Float)], Some(StdTy::Int)),
-    fun(None, "float", &[pos("x", StdTy::Int)], Some(StdTy::Float)),
+    fun(
+        None,
+        "int",
+        &[pos("x", StdTy::Float)],
+        Some(StdTy::Int),
+        "drops the fraction, rounding toward zero (§2.2)",
+    ),
+    fun(
+        None,
+        "float",
+        &[pos("x", StdTy::Int)],
+        Some(StdTy::Float),
+        "the nearest double, which is `x` exactly up to 2⁵³",
+    ),
     fun(
         None,
         "fail",
-        &[default("reason", StdTy::Str)],
+        &[default("reason", StdTy::Str, "\"failed\"")],
         Some(StdTy::Never),
+        "ends the run with a fault (§4.9); it never returns",
     ),
     // §14.2
     StdFn {
@@ -293,6 +346,7 @@ static FUNCTIONS: &[StdFn] = &[
             "read_file",
             &[pos("path", StdTy::Str)],
             Some(StdTy::Str),
+            "the file's text and `nil`; or `\"\"` and why it could not be read",
         )
     },
     fun(
@@ -300,52 +354,61 @@ static FUNCTIONS: &[StdFn] = &[
         "write_file",
         &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
         Some(StdTy::Error("fs")),
+        "writes `text` as the file's whole content",
     ),
     fun(
         Some("fs"),
         "is_file",
         &[pos("path", StdTy::Str)],
         Some(StdTy::Bool),
+        "whether a regular file is there",
     ),
     fun(
         Some("fs"),
         "is_dir",
         &[pos("path", StdTy::Str)],
         Some(StdTy::Bool),
+        "whether a directory is there",
     ),
     fun(
         Some("fs"),
         "exists",
         &[pos("path", StdTy::Str)],
         Some(StdTy::Bool),
+        "whether anything is there",
     ),
     fun(
         Some("fs"),
         "make_dir",
         &[
             pos("path", StdTy::Str),
-            named("parents", StdTy::Bool, Presence::Default),
+            named_default("parents", StdTy::Bool, "false"),
         ],
         Some(StdTy::Error("fs")),
+        "creates a directory; `parents=true` creates its missing parents and accepts one that \
+         exists",
     ),
     fun(
         Some("fs"),
         "remove_file",
         &[
             pos("path", StdTy::Str),
-            named("force", StdTy::Bool, Presence::Default),
+            named_default("force", StdTy::Bool, "false"),
         ],
         Some(StdTy::Error("fs")),
+        "deletes a file; `force=true` accepts one that is missing",
     ),
     fun(
         Some("fs"),
         "remove_dir",
         &[
             pos("path", StdTy::Str),
-            named("recursive", StdTy::Bool, Presence::Default),
-            named("force", StdTy::Bool, Presence::Default),
+            named_default("recursive", StdTy::Bool, "false"),
+            named_default("force", StdTy::Bool, "false"),
         ],
         Some(StdTy::Error("fs")),
+        "deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one \
+         that is missing",
     ),
     // §14.3
     fun(
@@ -353,28 +416,44 @@ static FUNCTIONS: &[StdFn] = &[
         "start",
         SERVICE_ACTION,
         Some(StdTy::Error("daemon")),
+        "starts service `s`; completes when it is started",
     ),
     fun(
         Some("daemon"),
         "stop",
         SERVICE_ACTION,
         Some(StdTy::Error("daemon")),
+        "stops service `s`; completes when it is drained and its `on_stop` is done",
     ),
     fun(
         Some("daemon"),
         "restart",
         SERVICE_ACTION,
         Some(StdTy::Error("daemon")),
+        "restarts service `s`; completes when it is started again",
     ),
     fun(
         Some("daemon"),
         "run",
         SERVICE_ACTION,
         Some(StdTy::Error("daemon")),
+        "delivers a run of service `s`; completes when the run is delivered, not finished",
     ),
     // §14.4
-    fun(Some("daemon"), "reload", &[], Some(StdTy::Error("daemon"))),
-    fun(Some("daemon"), "quit", &[], Some(StdTy::Error("daemon"))),
+    fun(
+        Some("daemon"),
+        "reload",
+        &[],
+        Some(StdTy::Error("daemon")),
+        "re-reads the config and applies it between runs",
+    ),
+    fun(
+        Some("daemon"),
+        "quit",
+        &[],
+        Some(StdTy::Error("daemon")),
+        "quits afkd, which exits 0 for its process manager to start it again",
+    ),
     StdFn {
         error_value: Some(ErrorValue {
             error: StdTy::Error("daemon"),
@@ -385,6 +464,7 @@ static FUNCTIONS: &[StdFn] = &[
             "get_capacity",
             &[pos("q", StdTy::Queue)],
             Some(StdTy::Int),
+            "reads lane `q`'s capacity as it is now (§9.3)",
         )
     },
     fun(
@@ -392,12 +472,14 @@ static FUNCTIONS: &[StdFn] = &[
         "set_capacity",
         &[pos("q", StdTy::Queue), pos("capacity", StdTy::Int)],
         Some(StdTy::Error("daemon")),
+        "sets lane `q`'s capacity, 0 to 32, in memory (§9.3)",
     ),
     fun(
         Some("daemon"),
         "reset_capacity",
         &[pos("q", StdTy::Queue)],
         Some(StdTy::Error("daemon")),
+        "restores lane `q`'s declared capacity",
     ),
     // §14.5
     fun(
@@ -405,6 +487,7 @@ static FUNCTIONS: &[StdFn] = &[
         "fetch",
         &[pos("remote", StdTy::Str), pos("ref", StdTy::Str)],
         Some(StdTy::ProcessResult),
+        "`git fetch <remote> <ref>`",
     ),
     StdFn {
         error_value: Some(ErrorValue {
@@ -414,11 +497,9 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("git"),
             "is_merged",
-            &[
-                pos("commit", StdTy::Str),
-                named("into", StdTy::Str, Presence::Required),
-            ],
+            &[pos("commit", StdTy::Str), named("into", StdTy::Str)],
             Some(StdTy::Bool),
+            "whether `commit` is an ancestor of `into`",
         )
     },
     fun(
@@ -426,6 +507,7 @@ static FUNCTIONS: &[StdFn] = &[
         "worktree",
         &[pos("rev", StdTy::Str)],
         Some(StdTy::Scope),
+        "a withable: a throwaway worktree cut from `rev`",
     ),
     // §14.6
     fun(
@@ -433,27 +515,43 @@ static FUNCTIONS: &[StdFn] = &[
         "get",
         &[pos("name", StdTy::Str)],
         Some(StdTy::OptStr),
+        "the daemon's variable `name`; `nil` when it is unset, `\"\"` when it is empty",
     ),
     fun(
         Some("env"),
         "vars",
         &[pos("vars", StdTy::Env)],
         Some(StdTy::Scope),
+        "a withable: overlays `vars` on the child processes' environment for its block",
     ),
     // §14.8
-    fun(Some("time"), "sleep", &[pos("d", StdTy::Duration)], None),
-    fun(Some("time"), "now", &[], Some(StdTy::Time)),
+    fun(
+        Some("time"),
+        "sleep",
+        &[pos("d", StdTy::Duration)],
+        None,
+        "waits `d`; a statement only",
+    ),
+    fun(
+        Some("time"),
+        "now",
+        &[],
+        Some(StdTy::Time),
+        "reads the clock",
+    ),
     fun(
         Some("time"),
         "since",
         &[pos("t", StdTy::Time)],
         Some(StdTy::Duration),
+        "how long ago `t` was read",
     ),
     fun(
         Some("time"),
         "to_unix",
         &[pos("t", StdTy::Time)],
         Some(StdTy::Int),
+        "the whole seconds from 1970-01-01T00:00:00 UTC to `t`",
     ),
     // §14.9
     StdFn {
@@ -463,6 +561,7 @@ static FUNCTIONS: &[StdFn] = &[
             "parse_int",
             &[pos("s", StdTy::Str)],
             Some(StdTy::Int),
+            "`s` as an `int`, and `nil`; or `0` and why it is not one",
         )
     },
     StdFn {
@@ -472,61 +571,121 @@ static FUNCTIONS: &[StdFn] = &[
             "parse_float",
             &[pos("s", StdTy::Str)],
             Some(StdTy::Float),
+            "`s` as a `float`, and `nil`; or `0.0` and why it is not one",
         )
     },
     // §14.10
     StdFn {
         error_value: Some(JSON_ONE),
-        ..fun(Some("json"), "string", JSON_GET, Some(StdTy::OptStr))
+        ..fun(
+            Some("json"),
+            "string",
+            JSON_GET,
+            Some(StdTy::OptStr),
+            "the string at `path` in `text`, or `nil` where the path reaches nothing, and \
+             `nil`; or `nil` and why it cannot be read",
+        )
     },
     StdFn {
         error_value: Some(JSON_ONE),
-        ..fun(Some("json"), "int", JSON_GET, Some(StdTy::OptInt))
+        ..fun(
+            Some("json"),
+            "int",
+            JSON_GET,
+            Some(StdTy::OptInt),
+            "the same for an `int`",
+        )
     },
     StdFn {
         error_value: Some(JSON_ONE),
-        ..fun(Some("json"), "float", JSON_GET, Some(StdTy::OptFloat))
+        ..fun(
+            Some("json"),
+            "float",
+            JSON_GET,
+            Some(StdTy::OptFloat),
+            "the same for a `float`",
+        )
     },
     StdFn {
         error_value: Some(JSON_ONE),
-        ..fun(Some("json"), "bool", JSON_GET, Some(StdTy::OptBool))
+        ..fun(
+            Some("json"),
+            "bool",
+            JSON_GET,
+            Some(StdTy::OptBool),
+            "the same for a `bool`",
+        )
     },
     StdFn {
         error_value: Some(JSON_LIST),
-        ..fun(Some("json"), "strings", JSON_GET, Some(StdTy::StrList))
+        ..fun(
+            Some("json"),
+            "strings",
+            JSON_GET,
+            Some(StdTy::StrList),
+            "the strings `path` reaches, in document order, and `nil`; or `[]` and why they \
+             cannot be read",
+        )
     },
     StdFn {
         error_value: Some(JSON_LIST),
-        ..fun(Some("json"), "ints", JSON_GET, Some(StdTy::IntList))
+        ..fun(
+            Some("json"),
+            "ints",
+            JSON_GET,
+            Some(StdTy::IntList),
+            "the same for `int`s",
+        )
     },
     // §14.11
     fun(
         Some("io"),
         "read_line",
-        &[default("prompt", StdTy::Str)],
+        &[default("prompt", StdTy::Str, "\"\"")],
         Some(StdTy::OptStr),
+        "shows `prompt`, then reads one line the user types; `nil` at the end of input",
     ),
-    fun(Some("io"), "print", &[pos("text", StdTy::Str)], None),
-    fun(Some("io"), "println", &[default("text", StdTy::Str)], None),
-    fun(Some("io"), "eprintln", &[default("text", StdTy::Str)], None),
+    fun(
+        Some("io"),
+        "print",
+        &[pos("text", StdTy::Str)],
+        None,
+        "writes `text` to stdout as it is",
+    ),
+    fun(
+        Some("io"),
+        "println",
+        &[default("text", StdTy::Str, "\"\"")],
+        None,
+        "writes `text` and a newline to stdout",
+    ),
+    fun(
+        Some("io"),
+        "eprintln",
+        &[default("text", StdTy::Str, "\"\"")],
+        None,
+        "writes `text` and a newline to stderr",
+    ),
     // §9.5
     fun(
         Some("claude"),
         SESSION_OPEN,
         &[
             pos("agent", StdTy::Agent("claude")),
-            default("key", StdTy::OptStr),
+            default("key", StdTy::OptStr, "nil"),
         ],
         Some(StdTy::Session("claude")),
+        "opens or resumes a conversation with an agent of the package's kind (§7.5)",
     ),
     fun(
         Some("codex"),
         SESSION_OPEN,
         &[
             pos("agent", StdTy::Agent("codex")),
-            default("key", StdTy::OptStr),
+            default("key", StdTy::OptStr, "nil"),
         ],
         Some(StdTy::Session("codex")),
+        "opens or resumes a conversation with an agent of the package's kind (§7.5)",
     ),
 ];
 
@@ -595,17 +754,6 @@ mod tests {
         assert_eq!(sh.rets, [Type::ProcessResult]);
         assert!(!sh.params[0].named_only);
         assert!(matches!(sh.params[0].ty, ParamTy::Command));
-    }
-
-    #[test]
-    fn no_std_parameter_is_optional_without_a_default() {
-        let optional: Vec<_> = FUNCTIONS
-            .iter()
-            .flat_map(|f| f.params.iter().map(move |p| (f, p)))
-            .filter(|(_, p)| p.presence == Presence::Optional)
-            .map(|(f, p)| (f.ns, f.name, p.name))
-            .collect();
-        assert_eq!(optional, []);
     }
 
     /// A parameter as `(name, type, named-only, presence)`.

@@ -4652,10 +4652,10 @@ $ echo #{note ?? "no note — 日本"}
 
 | Signature | Does |
 | --- | --- |
-| `io.read_line(prompt: string = "") -> string?` | shows `prompt`, then reads one line the user types; `nil` at the end of input |
+| `io.read_line(prompt := "") -> string?` | shows `prompt`, then reads one line the user types; `nil` at the end of input |
 | `io.print(text: string)` | writes `text` to stdout as it is |
-| `io.println(text: string = "")` | writes `text` and a newline to stdout |
-| `io.eprintln(text: string = "")` | writes `text` and a newline to stderr |
+| `io.println(text := "")` | writes `text` and a newline to stdout |
+| `io.eprintln(text := "")` | writes `text` and a newline to stderr |
 
 - **The prompt goes to stderr**, as it is, with no newline added, so a script's stdout stays clean when it is piped. With no prompt, or `""`, nothing is written.
 - **The line comes from stdin**, a terminal or a pipe alike, so `echo main | afkd do_something.afkd` answers it. It comes back without its `\n` or `\r\n`, and a `\r` anywhere else is kept. A last line with no newline is still a line. Bytes that are not UTF-8 read as U+FFFD.
