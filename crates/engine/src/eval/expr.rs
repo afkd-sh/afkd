@@ -101,7 +101,7 @@ impl Evaluator<'_, '_> {
                     None => return Err(frame.fault(format!("an error has no field {name}"))),
                 },
                 Val::Reply(mut reply) => match name.as_str() {
-                    "text" => Val::Str(reply.text),
+                    "value" => reply.value.unwrap_or(Val::Nil),
                     "duration" => Val::Duration(reply.duration_ms),
                     "error" => match reply.error {
                         Some(message) => Val::Error(Box::new(CallError::new(message))),

@@ -11,8 +11,8 @@ site :: service(manual) {
     chat := claude.session_open(coder)
     // error-next: cannot interpolate a claude.Session // hint: #{…} takes a string, int, duration or bool
     $ echo "#{chat}"
-    // error-next: claude.Session has no field "text" // hint: a field is read off a struct, a handle, a map or an afkd value
-    $ echo "#{chat.text}"
+    // error-next: claude.Session has no field "value" // hint: a field is read off a struct, a handle, a map or an afkd value
+    $ echo "#{chat.value}"
     claude.session_open(coder, "notes") // warning: the claude.Session that claude.session_open returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = claude.session_open(…)
   }
 }

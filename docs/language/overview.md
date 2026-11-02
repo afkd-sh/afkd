@@ -646,8 +646,8 @@ What the runtime itself hands you has a type in `import "core"`, a webhook's req
 | --- | --- | --- |
 | `core.Run` | `id`, `scratch_dir` | the first parameter of every run slot |
 | `core.Outcome` | `duration`, `error` | the finishing slots of tracker kinds |
-| `claude.Reply` | `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent |
-| `codex.Reply` | `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
+| `claude.Reply` | `value`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent |
+| `codex.Reply` | `value`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
 | `core.Scope` | none | the calls `with` enters |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook's `on_run` |
 | `core.Service` | `name` | `self`, and a service's name |
@@ -685,7 +685,7 @@ reviewer :: agent(claude) {
 
 ask :: proc(who: claude.Agent, question: string) -> string {
   reply := who <- question
-  return reply.text
+  return reply.value ?? ""
 }
 
 record :: proc(svc: core.Service, run: core.Run, answer: string) {
@@ -1341,7 +1341,7 @@ Full rules: [sending a prompt](../lang-v2.md#93-sending-a-prompt--).
 
 ### Replies
 
-An assigned send is a reply. Every kind has `text`, `duration` and `error`, the error `nil` when the agent finished; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A send through a parameter has its kind's reply too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the core types](#the-core-types).
+An assigned send is a reply. Every kind has `value`, `duration` and `error`, the error `nil` when the agent finished and the value the agent's final message, `nil` when it did not; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A send through a parameter has its kind's reply too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the core types](#the-core-types).
 
 ```afkd
 import "core"
@@ -1366,10 +1366,43 @@ review :: service(manual) {
     }
     $ echo #{reply.cost} #{reply.turns} #{reply.duration} \
       >> #{run.scratch_dir}/critic.log
-    if reply.text != "yes" {
-      fail("the critic said: #{reply.text}")
+    if reply.value != "yes" {
+      fail("the critic said: #{reply.value ?? ""}")
     }
     $ ./ship
+  }
+}
+```
+
+An agent may declare the type of its answer after its kind, `agent(claude) -> T`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, and `reply.value` is a `T?`. It narrows on its own check, `if reply.value != nil`, not on one of `reply.error`, and `reply.value ?? []` gives a fallback. A reply that is not JSON or does not fit `T` is a failed send whose `error.message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`.
+
+```afkd
+import "core"
+import "service:manual"
+import "vendor:claude"
+
+Severity :: enum { low, high }
+
+Finding :: struct { file: string, line: int, severity: Severity, why: string }
+
+auditor :: agent(claude) -> list[Finding] {
+  timeout 15m
+  model   "sonnet"
+}
+
+audit :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run proc(run: core.Run) {
+    reply := auditor <- "List every unchecked unwrap in src/, one finding each."
+    if reply.error != nil {
+      fail("the auditor did not answer: #{reply.error.message}")
+    }
+    for finding in reply.value ?? [ ] {
+      if finding.severity == .high {
+        $ echo #{finding.file}:#{finding.line} #{finding.why} >> #{run.scratch_dir}/findings.txt
+      }
+    }
   }
 }
 ```
@@ -1411,7 +1444,7 @@ develop :: service(kanban) {
 chat :: service(manual) {
   on_run proc(run: core.Run) {
     reply := pairing <- "What did we decide about the cache last time?"
-    $ echo session #{reply.session}: #{reply.text}
+    $ echo session #{reply.session}: #{reply.value ?? ""}
   }
 }
 ```

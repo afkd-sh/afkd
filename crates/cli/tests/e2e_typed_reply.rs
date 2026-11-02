@@ -1,0 +1,287 @@
+//! End-to-end tests for a typed agent's reply (lang-v2 §9.3), through the real binary.
+//!
+//! One leg per compiled-in kind. A service sends one `-> list[Bad_File]` agent a prompt
+//! per answer a fake CLI on the child's `PATH` gives: one that fits, one that is not
+//! JSON, one of the wrong shape, and for claude one that ran out of its retries to fit.
+//! The fake records the schema it was handed, from claude's `--json-schema` argument or
+//! codex's `--output-schema` file, and the service writes each `reply.value` item and each
+//! `reply.error.message` to a file. The test reads all three back.
+//!
+//! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
+//! sentinel guard makes only the first run do work.
+
+use std::path::Path;
+use std::time::Duration;
+
+use common::*;
+use serde_json::{json, Value};
+
+mod common;
+
+/// The answer that fits: wide text in a path, a reason and a map key, and an empty map.
+const FITTING: &str = r#"[{"path":"src/日本.rs","reason":"unchecked unwrap — 未確認","lines":{"日本":7,"ünï":-1}},{"path":"docs/a.md","reason":"stale","lines":{}}]"#;
+
+/// The answer of the wrong shape: a number where a path's string is.
+const MISSHAPEN: &str = r#"[{"path":7,"reason":"stale","lines":{}}]"#;
+
+/// What a reply's value is not: prose.
+const PROSE: &str = "Here are the invalid files: src/日本.rs";
+
+/// What the service writes for each reply, by prompt.
+const VALUES: &str = "values.out";
+const ERRORS: &str = "errors.out";
+
+/// The schema the CLI records, beside the config.
+const SEEN_SCHEMA: &str = "seen-schema.json";
+
+/// A config whose one run sends `finder`, an agent of `kind` declared
+/// `-> list[Bad_File]`, each of `prompts`, and writes what each reply holds.
+fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
+    let prompts: Vec<String> = prompts.iter().map(|p| format!("\"{p}\"")).collect();
+    format!(
+        r#"import "core"; import "service:interval"; import "vendor:{kind}"
+
+Bad_File :: struct {{ path: string, reason: string, lines: map[int] }}
+
+finder :: agent({kind}) -> list[Bad_File] {{
+  timeout 5m
+}}
+
+worker :: service(interval) {{
+  every     100ms
+  work_dir  "{root}"
+  keep_runs always
+
+  on_run proc(run: core.Run) {{
+    if sh("test ! -f done.marker").error == nil {{
+      for ask in [ {prompts} ] {{
+        reply := finder <- ask
+        if reply.value != nil {{
+          for bad in reply.value {{
+            $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+          }}
+        }}
+        if reply.error != nil {{
+          $ echo #{{ask}} #{{reply.value == nil}} #{{reply.error.message}} >> {ERRORS}
+        }}
+      }}
+      $ touch done.marker
+    }}
+  }}
+}}
+"#,
+        root = root.display(),
+        prompts = prompts.join(", "),
+    )
+}
+
+/// Writes an executable `program` stub into a fresh tempdir, answering `--version` for
+/// the readiness probe and then running `body`.
+fn stub_dir(program: &str, body: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().expect("tempdir for a stub CLI");
+    let path = dir.path().join(program);
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-{program} 0.0.0\"; exit 0; fi\n\
+         {body}\n",
+    );
+    std::fs::write(&path, script).expect("write the stub CLI");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    dir
+}
+
+/// Runs the daemon over `dir` with `stub` leading its `PATH` until the run is done, and
+/// returns what the service wrote: its values file and its errors file.
+fn run(dir: &Path, stub: &Path) -> (String, String) {
+    let host_path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{host_path}", stub.display());
+    let child = spawn_headless_with_env(dir, &[], &[("PATH", &path)]);
+    let appeared = wait_for(&dir.join(DONE), Duration::from_secs(30));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        appeared,
+        "the run never finished; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    (read(VALUES), read(ERRORS))
+}
+
+/// The schema the stub recorded.
+fn seen_schema(dir: &Path) -> Value {
+    let text = std::fs::read_to_string(dir.join(SEEN_SCHEMA)).expect("the CLI was handed a schema");
+    serde_json::from_str(&text).expect("the schema is JSON")
+}
+
+/// An object schema of `properties`, each of `required` required, in declaration order,
+/// with no other key.
+fn object(properties: &Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+/// The schema of `list[Bad_File]` with `lines` written as `lines`.
+fn schema(lines: &Value) -> Value {
+    let mut root = object(
+        &json!({"value": {"type": "array", "items": {"$ref": "#/$defs/Bad_File"}}}),
+        &["value"],
+    );
+    root["$defs"] = json!({
+        "Bad_File": object(
+            &json!({
+                "path": {"type": "string"},
+                "reason": {"type": "string"},
+                "lines": lines,
+            }),
+            &["path", "reason", "lines"],
+        ),
+    });
+    root
+}
+
+/// The values the fitting answer gives, as the service writes them.
+const FITTING_LINES: &str =
+    "right src/日本.rs unchecked unwrap — 未確認 7 2\nright docs/a.md stale 0 0\n";
+
+#[test]
+fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not() {
+    let dir = dir_with_config("");
+    let fitting = json!({"value": serde_json::from_str::<Value>(FITTING).unwrap()});
+    let misshapen = json!({"value": serde_json::from_str::<Value>(MISSHAPEN).unwrap()});
+    let envelope = |output: &Value| {
+        json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "result": "Done.", "structured_output": output, "num_turns": 2,
+            "total_cost_usd": 0.04,
+        })
+    };
+    let prose = json!({
+        "type": "result", "subtype": "success", "is_error": false, "result": PROSE,
+        "num_turns": 1,
+    });
+    let gave_up = json!({
+        "type": "result", "subtype": "error_max_structured_output_retries", "is_error": true,
+        "num_turns": 5, "total_cost_usd": 0.11,
+    });
+    // The prompt is the last argument, after `--`; the schema follows `--json-schema`.
+    let stub = stub_dir(
+        "claude",
+        &format!(
+            "prev=\nfor a; do\n  \
+               if [ \"$prev\" = --json-schema ]; then printf '%s' \"$a\" > '{seen}'; fi\n  \
+               prev=\"$a\"\n\
+             done\n\
+             case \"$prev\" in\n  \
+               right) printf '%s\\n' '{right}' ;;\n  \
+               prose) printf '%s\\n' '{prose}' ;;\n  \
+               misshapen) printf '%s\\n' '{misshapen}' ;;\n  \
+               *) printf '%s\\n' '{gave_up}' ;;\n\
+             esac",
+            seen = dir.path().join(SEEN_SCHEMA).display(),
+            right = envelope(&fitting),
+            misshapen = envelope(&misshapen),
+        ),
+    );
+    let config = config(
+        dir.path(),
+        "claude",
+        &["right", "prose", "misshapen", "give_up"],
+    );
+    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
+
+    let (values, errors) = run(dir.path(), stub.path());
+    assert_eq!(values, FITTING_LINES, "the fitting reply decodes whole");
+    assert_eq!(
+        errors,
+        "prose true the reply is invalid JSON: expected value at line 1 column 1\n\
+         misshapen true the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n\
+         give_up true the agent gave up fitting its reply to list[Bad_File]\n",
+        "each misfit leaves the value nil and says why"
+    );
+    // claude takes the open form: a map is an object of its values.
+    let lines = json!({"type": "object", "additionalProperties": {"type": "integer"}});
+    assert_eq!(seen_schema(dir.path()), schema(&lines), "the open schema");
+    // The run's log: the send that fits is `[OK]`, each misfit `[ERR]`, with its usage.
+    let log: String = run_logs(dir.path(), "worker")
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    for (tag, prompt, detail) in [
+        ("[OK]", "right", "(2 turns, "),
+        ("[ERR]", "prose", "(reply does not fit, "),
+        ("[ERR]", "misshapen", "(reply does not fit, "),
+        ("[ERR]", "give_up", "(reply does not fit, "),
+    ] {
+        let line = format!("{tag} run_agent: finder  prompt={prompt}... {detail}");
+        assert!(log.contains(&line), "no {line:?} in:\n{log}");
+    }
+}
+
+#[test]
+fn a_typed_codex_agent_is_handed_the_schema_file_and_its_reply_fits_or_says_why_not() {
+    let dir = dir_with_config("");
+    // codex writes a map as key and value pairs, the strict form it was handed.
+    let pairs = |answer: &str| {
+        let mut value: Value = serde_json::from_str(answer).unwrap();
+        for file in value.as_array_mut().unwrap() {
+            let lines = file["lines"].as_object().unwrap();
+            let pairs: Vec<Value> = lines
+                .iter()
+                .map(|(key, value)| json!({"key": key, "value": value}))
+                .collect();
+            file["lines"] = Value::Array(pairs);
+        }
+        json!({"value": value}).to_string()
+    };
+    let message = |text: &str| json!({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": text}});
+    let thread = r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#;
+    let turn = r#"{"type":"turn.completed","usage":{"input_tokens":2400,"output_tokens":120}}"#;
+    let stub = stub_dir(
+        "codex",
+        &format!(
+            "prev=\nfor a; do\n  \
+               if [ \"$prev\" = --output-schema ]; then cp \"$a\" '{seen}'; fi\n  \
+               prev=\"$a\"\n\
+             done\n\
+             case \"$prev\" in\n  \
+               right) said='{right}' ;;\n  \
+               prose) said='{prose}' ;;\n  \
+               *) said='{misshapen}' ;;\n\
+             esac\n\
+             printf '%s\\n' '{thread}' \"$said\" '{turn}'",
+            seen = dir.path().join(SEEN_SCHEMA).display(),
+            right = message(&pairs(FITTING)),
+            prose = message(PROSE),
+            misshapen = message(&pairs(MISSHAPEN)),
+        ),
+    );
+    let config = config(dir.path(), "codex", &["right", "prose", "misshapen"]);
+    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
+
+    let (values, errors) = run(dir.path(), stub.path());
+    assert_eq!(values, FITTING_LINES, "the pairs fold back into a map");
+    assert_eq!(
+        errors,
+        "prose true the reply is invalid JSON: expected value at line 1 column 1\n\
+         misshapen true the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n",
+        "each misfit leaves the value nil and says why"
+    );
+    // codex takes the strict form: a map is a list of key and value pairs.
+    let pair = object(
+        &json!({"key": {"type": "string"}, "value": {"type": "integer"}}),
+        &["key", "value"],
+    );
+    let lines = json!({"type": "array", "items": pair});
+    assert_eq!(
+        seen_schema(dir.path()),
+        schema(&lines),
+        "the strict schema file"
+    );
+}

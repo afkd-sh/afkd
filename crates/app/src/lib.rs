@@ -4471,6 +4471,7 @@ role = "worker"
                 block: None,
             }]),
             plugin_settings: Vec::new(),
+            reply: None,
         };
         let mut errors = Vec::new();
         collect_claim_refs(&agent.settings, &agent, "daily", &mut errors);

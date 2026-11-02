@@ -646,7 +646,7 @@ Full rules: [sending](reference.md#73-sending), [strings](reference.md#18-string
 
 ### 4.3 Reading the reply
 
-A reply has `text`, `duration` and `error` for every kind of agent, and a claude reply adds `cost`, `turns` and `session`. Its `error` is `nil` when the agent finished, and a `claude.Error` whose `message` says why when it did not:
+A reply has `value`, `duration` and `error` for every kind of agent, and a claude reply adds `cost`, `turns` and `session`. Its `error` is `nil` when the agent finished, and a `claude.Error` whose `message` says why when it did not:
 
 <!-- validate: steps -->
 ```afkd
@@ -654,11 +654,36 @@ reply := fixer <- "Summarise the last commit in one line."
 if reply.error != nil {
   fail("fixer: #{reply.error.message} after #{reply.duration}")
 }
-$ echo #{reply.text} >> #{run.scratch_dir}/summary.txt
+$ echo #{reply.value ?? ""} >> #{run.scratch_dir}/summary.txt
 $ echo #{reply.turns} turns, #{reply.cost} USD >> #{run.scratch_dir}/fixer.log
 ```
 
-`text` is the agent's final message. Reading a field the kind does not have, such as `cost` on a codex reply, is a load error. Each send starts a fresh conversation unless the agent sets `session`, which the reference covers.
+`value` is the agent's final message, a `string?` that is `nil` when the send failed. Checking `error` does not make it a `string`, so it is read with a fallback, `reply.value ?? ""`, or under its own check, `if reply.value != nil { … }`. Reading a field the kind does not have, such as `cost` on a codex reply, is a load error. Each send starts a fresh conversation unless the agent sets `session`, which the reference covers.
+
+An agent can say what type its answer has, after its kind, with the arrow a proc returns with. afkd hands the agent's CLI a JSON schema of the type, and the reply's `value` is that type:
+
+<!-- validate: decl -->
+```afkd
+Bad_File :: struct { path: string, reason: string }
+
+finder :: agent(claude) -> list[Bad_File] {
+  model "sonnet"
+}
+
+audit :: proc(run: core.Run) {
+  reply := finder <- "Find every invalid file in the dir — 無効なファイル."
+  if reply.error != nil {
+    fail("finder: #{reply.error.message}")
+  }
+  if reply.value != nil {
+    for bad in reply.value {
+      $ echo #{bad.path}: #{bad.reason} >> #{run.scratch_dir}/bad-files.txt
+    }
+  }
+}
+```
+
+A reply that is not JSON, or does not fit the type, is a failed send: its `value` is `nil`, and its `error.message` says where it falls short, such as `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`.
 
 Full rules: [replies](reference.md#74-replies), [sessions](reference.md#75-sessions).
 
@@ -809,7 +834,7 @@ for _ in 0..<50 {
   if reply.error != nil {
     fail("researcher: #{reply.error.message}")
   }
-  if reply.text == "klart" {
+  if reply.value == "klart" {
     break
   }
 }
@@ -3086,7 +3111,7 @@ main :: proc(run: core.Run, args: list[string]) {
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
     if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.text} > #{run.scratch_dir}/review.md
+    $ echo #{r.value ?? ""} > #{run.scratch_dir}/review.md
   }
 }
 ```

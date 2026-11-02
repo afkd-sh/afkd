@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use afkd_lang::Value;
+use afkd_lang::{ReplyShape, Value};
 use thiserror::Error;
 
 use crate::inbox::Inbox;
@@ -74,6 +74,9 @@ pub struct WorkerTask {
     /// The conversation key a session value names, which wins over the agent's `session`
     /// setting; `None` for a plain send.
     pub session: Option<String>,
+    /// The shape the agent's reply is decoded into, declared with `-> T` (lang-v2 §9.3),
+    /// which a provider whose CLI takes a JSON schema hands on; `None` for text.
+    pub reply: Option<ReplyShape>,
 }
 
 impl std::fmt::Debug for WorkerTask {
@@ -99,6 +102,7 @@ impl std::fmt::Debug for WorkerTask {
             .field("claim", &self.claim)
             .field("service_name", &self.service_name)
             .field("session", &self.session)
+            .field("reply", &self.reply)
             .finish()
     }
 }
@@ -132,6 +136,7 @@ impl WorkerTask {
             claim: None,
             service_name: None,
             session: None,
+            reply: None,
         }
     }
 
@@ -192,6 +197,18 @@ pub enum RunOutcome {
     Unfinished,
     /// The provider produced no usable reply.
     NoReply,
+    /// The run ended without a reply that fits the schema it was handed, after the
+    /// provider's own retries, with the usage its envelope confirmed.
+    Unfit {
+        /// The number of agent turns, when the envelope reported it.
+        turns: Option<u32>,
+        /// The run cost in USD, when the envelope reported it.
+        cost: Option<f64>,
+        /// The total tokens consumed, when reported.
+        tokens: Option<u64>,
+        /// The id of the conversation the run resumed or created; `None` on a cold start.
+        session: Option<String>,
+    },
     /// The engine's per-agent deadline fired and the worker's process group was killed.
     CutShort,
     /// The run reported success with background work still pending, which the provider
@@ -228,6 +245,10 @@ pub enum WorkerError {
     /// wiring composes the whole sentence; the engine names no vendor.
     #[error("{0}")]
     Unavailable(String),
+    /// The provider could not set the task's run up, as a whole sentence: a reply schema
+    /// it could not write.
+    #[error("{0}")]
+    Prepare(String),
 }
 
 /// Runs a [`WorkerTask`], producing a [`RunOutcome`] or a [`WorkerError`]. Synchronous:

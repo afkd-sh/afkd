@@ -667,6 +667,7 @@ impl Lowering {
             skills,
             settings,
             plugin_settings,
+            reply: agent.reply.clone(),
         }
     }
 

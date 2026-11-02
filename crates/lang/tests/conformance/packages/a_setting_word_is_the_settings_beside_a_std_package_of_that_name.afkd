@@ -22,6 +22,6 @@ deploy :: service(manual) {
   on_run proc(run: core.Run) {
     r := careful <- "デプロイを確認 — check the deploy ✓"
     s := confused <- "again"
-    $ echo #{r.text} #{s.text}
+    $ echo #{r.value ?? ""} #{s.value ?? ""}
   }
 }

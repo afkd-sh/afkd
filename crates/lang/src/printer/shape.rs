@@ -75,6 +75,9 @@ fn decl(decl: &mut Decl) {
             if let Some(arg) = &mut def.arg {
                 qname(arg);
             }
+            if let Some(t) = &mut def.ret {
+                ty(t);
+            }
             if let Some(b) = &mut def.body {
                 body(b);
             }

@@ -7,7 +7,7 @@ builder :: agent(claude) { model "opus" }
 Ran :: struct { result: core.Process_Result }
 
 said :: proc(r: codex.Reply) -> string {
-  return r.text
+  return r.value ?? ""
 }
 
 exited :: proc(r: core.Process_Result) -> int {

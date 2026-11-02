@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use crate::ast::{AssignOp, BinaryOp, DefKind, UnaryOp};
 use crate::consts::Value;
+use crate::reply::ReplyShape;
 
 pub use build::build;
 
@@ -100,6 +101,8 @@ pub struct Agent {
     pub kind: Kind,
     /// Its settings, afkd's common keys and the kind's together.
     pub settings: Settings,
+    /// The shape of its reply, declared with `-> T` (§9.3); `None` for text.
+    pub reply: Option<ReplyShape>,
 }
 
 /// `name :: service(kind) { … }` (§12).

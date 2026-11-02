@@ -369,7 +369,7 @@ fn every_statement_form() {
     `
   coder <- "implement task.md, try #{attempt + 1} of #{tries}"
   $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
-  return reply.error == nil && reply.text == "yes""#;
+  return reply.value == "yes""#;
     assert_body(
         body,
         r#"verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
@@ -403,7 +403,7 @@ with sandbox(repo_jail)
 reply := (critic <- `Is this diff safe to ship? Answer yes or no.`)
 (coder <- "implement task.md, try #{(attempt + 1)} of #{tries}")
 $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
-return ((reply.error == nil) && (reply.text == "yes"))"#,
+return (reply.value == "yes")"#,
     );
 }
 

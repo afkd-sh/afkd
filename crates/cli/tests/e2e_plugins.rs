@@ -382,7 +382,7 @@ cards :: service(interval) {{
         review the デプロイ notes
           - touched `src/{{a,b}}.rs`
         ``
-      $ printf '%s|%s|%s|%s' #{{r.text}} #{{r.verdict}} #{{r.score}} #{{len(r.tags)}} > reply.out
+      $ printf '%s|%s|%s|%s' #{{r.value ?? ""}} #{{r.verdict}} #{{r.score}} #{{len(r.tags)}} > reply.out
     }}
   }}
 }}

@@ -98,7 +98,9 @@ impl CallError {
 /// A reply of any kind (§9.3).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Reply {
-    pub(crate) text: String,
+    /// The answer, as the agent's type: the text for an agent without `-> T`; `None`
+    /// when the send failed.
+    pub(crate) value: Option<Val>,
     pub(crate) duration_ms: i64,
     /// Why the send failed, its kind's error's `message`; `None` when it worked.
     pub(crate) error: Option<String>,

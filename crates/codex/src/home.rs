@@ -10,9 +10,12 @@
 //! a saved login is symlinked in, which puts a credential inside agent-reachable scratch,
 //! so prefer the key when the service is confined.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use afkd_engine::worker::WorkerTask;
+use afkd_engine::worker::{WorkerError, WorkerTask};
+use afkd_lang::{ReplyShape, SchemaForm};
 
 use crate::SKILL_STAGING_SUBDIR;
 
@@ -65,6 +68,48 @@ pub(crate) fn prepare(home: &Path) -> std::io::Result<()> {
         let _ = std::os::unix::fs::symlink(source, link);
     }
     Ok(())
+}
+
+/// Writes the strict schema of a typed agent's reply `shape` into `home`, for
+/// `--output-schema`, and returns its path. Named by a hash of its content, so the sends
+/// of one agent share one file, and written whole under a name of its own first, then
+/// renamed over, so a parallel send never reads it half written.
+///
+/// # Errors
+///
+/// Returns [`WorkerError::Prepare`] naming the path when the file cannot be written, or
+/// when the run has no home to write it into: codex would run without the schema, and its
+/// reply would be refused for a reason that is not its own.
+pub(crate) fn write_schema(
+    home: Option<&Path>,
+    shape: &ReplyShape,
+) -> Result<PathBuf, WorkerError> {
+    /// Tells apart the temporary files of the sends this process writes at once.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let Some(home) = home else {
+        return Err(WorkerError::Prepare(
+            "could not write the reply schema: the run has no scratch dir".to_owned(),
+        ));
+    };
+    let schema = shape.schema(SchemaForm::Strict).to_string();
+    let mut hasher = DefaultHasher::new();
+    schema.hash(&mut hasher);
+    let path = home.join(format!("reply-schema-{:016x}.json", hasher.finish()));
+    let temp = home.join(format!(
+        ".reply-schema-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&temp, &schema)
+        .and_then(|()| std::fs::rename(&temp, &path))
+        .map_err(|err| {
+            let _ = std::fs::remove_file(&temp);
+            WorkerError::Prepare(format!(
+                "could not write the reply schema to {}: {err}",
+                path.display()
+            ))
+        })?;
+    Ok(path)
 }
 
 #[cfg(test)]

@@ -367,6 +367,9 @@ impl<'s> Printer<'s> {
                 if let Some(arg) = &def.arg {
                     docs.push(Doc::text(format!("({})", qname(arg))));
                 }
+                if let Some(ret) = &def.ret {
+                    docs.push(Doc::text(self.rets(std::slice::from_ref(ret))));
+                }
                 if let Some(body) = &def.body {
                     docs.extend([Doc::text(" "), self.body(body)]);
                 }

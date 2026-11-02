@@ -10,6 +10,7 @@ use std::sync::Arc;
 use afkd_engine::log::LogSink;
 use afkd_engine::readiness::{DeclaresHostNeeds, HostRequirement};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
+use afkd_lang::SchemaForm;
 use afkd_system::agent::{self, emit_rendered};
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
@@ -43,9 +44,15 @@ impl ClaudeWorker {
     }
 }
 
+/// The subtype of a run that ran out of retries to fit its `--json-schema`.
+const STRUCTURED_RETRIES: &str = "error_max_structured_output_retries";
+
 /// Classifies the terminal `claude` result envelope into a [`RunOutcome`], keyed off
 /// `is_error` and `subtype`. The exact turn-limit subtype is matched loosely, over
-/// `max_turns`, `max-turns` and `maxturns`, until acceptance pins it.
+/// `max_turns`, `max-turns` and `maxturns`, until acceptance pins it. A typed agent's
+/// reply is the envelope's `structured_output`, as compact JSON, over its `result`; a run
+/// that ran out of retries to fit the schema is [`RunOutcome::Unfit`], whatever
+/// `is_error` says.
 pub fn classify(stdout: &str) -> RunOutcome {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
@@ -56,23 +63,32 @@ pub fn classify(stdout: &str) -> RunOutcome {
     };
     let is_error = value.get("is_error").and_then(serde_json::Value::as_bool);
     let subtype = value.get("subtype").and_then(serde_json::Value::as_str);
+    // Each field only when the envelope carries it: absence is unknown, never zero.
+    // Duration is measured at the narration site, not read here.
+    let turns = value
+        .get("num_turns")
+        .and_then(serde_json::Value::as_u64)
+        .map(|n| n as u32);
+    let cost = value
+        .get("total_cost_usd")
+        .and_then(serde_json::Value::as_f64);
+    let tokens = total_tokens(value.get("usage"));
     match (is_error, subtype) {
+        (_, Some(STRUCTURED_RETRIES)) => RunOutcome::Unfit {
+            turns,
+            cost,
+            tokens,
+            session: None,
+        },
         (Some(false), Some("success")) => {
-            // Each field only when the envelope carries it: absence is unknown, never zero.
-            // Duration is measured at the narration site, not read here.
-            let turns = value
-                .get("num_turns")
-                .and_then(serde_json::Value::as_u64)
-                .map(|n| n as u32);
-            let cost = value
-                .get("total_cost_usd")
-                .and_then(serde_json::Value::as_f64);
-            let tokens = total_tokens(value.get("usage"));
-            let text = value
-                .get("result")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
+            let text = match value.get("structured_output") {
+                Some(output) if !output.is_null() => output.to_string(),
+                _ => value
+                    .get("result")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            };
             RunOutcome::Finished {
                 turns,
                 cost,
@@ -253,6 +269,11 @@ impl Worker for ClaudeWorker {
         } else {
             PromptDelivery::Positional
         };
+        // A typed agent's reply schema, in the form `--json-schema` takes.
+        let schema = task
+            .reply
+            .as_ref()
+            .map(|shape| shape.schema(SchemaForm::Open).to_string());
         let mk_args = |session: Option<&crate::args::SessionArgs>| {
             build_args(
                 cfg,
@@ -262,6 +283,7 @@ impl Worker for ClaudeWorker {
                 &task.add_dir_paths(),
                 task.skill_staging_dir.as_deref(),
                 session,
+                schema.as_deref(),
                 delivery,
             )
         };
@@ -295,6 +317,9 @@ impl Worker for ClaudeWorker {
         if let (
             Some(plan),
             RunOutcome::Finished {
+                session: ran_in, ..
+            }
+            | RunOutcome::Unfit {
                 session: ran_in, ..
             },
         ) = (session, &mut outcome)
@@ -598,6 +623,41 @@ mod tests {
             ),
             ("not json", RunOutcome::NoReply),
             ("   ", RunOutcome::NoReply),
+            // A typed reply is the `structured_output`, compact, over the `result` text
+            // claude writes beside it; unicode is kept as written.
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"Found two.","structured_output":{"value": [ {"path":"src/日本.rs","reason":"bad \"quote\""} ]},"num_turns":4}"#,
+                finished(
+                    4,
+                    None,
+                    None,
+                    r#"{"value":[{"path":"src/日本.rs","reason":"bad \"quote\""}]}"#,
+                ),
+            ),
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"plain","structured_output":null,"num_turns":1}"#,
+                finished(1, None, None, "plain"),
+            ),
+            // Out of retries to fit the schema: no reply, and the usage the run spent,
+            // however `is_error` reads.
+            (
+                r#"{"type":"result","subtype":"error_max_structured_output_retries","is_error":true,"num_turns":9,"total_cost_usd":0.21,"usage":{"input_tokens":100,"output_tokens":20}}"#,
+                RunOutcome::Unfit {
+                    turns: Some(9),
+                    cost: Some(0.21),
+                    tokens: Some(120),
+                    session: None,
+                },
+            ),
+            (
+                r#"{"type":"result","subtype":"error_max_structured_output_retries","is_error":false}"#,
+                RunOutcome::Unfit {
+                    turns: None,
+                    cost: None,
+                    tokens: None,
+                    session: None,
+                },
+            ),
         ];
         for (envelope, expected) in cases {
             assert_eq!(classify(envelope), expected, "{envelope}");

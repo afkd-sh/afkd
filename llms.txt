@@ -323,7 +323,7 @@ main :: proc(run: core.Run, args: list[string]) {
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
     if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.text} > #{run.scratch_dir}/review.md
+    $ echo #{r.value ?? ""} > #{run.scratch_dir}/review.md
   }
 }
 ```
@@ -369,13 +369,24 @@ so the right side is a whole expression, and `fs.read_file("p.md")` reads a prom
 with its error, at run time. A send never fails the run by itself (reference §4.13): check
 its reply's `.error` against `nil`, or drop it with `_ =`. There are no call-site
 overrides: a different timeout or model for one send is a second agent. Its value is the
-kind's reply: `text` (the final message), `duration` and `error` (`nil` when the agent
-finished, else a `claude.Error` or `codex.Error` with its `message`) for every kind, plus
+kind's reply: `value` (the final message as a `string?`, `nil` when the send failed),
+`duration` and `error` (`nil` when the agent finished, else a `claude.Error` or
+`codex.Error` with its `message`) for every kind, plus
 `turns` and `session` (the conversation id) for claude and codex and `cost` (a `float` of
 US dollars, `0.0` when unreported) for claude — `claude.Reply` or `codex.Reply`, through a
 `claude.Agent` parameter as much as straight to the definition. Reading a field the type
 lacks is a load error, and passing a codex agent where a `claude.Agent` is wanted is one
 naming both kinds.
+
+**Typed replies.** A claude or codex agent may declare the type of its answer after its
+kind, `finder :: agent(claude) -> list[Bad_File] { … }`, where the type is JSON data: a
+struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a JSON
+schema of it, and `reply.value` is that type or `nil`. `reply.value` narrows on its own
+check, `if reply.value != nil { for bad in reply.value { … } }`, never on one of
+`reply.error`, and `reply.value ?? []` gives a fallback; a use without either is a load
+error. A reply that is not JSON or does not fit the type is a failed send whose
+`reply.error.message` says where: `the reply does not fit list[Bad_File]: value[1].reason
+is missing, not a string`.
 
 **Sessions.** `session fresh`, the default, makes every send a cold start. `per_claim`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
@@ -449,8 +460,8 @@ nightly_review :: service(daily) {
       Review everything that landed today.
       Flag anything that looks unsafe; answer "clean" if nothing does.
       `
-    if reply.error == nil && reply.text != "clean" {
-      fixed := nightly_codex <- "Fix what the review found: #{reply.text}"
+    if reply.value != nil && reply.value != "clean" {
+      fixed := nightly_codex <- "Fix what the review found: #{reply.value}"
       if fixed.error != nil { fail("nightly_codex: #{fixed.error.message}") }
     }
   }

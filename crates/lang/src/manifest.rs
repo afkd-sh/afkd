@@ -549,6 +549,12 @@ fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool
                  error, nil when it worked"
             ));
         }
+        if field.name == "text" {
+            return Err(format!(
+                "declares reply field `text`{owner}, which no reply has: a reply's answer is \
+                 its value"
+            ));
+        }
         let ty = value_type(&field.ty, None, false, "").map_err(|problem| {
             format!(
                 "declares reply field `{}`{owner} with {problem}",

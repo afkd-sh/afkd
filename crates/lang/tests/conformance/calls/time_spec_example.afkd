@@ -16,7 +16,7 @@ catalogue :: service(manual) {
       if time.since(start) > 30m { break }
       reply := researcher <- NEXT_ROW_PROMPT
       if reply.error != nil { fail("researcher: #{reply.error.message}") }
-      if reply.text == "klart" { break }
+      if reply.value == "klart" { break }
     }
   }
 }

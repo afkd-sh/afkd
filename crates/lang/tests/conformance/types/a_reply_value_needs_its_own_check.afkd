@@ -1,0 +1,53 @@
+// case: fail
+// spec: 5.7, 9.3
+// A reply's value is nil when the send failed, so each use of it needs its own nil
+// check or a `??`, and the hint shows both. A check of the reply's error does not
+// narrow its value, an assignment to the reply ends the narrowing, and a value read off
+// anything but a local reply is copied into one first.
+import "core"; import "service:manual"; import "vendor:claude"
+
+Bad_File :: struct { path: string, reason: string }
+
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+worst :: agent(claude) -> Bad_File { model "sonnet" }
+
+takes :: proc(files: list[Bad_File]) -> int {
+  return len(files)
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    reply := finder <- "find all invalid files in the dir"
+    // error-next: cannot iterate a list[Bad_File]?, which may be nil // hint: reply.value may be nil: check it first with if reply.value != nil { … }, or give a fallback: reply.value ?? …
+    for bad in reply.value {
+      $ echo "#{bad.path}"
+    }
+    n := len(reply.value) // error: expected a list, map or string, found list[Bad_File]? // hint: reply.value may be nil: check it first with if reply.value != nil { … }, or give a fallback: reply.value ?? …
+    first := reply.value[0] // error: cannot index a list[Bad_File]?, which may be nil // hint: reply.value may be nil: check it first with if reply.value != nil { … }, or give a fallback: reply.value ?? …
+    m := takes(reply.value) // error: expected list[Bad_File], found list[Bad_File]? // hint: reply.value may be nil: check it first with if reply.value != nil { … }, or give a fallback: reply.value ?? …
+    // error-next: cannot interpolate a list[Bad_File]? // hint: reply.value may be nil: #{reply.value ?? "…"}, or check it first: if reply.value != nil { … }
+    $ echo "#{reply.value}"
+    one := worst <- "the worst one"
+    // error-next: cannot read .path of a Bad_File?, which may be nil // hint: one.value may be nil: check it first with if one.value != nil { … one.value.path … }, or give a fallback: (one.value ?? …).path
+    $ echo "#{one.value.path}"
+    if reply.error == nil {
+      // error-next: cannot iterate a list[Bad_File]?, which may be nil
+      for bad in reply.value {
+        $ echo "#{bad.reason}"
+      }
+    }
+    if reply.value != nil {
+      reply = finder <- "again"
+      // error-next: cannot iterate a list[Bad_File]?, which may be nil
+      for bad in reply.value {
+        $ echo "#{bad.reason}"
+      }
+    }
+    runs := [ reply ]
+    // error-next: cannot iterate a list[Bad_File]?, which may be nil // hint: runs[0].value may be nil: give a fallback with runs[0].value ?? …, or copy it into a local and check that: x := runs[0].value, then if x != nil { … }
+    for bad in runs[0].value {
+      $ echo "#{bad.path}"
+    }
+    $ echo "#{n} #{first} #{m}"
+  }
+}

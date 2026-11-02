@@ -63,7 +63,7 @@ const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:
 /// comment, and the use of a name the frame brings.
 const STEPS: &str = "// 再確認 — review, then report ✓\n\
                      reply := reviewer <- `\n  差分を確認して: #{run.id}\n  `\n\
-                     $ echo \"résumé\" #{reply.text}\n\
+                     $ echo \"résumé\" #{reply.value ?? \"\"}\n\
                      if reply.error != nil {\n  fail(\"échec : #{repyl.error}\")\n}\n";
 
 #[test]

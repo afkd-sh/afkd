@@ -3,7 +3,7 @@
 import "core:fs"
 go :: proc(p: string) {
   n, problem := check(p)
-  // error-next: cannot read .reason of a Problem?, which may be nil // hint: check it first: if problem != nil { … problem.reason … }
+  // error-next: cannot read .reason of a Problem?, which may be nil // hint: problem may be nil: check it first with if problem != nil { … problem.reason … }, or give a fallback: (problem ?? …).reason
   $ echo #{n} #{problem.reason}
 }
 

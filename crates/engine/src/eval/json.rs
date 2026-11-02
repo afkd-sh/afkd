@@ -14,12 +14,16 @@
 //!   its index. A path with no `[]` reads the items of the array it reaches.
 //! - **Every other value of the wrong JSON type** is an error naming where it stands and
 //!   both types: `items[0].id is a number, not a string`.
+//!
+//! A typed agent's reply (§9.3) is read here too, whole, by [`reply`]: the same text
+//! limits, and the same phrasing of where a value falls short.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use afkd_lang::Float;
+use afkd_lang::{Float, ReplyShape, Shape, REPLY_KEY};
 use serde::Deserialize;
-use serde_json::{error::Category, Number, Value};
+use serde_json::{error::Category, Map, Number, Value};
 
 use super::value::Val;
 
@@ -59,13 +63,16 @@ enum Step {
     Index(usize),
     /// `[]`: every item of an array.
     Each,
+    /// A map's key in a reply, which a path writes in brackets as the language reads it:
+    /// `["日本"]`.
+    Entry(String),
 }
 
 impl Step {
     /// What the value this step reads into must be.
     fn needs(&self) -> &'static str {
         match self {
-            Self::Key(_) => "an object",
+            Self::Key(_) | Self::Entry(_) => "an object",
             Self::Index(_) | Self::Each => "an array",
         }
     }
@@ -213,11 +220,15 @@ fn shown(steps: &[Step], items: &[usize]) -> String {
     let mut out = String::new();
     for step in steps {
         match step {
-            Step::Key(key) if key.is_empty() || key.contains(['.', '[', ']', '"', '\\']) => {
+            Step::Key(key) | Step::Entry(key)
+                if matches!(step, Step::Entry(_))
+                    || key.is_empty()
+                    || key.contains(['.', '[', ']', '"', '\\']) =>
+            {
                 let escaped = key.replace('\\', "\\\\").replace('"', "\\\"");
                 let _ = write!(out, "[\"{escaped}\"]");
             }
-            Step::Key(key) => {
+            Step::Key(key) | Step::Entry(key) => {
                 if !out.is_empty() {
                     out.push('.');
                 }
@@ -235,6 +246,143 @@ fn shown(steps: &[Step], items: &[usize]) -> String {
         }
     }
     out
+}
+
+/// A typed agent's reply `text` (§9.3) read as `shape`: the value under [`REPLY_KEY`]
+/// of the object the reply is, or the message of where it falls short. All or nothing:
+/// the first misfit is the error, and no part of the value is kept. An extra key on a
+/// struct is a misfit, a missing or `null` optional is `nil`, and a struct is a map that
+/// holds each of its fields.
+pub(super) fn reply(text: &str, shape: &ReplyShape) -> Result<Val, String> {
+    if text.len() > MAX_TEXT {
+        return Err(format!(
+            "the reply is {} bytes, over the 16 MiB limit",
+            text.len()
+        ));
+    }
+    let document = document(text).map_err(|e| format!("the reply is {e}"))?;
+    let misfit = |why: String| format!("the reply does not fit {}: {why}", shape.shown);
+    let Value::Object(members) = &document else {
+        return Err(misfit(is_not(&[], &[], kind(&document), "an object")));
+    };
+    let mut at = vec![Step::Key(REPLY_KEY.to_owned())];
+    Typed { shape }
+        .decode(members.get(REPLY_KEY), &shape.root, &mut at)
+        .map_err(misfit)
+}
+
+/// A walk of a reply's value against its shape.
+struct Typed<'s> {
+    shape: &'s ReplyShape,
+}
+
+impl Typed<'_> {
+    /// `value`, found at `at`, as a value of `shape`; `None` for a member that is missing.
+    /// The recursion follows the document, which [`document`] bounds.
+    fn decode(
+        &self,
+        value: Option<&Value>,
+        shape: &Shape,
+        at: &mut Vec<Step>,
+    ) -> Result<Val, String> {
+        let value = match (value, shape) {
+            (None | Some(Value::Null), Shape::Optional(_)) => return Ok(Val::Nil),
+            (Some(value), Shape::Optional(inner)) => return self.decode(Some(value), inner, at),
+            (None, _) => return Err(is_not(at, &[], "missing", &needs(shape))),
+            (Some(value), _) => value,
+        };
+        let wrong = |at: &[Step]| is_not(at, &[], kind(value), &needs(shape));
+        Ok(match (shape, value) {
+            (Shape::String, Value::String(text)) => Val::Str(text.clone()),
+            (Shape::Bool, Value::Bool(b)) => Val::Bool(*b),
+            (Shape::Int, Value::Number(n)) => match int(n) {
+                Some(n) => Val::Int(n),
+                None => return Err(is_not(at, &[], &n.to_string(), "an int")),
+            },
+            (Shape::Float, Value::Number(n)) => match float(n) {
+                Some(x) => Val::Float(x),
+                None => return Err(is_not(at, &[], &n.to_string(), "a float")),
+            },
+            (Shape::Enum(members), Value::String(word)) => {
+                if !members.contains(word) {
+                    return Err(is_not(at, &[], &quoted(word), &needs(shape)));
+                }
+                Val::Str(word.clone())
+            }
+            (Shape::List(item), Value::Array(items)) => {
+                let mut list = Vec::with_capacity(items.len());
+                for (index, value) in items.iter().enumerate() {
+                    at.push(Step::Index(index));
+                    list.push(self.decode(Some(value), item, at)?);
+                    at.pop();
+                }
+                Val::List(list)
+            }
+            (Shape::Map(item), Value::Object(members)) => {
+                let mut map = BTreeMap::new();
+                for (key, value) in members {
+                    at.push(Step::Entry(key.clone()));
+                    map.insert(key.clone(), self.decode(Some(value), item, at)?);
+                    at.pop();
+                }
+                Val::Map(map)
+            }
+            (Shape::Struct(i), Value::Object(members)) => self.fields(*i, members, at)?,
+            _ => return Err(wrong(at)),
+        })
+    }
+
+    /// The object `members`, found at `at`, as struct `i` of the shape: each field, and
+    /// no other key.
+    fn fields(
+        &self,
+        i: usize,
+        members: &Map<String, Value>,
+        at: &mut Vec<Step>,
+    ) -> Result<Val, String> {
+        let declared = &self.shape.structs[i];
+        if let Some(extra) = members
+            .keys()
+            .find(|key| !declared.fields.iter().any(|(name, _)| name == *key))
+        {
+            at.push(Step::Key(extra.clone()));
+            return Err(format!(
+                "{} is not a field of {}",
+                shown(at, &[]),
+                declared.name
+            ));
+        }
+        let mut fields = BTreeMap::new();
+        for (name, shape) in &declared.fields {
+            at.push(Step::Key(name.clone()));
+            fields.insert(name.clone(), self.decode(members.get(name), shape, at)?);
+            at.pop();
+        }
+        Ok(Val::Map(fields))
+    }
+}
+
+/// What a value of `shape` must be, as a message names it: `a string`, `an array`,
+/// `one of "low", "high"`.
+fn needs(shape: &Shape) -> String {
+    match shape {
+        Shape::String => "a string".to_owned(),
+        Shape::Int => "an int".to_owned(),
+        Shape::Float => "a float".to_owned(),
+        Shape::Bool => "a bool".to_owned(),
+        Shape::Enum(members) => {
+            let words: Vec<String> = members.iter().map(|m| quoted(m)).collect();
+            format!("one of {}", words.join(", "))
+        }
+        Shape::List(_) => "an array".to_owned(),
+        Shape::Map(_) | Shape::Struct(_) => "an object".to_owned(),
+        Shape::Optional(inner) => needs(inner),
+    }
+}
+
+/// `text` in double quotes, as JSON writes a string.
+fn quoted(text: &str) -> String {
+    Value::String(text.to_owned()).to_string()
 }
 
 /// The steps of `path` (§14.10), `[]` allowed only in a list getter's, or the message
@@ -759,5 +907,254 @@ mod tests {
             list(&arrays(128), "", Want::Int).unwrap_err(),
             "[0] is an array, not an int"
         );
+    }
+
+    /// `Report :: struct { level: Level, files: list[Bad_File], tree: Tree?, counts:
+    /// map[int] }`, with `Bad_File :: struct { path: string, score: float, ok: bool, lines:
+    /// map[int] }` and the recursive `Tree :: struct { name: string, kids: list[Tree] }`.
+    fn report() -> ReplyShape {
+        use afkd_lang::ReplyStruct;
+        let field = |name: &str, shape| (name.to_owned(), shape);
+        let strukt = |name: &str, fields| ReplyStruct {
+            name: name.into(),
+            def: name.into(),
+            fields,
+        };
+        let map_of_ints = || Shape::Map(Box::new(Shape::Int));
+        ReplyShape {
+            shown: "Report".into(),
+            root: Shape::Struct(0),
+            structs: vec![
+                strukt(
+                    "Report",
+                    vec![
+                        field("level", Shape::Enum(vec!["low".into(), "high".into()])),
+                        field("files", Shape::List(Box::new(Shape::Struct(1)))),
+                        field("tree", Shape::Optional(Box::new(Shape::Struct(2)))),
+                        field("counts", map_of_ints()),
+                    ],
+                ),
+                strukt(
+                    "Bad_File",
+                    vec![
+                        field("path", Shape::String),
+                        field("score", Shape::Float),
+                        field("ok", Shape::Bool),
+                        field("lines", map_of_ints()),
+                    ],
+                ),
+                strukt(
+                    "Tree",
+                    vec![
+                        field("name", Shape::String),
+                        field("kids", Shape::List(Box::new(Shape::Struct(2)))),
+                    ],
+                ),
+            ],
+        }
+    }
+
+    fn map(entries: &[(&str, Val)]) -> Val {
+        Val::Map(
+            entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect(),
+        )
+    }
+
+    fn s(text: &str) -> Val {
+        Val::Str(text.to_owned())
+    }
+
+    #[test]
+    fn a_reply_that_fits_decodes_whole() {
+        let text = r#"{"value": {
+          "level": "high",
+          "files": [
+            {"path": "src/ünï.rs", "score": 1, "ok": false, "lines": {"日本": 7, "": -1}},
+            {"path": "docs/a \"b\".md\nnext", "score": 0.25, "ok": true, "lines": {}}
+          ],
+          "tree": {"name": "root", "kids": [{"name": "日本", "kids": []}]},
+          "counts": {"ünï": 9223372036854775807}
+        }}"#;
+        let tree = map(&[
+            ("name", s("root")),
+            (
+                "kids",
+                Val::List(vec![map(&[
+                    ("name", s("日本")),
+                    ("kids", Val::List(vec![])),
+                ])]),
+            ),
+        ]);
+        let want = map(&[
+            ("level", s("high")),
+            (
+                "files",
+                Val::List(vec![
+                    map(&[
+                        ("path", s("src/ünï.rs")),
+                        ("score", f(1.0)),
+                        ("ok", Val::Bool(false)),
+                        ("lines", map(&[("日本", Val::Int(7)), ("", Val::Int(-1))])),
+                    ]),
+                    map(&[
+                        ("path", s("docs/a \"b\".md\nnext")),
+                        ("score", f(0.25)),
+                        ("ok", Val::Bool(true)),
+                        ("lines", map(&[])),
+                    ]),
+                ]),
+            ),
+            ("tree", tree),
+            ("counts", map(&[("ünï", Val::Int(i64::MAX))])),
+        ]);
+        assert_eq!(reply(text, &report()), Ok(want));
+        // An optional left out, or `null`, is nil, and the struct still holds the field.
+        for tree in ["", r#","tree":null"#] {
+            let text = format!(r#"{{"value":{{"level":"low","files":[],"counts":{{}}{tree}}}}}"#);
+            let want = map(&[
+                ("level", s("low")),
+                ("files", Val::List(vec![])),
+                ("tree", Val::Nil),
+                ("counts", map(&[])),
+            ]);
+            assert_eq!(reply(&text, &report()), Ok(want), "{text}");
+        }
+        // An optional reply that is `null` is a nil value.
+        let maybe = ReplyShape {
+            shown: "string?".into(),
+            root: Shape::Optional(Box::new(Shape::String)),
+            structs: Vec::new(),
+        };
+        assert_eq!(reply(r#"{"value":null}"#, &maybe), Ok(Val::Nil));
+        assert_eq!(reply("{}", &maybe), Ok(Val::Nil));
+        assert_eq!(reply(r#"{"value":"日本"}"#, &maybe), Ok(s("日本")));
+    }
+
+    #[test]
+    fn a_reply_that_does_not_fit_says_where_and_keeps_nothing() {
+        let file = r#"{"path":"a","score":1,"ok":true,"lines":{}}"#;
+        let with = |files: &str, rest: &str| {
+            format!(r#"{{"value":{{"level":"low","files":[{files}],"counts":{{}}{rest}}}}}"#)
+        };
+        let misfit = |why: &str| format!("the reply does not fit Report: {why}");
+        let rows: Vec<(String, String)> = vec![
+            (
+                "Found two files: src/ünï.rs".into(),
+                "the reply is invalid JSON: expected value at line 1 column 1".into(),
+            ),
+            (
+                r#"{"value": {"level": "low",}"#.into(),
+                "the reply is invalid JSON: trailing comma at line 1 column 27".into(),
+            ),
+            (
+                "[1, 2]".into(),
+                misfit("the document is an array, not an object"),
+            ),
+            ("{}".into(), misfit("value is missing, not an object")),
+            (
+                r#"{"value":"Report"}"#.into(),
+                misfit("value is a string, not an object"),
+            ),
+            (
+                with(
+                    &format!(r#"{file},{{"path":"b","score":1,"ok":true,"lines":{{"日本":"x"}}}}"#),
+                    "",
+                ),
+                misfit(r#"value.files[1].lines["日本"] is a string, not an int"#),
+            ),
+            (
+                with(r#"{"score":1,"ok":true,"lines":{}}"#, ""),
+                misfit("value.files[0].path is missing, not a string"),
+            ),
+            (
+                with(r#"{"path":null,"score":1,"ok":true,"lines":{}}"#, ""),
+                misfit("value.files[0].path is null, not a string"),
+            ),
+            (
+                with(
+                    r#"{"path":"a","score":1,"ok":true,"lines":{},"size":3}"#,
+                    "",
+                ),
+                misfit("value.files[0].size is not a field of Bad_File"),
+            ),
+            (
+                with(r#"{"path":"a","score":"high","ok":true,"lines":{}}"#, ""),
+                misfit("value.files[0].score is a string, not a float"),
+            ),
+            (
+                with(r#"{"path":"a","score":1,"ok":"yes","lines":{}}"#, ""),
+                misfit("value.files[0].ok is a string, not a bool"),
+            ),
+            (
+                r#"{"value":{"level":"huge","files":[],"counts":{}}}"#.into(),
+                misfit(r#"value.level is "huge", not one of "low", "high""#),
+            ),
+            (
+                r#"{"value":{"level":3,"files":[],"counts":{}}}"#.into(),
+                misfit(r#"value.level is a number, not one of "low", "high""#),
+            ),
+            (
+                with("", r#","counts":{"a.b":1.5}"#),
+                misfit(r#"value.counts["a.b"] is 1.5, not an int"#),
+            ),
+            (
+                with("", r#","counts":{"n":9223372036854775808}"#),
+                misfit(r#"value.counts["n"] is 9223372036854775808, not an int"#),
+            ),
+            (
+                with(
+                    "",
+                    r#","tree":{"name":"r","kids":[{"name":"k","kids":[{"name":7,"kids":[]}]}]}"#,
+                ),
+                misfit("value.tree.kids[0].kids[0].name is a number, not a string"),
+            ),
+            (
+                with(file, r#","files":{}"#),
+                misfit("value.files is an object, not an array"),
+            ),
+        ];
+        for (text, message) in rows {
+            assert_eq!(reply(&text, &report()), Err(message), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_hostile_reply_ends_in_an_error_never_a_panic() {
+        let deep = ReplyShape {
+            shown: "Tree".into(),
+            root: Shape::Struct(0),
+            structs: report().structs.split_off(2),
+        };
+        let tree = |depth: usize| {
+            format!(
+                r#"{{"value":{}{{"name":"leaf","kids":[]}}{}}}"#,
+                r#"{"name":"n","kids":["#.repeat(depth),
+                "]}".repeat(depth)
+            )
+        };
+        let fixed = |shape: &ReplyShape| {
+            let mut shape = shape.clone();
+            shape.structs[0].fields[1].1 = Shape::List(Box::new(Shape::Struct(0)));
+            shape
+        };
+        let deep = fixed(&deep);
+        // The wrapper, 62 levels of struct and list, and the leaf with its empty list:
+        // 128 opened at once.
+        assert!(reply(&tree(62), &deep).is_ok());
+        assert_eq!(
+            reply(&tree(63), &deep),
+            Err(
+                "the reply is invalid JSON: nested deeper than 128 levels at line 1 column 1292"
+                    .into()
+            )
+        );
+        assert_eq!(
+            reply(&format!("{}1", " ".repeat(MAX_TEXT)), &deep),
+            Err("the reply is 16777217 bytes, over the 16 MiB limit".into())
+        );
+        assert!(reply(&"[".repeat(1_000_000), &deep).is_err());
     }
 }

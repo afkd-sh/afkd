@@ -959,7 +959,7 @@ impl<'s> Parser<'s> {
             TokenKind::Kw(Keyword::Enum) => DeclValue::Enum(self.enum_decl()?),
             TokenKind::Kw(Keyword::Schema) => DeclValue::Schema(self.schema_decl()?),
             TokenKind::Ident(word) => match self.def_kind(word) {
-                Some(kind) => DeclValue::Def(self.definition(kind)?),
+                Some(kind) => DeclValue::Def(self.definition(&name.name, kind)?),
                 None if self.at_instance() => DeclValue::Instance(self.instance()?),
                 None => DeclValue::Const(self.expr()?),
             },
@@ -995,8 +995,8 @@ impl<'s> Parser<'s> {
     }
 
     /// `queue`, `sandbox`, `agent(kind)` or `service(kind)`, at the kind word, then an
-    /// optional body.
-    fn definition(&mut self, kind: DefKind) -> PResult<Definition> {
+    /// agent's optional `-> T` and an optional body, declared as `name`.
+    fn definition(&mut self, name: &str, kind: DefKind) -> PResult<Definition> {
         let kind_span = self.bump();
         let arg = if matches!(kind, DefKind::Agent | DefKind::Service) {
             if !self.at(&TokenKind::LParen) {
@@ -1011,6 +1011,11 @@ impl<'s> Parser<'s> {
             let arg = self.qname("the kind")?;
             self.expect(&TokenKind::RParen, "`)`")?;
             Some(arg)
+        } else {
+            None
+        };
+        let ret = if kind == DefKind::Agent {
+            self.agent_ret(name)?
         } else {
             None
         };
@@ -1034,9 +1039,24 @@ impl<'s> Parser<'s> {
             kind,
             kind_span,
             arg,
+            ret,
             body,
             span: self.since(kind_span.start),
         })
+    }
+
+    /// The `-> T` after the kind of the agent named `owner`, or none. An agent replies
+    /// with one value, so `-> (A, B)` is reported and its first type kept.
+    fn agent_ret(&mut self, owner: &str) -> PResult<Option<Type>> {
+        let start = self.peek().span.start;
+        let mut rets = self.rets(Some(owner), RetsAt::Decl)?;
+        if rets.len() > 1 {
+            self.diags.push(
+                Diagnostic::error(self.since(start), "an agent replies with one type")
+                    .hint("declare a struct with a field for each value and reply with it"),
+            );
+        }
+        Ok((!rets.is_empty()).then(|| rets.swap_remove(0)))
     }
 
     /// `a` or `a.b`.

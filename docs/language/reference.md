@@ -687,7 +687,7 @@ nightly_branch :: proc() -> Repo {
 - **Fitting.** A `T` fits where a `T?` is expected; a `T?` does not fit where a `T` is. `nil` is a value only where a `T?` is expected (§1.7), so `x := nil` is an error: `nil` gives a local no type.
 - **Using.** Reading a field of a `T?`, indexing or iterating it, calling it, passing it for a `T`, interpolating it, and using it as an operand or a condition are errors. Check it first, or give a fallback with `??` (§3.5).
 - **Narrowing.** Inside `if x != nil { … }`, `x` is a `T`. So it is in the `else` of `if x == nil`, and in the rest of a block after `if x == nil { return }` or `{ fail(…) }` with no `else`. The condition may combine checks with `&&`, `||`, `!` and parentheses: `x` is narrowed on the right of `x != nil && …`, and after `if a == nil || b == nil { return }`.
-- Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. The one exception is the `error` of a local or parameter that is a `core.Process_Result`, a reply or a `core.Outcome`, whose fields are read-only: `r.error` narrows as `x` does, so `if r.error != nil { fail(r.error.message) }` checks. A call's `sh(…).error` and an item's `rs[0].error` do not. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. `x += 1` keeps it, and so does writing a field through it, `x.f = v`.
+- Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. The exceptions are the `error` of a local or parameter that is a `core.Process_Result`, a reply or a `core.Outcome`, and the `value` of one that is a reply (§7.4), whose fields are read-only: `r.error` and `r.value` narrow as `x` does, so `if r.error != nil { fail(r.error.message) }` checks. Each narrows on its own check only, so `r.error == nil` leaves `r.value` a `T?`. A call's `sh(…).error` and an item's `rs[0].error` do not. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. `x += 1` keeps it, and so does writing a field through it, `x.f = v`.
 - **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`. `env.get(name)` is a `string?`: an unset variable is `nil`, and an empty one is `""`.
 - **Reads that are not.** A key path of literal keys off a constant, `SITES["blog"]["dir"]`, is a plain `T`: its keys are checked at load, so a missing one is a load error. Parentheses do not change that. A computed key, a key held in a name, and a read off a local, a parameter or a literal are `T?`.
 - **Comparing.** A `T?` compares with `nil`, with a `T` and with another `T?`. `x == nil` with a plain `T` is an error, and so is `nil == nil`.
@@ -726,7 +726,7 @@ report :: proc(path: string, name: string?) {
 - `a type is optional once`, for `T??`. Hint: `` write `int?` ``.
 - `expected string, found string?`. Its hint shows the check and the fallback: `maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …`. For a read that is not a name it is `m["k"] may be nil: give a fallback with m["k"] ?? …, or copy it into a local and check that: x := m["k"], then if x != nil { … }`.
 - `expected string, found nil`. Its hint makes the place optional: `declare s: string? to take nil, then check it with if s != nil { … }`, or `make field path of Repo a string? to hold nil`.
-- `cannot read .<field> of a <type>?, which may be nil`. Hint: `check it first: if problem != nil { … problem.reason … }`, or, for a field path, `copy it into a local and check that: x := a.b, then if x != nil { … }`.
+- `cannot read .<field> of a <type>?, which may be nil`. Hint: `problem may be nil: check it first with if problem != nil { … problem.reason … }, or give a fallback: (problem ?? …).reason`, and the same for a reply's value, `reply.value.path`. An error is read under its check, and an assignment has no fallback, so for `r.error.message` and for the target of `problem.reason = …` it is the check alone: `check it first: if r.error != nil { … r.error.message … }`. For a field path it is `copy it into a local and check that: x := a.b, then if x != nil { … }`.
 - `cannot index a list[string]?, which may be nil`, and `cannot iterate …`, `cannot call …`, `cannot order int?` and `cannot apply + to int? and int`, each with the check-or-fallback hint.
 - `a condition is a bool, found bool?`. Hint: `flag may be nil: give a fallback, flag ?? false`.
 - `<name> is a string, which is never nil`. Hint: `only a T? may be nil, and a string always holds a value: drop the comparison`.
@@ -803,10 +803,12 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now` (§14.8) |
 | `claude.Agent`, `codex.Agent` | none | a reference to an agent of the kind |
-| `claude.Reply` | `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (§7.4) |
-| `codex.Reply` | `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
+| `claude.Reply` | `value`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (§7.4) |
+| `codex.Reply` | `value`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
 | `claude.Session`, `codex.Session` | none | `claude.session_open`, `codex.session_open` |
-| `<leaf>.Agent`, `<leaf>.Reply` | the reply: `text`, `duration`, `error`, and the fields the plugin declares | an agent of a plugin's main worker kind; `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for its other kinds |
+| `<leaf>.Agent`, `<leaf>.Reply` | the reply: `value`, `duration`, `error`, and the fields the plugin declares | an agent of a plugin's main worker kind; `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for its other kinds |
+
+A written `claude.Agent`, `claude.Session` or `claude.Reply` replies with text. An agent declared with a reply type `T` (§7.1) is a `claude.Agent -> T`, a session opened on it a `claude.Session -> T` and its reply a `claude.Reply -> T`, as messages write them. None fits the written type, and no source writes them.
 
 A `core.Process_Result` tells how a program ran:
 
@@ -1873,7 +1875,7 @@ nightly :: service(daily) {
 
 review :: proc(run: core.Run) -> Verdict {
   reply := reviewer <- "Review the diff in #{run.scratch_dir}. Answer approved or rejected."
-  if reply.error == nil && reply.text == "approved" { return .approved }
+  if reply.value == "approved" { return .approved }
   return .rejected
 }
 ```
@@ -2202,7 +2204,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
 
   ask :: proc(question: string) -> Verdict {
     reply := critic <- question
-    if reply.error == nil && reply.text == "yes" { return .yes }
+    if reply.value == "yes" { return .yes }
     return .no
   }
 
@@ -2459,12 +2461,13 @@ publish :: proc(dir: string) {
 ### 7.1 Declaring an agent
 
 ```text
-agent_decl = identifier '::' 'agent' '(' qualified_name ')' [ body ]
+agent_decl = identifier '::' 'agent' '(' qualified_name ')' [ '->' type ] [ body ]
 ```
 
 An agent is a named, pre-tuned AI worker with a deadline. Code sends it a prompt and reads its reply (§7.3).
 
 - `name :: agent(kind) { settings }`. The kind is the worker kind, fixed in the header; every setting sits flat in the body (§7.2). A body that sets nothing may be left out: `reviewer :: agent(claude)`.
+- `name :: agent(kind) -> T { settings }` declares the type of the agent's reply, which its reply's `value` holds (§7.4). Without the arrow the agent replies with text, as `-> string` does.
 - **Compiled-in kinds.** `claude` comes from `import "vendor:claude"` and `codex` from `import "vendor:codex"`. A file writes the kind under the name its import binds, so one that imports `"vendor:claude" as claude_agent` writes `agent(claude_agent)`. Neither name is reserved.
 - **Plugin kinds.** A plugin that provides worker kinds makes them kinds in the files that import it: `agent(echoer)` for the kind its manifest marks main, and `agent(echoer.deep)` for any other. How a manifest declares a kind is §13.4's.
 - An agent's name is `lower_snake`. It may be declared in a block of code as a local definition (§5.6).
@@ -2575,7 +2578,7 @@ reply := critic <- ``
 
   #{plan}
   ``
-if reply.error == nil && reply.text == "yes" {
+if reply.value == "yes" {
   $ echo approved in #{reply.duration}
 }
 _ = builder <- "Summarise what changed for the changelog"
@@ -2595,7 +2598,7 @@ A send gives its agent kind's reply type: `claude.Reply` for a claude agent, `co
 
 | Field | Kinds | Type | Holds |
 | --- | --- | --- | --- |
-| `text` | every kind | `string` | the agent's final message |
+| `value` | every kind | `T?` for an agent declared `-> T`, else `string?` | the reply as the agent's type, the final message for text; `nil` when the send failed |
 | `duration` | every kind | `duration` | the send's wall time |
 | `error` | every kind | `claude.Error?`, `codex.Error?`, `<leaf>.Error?` | why the send failed, in its `message`; `nil` when the agent finished without an error or a timeout |
 | `cost` | `claude` | `float` | the US dollars claude reported for the send; `0.0` when it reported none |
@@ -2606,6 +2609,7 @@ A send gives its agent kind's reply type: `claude.Reply` for a claude agent, `co
 - A reply is an ordinary value (§2.8): stored, passed, returned, and copied like every value. Its fields are read-only, and it never compares.
 - Reading a compiled-in kind's field another kind has is an error that names the kind it belongs to. On a plugin kind's reply, a field beyond the three every kind has is one its manifest declares, of its declared type: reading any other is an error, `cost`, `turns` and `session` included.
 - A reply has no `ok`: a failed send is its `error`, of the kind's own error type (§2.9), tested against `nil` and narrowed by it on a local (§2.6).
+- A reply's answer is its `value`, read one way: there is no `text`. `value` narrows on its own check (§2.6), so a use of it needs `if reply.value != nil { … }` or a fallback, `reply.value ?? ""`.
 - Cost and turns belong to each send's reply; a run's outcome carries neither (§11.9).
 
 <!-- validate: decl -->
@@ -2613,21 +2617,67 @@ A send gives its agent kind's reply type: `claude.Reply` for a claude agent, `co
 review :: proc(a: claude.Agent, diff: string) -> float {
   reply: claude.Reply = a <- "Review this diff — 差分を確認して:\n#{diff}"
   if reply.error != nil { fail("#{reply.error.message} after #{reply.turns} turns") }
-  $ echo #{reply.text} #{reply.session}
+  $ echo #{reply.value ?? ""} #{reply.session}
   return reply.cost
 }
 
 second_opinion :: proc(a: codex.Agent, diff: string) -> bool {
   reply := a <- "Is this diff correct? Answer yes or no.\n#{diff}"
-  return reply.error == nil && reply.text == "yes"
+  return reply.value == "yes"
 }
 ```
+
+#### A typed reply
+
+An agent declared `-> T` replies with a `T`. afkd hands its CLI a JSON schema of the type and decodes the reply into it, so code reads the answer's fields instead of picking them out of text.
+
+<!-- validate: decl -->
+```afkd
+Level :: enum { low, high }
+
+Bad_File :: struct { path: string, reason: string, level: Level, lines: map[int] }
+
+finder :: agent(claude) -> list[Bad_File] {
+  model "sonnet"
+}
+
+audit :: proc() -> int {
+  reply := finder <- "Find every invalid file in the dir — 無効なファイル"
+  if reply.error != nil { fail("finder: #{reply.error.message}") }
+  if reply.value == nil { return 0 }
+  for bad in reply.value {
+    $ echo #{bad.path} #{bad.level}: #{bad.reason} #{bad.lines["日本"] ?? 0}
+  }
+  return len(reply.value)
+}
+```
+
+- **The type** is JSON data: `string`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, recursive structs included. Only a `claude` or `codex` agent declares one; a plugin kind's agent replies with text.
+- **The schema.** Its root is an object holding the type under `value`. A struct lists every field as required and allows no other, an enum is a string of its members, and a `T?` is its type or `null`. claude takes it as `--json-schema`. codex takes it as an `--output-schema` file in its strict form, where a `map` is a list of `{key, value}` pairs that afkd folds back into a map.
+- **The value** is a `T?`, `nil` when the send failed, and narrows on its own check (§2.6).
+- **A reply that does not fit** is a failed send. The reply is decoded whole or not at all: text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction and a word that is not a member of the enum each leave `value` `nil` and set `error`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The send's `cost`, `turns`, `session` and `duration` stay as the agent reported them, and its node in the run tree is failed.
+
+**Errors**
+
+- `an agent replies with one type`, for `-> (A, B)`. Hint: `declare a struct with a field for each value and reply with it`.
+- `a reply is JSON data, not a duration`, or `a reply is JSON data, and Bad_File.when is a duration` for a struct's field. Hint: `declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them`.
+- `only a claude or codex agent declares its reply type`, with the note `an agent of a plugin's worker kind replies with text, which reply.value holds`. Hint: `drop the -> and its type`.
+- `expected claude.Agent, found claude.Agent -> list[Bad_File]`, for a typed agent passed where a written `claude.Agent` is wanted, and the same for its session and its reply.
+- `cannot iterate a list[Bad_File]?, which may be nil`, for `reply.value` used before its check. Hint: `reply.value may be nil: check it first with if reply.value != nil { … }, or give a fallback: reply.value ?? …`.
+
+A reply that does not fit is no load error. Its `reply.error.message` reads:
+
+- `the reply is invalid JSON: expected value at line 1 column 1`, for text that is not JSON;
+- `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`, and `… value[0].lines["日本"] is 1.5, not an int`, for a value of the wrong type;
+- `the reply does not fit list[Bad_File]: value[0].size is not a field of Bad_File`, for an extra key;
+- `the reply does not fit list[Bad_File]: value[0].level is "huge", not one of "low", "high"`, for a word the enum lacks;
+- `the agent gave up fitting its reply to list[Bad_File]`, for a claude run that ran out of its own retries to fit the schema.
 
 **Errors**
 
 - `codex.Reply has no field "cost"`, with the note `cost is a field of claude.Reply`. Hint: `read it from a claude.Reply`.
-- `claude.Reply has no field "<field>"`. Hint: `did you mean "text"?`, or `its fields are text, duration, error, cost, turns and session`.
-- `echoer.Reply has no field "<field>"`, for a field the plugin's manifest does not declare. Hint: `did you mean "words"?`, or `its fields are text, duration, error and words`.
+- `claude.Reply has no field "<field>"`. Hint: `did you mean "value"?`, or `its fields are value, duration, error, cost, turns and session`. `reply.text` is one such field.
+- `echoer.Reply has no field "<field>"`, for a field the plugin's manifest does not declare. Hint: `did you mean "words"?`, or `its fields are value, duration, error and words`.
 - `expected claude.Agent, found codex.Agent`, for an agent of another kind (§2.8).
 - `fields of claude.Reply are read-only` (§2.8).
 - `claude.Reply has no field "ok"`. Hint: `a failure is its error, nil when it worked: test reply.error != nil, or reply.error == nil for a success` (§2.8).
@@ -5060,7 +5110,7 @@ main :: proc(run: core.Run, args: list[string]) {
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
     if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.text} > #{run.scratch_dir}/review.md
+    $ echo #{r.value ?? ""} > #{run.scratch_dir}/review.md
   }
 }
 ```

@@ -2207,5 +2207,6 @@ pub fn agent(name: &str) -> Agent {
         skills: Vec::new(),
         settings: SettingsTree::default(),
         plugin_settings: Vec::new(),
+        reply: None,
     }
 }

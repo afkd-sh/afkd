@@ -184,6 +184,12 @@ const GUIDE_MD: &str = include_str!(concat!(
     "/../../docs/language/guide.md"
 ));
 
+/// The language spec, read at compile time.
+const LANG_V2_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/lang-v2.md"
+));
+
 /// The published pages that put words in an operator's shell. Every command word and
 /// option they name has to be one the binary accepts, and — taken together — they must
 /// name **every** command it has: a CLI page that silently drops `status` or
@@ -607,7 +613,8 @@ const NON_KEY_TOKENS: &[&str] = &[
     // The fields of the built-in types (lang-v2 §5.4, §5.10; `crates/lang/src/types.rs`
     // `PROCESS_RESULT_FIELDS`, `ERROR_FIELDS`, `RUN_FIELDS`, `WEBHOOK_FIELDS` and the reply
     // fields), which the lang crate keeps private, and `ok`, which the manuals name as the
-    // field no result, reply or outcome has. `id`, `duration`, `session` and `service` need no row:
+    // field no result, reply or outcome has. `text` is also the plugin wire's answer, which
+    // a reply reads as its `value`. `id`, `duration`, `session` and `service` need no row:
     // they are a handle's field, a primitive type, an agent key and a definition kind.
     "ok",
     "error",
@@ -617,6 +624,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "body",
     "headers",
     "text",
+    "value",
     "cost",
     "turns",
     // The `fswatch` key that does not exist — depth is the glob's job.
@@ -1910,6 +1918,71 @@ fn found_in_repo(kept: fn(&afkd_lang::Diagnostic) -> bool) -> Vec<String> {
     found
 }
 
+/// Whether `line` reads a field `text` off a value, `r.text` or `(a <- p).text`, and not
+/// a method's call, `out.text()`, or a longer name, `r.texts`.
+fn reads_text(line: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    line.match_indices(".text").any(|(at, found)| {
+        let before = line[..at].chars().next_back();
+        let after = line[at + found.len()..].chars().next();
+        before.is_some_and(|c| word(c) || c == ')') && !after.is_some_and(|c| word(c) || c == '(')
+    })
+}
+
+#[test]
+fn no_manual_reads_a_reply_s_text() {
+    // A reply's answer is its `value` (lang-v2 §9.3), read one way: no afkd fence of a
+    // published page or the spec reads `.text` off a value, the spec's unvalidated
+    // untagged fences included, and no field table gives a reply a `text` row.
+    let pages: &[(&str, &str)] = &[
+        ("llms.txt", LLMS_TXT),
+        ("docs/configuration.md", CONFIGURATION_MD),
+        ("docs/language/reference.md", REFERENCE_MD),
+        ("docs/language/guide.md", GUIDE_MD),
+        ("docs/language/overview.md", OVERVIEW_MD),
+        ("docs/plugins.md", PLUGINS_MD),
+        ("docs/cli.md", CLI_MD),
+        ("docs/lang-v2.md", LANG_V2_MD),
+    ];
+    let mut found = Vec::new();
+    for (page, doc) in pages {
+        let mut fence: Option<&str> = None;
+        for (i, line) in doc.lines().enumerate() {
+            if let Some(info) = line.trim_start().strip_prefix("```") {
+                fence = match fence {
+                    None => Some(info.trim()),
+                    Some(_) => None,
+                };
+                continue;
+            }
+            let read = match fence {
+                Some("" | "afkd" | "conf") => reads_text(line),
+                Some(_) => false,
+                None => line.trim_start().starts_with("| `text` "),
+            };
+            if read {
+                found.push(format!("{page}:{}: {line}", i + 1));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a reply's answer is reply.value, as lang-v2 §9.3 says:\n{}",
+        found.join("\n")
+    );
+    // The scan itself: a field read is one, a method's call and a longer name are not.
+    for (line, reads) in [
+        ("$ echo #{r.text} > review.md", true),
+        ("return (critic <- \"go\").text", true),
+        ("if reply.text == \"yes\" {", true),
+        ("let text = out.text();", false),
+        ("x := r.texts", false),
+        ("x := r.value ?? \"\"", false),
+    ] {
+        assert_eq!(reads_text(line), reads, "{line}");
+    }
+}
+
 #[test]
 fn no_repo_afkd_file_or_fence_lacks_a_std_import() {
     // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
@@ -2602,7 +2675,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // A send to a parameter, a local or a loop variable frames nothing: the fence already
     // has that agent, and a second one of the same name would clash with it.
     let bound = "ask :: proc(a: claude.Agent, prompt: string) -> string {\n  r := a <- prompt\n  \
-                 for b in [ a ] {\n    b <- r.text\n  }\n  return r.text\n}\n";
+                 for b in [ a ] {\n    b <- r.value ?? \"\"\n  }\n  return r.value ?? \"\"\n}\n";
     assert_eq!(frame_definitions(bound), "");
 
     // The qualified name is not framed, so this half validates without it.

@@ -517,7 +517,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
 
   for _ in 0..<MAX_TRIES {
     r := critic <- "is this diff safe to ship? #{diff}"
-    if r.error == nil && r.text == "yes" { return true }
+    if r.value == "yes" { return true }
   }
   helper(diff)
   return false

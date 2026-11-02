@@ -218,7 +218,7 @@ main = true
 A config that imports this plugin declares `reviewer :: agent(echoer)` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
 a parameter that takes such an agent, and `echoer.Reply`, what a send to one returns, whose
-`words` field the `[[kind.reply]]` table above adds to `text`, `duration` and `error`. Each worker kind has its own pair: a second, non-main kind `deep` would be
+`words` field the `[[kind.reply]]` table above adds to `value`, `duration` and `error`. Each worker kind has its own pair: a second, non-main kind `deep` would be
 `agent(echoer.deep)`, with `echoer.Deep_Agent` and `echoer.Deep_Reply`. A proc that takes
 an `echoer.Agent` takes no claude or other kind's agent (lang-v2 §9.3).
 
@@ -413,7 +413,7 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 | `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`every`, `max_attempts`) apply |
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
-| `[[kind.reply]]` | a worker's reply field beyond `text`, `duration` and `error`, and never `ok`: `name` and `type` |
+| `[[kind.reply]]` | a worker's reply field beyond `value`, `duration` and `error`, and never `ok` or `text`: `name` and `type` |
 | `[[action]]` | `name`, and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
 | `[[withable]]` | `name`, and its `[[withable.param]]`s, as an action's |
 | `[config]` | a companion's or a provider's config file: its `[[config.setting]]`s, a kind setting's keys |
@@ -902,7 +902,9 @@ The reply is one envelope. `outcome` is `finished`, `unfinished`, `no_reply` or
 present only when you actually measured them — a reported `0` shows up as a measured zero.
 A `finished` envelope also carries the reply the config reads:
 
-- `text` is the reply's `text`, your agent's final message; left out, it is `""`.
+- `text` is the reply's `value`, your agent's final message; left out, it is `""`. An
+  agent of a plugin's kind replies with text, so it declares no type of its own with
+  `-> T` (lang-v2 §9.3).
 - `fields` is an object holding your [`[[kind.reply]]`](#the-tables) fields, each read as
   its declared type, spelled as `settings` are. A field you leave out reads as its type's
   zero — `""`, `0`, `false`, `0s`, `[]`, `{}` — exactly as a failed send's fields do; one
@@ -945,7 +947,7 @@ print(json.dumps({"outcome": outcome, "proto": 2, "text": done.stdout, "fields":
 ```
 
 The operator's config imports it, names its kind as an agent's, and reads the reply —
-its `text` and the `words` your manifest declares:
+its `value` and the `words` your manifest declares:
 
 <!-- example: worker-config -->
 ```conf
@@ -969,7 +971,7 @@ nightly :: service(interval) {
     if review.error != nil {
       fail("the review did not finish: #{review.error.message}")
     }
-    $ echo #{review.words} words: #{review.text}
+    $ echo #{review.words} words: #{review.value ?? ""}
   }
 }
 ```

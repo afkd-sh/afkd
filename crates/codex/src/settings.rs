@@ -66,6 +66,7 @@ mod tests {
             skills: Vec::new(),
             settings: SettingsTree::from_entries(entries),
             plugin_settings: Vec::new(),
+            reply: None,
         }
     }
 

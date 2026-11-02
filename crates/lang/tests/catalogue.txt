@@ -291,6 +291,11 @@ daemon.afkd:1:55: error: several return values are not optional together
 ship :: proc(pick: proc(repo: string) -> (int, string)?) {
                                                       ^
   hint: write `(proc(repo: string) -> (int, string))?` for a proc that may be nil, or `-> (int?, string?)` for values that may be nil
+== parser/agent_with_several_reply_types ==
+daemon.afkd:3:25: error: an agent replies with one type
+finder :: agent(claude) -> (string, list[int]) { model "sonnet" }
+                        ^^^^^^^^^^^^^^^^^^^^^^
+  hint: declare a struct with a field for each value and reply with it
 == parser/set_of_strings_as_a_type ==
 daemon.afkd:1:22: error: a type is not a set of strings
 ship :: proc(target: "staging" | "Production — 本番") {
@@ -1499,7 +1504,7 @@ daemon.afkd:2:6: error: nil compared with nil
 daemon.afkd:4:12: error: cannot read .reason of a Problem?, which may be nil
   $ echo #{problem.reason}
            ^^^^^^^^^^^^^^
-  hint: check it first: if problem != nil { … problem.reason … }
+  hint: problem may be nil: check it first with if problem != nil { … problem.reason … }, or give a fallback: (problem ?? …).reason
 == check/index_an_optional ==
 daemon.afkd:2:12: error: cannot index a list[string]?, which may be nil
   $ echo #{names[0]}
@@ -1666,6 +1671,11 @@ daemon.afkd:2:12: error: only an agent or a session can be sent to, found string
   reply := name <- "review — 査読"
            ^^^^
   hint: send to an agent definition: <agent> <- prompt
+== check/reply_type_not_json_data ==
+daemon.afkd:5:28: error: a reply is JSON data, and Bad_File.when is a duration
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+                           ^^^^^^^^^^^^^^
+  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/plugin_has_no_action ==
 daemon.afkd:4:10: error: plugin kanban has no action "archive"
   kanban.archive(card)
@@ -1677,6 +1687,12 @@ daemon.afkd:6:11: error: plugin scribe has no sessions
           ^^^^^^^^^^^^^^^^^^^
   note: its worker kinds deep and scribe declare no session support
   hint: send to the agent itself: <agent> <- prompt, which its session setting governs
+== check/plugin_agent_declares_a_reply_type ==
+daemon.afkd:3:28: error: only a claude or codex agent declares its reply type
+writer :: agent(scribe) -> list[string] { model "scribe-2" }
+                           ^^^^^^^^^^^^
+  note: an agent of a plugin's worker kind replies with text, which reply.value holds
+  hint: drop the -> and its type
 == check/plugin_member_of_another_role ==
 daemon.afkd:4:11: error: kanban.comment is an action of plugin kanban, not a value
   post := kanban.comment

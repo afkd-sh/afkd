@@ -830,11 +830,19 @@ name = "lock"
                 no("declares a reply field on trigger kind `card`; only a worker kind replies"),
             ),
             (
+                kind("fast", "worker", "[[kind.reply]]\nname = \"value\"\ntype = \"string\"\n"),
+                kanban,
+                Provider,
+                no("declares reply field `value` on kind `fast`, which every reply has; a \
+                    worker kind declares only the fields beyond value, duration, error"),
+            ),
+            // No reply has `text`: the plugin's answer is the reply's value, read one way.
+            (
                 kind("fast", "worker", "[[kind.reply]]\nname = \"text\"\ntype = \"string\"\n"),
                 kanban,
                 Provider,
-                no("declares reply field `text` on kind `fast`, which every reply has; a \
-                    worker kind declares only the fields beyond text, duration, error"),
+                no("declares reply field `text` on kind `fast`, which no reply has: a reply's \
+                    answer is its value"),
             ),
             // No reply has `ok`: a failure is the reply's error.
             (

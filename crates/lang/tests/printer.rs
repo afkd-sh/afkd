@@ -552,6 +552,34 @@ maybe :: proc(
 }
 
 #[test]
+fn an_agents_reply_type_prints_after_its_kind() {
+    // The arrow sits between the kind and the body as a proc's return type does, with a
+    // redundant pair of parentheses dropped; an agent without a body keeps none.
+    assert_format_keeps_values(
+        r#"import "vendor:claude"
+
+Bad_File :: struct { path: string, reason: string, lines: map[int] }
+
+finder :: agent(claude)->list[Bad_File]{
+  model "sonnet"
+}
+worst :: agent(claude)   ->   (Bad_File?)
+plain :: agent(claude) { model "opus — 日本" }
+"#,
+        r#"import "vendor:claude"
+
+Bad_File :: struct { path: string, reason: string, lines: map[int] }
+
+finder :: agent(claude) -> list[Bad_File] {
+  model "sonnet"
+}
+worst :: agent(claude) -> Bad_File?
+plain :: agent(claude) { model "opus — 日本" }
+"#,
+    );
+}
+
+#[test]
 fn a_jitter_range_written_with_to_is_refused() {
     // The old spelling is an error on the range itself, whose hint writes it the new way.
     let src =

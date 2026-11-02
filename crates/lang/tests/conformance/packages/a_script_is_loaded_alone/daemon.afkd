@@ -19,6 +19,6 @@ main :: proc(run: core.Run, args: list[string]) {
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
     if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.text} > #{run.scratch_dir}/review.md
+    $ echo #{r.value ?? ""} > #{run.scratch_dir}/review.md
   }
 }

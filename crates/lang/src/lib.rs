@@ -76,6 +76,7 @@ pub use parser::{
     IMPORT_AS,
 };
 pub use printer::{format, format_settings, FormatError};
+pub use reply::{ReplyShape, ReplyStruct, SchemaForm, Shape, REPLY_KEY};
 pub use report::{Finding, ImportEdge, LoadOutcome};
 pub use resolve::{
     is_reserved_word, reserved_words, resolve, Declared, FileScope, ImportedPlugin, PackageNames,
@@ -112,6 +113,7 @@ pub mod naming;
 pub mod package;
 pub mod parser;
 pub mod printer;
+pub mod reply;
 pub mod resolve;
 pub mod schema;
 mod stdlib;

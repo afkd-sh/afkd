@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{DefRef, Expr};
-use afkd_lang::Value;
+use afkd_lang::{ReplyShape, Value};
 
 use super::frame::Frame;
+use super::json;
 use super::node::Flow;
 use super::value::{dollars, Reply, Session, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, Usage};
@@ -61,32 +62,57 @@ impl Evaluator<'_, '_> {
         };
         self.fold_usage(sent.usage);
         let duration_ms = ms(sent.elapsed);
+        // A reply that does not fit keeps the usage the agent spent on it.
+        let replied = |value: Result<Val, String>,
+                       turns: Option<u32>,
+                       cost: Option<f64>,
+                       session: Option<String>,
+                       fields: BTreeMap<String, Val>| {
+            let (value, error) = match value {
+                Ok(value) => (Some(value), None),
+                Err(error) => (None, Some(error)),
+            };
+            Val::Reply(Box::new(Reply {
+                value,
+                duration_ms,
+                error,
+                cost: dollars(cost),
+                turns: i64::from(turns.unwrap_or(0)),
+                session: session.unwrap_or_default(),
+                fields,
+            }))
+        };
         let error = match sent.end {
             AgentEnd::Ran {
                 outcome:
                     Ok(RunOutcome::Finished {
                         turns,
                         cost,
-                        text,
                         session,
                         fields,
                         ..
                     }),
+                value: Some(value),
+                ..
+            } => return Ok(replied(value, turns, cost, session, vals(&fields))),
+            AgentEnd::Ran {
+                outcome:
+                    Ok(RunOutcome::Unfit {
+                        turns,
+                        cost,
+                        session,
+                        ..
+                    }),
+                value: Some(value),
                 ..
             } => {
-                return Ok(Val::Reply(Box::new(Reply {
-                    text,
-                    duration_ms,
-                    error: None,
-                    cost: dollars(cost),
-                    turns: i64::from(turns.unwrap_or(0)),
-                    session: session.unwrap_or_default(),
-                    fields: vals(&fields),
-                })))
+                let fields = vals(&sent.blank_fields);
+                return Ok(replied(value, turns, cost, session, fields));
             }
             AgentEnd::Ran {
                 outcome: Ok(outcome),
                 timeout,
+                ..
             } => unfinished(&outcome, timeout),
             AgentEnd::Ran {
                 outcome: Err(error),
@@ -95,7 +121,7 @@ impl Evaluator<'_, '_> {
             | AgentEnd::NotRun(error) => error,
         };
         Ok(Val::Reply(Box::new(Reply {
-            text: String::new(),
+            value: None,
             duration_ms,
             error: Some(error),
             cost: dollars(None),
@@ -121,6 +147,23 @@ fn vals(fields: &BTreeMap<String, Value>) -> BTreeMap<String, Val> {
         .collect()
 }
 
+/// A finished run's final message `text` as its reply's value: the text itself for an
+/// agent that replies with text, else decoded into `shape`, or why it does not fit.
+fn decode(text: &str, shape: Option<&ReplyShape>) -> Result<Val, String> {
+    match shape {
+        None => Ok(Val::Str(text.to_owned())),
+        Some(shape) => json::reply(text, shape),
+    }
+}
+
+/// Why a run that ended without a reply that fits its `shape` has no value.
+fn gave_up(shape: Option<&ReplyShape>) -> String {
+    match shape {
+        Some(shape) => format!("the agent gave up fitting its reply to {}", shape.shown),
+        None => "the agent gave up fitting its reply to its type".to_owned(),
+    }
+}
+
 /// Why a run that did not finish did not, in the narration's words.
 fn unfinished(outcome: &RunOutcome, timeout: Duration) -> String {
     match outcome {
@@ -130,7 +173,9 @@ fn unfinished(outcome: &RunOutcome, timeout: Duration) -> String {
             let noun = if *pending == 1 { "task" } else { "tasks" };
             format!("ended with {pending} background {noun} running")
         }
-        RunOutcome::NoReply | RunOutcome::Finished { .. } => "no reply".to_owned(),
+        RunOutcome::NoReply | RunOutcome::Finished { .. } | RunOutcome::Unfit { .. } => {
+            "no reply".to_owned()
+        }
     }
 }
 
@@ -152,10 +197,12 @@ pub(crate) enum AgentEnd {
     /// The worker was never handed the task, and why: an unknown agent.
     NotRun(String),
     /// The worker ran it: its outcome, or its error's text, and the deadline the run
-    /// was bounded by.
+    /// was bounded by. A run that finished, or ended without a reply that fits, has its
+    /// reply's value, decoded into the agent's type, or why it does not fit.
     Ran {
         outcome: Result<RunOutcome, String>,
         timeout: Duration,
+        value: Option<Result<Val, String>>,
     },
 }
 
@@ -269,6 +316,7 @@ impl Interpreter<'_> {
             service_name: ctx.service.clone(),
             // A session value's key, which the provider prefers over the agent's setting.
             session,
+            reply: agent.reply.clone(),
             ..WorkerTask::new(
                 &agent.name,
                 &agent.worker_kind,
@@ -283,6 +331,11 @@ impl Interpreter<'_> {
             .run_within_deadline(&task, agent.timeout, ctx.run_token.as_str())
             .map_err(|err| err.to_string());
         let dur = self.clock.now().saturating_duration_since(start);
+        let value = match &outcome {
+            Ok(RunOutcome::Finished { text, .. }) => Some(decode(text, agent.reply.as_ref())),
+            Ok(RunOutcome::Unfit { .. }) => Some(Err(gave_up(agent.reply.as_ref()))),
+            _ => None,
+        };
         // A send that did not finish: its `ERR` line names `detail` beside the span, and
         // its fault names the agent, then `why`.
         let failed = |detail: &str, why: &str| {
@@ -293,13 +346,16 @@ impl Interpreter<'_> {
             )))
             .timed(dur)
         };
-        let flow = match &outcome {
-            &Ok(RunOutcome::Finished {
-                turns,
-                cost,
-                tokens,
-                ..
-            }) => {
+        let flow = match (&outcome, &value) {
+            (
+                &Ok(RunOutcome::Finished {
+                    turns,
+                    cost,
+                    tokens,
+                    ..
+                }),
+                Some(Ok(_)),
+            ) => {
                 // `(<turns>, <dur>, <tokens>, <cost>)`, omitting whatever the envelope did not
                 // confirm; duration always shows.
                 let mut parts = Vec::new();
@@ -327,14 +383,53 @@ impl Interpreter<'_> {
                 // The node closes with the span the narration reported.
                 .timed(dur)
             }
-            Ok(RunOutcome::Unfinished) => failed("turn limit", " (Unfinished)"),
-            Ok(RunOutcome::Abandoned { pending }) => {
+            // The agent ran, and its reply does not fit the agent's type: a failed send
+            // that keeps the usage it spent.
+            (
+                &Ok(
+                    RunOutcome::Finished {
+                        turns,
+                        cost,
+                        tokens,
+                        ..
+                    }
+                    | RunOutcome::Unfit {
+                        turns,
+                        cost,
+                        tokens,
+                        ..
+                    },
+                ),
+                misfit,
+            ) => {
+                let line = format!(
+                    "{label} (reply does not fit, {})",
+                    narrate::format_duration(dur)
+                );
+                Self::narrate(ctx, "ERR", &line);
+                ctx.report.agent_finished(turns, tokens, cost);
+                let why = match misfit {
+                    Some(Err(why)) => why.clone(),
+                    _ => gave_up(agent.reply.as_ref()),
+                };
+                Flow {
+                    usage: Usage {
+                        cost: cost.unwrap_or(0.0),
+                        turns,
+                        tokens,
+                    },
+                    ..Flow::of(Signal::Fault(format!("agent '{name}': {why}")))
+                }
+                .timed(dur)
+            }
+            (Ok(RunOutcome::Unfinished), _) => failed("turn limit", " (Unfinished)"),
+            (Ok(RunOutcome::Abandoned { pending }), _) => {
                 let noun = if *pending == 1 { "task" } else { "tasks" };
                 let detail = format!("ended with {pending} background {noun} running");
                 failed(&detail, " (Abandoned)")
             }
-            Ok(RunOutcome::NoReply) => failed("no reply", " (NoReply)"),
-            Ok(RunOutcome::CutShort) => {
+            (Ok(RunOutcome::NoReply), _) => failed("no reply", " (NoReply)"),
+            (Ok(RunOutcome::CutShort), _) => {
                 // The deadline reason rides a separate earlier `[wf]` line. The engine cannot
                 // see which signal reaped the child, so it names SIGKILL, the guaranteed final
                 // signal of the kill sequence.
@@ -354,13 +449,14 @@ impl Interpreter<'_> {
                 .timed(dur)
                 .status(NodeStatus::Killed)
             }
-            Err(err) => failed("no reply", &format!(": {err}")),
+            (Err(err), _) => failed("no reply", &format!(": {err}")),
         };
         (
             flow,
             AgentEnd::Ran {
                 outcome,
                 timeout: agent.timeout,
+                value,
             },
         )
     }
@@ -488,6 +584,8 @@ mod tests {
                 AgentEnd::Ran {
                     outcome: Ok(RunOutcome::CutShort),
                     timeout,
+                    value: None,
+                    ..
                 } if timeout == Duration::from_millis(20)
             ),
             "cut short on its own deadline"
@@ -695,6 +793,18 @@ mod tests {
                 "(ended with 2 background tasks running, 0ms)",
             ),
             (RunOutcome::NoReply, "go", "go", "[ERR]", "(no reply, 0ms)"),
+            (
+                RunOutcome::Unfit {
+                    turns: Some(9),
+                    cost: Some(0.21),
+                    tokens: None,
+                    session: None,
+                },
+                "go",
+                "go",
+                "[ERR]",
+                "(reply does not fit, 0ms)",
+            ),
         ];
         for (outcome, prompt, token, tag, result) in rows {
             let label = format!("{outcome:?}");

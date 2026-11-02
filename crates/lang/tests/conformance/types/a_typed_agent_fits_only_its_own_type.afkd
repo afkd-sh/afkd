@@ -1,0 +1,34 @@
+// case: fail
+// spec: 9.3, 9.5
+// A written `claude.Agent`, `claude.Session` or `claude.Reply` replies with text, so an
+// agent declared with another reply type, a session opened on it and its reply do not
+// fit one. An agent without the arrow still does.
+import "core"; import "service:manual"; import "vendor:claude"
+
+Bad_File :: struct { path: string, reason: string }
+
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+plain :: agent(claude) { model "sonnet" }
+
+ask :: proc(a: claude.Agent) -> string {
+  return (a <- "go").value ?? ""
+}
+
+read :: proc(s: claude.Session) -> string {
+  return (s <- "go").value ?? ""
+}
+
+worked :: proc(r: claude.Reply) -> bool {
+  return r.error == nil
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    a := ask(plain)
+    b := ask(finder) // error: expected claude.Agent, found claude.Agent -> list[Bad_File]
+    c := read(claude.session_open(finder)) // error: expected claude.Session, found claude.Session -> list[Bad_File]
+    d := worked(finder <- "go") // error: expected claude.Reply, found claude.Reply -> list[Bad_File]
+    e := read(claude.session_open(plain))
+    $ echo "#{a} #{b} #{c} #{d} #{e}"
+  }
+}

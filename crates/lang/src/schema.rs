@@ -1833,7 +1833,7 @@ impl FileCx<'_> {
                 let ty = self.typed(name, Some(&Type::String));
                 if !ty.fits(&Type::String) {
                     let shown = &self.file.source.text()[name.span.start..name.span.end];
-                    let hint = mismatch_hint(shown, name, &Type::String, &ty);
+                    let hint = mismatch_hint(shown, name, &Type::String, &ty, false);
                     self.not_a_string(name, &ty, hint);
                 }
                 Type::optional(Type::String)
@@ -2043,7 +2043,7 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
                 let x = snippet(shown);
                 Some(format!("{x} may be nil: give a fallback with {x} ?? …"))
             }
-            _ => mismatch_hint(shown, expr, want, found),
+            _ => mismatch_hint(shown, expr, want, found, false),
         };
         if let Some(hint) = hint {
             diag = diag.hint(hint);

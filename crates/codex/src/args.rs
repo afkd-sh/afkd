@@ -2,11 +2,15 @@
 //! vector. The one place the CLI's spelling lives: the flags come from the vendor's
 //! 0.147.0 docs and source, not a live binary, so a correction is a one-line diff here.
 
+use std::path::Path;
+
 use crate::settings::CodexAgentConfig;
 
 /// Builds the `codex` argument vector for a run, continuing thread `resume` when `Some`:
 /// `codex exec [resume <id>] --json --sandbox danger-full-access -c approval_policy=never
-/// --skip-git-repo-check [--model <m>] [-c model_reasoning_effort=<e>] -- <prompt>`.
+/// --skip-git-repo-check [--output-schema <file>] [--model <m>]
+/// [-c model_reasoning_effort=<e>] -- <prompt>`, where `schema_file` holds a typed agent's
+/// reply schema.
 ///
 /// `--json` on every run guarantees the `thread.started` line the worker records and
 /// tells a resume miss by. The posture flags hand codex's own sandbox and approvals to
@@ -18,6 +22,7 @@ pub(crate) fn build_args(
     cfg: &CodexAgentConfig,
     prompt: &str,
     resume: Option<&str>,
+    schema_file: Option<&Path>,
 ) -> Vec<String> {
     let mut args = vec!["exec".to_owned()];
 
@@ -33,6 +38,12 @@ pub(crate) fn build_args(
     args.push("-c".to_owned());
     args.push("approval_policy=never".to_owned());
     args.push("--skip-git-repo-check".to_owned());
+
+    // A typed reply: the final message is JSON that fits the schema in the file.
+    if let Some(file) = schema_file {
+        args.push("--output-schema".to_owned());
+        args.push(file.to_string_lossy().into_owned());
+    }
 
     // The CLI accepts an open set of models, so it passes through verbatim.
     if let Some(model) = &cfg.model {
@@ -129,7 +140,42 @@ mod tests {
             expected.extend(POSTURE);
             expected.extend(flags);
             expected.extend(["--", prompt]);
-            assert_eq!(build_args(&cfg, prompt, resume), expected);
+            assert_eq!(build_args(&cfg, prompt, resume, None), expected);
+        }
+    }
+
+    /// A typed agent's schema file rides after the posture, ahead of the optional flags,
+    /// on a cold run and after the `resume <id>` positional on a resumed one.
+    #[test]
+    fn a_reply_schema_file_rides_after_the_posture() {
+        let cfg = CodexAgentConfig {
+            model: Some("gpt-5.1-codex".into()),
+            effort: None,
+            session: None,
+        };
+        let file = Path::new("/scratch/run1/codex-home/reply-schema-00ab.json");
+        let thread = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+        for resume in [None, Some(thread)] {
+            let mut expected = vec!["exec"];
+            if let Some(thread) = resume {
+                expected.extend(["resume", thread]);
+            }
+            expected.extend([
+                "--json",
+                "--sandbox",
+                "danger-full-access",
+                "-c",
+                "approval_policy=never",
+                "--skip-git-repo-check",
+                "--output-schema",
+                "/scratch/run1/codex-home/reply-schema-00ab.json",
+                "--model",
+                "gpt-5.1-codex",
+                "--",
+                "find all invalid files",
+            ]);
+            let args = build_args(&cfg, "find all invalid files", resume, Some(file));
+            assert_eq!(args, expected, "resume {resume:?}");
         }
     }
 }

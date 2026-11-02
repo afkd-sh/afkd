@@ -27,6 +27,7 @@ use crate::package::{
     is_main, settle, FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program, MAIN,
 };
 use crate::parser::{self, MAX_DEPTH};
+use crate::reply::ReplyShape;
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, reads, slot_identity, std_member_hint,
     type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, PRELUDE,
@@ -44,6 +45,7 @@ use crate::types::{
 
 pub(crate) use settings::{find_kind, FoundKind};
 
+mod reply;
 mod settings;
 
 /// What [`check`] returns: the type errors of the program.
@@ -54,6 +56,9 @@ pub struct Checked {
     /// The callee of each call through a value of a proc type (§8.1), by file and span:
     /// what tells the IR builder, which has no types, `c.run()` from a schema slot's call.
     pub(crate) value_calls: HashSet<(FileId, Span)>,
+    /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
+    /// name: what the IR builder hands the engine to decode a reply with.
+    pub(crate) agent_replies: HashMap<(FileId, Span), ReplyShape>,
 }
 
 /// What [`check`] needs besides the program.
@@ -220,6 +225,8 @@ struct Checker<'a> {
     proc_values: Vec<(DeclKey, Arc<ProcSig>)>,
     /// The callee of each call through a value of a proc type, by file and span.
     value_calls: HashSet<(FileId, Span)>,
+    /// The shape of each agent's reply that is not text, by the agent's file and name.
+    agent_replies: HashMap<(FileId, Span), ReplyShape>,
     edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
@@ -325,7 +332,8 @@ impl<'a> Named<'a> for Local<'a> {
 
 /// A `T?` local known not to be `nil` (§5.7), by a condition the walk is under or an
 /// `if x == nil { return }` before it; or the `error` of a local process result, reply or
-/// outcome, known the same way, whose fields are read-only.
+/// outcome, or the `value` of a local reply, known the same way, whose fields are
+/// read-only.
 #[derive(Clone)]
 struct Narrowed<'a> {
     name: &'a str,
@@ -333,7 +341,8 @@ struct Narrowed<'a> {
     at: Span,
     /// Cleared by an assignment to the local, from there on.
     live: bool,
-    /// The local's field that is not `nil`, `error`; `None` for the local itself.
+    /// The local's field that is not `nil`, `error` or `value`; `None` for the local
+    /// itself.
     field: Option<&'a str>,
 }
 
@@ -397,6 +406,20 @@ impl<'a> Scope<'a> {
             Type::Optional(inner) if narrowed => (**inner).clone(),
             ty => ty.clone(),
         })
+    }
+
+    /// Whether `expr` is a field of a local that a nil check of it narrows (§5.7): the
+    /// `error` of a process result, reply or outcome, or the `value` of a reply.
+    fn narrows_field(&self, expr: &Expr) -> bool {
+        let ExprKind::Field {
+            base,
+            member: Member::Name(field),
+        } = &strip_parens(expr).kind
+        else {
+            return false;
+        };
+        matches!(&strip_parens(base).kind, ExprKind::Name(name)
+            if self.local_read(name).is_some_and(|ty| narrowing_field(&ty, &field.name).is_some()))
     }
 
     /// Whether field `field` of local `name` is known not to be `nil` here.
@@ -570,6 +593,7 @@ impl<'a> Checker<'a> {
             field_typing: HashSet::new(),
             proc_values: Vec::new(),
             value_calls: HashSet::new(),
+            agent_replies: HashMap::new(),
             edges: Vec::new(),
             slots: Vec::new(),
             calls: Vec::new(),
@@ -660,7 +684,7 @@ impl<'a> Checker<'a> {
             ));
         }
         let shown = self.text(sc.file, expr.span);
-        if let Some(hint) = mismatch_hint(shown, expr, expected, found) {
+        if let Some(hint) = mismatch_hint(shown, expr, expected, found, sc.narrows_field(expr)) {
             diag = diag.hint(hint);
         }
         self.push(sc.file, diag);
@@ -887,6 +911,9 @@ impl<'a> Checker<'a> {
             }
             DeclValue::Def(def) => {
                 self.def_settings(sc, decl, def);
+                if def.kind == DefKind::Agent {
+                    self.agent_reply(sc.file, decl, def);
+                }
                 if let (DefKind::Service, Some(body)) = (def.kind, &def.body) {
                     self.slot_wrap(sc, decl, body);
                     self.run_wrap(sc, decl, body);
@@ -1452,9 +1479,9 @@ impl<'a> Checker<'a> {
             DefKind::Queue => Type::Queue,
             DefKind::Sandbox => Type::Sandbox,
             DefKind::Service => Type::Service,
-            DefKind::Agent => self
-                .agent_kind(decl, def)
-                .map_or(Type::Unknown, Type::Agent),
+            DefKind::Agent => self.agent_kind(decl, def).map_or(Type::Unknown, |kind| {
+                Type::Agent(kind, Box::new(self.agent_reply_type(decl, def)))
+            }),
         }
     }
 
@@ -1516,7 +1543,7 @@ impl<'a> Checker<'a> {
                             iter.span,
                             format!("cannot iterate {}, which may be nil", a(&ty)),
                         )
-                        .hint(nil_hint(self.text(sc.file, iter.span))),
+                        .hint(self.nil_use_hint(sc, iter)),
                         _ => Diagnostic::error(iter.span, format!("cannot iterate {}", a(&ty)))
                             .hint("a for iterates a list, a map or a range such as 0..<n"),
                     };
@@ -2471,7 +2498,8 @@ impl<'a> Checker<'a> {
                         ExprKind::Name(name) if sc.local(name).is_some() => Some(name.as_str()),
                         _ => None,
                     };
-                    self.nil_member(sc, base.span, local, &ty, member);
+                    // An assignment target has no fallback to write.
+                    self.nil_member(sc, base.span, local, &ty, member, false);
                     return (Type::Unknown, root);
                 }
                 if let Type::Schema { .. } = ty {
@@ -2712,7 +2740,7 @@ impl<'a> Checker<'a> {
         }
         let shown = self.text(sc.file, cond.span);
         let hint = match &ty {
-            Type::ProcessResult | Type::Reply(_) | Type::Outcome => {
+            Type::ProcessResult | Type::Reply(..) | Type::Outcome => {
                 format!("test whether it failed: {shown}.error != nil")
             }
             Type::String => format!("compare it: {shown} != \"\""),
@@ -2842,7 +2870,7 @@ impl<'a> Checker<'a> {
                         return ty;
                     }
                     let hint = match ty {
-                        Type::Optional(_) => nil_hint(self.text(sc.file, operand.span)),
+                        Type::Optional(_) => self.nil_use_hint(sc, operand),
                         _ => "- negates an int, float or duration".to_owned(),
                     };
                     self.push(
@@ -3378,7 +3406,7 @@ impl<'a> Checker<'a> {
                 common = joined;
             } else {
                 let shown = self.text(sc.file, value.span);
-                let hint = mismatch_hint(shown, value, &common, &ty)
+                let hint = mismatch_hint(shown, value, &common, &ty, sc.narrows_field(value))
                     .unwrap_or_else(|| format!("every item has the first item's type, {common}"));
                 self.push(
                     sc.file,
@@ -3438,7 +3466,7 @@ impl<'a> Checker<'a> {
                         .into_iter()
                         .find(|(_, ty)| ty.is_optional());
                     let hint = if let Some((side, _)) = maybe {
-                        nil_hint(self.text(sc.file, side.span))
+                        self.nil_use_hint(sc, side)
                     } else if op == Add
                         && (l.is_string() || r.is_string())
                         && l.interpolates()
@@ -3499,7 +3527,7 @@ impl<'a> Checker<'a> {
                             Type::Enum(_) => {
                                 "enum values are not ordered: compare them with == or !=".to_owned()
                             }
-                            Type::Optional(_) => nil_hint(self.text(sc.file, side.span)),
+                            Type::Optional(_) => self.nil_use_hint(sc, side),
                             _ => "<, <=, > and >= take ints, floats, durations, strings and time.Time values".to_owned(),
                         };
                         self.push(
@@ -3781,9 +3809,10 @@ impl<'a> Checker<'a> {
     }
 
     /// The locals `cond` proves are not `nil` when it is true, and when it is false
-    /// (§5.7): `x != nil` and `x == nil` of a `T?` local or parameter, or `r.error != nil`
-    /// and `r.error == nil` of a local process result, reply or outcome `r`, through `&&`,
-    /// `||`, `!` and parentheses.
+    /// (§5.7): `x != nil` and `x == nil` of a `T?` local or parameter, `r.error != nil`
+    /// and `r.error == nil` of a local process result, reply or outcome `r`, or
+    /// `r.value != nil` and `r.value == nil` of a local reply `r`, through `&&`, `||`, `!`
+    /// and parentheses.
     fn nil_facts(sc: &Scope<'a>, cond: &Expr) -> (Vec<Narrowed<'a>>, Vec<Narrowed<'a>>) {
         match &strip_parens(cond).kind {
             ExprKind::Binary {
@@ -3812,20 +3841,19 @@ impl<'a> Checker<'a> {
                     ExprKind::Field {
                         base,
                         member: Member::Name(field),
-                    } if field.name == "error" => match &strip_parens(base).kind {
-                        ExprKind::Name(name)
-                            if sc.local_read(name).is_some_and(|ty| failure_field(&ty)) =>
-                        {
-                            sc.local(name)
-                                .map(|local| Narrowed {
-                                    name: local.name,
-                                    at: local.span,
-                                    live: true,
-                                    field: Some("error"),
-                                })
-                                .into_iter()
-                                .collect()
-                        }
+                    } => match &strip_parens(base).kind {
+                        ExprKind::Name(name) => sc
+                            .local_read(name)
+                            .and_then(|ty| narrowing_field(&ty, &field.name))
+                            .zip(sc.local(name))
+                            .map(|(field, local)| Narrowed {
+                                name: local.name,
+                                at: local.span,
+                                live: true,
+                                field: Some(field),
+                            })
+                            .into_iter()
+                            .collect(),
                         _ => Vec::new(),
                     },
                     _ => Vec::new(),
@@ -3915,7 +3943,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Field `member` read off `base` at `base_span`, a `T?` of type `ty` that may be nil
-    /// (§5.7); `local` is the local `base` is, when it is one bare.
+    /// (§5.7); `local` is the local `base` is, or the narrowing field of one, when it is
+    /// one bare. With `fallback`, the hint gives a `??` beside the check.
     fn nil_member(
         &mut self,
         sc: &Scope<'a>,
@@ -3923,9 +3952,14 @@ impl<'a> Checker<'a> {
         local: Option<&str>,
         ty: &Type,
         member: &Member,
+        fallback: bool,
     ) {
         let field = member_key(member);
-        let hint = if let Some(x) = local {
+        let hint = if let (Some(x), true) = (local, fallback) {
+            format!(
+                "{x} may be nil: check it first with if {x} != nil {{ … {x}.{field} … }}, or give a fallback: ({x} ?? …).{field}"
+            )
+        } else if let Some(x) = local {
             format!("check it first: if {x} != nil {{ … {x}.{field} … }}")
         } else {
             let shown = snippet(self.text(sc.file, base_span));
@@ -4054,19 +4088,17 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         // The base of the second member as a nil check names it, when the first reads
-        // `error` off a local process result, reply or outcome `r`, which narrows as a
-        // local does (§5.7).
-        let error_base = match (local, members.first()) {
-            (Some(r), Some(&(Member::Name(m), _)))
-                if m.name == "error" && failure_field(&head.ty) =>
-            {
-                Some(format!("{r}.error"))
+        // `error` off a local process result, reply or outcome `r`, or `value` off a local
+        // reply, which narrows as a local does (§5.7).
+        let field_base = match (local, members.first()) {
+            (Some(r), Some(&(Member::Name(m), _))) => {
+                narrowing_field(&head.ty, &m.name).map(|field| format!("{r}.{field}"))
             }
             _ => None,
         };
         let bare = |i: usize| match i {
             0 => local,
-            1 => error_base.as_deref(),
+            1 => field_base.as_deref(),
             _ => None,
         };
         let mut ty = head.ty;
@@ -4084,7 +4116,9 @@ impl<'a> Checker<'a> {
                 }
             }
             if ty.is_optional() {
-                self.nil_member(sc, base, bare(i), &ty, member);
+                // An error is read under its check, never in place of a fallback.
+                let fallback = !matches!(ty.non_nil(), Type::Error(_));
+                self.nil_member(sc, base, bare(i), &ty, member, fallback);
                 return Type::Unknown;
             }
             if let (Type::Schema { pkg, name: schema }, Member::Name(name)) = (&ty, member) {
@@ -4106,10 +4140,10 @@ impl<'a> Checker<'a> {
                 }
             }
             let (mut next, key) = self.member(sc, &ty, member);
-            // `r.error` under a check that it is not nil, of a local `r` whose fields
-            // are read-only (§5.7).
+            // `r.error` or `r.value` under a check that it is not nil, of a local `r`
+            // whose fields are read-only (§5.7).
             if let (0, Some(r), Member::Name(name)) = (i, local, member) {
-                if name.name == "error" && failure_field(&ty) && sc.field_narrowed(r, "error") {
+                if narrowing_field(&ty, &name.name).is_some_and(|f| sc.field_narrowed(r, f)) {
                     next = next.non_nil().clone();
                 }
             }
@@ -4345,7 +4379,7 @@ impl<'a> Checker<'a> {
             | Type::Run
             | Type::Outcome
             | Type::WebhookRequest => builtin_field(ty, field).unwrap_or((None, &[])),
-            Type::Reply(kind) => match reply_field(kind, field) {
+            Type::Reply(kind, value) => match reply_field(kind, value, field) {
                 ReplyField::Found(ty) => (Some(ty), &[]),
                 ReplyField::Manifest => return self.plugin_reply_field(sc, ty, kind, name),
                 ReplyField::NotForKind(owners) => {
@@ -4505,7 +4539,7 @@ impl<'a> Checker<'a> {
                         base.span,
                         format!("cannot index {}, which may be nil", a(ty)),
                     )
-                    .hint(nil_hint(self.text(sc.file, base.span))),
+                    .hint(self.nil_use_hint(sc, base)),
                 );
                 self.expr(sc, index, None, VALUE);
                 Type::Unknown
@@ -4628,9 +4662,14 @@ impl<'a> Checker<'a> {
             }
         };
         let shown = self.text(sc.file, callee.span);
-        let bound = self.bind(sc, expr.span, &sig, args, shown, words);
+        let (bound, reply) = self.bind(sc, expr.span, &sig, args, shown, words);
         if let Some(f) = std {
             self.std_rules(sc, f, &sig, &bound);
+        }
+        let mut rets = sig.rets.clone();
+        // A session replies with the type the agent it is opened on replies with (§9.5).
+        if let (Some(reply), [Type::Session(_, open)]) = (reply, rets.as_mut_slice()) {
+            **open = reply;
         }
         if sig.rets == [Type::Scope] && !pos.with_operand {
             self.push(
@@ -4642,7 +4681,7 @@ impl<'a> Checker<'a> {
                     )),
             );
         }
-        sig.rets.clone()
+        rets
     }
 
     /// Whether `callee` is `env.get`, through whatever name the file binds `core:env` as.
@@ -4797,7 +4836,7 @@ impl<'a> Checker<'a> {
         let shown = self.text(sc.file, callee.span);
         match ty {
             Type::Unknown | Type::Never => Callee::Open,
-            Type::Agent(_) => self.agent_called(sc, callee.span, shown),
+            Type::Agent(..) => self.agent_called(sc, callee.span, shown),
             Type::Proc(sig) => {
                 self.value_calls.insert((sc.file, callee.span));
                 Callee::Value(sig)
@@ -4809,7 +4848,7 @@ impl<'a> Checker<'a> {
                         callee.span,
                         format!("cannot call {shown}, {}, which may be nil", a(&ty)),
                     )
-                    .hint(nil_hint(shown)),
+                    .hint(self.nil_use_hint(sc, callee)),
                 );
                 Callee::Open
             }
@@ -5227,7 +5266,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Binds `args` to `sig`'s parameters (§6.6, §8.1) and checks each against its
-    /// type. Returns the argument each parameter got.
+    /// type. Returns the argument each parameter got, and the reply type of the agent
+    /// passed for a parameter that takes an agent of any reply type.
     fn bind(
         &mut self,
         sc: &mut Scope<'a>,
@@ -5236,7 +5276,7 @@ impl<'a> Checker<'a> {
         args: &'a [Arg],
         shown: &str,
         words: Words,
-    ) -> Vec<Option<&'a Arg>> {
+    ) -> (Vec<Option<&'a Arg>>, Option<Type>) {
         let params = &sig.params;
         let spellings: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         let mut bound: Vec<Option<&'a Arg>> = vec![None; params.len()];
@@ -5250,6 +5290,7 @@ impl<'a> Checker<'a> {
         // empty `[ ]` that takes its item type from the item.
         let mut item: Option<Type> = None;
         let mut deferred: Option<&'a Arg> = None;
+        let mut reply: Option<Type> = None;
         for arg in args {
             let slot = match &arg.name {
                 None => {
@@ -5372,7 +5413,7 @@ impl<'a> Checker<'a> {
                     self.bare_enum_word(sc, &arg.value, e);
                 }
                 ParamTy::Is(ty) => {
-                    self.expect(
+                    let got = self.expect(
                         sc,
                         &arg.value,
                         ty,
@@ -5382,6 +5423,11 @@ impl<'a> Checker<'a> {
                             callee: shown,
                         },
                     );
+                    if let (Type::Agent(_, any), Type::Agent(_, value)) = (ty, got) {
+                        if **any == Type::Unknown {
+                            reply = Some(*value);
+                        }
+                    }
                 }
                 ParamTy::Key => self.map_key(sc, &arg.value),
                 ParamTy::Command => self.command(sc, &arg.value, param, shown, pos),
@@ -5441,7 +5487,7 @@ impl<'a> Checker<'a> {
                             format!("expected {wanted}, found {ty}"),
                         );
                         if ty.is_optional() {
-                            diag = diag.hint(nil_hint(self.text(sc.file, arg.value.span)));
+                            diag = diag.hint(self.nil_use_hint(sc, &arg.value));
                         }
                         self.push(sc.file, diag);
                     }
@@ -5476,7 +5522,12 @@ impl<'a> Checker<'a> {
             }
             self.push(sc.file, diag);
         }
-        bound
+        (bound, reply)
+    }
+
+    /// The hint for `expr`, a `T?` used where a `T` is needed (§5.7).
+    fn nil_use_hint(&self, sc: &Scope<'a>, expr: &Expr) -> String {
+        nil_hint(self.text(sc.file, expr.span), sc.narrows_field(expr))
     }
 
     /// Whether `value` is a bare word no name binds, which the resolver left to this
@@ -5632,7 +5683,7 @@ impl<'a> Checker<'a> {
             format!("expected a string or a list[string], found {ty}"),
         );
         if ty.is_optional() {
-            diag = diag.hint(nil_hint(self.text(sc.file, cmd.span)));
+            diag = diag.hint(self.nil_use_hint(sc, cmd));
         }
         self.push(sc.file, diag);
     }
@@ -5765,11 +5816,11 @@ impl<'a> Checker<'a> {
         let ty = self.expr(sc, agent, None, VALUE);
         self.expect(sc, prompt, &Type::String, VALUE, Why::Plain);
         match ty {
-            Type::Agent(kind) | Type::Session(kind) => Type::Reply(kind),
+            Type::Agent(kind, value) | Type::Session(kind, value) => Type::Reply(kind, value),
             Type::Unknown | Type::Never => Type::Unknown,
             other => {
                 let hint = match other {
-                    Type::Optional(_) => nil_hint(self.text(sc.file, agent.span)),
+                    Type::Optional(_) => self.nil_use_hint(sc, agent),
                     _ => "send to an agent definition: <agent> <- prompt".to_owned(),
                 };
                 self.push(
@@ -5790,6 +5841,7 @@ impl<'a> Checker<'a> {
         Checked {
             diagnostics: self.diags,
             value_calls: self.value_calls,
+            agent_replies: self.agent_replies,
         }
     }
 }
@@ -5828,12 +5880,14 @@ fn written_slot(decl: &ast::Decl, slot: &str) -> Option<usize> {
 
 /// The hint under `expected {expected}, found {found}` for the value written `shown` at
 /// `expr`: what to write instead, when the fix is mechanical; `None` when the message
-/// alone says it. The settings check of a settings file shares it.
+/// alone says it. `narrows` is whether a nil check of `expr` narrows it, as for a field
+/// that narrows. The settings check of a settings file shares it.
 pub(crate) fn mismatch_hint(
     shown: &str,
     expr: &Expr,
     expected: &Type,
     found: &Type,
+    narrows: bool,
 ) -> Option<String> {
     let inner = strip_parens(expr);
     // A snippet that runs over lines is not spliced into a one-line hint.
@@ -5843,7 +5897,7 @@ pub(crate) fn mismatch_hint(
         &shown[inner.span.start - expr.span.start..inner.span.end - expr.span.start]
     };
     Some(match (expected, found) {
-        (_, Type::Optional(item)) if item.fits(expected) => nil_hint(text),
+        (_, Type::Optional(item)) if item.fits(expected) => nil_hint(text, narrows),
         (Type::Enum(e), Type::String) => {
             if let Some(hint) = enum_literal_hint(inner, expected) {
                 hint
@@ -5890,10 +5944,11 @@ pub(crate) fn env_field(span: Span, env: &str, var: &str) -> Diagnostic {
 }
 
 /// The hint for a `T?`, written `shown`, used where a `T` is needed (§5.7). Only a bare
-/// local narrows, so anything else is copied into one first.
-fn nil_hint(shown: &str) -> String {
+/// local, or a field that narrows as `narrows` says, narrows, so anything else is copied
+/// into a local first.
+fn nil_hint(shown: &str, narrows: bool) -> String {
     let x = snippet(shown);
-    if is_identifier(shown) {
+    if narrows || is_identifier(shown) {
         format!(
             "{x} may be nil: check it first with if {x} != nil {{ … }}, or give a fallback: {x} ?? …"
         )
@@ -5901,6 +5956,17 @@ fn nil_hint(shown: &str) -> String {
         format!(
             "{x} may be nil: give a fallback with {x} ?? …, or copy it into a local and check that: x := {x}, then if x != nil {{ … }}"
         )
+    }
+}
+
+/// The field `field` of a local of type `ty` that a nil check narrows (§5.7): the `error`
+/// of a process result, reply or outcome, and the `value` of a reply, whose fields are
+/// read-only.
+fn narrowing_field(ty: &Type, field: &str) -> Option<&'static str> {
+    match field {
+        "error" if failure_field(ty) => Some("error"),
+        "value" if matches!(ty, Type::Reply(..)) => Some("value"),
+        _ => None,
     }
 }
 
@@ -5941,8 +6007,8 @@ fn worker_types(install: &str, schema: &PluginSchema) -> Vec<(String, Type)> {
         };
         for suffix in AGENT_TYPES {
             let ty = match suffix {
-                "Agent" => Type::Agent(agent.clone()),
-                _ => Type::Reply(agent.clone()),
+                "Agent" => Type::agent(agent.clone()),
+                _ => Type::reply(agent.clone()),
             };
             types.push((worker_type(kind, main, suffix), ty));
         }
@@ -6295,7 +6361,7 @@ fn unused_hint(ty: &Type, form: &str) -> String {
         Type::Optional(inner) => matches!(**inner, Type::Error(_)),
         ty => matches!(ty, Type::Error(_)),
     };
-    if matches!(ty, Type::ProcessResult | Type::Reply(_)) {
+    if matches!(ty, Type::ProcessResult | Type::Reply(..)) {
         format!(
             "check it, as in r := {form} then if r.error != nil {{ fail(r.error.message) }}, or drop it with _ = {form}"
         )

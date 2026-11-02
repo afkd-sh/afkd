@@ -184,7 +184,7 @@ reply := critic <- `
   Is this diff safe to ship? Answer yes or no, then one line why.
   Quote nothing longer than a line — 引用は一行まで.
   `
-if reply.error == nil && reply.text == "yes" {
+if reply.value == "yes" {
   $ git push origin HEAD
 }
 ```
@@ -193,7 +193,7 @@ The value is the kind's reply type:
 
 | Field      | Kinds          | Type       | Meaning                                         |
 |------------|----------------|------------|-------------------------------------------------|
-| `text`     | all            | `string`   | the agent's final message                       |
+| `value`    | all            | `T?`       | the reply as the agent's type; `nil` if it failed |
 | `duration` | all            | `duration` | the wall time of the send                       |
 | `error`    | all            | `E?`       | `nil` when it finished; else why, in `message`  |
 | `cost`     | claude         | `float`    | the US dollars claude reported; `0.0` if none   |
@@ -210,7 +210,31 @@ is an error naming both; there is no type for any agent:
 ```conf
 ask :: proc(a: claude.Agent, prompt: string) -> string {
   reply: claude.Reply = a <- prompt
-  return "#{reply.text} (#{reply.cost})"
+  return "#{reply.value ?? ""} (#{reply.cost})"
+}
+```
+
+`value` is the agent's final message, a `string?`, unless the agent declares the type of
+its reply after its kind. afkd then hands the agent's CLI a JSON schema of the type, and
+`value` is that type, `nil` when the send failed or the reply does not fit, which `error`
+then says: `the reply does not fit list[Bad_File]: value[1].path is a number, not a
+string`. It narrows on its own check, never on one of `error`:
+
+<!-- validate: decl -->
+```conf
+Bad_File :: struct { path: string, reason: string }
+
+finder :: agent(claude) -> list[Bad_File] {
+  model "sonnet"
+}
+
+audit :: proc() -> int {
+  reply := finder <- "Find every invalid file in the dir."
+  if reply.value == nil { return 0 }
+  for bad in reply.value {
+    $ echo #{bad.path}: #{bad.reason}
+  }
+  return len(reply.value)
 }
 ```
 

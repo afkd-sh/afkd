@@ -23,6 +23,7 @@ use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
 use crate::consts::{self, apply_binary, apply_unary, Entries, OpFault, ProcRef, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
+use crate::reply::ReplyShape;
 use crate::resolve::{
     flatten, identity, member_key, slot_identity, Declared, LocalDef, Resolved, Target,
 };
@@ -65,6 +66,7 @@ pub fn build<'p>(
         resolved,
         opts,
         value_calls: &checked.value_calls,
+        agent_replies: &checked.agent_replies,
         diags: Vec::new(),
         out: Program {
             script: program.script,
@@ -97,6 +99,8 @@ struct Builder<'a> {
     opts: &'a CheckOptions<'a>,
     /// The callee of each call through a value of a proc type, by file and span.
     value_calls: &'a HashSet<(FileId, Span)>,
+    /// The shape of each agent's reply that is not text, by the agent's file and name.
+    agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
     diags: Vec<FileDiagnostic>,
     out: Program,
     /// Every identity given out: the top level's, and each hoisted one's (§4.4).
@@ -463,10 +467,12 @@ impl<'a> Builder<'a> {
                     return;
                 };
                 let settings = self.settings(cx, body, &schema.settings);
+                let reply = self.agent_replies.get(&(file, decl.name.span)).cloned();
                 self.out.agents.push(Agent {
                     origin,
                     kind,
                     settings,
+                    reply,
                 });
             }
             DefKind::Service => {

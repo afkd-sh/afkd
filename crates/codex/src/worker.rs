@@ -11,6 +11,7 @@ use std::sync::Arc;
 use afkd_engine::log::LogSink;
 use afkd_engine::readiness::{DeclaresHostNeeds, HostRequirement};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
+use afkd_lang::ReplyShape;
 use afkd_system::agent::{self, emit_rendered};
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
@@ -190,13 +191,21 @@ impl Worker for CodexWorker {
             }
         }
 
+        // A typed agent's reply schema, in the strict form `--output-schema` reads from a
+        // file. Unlike the home, it is not best-effort.
+        let schema_file = match &task.reply {
+            Some(shape) => Some(crate::home::write_schema(home.as_deref(), shape)?),
+            None => None,
+        };
+
         // The session key folded into the `<service>/<agent>/<key>` triple the store keys
         // on; `None` is a cold conversation, and nothing is recorded.
         let store_key = plan_session(cfg, task);
         // Codex mints its own ids and has no `--session-id`, so a resume needs a remembered
         // one; a miss just cold-starts.
         let resume = store_key.as_deref().and_then(|key| self.store.get(key));
-        let mk_args = |resume: Option<&str>| build_args(cfg, &task.prompt, resume);
+        let mk_args =
+            |resume: Option<&str>| build_args(cfg, &task.prompt, resume, schema_file.as_deref());
 
         // A resume whose conversation was pruned respawns once, cold.
         let collected = match &resume {
@@ -227,7 +236,21 @@ impl Worker for CodexWorker {
         if let (Some(_), RunOutcome::Finished { session, .. }) = (store_key, &mut outcome) {
             *session = collected.thread_id;
         }
+        // The strict schema writes a map as key and value pairs; the reply the engine
+        // decodes writes it as an object.
+        if let (Some(shape), RunOutcome::Finished { text, .. }) = (&task.reply, &mut outcome) {
+            unpair(shape, text);
+        }
         Ok(outcome)
+    }
+}
+
+/// Folds the maps of a typed reply `text`, written in the strict schema's form, back into
+/// objects. Text that is not JSON is left as it is, for the engine's decode to report.
+fn unpair(shape: &ReplyShape, text: &mut String) {
+    if let Ok(mut reply) = serde_json::from_str::<serde_json::Value>(text) {
+        shape.unpair(&mut reply);
+        *text = reply.to_string();
     }
 }
 
@@ -334,7 +357,7 @@ mod tests {
     use afkd_engine::log::LogStream;
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
-    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
+    use afkd_lang::{SchemaForm, SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
     use std::sync::Mutex;
     use std::sync::PoisonError;
@@ -865,5 +888,125 @@ mod tests {
         multi.push('é');
         multi.push_str(&"b".repeat(500));
         log_stderr("agent", &multi);
+    }
+
+    /// `list[Bad_File]` with `Bad_File :: struct { path: string, lines: map[int] }`: a map
+    /// inside a list, the position the strict schema writes as pairs.
+    fn bad_files() -> ReplyShape {
+        use afkd_lang::{ReplyStruct, Shape};
+        ReplyShape {
+            shown: "list[Bad_File]".into(),
+            root: Shape::List(Box::new(Shape::Struct(0))),
+            structs: vec![ReplyStruct {
+                name: "Bad_File".into(),
+                def: "Bad_File".into(),
+                fields: vec![
+                    ("path".into(), Shape::String),
+                    ("lines".into(), Shape::Map(Box::new(Shape::Int))),
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn a_typed_agent_hands_codex_the_strict_schema_file_and_reads_the_pairs_back() {
+        // The stub copies the file `--output-schema` names, then answers in the strict
+        // form, a map as key and value pairs, with wide text in a key and a path.
+        let (dir, script) = shell_stub("");
+        let seen = dir.path().join("seen-schema.json");
+        let reply = r#"{"value":[{"path":"src/日本.rs","lines":[{"key":"日本","value":7},{"key":"ünï","value":-1}]}]}"#;
+        let message = serde_json::json!({
+            "type": "item.completed",
+            "item": {"id": "item_3", "type": "agent_message", "text": reply},
+        });
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprev=\nfor a; do\n  if [ \"$prev\" = --output-schema ]; then cp \"$a\" '{}'; fi\n  prev=\"$a\"\ndone\nprintf '%s\\n' '{THREAD_STARTED}' '{message}' '{TURN_COMPLETED}'\n",
+                seen.display()
+            ),
+        )
+        .unwrap();
+        let worker = worker_at(&script);
+        let scratch = tempfile::TempDir::new().unwrap();
+        let task = WorkerTask {
+            scratch_dir: Some(scratch.path().to_path_buf()),
+            reply: Some(bad_files()),
+            ..WorkerTask::new(
+                "finder",
+                crate::WORKER_KIND,
+                "find the invalid files",
+                dir.path(),
+            )
+        };
+        let outcome = run_until_launched(&worker, &task);
+        let RunOutcome::Finished { text, .. } = outcome else {
+            panic!("finished: {outcome:?}");
+        };
+        let unpaired: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            unpaired,
+            serde_json::json!({"value": [{"path": "src/日本.rs", "lines": {"日本": 7, "ünï": -1}}]}),
+            "the pairs fold back into an object"
+        );
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            bad_files().schema(SchemaForm::Strict),
+            "the strict schema"
+        );
+        // The file sits in the run's codex home, named by its content, and the temporary
+        // file it was written as is gone.
+        let schemas: Vec<std::path::PathBuf> =
+            std::fs::read_dir(scratch.path().join(crate::SKILL_STAGING_SUBDIR))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.to_string_lossy().contains("reply-schema-"))
+                .collect();
+        assert_eq!(schemas.len(), 1, "{schemas:?}");
+        assert_eq!(
+            schemas[0].extension().and_then(|e| e.to_str()),
+            Some("json"),
+            "{schemas:?}"
+        );
+    }
+
+    #[test]
+    fn a_reply_schema_that_cannot_be_written_fails_the_send() {
+        // A scratch dir that is a file: the codex home under it cannot be made, so the
+        // schema has nowhere to go and the CLI never runs without it.
+        let (dir, script) = shell_stub("touch ran");
+        let worker = worker_at(&script);
+        let blocked = dir.path().join("scratch-is-a-file");
+        std::fs::write(&blocked, "").unwrap();
+        let task = WorkerTask {
+            scratch_dir: Some(blocked.clone()),
+            reply: Some(bad_files()),
+            ..WorkerTask::new("finder", crate::WORKER_KIND, "go", dir.path())
+        };
+        let err = worker.run(&task).expect_err("the send fails");
+        let message = err.to_string();
+        let path = blocked.join(crate::SKILL_STAGING_SUBDIR);
+        assert!(
+            message.starts_with(&format!(
+                "could not write the reply schema to {}/reply-schema-",
+                path.display()
+            )),
+            "{message}"
+        );
+        assert!(!dir.path().join("ran").exists(), "codex never ran");
+        // No home at all, from a task with no scratch dir.
+        let homeless = WorkerTask {
+            reply: Some(bad_files()),
+            ..WorkerTask::new("finder", crate::WORKER_KIND, "go", dir.path())
+        };
+        assert_eq!(
+            worker
+                .run(&homeless)
+                .expect_err("the send fails")
+                .to_string(),
+            "could not write the reply schema: the run has no scratch dir"
+        );
     }
 }

@@ -4,7 +4,7 @@ import "core:strconv"
 import "vendor:claude"
 
 budget :: proc(input: string, reply: claude.Reply) -> (int, float) {
-  ratio, err := strconv.parse_float(reply.text)
+  ratio, err := strconv.parse_float(reply.value ?? "")
   if err != nil { ratio = 0.5 }
 
   n, _ := strconv.parse_int(input)                 // 0 when it does not parse

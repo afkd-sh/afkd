@@ -620,10 +620,10 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
     }
     if let Some(kind) = package.agent {
         return match ty {
-            "Agent" => Some(Type::Agent(AgentKind::Vendor(kind))),
-            "Session" => Some(Type::Session(AgentKind::Vendor(kind))),
+            "Agent" => Some(Type::agent(AgentKind::Vendor(kind))),
+            "Session" => Some(Type::session(AgentKind::Vendor(kind))),
             "Error" => Some(Type::Error(ErrorOf::Std(kind))),
-            _ => Some(Type::Reply(AgentKind::Vendor(kind))),
+            _ => Some(Type::reply(AgentKind::Vendor(kind))),
         };
     }
     match package.path {
@@ -985,7 +985,7 @@ mod tests {
             Some(("vendor:claude", "claude_agent"))
         );
         assert_eq!(aliased.renamed_kind("codex"), None);
-        let reply = Type::Reply(AgentKind::Vendor("claude"));
+        let reply = Type::reply(AgentKind::Vendor("claude"));
         assert_eq!(
             aliased.std_type(&["claude_agent", "Reply"]),
             StdType::Found(reply.clone(), None)
@@ -1004,7 +1004,7 @@ mod tests {
 
     #[test]
     fn retired_core_agent_types_are_renamed_or_removed() {
-        let claude = Type::Reply(AgentKind::Vendor("claude"));
+        let claude = Type::reply(AgentKind::Vendor("claude"));
         for (imports, written) in [
             (&[][..], ["core", "Claude_Reply"]),
             (&[("core", "core")][..], ["core", "Claude_Reply"]),

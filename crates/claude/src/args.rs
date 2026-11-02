@@ -44,13 +44,15 @@ pub(crate) enum PromptDelivery {
 
 /// Builds the `claude` argument vector for a run. There is no `--max-turns` flag, so the
 /// turn bound is the result subtype plus the engine's deadline. The session flags sit
-/// among the options before `--`; only a create carries the `-n` label.
+/// among the options before `--`; only a create carries the `-n` label. `schema` is the
+/// JSON schema of a typed agent's reply, as `--json-schema` takes it.
 pub(crate) fn build_args(
     cfg: &ClaudeAgentConfig,
     prompt: &str,
     add_dirs: &[std::path::PathBuf],
     skill_staging_dir: Option<&Path>,
     session: Option<&SessionArgs>,
+    schema: Option<&str>,
     delivery: PromptDelivery,
 ) -> Vec<String> {
     // One JSON event per line, streamed live into the log; the CLI rejects
@@ -88,6 +90,12 @@ pub(crate) fn build_args(
     if let Some(mode) = &cfg.permission_mode {
         args.push("--permission-mode".to_owned());
         args.push(mode.clone());
+    }
+
+    // A typed reply: the CLI answers with `structured_output` that fits the schema.
+    if let Some(schema) = schema {
+        args.push("--json-schema".to_owned());
+        args.push(schema.to_owned());
     }
 
     // Each is variadic; an empty list omits the flag. Entries forward verbatim.
@@ -304,9 +312,65 @@ mod tests {
         ];
         for (cfg, dirs, plugin, session, delivery, tail) in cases {
             let dirs: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
-            let args = build_args(cfg, "do the thing", &dirs, plugin, session, delivery);
+            let args = build_args(cfg, "do the thing", &dirs, plugin, session, None, delivery);
             let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
             assert_eq!(args, expected);
         }
+    }
+
+    /// A typed agent's schema rides as one argument among the options, before the `--`
+    /// and the prompt on a positional launch, and on a streamed one too; it is the JSON
+    /// verbatim, quotes and unicode included, since no shell is involved.
+    #[test]
+    fn a_reply_schema_rides_among_the_options_on_both_deliveries() {
+        const HEAD: [&str; 4] = ["-p", "--output-format", "stream-json", "--verbose"];
+        let schema = r#"{"type":"object","properties":{"value":{"type":"string","enum":["日本","a \"b\""]}}}"#;
+        let tuned = ClaudeAgentConfig {
+            model: Some("sonnet".into()),
+            ..ClaudeAgentConfig::default()
+        };
+        let dirs = vec![std::path::PathBuf::from("/scratch/run1")];
+        let positional = build_args(
+            &tuned,
+            "find all invalid files",
+            &dirs,
+            None,
+            None,
+            Some(schema),
+            PromptDelivery::Positional,
+        );
+        let tail = [
+            "--model",
+            "sonnet",
+            "--json-schema",
+            schema,
+            "--add-dir",
+            "/scratch/run1",
+            "--",
+            "find all invalid files",
+        ];
+        let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
+        assert_eq!(positional, expected, "positional");
+        let streamed = build_args(
+            &tuned,
+            "find all invalid files",
+            &dirs,
+            None,
+            None,
+            Some(schema),
+            PromptDelivery::Streamed,
+        );
+        let tail = [
+            "--input-format",
+            "stream-json",
+            "--model",
+            "sonnet",
+            "--json-schema",
+            schema,
+            "--add-dir",
+            "/scratch/run1",
+        ];
+        let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
+        assert_eq!(streamed, expected, "streamed");
     }
 }

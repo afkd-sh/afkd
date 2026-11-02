@@ -36,9 +36,10 @@ enum StdTy {
     IntList,
     ProcessResult,
     Scope,
-    /// The vendor kind's `<kind>.Agent`.
+    /// An agent of the vendor kind, whatever its reply type.
     Agent(&'static str),
-    /// The vendor kind's `<kind>.Session`.
+    /// A session with an agent of the vendor kind, which replies with the type the
+    /// call's `Agent` argument does.
     Session(&'static str),
     /// A list, map or string.
     Sized,
@@ -90,8 +91,8 @@ impl StdTy {
             Self::IntList => Type::List(Box::new(Type::Int)),
             Self::ProcessResult => Type::ProcessResult,
             Self::Scope => Type::Scope,
-            Self::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
-            Self::Session(kind) => Type::Session(AgentKind::Vendor(kind)),
+            Self::Agent(kind) => Type::Agent(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
+            Self::Session(kind) => Type::Session(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
             Self::Never => Type::Never,
             Self::Sized | Self::AnyMap | Self::Key | Self::AnyList | Self::Item | Self::Command => {
                 Type::Unknown

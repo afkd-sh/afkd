@@ -1353,6 +1353,9 @@ impl<'p> Resolver<'p, '_> {
                 if let Some(kind) = &def.arg {
                     self.check_kind(w.file, def.kind, kind);
                 }
+                if let Some(ty) = &def.ret {
+                    self.walk_type(w.file, ty, TypeUse::Signature);
+                }
                 if let Some(body) = &def.body {
                     self.walk_body(w, body, Some(def.kind), In::Slot);
                 }

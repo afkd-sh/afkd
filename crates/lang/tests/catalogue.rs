@@ -493,6 +493,11 @@ fn cases() -> Vec<Case> {
             "ship :: proc(pick: proc(repo: string) -> (int, string)?) {\n}\n",
         ),
         main_case(
+            "parser/agent_with_several_reply_types",
+            "an agent replies with one type",
+            "import \"vendor:claude\"\n\nfinder :: agent(claude) -> (string, list[int]) { model \"sonnet\" }\n",
+        ),
+        main_case(
             "parser/set_of_strings_as_a_type",
             "a type is not a set of strings",
             "ship :: proc(target: \"staging\" | \"Production — 本番\") {\n}\n",
@@ -1899,6 +1904,11 @@ fn cases() -> Vec<Case> {
             "only an agent or a session can be sent to",
             "go :: proc(name: string) {\n  reply := name <- \"review — 査読\"\n}\n",
         ),
+        main_case(
+            "check/reply_type_not_json_data",
+            "a reply is JSON data, and Bad_File.when is a duration",
+            "import \"vendor:claude\"\n\nBad_File :: struct { path: string, when: duration }\n\nfinder :: agent(claude) -> list[Bad_File] { model \"sonnet\" }\n",
+        ),
         // --- Daemon and plugins -------------------------------------------------------
         main_case(
             "check/plugin_has_no_action",
@@ -1909,7 +1919,13 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_has_no_sessions",
             "plugin scribe has no sessions",
-            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> string {\n  chat := scribe.session_open(writer, \"notes — メモ\")\n  return (chat <- \"draft\").text\n}\n",
+            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> string {\n  chat := scribe.session_open(writer, \"notes — メモ\")\n  return (chat <- \"draft\").value ?? \"\"\n}\n",
+        )
+        .installed(&[("@test/scribe", Provider)]),
+        main_case(
+            "check/plugin_agent_declares_a_reply_type",
+            "only a claude or codex agent declares its reply type",
+            "import \"@test/scribe\"\n\nwriter :: agent(scribe) -> list[string] { model \"scribe-2\" }\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
@@ -2482,7 +2498,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the ten in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the eleven in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -2499,7 +2515,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 331;
+const SITES: usize = 334;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -2512,6 +2528,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/naming.rs"),
         include_str!("../src/consts.rs"),
         include_str!("../src/check.rs"),
+        include_str!("../src/check/reply.rs"),
         include_str!("../src/check/settings.rs"),
         include_str!("../src/schema.rs"),
     ];

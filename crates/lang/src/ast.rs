@@ -157,6 +157,8 @@ pub struct Definition {
     pub kind_span: Span,
     /// `claude` in `agent(claude)`, `interval` in `service(interval)`.
     pub arg: Option<QName>,
+    /// The `-> T` after an agent's kind, the type of its reply; none is `-> string`.
+    pub ret: Option<Type>,
     /// The settings; a bare `queue` has none.
     pub body: Option<Body>,
     /// From the kind word to the body's `}`, or to the `)` or kind word without one.

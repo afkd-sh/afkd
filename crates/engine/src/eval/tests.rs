@@ -3011,7 +3011,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
 
   for _ in 0..<MAX_TRIES {
     r := critic <- "is this diff safe to ship? #{diff}"
-    if r.error == nil && r.text == "yes" { return true }
+    if r.value == "yes" { return true }
   }
   return false
 }
@@ -3050,12 +3050,12 @@ fn a_local_agent_and_constant_run_inside_their_proc() {
 }
 
 #[test]
-fn reply_text_and_duration_read_the_send() {
-    // A finished send reads its final message verbatim, multi-line and all, and its span
-    // (each read of the stepping clock is 2 s on); its node closes at that span. A failed
-    // send has no text.
+fn reply_value_and_duration_read_the_send() {
+    // A finished send of an agent without `-> T` reads its final message verbatim as its
+    // value, multi-line and all, and its span (each read of the stepping clock is 2 s
+    // on); its node closes at that span. A failed send has no value.
     let mut h = Harness::new(
-        "r := builder <- \"is it safe?\"\n$ printf %s #{r.text}\n$ echo #{r.duration}\nf := builder <- \"again\"\n$ printf %s #{f.text}",
+        "r := builder <- \"is it safe?\"\n$ printf %s #{r.value ?? \"\"}\n$ echo #{r.duration}\nf := builder <- \"again\"\n$ printf %s #{f.value ?? \"(nil)\"}",
         AGENTS,
     );
     h.clock = SteppingClock::new([], Duration::from_secs(2));
@@ -3068,10 +3068,166 @@ fn reply_text_and_duration_read_the_send() {
         [
             "printf %s 'yes\n\nThe diff renames `ünï` — it'\\''s safe ✓ 日本'",
             "echo '2s'",
-            "printf %s ''",
+            "printf %s '(nil)'",
         ]
     );
     assert_eq!(h.closed("builder").1, 2000);
+}
+
+/// A typed agent (§9.3): a struct of each JSON type there is, a map keyed by wide text,
+/// an optional field, and a list of the struct as the reply.
+const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: string, level: Level, lines: map[int], note: string? }\n\nfinder :: agent(claude) -> list[Bad_File] {\n  timeout 20m\n}\n";
+
+#[test]
+fn a_typed_reply_reads_as_the_agents_type() {
+    // The task carries the shape, the reply decodes whole, and its value narrows on its
+    // own check: an absent or `null` optional is nil, a map key keeps its wide text.
+    let h = Harness::new(
+        "r := finder <- \"find the invalid files\"\nif r.value != nil {\n  for bad in r.value {\n    $ echo #{bad.path} #{bad.level} #{bad.lines[\"日本\"] ?? -1} #{bad.note ?? \"none\"}\n  }\n}\n$ echo #{r.error == nil} #{r.turns} #{len(r.value ?? [])}",
+        FINDER,
+    );
+    let text = r#"{"value":[{"path":"src/ünï.rs","level":"high","lines":{"日本":7,"a":1},"note":null},{"path":"docs/a b.md","level":"low","lines":{},"note":"line one\nline two ✓"},{"path":"x","level":"low","lines":{"日本":-3}}]}"#;
+    h.worker.push(finished(Some(4), Some(0.5), text, None));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'src/ünï.rs' 'high' '7' 'none'",
+            "echo 'docs/a b.md' 'low' '-1' 'line one\nline two ✓'",
+            "echo 'x' 'low' '-3' 'none'",
+            "echo 'true' '4' '3'",
+        ]
+    );
+    let tasks = h.worker.tasks();
+    let shape = tasks[0]
+        .reply
+        .as_ref()
+        .expect("the task carries the reply's shape");
+    assert_eq!(shape.shown, "list[Bad_File]");
+    assert_eq!(h.closed("finder").0, NodeStatus::Ok);
+}
+
+#[test]
+fn a_local_typed_agent_replies_with_its_type() {
+    // A typed agent declared inside the slot is hoisted with its reply's shape.
+    let h = Harness::new(
+        "counter :: agent(codex) -> map[int] {\n  timeout 5m\n}\nr := counter <- \"count the files — 日本\"\nm := r.value ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "",
+    );
+    h.worker.push(finished(
+        Some(1),
+        None,
+        r#"{"value":{"日本":3,"a":1}}"#,
+        None,
+    ));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '3' '2'"]);
+    let tasks = h.worker.tasks();
+    let shape = tasks[0]
+        .reply
+        .as_ref()
+        .expect("the hoisted agent keeps its shape");
+    assert_eq!(shape.shown, "map[int]");
+}
+
+/// A reply that is not JSON, does not fit the type, or that the agent gave up fitting is
+/// a failed send (§9.3): its value is nil and its error says where it falls short, it
+/// keeps the usage the agent spent, its node closes failed with that usage, its line is
+/// `[ERR]`, and the run goes on.
+#[test]
+fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
+    let unfit = || RunOutcome::Unfit {
+        turns: Some(4),
+        cost: Some(0.5),
+        tokens: Some(120),
+        session: Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2".into()),
+    };
+    let rows: [(RunOutcome, &str); 5] = [
+        (
+            finished(
+                Some(4),
+                Some(0.5),
+                "Found two: src/ünï.rs and docs/a.md",
+                Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
+            ),
+            "the reply is invalid JSON: expected value at line 1 column 1",
+        ),
+        (
+            finished(
+                Some(4),
+                Some(0.5),
+                r#"{"value":[{"path":"a","level":"low","lines":{}},{"path":7,"level":"low","lines":{}}]}"#,
+                Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
+            ),
+            "the reply does not fit list[Bad_File]: value[1].path is a number, not a string",
+        ),
+        (
+            finished(
+                Some(4),
+                Some(0.5),
+                r#"{"value":[{"path":"a","level":"low","lines":{"日本":1.5}}]}"#,
+                Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
+            ),
+            "the reply does not fit list[Bad_File]: value[0].lines[\"日本\"] is 1.5, not an int",
+        ),
+        (
+            finished(
+                Some(4),
+                Some(0.5),
+                r#"[{"path":"a","level":"low","lines":{}}]"#,
+                Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
+            ),
+            "the reply does not fit list[Bad_File]: the document is an array, not an object",
+        ),
+        (
+            unfit(),
+            "the agent gave up fitting its reply to list[Bad_File]",
+        ),
+    ];
+    for (outcome, message) in rows {
+        let h = Harness::new(
+            "r := finder <- \"find the invalid files\"\n$ echo #{r.value == nil} #{r.turns} #{r.session}\nif r.error != nil {\n  $ echo #{r.error.message}\n}",
+            FINDER,
+        );
+        h.worker.push(outcome);
+        let body = Harness::slot(h.service("site").on_trigger.as_ref());
+        let sink = crate::testutil::RecordingSink::shared();
+        let ctx = h.ctx().with_narration(Some(crate::log::CapturedOutput {
+            sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
+            prefix: Arc::from(&b"[site] "[..]),
+            node: None,
+        }));
+        let facts = h.interp(&h.commands).run(&body, &ctx);
+        assert_eq!(facts.outcome, Signal::Proceed, "{message}");
+        assert_eq!((facts.cost, facts.turns), (0.5, Some(4)), "{message}");
+        assert_eq!(
+            h.commands.seen(),
+            [
+                "echo 'true' '4' '5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2'".to_owned(),
+                format!("echo {}", shell_quote(message)),
+            ],
+            "{message}"
+        );
+        let closed = h.events().into_iter().find_map(|ev| match ev {
+            TraceEvent::Closed {
+                status,
+                cost,
+                turns,
+                ..
+            } => Some((status, cost, turns)),
+            _ => None,
+        });
+        assert_eq!(
+            closed,
+            Some((NodeStatus::Failed, Some(0.5), Some(4))),
+            "{message}"
+        );
+        let lines = sink.trimmed();
+        assert!(
+            lines.contains(&"[site] [ERR] run_agent: finder  prompt=find the invalid files... (reply does not fit, 0ms)".to_owned()),
+            "{message}: {lines:?}"
+        );
+    }
 }
 
 #[test]
@@ -3619,7 +3775,7 @@ fn scorer_blanks() -> BTreeMap<String, Value> {
 }
 
 /// A plugin kind's reply reads the fields its manifest declares as the plugin reported
-/// them, a `turns` of its own over afkd's, beside its `text`. A send that did not finish
+/// them, a `turns` of its own over afkd's, beside its value, the text. A send that did not finish
 /// reads every declared field at its type's zero, as its core fields read empty: no
 /// reply, a worker fault, the deadline.
 #[test]
@@ -3627,7 +3783,7 @@ fn a_plugin_replys_declared_fields_read_as_reported_or_at_zero() {
     let h = Harness::files(&[(
         "daemon.afkd",
         &scorer_program(
-            "r := scorer <- \"score it\"\n$ echo #{r.text} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}",
+            "r := scorer <- \"score it\"\n$ echo #{r.value ?? \"\"} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}",
         ),
     )]);
     h.worker.push(RunOutcome::Finished {

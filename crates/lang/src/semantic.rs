@@ -126,6 +126,8 @@ impl StripSpans for Agent {
             settings,
             // Not a span: the typed values as written, with no line.
             plugin_settings: _,
+            // Not a span: a type, with no line.
+            reply: _,
         } = self;
         *line = 0;
         // Skill order is not semantic, so it is sorted; duplicates are kept.
