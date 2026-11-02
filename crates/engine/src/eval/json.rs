@@ -29,9 +29,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{error::Category, Map, Number, Value};
 
 use super::value::Val;
-
-/// The longest text a getter reads, and a csv decoder (§14.16): 16 MiB.
-pub(super) const MAX_TEXT: usize = 16 * 1024 * 1024;
+use super::MAX_TEXT;
 
 /// The deepest nesting a getter reads: arrays and objects open at once.
 const MAX_DEPTH: usize = 128;

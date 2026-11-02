@@ -69,7 +69,7 @@ const fn vendor(path: &'static str, kind: &'static str) -> StdPackage {
 }
 
 /// The std collections, `core` first, then `service`, then `vendor`.
-pub const PACKAGES: [StdPackage; 23] = [
+pub const PACKAGES: [StdPackage; 24] = [
     core("core", "core", &crate::types::CORE_TYPES, false),
     core("core:fs", "fs", &["Error"], true),
     core("core:git", "git", &["Error"], true),
@@ -84,6 +84,7 @@ pub const PACKAGES: [StdPackage; 23] = [
     core("core:re", "re", &["Error"], true),
     core("core:math", "math", &[], true),
     core("core:csv", "csv", &["Error"], true),
+    core("core:http", "http", &["Error", "Response"], true),
     kind("service:interval", "interval"),
     kind("service:daily", "daily"),
     kind("service:hourly", "hourly"),
@@ -139,7 +140,8 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 
 /// The names the std imports bind by default, in the collections' order: `core`, `fs`,
 /// `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`,
-/// `interval`, `daily`, `hourly`, `monthly`, `manual`, `fswatch`, `webhook`, `claude`, `codex`.
+/// `http`, `interval`, `daily`, `hourly`, `monthly`, `manual`, `fswatch`, `webhook`, `claude`,
+/// `codex`.
 #[must_use]
 pub fn std_names() -> Vec<&'static str> {
     PACKAGES.iter().map(|p| p.binds).collect()
@@ -596,7 +598,8 @@ impl StdBindings {
             "Result" => StdType::Unknown(
                 "a call that can fail returns its package's error, nil when it worked: \
                  fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, \
-                 hash.Error, re.Error, csv.Error, or <plugin>.Error for a plugin's actions"
+                 hash.Error, re.Error, csv.Error, http.Error, or <plugin>.Error for a plugin's \
+                 actions"
                     .to_owned(),
             ),
             "Webhook_Request" => self.renamed(&old, known("service:webhook"), "Request"),
@@ -635,8 +638,9 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
         "core" => Type::core(ty),
         "service:webhook" => Some(Type::WebhookRequest),
         "core:time" if ty == "Time" => Some(Type::Time),
-        // fs, git, daemon, strconv, json, hash and re, whose one type is their error, and
-        // time's error.
+        "core:http" if ty == "Response" => Some(Type::HttpResponse),
+        // fs, git, daemon, strconv, json, hash, re and csv, whose one type is their error,
+        // and time's and http's error.
         _ => Some(Type::Error(ErrorOf::Std(package.binds))),
     }
 }
@@ -778,6 +782,7 @@ mod tests {
                 "core:re",
                 "core:math",
                 "core:csv",
+                "core:http",
                 "service:interval",
                 "service:daily",
                 "service:hourly",
@@ -793,8 +798,8 @@ mod tests {
             std_names(),
             [
                 "core", "fs", "git", "env", "daemon", "time", "strconv", "json", "io", "os",
-                "hash", "re", "math", "csv", "interval", "daily", "hourly", "monthly", "manual",
-                "fswatch", "webhook", "claude", "codex"
+                "hash", "re", "math", "csv", "http", "interval", "daily", "hourly", "monthly",
+                "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
         let agents: Vec<&str> = PACKAGES.iter().filter_map(|p| p.agent).collect();
@@ -899,7 +904,8 @@ mod tests {
         assert_eq!(
             core.labels[1].message,
             "the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, \
-             core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv"
+             core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, \
+             core:http"
         );
         let near = find("service:dialy", Span::default()).unwrap_err();
         assert_eq!(near.message, "unknown service package \"service:dialy\"");

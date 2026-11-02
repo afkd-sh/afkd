@@ -5,14 +5,13 @@
 //! checker keeps apart from the others and from plain maps; a handle is a [`Val::Handle`],
 //! which also knows the declared fields its plugin did not send.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::action::PostRun;
 use crate::context::RunContext;
 use crate::payload::{Item, Payload, WebhookRequest};
 
-use super::value::{CallError, Handle, Val};
+use super::value::{record, CallError, Handle, Val};
 
 /// The arguments `ctx`'s run passes its slot, in the order a slot's parameters name
 /// them: `run` when the slot is `passed_run`, the payload when the trigger stamped one,
@@ -108,16 +107,6 @@ fn outcome(post_run: &PostRun) -> Val {
         ("duration", Val::Duration(super::ms(post_run.duration))),
         ("error", error),
     ])
-}
-
-/// A built-in value: a map of its fields, as a struct is at run time.
-fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
-    Val::Map(
-        fields
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value))
-            .collect::<BTreeMap<_, _>>(),
-    )
 }
 
 #[cfg(test)]

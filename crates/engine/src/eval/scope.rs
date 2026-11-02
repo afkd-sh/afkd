@@ -293,14 +293,15 @@ impl Interpreter<'_> {
         body: impl FnOnce(&RunContext) -> Flow,
     ) -> Flow {
         ctx.report.step_entered(&format!("in_sandbox {name}"));
-        // Push the resolved policy for the body's extent, so a spawn inside sees the meet
-        // of every enclosing scope. `validate` resolved the name at load, so a miss is a
-        // wiring bug: fault rather than silently run unconfined.
+        // Push the resolved policy for the body's extent, named, so a spawn inside sees the
+        // meet of every enclosing scope and an http refusal names its sandbox. `validate`
+        // resolved the name at load, so a miss is a wiring bug: fault rather than silently
+        // run unconfined.
         let Some((_, policy)) = self.sandboxes.iter().find(|(n, _)| n == name) else {
             return Flow::of(Signal::Fault(format!("unknown sandbox '{name}'")));
         };
         Self::narrate(ctx, "sbox", &format!("enter {name}"));
-        let inner = ctx.with_pushed_sandbox(policy.clone());
+        let inner = ctx.with_pushed_sandbox(policy.clone().named(name));
         let flow = body(&inner);
         Self::narrate(ctx, "sbox", &format!("leave {name}"));
         flow

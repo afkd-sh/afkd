@@ -30,6 +30,7 @@ use afkd_system::clock::SystemClock;
 use afkd_system::command::ShellCommandRunner;
 use afkd_system::fs::RealFileSystem;
 use afkd_system::host::SystemHost;
+use afkd_system::http::UreqHttp;
 use afkd_system::prefix::LinePrefix;
 use afkd_system::subprocess::ChildProcessGroups;
 use afkd_system::wallclock::SystemWallClock;
@@ -171,6 +172,8 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
     let clock = SystemClock;
     let unix = SystemWallClock;
     let host = SystemHost;
+    // No proxy, so a case's request to a loopback server is never sent to one.
+    let http = UreqHttp::new(None);
     let skill_prep = SkillPrep::default();
     // The case's lanes at their declared capacities, as the daemon applies them at boot.
     let lanes = QueueRegistry::new();
@@ -186,6 +189,7 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
         &clock,
         &unix,
         &host,
+        &http,
         &sandboxes,
         &skill_prep,
     )

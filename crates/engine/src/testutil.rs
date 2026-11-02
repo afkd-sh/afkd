@@ -47,10 +47,12 @@ use crate::context::RunContext;
 use crate::filesystem::FileSystem;
 use crate::fswatch::{FsWatch, PathEvent, WatchOutcome};
 use crate::host::Host;
+use crate::http::{HttpClient, HttpError, HttpRequest, HttpResponse};
 use crate::interrupt::{Interrupt, SignalSource};
 use crate::log::{LogSink, LogStream};
 use crate::process::ProcessGroups;
 use crate::report::{ReportHandle, Reporter};
+use crate::sandbox::SandboxStack;
 use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken};
@@ -1023,6 +1025,52 @@ impl Host for FakeHost {
     }
 }
 
+/// A scripted [`HttpClient`] that sends nothing: it answers each request with the next of
+/// its answers, and with a `200` of no headers and an empty body once they run out. It
+/// applies no sandbox rule, and records each request with the names of the sandboxes it
+/// was sent from, outermost first.
+#[derive(Debug, Default)]
+pub struct FakeHttp {
+    answers: Mutex<VecDeque<Result<HttpResponse, HttpError>>>,
+    seen: Mutex<Vec<(HttpRequest, Vec<Option<String>>)>>,
+}
+
+impl FakeHttp {
+    /// A client answering each request in turn with `answers`.
+    pub fn answering(answers: impl IntoIterator<Item = Result<HttpResponse, HttpError>>) -> Self {
+        Self {
+            answers: Mutex::new(answers.into_iter().collect()),
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every request so far, in order, with the names of the sandboxes it was sent from.
+    pub fn seen(&self) -> Vec<(HttpRequest, Vec<Option<String>>)> {
+        lock(&self.seen).clone()
+    }
+}
+
+impl HttpClient for FakeHttp {
+    fn send(
+        &self,
+        request: &HttpRequest,
+        sandbox: &SandboxStack,
+    ) -> Result<HttpResponse, HttpError> {
+        let names = sandbox
+            .0
+            .iter()
+            .map(|p| p.name().map(str::to_owned))
+            .collect();
+        lock(&self.seen).push((request.clone(), names));
+        lock(&self.answers).pop_front().unwrap_or_else(|| {
+            Ok(HttpResponse {
+                status: 200,
+                ..HttpResponse::default()
+            })
+        })
+    }
+}
+
 /// One scripted step a [`FakeFsWatch`] replays from a [`WatchScript`], modelling
 /// what a real file-watch source would do on the next `next_events` call.
 #[derive(Debug, Clone)]
@@ -1573,7 +1621,7 @@ pub struct RecordingRunner {
     /// (re-)arms via the retained spec, and drained as each such tag first runs.
     faulting_once: Arc<Mutex<HashSet<String>>>,
     /// The sandbox stack stamped on each run's context, in call order.
-    sandboxes: Arc<Mutex<Vec<crate::sandbox::SandboxStack>>>,
+    sandboxes: Arc<Mutex<Vec<SandboxStack>>>,
 }
 
 impl RecordingRunner {
@@ -1618,7 +1666,7 @@ impl RecordingRunner {
 
     /// A handle to the ordered per-run sandbox log.
     #[must_use]
-    pub fn sandbox_log(&self) -> Arc<Mutex<Vec<crate::sandbox::SandboxStack>>> {
+    pub fn sandbox_log(&self) -> Arc<Mutex<Vec<SandboxStack>>> {
         Arc::clone(&self.sandboxes)
     }
 

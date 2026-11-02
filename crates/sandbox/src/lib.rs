@@ -74,6 +74,15 @@ pub enum NetworkMode {
 }
 
 impl NetworkMode {
+    /// The mode as a `network` setting writes it: `off`, `loopback` or `host`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        NETWORK_MODES
+            .iter()
+            .find(|&&(_, mode)| mode == self)
+            .map_or("off", |&(name, _)| name)
+    }
+
     /// Parses a `network` value, or a [`PolicyError`] at `line` for an unrecognized one.
     fn parse(value: &str, line: usize) -> Result<Self, PolicyError> {
         NETWORK_MODES
@@ -246,6 +255,43 @@ pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
         LevelPolicy::validate(attachment.policy(), None)?;
     }
     Ok(())
+}
+
+/// The network a request afkd sends itself may use from inside a stack (§14.17), and the
+/// attachment that decided it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkLimit {
+    /// The composed network, as [`compose`] meets it.
+    pub mode: NetworkMode,
+    /// The index in the stack, outermost first, of the attachment that decided `mode`: the
+    /// innermost one whose own `network` is `mode`, or the innermost of all when none sets
+    /// the axis and `mode` is the default `off`.
+    pub level: usize,
+}
+
+/// The network of `stack` for a request afkd sends itself (§14.17): the same meet
+/// [`compose`] takes for a spawn, and which attachment decided it, so a refusal can name
+/// its sandbox. An empty stack is `Ok(None)`, unsandboxed. A `@{run:KEY}` path is left
+/// unbound, since the network does not read it.
+///
+/// # Errors
+///
+/// The first [`PolicyError`] any attachment raises, as [`validate`] reports it.
+pub fn network_limit(stack: &SandboxStack) -> Result<Option<NetworkLimit>, PolicyError> {
+    let levels: Vec<LevelPolicy> = stack
+        .0
+        .iter()
+        .map(|p| LevelPolicy::validate(p.policy(), None))
+        .collect::<Result<_, _>>()?;
+    let Some(innermost) = levels.len().checked_sub(1) else {
+        return Ok(None);
+    };
+    let mode = meet_network(&levels);
+    let level = levels
+        .iter()
+        .rposition(|l| l.network == Some(mode))
+        .unwrap_or(innermost);
+    Ok(Some(NetworkLimit { mode, level }))
 }
 
 /// Whether any attachment in `stack` declares a `@{run:KEY}` reference, for `doctor`'s
@@ -885,6 +931,69 @@ mod tests {
         assert_eq!(NetworkMode::parse("off", 1), Ok(NetworkMode::Off));
         assert_eq!(NetworkMode::parse("loopback", 1), Ok(NetworkMode::Loopback));
         assert!(NetworkMode::parse("none", 1).is_err());
+    }
+
+    #[test]
+    fn every_network_mode_writes_its_setting() {
+        for (name, mode) in NETWORK_MODES {
+            assert_eq!(mode.name(), name);
+            assert_eq!(NetworkMode::parse(mode.name(), 1), Ok(mode));
+        }
+    }
+
+    #[test]
+    fn network_limit_meets_as_compose_and_names_the_deciding_level() {
+        let net = |mode: &str| attach(vec![("network", scalar(mode), 1)]);
+        let rw = || attach(vec![("read_write", scalar("/srv/déploiement"), 1)]);
+        let limit = |mode, level| Some(NetworkLimit { mode, level });
+        // (label, levels outer to inner, the limit).
+        let cases = [
+            ("outside any sandbox", vec![], None),
+            ("off alone", vec![net("off")], limit(NetworkMode::Off, 0)),
+            (
+                "loopback alone",
+                vec![net("loopback")],
+                limit(NetworkMode::Loopback, 0),
+            ),
+            ("host alone", vec![net("host")], limit(NetworkMode::Host, 0)),
+            (
+                "an inner off tightens an outer host",
+                vec![net("host"), net("off")],
+                limit(NetworkMode::Off, 1),
+            ),
+            (
+                "an inner host cannot widen an outer off",
+                vec![net("off"), net("host")],
+                limit(NetworkMode::Off, 0),
+            ),
+            (
+                "an inner level silent on network inherits the outer host",
+                vec![net("host"), rw()],
+                limit(NetworkMode::Host, 0),
+            ),
+            (
+                "the innermost of two equal levels decides",
+                vec![net("loopback"), net("host"), net("loopback")],
+                limit(NetworkMode::Loopback, 2),
+            ),
+            (
+                "no level sets network, so the innermost is off by default",
+                vec![rw(), rw()],
+                limit(NetworkMode::Off, 1),
+            ),
+        ];
+        for (label, levels, expected) in cases {
+            let stack = SandboxStack(levels);
+            assert_eq!(network_limit(&stack), Ok(expected), "{label}");
+            let composed = compose(&stack, &SpawnDirs::default()).expect(label);
+            assert_eq!(
+                composed.map(|policy| policy.network),
+                expected.map(|limit| limit.mode),
+                "{label}: one law with compose"
+            );
+        }
+        let bad = SandboxStack(vec![net("host"), net("vpn")]);
+        assert_eq!(network_limit(&bad), validate(&bad).map(|()| None));
     }
 
     #[test]

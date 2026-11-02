@@ -1139,6 +1139,85 @@ main :: proc(args: list[string]) {
 }
 
 #[test]
+fn http_calls_an_api_through_a_script() {
+    // A script reads a JSON answer off a loopback API with `http.get`, posts a JSON body,
+    // patches with a lower-case method, reads a 404 as a response, and gets a refused
+    // connection as the call's error, the run going on past each.
+    let server = loopback::Loopback::builder()
+        .route(
+            "GET",
+            "/repos/%E6%97%A5%E6%9C%AC",
+            200,
+            "{\"name\":\"日本 ✓\",\"open\":3}",
+        )
+        .route("POST", "/comments", 201, "{\"id\":7}")
+        .route("GET", "/missing", 404, "{\"message\":\"Not Found\"}")
+        .start();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind a port")
+        .local_addr()
+        .expect("its address")
+        .port();
+    let place = Place::new();
+    let script = place.write(
+        "api — 日本.afkd",
+        r##"import "core:http"
+import "core:io"
+import "core:json"
+
+main :: proc(args: list[string]) {
+  base := args[0]
+  repo, err := http.get("#{base}/repos/日本", headers={ accept: "application/json" })
+  if err != nil { fail("GET: #{err.message}") }
+  name, _ := json.string(repo.body, "name")
+  io.println("#{repo.status} #{name ?? "?"} #{repo.headers["content-type"] ?? "?"}")
+  sent, serr := http.post("#{base}/comments", "{\"body\": \"klart — 日本 ✓\"}")
+  if serr != nil { fail("POST: #{serr.message}") }
+  io.println("#{sent.status} #{sent.body}")
+  patched, _ := http.request("patch", "#{base}/issues/7", body="{\"state\": \"closed\"}")
+  io.println("#{patched.status} #{patched.body}")
+  gone, gerr := http.get("#{base}/missing")
+  io.println("#{gone.status} #{gerr == nil} #{gone.body}")
+  refused, rerr := http.get(args[1], timeout=5s)
+  if rerr != nil { io.println("#{refused.status} #{rerr.message}") }
+}
+"##,
+    );
+    let script = script.to_str().unwrap();
+    let refused = format!("http://127.0.0.1:{closed}/");
+    let out = place.run_with_env(
+        &[script, server.base_url(), &refused],
+        &[("NO_PROXY", "127.0.0.1"), ("no_proxy", "127.0.0.1")],
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "200 日本 ✓ application/json\n\
+         201 {\"id\":7}\n\
+         200 []\n\
+         404 true {\"message\":\"Not Found\"}\n\
+         0 connection refused\n"
+    );
+    let seen: Vec<(String, String, String)> = server
+        .captured()
+        .into_iter()
+        .map(|request| (request.method, request.target, request.body))
+        .collect();
+    let request = |method: &str, target: &str, body: &str| {
+        (method.to_owned(), target.to_owned(), body.to_owned())
+    };
+    assert_eq!(
+        seen,
+        [
+            request("GET", "/repos/%E6%97%A5%E6%9C%AC", ""),
+            request("POST", "/comments", "{\"body\": \"klart — 日本 ✓\"}"),
+            request("PATCH", "/issues/7", "{\"state\": \"closed\"}"),
+            request("GET", "/missing", ""),
+        ]
+    );
+}
+
+#[test]
 fn csv_totals_a_price_list_through_a_script() {
     // A price list exported with `;`, a byte order mark and `\r\n` rows, read off the disk,
     // decoded by its header, totalled and written back as a report; a file with a quote left

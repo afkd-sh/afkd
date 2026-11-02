@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [trigger packages](#1417-trigger-packages), [vendor packages](#1418-vendor-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [trigger packages](#1418-trigger-packages), [vendor packages](#1419-vendor-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -792,7 +792,7 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
 
 ### 2.8 Core and agent types
 
-The runtime's own values have types in `import "core"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "core:time"`, and each compiled-in agent kind's in its vendor package, `import "vendor:claude"` and `import "vendor:codex"`.
+The runtime's own values have types in `import "core"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "core:time"`, an answer to a request in `import "core:http"`, and each compiled-in agent kind's in its vendor package, `import "vendor:claude"` and `import "vendor:codex"`.
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -805,6 +805,7 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | `core.Scope` | none | a withable, valid only directly after `with` (§4.12) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
+| `http.Response` | `status`, `headers`, `body` | `http.get`, `http.post` and `http.request` (§14.17) |
 | `claude.Agent`, `codex.Agent` | none | a reference to an agent of the kind |
 | `claude.Reply` | `value`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (§7.4) |
 | `codex.Reply` | `value`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
@@ -902,6 +903,7 @@ A call that can fail returns its failure as a value: its package's error type, `
 | `hash.Error` | `message`, `path` | `hash.sha256_file`, beside its digest |
 | `re.Error` | `message` | `re.match`, `re.find_all` and `re.replace`, beside their answer |
 | `csv.Error` | `message`, `line`, `column` | `csv.decode` and `csv.decode_rows`, beside their rows |
+| `http.Error` | `message` | `http.get`, `http.post` and `http.request`, beside their response |
 | `<leaf>.Error` | `message` | every action of a plugin, such as `kanban.Error`; and the `error` of a reply from the plugin's worker kinds |
 | `core.Process_Error` | `message`, `code` | the `error` of a `core.Process_Result` |
 | `core.Error` | `message` | the `error` of a `core.Outcome` |
@@ -933,7 +935,7 @@ $ echo #{n}
 - `a condition is a bool, found kanban.Error?`. Hint: `compare it with nil: moved != nil`.
 - `cannot interpolate an fs.Error`. Hint: `interpolate one of its fields: #{err.<field>}`. Before the check it is `cannot interpolate an fs.Error?`, hint `err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }`.
 - `unknown type "fs.Eror"`. Hint: `fs's only type is fs.Error`.
-- `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, hash.Error, re.Error, csv.Error, or <plugin>.Error for a plugin's actions`.
+- `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, hash.Error, re.Error, csv.Error, http.Error, or <plugin>.Error for a plugin's actions`.
 
 ### 2.10 Plugin handle types
 
@@ -1255,7 +1257,7 @@ arg  = [ identifier '=' ] ( expr | type )
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
 - A call is an expression. A call that returns nothing stands only as a statement.
-- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `daemon.get_capacity`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters and `json.decode`, `hash.sha256_file`, the `re` calls `re.match`, `re.find_all` and `re.replace`, and the `csv` decoders `csv.decode` and `csv.decode_rows`, are such calls.
+- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `daemon.get_capacity`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters and `json.decode`, `hash.sha256_file`, the `re` calls `re.match`, `re.find_all` and `re.replace`, the `csv` decoders `csv.decode` and `csv.decode_rows`, and the `http` calls `http.get`, `http.post` and `http.request`, are such calls.
 - A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose value is never used is a warning (§4.2).
 
 <!-- validate: decl -->
@@ -1293,7 +1295,7 @@ nightly :: proc() {
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `agent "<name>" is sent to, not called`. Hint: `send it a prompt: critic <- prompt`.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
-- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `sha, err := git.rev_parse(…)`, `branch, err := git.current_branch(…)`, `clean, err := git.is_clean(…)`, `files, err := git.changed_files(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `items, err := json.strings(…)`, `value, err := json.decode(…)`, `digest, err := hash.sha256_file(…)`, `matched, err := re.match(…)` or `rows, err := csv.decode(…)`.
+- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `sha, err := git.rev_parse(…)`, `branch, err := git.current_branch(…)`, `clean, err := git.is_clean(…)`, `files, err := git.changed_files(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `items, err := json.strings(…)`, `value, err := json.decode(…)`, `digest, err := hash.sha256_file(…)`, `matched, err := re.match(…)`, `rows, err := csv.decode(…)` or `resp, err := http.get(…)`.
 - `json.decode's second argument is a type, as in json.decode(text, list[Row])`, for a value there, the callee written as the file calls it, `j.decode` under `import "core:json" as j`. It stands beside the value's own error where it has one, such as `prelude function "len" is not a value`. Hint: `write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?`.
 - `a type is not a value`, for a type where a value goes, as in `len(list[int]?)`. Hint: `only json.decode takes a type, as its second argument: json.decode(text, list[Row])`, and for a `T?` ``?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes``.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
@@ -1821,7 +1823,7 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files` their value and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and `json.decode` the value it decodes, each with a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, the `re` calls their answer and a `re.Error?`, and the `csv` decoders their rows and a `csv.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
+**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files` their value and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and `json.decode` the value it decodes, each with a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, the `re` calls their answer and a `re.Error?`, the `csv` decoders their rows and a `csv.Error?`, and the `http` calls their response and an `http.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
 
 <!-- validate: steps -->
 ```afkd
@@ -1842,7 +1844,7 @@ if !merged { fail("the push did not land") }
 - `?? cannot read the error <callee> returns` (§3.5).
 - `== nil cannot read the error git.is_merged returns`, and `!= nil`. Hint: `destructure it and test the error, nil when the call worked: _, err := git.is_merged(…), then if err != nil { … }`.
 - `<callee> returns 2 values, where one value is expected` (§3.7).
-- Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `sh's command list is empty`, `math.min: the list is empty`, `math.max: the list is empty`, `math.sum: integer overflow`, `math.sum: float overflow`, `math.abs: integer overflow`, `math.pow: <x> to the power <y> is not a real number`, `math.pow: float overflow`, `math.pow: division by zero`, `math.round: places cannot be negative, found <n>`, `csv.decode: invalid separator "<sep>": …` and the same for `csv.decode_rows` and `csv.encode`, and `max must be at least 1, not 0`.
+- Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `sh's command list is empty`, `math.min: the list is empty`, `math.max: the list is empty`, `math.sum: integer overflow`, `math.sum: float overflow`, `math.abs: integer overflow`, `math.pow: <x> to the power <y> is not a real number`, `math.pow: float overflow`, `math.pow: division by zero`, `math.round: places cannot be negative, found <n>`, `csv.decode: invalid separator "<sep>": …` and the same for `csv.decode_rows` and `csv.encode`, `http.get's timeout cannot be negative` and the same for `http.post` and `http.request`, and `max must be at least 1, not 0`.
 
 ## 5. Declarations and constants
 
@@ -2859,6 +2861,7 @@ build_jail :: sandbox {
 - **Nesting tightens.** Nested sandboxes compose by meet: the network is the narrower of the two, the paths are those both bind, each with the lesser access, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one.
 - **Into calls.** The confinement reaches every proc called inside it and every agent sent to, sends on a session included (§6.5).
 - **A process tree per step.** Each confined command runs in its own pid namespace, so its process tree ends with it, and its pids are its own.
+- **To a request afkd sends itself.** An `http` call is sent by afkd, not by a confined process, so it reads the composed network itself: under `off` or `loopback` it sends nothing and returns an `http.Error` naming the sandbox, since a sandbox's loopback is its own and not the host's, and under `host` it sends (§14.17).
 - A service whose `work_dir` is not at or under a path its sandbox binds is a warning: its commands would start in a directory they cannot see.
 
 ```afkd
@@ -3880,6 +3883,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:re"` | `re` | `re.match`, `re.find_all`, `re.replace`, `re.Error` | §14.14 |
 | `import "core:math"` | `math` | `math.round`, `math.floor`, `math.ceil`, `math.abs`, `math.pow`, `math.min`, `math.max`, `math.sum` | §14.15 |
 | `import "core:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
+| `import "core:http"` | `http` | `http.get`, `http.post`, `http.request`, `http.Response`, `http.Error` | §14.17 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -3887,8 +3891,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.18 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.18 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.19 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.19 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -3931,7 +3935,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from vendor, as in import "vendor:claude"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
@@ -4263,8 +4267,9 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `core:re` | `re` | text: matching and replacing by regular expression | §14.14 |
 | `core:math` | `math` | numbers: rounding, absolute values, powers, and a list's least, greatest and total | §14.15 |
 | `core:csv` | `csv` | text: comma-separated values, read and written | §14.16 |
-| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.17 |
-| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.18 |
+| `core:http` | `http` | the web: requests to HTTP APIs | §14.17 |
+| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.18 |
+| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.19 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -5318,7 +5323,75 @@ main :: proc(args: list[string]) {
 - The call's error, a `csv.Error` whose `message` starts with where: `line 3, column 7: a quoted field is not closed`, at the opening quote; `line 2, column 3: a stray " in an unquoted field; quote the whole field and write "" for each "`; `line 2, column 4: a stray " in a quoted field; write "" for a " inside it`, for a closing quote followed by anything but the separator, a line break or the end; `line 4, column 1: the row has 2 fields, where the first row has 3`; and, from `csv.decode` only, `line 1, column 5: header field 2 is empty` and `line 1, column 9: header field 3 repeats "id" from line 1, column 1`. A text over 16 MiB is `the text is <n> bytes, over the 16 MiB limit`, at line 1, column 1.
 - Fails the run: `csv.decode: invalid separator ";;": the separator is one character other than a quote or a line break`, for a separator made at run time, and the same for `csv.decode_rows` and `csv.encode`.
 
-### 14.17 Trigger packages
+### 14.17 `http`
+
+| Signature | Does |
+| --- | --- |
+| `http.get(url: string, ~headers: map[string] = { }, ~timeout := 30s) -> (http.Response, http.Error?)` | the response to a `GET` of `url`, and `nil`; or an empty response and why no answer came |
+| `http.post(url: string, body: string, ~headers: map[string] = { }, ~timeout := 30s) -> (http.Response, http.Error?)` | the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON, and `nil`; or an empty response and why no answer came |
+| `http.request(method: string, url: string, ~body := "", ~headers: map[string] = { }, ~timeout := 30s) -> (http.Response, http.Error?)` | the response to a request of any `method` to `url`, and `nil`; or an empty response and why no answer came |
+
+- **An `http.Response`** has the fields `status`, an `int`, `headers`, a `map[string]`, and `body`, a `string`. It does not compare and does not interpolate, as `webhook.Request` does not.
+- **A status of 400 or more is a response, not an error.** A 404 or a 500 gives its response and `nil`, so the caller reads `resp.status`. The `http.Error` is only for a request that got no answer.
+- **The value beside an error is an empty response**: `status` `0`, no headers and an empty `body`. It is not `nil`, since `T?` means absence only (§2.8), as `time.parse` gives a time beside its error (§14.8).
+- **The method** is upper-cased, so `http.request("patch", …)` sends `PATCH`. Any method is sent, `PURGE` and `REPORT` too.
+- **The body.** `http.post` always sends its body. `http.request` sends `body` unless it is `""`, and then sends no body and no content type. `http.get` sends none.
+- **The content type.** A body that parses as one JSON value, an object, an array, a string, a number, `true`, `false` or `null`, goes out with `content-type: application/json`, and any other with `text/plain; charset=utf-8`. A `content-type` header the call gives, in any case, is sent as given instead.
+- **Headers** are sent as given. The `User-Agent` is `afkd/<version>` unless a header sets one. A response's header names are lower-case, and a header sent more than once has its values joined with `", "` in the order they came.
+- **The URL** is sent as written, with each space and each byte of a character past ASCII percent-encoded, so `/rader/日本?q=a b` goes out as `/rader/%E6%97%A5%E6%9C%AC?q=a%20b`. The first of the daemon's `ALL_PROXY`, `HTTPS_PROXY` and `HTTP_PROXY` that names a proxy is used, lower-case spellings too, except for a host `NO_PROXY` lists.
+- **The body read** is decoded as UTF-8, a byte that is not one read as U+FFFD, so a body that is not text is still a response. A body over 16 MiB (16 777 216 bytes), after any decompression, is an error, as `json`'s text limit is (§14.10).
+- **Redirects** are followed, at most 10 of them, and an 11th is an error. A 301, 302 or 303 is followed as a `GET`, a `HEAD` staying one. A 307 or 308 keeps the method, and one answering a `POST`, `PUT`, `PATCH` or `DELETE` is the error `redirect failed`, since its body is not sent again.
+- **`~timeout`** bounds the whole call, redirects and the body included: `30s` by default, and `0s` gets no answer at all. A negative timeout fails the run.
+- **The sandbox's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call reads the network of the sandbox it runs in, composed as nested sandboxes compose. Under `network off` or `network loopback` it sends nothing and returns an `http.Error` that names the sandbox whose own `network` decided it: a sandbox's loopback is its own, so the host's loopback is not it. Under `network host`, or outside any sandbox, it sends.
+- **Each call is a node of the run tree**, labelled with its method and host, as `GET api.acme.example`, and, once an answer comes, its status, as `GET api.acme.example 200` (§17.7). The label never holds the URL's path, query or password. A call with no answer is a failed node.
+- Each call returns two values, so it stands only where several may: destructured, or under `_ =`. None has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13).
+
+A script that lists a ticket API's open tickets and comments on one with the count:
+
+```afkd
+import "core:env"
+import "core:http"
+import "core:io"
+import "core:json"
+
+API :: "https://api.acme.example"
+
+main :: proc(args: list[string]) {
+  auth := { authorization: "Bearer #{env.get("ACME_TOKEN") ?? ""}", accept: "application/json" }
+  found, err := http.get("#{API}/v1/tickets?state=open", headers=auth)
+  if err != nil { fail("acme: #{err.message}") }
+  if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
+  titles, bad := json.strings(found.body, "items[].title")
+  if bad != nil { fail("acme: #{bad.message}") }
+  for title in titles { io.print("· #{title}") }
+  note := "{\"body\": \"#{len(titles)} öppna ärenden — 日本 ✓\"}"
+  posted, perr := http.post("#{API}/v1/tickets/1/comments", note, headers=auth)
+  if perr != nil { fail("acme: #{perr.message}") }
+  if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
+  comment := "#{API}/v1/comments/7"
+  _, gone := http.request("delete", comment, headers=auth, timeout=10s)
+  if gone != nil { io.print("not deleted: #{gone.message}") }
+}
+```
+
+**Errors**
+
+- `missing argument url of http.get`, for `http.get()`, and `missing argument body of http.post`, for `http.post(url)`.
+- `expected map[string], found list[string]`, with the note `parameter headers of http.get takes a map[string]`, for headers of another type.
+- `expected duration, found int`, with the note `parameter timeout of http.get takes a duration`, for `timeout=30`. Hint: `a duration has a unit: write 30s or 30m`.
+- `body is named-only`, for a body passed to `http.request` by position, such as `http.request("PUT", url, "{}")`. Hint: `pass it by name: body="{}"`. `headers` and `timeout` are named-only too.
+- `http.get returns 2 values, where one value is expected` (§3.7). Hint: `destructure them first, one name per value: resp, err := http.get(…)`, and the same for `http.post` and `http.request`.
+- `?? cannot read the error http.request returns`, and `== nil cannot read the error http.get returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := http.get(…), then if err != nil { … }`.
+- `http.Response has no field "<field>"`. Hint: `its fields are status, headers and body`.
+- `http.Error has no field "<field>"`. Hint: `its fields are message`.
+- `std namespace http has no member "<name>"`. Hint: the member it is close to, `did you mean "get"?` for `http.gett`, or else `its members are get, post and request`.
+- `http.get is a function`, for `http.get` read without a call. Hint: `call it: http.get(…)`.
+- `unknown name "post"`, for a bare `post(…)`. Hint: `did you mean "http.post()"?`, with the file's `as` name for `core:http`, and the same for `request`. A bare `get(…)` hints `did you mean "http.get()"?` in a file that imports `core:http` and not `core:env`, `did you mean "env.get()"?` in one that imports only `core:env`, and `did you mean "env.get()" or "http.get()"?` in one that imports neither.
+- `http is not imported in this file` (§12.5).
+- The call's error, an `http.Error` whose `message` says why no answer came: `not sent: sandbox "offline" has network off`; `not sent: sandbox "lab" has network loopback, which reaches only the sandbox's own loopback`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
+- Fails the run: `http.get's timeout cannot be negative`, and the same for `http.post` and `http.request`.
+
+### 14.18 Trigger packages
 
 Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
 
@@ -5342,7 +5415,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.18 Vendor packages
+### 14.19 Vendor packages
 
 `vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
 
@@ -5673,12 +5746,13 @@ Each run records a tree of what it did, one node per:
 | send | the agent |
 | `fs.write_file`, `fs.make_dir`, `fs.remove_file` and `fs.remove_dir` | the operation and its path: `write_file notes — メモ.md`, `create_dir a/b`, `delete_file missing.txt` |
 | `time.sleep` | `sleep` and its duration |
+| `http.get`, `http.post` and `http.request` | the method and the host, then the status once an answer comes: `GET api.acme.example 200` |
 | `daemon.start`, `stop`, `restart` and `run` | `daemon.<verb> <service>`, a deferred one closed at once |
 | `with sandbox(…)` and `with git.worktree(…)` | the sandbox, or the worktree |
 | `with queue(…)`, `🚦`, and its wait for a place, `⏳`, opened only when it waits | the lane |
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
-- A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines.
+- A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines, and a request's the size of the body it got back.
 - `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 

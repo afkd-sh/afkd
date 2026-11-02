@@ -24,6 +24,8 @@ jiff = "0.2.29"
 nix = { version = "0.31", features = ["signal", "process", "fs", "hostname"] }
 notify = "8"
 signal-hook = "0.4"
+# `core:http`'s client (lang-v2 §14.17).
+ureq.workspace = true
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }

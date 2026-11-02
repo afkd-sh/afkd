@@ -1829,6 +1829,7 @@ fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
         NodeKind::Sleep => EngineNodeKind::Sleep,
         NodeKind::Fs => EngineNodeKind::Fs,
         NodeKind::Lifecycle => EngineNodeKind::Lifecycle,
+        NodeKind::Http => EngineNodeKind::Http,
     }
 }
 

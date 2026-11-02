@@ -396,6 +396,7 @@ fn node_kind_str(kind: NodeKind) -> &'static str {
         NodeKind::Sleep => "sleep",
         NodeKind::Fs => "fs",
         NodeKind::Lifecycle => "lifecycle",
+        NodeKind::Http => "http",
     }
 }
 

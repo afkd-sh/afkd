@@ -58,6 +58,8 @@ pub enum NodeKind {
     Fs,
     /// An afkd control verb.
     Lifecycle,
+    /// A request an `http` call sends.
+    Http,
 }
 
 /// A node's terminal status; `Running` is the transient pre-close status.

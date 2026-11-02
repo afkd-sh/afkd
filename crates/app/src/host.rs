@@ -1506,6 +1506,7 @@ fn kind_to_wire(kind: EngineNodeKind) -> NodeKind {
         EngineNodeKind::Sleep => NodeKind::Sleep,
         EngineNodeKind::Fs => NodeKind::Fs,
         EngineNodeKind::Lifecycle => NodeKind::Lifecycle,
+        EngineNodeKind::Http => NodeKind::Http,
     }
 }
 

@@ -3210,6 +3210,8 @@ main :: proc(args: list[string]) {
 
 - It reads and writes comma-separated values through the `csv` package, `import "core:csv"`: `prices, err := csv.decode(text, sep=";")` reads a price list into one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an error whose `line` and `column` say where, and its `message` says so too, so `fail(err.message)` is enough.
 
+- It calls an API without `curl` through the `http` package, `import "core:http"`: `resp, err := http.get(url, headers={ authorization: "Bearer #{token}" })` gives the response, whose `status`, `headers` and `body` it reads, and `json.string(resp.body, "name")` reads a field out of it. `http.post(url, body)` sends a body, as JSON when it is JSON, and `http.request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; `err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network is `off` or `loopback`, nothing is sent and `err` says which sandbox stopped it.
+
 ### 14.4 Handing its services to the daemon
 
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:

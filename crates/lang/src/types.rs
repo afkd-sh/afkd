@@ -53,6 +53,8 @@ pub enum Type {
     WebhookRequest,
     /// `time.Time`: one reading of the clock (§14.8).
     Time,
+    /// `http.Response`: what an http call got back (§14.17).
+    HttpResponse,
     /// A plugin's handle type, such as `kanban.Card`: opaque, its fields `id`, `key` and
     /// the manifest's.
     Handle {
@@ -264,6 +266,7 @@ impl Type {
             | Self::Run
             | Self::Outcome
             | Self::WebhookRequest
+            | Self::HttpResponse
             | Self::Schema { .. }
             | Self::Proc(_) => false,
             Self::List(item) | Self::Map(item) | Self::Optional(item) => item.comparable(),
@@ -559,6 +562,7 @@ impl fmt::Display for Type {
             Self::Outcome => f.write_str("core.Outcome"),
             Self::WebhookRequest => f.write_str("webhook.Request"),
             Self::Time => f.write_str("time.Time"),
+            Self::HttpResponse => f.write_str("http.Response"),
             Self::Handle { install, name } => write!(f, "{}.{name}", leaf(install)),
             Self::Struct { name, .. } | Self::Schema { name, .. } => f.write_str(name),
             Self::Error(ErrorOf::Process) => f.write_str("core.Process_Error"),
@@ -597,10 +601,10 @@ pub(crate) fn with_article(ty: &Type) -> String {
     article(&ty.to_string())
 }
 
-/// `word` with its article: `an agent`, `a service`, `an fs.Error`.
+/// `word` with its article: `an agent`, `a service`, `an fs.Error`, `an http.Error`.
 pub(crate) fn article(word: &str) -> String {
     let vowel = word.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']);
-    let article = if vowel || word.starts_with("fs.") {
+    let article = if vowel || word.starts_with("fs.") || word.starts_with("http.") {
         "an"
     } else {
         "a"
@@ -643,8 +647,8 @@ pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
 /// The fields of a `csv.Error` (§14.16): its `line` and `column` are ints.
 pub(crate) const CSV_ERROR_FIELDS: [&str; 3] = ["message", "line", "column"];
 
-/// The fields of a `git.Error`, a `time.Error`, a `strconv.Error`, a `re.Error`, a
-/// `core.Error`, a vendor's `claude.Error` and a plugin's `<leaf>.Error` (§5.4).
+/// The fields of a `git.Error`, a `time.Error`, a `strconv.Error`, a `re.Error`, an
+/// `http.Error`, a `core.Error`, a vendor's `claude.Error` and a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
 /// The fields of a `core.Run` (§14.7).
@@ -655,6 +659,9 @@ pub(crate) const OUTCOME_FIELDS: [&str; 2] = ["duration", "error"];
 
 /// The fields of a `webhook.Request` (§13.6).
 pub(crate) const WEBHOOK_FIELDS: [&str; 4] = ["method", "path", "body", "headers"];
+
+/// The fields of an `http.Response` (§14.17).
+pub(crate) const HTTP_RESPONSE_FIELDS: [&str; 3] = ["status", "headers", "body"];
 
 /// The type of field `name` of a value of built-in type `ty`, and the fields it has;
 /// `None` for a type whose fields are not these.
@@ -716,6 +723,15 @@ pub(crate) fn builtin_field(
                 _ => None,
             },
             &WEBHOOK_FIELDS,
+        ),
+        Type::HttpResponse => (
+            match name {
+                "status" => Some(Type::Int),
+                "headers" => Some(Type::Map(Box::new(Type::String))),
+                "body" => Some(Type::String),
+                _ => None,
+            },
+            &HTTP_RESPONSE_FIELDS,
         ),
         _ => return None,
     })
@@ -1289,6 +1305,30 @@ mod tests {
         assert!(!time.fits(&Type::Int) && !Type::Int.fits(&time));
         assert!(!time.fits(&Type::Duration) && !Type::Duration.fits(&time));
         assert_eq!(builtin_field(&time, "year"), None);
+    }
+
+    #[test]
+    fn an_http_response_has_a_status_headers_and_a_body() {
+        let resp = Type::HttpResponse;
+        assert_eq!(resp.to_string(), "http.Response");
+        assert_eq!(with_article(&resp), "an http.Response");
+        assert!(!resp.comparable() && !resp.interpolates());
+        for (field, ty) in [
+            ("status", Some(Type::Int)),
+            ("headers", Some(Type::Map(Box::new(Type::String)))),
+            ("body", Some(Type::String)),
+            ("code", None),
+        ] {
+            assert_eq!(
+                builtin_field(&resp, field),
+                Some((ty, &HTTP_RESPONSE_FIELDS[..])),
+                "http.Response.{field}"
+            );
+        }
+        assert_eq!(
+            builtin_field(&Type::Error(ErrorOf::Std("http")), "url").map(|(ty, _)| ty),
+            Some(None)
+        );
     }
 
     fn proc_type(params: &[(&str, Type)], rets: Vec<Type>) -> Type {

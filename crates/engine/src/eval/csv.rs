@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use afkd_lang::csv::quoted;
 
-use super::json::MAX_TEXT;
+use super::MAX_TEXT;
 
 /// The byte order mark a text may start with.
 const BOM: char = '\u{feff}';

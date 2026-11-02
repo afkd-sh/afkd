@@ -19,6 +19,7 @@ use crate::context::RunContext;
 use crate::control::ServiceControl;
 use crate::filesystem::FileSystem;
 use crate::host::Host;
+use crate::http::HttpClient;
 use crate::narrate::signal_name;
 use crate::process::ProcessGroups;
 use crate::queue::QueueRegistry;
@@ -60,6 +61,10 @@ mod value;
 #[cfg(test)]
 mod tests;
 
+/// The longest text a std call reads: a json getter or decoder (§14.10), a csv decoder
+/// (§14.16) and an http response body (§14.17): 16 MiB.
+pub const MAX_TEXT: usize = 16 * 1024 * 1024;
+
 /// Runs a service's code slots against a [`RunContext`], over the seams and registries
 /// it borrows for one run. Every seam is `Sync` because a `parallel` runs its branches on
 /// scoped threads that share the interpreter.
@@ -81,6 +86,8 @@ pub struct Interpreter<'a> {
     unix: &'a (dyn UnixClock + Sync),
     /// The machine `os.hostname` and `os.which` read (§14.12).
     host: &'a (dyn Host + Sync),
+    /// Sends the requests the `http` calls make (§14.17).
+    http: &'a (dyn HttpClient + Sync),
     /// Every proc, as the workflow it lowered to: named by identity, holding its code.
     procs: &'a [Workflow],
     /// The agents sends name.
@@ -135,6 +142,7 @@ impl<'a> Interpreter<'a> {
         clock: &'a (dyn Clock + Sync),
         unix: &'a (dyn UnixClock + Sync),
         host: &'a (dyn Host + Sync),
+        http: &'a (dyn HttpClient + Sync),
         sandboxes: &'a [(String, SandboxPolicy)],
         skill_prep: &'a SkillPrep,
     ) -> Self {
@@ -147,6 +155,7 @@ impl<'a> Interpreter<'a> {
             clock,
             unix,
             host,
+            http,
             procs,
             agents,
             sandboxes,

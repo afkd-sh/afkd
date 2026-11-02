@@ -60,18 +60,34 @@ impl SpawnDirs {
 }
 
 /// One sandbox attachment: the opaque policy tree of a resolved `sandbox`, carried to the
-/// chokepoint and never interpreted here.
+/// chokepoint and never interpreted here, and the name it was declared under, for a
+/// diagnostic to name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxPolicy {
     /// The confinement policy body; the engine inspects no key of it.
     policy: SettingsTree,
+    /// The declared name of the sandbox it is attached as, `None` until a scope names it.
+    name: Option<String>,
 }
 
 impl SandboxPolicy {
-    /// Builds an attachment from a settings tree, carried uninterpreted.
+    /// Builds an attachment from a settings tree, carried uninterpreted, with no name.
     #[must_use]
     pub fn new(policy: SettingsTree) -> Self {
-        Self { policy }
+        Self { policy, name: None }
+    }
+
+    /// This attachment as the sandbox declared `name`.
+    #[must_use]
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = Some(name.to_owned());
+        self
+    }
+
+    /// The declared name of the sandbox it is attached as, when a scope named it.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     /// The opaque policy tree, read only by the `afkd-sandbox` algebra.

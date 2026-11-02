@@ -40,6 +40,7 @@ use crate::control::{
     QUIT_REFUSAL,
 };
 use crate::filesystem::FileSystem;
+use crate::http::{HttpError, HttpResponse};
 use crate::log::LogStream;
 use crate::logclock::EpochLogClock;
 use crate::payload::{Item, Payload, WebhookRequest};
@@ -53,8 +54,8 @@ use crate::skills::SkillPrep;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::StopToken;
 use crate::testutil::{
-    FakeClock, FakeHost, FakeUnixClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees,
-    RecordingReporter, RecordingWorker, Tick,
+    FakeClock, FakeHost, FakeHttp, FakeUnixClock, MockCommands, MockFs, MockProcessGroups,
+    MockWorktrees, RecordingReporter, RecordingWorker, Tick,
 };
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
 use crate::wallclock::UnixTime;
@@ -274,6 +275,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:re", &["re."]),
         ("core:math", &["math."]),
         ("core:csv", &["csv."]),
+        ("core:http", &["http."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -364,6 +366,9 @@ struct Harness {
     /// What `os.hostname` and `os.which` read: `afkd-test-host`, with no programs, unless a
     /// test gives it some.
     host: FakeHost,
+    /// What the `http` calls send through: `200` with an empty body, unless a test scripts
+    /// its answers.
+    http: FakeHttp,
     /// What the run reported, `afkd.*` and `queue.*` among it.
     reporter: Arc<RecordingReporter>,
     /// The declared queues the interpreter is given: the program's, unless a test
@@ -419,6 +424,7 @@ impl Harness {
             clock: SteppingClock::new([], Duration::ZERO),
             unix: FakeUnixClock::default(),
             host: FakeHost::default(),
+            http: FakeHttp::default(),
             reporter: RecordingReporter::shared(),
             queues,
             lanes,
@@ -441,6 +447,12 @@ impl Harness {
     /// The lane named `name` the run's blocks take their place on.
     fn lane(&self, name: &str) -> Arc<QueueSlot> {
         self.lanes.slot(name)
+    }
+
+    /// This harness sending its `http` calls through `http`.
+    fn with_http(mut self, http: FakeHttp) -> Self {
+        self.http = http;
+        self
     }
 
     /// This harness with `calls` as the interpreter's per-call plugin seam.
@@ -536,6 +548,7 @@ impl Harness {
             &self.clock,
             &self.unix,
             &self.host,
+            &self.http,
             &self.sandboxes,
             &self.skill_prep,
         )
@@ -619,13 +632,15 @@ impl Harness {
             .collect()
     }
 
-    /// The policy of the sandbox named `name`, as the interpreter was given it.
+    /// The attachment a scope pushes for the sandbox named `name`: its policy, as the
+    /// interpreter was given it, under its name.
     #[track_caller]
     fn policy(&self, name: &str) -> SandboxPolicy {
         self.sandboxes
             .iter()
             .find(|(n, _)| n == name)
             .map_or_else(|| panic!("no sandbox {name}"), |(_, policy)| policy.clone())
+            .named(name)
     }
 
     /// The `Closed` of the first node labelled `label`: its status, span and output.
@@ -5434,6 +5449,7 @@ fn since_a_reading_ahead_of_the_clock_is_zero() {
         &rewinding,
         &h.unix,
         &h.host,
+        &h.http,
         &h.sandboxes,
         &h.skill_prep,
     );
@@ -5748,6 +5764,249 @@ fn csv_separator_faults_fail_the_run() {
             assert_eq!(h.commands.seen(), Vec::<String>::new(), "{call}");
         }
     }
+}
+
+/// An answer of `status` with `body` and the one header `content-type: application/json`.
+fn answer(status: u16, body: &str) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: BTreeMap::from([("content-type".into(), "application/json".into())]),
+        body: body.into(),
+    }
+}
+
+#[test]
+fn http_calls_send_their_request_and_give_a_response_and_an_error() {
+    // Each call gives its response and `nil`, a 4xx as much as a 2xx, or an empty response
+    // and an `http.Error` when no answer came; the run goes on past either (§14.17).
+    let h = Harness::new(
+        r##"api := "https://api.example.com/v1"
+auth := { authorization: "Bearer s3cret", accept: "application/json" }
+resp, err := http.get("#{api}/rader/日本", headers=auth)
+$ echo #{resp.status} #{resp.body} #{resp.headers["content-type"] ?? "?"} #{err == nil}
+sent, serr := http.post(api, "{\"namn\": \"Åsa ✓\"}", timeout=5s)
+$ echo #{sent.status} #{sent.body} #{serr == nil}
+_ = http.post(api, "hej — 日本", headers={ "Content-Type": "text/csv" })
+patched, _ := http.request("patch", "#{api}/1", body="[1, 2]")
+$ echo #{patched.status}
+gone, gerr := http.request("DELETE", "#{api}/1")
+if gerr != nil {
+  $ echo #{gone.status} #{len(gone.headers)} [#{gone.body}] #{gerr.message}
+}"##,
+        "",
+    )
+    .with_http(FakeHttp::answering([
+        Ok(answer(200, "{\"ok\":\"日本 ✓\"}")),
+        Ok(answer(404, "not found")),
+        Ok(answer(201, "")),
+        Ok(answer(204, "")),
+        Err(HttpError::Failed("connection refused".into())),
+    ]));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '200' '{\"ok\":\"日本 ✓\"}' 'application/json' 'true'",
+            "echo '404' 'not found' 'true'",
+            "echo '204'",
+            "echo '0' '0' [''] 'connection refused'",
+        ]
+    );
+    let sent: Vec<_> = h
+        .http
+        .seen()
+        .into_iter()
+        .map(|(request, sandboxes)| {
+            assert_eq!(sandboxes, Vec::<Option<String>>::new());
+            (
+                request.method,
+                request.url,
+                request.headers,
+                request.body,
+                request.timeout,
+            )
+        })
+        .collect();
+    let header = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let api = "https://api.example.com/v1";
+    let thirty = Duration::from_secs(30);
+    assert_eq!(
+        sent,
+        [
+            (
+                "GET".to_owned(),
+                format!("{api}/rader/日本"),
+                vec![
+                    header("accept", "application/json"),
+                    header("authorization", "Bearer s3cret"),
+                ],
+                None,
+                thirty,
+            ),
+            (
+                "POST".to_owned(),
+                api.to_owned(),
+                vec![header("content-type", "application/json")],
+                Some("{\"namn\": \"Åsa ✓\"}".to_owned()),
+                Duration::from_secs(5),
+            ),
+            (
+                "POST".to_owned(),
+                api.to_owned(),
+                vec![header("Content-Type", "text/csv")],
+                Some("hej — 日本".to_owned()),
+                thirty,
+            ),
+            (
+                "PATCH".to_owned(),
+                format!("{api}/1"),
+                vec![header("content-type", "application/json")],
+                Some("[1, 2]".to_owned()),
+                thirty,
+            ),
+            (
+                "DELETE".to_owned(),
+                format!("{api}/1"),
+                Vec::new(),
+                None,
+                thirty,
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_http_call_is_a_node_labelled_with_its_method_host_and_status() {
+    // The node opens as `<METHOD> <host>`, never the path, query or userinfo, and an answer
+    // relabels it with its status and closes it ok with the body's size, a 404 too; a call
+    // with no answer closes failed under its first label.
+    let h = Harness::new(
+        r#"a, _ := http.get("http://127.0.0.1:8080/ping")
+b, _ := http.request("put", "https://user:tok@api.例え.jp:8443/v1?token=secret", body="✓")
+c, _ := http.post("https://api.example.com/hook", "{}")"#,
+        "",
+    )
+    .with_http(FakeHttp::answering([
+        Ok(answer(200, "{\"ok\":\"日本 ✓\"}")),
+        Ok(answer(404, "nej")),
+        Err(HttpError::TimedOut {
+            after: Duration::from_secs(30),
+        }),
+    ]));
+    assert_eq!(h.run(), Signal::Proceed);
+    let opened: Vec<(NodeKind, String)> = h
+        .opened()
+        .into_iter()
+        .map(|(_, _, kind, label)| (kind, label))
+        .filter(|(kind, _)| *kind != NodeKind::Workflow)
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            (NodeKind::Http, "GET 127.0.0.1:8080".to_owned()),
+            (NodeKind::Http, "PUT api.例え.jp:8443".to_owned()),
+            (NodeKind::Http, "POST api.example.com".to_owned()),
+        ]
+    );
+    let relabels: Vec<(u64, String)> = h
+        .events()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            TraceEvent::Relabeled { id, label } => Some((id, label)),
+            _ => None,
+        })
+        .collect();
+    let id = |label: &str| h.node(label).0;
+    assert_eq!(
+        relabels,
+        [
+            (
+                id("GET 127.0.0.1:8080"),
+                "GET 127.0.0.1:8080 200".to_owned()
+            ),
+            (
+                id("PUT api.例え.jp:8443"),
+                "PUT api.例え.jp:8443 404".to_owned()
+            ),
+        ]
+    );
+    let closed = |label: &str| {
+        let (status, _, out) = h.closed(label);
+        (status, out)
+    };
+    let body = "{\"ok\":\"日本 ✓\"}".len() as u64;
+    assert_eq!(
+        closed("GET 127.0.0.1:8080"),
+        (NodeStatus::Ok, Some(OutSize::Bytes(body)))
+    );
+    assert_eq!(
+        closed("PUT api.例え.jp:8443"),
+        (NodeStatus::Ok, Some(OutSize::Bytes(3)))
+    );
+    assert_eq!(closed("POST api.example.com"), (NodeStatus::Failed, None));
+}
+
+#[test]
+fn an_http_call_is_sent_with_the_sandboxes_it_runs_in() {
+    // The client is handed the run's stack, each attachment under its sandbox's name, so it
+    // can apply the network rule and say which sandbox refused (§14.17, §10.2); the refusal
+    // is the call's error, and the run goes on.
+    let h = Harness::new(
+        r#"with sandbox(lab) {
+  with sandbox(offline) {
+    _, err := http.get("https://api.example.com")
+    if err != nil {
+      $ echo #{err.message}
+    }
+  }
+}
+_ = http.get("https://api.example.com")"#,
+        "lab :: sandbox {\n  network host\n}\n\noffline :: sandbox {\n  network off\n}\n",
+    )
+    .with_http(FakeHttp::answering([Err(HttpError::Confined {
+        sandbox: Some("offline".into()),
+        network: "off",
+    })]));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'not sent: sandbox \"offline\" has network off'"]
+    );
+    let stacks: Vec<_> = h.http.seen().into_iter().map(|(_, names)| names).collect();
+    assert_eq!(
+        stacks,
+        [
+            vec![Some("lab".to_owned()), Some("offline".to_owned())],
+            vec![]
+        ]
+    );
+    assert_eq!(h.closed("GET api.example.com").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_negative_http_timeout_fails_the_run() {
+    // A timeout made at run time that is below zero is a fault in the program, worded as
+    // `daemon.*`'s, and nothing is sent; `0s` is the client's to answer (§14.17).
+    for (call, name) in [
+        (r"r, _ := http.get(u, timeout=t)", "get"),
+        (r#"r, _ := http.post(u, "{}", timeout=t)"#, "post"),
+        (r#"r, _ := http.request("PUT", u, timeout=t)"#, "request"),
+    ] {
+        let h = Harness::new(
+            &format!("u := \"https://api.example.com\"\nt := 0s - 1s\n{call}\n$ echo never"),
+            "",
+        );
+        let message = format!("http.{name}'s timeout cannot be negative");
+        assert_eq!(h.run(), h.fault("http.", &message), "{call}");
+        assert_eq!(h.http.seen().len(), 0, "{call}");
+        assert_eq!(h.commands.seen(), Vec::<String>::new(), "{call}");
+    }
+    let h = Harness::new(
+        "r, _ := http.get(\"https://api.example.com\", timeout=0s)",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.http.seen()[0].0.timeout, Duration::ZERO);
 }
 
 /// Procs showing what a getter gives: its value, `nil`, or its error's `path` and

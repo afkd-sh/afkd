@@ -4427,7 +4427,8 @@ impl<'a> Checker<'a> {
             | Type::ProcessResult
             | Type::Run
             | Type::Outcome
-            | Type::WebhookRequest => builtin_field(ty, field).unwrap_or((None, &[])),
+            | Type::WebhookRequest
+            | Type::HttpResponse => builtin_field(ty, field).unwrap_or((None, &[])),
             Type::Reply(kind, value) => match reply_field(kind, value, field) {
                 ReplyField::Found(ty) => (Some(ty), &[]),
                 ReplyField::Manifest => return self.plugin_reply_field(sc, ty, kind, name),

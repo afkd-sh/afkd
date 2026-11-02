@@ -45,6 +45,8 @@ enum StdTy {
     StrListList,
     /// `list[map[string]]`
     StrMapList,
+    /// `http.Response`
+    HttpResponse,
     ProcessResult,
     Scope,
     /// An agent of the vendor kind, whatever its reply type.
@@ -130,6 +132,7 @@ impl StdTy {
             Self::IntList => Type::List(Box::new(Type::Int)),
             Self::StrListList => Type::List(Box::new(Type::List(Box::new(Type::String)))),
             Self::StrMapList => Type::List(Box::new(Type::Map(Box::new(Type::String)))),
+            Self::HttpResponse => Type::HttpResponse,
             Self::ProcessResult => Type::ProcessResult,
             Self::Scope => Type::Scope,
             Self::Agent(kind) => Type::Agent(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
@@ -185,7 +188,7 @@ pub(crate) struct StdFn {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ErrorValue {
     /// Its package's error type, `nil` when the call worked: `fs.Error?`, `git.Error?`,
-    /// `time.Error?`, `strconv.Error?`, `json.Error?`, `re.Error?`.
+    /// `time.Error?`, `strconv.Error?`, `json.Error?`, `re.Error?`, `http.Error?`.
     error: StdTy,
     /// What a hint names the first value in a destructuring: `text`, `merged`, `n`.
     pub(crate) name: &'static str,
@@ -402,6 +405,13 @@ const CSV_DECODE: &[StdParam] = &[
     pos("text", StdTy::Str),
     named_default("sep", StdTy::Str, "\",\""),
 ];
+
+/// An http call's failure (§14.17): the response beside it has status `0`, no headers and
+/// an empty body.
+const HTTP_RESPONSE: ErrorValue = ErrorValue {
+    error: StdTy::Error("http"),
+    name: "resp",
+};
 
 /// The proc a vendor package opens a conversation with (§9.5).
 pub(crate) const SESSION_OPEN: &str = "session_open";
@@ -1214,6 +1224,55 @@ static FUNCTIONS: &[StdFn] = &[
         "the rows as CSV text, each ending in `\\n`, a field quoted where it holds the \
          separator, a `\"`, a `\\r` or a `\\n`",
     ),
+    // §14.17
+    StdFn {
+        error_value: Some(HTTP_RESPONSE),
+        ..fun(
+            Some("http"),
+            "get",
+            &[
+                pos("url", StdTy::Str),
+                named_default("headers", StdTy::Env, "{ }"),
+                named_default("timeout", StdTy::Duration, "30s"),
+            ],
+            Some(StdTy::HttpResponse),
+            "the response to a `GET` of `url`, and `nil`; or an empty response and why no \
+             answer came",
+        )
+    },
+    StdFn {
+        error_value: Some(HTTP_RESPONSE),
+        ..fun(
+            Some("http"),
+            "post",
+            &[
+                pos("url", StdTy::Str),
+                pos("body", StdTy::Str),
+                named_default("headers", StdTy::Env, "{ }"),
+                named_default("timeout", StdTy::Duration, "30s"),
+            ],
+            Some(StdTy::HttpResponse),
+            "the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON, \
+             and `nil`; or an empty response and why no answer came",
+        )
+    },
+    StdFn {
+        error_value: Some(HTTP_RESPONSE),
+        ..fun(
+            Some("http"),
+            "request",
+            &[
+                pos("method", StdTy::Str),
+                pos("url", StdTy::Str),
+                named_default("body", StdTy::Str, "\"\""),
+                named_default("headers", StdTy::Env, "{ }"),
+                named_default("timeout", StdTy::Duration, "30s"),
+            ],
+            Some(StdTy::HttpResponse),
+            "the response to a request of any `method` to `url`, and `nil`; or an empty \
+             response and why no answer came",
+        )
+    },
     // §9.5
     fun(
         Some("claude"),
@@ -1484,6 +1543,12 @@ mod tests {
         }
         assert_eq!(namespaces_of("decode_rows"), ["csv"]);
         assert_eq!(namespaces_of("encode"), ["json", "csv"]);
+        assert_eq!(members("http"), ["get", "post", "request"]);
+        for name in ["post", "request"] {
+            assert!(lookup(None, name).is_none(), "{name}");
+            assert_eq!(namespaces_of(name), ["http"], "{name}");
+        }
+        assert_eq!(namespaces_of("get"), ["env", "http"]);
         assert_eq!(members("svc"), Vec::<&str>::new());
         assert_eq!(members("queue"), Vec::<&str>::new());
         assert_eq!(members("afkd"), Vec::<&str>::new());
@@ -1553,7 +1618,10 @@ mod tests {
                 (Some("re"), "find_all", "found"),
                 (Some("re"), "replace", "replaced"),
                 (Some("csv"), "decode", "rows"),
-                (Some("csv"), "decode_rows", "rows")
+                (Some("csv"), "decode_rows", "rows"),
+                (Some("http"), "get", "resp"),
+                (Some("http"), "post", "resp"),
+                (Some("http"), "request", "resp")
             ]
         );
         assert!(lookup(Some("fs"), "read").is_none());
@@ -1875,6 +1943,38 @@ mod tests {
             [("rows", Some(&table), false, Presence::Required), sep]
         );
         assert_eq!(sig.rets, [Type::String]);
+    }
+
+    #[test]
+    fn http_calls_take_a_url_and_named_headers_and_timeout() {
+        // Each hands back a response and an `http.Error?`, as `fs.read_file` does; a status
+        // of 400 or more is still a response (§14.17).
+        let headers = Type::Map(Box::new(Type::String));
+        let url = ("url", Some(&Type::String), false, Presence::Required);
+        let named = [
+            ("headers", Some(&headers), true, Presence::Default),
+            ("timeout", Some(&Type::Duration), true, Presence::Default),
+        ];
+        let rets = [
+            Type::HttpResponse,
+            Type::optional(Type::Error(ErrorOf::Std("http"))),
+        ];
+        let body = ("body", Some(&Type::String), false, Presence::Required);
+        let method = ("method", Some(&Type::String), false, Presence::Required);
+        let named_body = ("body", Some(&Type::String), true, Presence::Default);
+        for (name, params) in [
+            ("get", vec![url]),
+            ("post", vec![url, body]),
+            ("request", vec![method, url, named_body]),
+        ] {
+            let call = lookup(Some("http"), name).unwrap();
+            assert_eq!(call.error_value.map(|e| e.name), Some("resp"), "{name}");
+            let sig = call.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            let want: Vec<_> = params.into_iter().chain(named).collect();
+            assert_eq!(shapes, want, "http.{name}");
+            assert_eq!(sig.rets, rets, "http.{name}");
+        }
     }
 
     #[test]

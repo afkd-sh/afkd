@@ -349,6 +349,22 @@ mod tests {
             written_as(Some("csv"), "encode"),
             "csv.encode(rows: list[list[string]], ~sep := \",\") -> string"
         );
+        assert_eq!(
+            written_as(Some("http"), "get"),
+            "http.get(url: string, ~headers: map[string] = { }, ~timeout := 30s) -> \
+             (http.Response, http.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("http"), "post"),
+            "http.post(url: string, body: string, ~headers: map[string] = { }, \
+             ~timeout := 30s) -> (http.Response, http.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("http"), "request"),
+            "http.request(method: string, url: string, ~body := \"\", \
+             ~headers: map[string] = { }, ~timeout := 30s) \
+             -> (http.Response, http.Error?)"
+        );
     }
 
     /// The page and the hand-written reference write every signature alike, so neither can

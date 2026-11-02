@@ -31,6 +31,7 @@ use crate::clock::SystemClock;
 use crate::command::ShellCommandRunner;
 use crate::fs::{dispose_run_dir, RealFileSystem};
 use crate::host::SystemHost;
+use crate::http::UreqHttp;
 use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
 use crate::subprocess::ChildProcessGroups;
@@ -79,6 +80,8 @@ pub struct ServiceRunner {
     unix_clock: SystemWallClock,
     /// The machine `os.hostname` and `os.which` read.
     host: SystemHost,
+    /// Sends the `http` calls' requests, through the daemon's environment's proxy.
+    http: UreqHttp,
     workflows: Vec<Workflow>,
     agents: Vec<Agent>,
     /// The run body; `init`/`cleanup` reach [`StepsRunner::run_body`] directly.
@@ -145,6 +148,7 @@ impl std::fmt::Debug for ServiceRunner {
             .field("clock", &self.clock)
             .field("unix_clock", &self.unix_clock)
             .field("host", &self.host)
+            .field("http", &self.http)
             .field("workflows", &self.workflows)
             .field("agents", &self.agents)
             .field("on_trigger", &self.on_trigger)
@@ -196,6 +200,7 @@ impl ServiceRunner {
             clock: SystemClock,
             unix_clock: SystemWallClock,
             host: SystemHost,
+            http: UreqHttp::from_env(),
             workflows,
             agents,
             on_trigger,
@@ -472,6 +477,7 @@ impl ServiceRunner {
             &self.clock,
             &self.unix_clock,
             &self.host,
+            &self.http,
             &self.sandboxes,
             &self.skill_prep,
         )

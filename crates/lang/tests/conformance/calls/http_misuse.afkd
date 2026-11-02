@@ -1,0 +1,23 @@
+// case: fail
+// spec: 14.17
+// Each call takes its URL first, `http.post` its body and `http.request` its method; headers,
+// a timeout and `http.request`'s body are named-only. A misspelt member is the std namespace's
+// no-member error, near a member or not, and a function is called, not read.
+import "core"; import "service:manual"; import "core:http"
+
+pinger :: service(manual) {
+  on_run proc(run: core.Run) {
+    a, _ := http.get() // error: missing argument url of http.get
+    b, _ := http.post("https://api.example.com/v1/日本") // error: missing argument body of http.post
+    c, _ := http.request("PATCH") // error: missing argument url of http.request
+    names := [ "accept", "application/json" ]
+    d, _ := http.get("https://api.example.com", headers=names) // error: expected map[string], found list[string] // note: parameter headers of http.get takes a map[string] // note: "names" is a list[string], declared here (daemon.afkd:13)
+    e, _ := http.get("https://api.example.com", timeout=30) // error: expected duration, found int // note: parameter timeout of http.get takes a duration // hint: a duration has a unit: write 30s or 30m
+    f, _ := http.request("PUT", "https://api.example.com", "{}") // error: body is named-only // hint: pass it by name: body="{}"
+    g, _ := http.post("https://api.example.com", "{}", { accept: "✓" }) // error: headers is named-only // hint: pass it by name: headers={ accept: "✓" }
+    h, _ := http.gett("https://api.example.com") // error: std namespace http has no member "gett" // hint: did you mean "get"?
+    i, _ := http.fetch("https://api.example.com") // error: std namespace http has no member "fetch" // hint: its members are get, post and request
+    j := http.get // error: http.get is a function // hint: call it: http.get(…)
+    $ echo #{a.status} #{b.status} #{c.status} #{d.status} #{e.status} #{f.status} #{g.status} #{h} #{i} 日本
+  }
+}

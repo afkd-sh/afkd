@@ -618,6 +618,10 @@ pub(crate) fn out_content(rail: &Rail) -> String {
             Some(OutSize::Diff { added, removed }) => format!("+{added} −{removed}"),
             _ => String::new(),
         },
+        NodeKind::Http => match rail.out {
+            Some(OutSize::Bytes(n)) => format!("{n} B"),
+            _ => String::new(),
+        },
         _ => String::new(),
     }
 }
@@ -921,6 +925,7 @@ pub fn kind_glyph(kind: NodeKind) -> &'static str {
         NodeKind::Sleep => "⏱\u{fe0e}",
         NodeKind::Fs => "✎\u{fe0e}",
         NodeKind::Lifecycle => "⚑\u{fe0e}",
+        NodeKind::Http => "🌐",
     }
 }
 
@@ -1316,6 +1321,7 @@ mod tests {
             NodeKind::Sleep,
             NodeKind::Fs,
             NodeKind::Lifecycle,
+            NodeKind::Http,
         ] {
             assert_alignment_safe(kind_glyph(kind));
         }
@@ -1342,6 +1348,8 @@ mod tests {
         // The lane's two glyphs are width-2 emoji too, the held place and its wait.
         assert_eq!(kind_glyph(NodeKind::Queue), "🚦");
         assert_eq!(kind_glyph(NodeKind::QueueWait), "⏳");
+        // A request is the globe, width-2 as well.
+        assert_eq!(kind_glyph(NodeKind::Http), "🌐");
     }
 
     #[test]
@@ -1590,6 +1598,28 @@ mod tests {
                 "0.3s",
             ),
             (
+                "a request's body size, a 404's too",
+                NodeKind::Http,
+                NodeStatus::Ok,
+                None,
+                Some(OutSize::Bytes(18)),
+                412,
+                0,
+                "18 B",
+                "0.4s",
+            ),
+            (
+                "a request with no answer",
+                NodeKind::Http,
+                NodeStatus::Failed,
+                None,
+                None,
+                30_000,
+                0,
+                "",
+                "30.0s",
+            ),
+            (
                 "a non-edit fs verb",
                 NodeKind::Fs,
                 NodeStatus::Ok,
@@ -1693,6 +1723,7 @@ mod tests {
             NodeKind::Repeat,
             NodeKind::Sleep,
             NodeKind::Lifecycle,
+            NodeKind::Http,
         ];
         let statuses = [
             NodeStatus::Ok,

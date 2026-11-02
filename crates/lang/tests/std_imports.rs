@@ -508,9 +508,10 @@ fn time_reads_are_core_time() {
 /// time-bounded loop and its dated stamp, §14.10's loop over an API answer, §14.11's asking
 /// script, §14.12's script that checks for its program, §14.13's review that skips an
 /// unchanged diff, §14.14's script that reads its commits, §14.15's script that totals its
-/// runs' cost, §14.16's script that totals a price list and §14.5's script that commits and
-/// pushes with no `$ git`, as check cases: each case's body after its two header lines.
-const SPEC_EXAMPLES: [&str; 13] = [
+/// runs' cost, §14.16's script that totals a price list, §14.5's script that commits and
+/// pushes with no `$ git` and §14.17's script that reads and comments on an API, as check
+/// cases: each case's body after its two header lines.
+const SPEC_EXAMPLES: [&str; 14] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
@@ -524,6 +525,7 @@ const SPEC_EXAMPLES: [&str; 13] = [
     include_str!("conformance/calls/math_spec_example.afkd"),
     include_str!("conformance/calls/csv_spec_example.afkd"),
     include_str!("conformance/calls/git_spec_example.afkd"),
+    include_str!("conformance/calls/http_spec_example.afkd"),
 ];
 
 #[test]
@@ -901,6 +903,48 @@ prices :: service(manual) {{
     rows, _ := {ns}.decode_rows("\"a, b\",✓\n")
     report := {ns}.encode(rows, sep="\t")
     $ echo #{{len(maps)}} #{{report}}
+  }}
+}}
+"#
+    )
+}
+
+#[test]
+fn http_is_core_http() {
+    // The three http functions are `core:http`'s (§14.17), read off the name the file binds.
+    // Without the import it is an error, and so is a bare `post` or `request`:
+    // `packages/http_not_imported`.
+    let reads = [
+        (Some("http"), "get"),
+        (Some("http"), "post"),
+        (Some("http"), "request"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &api_caller("; import \"core:http\"", "http"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &api_caller("; import \"core:http\" as web", "web"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that reads an API and writes back to it with `core:http`, the file's std imports
+/// `imports` and the package read off `ns`.
+fn api_caller(imports: &str, ns: &str) -> String {
+    format!(
+        r#"import "core"; import "service:manual"{imports}
+
+pinger :: service(manual) {{
+  on_run proc(run: core.Run) {{
+    resp, err := {ns}.get("https://api.example.com/v1/日本", headers={{ accept: "✓" }})
+    sent, _ := {ns}.post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
+    gone, _ := {ns}.request("delete", "https://api.example.com/v1/1", body="")
+    t: {ns}.Response = resp
+    e: {ns}.Error? = err
+    $ echo #{{t.status}} #{{sent.body}} #{{gone.headers["etag"] ?? ""}} #{{e == nil}}
   }}
 }}
 "#

@@ -64,8 +64,8 @@ pub(crate) struct CallResult {
 }
 
 /// A package's error (§5.4): `fs.Error`, `daemon.Error`, `git.Error`, `strconv.Error`,
-/// `json.Error`, a plugin's `<leaf>.Error`, or what a failed process's result, reply or
-/// outcome carries, which the checker tells apart.
+/// `json.Error`, an `http.Error`, a plugin's `<leaf>.Error`, or what a failed process's
+/// result, reply or outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
     /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for a
@@ -99,6 +99,16 @@ impl CallError {
         self.fields.insert("code".to_owned(), Val::Int(code));
         self
     }
+}
+
+/// A built-in value: a map of its fields, as a struct is at run time.
+pub(super) fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
+    Val::Map(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect::<BTreeMap<_, _>>(),
+    )
 }
 
 /// A reply of any kind (§9.3).

@@ -1,4 +1,4 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.16) and `float`, `int`, `has_key`,
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.17) and `float`, `int`, `has_key`,
 //! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
 //! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
 //! package's error, or a `core.Process_Result`; and the vendor packages' `session_open`
@@ -9,7 +9,8 @@
 //! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
 //! `hash.sha256_file`, which reads through the file seam, and the `re`, `math` and `csv`
 //! calls open no node. The `git` calls but `git.worktree` run in [`super::git`], each as a
-//! `Cmd` node.
+//! `Cmd` node. An `http` call opens an `Http` node around the request it sends through the
+//! http seam.
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -25,14 +26,15 @@ use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
 use super::math;
 use super::re;
-use super::value::{self, CallError, Session, Time, Val};
+use super::value::{self, record, CallError, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
+use crate::http::{host_of, with_content_type, HttpRequest, HttpResponse};
 use crate::log::LogStream;
 use crate::sync::lock;
-use crate::trace::{NodeKind, NodeStatus};
+use crate::trace::{NodeKind, NodeStatus, OutSize};
 use crate::wallclock::UNIX_SECONDS;
 
 /// `daemon.*`'s default `timeout` (§14.3): it bounds a wait only.
@@ -40,6 +42,9 @@ const WAIT_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// `sh`'s default `timeout` (§14.1), which bounds a `$` line and the `git.*` calls too.
 pub(super) const SH_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// An http call's default `timeout` (§14.17), which bounds the whole call.
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Evaluator<'_, '_> {
     /// `fs.read_file(path)`'s two values (§14.2): the file's text and `nil`, or `""` and the
@@ -224,6 +229,111 @@ impl Evaluator<'_, '_> {
                     .with_int("line", err.line)
                     .with_int("column", err.column);
                 vec![Val::List(Vec::new()), Val::Error(Box::new(error))]
+            }
+        }))
+    }
+
+    /// An http call's two values (§14.17), its request sent as an `Http` node labelled with
+    /// its method and host, and relabelled with the status an answer gives: the response,
+    /// whatever its status, and `nil`; or a response of status `0`, no headers and an empty
+    /// body, and the `http.Error` of why no answer came. A negative timeout fails the run; a
+    /// fault of another wording is an argument the checker rules out.
+    fn http(
+        &self,
+        frame: &mut Frame,
+        name: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let (method, url, body, headers, timeout) = match name {
+            "get" => {
+                let [url, headers, timeout] =
+                    self.bind(frame, args, ["url", "headers", "timeout"], ctx)?;
+                ("GET".to_owned(), url, None, headers, timeout)
+            }
+            "post" => {
+                let [url, body, headers, timeout] =
+                    self.bind(frame, args, ["url", "body", "headers", "timeout"], ctx)?;
+                let body = string(frame, body, "http.post's body")?;
+                ("POST".to_owned(), url, Some(body), headers, timeout)
+            }
+            _ => {
+                let [method, url, body, headers, timeout] = self.bind(
+                    frame,
+                    args,
+                    ["method", "url", "body", "headers", "timeout"],
+                    ctx,
+                )?;
+                let method = string(frame, method, "http.request's method")?;
+                let body = match body {
+                    None => String::new(),
+                    body => string(frame, body, "http.request's body")?,
+                };
+                let body = Some(body).filter(|body| !body.is_empty());
+                (method.to_ascii_uppercase(), url, body, headers, timeout)
+            }
+        };
+        let url = string(frame, url, &format!("http.{name}'s url"))?;
+        let headers = match headers {
+            None => Vec::new(),
+            Some(Val::Map(headers)) => headers
+                .into_iter()
+                .map(|(header, value)| match value {
+                    Val::Str(value) => Ok((header, value)),
+                    other => Err(frame.fault(expected("a header", "a string", &other))),
+                })
+                .collect::<Result<_, _>>()?,
+            Some(other) => {
+                let what = format!("http.{name}'s headers");
+                return Err(frame.fault(expected(&what, "a map[string]", &other)));
+            }
+        };
+        let timeout = match timeout {
+            None => HTTP_TIMEOUT,
+            Some(Val::Duration(ms)) => {
+                Duration::from_millis(u64::try_from(ms).map_err(|_| {
+                    frame.fault(format!("http.{name}'s timeout cannot be negative"))
+                })?)
+            }
+            Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
+        };
+        let headers = match &body {
+            Some(body) => with_content_type(body, headers),
+            None => headers,
+        };
+        let request = HttpRequest {
+            method,
+            url,
+            headers,
+            body,
+            timeout,
+        };
+        let label = format!("{} {}", request.method, host_of(&request.url));
+        let id = ctx
+            .trace
+            .opened(ctx.trace_node, NodeKind::Http, label.clone(), String::new());
+        let started = self.seams.clock.now();
+        let answer = self.seams.http.send(&request, &ctx.sandbox);
+        let elapsed = self.seams.clock.now().saturating_duration_since(started);
+        let (status, out) = match &answer {
+            Ok(response) => {
+                ctx.trace
+                    .relabeled(id, format!("{label} {}", response.status));
+                let size = u64::try_from(response.body.len()).unwrap_or(u64::MAX);
+                (NodeStatus::Ok, Some(OutSize::Bytes(size)))
+            }
+            Err(_) => (NodeStatus::Failed, None),
+        };
+        ctx.trace
+            .closed(id, status, super::millis(elapsed), out, None, None, None);
+        Ok(Val::Values(match answer {
+            Ok(response) => vec![http_response(response), Val::Nil],
+            Err(err) => {
+                let error = CallError::new(err.to_string());
+                vec![
+                    http_response(HttpResponse::default()),
+                    Val::Error(Box::new(error)),
+                ]
             }
         }))
     }
@@ -533,6 +643,7 @@ impl Evaluator<'_, '_> {
                 self.math(frame, name, args, ctx)
             }
             (Some("csv"), "decode" | "decode_rows" | "encode") => self.csv(frame, name, args, ctx),
+            (Some("http"), "get" | "post" | "request") => self.http(frame, name, args, ctx),
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -901,6 +1012,21 @@ pub(super) fn bound(written: Option<Duration>, detached: bool) -> Option<Duratio
     (!detached).then(|| written.unwrap_or(SH_TIMEOUT))
 }
 
+/// An `http.Response` (§14.17): a map of its status, headers and body, as a struct is at run
+/// time.
+fn http_response(response: HttpResponse) -> Val {
+    let headers = response
+        .headers
+        .into_iter()
+        .map(|(name, value)| (name, Val::Str(value)))
+        .collect();
+    record([
+        ("status", Val::Int(i64::from(response.status))),
+        ("headers", Val::Map(headers)),
+        ("body", Val::Str(response.body)),
+    ])
+}
+
 /// What an `fs` call on `path`, as the call was given it, returns: `nil`, or the
 /// `fs.Error` of its leaf's `fault`.
 fn fs_error(path: String, fault: Option<String>) -> Val {
@@ -1190,6 +1316,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("re", _) => "14.14",
         ("math", _) => "14.15",
         ("csv", _) => "14.16",
+        ("http", _) => "14.17",
         _ => "14",
     }
 }

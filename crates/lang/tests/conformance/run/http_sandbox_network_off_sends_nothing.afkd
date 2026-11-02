@@ -1,0 +1,44 @@
+// case: run
+// spec: 14.17, 10.2
+// A request afkd sends itself reads the network of the sandbox it runs in, composed by meet:
+// under `off` or `loopback` nothing is sent, and the error names the sandbox whose own
+// setting decided, an inner one that tightens an outer `host` included. A sandbox's loopback
+// is its own, so the host's port is never reached. The response beside it is empty, and the
+// run goes on.
+import "core"; import "service:manual"; import "core:http"
+
+offline :: sandbox {
+  network off
+}
+
+lab :: sandbox {
+  network loopback
+}
+
+wide :: sandbox {
+  network host
+}
+
+pinger :: service(manual) {
+  on_run proc(run: core.Run) {
+    url := "http://127.0.0.1:9/ping/日本"
+    seen: list[string] = [ ]
+    with sandbox(offline) {
+      resp, err := http.get(url, timeout=0s)
+      if err != nil { seen += [ "#{resp.status} [#{resp.body}] #{len(resp.headers)} #{err.message}" ] }
+    }
+    with sandbox(lab) {
+      _, err := http.post(url, "{\"namn\": \"Åsa ✓\"}")
+      if err != nil { seen += [ err.message ] }
+    }
+    with sandbox(wide) {
+      with sandbox(offline) {
+        _, err := http.request("delete", url)
+        if err != nil { seen += [ err.message ] }
+      }
+    }
+    for line in seen {
+      $ echo #{line}
+    }
+  }
+}

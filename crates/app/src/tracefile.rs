@@ -278,6 +278,7 @@ fn kind_from_str(kind: &str) -> NodeKind {
         "sleep" => NodeKind::Sleep,
         "fs" => NodeKind::Fs,
         "lifecycle" => NodeKind::Lifecycle,
+        "http" => NodeKind::Http,
         // `cmd`, and an unknown kind.
         _ => NodeKind::Cmd,
     }
@@ -449,6 +450,50 @@ mod tests {
                 "no {glyph} row: {lines:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_http_call_renders_as_a_globe_with_its_settled_status() {
+        // `afkd trace` of a run whose `http.get` was answered: the node reads back as an
+        // `http` one, not a command, its row the globe and the label the relabel settled on,
+        // and a call with no answer keeps its first label.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(TRACE_FILE);
+        let body = [
+            opened_line(1, "null", "http", "GET api.例え.jp:8443"),
+            relabeled_line(1, "GET api.例え.jp:8443 404"),
+            "{\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":41,\
+             \"out\":{\"bytes\":18},\"cost\":null,\"turns\":null,\"tokens\":null}"
+                .to_owned(),
+            opened_line(2, "null", "http", "POST 127.0.0.1:9"),
+            closed_line(2, "failed", 0),
+        ]
+        .join("\n");
+        std::fs::write(&path, body).expect("write trace");
+        let (events, _) = read_trace_and_span(&path);
+        let kinds: Vec<NodeKind> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => Some(node.kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, [NodeKind::Http, NodeKind::Http]);
+        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+            .expect("a well-formed trace renders");
+        let row = |label: &str| {
+            lines
+                .iter()
+                .find(|l| l.contains(label))
+                .unwrap_or_else(|| panic!("no {label} row: {lines:?}"))
+                .clone()
+        };
+        let answered = row("GET api.例え.jp:8443 404");
+        assert!(
+            answered.contains("🌐") && answered.contains("18 B"),
+            "{answered}"
+        );
+        assert!(row("POST 127.0.0.1:9").contains("🌐"), "{lines:?}");
     }
 
     #[test]
