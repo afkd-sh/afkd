@@ -1,9 +1,11 @@
 //! The real [`WallClock`] and [`UnixClock`] adapter over `jiff`, one of the two places
 //! afkd names a timezone library. On Unix jiff reads the host's IANA database, which also
 //! lists the names a `timezone` setting is judged against at load; an empty or unknown
-//! name falls back to the system-local zone. The pure projections are tested against a
-//! fixed instant, and [`FAKE_NOW_ENV`] lets an e2e test pin the binary's "now".
+//! name falls back to the system-local zone. `core:time`'s calendar is jiff's strftime and
+//! strptime in the system zone. The pure projections are tested against a fixed instant and
+//! fixed zones, and [`FAKE_NOW_ENV`] lets an e2e test pin the binary's "now".
 
+use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
@@ -29,6 +31,27 @@ impl WallClock for SystemWallClock {
 impl UnixClock for SystemWallClock {
     fn unix_now(&self) -> UnixTime {
         unix_at(now_instant(), &TimeZone::system())
+    }
+
+    fn at(&self, seconds: i64) -> UnixTime {
+        unix_at(timestamp(seconds), &TimeZone::system())
+    }
+
+    fn format(&self, seconds: i64, layout: &str) -> String {
+        format_at(timestamp(seconds), layout, &TimeZone::system())
+    }
+
+    fn parse(&self, text: &str, layout: &str) -> Result<i64, String> {
+        parse_in(text, layout, &TimeZone::system())
+    }
+
+    fn start_of_day(&self, seconds: i64) -> i64 {
+        start_of_day_in(timestamp(seconds), &TimeZone::system())
+    }
+
+    fn weekday(&self, seconds: i64) -> Weekday {
+        let zoned = timestamp(seconds).to_zoned(TimeZone::system());
+        weekday_of(zoned.weekday())
     }
 }
 
@@ -89,6 +112,55 @@ fn unix_at(now: Timestamp, zone: &TimeZone) -> UnixTime {
     }
 }
 
+/// Second `seconds` as a [`Timestamp`]. The engine passes only seconds in jiff's range, as
+/// `UNIX_SECONDS` names it; one outside is held at the nearer end.
+fn timestamp(seconds: i64) -> Timestamp {
+    Timestamp::from_second(seconds).unwrap_or(if seconds < 0 {
+        Timestamp::MIN
+    } else {
+        Timestamp::MAX
+    })
+}
+
+/// An instant written by the strftime `layout` in `zone`. `%c`, `%x`, `%X` and `%r` are the
+/// POSIX locale's, as `date` writes them, and a conversion jiff does not know, or cannot
+/// write, is written as it is.
+fn format_at(at: Timestamp, layout: &str, zone: &TimeZone) -> String {
+    let zoned = at.to_zoned(zone.clone());
+    let config = Config::new().custom(PosixCustom::new()).lenient(true);
+    let mut text = String::new();
+    // Lenient formatting fails only on a failed write, and a `String` takes every one.
+    let _ = BrokenDownTime::from(&zoned).format_with_config(&config, layout, &mut text);
+    text
+}
+
+/// The second `text` names when read by the strptime `layout`, its sub-seconds dropped. The
+/// place in time is a `%s` or an offset the text gives, else a `%Q` zone it gives, else the
+/// date and time of day in `zone`: a local time a change of offset skips moves on by the
+/// gap, and one it repeats is the earlier. A time of day left out is midnight.
+fn parse_in(text: &str, layout: &str, zone: &TimeZone) -> Result<i64, String> {
+    let parsed = BrokenDownTime::parse(layout, text).map_err(|err| err.to_string())?;
+    let at = if parsed.timestamp().is_some() || parsed.offset().is_some() {
+        parsed.to_timestamp()
+    } else if parsed.iana_time_zone().is_some() {
+        parsed.to_zoned().map(|zoned| zoned.timestamp())
+    } else {
+        parsed
+            .to_datetime()
+            .and_then(|local| zone.to_ambiguous_timestamp(local).compatible())
+    };
+    at.map(Timestamp::as_second).map_err(|err| err.to_string())
+}
+
+/// The first second of `at`'s date in `zone`: its midnight, or the first second after a
+/// change of offset that skips midnight. The one day whose start lies before jiff's range,
+/// the first, starts at `at` itself.
+fn start_of_day_in(at: Timestamp, zone: &TimeZone) -> i64 {
+    at.to_zoned(zone.clone())
+        .start_of_day()
+        .map_or(at.as_second(), |day| day.timestamp().as_second())
+}
+
 /// Maps jiff's Monday-first weekday to the engine's [`Weekday`].
 fn weekday_of(w: jiff::civil::Weekday) -> Weekday {
     match w.to_monday_zero_offset() {
@@ -105,6 +177,8 @@ fn weekday_of(w: jiff::civil::Weekday) -> Weekday {
 
 #[cfg(test)]
 mod tests {
+    use afkd_engine::wallclock::UNIX_SECONDS;
+
     use super::*;
 
     /// Parses an RFC-3339 instant for the projection tests.
@@ -304,5 +378,290 @@ mod tests {
         let back: Timestamp = reading.rfc3339.parse().expect("RFC 3339 with an offset");
         assert_eq!(back.as_second(), reading.seconds, "{reading:?}");
         assert_eq!(reading.rfc3339.len(), 25, "{reading:?}");
+    }
+
+    /// The POSIX rule of central Europe: CET, and CEST from the last Sunday of March to the
+    /// last Sunday of October.
+    fn cest() -> TimeZone {
+        TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("a POSIX rule")
+    }
+
+    /// Santiago's POSIX rule, whose summer time starts at midnight, so its first day has no
+    /// 00:00.
+    fn santiago() -> TimeZone {
+        TimeZone::posix("<-04>4<-03>,M9.1.6/24,M4.1.6/24").expect("a POSIX rule")
+    }
+
+    #[test]
+    fn format_writes_strftime_in_the_zone() {
+        let at = ts("2026-10-09T13:16:05Z");
+        for (instant, layout, zone, text) in [
+            (at, "%Y-%m-%d %H:%M", cest(), "2026-10-09 15:16"),
+            (at, "%y%m%d_%H%M", cest(), "261009_1516"),
+            (at, "%A %-d %B", cest(), "Friday 9 October"),
+            (at, "%u %j %s", cest(), "5 282 1791551765"),
+            (at, "%z %:z %Z", cest(), "+0200 +02:00 CEST"),
+            (at, "%z %:z %Z", TimeZone::UTC, "+0000 +00:00 UTC"),
+            (at, "%z %Z", east(-(3 * 3600 + 1800)), "-0330 -03:30"),
+            (
+                at,
+                "%e %a %b %p %I %F %T",
+                cest(),
+                " 9 Fri Oct PM 03 2026-10-09 15:16:05",
+            ),
+            // The POSIX locale's forms, as `date` writes them.
+            (at, "%c", cest(), "Fri Oct  9 15:16:05 2026"),
+            (
+                at,
+                "%x %X %r",
+                TimeZone::UTC,
+                "10/09/26 13:16:05 01:16:05 PM",
+            ),
+            (at, "100%%", cest(), "100%"),
+            (at, "%d — 日本 ✓", cest(), "09 — 日本 ✓"),
+            (at, "", cest(), ""),
+            // A conversion jiff does not know is written as it is, a trailing `%` too.
+            (at, "%Y %Ö %+ %", cest(), "2026 %Ö %+ %"),
+            // One rule, two offsets: summer time, then the winter after it.
+            (ts("2026-07-01T10:00:00Z"), "%H:%M %Z", cest(), "12:00 CEST"),
+            (ts("2026-12-01T10:00:00Z"), "%H:%M %Z", cest(), "11:00 CET"),
+            // The offset carries the date over the year's end.
+            (
+                ts("2026-12-31T23:30:00Z"),
+                "%F %H:%M",
+                east(2 * 3600),
+                "2027-01-01 01:30",
+            ),
+            (
+                ts("1969-12-31T23:59:59Z"),
+                "%F %T %s",
+                TimeZone::UTC,
+                "1969-12-31 23:59:59 -1",
+            ),
+        ] {
+            assert_eq!(
+                format_at(instant, layout, &zone),
+                text,
+                "{instant} {layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn format_writes_both_ends_of_the_range() {
+        let (min, max) = (Timestamp::MIN, Timestamp::MAX);
+        let far_west = east(-(25 * 3600 + 59 * 60 + 59));
+        assert_eq!(
+            format_at(min, "%F %T", &TimeZone::UTC),
+            "-9999-01-02 01:59:59"
+        );
+        assert_eq!(format_at(max, "%F %T", &far_west), "9999-12-29 20:00:01");
+    }
+
+    #[test]
+    fn parse_reads_strptime_in_the_zone() {
+        for (text, layout, zone, at) in [
+            // An offset or `%s` in the text places it, whatever the zone.
+            (
+                "2026-10-30 18:05 +01:00",
+                "%Y-%m-%d %H:%M %:z",
+                east(9 * 3600),
+                "2026-10-30T17:05:00Z",
+            ),
+            ("1793379900", "%s", east(9 * 3600), "2026-10-30T17:05:00Z"),
+            ("-1", "%s", cest(), "1969-12-31T23:59:59Z"),
+            // So does a zone it names.
+            (
+                "2026-07-01 12:00 Europe/Oslo",
+                "%F %H:%M %Q",
+                TimeZone::UTC,
+                "2026-07-01T10:00:00Z",
+            ),
+            // Else it is local: summer, then winter under one rule.
+            (
+                "2026-07-01 12:00",
+                "%F %H:%M",
+                cest(),
+                "2026-07-01T10:00:00Z",
+            ),
+            (
+                "2026-12-01 12:00",
+                "%F %H:%M",
+                cest(),
+                "2026-12-01T11:00:00Z",
+            ),
+            (
+                "Friday 9 October 2026",
+                "%A %-d %B %Y",
+                cest(),
+                "2026-10-08T22:00:00Z",
+            ),
+            // A skipped local time moves on by the gap, to 03:30 +02:00; a repeated one is
+            // the earlier, +02:00.
+            (
+                "2026-03-29 02:30",
+                "%F %H:%M",
+                cest(),
+                "2026-03-29T01:30:00Z",
+            ),
+            (
+                "2026-10-25 02:30",
+                "%F %H:%M",
+                cest(),
+                "2026-10-25T00:30:00Z",
+            ),
+            // A date alone is its midnight; sub-seconds are dropped.
+            ("2026-10-30", "%F", cest(), "2026-10-29T23:00:00Z"),
+            (
+                "2026-10-30 18:05:07.987",
+                "%F %T%.f",
+                TimeZone::UTC,
+                "2026-10-30T18:05:07Z",
+            ),
+            (
+                "30.10.26 日本",
+                "%d.%m.%y 日本",
+                TimeZone::UTC,
+                "2026-10-30T00:00:00Z",
+            ),
+        ] {
+            assert_eq!(
+                parse_in(text, layout, &zone),
+                Ok(ts(at).as_second()),
+                "{text:?} as {layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_says_why_a_text_names_no_second() {
+        for (text, layout, reason) in [
+            (
+                "2026-13-01",
+                "%F",
+                "strptime parsing failed: %F failed: %m failed: failed to parse month number: \
+                 parameter 'month' is not in the required range of 1..=12",
+            ),
+            (
+                "12:30",
+                "%H:%M",
+                "date required to parse datetime: year required to parse date",
+            ),
+            (
+                "12:30 +01:00",
+                "%H:%M %:z",
+                "datetime required to parse timestamp: date required to parse datetime: year \
+                 required to parse date",
+            ),
+            (
+                "2026-10-30 extra",
+                "%F",
+                "strptime expects to consume the entire input, but ` extra` remains unparsed",
+            ),
+            (
+                "Tuesday 2026-11-02",
+                "%A %F",
+                "date required to parse datetime: parsed weekday `Tuesday` does not match \
+                 weekday `Monday` from parsed date",
+            ),
+            (
+                "2026-02-30",
+                "%F",
+                "date required to parse datetime: invalid date: parameter 'day' for `2026-02` \
+                 is invalid, must be in range `1..=28`",
+            ),
+            (
+                "2026-07-01 Not/AZone",
+                "%F %Q",
+                "failed to find time zone `Not/AZone` in time zone database",
+            ),
+            (
+                "2026",
+                "%Y %",
+                "strptime parsing failed: invalid format string, expected byte after `%`, but \
+                 found end of format string",
+            ),
+            (
+                "",
+                "%F",
+                "strptime parsing failed: expected non-empty input for directive `%F`, but \
+                 found end of input",
+            ),
+        ] {
+            assert_eq!(
+                parse_in(text, layout, &cest()),
+                Err(reason.to_owned()),
+                "{text:?} as {layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn start_of_day_is_the_first_second_of_the_date() {
+        for (instant, zone, start) in [
+            ("2026-10-09T13:16:05Z", cest(), "2026-10-08T22:00:00Z"),
+            (
+                "2026-10-09T13:16:05Z",
+                TimeZone::UTC,
+                "2026-10-09T00:00:00Z",
+            ),
+            // Midnight itself, and a second before the epoch.
+            ("1969-12-31T23:00:00Z", cest(), "1969-12-31T23:00:00Z"),
+            ("1969-12-31T22:59:59Z", cest(), "1969-12-30T23:00:00Z"),
+            // The fall-back day is 25 hours long and starts at 00:00 +02:00.
+            ("2026-10-25T22:30:00Z", cest(), "2026-10-24T22:00:00Z"),
+            // Santiago's summer time skips midnight, so the day starts at 01:00 -03:00.
+            ("2026-09-06T05:00:00Z", santiago(), "2026-09-06T04:00:00Z"),
+            ("2026-09-06T03:30:00Z", santiago(), "2026-09-05T04:00:00Z"),
+        ] {
+            assert_eq!(
+                start_of_day_in(ts(instant), &zone),
+                ts(start).as_second(),
+                "{instant}"
+            );
+        }
+        // The first day of the range starts before it, so its start is its first second.
+        let min = Timestamp::MIN;
+        assert_eq!(start_of_day_in(min, &east(-3600)), min.as_second());
+    }
+
+    #[test]
+    fn unix_seconds_is_jiffs_range() {
+        assert_eq!(
+            UNIX_SECONDS,
+            Timestamp::MIN.as_second()..=Timestamp::MAX.as_second()
+        );
+        assert_eq!(timestamp(*UNIX_SECONDS.start() - 1), Timestamp::MIN);
+        assert_eq!(timestamp(*UNIX_SECONDS.end() + 1), Timestamp::MAX);
+    }
+
+    #[test]
+    fn the_calendar_reads_the_system_zone() {
+        let zone = TimeZone::system();
+        let clock = SystemWallClock;
+        let at = ts("2026-11-01T12:00:00Z");
+        assert_eq!(clock.at(at.as_second()), unix_at(at, &zone));
+        assert_eq!(
+            clock.format(at.as_second(), "%F %T %:z"),
+            format_at(at, "%F %T %:z", &zone)
+        );
+        assert_eq!(
+            clock.start_of_day(at.as_second()),
+            start_of_day_in(at, &zone)
+        );
+        assert_eq!(clock.weekday(at.as_second()), civil_at(at, &zone).weekday);
+        assert_eq!(
+            clock.parse("2026-11-01", "%F"),
+            parse_in("2026-11-01", "%F", &zone)
+        );
+        // One instant, a Sunday in UTC and a Monday at +14:00.
+        assert_eq!(
+            weekday_of(at.to_zoned(TimeZone::UTC).weekday()),
+            Weekday::Sun
+        );
+        assert_eq!(
+            weekday_of(at.to_zoned(east(14 * 3600)).weekday()),
+            Weekday::Mon
+        );
     }
 }

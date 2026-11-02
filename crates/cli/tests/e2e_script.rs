@@ -1225,6 +1225,99 @@ main :: proc(args: list[string]) {
     assert_eq!(text(&out.stdout), format!("{}\n", expected.join("\n")));
 }
 
+/// The central European POSIX rule, which needs no tz database: CET, and CEST from the last
+/// Sunday of March to the last Sunday of October.
+const CET: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
+
+/// What `date` writes for second `seconds` with `format` in zone `tz`, in the C locale.
+fn date_at(tz: &str, seconds: i64, format: &str) -> String {
+    let out = Command::new("date")
+        .env("TZ", tz)
+        .env("LC_ALL", "C")
+        .arg("-d")
+        .arg(format!("@{seconds}"))
+        .arg(format!("+{format}"))
+        .output()
+        .expect("run date");
+    assert!(out.status.success(), "date: {}", text(&out.stderr));
+    text(&out.stdout).trim_end().to_owned()
+}
+
+#[test]
+fn time_formats_parses_and_adds_in_the_zone_the_daemon_runs_in() {
+    // Its day is 25 hours long, so a day added to its midnight is 23:00, and its 02:30 comes
+    // twice, the first read back. `date` in the same zone is the oracle for what is written;
+    // a date no calendar has is the parse's error, quoted as it was given.
+    let place = Place::new();
+    let script = place.write(
+        "stamp.afkd",
+        r##"import "core:io"
+import "core:time"
+
+main :: proc(args: list[string]) {
+  now := time.now()
+  io.println(time.format(now, "%F %T %Z — 日本 ✓"))
+  day := time.today()
+  io.println("#{day} #{time.to_unix(day)} #{time.weekday(day)}")
+  io.println(time.format(time.add(day, 24h), "%F %T %Z"))
+  twice, _ := time.parse("2026-10-25 02:30", "%F %H:%M")
+  io.println("#{twice} #{twice == now} #{time.to_unix(twice)}")
+  bad, err := time.parse(args[0], "%d.%m.%Y")
+  if err != nil {
+    io.println("#{time.to_unix(bad)}: #{err.message}")
+  }
+  io.println(time.format(time.from_unix(0), "%c %Z"))
+}
+"##,
+    );
+    let pinned = [("TZ", CET), ("AFKD_FAKE_NOW", "2026-10-25T00:30:00Z")];
+    let out = place.run_with_env(&[script.to_str().unwrap(), "31.02.2026 — 日本"], &pinned);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let now = 1_792_888_200;
+    let midnight = 1_792_879_200;
+    let expected = [
+        date_at(CET, now, "%F %T %Z — 日本 ✓"),
+        format!(
+            "{} {midnight} {}",
+            date_at(CET, midnight, "%Y-%m-%dT%H:%M:%S%:z"),
+            date_at(CET, midnight, "%u")
+        ),
+        date_at(CET, midnight + 24 * 3600, "%F %T %Z"),
+        format!("{} true {now}", date_at(CET, now, "%Y-%m-%dT%H:%M:%S%:z")),
+        "0: cannot read \"31.02.2026 — 日本\" as \"%d.%m.%Y\": strptime expects to consume the \
+         entire input, but ` — 日本` remains unparsed"
+            .to_owned(),
+        date_at(CET, 0, "%c %Z"),
+    ];
+    assert_eq!(text(&out.stdout), format!("{}\n", expected.join("\n")));
+    assert_eq!(
+        expected[..4],
+        [
+            "2026-10-25 02:30:00 CEST — 日本 ✓",
+            "2026-10-25T00:00:00+02:00 1792879200 7",
+            "2026-10-25 23:00:00 CET",
+            "2026-10-25T02:30:00+02:00 true 1792888200",
+        ],
+        "date agrees with the hand-worked calendar"
+    );
+
+    // A second past the calendar's range fails the run, naming the range.
+    let script = place.write(
+        "far.afkd",
+        "import \"core:time\"\n\nmain :: proc(args: list[string]) {\n  $ echo #{time.from_unix(999999999999999)}\n}\n",
+    );
+    let out = place.run_with_env(&[script.to_str().unwrap()], &pinned);
+    assert_ne!(out.status.code(), Some(0), "stdout=\n{}", text(&out.stdout));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains(
+            "time.from_unix's seconds must be -377705023201 to 253402207200, not 999999999999999"
+        ),
+        "stderr=\n{stderr}"
+    );
+    assert_eq!(text(&out.stdout), "");
+}
+
 #[test]
 fn a_closed_stdout_ends_the_script_quietly() {
     // As a CLI piped into `head`: once stdout is gone the script ends there with status 0,

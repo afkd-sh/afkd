@@ -2,7 +2,7 @@
 //! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
-//! both clocks, and it, `time.since`, `time.to_unix`, the json getters,
+//! both clocks, and it, the other `time` calls but `time.sleep`, the json getters,
 //! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
 //! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
 //! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
@@ -29,6 +29,7 @@ use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
 use crate::log::LogStream;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
+use crate::wallclock::UNIX_SECONDS;
 
 /// `daemon.*`'s default `timeout` (§14.3): it bounds a wait only.
 const WAIT_TIMEOUT: Duration = Duration::from_mins(10);
@@ -205,7 +206,7 @@ impl Evaluator<'_, '_> {
                 let mono = self.seams.clock.now();
                 let wall = self.seams.unix.unix_now();
                 Ok(Val::Time(Box::new(Time {
-                    mono,
+                    mono: Some(mono),
                     unix: wall.seconds,
                     text: wall.rfc3339,
                 })))
@@ -213,13 +214,55 @@ impl Evaluator<'_, '_> {
             (Some("time"), "since") => {
                 let [t] = self.bind(frame, args, ["t"], ctx)?;
                 let t = time(frame, t, "time.since's reading")?;
-                let since = self.seams.clock.now().saturating_duration_since(t.mono);
-                Ok(Val::Duration(ms(since)))
+                let since = if let Some(mono) = t.mono {
+                    ms(self.seams.clock.now().saturating_duration_since(mono))
+                } else {
+                    // Measure a time made from seconds on the wall clock, never below 0.
+                    let wall = self.seams.unix.unix_now().seconds;
+                    wall.saturating_sub(t.unix).max(0).saturating_mul(1000)
+                };
+                Ok(Val::Duration(since))
             }
             (Some("time"), "to_unix") => {
                 let [t] = self.bind(frame, args, ["t"], ctx)?;
                 Ok(Val::Int(time(frame, t, "time.to_unix's reading")?.unix))
             }
+            (Some("time"), "from_unix") => {
+                let [seconds] = self.bind(frame, args, ["seconds"], ctx)?;
+                let seconds = match seconds {
+                    Some(Val::Int(seconds)) => seconds,
+                    other => {
+                        let what = "time.from_unix's seconds";
+                        return Err(frame.fault(expected_opt(what, "an int", other)));
+                    }
+                };
+                if !UNIX_SECONDS.contains(&seconds) {
+                    let (first, last) = UNIX_SECONDS.into_inner();
+                    return Err(frame.fault(format!(
+                        "time.from_unix's seconds must be {first} to {last}, not {seconds}"
+                    )));
+                }
+                Ok(self.wall_time(None, seconds))
+            }
+            (Some("time"), "today") => {
+                self.bind(frame, args, [], ctx)?;
+                let now = self.seams.unix.unix_now().seconds;
+                Ok(self.wall_time(None, self.seams.unix.start_of_day(now)))
+            }
+            (Some("time"), "add") => self.time_add(frame, args, ctx),
+            (Some("time"), "weekday") => {
+                let [t] = self.bind(frame, args, ["t"], ctx)?;
+                let t = time(frame, t, "time.weekday's time")?;
+                let weekday = self.seams.unix.weekday(t.unix);
+                Ok(Val::Int(i64::from(weekday.index()) + 1))
+            }
+            (Some("time"), "format") => {
+                let [t, layout] = self.bind(frame, args, ["t", "layout"], ctx)?;
+                let t = time(frame, t, "time.format's time")?;
+                let layout = string(frame, layout, "time.format's layout")?;
+                Ok(Val::Str(self.seams.unix.format(t.unix, &layout)))
+            }
+            (Some("time"), "parse") => self.time_parse(frame, args, ctx),
             (Some("strconv"), "parse_int") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "strconv.parse_int's argument")?;
@@ -462,6 +505,70 @@ impl Evaluator<'_, '_> {
         };
         self.seams.sleep_for(dur, ctx);
         Ok(Val::Unit)
+    }
+
+    /// `time.add(t, d)` (§14.8): `t` moved by `d`, its wall reading by `d`'s whole seconds,
+    /// rounded down, and its monotonic one, when it holds one, by `d` exactly. A monotonic
+    /// reading moved past what the clock holds is dropped, and a wall reading moved out of
+    /// [`UNIX_SECONDS`] fails the run.
+    fn time_add(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
+        let [t, d] = self.bind(frame, args, ["t", "d"], ctx)?;
+        let t = time(frame, t, "time.add's time")?;
+        let d = match d {
+            Some(Val::Duration(ms)) => ms,
+            other => {
+                return Err(frame.fault(expected_opt("time.add's duration", "a duration", other)))
+            }
+        };
+        let moved = i128::from(t.unix) + i128::from(d.div_euclid(1000));
+        let Some(unix) = i64::try_from(moved)
+            .ok()
+            .filter(|unix| UNIX_SECONDS.contains(unix))
+        else {
+            let (first, last) = UNIX_SECONDS.into_inner();
+            return Err(frame.fault(format!(
+                "time.add's result must be {first} to {last} seconds, not {moved}"
+            )));
+        };
+        let step = Duration::from_millis(d.unsigned_abs());
+        let mono = t.mono.and_then(|mono| {
+            if d < 0 {
+                mono.checked_sub(step)
+            } else {
+                mono.checked_add(step)
+            }
+        });
+        Ok(self.wall_time(mono, unix))
+    }
+
+    /// `time.parse(text, layout)`'s two values (§14.8): the time `text`, trimmed of the
+    /// whitespace around it, names when read by `layout`, and `nil`; or 1970-01-01T00:00:00Z
+    /// and the `time.Error` of why it names none, which quotes the text as it was given.
+    fn time_parse(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
+        let [text, layout] = self.bind(frame, args, ["text", "layout"], ctx)?;
+        let text = string(frame, text, "time.parse's text")?;
+        let layout = string(frame, layout, "time.parse's layout")?;
+        Ok(Val::Values(
+            match self.seams.unix.parse(text.trim(), &layout) {
+                Ok(seconds) => vec![self.wall_time(None, seconds), Val::Nil],
+                Err(reason) => {
+                    let message = format!("cannot read {text:?} as {layout:?}: {reason}");
+                    let error = CallError::new(message);
+                    vec![self.wall_time(None, 0), Val::Error(Box::new(error))]
+                }
+            },
+        ))
+    }
+
+    /// The `time.Time` at second `seconds`, which lies in [`UNIX_SECONDS`], its monotonic
+    /// reading `mono`.
+    fn wall_time(&self, mono: Option<Instant>, seconds: i64) -> Val {
+        let wall = self.seams.unix.at(seconds);
+        Val::Time(Box::new(Time {
+            mono,
+            unix: wall.seconds,
+            text: wall.rfc3339,
+        }))
     }
 
     /// `daemon.<verb>(s, ~wait = nil, ~timeout = 10m)` (§14.3): the lifecycle send as a

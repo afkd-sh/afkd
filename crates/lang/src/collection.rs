@@ -75,7 +75,7 @@ pub const PACKAGES: [StdPackage; 21] = [
     core("core:git", "git", &["Error"], true),
     core("core:env", "env", &[], true),
     core("core:daemon", "daemon", &["Error"], true),
-    core("core:time", "time", &["Time"], true),
+    core("core:time", "time", &["Time", "Error"], true),
     core("core:strconv", "strconv", &["Error"], true),
     core("core:json", "json", &["Error"], true),
     core("core:io", "io", &[], true),
@@ -593,8 +593,8 @@ impl StdBindings {
         match ty {
             "Result" => StdType::Unknown(
                 "a call that can fail returns its package's error, nil when it worked: \
-                 fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, re.Error, or \
-                 <plugin>.Error for a plugin's actions"
+                 fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, \
+                 hash.Error, re.Error, or <plugin>.Error for a plugin's actions"
                     .to_owned(),
             ),
             "Webhook_Request" => self.renamed(&old, known("service:webhook"), "Request"),
@@ -632,8 +632,9 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
     match package.path {
         "core" => Type::core(ty),
         "service:webhook" => Some(Type::WebhookRequest),
-        "core:time" => Some(Type::Time),
-        // fs, git, daemon, strconv, json and hash, whose one type is their error.
+        "core:time" if ty == "Time" => Some(Type::Time),
+        // fs, git, daemon, strconv, json, hash and re, whose one type is their error, and
+        // time's error.
         _ => Some(Type::Error(ErrorOf::Std(package.binds))),
     }
 }
@@ -848,6 +849,10 @@ mod tests {
         assert_eq!(
             type_of(package("core:time").unwrap(), "Time").map(|t| t.to_string()),
             Some("time.Time".into())
+        );
+        assert_eq!(
+            type_of(package("core:time").unwrap(), "Error").map(|t| t.to_string()),
+            Some("time.Error".into())
         );
         for (path, ty, shown) in [
             ("vendor:claude", "Agent", "claude.Agent"),

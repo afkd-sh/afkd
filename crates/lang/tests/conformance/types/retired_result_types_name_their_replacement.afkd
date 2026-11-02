@@ -3,7 +3,7 @@
 import "core"; import "core:fs"
 import "@test/kanban"
 
-keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, re.Error, or <plugin>.Error for a plugin's actions
+keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, hash.Error, re.Error, or <plugin>.Error for a plugin's actions
 ran :: proc(p: core.Process_Result) { }
 typo :: proc(e: fs.Eror) { } // error: unknown type "fs.Eror" // hint: fs's only type is fs.Error
 odd :: proc(w: kanban.Widget, e: kanban.Error?) { } // error: plugin kanban has no handle type "Widget" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent or kanban.Fast_Reply

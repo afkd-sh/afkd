@@ -126,24 +126,37 @@ pub(crate) struct Session {
     pub(crate) key: String,
 }
 
-/// A `time.Time` (§14.8): one reading of both clocks. `time.since` and the comparisons
-/// read the monotonic one, so a change to the system clock moves neither; the wall one
-/// is what `time.to_unix` and `#{…}` give.
+/// A `time.Time` (§14.8): a wall reading, and a monotonic one when the time was read off
+/// the clock by `time.now` or moved from such a time by `time.add`. `time.since` and the
+/// comparisons read the monotonic one when it is there, so a change to the system clock
+/// moves neither; the wall one is what `time.to_unix`, `time.format` and `#{…}` give.
 #[derive(Debug, Clone)]
 pub(crate) struct Time {
-    /// The monotonic reading.
-    pub(crate) mono: Instant,
+    /// The monotonic reading; `None` for a time `time.from_unix`, `time.today` or
+    /// `time.parse` made.
+    pub(crate) mono: Option<Instant>,
     /// Whole seconds since 1970-01-01 UTC.
     pub(crate) unix: i64,
     /// The wall reading as RFC 3339 in the daemon's zone, which `#{…}` inserts.
     pub(crate) text: String,
 }
 
-/// Two readings are `==` when they were taken at one monotonic instant, as the order
-/// reads them, so a list's `==` and `contains` agree with `<=` and `>=`.
+impl Time {
+    /// How this time orders against `other`: by their monotonic readings when both hold
+    /// one, else by their wall seconds.
+    pub(crate) fn moment_cmp(&self, other: &Self) -> Ordering {
+        match (self.mono, other.mono) {
+            (Some(mine), Some(theirs)) => mine.cmp(&theirs),
+            _ => self.unix.cmp(&other.unix),
+        }
+    }
+}
+
+/// Two times are `==` when they are one moment, as the order reads them, so a list's `==`
+/// and `contains` agree with `<=` and `>=`.
 impl PartialEq for Time {
     fn eq(&self, other: &Self) -> bool {
-        self.mono == other.mono
+        self.moment_cmp(other).is_eq()
     }
 }
 
@@ -301,12 +314,11 @@ pub(crate) fn unary(op: UnaryOp, operand: &Val) -> Result<Val, String> {
 }
 
 /// `lhs op rhs` at run time, `&&`, `||` and `??` aside: through the operator the
-/// constant evaluator applies when both sides are data, by their monotonic readings for
-/// two readings of the clock, and by value for `==` and `!=` over anything else (a
-/// definition, a result).
+/// constant evaluator applies when both sides are data, by [`Time::moment_cmp`] for two
+/// times, and by value for `==` and `!=` over anything else (a definition, a result).
 pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> {
     if let (Val::Time(l), Val::Time(r)) = (lhs, rhs) {
-        if let Some(holds) = ordered(op, l.mono.cmp(&r.mono)) {
+        if let Some(holds) = ordered(op, l.moment_cmp(r)) {
             return Ok(Val::Bool(holds));
         }
     }

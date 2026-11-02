@@ -1,7 +1,9 @@
 //! The wall-clock seams: [`WallClock`], the engine's only calendar time source for the
-//! schedules, and [`UnixClock`], the instant `time.now` reads. Both are satisfied in
-//! `afkd-system` and faked in tests, so the engine names no tz library and does no
-//! calendar rendering itself.
+//! schedules, and [`UnixClock`], the real-time clock and the system zone's calendar
+//! `core:time` reads. Both are satisfied in `afkd-system` and faked in tests, so the engine
+//! names no tz library and does no calendar rendering itself.
+
+use std::ops::RangeInclusive;
 
 /// A broken-down civil date-time in some named zone, as [`WallClock`] returns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,8 +86,12 @@ pub trait WallClock {
     fn civil_now(&self, tz: &str) -> CivilTime;
 }
 
-/// One reading of the real-time clock for `time.now`: whole seconds since the epoch, and
-/// the same second as RFC 3339 in the system zone.
+/// The whole seconds since the epoch a wall reading can hold, about the years -9999 to 9999:
+/// the range a [`UnixClock`]'s calendar reads.
+pub const UNIX_SECONDS: RangeInclusive<i64> = -377_705_023_201..=253_402_207_200;
+
+/// One reading of the real-time clock for `time.now`, or a second `core:time` made: whole
+/// seconds since the epoch, and the same second as RFC 3339 in the system zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnixTime {
     /// Whole seconds since 1970-01-01T00:00:00Z.
@@ -95,8 +101,30 @@ pub struct UnixTime {
     pub rfc3339: String,
 }
 
-/// A fakeable real-time clock, what `time.now` reads.
+/// A fakeable real-time clock, what `time.now` reads, and the system zone's calendar the
+/// other `core:time` calls read. Each `seconds` a method takes lies in [`UNIX_SECONDS`].
 pub trait UnixClock {
     /// The current instant.
     fn unix_now(&self) -> UnixTime;
+
+    /// The reading of second `seconds`.
+    fn at(&self, seconds: i64) -> UnixTime;
+
+    /// Second `seconds` written by the strftime `layout`, in the system zone; a `%` that
+    /// names no conversion is written as it is.
+    fn format(&self, seconds: i64, layout: &str) -> String;
+
+    /// The second `text` names when read by the strptime `layout`, in the system zone when
+    /// `text` gives no offset or zone of its own.
+    ///
+    /// # Errors
+    ///
+    /// Why `text` does not match `layout`, or names no date.
+    fn parse(&self, text: &str, layout: &str) -> Result<i64, String>;
+
+    /// The first second of the system zone's date at second `seconds`.
+    fn start_of_day(&self, seconds: i64) -> i64;
+
+    /// The system zone's day of the week at second `seconds`.
+    fn weekday(&self, seconds: i64) -> Weekday;
 }

@@ -791,7 +791,7 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
 
 ### 2.8 Core and agent types
 
-The runtime's own values have types in `import "core"`, a webhook's request in `import "service:webhook"`, a reading of the clock in `import "core:time"`, and each compiled-in agent kind's in its vendor package, `import "vendor:claude"` and `import "vendor:codex"`.
+The runtime's own values have types in `import "core"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "core:time"`, and each compiled-in agent kind's in its vendor package, `import "vendor:claude"` and `import "vendor:codex"`.
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -803,7 +803,7 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | `core.Queue` | none | a reference to a queue |
 | `core.Scope` | none | a withable, valid only directly after `with` (§4.12) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
-| `time.Time` | none | `time.now` (§14.8) |
+| `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
 | `claude.Agent`, `codex.Agent` | none | a reference to an agent of the kind |
 | `claude.Reply` | `value`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (§7.4) |
 | `codex.Reply` | `value`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
@@ -895,6 +895,7 @@ A call that can fail returns its failure as a value: its package's error type, `
 | `fs.Error` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, and `fs.read_file` beside its text |
 | `git.Error` | `message` | `git.is_merged`, beside its answer |
 | `daemon.Error` | `message`, `service` | every `daemon.*` call |
+| `time.Error` | `message` | `time.parse`, beside its time |
 | `strconv.Error` | `message` | `strconv.parse_int` and `strconv.parse_float`, beside the number |
 | `json.Error` | `message`, `path` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints`, beside the value |
 | `re.Error` | `message` | `re.match`, `re.find_all` and `re.replace`, beside their answer |
@@ -929,7 +930,7 @@ $ echo #{n}
 - `a condition is a bool, found kanban.Error?`. Hint: `compare it with nil: moved != nil`.
 - `cannot interpolate an fs.Error`. Hint: `interpolate one of its fields: #{err.<field>}`. Before the check it is `cannot interpolate an fs.Error?`, hint `err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }`.
 - `unknown type "fs.Eror"`. Hint: `fs's only type is fs.Error`.
-- `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, re.Error, or <plugin>.Error for a plugin's actions`.
+- `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, hash.Error, re.Error, or <plugin>.Error for a plugin's actions`.
 
 ### 2.10 Plugin handle types
 
@@ -1114,7 +1115,7 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 ### 3.3 Comparison
 
 - `==` and `!=` compare two values of one type: ints, floats, bools, strings, durations, values of one enum, lists and maps (item by item), structs (field by field), handles (the same item), readings of the clock (the same reading) and references to definitions (the same definition). `-0.0 == 0.0`, and `90m == 1h30m`.
-- `<`, `<=`, `>` and `>=` order ints, floats, durations, strings and `time.Time` values. Strings order byte-wise, and a reading of the clock orders by when it was read.
+- `<`, `<=`, `>` and `>=` order ints, floats, durations, strings and `time.Time` values. Strings order byte-wise, and times by when they are: by their monotonic readings when both hold one (§14.8).
 - Two values of different types never compare, an int and a float included: convert one.
 - A `T?` compares with `nil`, with a `T` and with another `T?`. `nil` equals only `nil`.
 - Some values never compare: proc values, a `core.Process_Result`, a `core.Run`, errors (only with `nil`), and a struct with such a field.
@@ -1814,7 +1815,7 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and a `json.Error?`, and the `re` calls their answer and a `re.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
+**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and a `json.Error?`, and the `re` calls their answer and a `re.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
 
 <!-- validate: steps -->
 ```afkd
@@ -3864,7 +3865,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error` | §14.4 |
 | `import "core:env"` | `env` | `env.get`, `env.vars` | §14.5 |
 | `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.get_capacity`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
-| `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.Time` | §14.8 |
+| `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Error` | §14.8 |
 | `import "core:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
 | `import "core:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.Error` | §14.10 |
 | `import "core:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
@@ -4245,7 +4246,7 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `core:git` | `git` | fetching, ancestry and worktrees | §14.4 |
 | `core:env` | `env` | the daemon's environment, and overlays for child processes | §14.5 |
 | `core:daemon` | `daemon` | the running daemon: its services, itself and its lanes | §14.6, §14.7 |
-| `core:time` | `time` | waiting | §14.8 |
+| `core:time` | `time` | the clock, waiting, and dates: formatting, parsing and arithmetic | §14.8 |
 | `core:strconv` | `strconv` | text to numbers | §14.9 |
 | `core:json` | `json` | values out of JSON text | §14.10 |
 | `core:io` | `io` | the terminal: reading a line, printing | §14.11 |
@@ -4529,14 +4530,44 @@ if reloaded != nil {
 | `time.now() -> time.Time` | reads the clock |
 | `time.since(t: time.Time) -> duration` | how long ago `t` was read |
 | `time.to_unix(t: time.Time) -> int` | the whole seconds from 1970-01-01T00:00:00 UTC to `t` |
+| `time.from_unix(seconds: int) -> time.Time` | the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC |
+| `time.today() -> time.Time` | the first second of today's date in the daemon's zone, its midnight |
+| `time.add(t: time.Time, d: duration) -> time.Time` | `t` moved by `d`, back when `d` is negative |
+| `time.weekday(t: time.Time) -> int` | `t`'s day of the week in the daemon's zone, Monday 1 to Sunday 7 |
+| `time.format(t: time.Time, layout: string) -> string` | `t` written by the strftime `layout` in the daemon's zone |
+| `time.parse(text: string, layout: string) -> (time.Time, time.Error?)` | the time `text` names when read by the strftime `layout`, and `nil`; or 1970-01-01T00:00:00 UTC and why it names none |
 
 - A stop of the service, or a drain of the daemon, wakes `time.sleep` at once, and that is not a fault: the code goes on with its next statement (§17.6).
-- `sleep` is not a prelude function. A bare `sleep(…)` is an error whose hint writes the call as `time.sleep(…)`, with its import when the file lacks one.
-- A `time.Time` is one reading of the clock. It has no literal and no fields, and it does not add or subtract, but it is held like any value: in a local, a parameter, a struct field, a list or a map, and as a `time.Time?` (§2.8).
-- A reading holds both a wall-clock reading and a monotonic one. `time.since` and the comparisons `==`, `!=`, `<`, `<=`, `>` and `>=` use the monotonic one, so a change to the system clock during a run moves neither, and two readings are `==` only when they are the same reading. `time.to_unix` and `#{t}` use the wall one.
-- `time.since` is rounded half up to the millisecond, as every measured duration is, and is never negative. It is a plain duration: `time.since(start) > 30m` and `30m - time.since(start)` need nothing more.
+- `sleep` is not a prelude function, and no other `time` function is either. A bare `sleep(…)` is an error whose hint writes the call as `time.sleep(…)`, with its import when the file lacks one.
+- A `time.Time` is a moment. It has no literal and no fields, and `+` and `-` do not apply to it: `time.add` moves it. It is held like any value: in a local, a parameter, a struct field, a list or a map, and as a `time.Time?` (§2.8).
+- **Two readings.** A time holds a wall-clock reading in whole seconds. One `time.now` read also holds a monotonic reading, and so does one `time.add` moved from such a time; `time.from_unix`, `time.today` and `time.parse` make a time without one. Two times that both hold a monotonic reading compare by it, under `==`, `!=`, `<`, `<=`, `>` and `>=`, so a change to the system clock during a run moves neither, and two readings of the clock are `==` only when they are the same reading. Any other two times compare by their wall seconds, so `time.from_unix(5) == time.from_unix(5)`. `time.to_unix`, `time.format`, `time.weekday` and `#{t}` use the wall reading.
+- `time.since` is rounded half up to the millisecond, as every measured duration is, and is never negative. It is a plain duration: `time.since(start) > 30m` and `30m - time.since(start)` need nothing more. For a time without a monotonic reading it is the whole seconds from it to the wall clock's now.
 - `#{t}` writes RFC 3339 in the daemon's local time zone with whole seconds, `2026-10-09T15:16:00+02:00`, and `+00:00` in UTC (§1.8).
-- None of the three can fail, and none opens a node in the run's tree (§17.7).
+- **The zone** of `time.format`, `time.today` and `time.weekday` is the daemon's local zone, which `TZ` sets, and so is `time.parse`'s when the text gives no offset or zone of its own.
+- **`time.add`** moves the wall reading by `d`'s whole seconds, rounded down, so `time.add(t, 1500ms)` moves `time.to_unix(t)` on by 1 and `time.add(t, -500ms)` back by 1. It moves a monotonic reading by `d` exactly. A day is `24h` of elapsed time, so on the day summer time starts or ends, `time.add(time.today(), 24h)` is 01:00 or 23:00.
+- **`time.today`** is the first second of today's date: its midnight, or, where a change of offset skips midnight, the first second after it.
+- **`time.weekday`** counts as ISO 8601 does: Monday is 1 and Sunday is 7.
+- **A layout** is strftime's, as `date +FORMAT` writes it, and every other character in it is written as it is. `%-d` and the like drop a number's padding. `%c`, `%x`, `%X` and `%r` are the POSIX locale's, `Fri Oct  9 15:16:05 2026`, and the names are English. The full set is that of the Rust crate `jiff`'s strftime. A `%` that names no conversion is written as it is: `time.format(t, "%Y %Ö")` is `2026 %Ö`. So `time.format` cannot fail. The common conversions, for Friday 2026-10-09 15:16:05 in a zone at `+02:00`:
+
+  | Conversion | Writes | Conversion | Writes |
+  | --- | --- | --- | --- |
+  | `%Y` | `2026` | `%H` | `15` |
+  | `%y` | `26` | `%I` | `03` |
+  | `%m` | `10` | `%p` | `PM` |
+  | `%d` | `09` | `%M` | `16` |
+  | `%e` | ` 9` | `%S` | `05` |
+  | `%j` | `282`, the day of the year | `%T` | `15:16:05` |
+  | `%F` | `2026-10-09` | `%s` | `1791551765` |
+  | `%a` | `Fri` | `%z` | `+0200` |
+  | `%A` | `Friday` | `%:z` | `+02:00` |
+  | `%b` | `Oct` | `%Z` | `CEST`, the zone's abbreviation |
+  | `%B` | `October` | `%Q` | `Europe/Oslo`, the zone's name |
+  | `%u` | `5`, as `time.weekday` gives | `%%` | `%` |
+
+- **`time.parse`** reads `text`, the whitespace around it trimmed, as strptime does, and the whole of it must match `layout`. The layout must give a date. A time of day left out is midnight, and fractions of a second are dropped. The text's place in time is the `%s` or the offset (`%z`, `%:z`) it gives, else the zone `%Q` reads, else the daemon's zone, where a local time a change of offset skips moves on by the gap and one it repeats is the earlier of the two.
+- **A parse's error** has one field, its `message`: `cannot read "<text>" as "<layout>": <why>`, the text as it was given and the layout each quoted as a string literal writes them, and `<why>` the parser's own reason, such as `strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12`. The time beside it is `time.from_unix(0)`. `time.parse` returns two values, so it stands only where several may: destructured, or under `_ =`. It has no one-value form, and `??` or `== nil` on it is an error whose hint destructures it (§4.13).
+- **The range** of a time is -377705023201 to 253402207200 seconds, about the years -9999 to 9999. `time.from_unix` outside it fails the run, and so does `time.add` moving a time out of it.
+- None of the calls opens a node in the run's tree (§17.7).
 
 <!-- validate: steps -->
 ```afkd
@@ -4565,16 +4596,54 @@ wait_for :: proc(path: string, tries := 10, ~pause := 30s) -> bool {
 }
 ```
 
+A release script stamps its build with the date and reads its last commit's:
+
+```afkd
+import "core:env"
+import "core:strconv"
+import "core:time"
+
+main :: proc(args: list[string]) {
+  now := time.now()
+  if time.weekday(now) >= 6 {
+    $ echo no releases at the weekend — 週末 ✓
+    return
+  }
+  stamp := time.format(now, "%y%m%d_%H%M")
+  $ mkdir -p builds/#{stamp}
+  last := $ git log -1 --format=%cd --date=format:%Y-%m-%dT%H:%M:%S%z
+  committed, err := time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z")
+  if err != nil { fail(err.message) }
+  if time.since(committed) > 168h {
+    $ echo the last commit is from #{time.format(committed, "%A %-d %B")}
+  }
+  epoch, _ := strconv.parse_int(env.get("SOURCE_DATE_EPOCH") ?? "0")
+  $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}
+  next := time.add(time.today(), 24h)
+  $ echo next build on #{time.format(next, "%A %F")}
+}
+```
+
 **Errors**
 
 - `sleep is time.sleep`. Hint: `write time.sleep(30s), and add import "core:time" at the top of the file`, or `write time.sleep(30s)` where the file imports it.
 - `time.sleep returns nothing, so it is a statement only` (§3.7).
-- `time.now takes 0 positional arguments`. Hint: `remove the extra argument`.
+- `time.now takes 0 positional arguments`, and `time.today` the same. Hint: `remove the extra argument`.
+- `missing argument layout of time.format`, for `time.format(t)`, and the same for each argument left out, such as `missing argument seconds of time.from_unix`.
 - `expected time.Time, found int`, for `time.since(5)`. Note: `parameter t of time.since takes a time.Time`.
+- `expected int, found string`, for `time.from_unix("1793379900")`. Note: `parameter seconds of time.from_unix takes an int`. Hint: `write 1793379900 without quotes`.
+- `expected duration, found int`, for `time.add(t, 5)`. Note: `parameter d of time.add takes a duration`.
+- `time.parse returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: t, err := time.parse(…)`.
+- `?? cannot read the error time.parse returns`. Hint: `destructure it and check the error: t, err := time.parse(…), then if err != nil { t = time.from_unix(0) }`, with the fallback the code wrote.
+- `== nil cannot read the error time.parse returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := time.parse(…), then if err != nil { … }`.
 - `time.Time has no field "year"`. Hint: `a field is read off a struct, a handle, a map or an afkd value`.
+- `time.Error has no field "path"`. Hint: `its fields are message`.
 - `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats, two durations, two strings or two lists`.
-- `std namespace time has no member "unix"`. Hint: `its members are sleep, now, since and to_unix`.
-- Fails the run: `time.sleep's duration cannot be negative`.
+- `std namespace time has no member "<name>"`. Hint: the member it is close to, `did you mean "from_unix"?` for `time.fromunix`, or else `its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and parse`, as for `time.unix` and `time.strftime`.
+- `time.format is a function`, for `time.format` read without a call. Hint: `call it: time.format(…)`.
+- `unknown name "today"`, for a bare `today()`. Hint: `did you mean "time.today()"?`.
+- `time is not imported in this file` (§12.5).
+- Fails the run: `time.sleep's duration cannot be negative`; `time.from_unix's seconds must be -377705023201 to 253402207200, not <n>`; and `time.add's result must be -377705023201 to 253402207200 seconds, not <n>`.
 
 ### 14.9 `strconv`
 
@@ -5238,7 +5307,7 @@ Each run records a tree of what it did, one node per:
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines.
-- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and `time.now`, `time.since` and `time.to_unix` open none either.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 
 ```text

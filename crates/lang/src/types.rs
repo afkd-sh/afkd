@@ -640,8 +640,8 @@ pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
 /// The fields of a `daemon.Error` (§5.4).
 pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
 
-/// The fields of a `git.Error`, a `strconv.Error`, a `re.Error`, a `core.Error`, a vendor's
-/// `claude.Error` and a plugin's `<leaf>.Error` (§5.4).
+/// The fields of a `git.Error`, a `time.Error`, a `strconv.Error`, a `re.Error`, a
+/// `core.Error`, a vendor's `claude.Error` and a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
 /// The fields of a `core.Run` (§14.7).
@@ -1033,6 +1033,7 @@ mod tests {
             ErrorOf::Std("fs"),
             ErrorOf::Std("git"),
             ErrorOf::Std("daemon"),
+            ErrorOf::Std("time"),
             ErrorOf::Std("strconv"),
             ErrorOf::Std("json"),
             ErrorOf::Std("hash"),
@@ -1048,6 +1049,7 @@ mod tests {
                 "fs.Error",
                 "git.Error",
                 "daemon.Error",
+                "time.Error",
                 "strconv.Error",
                 "json.Error",
                 "hash.Error",

@@ -1,0 +1,5 @@
+1793379900 true
+1793379907 true true 0
+129600 1793379905
+2026 %Ö 100%
+0 cannot read "2026-13-01" as "%F": strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12

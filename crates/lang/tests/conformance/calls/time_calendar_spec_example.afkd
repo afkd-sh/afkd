@@ -1,0 +1,25 @@
+// case: check
+// spec: 14.8, 3.7
+import "core:env"
+import "core:strconv"
+import "core:time"
+
+main :: proc(args: list[string]) {
+  now := time.now()
+  if time.weekday(now) >= 6 {
+    $ echo no releases at the weekend — 週末 ✓
+    return
+  }
+  stamp := time.format(now, "%y%m%d_%H%M")
+  $ mkdir -p builds/#{stamp}
+  last := $ git log -1 --format=%cd --date=format:%Y-%m-%dT%H:%M:%S%z
+  committed, err := time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z")
+  if err != nil { fail(err.message) }
+  if time.since(committed) > 168h {
+    $ echo the last commit is from #{time.format(committed, "%A %-d %B")}
+  }
+  epoch, _ := strconv.parse_int(env.get("SOURCE_DATE_EPOCH") ?? "0")
+  $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}
+  next := time.add(time.today(), 24h)
+  $ echo next build on #{time.format(next, "%A %F")}
+}

@@ -442,8 +442,9 @@ fn time_sleep_is_core_time() {
     assert_eq!(std_calls(aliased.path()), sleep);
 }
 
-/// A service that reads the clock with `core:time` beside a proc that takes a reading, the
-/// file's std imports `imports` and the package read off `ns`.
+/// A service that reads the clock and the calendar with `core:time` beside procs that take
+/// a time and a `time.Error?`, the file's std imports `imports` and the package read off
+/// `ns`.
 fn stopwatch(imports: &str, ns: &str) -> String {
     format!(
         r#"import "core"; import "service:manual"{imports}
@@ -452,12 +453,23 @@ later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
   return a < b
 }}
 
+why :: proc(err: {ns}.Error?) -> string {{
+  if err == nil {{ return "" }}
+  return err.message
+}}
+
 stopwatch :: service(manual) {{
   on_run proc(run: core.Run) {{
     start := {ns}.now()
     took := {ns}.since(start)
     unix := {ns}.to_unix(start)
-    $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, start)}}"
+    then := {ns}.from_unix(unix)
+    day := {ns}.today()
+    next := {ns}.add(day, 24h)
+    weekday := {ns}.weekday(next)
+    stamp := {ns}.format(then, "%y%m%d_%H%M — 日本 ✓")
+    read, err := {ns}.parse(stamp, "%y%m%d_%H%M — 日本 ✓")
+    $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, read)}} #{{weekday}} #{{why(err)}}"
   }}
 }}
 "#
@@ -466,13 +478,19 @@ stopwatch :: service(manual) {{
 
 #[test]
 fn time_reads_are_core_time() {
-    // `time.now`, `time.since`, `time.to_unix` and `time.Time` are `core:time`'s (§14.8),
-    // read off the name the file binds. Without the import they are an error:
+    // `time`'s calls, `time.Time` and `time.Error` are `core:time`'s (§14.8), read off the
+    // name the file binds. Without the import they are an error:
     // `packages/time_now_without_its_import`.
     let reads = [
         (Some("time"), "now"),
         (Some("time"), "since"),
         (Some("time"), "to_unix"),
+        (Some("time"), "from_unix"),
+        (Some("time"), "today"),
+        (Some("time"), "add"),
+        (Some("time"), "weekday"),
+        (Some("time"), "format"),
+        (Some("time"), "parse"),
     ];
     let imported = config_dir(&[("daemon.afkd", &stopwatch("; import \"core:time\"", "time"))]);
     assert_typecheck(imported.path(), &[], &[], "");
@@ -487,15 +505,16 @@ fn time_reads_are_core_time() {
 }
 
 /// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file`, §14.8's
-/// time-bounded loop, §14.10's loop over an API answer, §14.11's asking script, §14.12's
-/// script that checks for its program, §14.13's review that skips an unchanged diff and
-/// §14.14's script that reads its commits, as check cases: each case's body after its two
-/// header lines.
-const SPEC_EXAMPLES: [&str; 9] = [
+/// time-bounded loop and its dated stamp, §14.10's loop over an API answer, §14.11's asking
+/// script, §14.12's script that checks for its program, §14.13's review that skips an
+/// unchanged diff and §14.14's script that reads its commits, as check cases: each case's
+/// body after its two header lines.
+const SPEC_EXAMPLES: [&str; 10] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
     include_str!("conformance/calls/time_spec_example.afkd"),
+    include_str!("conformance/calls/time_calendar_spec_example.afkd"),
     include_str!("conformance/calls/io_spec_example.afkd"),
     include_str!("conformance/calls/io_print_spec_example.afkd"),
     include_str!("conformance/calls/os_spec_example.afkd"),

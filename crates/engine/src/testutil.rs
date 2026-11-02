@@ -909,6 +909,10 @@ impl WallClock for FakeWallClock {
 
 /// A scripted [`UnixClock`]: one [`UnixTime`] per `unix_now` call, the last repeating
 /// once the script runs dry. An empty script answers `2026-10-09T15:16:00+02:00`.
+///
+/// Its calendar knows no zone and is spelled so a test can see what reached it: second `s`
+/// reads as `@s`, `format` writes `<layout>@s`, `parse` reads the text as the seconds
+/// themselves, a day starts at a multiple of 86 400 and 1970-01-01 is a Thursday.
 #[derive(Debug)]
 pub struct FakeUnixClock {
     times: Mutex<VecDeque<UnixTime>>,
@@ -945,6 +949,31 @@ impl UnixClock for FakeUnixClock {
             }
             None => lock(&self.last).clone(),
         }
+    }
+
+    fn at(&self, seconds: i64) -> UnixTime {
+        UnixTime {
+            seconds,
+            rfc3339: format!("@{seconds}"),
+        }
+    }
+
+    fn format(&self, seconds: i64, layout: &str) -> String {
+        format!("{layout}@{seconds}")
+    }
+
+    fn parse(&self, text: &str, _layout: &str) -> Result<i64, String> {
+        text.parse().map_err(|_| format!("no digits in {text}"))
+    }
+
+    fn start_of_day(&self, seconds: i64) -> i64 {
+        seconds - seconds.rem_euclid(86_400)
+    }
+
+    fn weekday(&self, seconds: i64) -> Weekday {
+        // 1970-01-01 is a Thursday, Monday-first index 3.
+        let days = seconds.div_euclid(86_400) + 3;
+        Weekday::ALL[days.rem_euclid(7) as usize]
     }
 }
 

@@ -137,7 +137,7 @@ pub(crate) struct StdFn {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ErrorValue {
     /// Its package's error type, `nil` when the call worked: `fs.Error?`, `git.Error?`,
-    /// `strconv.Error?`, `json.Error?`, `re.Error?`.
+    /// `time.Error?`, `strconv.Error?`, `json.Error?`, `re.Error?`.
     error: StdTy,
     /// What a hint names the first value in a destructuring: `text`, `merged`, `n`.
     pub(crate) name: &'static str,
@@ -574,6 +574,55 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Int),
         "the whole seconds from 1970-01-01T00:00:00 UTC to `t`",
     ),
+    fun(
+        Some("time"),
+        "from_unix",
+        &[pos("seconds", StdTy::Int)],
+        Some(StdTy::Time),
+        "the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC",
+    ),
+    fun(
+        Some("time"),
+        "today",
+        &[],
+        Some(StdTy::Time),
+        "the first second of today's date in the daemon's zone, its midnight",
+    ),
+    fun(
+        Some("time"),
+        "add",
+        &[pos("t", StdTy::Time), pos("d", StdTy::Duration)],
+        Some(StdTy::Time),
+        "`t` moved by `d`, back when `d` is negative",
+    ),
+    fun(
+        Some("time"),
+        "weekday",
+        &[pos("t", StdTy::Time)],
+        Some(StdTy::Int),
+        "`t`'s day of the week in the daemon's zone, Monday 1 to Sunday 7",
+    ),
+    fun(
+        Some("time"),
+        "format",
+        &[pos("t", StdTy::Time), pos("layout", StdTy::Str)],
+        Some(StdTy::Str),
+        "`t` written by the strftime `layout` in the daemon's zone",
+    ),
+    StdFn {
+        error_value: Some(ErrorValue {
+            error: StdTy::Error("time"),
+            name: "t",
+        }),
+        ..fun(
+            Some("time"),
+            "parse",
+            &[pos("text", StdTy::Str), pos("layout", StdTy::Str)],
+            Some(StdTy::Time),
+            "the time `text` names when read by the strftime `layout`, and `nil`; or \
+             1970-01-01T00:00:00 UTC and why it names none",
+        )
+    },
     // §14.9
     StdFn {
         error_value: Some(PARSE_ERROR),
@@ -935,7 +984,21 @@ mod tests {
         assert_eq!(renamed("daemon", "reset_slots"), Some("reset_capacity"));
         assert!(lookup(Some("daemon"), "reset_slots").is_none());
         assert_eq!(members("env"), ["get", "vars"]);
-        assert_eq!(members("time"), ["sleep", "now", "since", "to_unix"]);
+        assert_eq!(
+            members("time"),
+            [
+                "sleep",
+                "now",
+                "since",
+                "to_unix",
+                "from_unix",
+                "today",
+                "add",
+                "weekday",
+                "format",
+                "parse"
+            ]
+        );
         assert!(lookup(None, "sleep").is_none());
         assert!(lookup(Some("time"), "unix").is_none());
         assert!(lookup(None, "now").is_none());
@@ -1017,6 +1080,7 @@ mod tests {
                 (Some("fs"), "read_file", "text"),
                 (Some("daemon"), "get_capacity", "capacity"),
                 (Some("git"), "is_merged", "merged"),
+                (Some("time"), "parse", "t"),
                 (Some("strconv"), "parse_int", "n"),
                 (Some("strconv"), "parse_float", "n"),
                 (Some("json"), "string", "value"),
@@ -1244,24 +1308,43 @@ mod tests {
 
     #[test]
     fn time_reads_take_and_give_a_time() {
-        let now = lookup(Some("time"), "now").unwrap();
-        assert!(now.error_value.is_none());
-        let now = now.signature();
-        assert!(now.params.is_empty());
-        assert_eq!(now.rets, [Type::Time]);
-        for (name, ret) in [("since", Type::Duration), ("to_unix", Type::Int)] {
+        let param = |name, ty| (name, Some(ty), false, Presence::Required);
+        let t = param("t", &Type::Time);
+        let layout = param("layout", &Type::String);
+        let time_error = Type::optional(Type::Error(ErrorOf::Std("time")));
+        for (name, params, rets) in [
+            ("now", &[][..], &[Type::Time][..]),
+            ("since", &[t][..], &[Type::Duration][..]),
+            ("to_unix", &[t][..], &[Type::Int][..]),
+            (
+                "from_unix",
+                &[param("seconds", &Type::Int)][..],
+                &[Type::Time][..],
+            ),
+            ("today", &[][..], &[Type::Time][..]),
+            (
+                "add",
+                &[t, param("d", &Type::Duration)][..],
+                &[Type::Time][..],
+            ),
+            ("weekday", &[t][..], &[Type::Int][..]),
+            ("format", &[t, layout][..], &[Type::String][..]),
+            (
+                "parse",
+                &[param("text", &Type::String), layout][..],
+                &[Type::Time, time_error.clone()][..],
+            ),
+        ] {
             let read = lookup(Some("time"), name).unwrap();
-            assert!(read.error_value.is_none(), "{name}");
-            let sig = read.signature();
-            assert_eq!(sig.rets, [ret], "{name}");
-            let [t] = sig.params.as_slice() else {
-                panic!("time.{name} takes one parameter: {:?}", sig.params)
-            };
             assert_eq!(
-                shape(t),
-                ("t", Some(&Type::Time), false, Presence::Required),
+                read.error_value.map(|e| e.name),
+                (name == "parse").then_some("t"),
                 "time.{name}"
             );
+            let sig = read.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "time.{name}");
+            assert_eq!(sig.rets, rets, "time.{name}");
         }
     }
 

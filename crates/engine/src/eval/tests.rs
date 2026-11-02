@@ -4976,6 +4976,154 @@ fn time_readings_compare_and_measure_on_the_monotonic_clock() {
 }
 
 #[test]
+fn time_calendar_calls_go_through_the_unix_seam() {
+    // The fake calendar spells what reached it: second `s` reads `@s`, a format is
+    // `<layout>@s`, a day starts at a multiple of 86 400 and 1970-01-01 is a Thursday. Its
+    // now is 1 791 551 760, a Friday, whose day starts at 1 791 504 000.
+    let h = Harness::new(
+        r#"t := time.from_unix(5)
+$ echo #{t} #{time.to_unix(t)} #{time.format(t, "%A %-d — 日本 ✓")} #{time.format(t, "")}
+$ echo #{time.weekday(t)} #{time.weekday(time.from_unix(-1))} #{time.weekday(time.now())}
+d := time.today()
+$ echo #{d} #{time.to_unix(d)} #{time.format(d, "%F")}"#,
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '@5' '5' '%A %-d — 日本 ✓@5' '@5'",
+            "echo '4' '3' '5'",
+            "echo '@1791504000' '1791504000' '%F@1791504000'",
+        ]
+    );
+    let kinds: Vec<NodeKind> = h.opened().into_iter().map(|(.., kind, _)| kind).collect();
+    assert_eq!(kinds, [NodeKind::Cmd; 3], "a time call opens no node");
+}
+
+/// A proc showing what `time.parse` gives: its time, or its seconds and its error's
+/// `message`.
+const SHOW_PARSE: &str = r##"
+show_parse :: proc(text: string, layout: string) -> string {
+  t, err := time.parse(text, layout)
+  if err != nil { return "#{time.to_unix(t)}: #{err.message}" }
+  return "#{t}"
+}
+"##;
+
+#[test]
+fn time_parse_hands_back_a_time_or_the_epoch_and_why() {
+    // The fake reads a text as its seconds. The text reaches it trimmed, and the error quotes
+    // it as it was given, a newline inside it escaped.
+    let h = Harness::new(
+        r#"$ echo #{show_parse(" 42\n", "%s")} #{show_parse("-7", "%s")}
+$ echo #{show_parse("soon ✓", "%s")}
+$ echo #{show_parse(" 4\n2 ", "%F %H:%M")}"#,
+        SHOW_PARSE,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '@42' '@-7'",
+            "echo '0: cannot read \"soon ✓\" as \"%s\": no digits in soon ✓'",
+            "echo '0: cannot read \" 4\\n2 \" as \"%F %H:%M\": no digits in 4\n2'",
+        ]
+    );
+}
+
+#[test]
+fn time_add_moves_both_readings() {
+    // The wall reading moves by `d`'s whole seconds, rounded down, and the monotonic one by
+    // `d` exactly, so `since` and the order read the exact move. The clock stands still.
+    let mut h = Harness::new(
+        r"now := time.now()
+later := time.add(now, 1500ms)
+earlier := time.add(now, -500ms)
+$ echo #{time.to_unix(later) - time.to_unix(now)} #{time.to_unix(earlier) - time.to_unix(now)} #{later}
+$ echo #{later > now} #{earlier < now} #{time.add(now, 0s) == now} #{time.add(later, -1500ms) == now}
+$ echo #{time.since(time.add(now, -2s))} #{time.since(time.add(now, -1ms))} #{time.since(later)}
+epoch := time.from_unix(0)
+$ echo #{time.to_unix(time.add(epoch, 24h))} #{time.add(epoch, -1ms)} #{time.add(epoch, 999ms)}",
+        "",
+    );
+    h.clock = SteppingClock::new([], Duration::ZERO);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '1' '-1' '@1791551761'",
+            "echo 'true' 'true' 'true' 'true'",
+            "echo '2s' '1ms' '0ms'",
+            "echo '86400' '@-1' '@0'",
+        ]
+    );
+}
+
+#[test]
+fn time_moments_without_a_monotonic_reading_compare_by_the_wall() {
+    // A time made from seconds holds no monotonic reading, so it compares, and `since`
+    // measures it, by its wall seconds; the fake's now is 1 791 551 760.
+    let mut h = Harness::new(
+        r"a := time.from_unix(5)
+b := time.from_unix(5)
+now := time.now()
+$ echo #{a == b} #{a != b} #{a <= b} #{a < b} #{[a] == [b]} #{contains([a], b)}
+$ echo #{a < now} #{now > a} #{time.from_unix(1791551760) == now} #{time.add(a, 1s) > b}
+$ echo #{time.since(time.from_unix(1791551700))} #{time.since(time.from_unix(1791551820))} #{time.since(time.today())}",
+        "",
+    );
+    h.clock = SteppingClock::new([], Duration::from_secs(1));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'true' 'false' 'true' 'false' 'true' 'true'",
+            "echo 'true' 'true' 'true' 'true'",
+            "echo '1m' '0ms' '13h16m'",
+        ]
+    );
+}
+
+#[test]
+fn time_from_unix_and_add_fault_outside_the_range() {
+    // Each end of the range is a time; a second past either fails the run.
+    let range = "-377705023201 to 253402207200";
+    for (line, message) in [
+        (
+            "$ echo #{time.from_unix(253402207201)}",
+            format!("time.from_unix's seconds must be {range}, not 253402207201"),
+        ),
+        (
+            "$ echo #{time.from_unix(-377705023202)}",
+            format!("time.from_unix's seconds must be {range}, not -377705023202"),
+        ),
+        (
+            "$ echo #{time.add(time.from_unix(253402207200), 1s)}",
+            format!("time.add's result must be {range} seconds, not 253402207201"),
+        ),
+        (
+            "$ echo #{time.add(time.from_unix(-377705023201), -1ms)}",
+            format!("time.add's result must be {range} seconds, not -377705023202"),
+        ),
+        (
+            "$ echo #{time.add(time.from_unix(0), 9223372036854775807ms)}",
+            format!("time.add's result must be {range} seconds, not 9223372036854775"),
+        ),
+    ] {
+        let h = Harness::new(line, "");
+        assert_eq!(h.run(), h.fault("time.", &message), "{line}");
+        assert!(h.commands.seen().is_empty(), "{line}");
+    }
+    let h = Harness::new(
+        "$ echo #{time.from_unix(253402207200)} #{time.add(time.from_unix(-377705023201), 999ms)}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '@253402207200' '@-377705023201'"]);
+}
+
+#[test]
 fn os_reads_the_platform_the_host_and_which_through_the_host() {
     // The platform is afkd's build target; the name and the programs are the host seam's,
     // and an empty name or one holding a `/` is `nil` before the host is asked.
