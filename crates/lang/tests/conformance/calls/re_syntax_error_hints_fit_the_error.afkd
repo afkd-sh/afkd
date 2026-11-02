@@ -1,0 +1,17 @@
+// case: fail
+// spec: 14.14
+// A pattern's syntax error carries the hint its own fix needs: a character read as syntax is
+// escaped, an unknown flag is one of the flags the syntax knows, a group name keeps to its
+// letters and is not repeated, a count range runs low to high, and an unknown escape is a
+// backslash written twice or an escape the syntax knows.
+import "core:re"
+
+scan :: proc(text: string) -> string {
+  a, _ := re.match("(ab", text) // error: invalid pattern "(ab" at character 1: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
+  b, _ := re.match("(?z)x", text) // error: invalid pattern "(?z)x" at character 3: unrecognized flag // hint: the flags are i, m, s, x, R, U and u: "(?i)" ignores case
+  c, _ := re.match("(?P<1x>a)", text) // error: invalid pattern "(?P<1x>a)" at character 5: invalid capture group character // hint: a group name is a letter or _, then any letters, digits, _, ., [ and ]: "(?P<x1>a)"
+  d, _ := re.match("(?P<n>a)(?P<n>b)", text) // error: invalid pattern "(?P<n>a)(?P<n>b)" at character 13: duplicate capture group name // hint: give each group a name of its own: "(?P<n>a)(?P<m>b)"
+  e, _ := re.match("x{2,1}", text) // error: invalid pattern "x{2,1}" at character 2: invalid repetition count range, the start must be <= the end // hint: write the smaller count first: "x{1,2}"
+  f, _ := re.match("\\q", text) // error: invalid pattern "\q" at character 1: unrecognized escape sequence // hint: write a backslash as "\\\\" to match it, or use an escape the syntax knows, such as "\\d" for a digit
+  return "#{a} #{b} #{c} #{d} #{e} #{f}"
+}

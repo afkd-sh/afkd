@@ -29,14 +29,34 @@ pub struct PatternError {
 /// What a refused pattern got wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatternErrorKind {
-    /// Its syntax does not parse.
-    Syntax,
+    /// Its syntax does not parse; the fault names the mistake as far as its fix differs.
+    Syntax(SyntaxFault),
     /// It asks for a backreference or look-around, which a linear-time engine cannot run.
     Unsupported,
     /// It parses, but names what does not exist, such as an unknown Unicode class.
     Meaning,
     /// It compiles past [`SIZE_LIMIT`].
     TooBig,
+}
+
+/// The mistake a pattern that does not parse made, as far as its fix differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntaxFault {
+    /// A character is read as syntax: an unclosed or unopened group or class, a `{` left open,
+    /// or a repetition with nothing to repeat.
+    Unescaped,
+    /// A flag the syntax does not know, such as the `z` of `(?z)`.
+    Flag,
+    /// A group name that is empty or holds a character a name cannot.
+    GroupName,
+    /// A group name two groups share.
+    GroupNameDuplicate,
+    /// A counted repetition whose range runs high to low, such as `{2,1}`.
+    CountRange,
+    /// An escape the syntax does not know, such as `\q`.
+    Escape,
+    /// Any other mistake, whose message names it.
+    Other,
 }
 
 impl PatternError {
@@ -97,7 +117,7 @@ pub fn compile(pattern: &str) -> Result<Regex, PatternError> {
             // The parse and the translation above have passed, so this is not reached.
             other => PatternError {
                 message: other.to_string(),
-                kind: PatternErrorKind::Syntax,
+                kind: PatternErrorKind::Syntax(SyntaxFault::Other),
             },
         })
 }
@@ -121,10 +141,27 @@ fn parse(pattern: &str) -> Result<Ast, PatternError> {
             ast::ErrorKind::UnsupportedBackreference | ast::ErrorKind::UnsupportedLookAround => {
                 PatternErrorKind::Unsupported
             }
-            _ => PatternErrorKind::Syntax,
+            other => PatternErrorKind::Syntax(syntax_fault(other)),
         };
         PatternError::at(pattern, err.span().start.offset, err.kind(), kind)
     })
+}
+
+/// The mistake a syntax error of `kind` is, as far as its fix differs.
+fn syntax_fault(kind: &ast::ErrorKind) -> SyntaxFault {
+    match kind {
+        ast::ErrorKind::GroupUnclosed
+        | ast::ErrorKind::GroupUnopened
+        | ast::ErrorKind::ClassUnclosed
+        | ast::ErrorKind::RepetitionMissing
+        | ast::ErrorKind::RepetitionCountUnclosed => SyntaxFault::Unescaped,
+        ast::ErrorKind::FlagUnrecognized => SyntaxFault::Flag,
+        ast::ErrorKind::GroupNameInvalid | ast::ErrorKind::GroupNameEmpty => SyntaxFault::GroupName,
+        ast::ErrorKind::GroupNameDuplicate { .. } => SyntaxFault::GroupNameDuplicate,
+        ast::ErrorKind::RepetitionCountInvalid => SyntaxFault::CountRange,
+        ast::ErrorKind::EscapeUnrecognized => SyntaxFault::Escape,
+        _ => SyntaxFault::Other,
+    }
 }
 
 #[cfg(test)]
@@ -140,8 +177,36 @@ mod tests {
             err.message,
             "invalid pattern \"日本(語\" at character 3: unclosed group"
         );
-        assert_eq!(err.kind, PatternErrorKind::Syntax);
+        assert_eq!(err.kind, PatternErrorKind::Syntax(SyntaxFault::Unescaped));
         assert_eq!(err.to_string(), err.message);
+    }
+
+    #[test]
+    fn a_syntax_error_names_the_fault_its_fix_depends_on() {
+        let cases = [
+            ("(ab", SyntaxFault::Unescaped),
+            ("a)", SyntaxFault::Unescaped),
+            ("[a", SyntaxFault::Unescaped),
+            ("*a", SyntaxFault::Unescaped),
+            ("x{2", SyntaxFault::Unescaped),
+            ("(?z)x", SyntaxFault::Flag),
+            ("(?P<1x>a)", SyntaxFault::GroupName),
+            ("(?P<>a)", SyntaxFault::GroupName),
+            ("(?P<n>a)(?P<n>b)", SyntaxFault::GroupNameDuplicate),
+            ("x{2,1}", SyntaxFault::CountRange),
+            (r"\q", SyntaxFault::Escape),
+            ("(?ii)x", SyntaxFault::Other),
+            ("x{,3}", SyntaxFault::Other),
+            (r"\p{", SyntaxFault::Other),
+            ("[z-a]", SyntaxFault::Other),
+        ];
+        for (pattern, fault) in cases {
+            assert_eq!(
+                compile(pattern).unwrap_err().kind,
+                PatternErrorKind::Syntax(fault),
+                "{pattern}"
+            );
+        }
     }
 
     #[test]

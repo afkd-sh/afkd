@@ -27,7 +27,7 @@ use crate::package::{
     is_main, settle, FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program, MAIN,
 };
 use crate::parser::{self, MAX_DEPTH};
-use crate::re::{self, PatternErrorKind};
+use crate::re::{self, PatternErrorKind, SyntaxFault};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, reads, slot_identity, std_member_hint,
@@ -5691,27 +5691,21 @@ impl<'a> Checker<'a> {
         let Some(err) = lit.plain().and_then(|text| re::load_check(&text).err()) else {
             return;
         };
+        let hint = match err.kind {
+            PatternErrorKind::Syntax(fault) => syntax_hint(fault),
+            PatternErrorKind::Unsupported => Some(
+                "re runs in linear time and has no backreferences or look-around: match the \
+                 parts separately and compare them in code",
+            ),
+            PatternErrorKind::TooBig => Some(
+                "a counted repetition compiles to a copy per count: repeat less, or match in \
+                 steps",
+            ),
+            PatternErrorKind::Meaning => None,
+        };
         let mut diag = Diagnostic::error(pattern.span, err.message);
-        match err.kind {
-            PatternErrorKind::Syntax => {
-                diag = diag.hint(
-                    "escape a character the pattern reads as syntax to match it as itself: \
-                     \"\\\\(\" matches (",
-                );
-            }
-            PatternErrorKind::Unsupported => {
-                diag = diag.hint(
-                    "re runs in linear time and has no backreferences or look-around: match \
-                     the parts separately and compare them in code",
-                );
-            }
-            PatternErrorKind::TooBig => {
-                diag = diag.hint(
-                    "a counted repetition compiles to a copy per count: repeat less, or match \
-                     in steps",
-                );
-            }
-            PatternErrorKind::Meaning => {}
+        if let Some(hint) = hint {
+            diag = diag.hint(hint);
         }
         self.push(sc.file, diag);
     }
@@ -6024,6 +6018,31 @@ fn narrowing_field(ty: &Type, field: &str) -> Option<&'static str> {
         "error" if failure_field(ty) => Some("error"),
         "value" if matches!(ty, Type::Reply(..)) => Some("value"),
         _ => None,
+    }
+}
+
+/// The hint for a pattern whose syntax does not parse with `fault` (§14.14), or none where the
+/// message already names the fault and no one short fix holds for its every cause.
+fn syntax_hint(fault: SyntaxFault) -> Option<&'static str> {
+    match fault {
+        SyntaxFault::Unescaped => Some(
+            "escape a character the pattern reads as syntax to match it as itself: \"\\\\(\" \
+             matches (",
+        ),
+        SyntaxFault::Flag => Some("the flags are i, m, s, x, R, U and u: \"(?i)\" ignores case"),
+        SyntaxFault::GroupName => Some(
+            "a group name is a letter or _, then any letters, digits, _, ., [ and ]: \
+             \"(?P<x1>a)\"",
+        ),
+        SyntaxFault::GroupNameDuplicate => {
+            Some("give each group a name of its own: \"(?P<n>a)(?P<m>b)\"")
+        }
+        SyntaxFault::CountRange => Some("write the smaller count first: \"x{1,2}\""),
+        SyntaxFault::Escape => Some(
+            "write a backslash as \"\\\\\\\\\" to match it, or use an escape the syntax knows, \
+             such as \"\\\\d\" for a digit",
+        ),
+        SyntaxFault::Other => None,
     }
 }
 

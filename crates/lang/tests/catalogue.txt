@@ -1680,6 +1680,10 @@ daemon.afkd:4:27: error: invalid pattern "(\w+) \1" at character 7: backreferenc
 daemon.afkd:4:26: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
   matched, _ := re.match("\\p{Klingon}", text)
                          ^^^^^^^^^^^^^^
+== check/pattern_flag_repeated ==
+daemon.afkd:4:26: error: invalid pattern "(?ii)x" at character 4: duplicate flag
+  matched, _ := re.match("(?ii)x", text)
+                         ^^^^^^^^
 == check/pattern_too_big ==
 daemon.afkd:4:29: error: the pattern compiles past the 10 MiB size limit
   replaced, _ := re.replace("\\w{1000}{1000}", text, "—")

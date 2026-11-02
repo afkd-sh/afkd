@@ -1916,6 +1916,12 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message names the class and where it stands"),
         main_case(
+            "check/pattern_flag_repeated",
+            "duplicate flag",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  matched, _ := re.match(\"(?ii)x\", text)\n  return matched\n}\n",
+        )
+        .bare("the message names the repeated flag"),
+        main_case(
             "check/pattern_too_big",
             "the pattern compiles past the 10 MiB size limit",
             "import \"core:re\"\n\ngo :: proc(text: string) -> string {\n  replaced, _ := re.replace(\"\\\\w{1000}{1000}\", text, \"—\")\n  return replaced\n}\n",
