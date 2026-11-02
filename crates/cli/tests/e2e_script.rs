@@ -1334,6 +1334,181 @@ main :: proc(args: list[string]) {
     );
 }
 
+/// The lines of `stdout` a script marked as its own with `» `, the marker dropped: a captured
+/// git call's output streams to the same stdout, as a captured `sh`'s does.
+fn marked(stdout: &[u8]) -> Vec<String> {
+    text(stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("» "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn git_calls_build_commit_and_push_through_a_script() {
+    // Against a real bare upstream: a clone, then a second one into the same dir refused with
+    // git's message; then, inside the clone, a build with no `$ git`. It reads the branch and a
+    // clean tree, writes files whose names hold wide glyphs, a quote and a line break, adds and
+    // commits them, reads the commit and the paths it changed, each as it was named, pushes,
+    // finds nothing to commit, rebases onto a branch, has a conflicting rebase aborted,
+    // detaches and comes back, resets hard, and reads a revision that is not there.
+    let place = Place::new();
+    let up = place.files.path().join("up — 日本.git");
+    git_in(
+        place.files.path(),
+        &["init", "-q", "--bare", "-b", "main", up.to_str().unwrap()],
+    );
+    let seed = place.files.path().join("seed");
+    git_in(
+        place.files.path(),
+        &["clone", "-q", up.to_str().unwrap(), "seed"],
+    );
+    std::fs::write(seed.join("README.md"), "# afkd\n").unwrap();
+    git_in(&seed, &["add", "README.md"]);
+    git_in(&seed, &["commit", "-q", "-m", "init"]);
+    git_in(&seed, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    git_in(&seed, &["checkout", "-q", "-b", "feat/日本"]);
+    std::fs::write(seed.join("feat — 日本.md"), "機能\n").unwrap();
+    git_in(&seed, &["add", "."]);
+    git_in(&seed, &["commit", "-q", "-m", "feat: 日本"]);
+    git_in(&seed, &["push", "-q", "origin", "feat/日本"]);
+    git_in(&seed, &["checkout", "-q", "-b", "conflict", "main"]);
+    std::fs::write(seed.join("notes — メモ.md"), "another text\n").unwrap();
+    git_in(&seed, &["add", "."]);
+    git_in(&seed, &["commit", "-q", "-m", "conflict"]);
+    git_in(&seed, &["push", "-q", "origin", "conflict"]);
+    let feat = git_in(&up, &["rev-parse", "feat/日本"]).trim().to_owned();
+
+    let clone = place.write(
+        "clone — 日本.afkd",
+        r#"import "core:git"
+import "core:io"
+
+main :: proc(args: list[string]) {
+  first := git.clone(args[0], "work — 日本")
+  io.println("» first #{first == nil}")
+  again := git.clone(args[0], "work — 日本")
+  if again != nil { io.println("» again #{again.message}") }
+}
+"#,
+    );
+    let out = place.run(&[clone.to_str().unwrap(), up.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let lines = marked(&out.stdout);
+    assert_eq!(lines[0], "first true", "stdout=\n{}", text(&out.stdout));
+    assert!(
+        lines[1].starts_with("again exit status 128: fatal: ") && lines[1].contains("work — 日本"),
+        "stdout=\n{}",
+        text(&out.stdout)
+    );
+    assert_eq!(lines.len(), 2, "stdout=\n{}", text(&out.stdout));
+
+    let work = place.files.path().join("work — 日本");
+    git_in(&work, &["config", "user.name", "t"]);
+    git_in(&work, &["config", "user.email", "t@t.example"]);
+    let build = place.write(
+        "build — 日本.afkd",
+        r#"import "core:fs"
+import "core:git"
+import "core:io"
+import "core:re"
+
+main :: proc(args: list[string]) {
+  on, _ := git.current_branch()
+  clean, _ := git.is_clean()
+  io.println("» on #{on ?? "detached"} #{clean}")
+  for name in [ "notes — メモ.md", "it's \"quoted\".md", "two\nlines.md" ] {
+    wrote := fs.write_file(name, "日本 ✓\n")
+    if wrote != nil { fail(wrote.message) }
+  }
+  dirty, _ := git.is_clean()
+  staged := git.add([ "." ])
+  done := git.commit("docs: 日本 ✓\n\nit's \"quoted\"")
+  io.println("» commit #{dirty} #{staged == nil} #{done == nil}")
+  sha, _ := git.rev_parse("HEAD")
+  io.println("» sha #{sha}")
+  files, _ := git.changed_files("HEAD~1")
+  for f in files {
+    shown, _ := re.replace("\n", f, "⏎")
+    io.println("» file <#{shown}>")
+  }
+  pushed := git.push("origin", "HEAD:refs/heads/main")
+  io.println("» pushed #{pushed == nil}")
+  nothing := git.commit("again")
+  if nothing != nil { io.println("» nothing #{nothing.message}") }
+  rebased := git.rebase("origin/feat/日本")
+  io.println("» rebased #{rebased == nil}")
+  stopped := git.rebase("origin/conflict")
+  after, _ := git.is_clean()
+  still, _ := git.current_branch()
+  if stopped != nil { io.println("» stopped #{after} #{still ?? "detached"}") }
+  moved := git.checkout("HEAD~1")
+  detached, err := git.current_branch()
+  io.println("» detached #{moved == nil} #{detached ?? "nil"} #{err == nil}")
+  back := git.checkout("main")
+  reset := git.reset("HEAD~1", hard=true)
+  parent, _ := git.rev_parse("HEAD")
+  io.println("» reset #{back == nil} #{reset == nil} #{parent}")
+  none, bad := git.rev_parse("nope")
+  if bad != nil { io.println("» nope <#{none}> #{bad.message}") }
+}
+"#,
+    );
+    let out = place
+        .command(&work, &[build.to_str().unwrap()], &[])
+        .output()
+        .expect("run the build script");
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let lines = marked(&out.stdout);
+    let pushed = git_in(&up, &["rev-parse", "main"]).trim().to_owned();
+    let nothing = lines
+        .iter()
+        .position(|line| line.starts_with("nothing "))
+        .unwrap_or_else(|| panic!("no nothing line in\n{stdout}"));
+    assert_eq!(
+        lines[..nothing],
+        [
+            "on main true".to_owned(),
+            "commit false true true".to_owned(),
+            format!("sha {pushed}"),
+            "file <it's \"quoted\".md>".to_owned(),
+            "file <notes — メモ.md>".to_owned(),
+            "file <two⏎lines.md>".to_owned(),
+            "pushed true".to_owned(),
+        ],
+        "stdout=\n{stdout}"
+    );
+    assert!(
+        lines[nothing].starts_with("nothing exit status 1: On branch main")
+            && stdout.contains("nothing to commit, working tree clean\n"),
+        "stdout=\n{stdout}"
+    );
+    let rest: Vec<&str> = lines[nothing + 1..].iter().map(String::as_str).collect();
+    assert_eq!(
+        rest[..4],
+        [
+            "rebased true",
+            "stopped true main",
+            "detached true nil true",
+            &format!("reset true true {feat}"),
+        ],
+        "stdout=\n{stdout}"
+    );
+    assert!(
+        rest[4].starts_with("nope <> exit status 128: fatal: "),
+        "stdout=\n{stdout}"
+    );
+    assert_eq!(rest.len(), 5, "stdout=\n{stdout}");
+    // The aborted rebase left none in progress, and the hard reset left the tree clean.
+    assert!(!work.join(".git/rebase-merge").exists());
+    assert_eq!(git_in(&work, &["status", "--porcelain"]), "");
+    assert_eq!(
+        git_in(&work, &["symbolic-ref", "HEAD"]),
+        "refs/heads/main\n"
+    );
+}
+
 #[test]
 fn os_reads_the_platform_the_host_and_the_path() {
     // `os.which` searches the `PATH` a `$` line would: afkd's own, then an `env.vars`

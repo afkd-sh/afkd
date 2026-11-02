@@ -1,0 +1,38 @@
+// case: check
+// spec: 14.5, 5.4
+// The reads hand back their value and a `git.Error?`, taken destructured, half-dropped with
+// `_` or dropped whole with `_ =`; the writes return the `git.Error?` alone, which a typed
+// local holds like any package's error (§5.4).
+import "core:git"
+
+ship :: proc(branch: string, notes: list[string]) -> string {
+  sha, err := git.rev_parse("origin/#{branch}^{commit}")
+  if err != nil { fail("cannot resolve origin/#{branch}: #{err.message}") }
+  on, lost := git.current_branch()
+  if lost != nil { fail("cannot tell the branch: #{lost.message}") }
+  if on == nil { fail("HEAD is detached at #{sha}") }
+  clean, _ := git.is_clean()
+  _, broken := git.changed_files("origin/main")
+  _ = git.changed_files("v1.0", to="feat/日本 it's")
+  files, _ := git.changed_files("HEAD~1", to="HEAD")
+  last: git.Error? = broken
+  if last != nil { return "" }
+  failed: git.Error? = git.checkout("feat/日本 — \"ünï\" it's")
+  if failed != nil { fail(failed.message) }
+  if git.reset("origin/#{branch}", hard=true) != nil { return "" }
+  _ = git.reset("HEAD~1")
+  stopped := git.rebase("origin/main")
+  if stopped != nil { fail("the rebase stopped, and was aborted: #{stopped.message}") }
+  if !clean {
+    staged := git.add([ "a — 日本.md", "." ] + notes)
+    if staged != nil { fail(staged.message) }
+    nothing := git.commit("docs: 日本 ✓\n\nit's \"quoted\"")
+    if nothing != nil { fail(nothing.message) }
+  }
+  pushed := git.push("origin", "HEAD:refs/heads/#{on}", force=true)
+  if pushed != nil { fail(pushed.message) }
+  _ = git.push("origin", "HEAD")
+  cloned := git.clone("https://example.com/afkd.git", "work — 日本")
+  if cloned != nil { fail(cloned.message) }
+  return "#{sha} #{len(files)}"
+}

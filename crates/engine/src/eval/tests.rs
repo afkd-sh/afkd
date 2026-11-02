@@ -2368,6 +2368,8 @@ _ = sh([ "make", "lint — 日本" ])
 _ = $ make check
 _ = git.fetch("origin", "master")
 merged, _ := git.is_merged("HEAD", into="master")
+_ = git.push("origin", "HEAD:refs/heads/main")
+files, _ := git.changed_files("origin/main")
 _ = sh("cargo build", timeout=1h)
 _ = sh([ "cargo", "test" ], timeout=1m)
 _ = sh("./serve --port 8080", detached=true)
@@ -2386,6 +2388,8 @@ $ cargo build --release"#,
     assert_eq!(
         timeouts,
         [
+            ten,
+            ten,
             ten,
             ten,
             ten,
@@ -4308,6 +4312,243 @@ fn git_calls_run_their_command_line_and_read_its_end() {
             "git merge-base --is-ancestor 'nope' 'main'",
         ]
     );
+}
+
+/// What a git command that ended with `end` wrote to stdout and stderr.
+fn git_said(end: ShellEnd, stdout: &str, stderr: &str) -> ShellOutcome {
+    ShellOutcome {
+        end,
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+        ..ShellOutcome::ok()
+    }
+}
+
+/// The git reads run their command lines (each argument quoted, a revision after
+/// `--end-of-options`, bounded at 10m, in the run's directory) as `Cmd` nodes, and read
+/// their answers from git's stdout: the trimmed hash, the branch without `refs/heads/` and
+/// `nil` on a detached head, whether `status --porcelain` listed nothing, and each path,
+/// unquoted where git quoted it. A failure is the zero value and a `git.Error` of the
+/// exit status and git's stderr (§14.5).
+#[test]
+fn git_reads_run_their_command_lines_and_read_their_answers() {
+    let h = Harness::new(
+        r#"sha, e1 := git.rev_parse("--hard")
+none, e2 := git.rev_parse("feat/日本 it's")
+if e1 == nil && e2 != nil {
+  $ printf %s #{sha} #{len(none)} #{e2.message}
+}
+b1, _ := git.current_branch()
+b2, _ := git.current_branch()
+b3, e3 := git.current_branch()
+b4, e4 := git.current_branch()
+if e3 == nil && e4 != nil {
+  $ printf %s #{b1 ?? "none"} #{b2 ?? "none"} #{b3 ?? "detached"} #{b4 ?? "none"} #{e4.message}
+}
+c1, _ := git.is_clean()
+c2, e5 := git.is_clean()
+c3, e6 := git.is_clean()
+if e5 == nil && e6 != nil {
+  $ printf %s #{c1} #{c2} #{c3} #{e6.message}
+}
+f1, _ := git.changed_files("--hard")
+f2, e7 := git.changed_files("main", to="feat/日本 it's")
+for f in f1 {
+  $ printf '<%s>' #{f}
+}
+if e7 != nil {
+  $ printf %s #{len(f1)} #{len(f2)} #{e7.message}
+}"#,
+        "",
+    );
+    let hash = "3f2a9c41d0b7e85f6a1c2d3e4f5a6b7c8d9e0f12";
+    let not_a_repo = "fatal: not a git repository (or any of the parent directories): .git\n";
+    for outcome in [
+        git_said(ShellEnd::Exited(0), &format!("{hash}\n"), ""),
+        git_said(
+            ShellEnd::Exited(128),
+            "",
+            "fatal: Needed a single revision\n",
+        ),
+        git_said(ShellEnd::Exited(0), "refs/heads/feat/日本\n", ""),
+        git_said(ShellEnd::Exited(0), "refs/remotes/origin/main\n", ""),
+        exited(1),
+        git_said(ShellEnd::Exited(128), "", not_a_repo),
+        ShellOutcome::ok(),
+        git_said(ShellEnd::Exited(0), "?? 日本.md\n", ""),
+        git_said(ShellEnd::Exited(128), "", not_a_repo),
+        git_said(
+            ShellEnd::Exited(0),
+            " notes — メモ.md\n\"it's a \\\"file\\\".md\"\n\"two\\nlines\\t\\001\\\\.md\"\n",
+            "",
+        ),
+        git_said(
+            ShellEnd::Exited(128),
+            "",
+            "fatal: ambiguous argument 'main': unknown revision or path not in the working tree.\n",
+        ),
+    ] {
+        h.commands.push_shell(outcome);
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            format!("printf %s '{hash}' '0' 'exit status 128: fatal: Needed a single revision'"),
+            "printf %s 'feat/日本' 'refs/remotes/origin/main' 'detached' 'none' 'exit status \
+             128: fatal: not a git repository (or any of the parent directories): .git'"
+                .to_owned(),
+            "printf %s 'true' 'false' 'false' 'exit status 128: fatal: not a git repository (or \
+             any of the parent directories): .git'"
+                .to_owned(),
+            "printf '<%s>' ' notes — メモ.md'".to_owned(),
+            "printf '<%s>' 'it'\\''s a \"file\".md'".to_owned(),
+            "printf '<%s>' 'two\nlines\t\u{1}\\.md'".to_owned(),
+            "printf %s '3' '0' 'exit status 128: fatal: ambiguous argument '\\''main'\\'': \
+             unknown revision or path not in the working tree.'"
+                .to_owned(),
+        ]
+    );
+    let lines = [
+        "git rev-parse --verify --end-of-options '--hard'",
+        "git rev-parse --verify --end-of-options 'feat/日本 it'\\''s'",
+        "git symbolic-ref --quiet HEAD",
+        "git symbolic-ref --quiet HEAD",
+        "git symbolic-ref --quiet HEAD",
+        "git symbolic-ref --quiet HEAD",
+        "git status --porcelain --untracked-files=normal",
+        "git status --porcelain --untracked-files=normal",
+        "git status --porcelain --untracked-files=normal",
+        "git -c core.quotePath=false diff --name-only --no-renames --end-of-options '--hard' \
+         'HEAD' --",
+        "git -c core.quotePath=false diff --name-only --no-renames --end-of-options 'main' \
+         'feat/日本 it'\\''s' --",
+    ];
+    let shells = h.commands.shells();
+    for (call, line) in shells.iter().zip(lines) {
+        assert_eq!(
+            call.req,
+            ShellRequest {
+                cmd: line.into(),
+                cwd: None,
+                timeout: Some(Duration::from_secs(600)),
+                capture: true,
+                detached: false,
+            }
+        );
+        assert_eq!(call.working_dir, PathBuf::from("/work"), "{line}");
+    }
+    assert_eq!(shells.len(), lines.len());
+    let cmds: Vec<_> = h
+        .opened()
+        .into_iter()
+        .filter(|(_, _, kind, label)| *kind == NodeKind::Cmd && label.starts_with("git "))
+        .map(|(.., label)| label)
+        .collect();
+    assert_eq!(cmds, lines);
+}
+
+/// The git writes run their command lines, `hard=true` and `force=true` adding their flag,
+/// `add`'s paths after `--` and `rebase`'s abort when it stops. Each is `nil` when git
+/// exits 0, whatever it wrote, else a `git.Error` of how git ended and its stderr, its
+/// stdout when stderr is empty, or the end alone when it wrote nothing (§14.5).
+#[test]
+fn git_writes_run_their_command_lines_and_hand_back_gits_message() {
+    let h = Harness::new(
+        r#"e1 := git.checkout("--hard")
+e2 := git.checkout("feat/日本 it's")
+e3 := git.reset("HEAD~1")
+e4 := git.reset("--hard", hard=true)
+e5 := git.rebase("origin/feat/日本 it's")
+e6 := git.add([ "notes — メモ.md", "it's.md", "-n" ])
+e7 := git.add([ ])
+e8 := git.commit("docs: 日本 ✓\n\nit's \"quoted\", $HOME and `ls`")
+e9 := git.commit("again")
+e10 := git.push("origin", "HEAD:refs/heads/main")
+e11 := git.push("--force", "feat/日本 it's", force=true)
+e12 := git.clone("https://example.com/r.git", "work — 日本")
+e13 := git.clone("https://example.com/r.git", "work — 日本")
+$ echo #{e1 == nil} #{e3 == nil} #{e4 == nil} #{e6 == nil} #{e7 == nil} #{e8 == nil} #{e12 == nil}
+if e2 != nil && e5 != nil && e9 != nil && e10 != nil && e11 != nil && e13 != nil {
+  $ printf '%s\n' #{e2.message} #{e5.message} #{e9.message} #{e10.message} #{e11.message} #{e13.message}
+}"#,
+        "",
+    );
+    for outcome in [
+        ShellOutcome::ok(),
+        git_said(
+            ShellEnd::Exited(1),
+            "",
+            "error: pathspec 'feat/日本 it's' did not match any file(s) known to git\n",
+        ),
+        git_said(
+            ShellEnd::Exited(0),
+            "Unstaged changes after reset:\nM\tnotes.md\n",
+            "",
+        ),
+        ShellOutcome::ok(),
+        git_said(
+            ShellEnd::Exited(1),
+            "Auto-merging notes.md\nCONFLICT (content): Merge conflict in notes.md\n",
+            "error: could not apply 1a2b3c4... docs: 日本\n",
+        ),
+        ShellOutcome::ok(),
+        ShellOutcome::ok(),
+        git_said(ShellEnd::Exited(0), "[main 1a2b3c4] docs: 日本 ✓\n", ""),
+        git_said(
+            ShellEnd::Exited(1),
+            "On branch main\nnothing to commit, working tree clean\n",
+            "",
+        ),
+        git_said(ShellEnd::Signalled(15), "", ""),
+        git_said(ShellEnd::TimedOut, "", "Enumerating objects: 5, done.\n"),
+        git_said(ShellEnd::Exited(0), "", "Cloning into 'work — 日本'...\n"),
+        exited(128),
+    ] {
+        h.commands.push_shell(outcome);
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'true' 'true' 'true' 'true' 'true' 'true' 'true'",
+            "printf '%s\\n' 'exit status 1: error: pathspec '\\''feat/日本 it'\\''s'\\'' did not \
+             match any file(s) known to git' 'exit status 1: error: could not apply 1a2b3c4... \
+             docs: 日本' 'exit status 1: On branch main\nnothing to commit, working tree clean' \
+             'killed by SIGTERM' 'timed out after 10m: Enumerating objects: 5, done.' 'exit \
+             status 128'",
+        ]
+    );
+    let cmds: Vec<String> = h
+        .commands
+        .shells()
+        .into_iter()
+        .map(|c| c.req.cmd.label())
+        .collect();
+    assert_eq!(
+        cmds,
+        [
+            "git checkout --end-of-options '--hard' --",
+            "git checkout --end-of-options 'feat/日本 it'\\''s' --",
+            "git reset --end-of-options 'HEAD~1' --",
+            "git reset --hard --end-of-options '--hard' --",
+            "git rebase --end-of-options 'origin/feat/日本 it'\\''s' || { s=$?; git rebase \
+             --abort >/dev/null 2>&1; exit $s; }",
+            "git add -- 'notes — メモ.md' 'it'\\''s.md' '-n'",
+            "git add --",
+            "git commit -m 'docs: 日本 ✓\n\nit'\\''s \"quoted\", $HOME and `ls`'",
+            "git commit -m 'again'",
+            "git push --end-of-options 'origin' 'HEAD:refs/heads/main'",
+            "git push --force --end-of-options '--force' 'feat/日本 it'\\''s'",
+            "git clone --end-of-options 'https://example.com/r.git' 'work — 日本'",
+            "git clone --end-of-options 'https://example.com/r.git' 'work — 日本'",
+        ]
+    );
+    for call in h.commands.shells() {
+        assert_eq!(call.req.timeout, Some(Duration::from_secs(600)));
+        assert!(call.req.capture && !call.req.detached && call.req.cwd.is_none());
+        assert_eq!(call.working_dir, PathBuf::from("/work"));
+    }
 }
 
 /// `web`, another manual service beside `site`.

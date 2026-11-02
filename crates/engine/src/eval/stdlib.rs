@@ -8,9 +8,9 @@
 //! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
 //! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
 //! `hash.sha256_file`, which reads through the file seam, and the `re`, `math` and `csv`
-//! calls open no node.
+//! calls open no node. The `git` calls but `git.worktree` run in [`super::git`], each as a
+//! `Cmd` node.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -25,9 +25,9 @@ use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
 use super::math;
 use super::re;
-use super::value::{self, CallError, CallResult, Session, Time, Val};
+use super::value::{self, CallError, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
-use crate::command::{shell_quote, ShellRequest};
+use crate::command::ShellRequest;
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
 use crate::log::LogStream;
@@ -665,24 +665,7 @@ impl Evaluator<'_, '_> {
                     daemon_error("", error)
                 })
             }
-            (Some("git"), "fetch") => {
-                let [remote, reference] = self.bind(frame, args, ["remote", "ref"], ctx)?;
-                let line = format!(
-                    "git fetch {} {}",
-                    shell_quote(&string(frame, remote, "the remote")?),
-                    shell_quote(&string(frame, reference, "the ref")?),
-                );
-                Ok(Val::Result(Box::new(self.git(line, ctx))))
-            }
-            (Some("git"), "is_merged") => {
-                let [commit, into] = self.bind(frame, args, ["commit", "into"], ctx)?;
-                let line = format!(
-                    "git merge-base --is-ancestor {} {}",
-                    shell_quote(&string(frame, commit, "the commit")?),
-                    shell_quote(&string(frame, into, "into")?),
-                );
-                Ok(is_merged(&self.git(line, ctx)))
-            }
+            (Some("git"), name) if name != "worktree" => self.git(frame, name, args, ctx),
             (Some(kind @ ("claude" | "codex")), "session_open") => {
                 let [agent, key] = self.bind(frame, args, ["agent", "key"], ctx)?;
                 let agent = def(frame, agent, DefKind::Agent)?;
@@ -702,13 +685,7 @@ impl Evaluator<'_, '_> {
             (None, "sandbox" | "queue") | (Some("git"), "worktree") | (Some("env"), "vars") => {
                 Err(frame.fault("a core.Scope is only valid directly after with (lang-v2 §15.1)"))
             }
-            (ns, name) => {
-                let (qualified, section) = match ns {
-                    None => (name.to_owned(), "14.1"),
-                    Some(ns) => (format!("{ns}.{name}"), std_section(ns, name)),
-                };
-                Err(frame.fault(format!("`{qualified}` cannot run yet (lang-v2 §{section})")))
-            }
+            (ns, name) => Err(cannot_run_yet(frame, ns, name)),
         }
     }
 
@@ -904,11 +881,6 @@ impl Evaluator<'_, '_> {
         self.seams.set_queue_capacity(queue, places, ctx);
         Val::Nil
     }
-
-    /// Runs the git command `line` in the current directory, captured.
-    fn git(&self, line: String, ctx: &RunContext) -> CallResult {
-        self.shell(&captured(line), &BTreeMap::new(), ctx)
-    }
 }
 
 /// `cmd` run in the current directory, captured, bounded at 10m: `sh`'s defaults.
@@ -979,26 +951,6 @@ fn write_reason(err: &io::Error) -> String {
         io::ErrorKind::IsADirectory => "is a directory".to_owned(),
         _ => err.to_string(),
     }
-}
-
-/// `git.is_merged`'s two values (§14.5) from its `merge-base --is-ancestor`: `true` or
-/// `false` and `nil` for exit 0 or 1, else `false` and a `git.Error` whose `message` is the
-/// exit status and git's stderr.
-fn is_merged(result: &CallResult) -> Val {
-    Val::Values(match result.code {
-        _ if result.error.is_none() => vec![Val::Bool(true), Val::Nil],
-        1 => vec![Val::Bool(false), Val::Nil],
-        _ => {
-            let mut message = result.error.clone().unwrap_or_default();
-            let stderr = result.stderr.trim();
-            if !stderr.is_empty() {
-                message.push_str(": ");
-                message.push_str(stderr);
-            }
-            let error = CallError::new(message);
-            vec![Val::Bool(false), Val::Error(Box::new(error))]
-        }
-    })
 }
 
 /// A strconv parse's `message` for text that is not a number (§14.9).
@@ -1166,8 +1118,22 @@ fn string_rows(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Vec<
         .collect()
 }
 
+/// A `list[string]` argument: its items, each checked to be a string.
+pub(super) fn strings(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<String>, Fault> {
+    let Some(Val::List(items)) = value else {
+        return Err(frame.fault(expected_opt(what, "a list", value)));
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            Val::Str(text) => Ok(text),
+            other => Err(frame.fault(expected(&format!("an item of {what}"), "a string", &other))),
+        })
+        .collect()
+}
+
 /// A named-only bool argument, `false` when left out.
-fn flag(frame: &Frame, value: Option<Val>, what: &str) -> Result<bool, Fault> {
+pub(super) fn flag(frame: &Frame, value: Option<Val>, what: &str) -> Result<bool, Fault> {
     match value {
         None => Ok(false),
         Some(Val::Bool(on)) => Ok(on),
@@ -1195,6 +1161,16 @@ fn expected_opt(what: &str, kind: &str, got: Option<Val>) -> String {
         Some(got) => expected(what, kind, &got),
         None => format!("{what} is missing"),
     }
+}
+
+/// The fault of a call to std function `name` of namespace `ns`, or of the prelude when `ns` is
+/// `None`, that the interpreter does not run.
+pub(super) fn cannot_run_yet(frame: &Frame, ns: Option<&str>, name: &str) -> Fault {
+    let (qualified, section) = match ns {
+        None => (name.to_owned(), "14.1"),
+        Some(ns) => (format!("{ns}.{name}"), std_section(ns, name)),
+    };
+    frame.fault(format!("`{qualified}` cannot run yet (lang-v2 §{section})"))
 }
 
 /// The section of lang-v2 std function `ns.name` is specified in.

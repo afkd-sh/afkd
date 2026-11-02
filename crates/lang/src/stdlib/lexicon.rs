@@ -277,6 +277,22 @@ mod tests {
             written_as(Some("git"), "is_merged"),
             "git.is_merged(commit: string, ~into: string) -> (bool, git.Error?)"
         );
+        assert_eq!(
+            written_as(Some("git"), "changed_files"),
+            "git.changed_files(from: string, ~to := \"HEAD\") -> (list[string], git.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("git"), "current_branch"),
+            "git.current_branch() -> (string?, git.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("git"), "push"),
+            "git.push(remote: string, ref: string, ~force := false) -> git.Error?"
+        );
+        assert_eq!(
+            written_as(Some("git"), "add"),
+            "git.add(paths: list[string]) -> git.Error?"
+        );
         assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\")");
         assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");
         assert_eq!(

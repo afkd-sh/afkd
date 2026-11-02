@@ -323,6 +323,30 @@ const fn fun(
     }
 }
 
+/// `git.rev_parse`'s failure (§14.5): the hash beside it is `""`.
+const GIT_SHA: ErrorValue = ErrorValue {
+    error: StdTy::Error("git"),
+    name: "sha",
+};
+
+/// `git.current_branch`'s failure (§14.5): the branch beside it is `nil`.
+const GIT_BRANCH: ErrorValue = ErrorValue {
+    error: StdTy::Error("git"),
+    name: "branch",
+};
+
+/// `git.is_clean`'s failure (§14.5): the bool beside it is `false`.
+const GIT_CLEAN: ErrorValue = ErrorValue {
+    error: StdTy::Error("git"),
+    name: "clean",
+};
+
+/// `git.changed_files`' failure (§14.5): the list beside it is empty.
+const GIT_FILES: ErrorValue = ErrorValue {
+    error: StdTy::Error("git"),
+    name: "files",
+};
+
 /// A strconv parse's failure (§14.9): the number beside it is `0`, and there is no one-value
 /// form.
 const PARSE_ERROR: ErrorValue = ErrorValue {
@@ -683,6 +707,108 @@ static FUNCTIONS: &[StdFn] = &[
         &[pos("rev", StdTy::Str)],
         Some(StdTy::Scope),
         "a withable: a throwaway worktree cut from `rev`",
+    ),
+    StdFn {
+        error_value: Some(GIT_SHA),
+        ..fun(
+            Some("git"),
+            "rev_parse",
+            &[pos("rev", StdTy::Str)],
+            Some(StdTy::Str),
+            "the full hash of the object `rev` names, and `nil`; or `\"\"` and why git names none",
+        )
+    },
+    StdFn {
+        error_value: Some(GIT_BRANCH),
+        ..fun(
+            Some("git"),
+            "current_branch",
+            &[],
+            Some(StdTy::OptStr),
+            "the branch `HEAD` is on, `nil` on a detached head, and `nil`; or `nil` and why git \
+             cannot tell",
+        )
+    },
+    StdFn {
+        error_value: Some(GIT_CLEAN),
+        ..fun(
+            Some("git"),
+            "is_clean",
+            &[],
+            Some(StdTy::Bool),
+            "whether nothing is staged, unstaged or untracked, and `nil`; or `false` and why git \
+             cannot tell",
+        )
+    },
+    StdFn {
+        error_value: Some(GIT_FILES),
+        ..fun(
+            Some("git"),
+            "changed_files",
+            &[
+                pos("from", StdTy::Str),
+                named_default("to", StdTy::Str, "\"HEAD\""),
+            ],
+            Some(StdTy::StrList),
+            "the paths that differ between `from` and `to`, and `nil`; or `[]` and why git \
+             cannot compare them",
+        )
+    },
+    fun(
+        Some("git"),
+        "checkout",
+        &[pos("rev", StdTy::Str)],
+        Some(StdTy::Error("git")),
+        "checks out `rev`: its branch, or a detached head at it",
+    ),
+    fun(
+        Some("git"),
+        "reset",
+        &[
+            pos("rev", StdTy::Str),
+            named_default("hard", StdTy::Bool, "false"),
+        ],
+        Some(StdTy::Error("git")),
+        "moves the current branch and the index to `rev`; `hard=true` the working tree too",
+    ),
+    fun(
+        Some("git"),
+        "rebase",
+        &[pos("onto", StdTy::Str)],
+        Some(StdTy::Error("git")),
+        "replays the current branch's commits onto `onto`; a rebase that stops is aborted",
+    ),
+    fun(
+        Some("git"),
+        "add",
+        &[pos("paths", StdTy::StrList)],
+        Some(StdTy::Error("git")),
+        "stages `paths`, their removals included",
+    ),
+    fun(
+        Some("git"),
+        "commit",
+        &[pos("message", StdTy::Str)],
+        Some(StdTy::Error("git")),
+        "commits what is staged with `message`",
+    ),
+    fun(
+        Some("git"),
+        "push",
+        &[
+            pos("remote", StdTy::Str),
+            pos("ref", StdTy::Str),
+            named_default("force", StdTy::Bool, "false"),
+        ],
+        Some(StdTy::Error("git")),
+        "pushes `ref` to `remote`; `force=true` overwrites what is there",
+    ),
+    fun(
+        Some("git"),
+        "clone",
+        &[pos("url", StdTy::Str), pos("dir", StdTy::Str)],
+        Some(StdTy::Error("git")),
+        "clones `url` into the new directory `dir`",
     ),
     // §14.6
     fun(
@@ -1277,6 +1403,26 @@ mod tests {
         assert!(!members("daemon").contains(&"set_slots"));
         assert_eq!(renamed("daemon", "reset_slots"), Some("reset_capacity"));
         assert!(lookup(Some("daemon"), "reset_slots").is_none());
+        assert_eq!(
+            members("git"),
+            [
+                "fetch",
+                "is_merged",
+                "worktree",
+                "rev_parse",
+                "current_branch",
+                "is_clean",
+                "changed_files",
+                "checkout",
+                "reset",
+                "rebase",
+                "add",
+                "commit",
+                "push",
+                "clone"
+            ]
+        );
+        assert_eq!(namespaces_of("add"), ["git", "time"]);
         assert_eq!(members("env"), ["get", "vars"]);
         assert_eq!(
             members("time"),
@@ -1388,6 +1534,10 @@ mod tests {
                 (Some("fs"), "read_file", "text"),
                 (Some("daemon"), "get_capacity", "capacity"),
                 (Some("git"), "is_merged", "merged"),
+                (Some("git"), "rev_parse", "sha"),
+                (Some("git"), "current_branch", "branch"),
+                (Some("git"), "is_clean", "clean"),
+                (Some("git"), "changed_files", "files"),
                 (Some("time"), "parse", "t"),
                 (Some("strconv"), "parse_int", "n"),
                 (Some("strconv"), "parse_float", "n"),
@@ -1728,6 +1878,61 @@ mod tests {
     }
 
     #[test]
+    fn git_calls_take_revisions_and_hand_back_a_git_error() {
+        // The reads hand back their value and a `git.Error?`, as `fs.read_file` does; the
+        // writes return the `git.Error?` alone (§14.5).
+        let git_error = Type::optional(Type::Error(ErrorOf::Std("git")));
+        let string = |name| (name, Some(&Type::String), false, Presence::Required);
+        let strings = Type::List(Box::new(Type::String));
+        let off = |name| (name, Some(&Type::Bool), true, Presence::Default);
+        for (name, params, ret, error) in [
+            ("rev_parse", vec![string("rev")], Type::String, "sha"),
+            (
+                "current_branch",
+                vec![],
+                Type::optional(Type::String),
+                "branch",
+            ),
+            ("is_clean", vec![], Type::Bool, "clean"),
+            (
+                "changed_files",
+                vec![
+                    string("from"),
+                    ("to", Some(&Type::String), true, Presence::Default),
+                ],
+                strings.clone(),
+                "files",
+            ),
+        ] {
+            let read = lookup(Some("git"), name).unwrap();
+            assert_eq!(read.error_value.map(|e| e.name), Some(error), "{name}");
+            let sig = read.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "git.{name}");
+            assert_eq!(sig.rets, [ret, git_error.clone()], "git.{name}");
+        }
+        for (name, params) in [
+            ("checkout", vec![string("rev")]),
+            ("reset", vec![string("rev"), off("hard")]),
+            ("rebase", vec![string("onto")]),
+            (
+                "add",
+                vec![("paths", Some(&strings), false, Presence::Required)],
+            ),
+            ("commit", vec![string("message")]),
+            ("push", vec![string("remote"), string("ref"), off("force")]),
+            ("clone", vec![string("url"), string("dir")]),
+        ] {
+            let write = lookup(Some("git"), name).unwrap();
+            assert!(write.error_value.is_none(), "git.{name}");
+            let sig = write.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "git.{name}");
+            assert_eq!(sig.rets, std::slice::from_ref(&git_error), "git.{name}");
+        }
+    }
+
+    #[test]
     fn re_calls_return_a_value_and_an_error() {
         // Each takes its pattern and its text first, and hands back an `re.Error?` beside its
         // value, as `fs.read_file` does (§14.14).
@@ -1808,6 +2013,7 @@ mod tests {
     #[test]
     fn no_std_call_reports_a_failure_as_nil() {
         const ABSENCE: &[(Option<&str>, &str)] = &[
+            (Some("git"), "current_branch"),
             (Some("env"), "get"),
             (Some("json"), "string"),
             (Some("json"), "int"),

@@ -894,7 +894,7 @@ A call that can fail returns its failure as a value: its package's error type, `
 | Type | Fields | Returned by |
 | --- | --- | --- |
 | `fs.Error` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, and `fs.read_file` beside its text |
-| `git.Error` | `message` | `git.is_merged`, beside its answer |
+| `git.Error` | `message` | the `git` reads, beside their value, and the `git` writes alone |
 | `daemon.Error` | `message`, `service` | every `daemon.*` call |
 | `time.Error` | `message` | `time.parse`, beside its time |
 | `strconv.Error` | `message` | `strconv.parse_int` and `strconv.parse_float`, beside the number |
@@ -1255,7 +1255,7 @@ arg  = [ identifier '=' ] ( expr | type )
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
 - A call is an expression. A call that returns nothing stands only as a statement.
-- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters and `json.decode`, `hash.sha256_file`, the `re` calls `re.match`, `re.find_all` and `re.replace`, and the `csv` decoders `csv.decode` and `csv.decode_rows`, are such calls.
+- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `daemon.get_capacity`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters and `json.decode`, `hash.sha256_file`, the `re` calls `re.match`, `re.find_all` and `re.replace`, and the `csv` decoders `csv.decode` and `csv.decode_rows`, are such calls.
 - A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose value is never used is a warning (§4.2).
 
 <!-- validate: decl -->
@@ -1293,7 +1293,7 @@ nightly :: proc() {
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `agent "<name>" is sent to, not called`. Hint: `send it a prompt: critic <- prompt`.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
-- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `items, err := json.strings(…)`, `value, err := json.decode(…)`, `digest, err := hash.sha256_file(…)`, `matched, err := re.match(…)` or `rows, err := csv.decode(…)`.
+- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `sha, err := git.rev_parse(…)`, `branch, err := git.current_branch(…)`, `clean, err := git.is_clean(…)`, `files, err := git.changed_files(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `items, err := json.strings(…)`, `value, err := json.decode(…)`, `digest, err := hash.sha256_file(…)`, `matched, err := re.match(…)` or `rows, err := csv.decode(…)`.
 - `json.decode's second argument is a type, as in json.decode(text, list[Row])`, for a value there, the callee written as the file calls it, `j.decode` under `import "core:json" as j`. It stands beside the value's own error where it has one, such as `prelude function "len" is not a value`. Hint: `write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?`.
 - `a type is not a value`, for a type where a value goes, as in `len(list[int]?)`. Hint: `only json.decode takes a type, as its second argument: json.decode(text, list[Row])`, and for a `T?` ``?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes``.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
@@ -1821,7 +1821,7 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged` its answer and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and `json.decode` the value it decodes, each with a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, the `re` calls their answer and a `re.Error?`, and the `csv` decoders their rows and a `csv.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
+**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files` their value and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and `json.decode` the value it decodes, each with a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, the `re` calls their answer and a `re.Error?`, and the `csv` decoders their rows and a `csv.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
 
 <!-- validate: steps -->
 ```afkd
@@ -3868,7 +3868,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | --- | --- | --- | --- |
 | `import "core"` | `core` | the runtime's types: `core.Run`, `core.Outcome`, `core.Scope`, `core.Service`, `core.Sandbox`, `core.Queue`, `core.Process_Result`, `core.Process_Error`, `core.Error` | §2.8, §2.9 |
 | `import "core:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` | §14.3 |
-| `import "core:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error` | §14.4 |
+| `import "core:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
 | `import "core:env"` | `env` | `env.get`, `env.vars` | §14.5 |
 | `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.get_capacity`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
 | `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Error` | §14.8 |
@@ -4251,7 +4251,7 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | the prelude | nothing: built in | `sh`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
 | `core` | `core` | the runtime's types | §2.8 |
 | `core:fs` | `fs` | files and directories | §14.3 |
-| `core:git` | `git` | fetching, ancestry and worktrees | §14.4 |
+| `core:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
 | `core:env` | `env` | the daemon's environment, and overlays for child processes | §14.5 |
 | `core:daemon` | `daemon` | the running daemon: its services, itself and its lanes | §14.6, §14.7 |
 | `core:time` | `time` | the clock, waiting, and dates: formatting, parsing and arithmetic | §14.8 |
@@ -4408,9 +4408,36 @@ _ = fs.remove_file("#{dir}/stale.lock", force=true)
 | `git.fetch(remote: string, ref: string) -> core.Process_Result` | `git fetch <remote> <ref>` |
 | `git.is_merged(commit: string, ~into: string) -> (bool, git.Error?)` | whether `commit` is an ancestor of `into` |
 | `git.worktree(rev: string) -> core.Scope` | a withable: a throwaway worktree cut from `rev` |
+| `git.rev_parse(rev: string) -> (string, git.Error?)` | the full hash of the object `rev` names, and `nil`; or `""` and why git names none |
+| `git.current_branch() -> (string?, git.Error?)` | the branch `HEAD` is on, `nil` on a detached head, and `nil`; or `nil` and why git cannot tell |
+| `git.is_clean() -> (bool, git.Error?)` | whether nothing is staged, unstaged or untracked, and `nil`; or `false` and why git cannot tell |
+| `git.changed_files(from: string, ~to := "HEAD") -> (list[string], git.Error?)` | the paths that differ between `from` and `to`, and `nil`; or `[]` and why git cannot compare them |
+| `git.checkout(rev: string) -> git.Error?` | checks out `rev`: its branch, or a detached head at it |
+| `git.reset(rev: string, ~hard := false) -> git.Error?` | moves the current branch and the index to `rev`; `hard=true` the working tree too |
+| `git.rebase(onto: string) -> git.Error?` | replays the current branch's commits onto `onto`; a rebase that stops is aborted |
+| `git.add(paths: list[string]) -> git.Error?` | stages `paths`, their removals included |
+| `git.commit(message: string) -> git.Error?` | commits what is staged with `message` |
+| `git.push(remote: string, ref: string, ~force := false) -> git.Error?` | pushes `ref` to `remote`; `force=true` overwrites what is there |
+| `git.clone(url: string, dir: string) -> git.Error?` | clones `url` into the new directory `dir` |
 
-- **`git.fetch` and `git.is_merged`** run git through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, and bounded at 10 minutes. Each argument reaches git as one word. Anything else git does is `sh("git …")`.
-- **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `true, nil` when `commit` is reachable from `into` and `false, nil` when it is not. When git cannot answer, as outside a repository, for an unknown revision, or with git missing, it gives `false` and a `git.Error` whose `message` is the exit status and git's stderr: `exit status 128: fatal: Not a valid object name nope`. `into` is named-only and required. It always returns two values (§4.13).
+- **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is `sh("git clone …", timeout=1h)`.
+- **`git.fetch`** gives the `core.Process_Result` of `git fetch <remote> <ref>`.
+- **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `true, nil` when `commit` is reachable from `into` and `false, nil` when it is not. `into` is named-only and required.
+- **`git.rev_parse`** runs `git rev-parse --verify`, and gives the full hash of the object `rev` names: the commit of a branch or of `HEAD~1`, and the tag object of an annotated tag. `v1.0^{commit}` names that tag's commit.
+- **`git.current_branch`** runs `git symbolic-ref HEAD`, and gives the branch without its `refs/heads/`: `feat/日本` for `refs/heads/feat/日本`. On a detached head it gives `nil, nil`. A new repository's branch is named before its first commit.
+- **`git.is_clean`** gives `true` when `git status --porcelain` lists nothing: no change staged, no change unstaged and no untracked file. An ignored file does not count.
+- **`git.changed_files`** runs `git diff --name-only` between the commits `from` and `to`: every path that differs between the two, in git's order, relative to the repository's top. A rename lists its old path and its new one, and a deleted file is listed. A name comes back as git stores it, with no quoting: `notes — メモ.md`, `it's "quoted".md`.
+- **A read that fails**, as outside a repository, for an unknown revision, or with git missing, gives its zero value, `false`, `""`, `nil` or `[]`, and a `git.Error`. Each read always returns two values (§4.13).
+- **The writes**, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, give `nil` when git exits 0, and a `git.Error` when it does not.
+- **A `git.Error`'s `message`** is how git ended, and what git wrote to stderr, or to stdout when stderr is empty: `exit status 128: fatal: Not a valid object name nope`, and for a commit with nothing staged `exit status 1: On branch main` and the rest of git's status, which ends `nothing to commit, working tree clean`. A command that wrote nothing gives the bare `exit status 128`, a killed one `killed by SIGTERM`, a timed-out one `timed out after 10m`.
+- **`git.checkout(rev)`** checks out a branch, or detaches `HEAD` at any other revision. A branch only a remote has, such as `feat/日本` beside `origin/feat/日本`, is created to track it.
+- **`git.reset(rev)`** is git's mixed reset: it moves the current branch and the index to `rev`, and leaves the working tree. `hard=true` resets the working tree too.
+- **`git.rebase(onto)`** replays the current branch's commits onto `onto`. A rebase that stops, as on a conflict, is aborted before the call returns, so the branch and the working tree are as the call found them, and its `git.Error` carries git's own message. A job that resolves conflicts runs `$ git rebase` itself.
+- **`git.add(paths)`** stages each path, a removed file's removal included: `git.add([ "." ])` stages everything under the current directory. An empty list stages nothing and gives `nil`.
+- **`git.commit(message)`** commits what is staged. Nothing staged is an error.
+- **`git.push(remote, ref)`** pushes `ref`, one word that may be a refspec: `"HEAD:refs/heads/main"`. `force=true` pushes with `--force`.
+- **`git.clone(url, dir)`** clones into `dir`, relative to the current directory, which must be missing or empty.
+- **Anything else git does** is `sh("git …")`.
 - **`with git.worktree(rev)`** checks `rev` out into a throwaway worktree of the current directory's repository, under its `.afkd/worktrees/`, on the branch `afkd/run/<identity>/<token>` (§12.7), and moves the current directory into it for the block. A branch of that name left over from a crashed run is reset rather than refused. At teardown the worktree is force-removed and its branch deleted, however the block ended (§4.12).
 - A `with git.worktree` inside another, with no `parallel` branch between the two, cannot cut its worktree, and fails the run at the inner `with`. Each `parallel` branch can cut one of its own.
 
@@ -4438,13 +4465,62 @@ release_notes :: service(manual) {
 }
 ```
 
+A build that commits and pushes with no `$ git`:
+
+```afkd
+import "core"
+import "core:fs"
+import "core:git"
+import "service:manual"
+
+changelog :: service(manual) {
+  work_dir "/srv/afkd"
+
+  on_run proc(run: core.Run) {
+    if !fs.is_dir("vendor/plugins") {
+      cloned := git.clone("https://example.com/afkd-plugins.git", "vendor/plugins")
+      if cloned != nil { fail(cloned.message) }
+    }
+    fetched := git.fetch("origin", "feat/日本語")
+    if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
+    moved := git.checkout("feat/日本語")
+    if moved != nil { fail(moved.message) }
+    stopped := git.rebase("origin/main")
+    if stopped != nil { fail("the rebase stopped, and was aborted: #{stopped.message}") }
+    on, err := git.current_branch()
+    if err != nil { fail(err.message) }
+    if on == nil { fail("HEAD is detached") }
+    files, diff_err := git.changed_files("origin/main")
+    if diff_err != nil { fail(diff_err.message) }
+    wrote := fs.write_file("ノート/changes — 日本.md", "#{len(files)} files differ from main\n")
+    if wrote != nil { fail(wrote.message) }
+    clean, _ := git.is_clean()
+    if clean { return }
+    staged := git.add([ "ノート/changes — 日本.md" ])
+    if staged != nil { fail(staged.message) }
+    done := git.commit("docs: what #{on} changes ✓")
+    if done != nil { fail(done.message) }
+    pushed := git.push("origin", "HEAD:refs/heads/#{on}")
+    if pushed != nil {
+      _ = git.reset("HEAD~1")
+      fail("the push was refused: #{pushed.message}")
+    }
+    sha, _ := git.rev_parse("HEAD")
+    $ echo pushed #{sha}
+  }
+}
+```
+
 **Errors**
 
-- `git.is_merged returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: merged, err := git.is_merged(…)`.
-- `== nil cannot read the error git.is_merged returns` (§4.13).
+- `git.is_merged returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: merged, err := git.is_merged(…)`, and for the other reads `sha, err := git.rev_parse(…)`, `branch, err := git.current_branch(…)`, `clean, err := git.is_clean(…)` or `files, err := git.changed_files(…)`.
+- `== nil cannot read the error git.is_merged returns`, and `?? cannot read the error git.current_branch returns` (§4.13).
 - `missing argument into of git.is_merged`, and `into is named-only` (§3.7).
+- `missing argument rev of git.checkout`, and `hard is named-only`. Hint: `pass it by name: hard=true` (§3.7).
+- `std namespace git has no member "checkuot"`. Hint: `did you mean "checkout"?`, or `its members are fetch, is_merged, worktree, rev_parse, current_branch, is_clean, changed_files, checkout, reset, rebase, add, commit, push and clone`.
 - `a core.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }` (§4.12).
 - Warning: `the core.Process_Result that git.fetch returns is never used` (§4.2).
+- Warning: `the git.Error? that git.commit returns is never used`. Hint: `check it, as in err := git.commit(…) then if err != nil { fail(err.message) }, or drop it with _ = git.commit(…)` (§4.2).
 - Warning: `this sh command duplicates git.fetch` (§14.2).
 
 ### 14.5 `env`
@@ -5593,7 +5669,7 @@ Each run records a tree of what it did, one node per:
 | Node | Labelled |
 | --- | --- |
 | proc call, schema slot or call through a proc value | the proc's identity: `add`, `lib.tidy`, `staging::on_done` (§6.5) |
-| `$` line, `sh(…)`, `git.fetch` and `git.is_merged` | the command, a list's items shell-quoted where they need it |
+| `$` line, `sh(…)` and every `git` call but `git.worktree` | the command, a list's items shell-quoted where they need it |
 | send | the agent |
 | `fs.write_file`, `fs.make_dir`, `fs.remove_file` and `fs.remove_dir` | the operation and its path: `write_file notes — メモ.md`, `create_dir a/b`, `delete_file missing.txt` |
 | `time.sleep` | `sleep` and its duration |

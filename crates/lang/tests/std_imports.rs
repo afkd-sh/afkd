@@ -508,9 +508,9 @@ fn time_reads_are_core_time() {
 /// time-bounded loop and its dated stamp, §14.10's loop over an API answer, §14.11's asking
 /// script, §14.12's script that checks for its program, §14.13's review that skips an
 /// unchanged diff, §14.14's script that reads its commits, §14.15's script that totals its
-/// runs' cost and §14.16's script that totals a price list, as check cases: each case's body
-/// after its two header lines.
-const SPEC_EXAMPLES: [&str; 12] = [
+/// runs' cost, §14.16's script that totals a price list and §14.5's script that commits and
+/// pushes with no `$ git`, as check cases: each case's body after its two header lines.
+const SPEC_EXAMPLES: [&str; 13] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
@@ -523,6 +523,7 @@ const SPEC_EXAMPLES: [&str; 12] = [
     include_str!("conformance/calls/re_spec_example.afkd"),
     include_str!("conformance/calls/math_spec_example.afkd"),
     include_str!("conformance/calls/csv_spec_example.afkd"),
+    include_str!("conformance/calls/git_spec_example.afkd"),
 ];
 
 #[test]

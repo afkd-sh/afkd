@@ -1969,7 +1969,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return an error
 
-Some calls return an error value instead: the `fs` calls that can fail, `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv`'s parsers, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls and the `csv` decoders. It is `nil` when the call worked, and an error with a `message` when it did not.
+Some calls return an error value instead: the `fs` calls that can fail, the `git` calls but `git.fetch` and `git.worktree`, `daemon.get_capacity`, `time.parse`, `strconv`'s parsers, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls and the `csv` decoders. It is `nil` when the call worked, and an error with a `message` when it did not.
 
 <!-- validate: steps -->
 ```afkd
