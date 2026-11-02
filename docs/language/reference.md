@@ -1251,7 +1251,7 @@ arg  = expr | identifier '=' expr
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
 - A call is an expression. A call that returns nothing stands only as a statement.
-- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `strconv.parse_int`, `strconv.parse_float` and the `json` getters, are such calls.
+- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters and the `re` calls `re.match`, `re.find_all` and `re.replace`, are such calls.
 - A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose value is never used is a warning (§4.2).
 
 <!-- validate: decl -->
@@ -1289,7 +1289,7 @@ nightly :: proc() {
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `agent "<name>" is sent to, not called`. Hint: `send it a prompt: critic <- prompt`.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
-- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)` or `values, err := json.strings(…)`.
+- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `values, err := json.strings(…)` or `matched, err := re.match(…)`.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
 - `plugin kanban has no action "<name>"`. Hint: `its actions are add_label, add_member, comment or move_to`, or the nearest.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`, for a function read without a call. Hint: `call it: sh(…)`.
