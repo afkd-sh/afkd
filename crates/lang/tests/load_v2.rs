@@ -288,6 +288,40 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     );
 }
 
+/// A setting the lowering renames (§20.2) faults under the key the config wrote: a trigger's
+/// `match` and `secret`, a claude agent's `allow` and `deny`. The lowered key it is stored
+/// under is never a word of the headline.
+#[test]
+fn a_lowering_error_names_a_renamed_key_as_written() {
+    const FSWATCH: &str = "import \"core\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: core.Run, changes: list[string]) {\n    $ true\n  }\n}\n";
+    const WEBHOOK: &str = "import \"core\"; import \"service:webhook\"\n\ndeploy :: service(webhook) {\n  secret \"@{run:x}-0123456789abcdef0123456789abcdef\"\n  on_run proc(run: core.Run, request: webhook.Request) {\n    $ true\n  }\n}\n";
+    const ALLOW: &str = "import \"vendor:claude\"\n\nreview :: agent(claude) {\n  allow [\"Bash(git log:*)\", \"Read(@{run:x}/**)\"]\n}\n";
+    let deny = ALLOW.replace("allow", "deny");
+    for (text, written, lowered) in [
+        (FSWATCH, "match", "glob"),
+        (WEBHOOK, "secret", "id"),
+        (ALLOW, "allow", "allowed_tools"),
+        (&deny, "deny", "disallowed_tools"),
+    ] {
+        let (_dir, outcome) = load(&[("daemon.afkd", text)]);
+        let (errors, warnings) = headlines(&outcome);
+        let [error] = errors.as_slice() else {
+            panic!("{written}: one lowering error: {errors:?}")
+        };
+        assert!(
+            error.starts_with(&format!("{written}: the text ")),
+            "{written}: {error}"
+        );
+        assert!(
+            !error
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == lowered),
+            "{written}: {error}"
+        );
+        assert!(warnings.is_empty(), "{written}: {warnings:?}");
+    }
+}
+
 /// An entry whose name does not end in `.afkd` is refused by name before it is read
 /// (§2.1): a v1 `afkd.conf` is, and so is a `.conf` holding valid v2 text, with the
 /// unicode it would have rendered.

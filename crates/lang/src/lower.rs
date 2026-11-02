@@ -498,7 +498,7 @@ impl Lowering {
     }
 
     /// `settings` as a v1 settings tree, each key spelled by `rename` and each enum word
-    /// by `word`.
+    /// by `word`. An error names the key as the config wrote it, not as `rename` spells it.
     fn tree(
         &mut self,
         file: &Path,
@@ -514,7 +514,11 @@ impl Lowering {
                     file,
                     line: setting.line,
                 };
-                self.entry(at, &rename(&setting.key), &setting.value, word)
+                self.entry(at, &setting.key, &setting.value, word)
+                    .map(|entry| SettingsEntry {
+                        key: rename(&setting.key),
+                        ..entry
+                    })
             })
             .collect();
         SettingsTree::from_entries(entries)

@@ -220,14 +220,14 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
     })
 }
 
-/// A validated `webhook` trigger. The `id` is the secret of a capability URL; `listen`
-/// is the opaque `host:port` whose default the adapter applies. The lines let the app
-/// place the weak-id warning and a bad-`listen` fault.
+/// A validated `webhook` trigger. The `id` is the secret of a capability URL, the setting a
+/// config writes `secret`; `listen` is the opaque `host:port` whose default the adapter
+/// applies. The lines let the app place the weak-secret warning and a bad-`listen` fault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookConfig {
     /// The capability-URL secret, non-empty.
     pub id: String,
-    /// Source line of the `id` setting.
+    /// Source line of the `secret` setting.
     pub id_line: usize,
     /// The opaque `host:port` the shared server binds; `None` takes the adapter's default.
     pub listen: Option<String>,
@@ -243,36 +243,44 @@ impl WebhookConfig {
     }
 }
 
-/// Validates a `webhook` trigger's settings into a [`WebhookConfig`]. An empty `id` would
-/// be an open door, so it faults; a short one only earns the weak-id warning.
+/// The lowered key a `webhook` trigger's secret is read from; the config writes it `secret`.
+const WEBHOOK_SECRET: &str = "id";
+
+/// Validates a `webhook` trigger's settings into a [`WebhookConfig`]. An empty secret would
+/// be an open door, so it faults; a short one only earns the weak-secret warning. A fault
+/// names the setting as the config wrote it, `secret`, not the lowered `id`.
 ///
 /// # Errors
 ///
-/// Returns a [`SettingsError`] when `id` is missing or empty.
+/// Returns a [`SettingsError`] when the secret is missing or empty.
 pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, SettingsError> {
+    let written = crate::lower::v2_trigger_key("webhook", WEBHOOK_SECRET);
     let id = settings
-        .scalar("id")
+        .scalar(WEBHOOK_SECRET)
         .map_err(|_| {
             bad(
-                "id",
+                written,
                 0,
-                "setting `id` is required (the capability-URL secret that routes and \
-                 authenticates the request)"
-                    .to_owned(),
+                format!(
+                    "setting `{written}` is required (the capability-URL secret that routes \
+                     and authenticates the request)"
+                ),
             )
         })?
         .to_owned();
     if id.is_empty() {
         return Err(bad(
-            "id",
-            setting_line(settings, "id"),
-            "setting `id` must not be empty (an empty id is an open door any request runs)"
-                .to_owned(),
+            written,
+            setting_line(settings, WEBHOOK_SECRET),
+            format!(
+                "setting `{written}` must not be empty (an empty {written} is an open door any \
+                 request runs)"
+            ),
         ));
     }
     Ok(WebhookConfig {
         id,
-        id_line: setting_line(settings, "id"),
+        id_line: setting_line(settings, WEBHOOK_SECRET),
         listen: settings.opt_scalar("listen").map(str::to_owned),
         listen_line: setting_line(settings, "listen"),
     })
@@ -1402,20 +1410,38 @@ mod tests {
         assert!(cfg.listen.is_none());
     }
 
-    #[test]
-    fn webhook_requires_id() {
-        // An absent `id` faults (a webhook with no secret cannot run).
-        let err = webhook_config(&tree(vec![scalar("listen", "127.0.0.1:8787")])).unwrap_err();
-        assert_eq!(err.key, "id");
-        assert!(err.problem.contains("required"), "{}", err.problem);
+    /// Whether `text` holds `word` as a whole identifier, not inside a longer one.
+    fn has_word(text: &str, word: &str) -> bool {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|token| token == word)
     }
 
     #[test]
-    fn webhook_rejects_an_empty_id() {
-        // An empty `id` is an open door any request runs: a fault, not a default.
+    fn webhook_requires_a_secret() {
+        // An absent secret faults (a webhook with no secret cannot run), named as the config
+        // writes it, not as the lowering keys it.
+        let err = webhook_config(&tree(vec![scalar("listen", "127.0.0.1:8787")])).unwrap_err();
+        assert_eq!(err.key, "secret");
+        assert!(
+            err.problem.contains("setting `secret` is required"),
+            "{}",
+            err.problem
+        );
+        assert!(!has_word(&err.problem, "id"), "{}", err.problem);
+    }
+
+    #[test]
+    fn webhook_rejects_an_empty_secret() {
+        // An empty secret is an open door any request runs: a fault, not a default, named
+        // as the config writes it.
         let err = webhook_config(&tree(vec![scalar("id", "")])).unwrap_err();
-        assert_eq!(err.key, "id");
-        assert!(err.problem.contains("must not be empty"), "{}", err.problem);
+        assert_eq!(err.key, "secret");
+        assert!(
+            err.problem.contains("setting `secret` must not be empty"),
+            "{}",
+            err.problem
+        );
+        assert!(!has_word(&err.problem, "id"), "{}", err.problem);
     }
 
     #[test]

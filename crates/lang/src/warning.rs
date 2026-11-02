@@ -61,14 +61,14 @@ pub enum ConfigWarning {
         /// The source file, empty until stamped at the wiring seam.
         file: PathBuf,
     },
-    /// A `webhook` trigger's `id` is short enough to guess. The id is the capability URL's
-    /// secret, so a short one is close to an unauthenticated trigger; afkd only nudges.
+    /// A `webhook` trigger's `secret` is short enough to guess. The secret is the capability
+    /// URL's, so a short one is close to an unauthenticated trigger; afkd only nudges.
     WeakWebhookId {
-        /// Name of the service whose `webhook` trigger has a weak id.
+        /// Name of the service whose `webhook` trigger has a weak secret.
         service: String,
-        /// The length of the configured id, in characters.
+        /// The length of the configured secret, in characters.
         id_len: usize,
-        /// Line the `id` setting appears on.
+        /// Line the `secret` setting appears on.
         line: usize,
         /// The source file, empty until stamped at the wiring seam.
         file: PathBuf,
@@ -192,8 +192,8 @@ impl ConfigWarning {
             Self::WeakWebhookId {
                 service, id_len, ..
             } => format!(
-                "Webhook id in `{service}` is {id_len} characters — the id is the only \
-                 credential the trigger has"
+                "Webhook secret in `{service}` is {id_len} characters — the secret is the \
+                 only credential the trigger has"
             ),
             Self::KeySteal {
                 key,
@@ -243,7 +243,9 @@ impl ConfigWarning {
             Self::AutoInstancesWithoutClaims { .. } => {
                 "Drop `instances auto`, or set a fixed count".to_owned()
             }
-            Self::WeakWebhookId { .. } => "Use a random id of at least 32 characters".to_owned(),
+            Self::WeakWebhookId { .. } => {
+                "Use a random secret of at least 32 characters".to_owned()
+            }
             Self::KeySteal { .. } => "Drop one binding, or rebind one action".to_owned(),
             Self::UnbundledSkill { skill, .. } => {
                 format!("Provide `<root>/{skill}/SKILL.md`, or use a bundled name")
@@ -534,8 +536,9 @@ mod tests {
         assert_eq!(stamped.location(), "afkd.conf:9");
     }
 
-    /// The weak-webhook-id nudge (ADR-0055) names the service + the id length and why
-    /// the length is what matters; its fix names the 32-char floor. `location()` is the
+    /// The weak-webhook-secret nudge (ADR-0055) names the service + the secret's length,
+    /// spelling the setting `secret` as the config does, and why the length is what matters;
+    /// its fix names the 32-char floor. `location()` is the
     /// shared `<file>:<line>`.
     #[test]
     fn weak_webhook_id_renders() {
@@ -548,14 +551,17 @@ mod tests {
         assert_eq!(w.location(), "afkd.conf:4");
         assert_eq!(
             w.card_body(),
-            "Webhook id in `deploy` is 10 characters — the id is the only credential the \
-             trigger has"
+            "Webhook secret in `deploy` is 10 characters — the secret is the only credential \
+             the trigger has"
         );
-        assert_eq!(w.card_fix(), "Use a random id of at least 32 characters");
+        assert_eq!(
+            w.card_fix(),
+            "Use a random secret of at least 32 characters"
+        );
         assert_eq!(
             w.to_string(),
-            "afkd.conf:4  Webhook id in `deploy` is 10 characters — the id is the only \
-             credential the trigger has  → Use a random id of at least 32 characters",
+            "afkd.conf:4  Webhook secret in `deploy` is 10 characters — the secret is the only \
+             credential the trigger has  → Use a random secret of at least 32 characters",
         );
     }
 

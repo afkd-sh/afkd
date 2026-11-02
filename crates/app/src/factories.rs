@@ -743,8 +743,8 @@ impl WebhookSource for DetachedWebhookSource {
 }
 
 /// The `webhook` trigger's factory: resolve the bind address, validated on every path so a bad
-/// one faults at `validate`. On the run path the secret `id` registers against the shared
-/// server, the `id` being the capability; a short `id` earns a warning.
+/// one faults at `validate`. On the run path the `secret`, lowered to `id`, registers against
+/// the shared server, the secret being the capability; a short secret earns a warning.
 fn webhook_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -1544,7 +1544,7 @@ mod tests {
         // later at the wiring seam); a 32+-char id is silent. `webhook_bind: false` (the ctx
         // default) uses the detached source, so no socket is bound. A missing `id` and a
         // malformed `host:port` fault at build (so `validate` catches them too), tagged with
-        // the `webhook` kind and the key.
+        // the `webhook` kind and the key as the config writes it (`secret`, lowered to `id`).
         let groups = ChildProcessGroups::new();
         let strong = "0123456789abcdef0123456789abcdef";
         for (entries, want) in [
@@ -1558,7 +1558,7 @@ mod tests {
                 }]),
             ),
             (&[("id", strong)], Ok(vec![])),
-            (&[], Err("id")),
+            (&[], Err("secret")),
             (
                 &[("id", strong), ("listen", "not-an-address")],
                 Err("listen"),

@@ -1594,6 +1594,72 @@ s :: service(webhook) {
     );
 }
 
+#[test]
+fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
+    // The lowering renames a webhook's `secret` to `id` and an fswatch's `match` to `glob`
+    // (lang-v2 §20.2); every finding on those settings still names the key the config wrote.
+    // The message after the `daemon.afkd:<line>` location never holds the lowered key as a
+    // word, so a reader is never sent looking for a setting the config does not have.
+    let webhook = |secret: &str| {
+        format!(
+            "import \"core\"; import \"service:webhook\"\n\n// 配備 — deploys on a signed \
+             push\ndeploy :: service(webhook) {{\n  secret {secret}\n  on_run proc(run: \
+             core.Run, request: webhook.Request) {{\n    $ true\n  }}\n}}\n"
+        )
+    };
+    let fswatch = "import \"core\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) \
+                   {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: \
+                   core.Run, changes: list[string]) {\n    $ true\n  }\n}\n"
+        .to_owned();
+    for (config, code, line, want, lowered) in [
+        (
+            webhook("\"\""),
+            1,
+            5,
+            "Invalid webhook setting `secret`: setting `secret` must not be empty (an empty \
+             secret is an open door any request runs)",
+            "id",
+        ),
+        (
+            fswatch,
+            1,
+            5,
+            "error: match: the text \"文書/@{run:x}/*.md\"",
+            "glob",
+        ),
+        (
+            webhook("\"short-id\""),
+            0,
+            5,
+            "Webhook secret in `deploy` is 8 characters — the secret is the only credential \
+             the trigger has  → Use a random secret of at least 32 characters",
+            "id",
+        ),
+    ] {
+        let home = home_with_config(&config);
+        let out = cmd_with_home(&home).arg("validate").assert().code(code);
+        let out = out.get_output();
+        let output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let finding = output
+            .lines()
+            .find(|l| l.contains(want))
+            .unwrap_or_else(|| panic!("{want:?} in:\n{output}"));
+        let (_, message) = finding
+            .split_once(&format!("daemon.afkd:{line}"))
+            .unwrap_or_else(|| panic!("a daemon.afkd:{line} location: {finding}"));
+        assert!(
+            !message
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == lowered),
+            "`{lowered}` named in: {finding}"
+        );
+    }
+}
+
 // --- ADR-0020 §2 / ADR-0075: the default config is ~/.config/afkd/daemon.afkd -----------
 
 #[test]
