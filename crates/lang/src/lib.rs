@@ -103,6 +103,7 @@ pub mod ast;
 pub mod check;
 pub mod collection;
 pub mod consts;
+pub mod csv;
 pub mod diag;
 pub mod fence;
 pub mod float;

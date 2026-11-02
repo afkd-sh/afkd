@@ -71,7 +71,8 @@ pub(crate) struct CallResult {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
     /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for a
-    /// `daemon.Error`, `code` for a `core.Process_Error`.
+    /// `daemon.Error`, `line` and `column` for a `csv.Error`, `code` for a
+    /// `core.Process_Error`.
     pub(crate) fields: BTreeMap<String, Val>,
 }
 
@@ -86,6 +87,12 @@ impl CallError {
     /// This error with its type's other field `field` set to `value`.
     pub(crate) fn with(mut self, field: &str, value: String) -> Self {
         self.fields.insert(field.to_owned(), Val::Str(value));
+        self
+    }
+
+    /// This error with its type's int field `field` set to `n`: a `csv.Error`'s `line`.
+    pub(crate) fn with_int(mut self, field: &str, n: i64) -> Self {
+        self.fields.insert(field.to_owned(), Val::Int(n));
         self
     }
 

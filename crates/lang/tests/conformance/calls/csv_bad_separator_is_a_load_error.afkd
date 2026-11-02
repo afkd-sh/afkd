@@ -1,0 +1,23 @@
+// case: fail
+// spec: 14.16, 18.2
+// A separator written as a literal is judged at load, in parentheses or not, so one that is
+// not one character other than a quote or a line break is an error at the literal, for each
+// function. A tab and a character past ASCII are separators, and one made at run time, from a
+// constant, a local or an interpolation, is judged when the call runs.
+import "core:csv"
+
+SEP :: ";;"
+
+report :: proc(text: string, wide: string) -> string {
+  a, _ := csv.decode(text, sep=";;") // error: invalid separator ";;": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
+  b, _ := csv.decode_rows(text, sep=("\"")) // error: invalid separator "\"": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
+  c := csv.encode([ [ "日本", "✓" ] ], sep="\n") // error: invalid separator "\n": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
+  d, _ := csv.decode(text, sep="") // error: invalid separator "": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
+  e, _ := csv.decode_rows(text, sep="日本") // error: invalid separator "日本": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
+  f, _ := csv.decode(text, sep="\t")
+  g, _ := csv.decode_rows(text, sep="日")
+  h, _ := csv.decode(text, sep=SEP)
+  i, _ := csv.decode_rows(text, sep=wide)
+  j := csv.encode([ [ "a" ] ], sep="#{wide}")
+  return "#{len(a)} #{len(b)} #{c} #{len(d)} #{len(e)} #{len(f)} #{len(g)} #{len(h)} #{len(i)} #{j}"
+}

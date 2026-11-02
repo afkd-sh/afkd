@@ -1,4 +1,4 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.15) and `float`, `int`, `has_key`,
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.16) and `float`, `int`, `has_key`,
 //! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
 //! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
 //! package's error, or a `core.Process_Result`; and the vendor packages' `session_open`
@@ -6,8 +6,8 @@
 //! calls but `time.sleep`, the json getters, `daemon.get_capacity`, `io.read_line`, which
 //! asks the run's reporter, `io.print`, `io.println` and `io.eprintln`, which write through
 //! the command seam, `os.platform`, `os.hostname` and `os.which`, which read the host seam,
-//! `hash.sha256` and `hash.sha256_file`, which reads through the file seam, and the `re` and
-//! `math` calls open no node.
+//! `hash.sha256` and `hash.sha256_file`, which reads through the file seam, and the `re`,
+//! `math` and `csv` calls open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -17,6 +17,7 @@ use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::ir::{Arg, DefRef};
 use afkd_lang::{Float, LifecycleAction, MAX_QUEUE_CAPACITY};
 
+use super::csv;
 use super::frame::Frame;
 use super::hash;
 use super::json::{self, Want};
@@ -178,6 +179,52 @@ impl Evaluator<'_, '_> {
             }
         };
         done.map_err(|reason| frame.fault(format!("math.{name}: {reason}")))
+    }
+
+    /// A `csv` call's value (§14.16): a decoder's rows and `nil`, or `[]` and the `csv.Error`
+    /// of where the text is not CSV; `encode`'s text. A separator the call cannot take fails
+    /// the run, named for the function, as the checker refuses a literal one at load.
+    fn csv(
+        &self,
+        frame: &mut Frame,
+        name: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let first = if name == "encode" { "rows" } else { "text" };
+        let [value, sep] = self.bind(frame, args, [first, "sep"], ctx)?;
+        let sep = match sep {
+            None => ',',
+            sep => {
+                let sep = string(frame, sep, &format!("csv.{name}'s sep"))?;
+                afkd_lang::csv::separator(&sep)
+                    .map_err(|reason| frame.fault(format!("csv.{name}: {reason}")))?
+            }
+        };
+        if name == "encode" {
+            let rows = string_rows(frame, value, "csv.encode's rows")?;
+            return Ok(Val::Str(csv::encode(&rows, sep)));
+        }
+        let text = string(frame, value, &format!("csv.{name}'s text"))?;
+        let strings = |fields: Vec<String>| Val::List(fields.into_iter().map(Val::Str).collect());
+        let rows = if name == "decode" {
+            csv::decode(&text, sep).map(|maps| {
+                maps.into_iter()
+                    .map(|map| Val::Map(map.into_iter().map(|(k, v)| (k, Val::Str(v))).collect()))
+                    .collect()
+            })
+        } else {
+            csv::decode_rows(&text, sep).map(|rows| rows.into_iter().map(strings).collect())
+        };
+        Ok(Val::Values(match rows {
+            Ok(rows) => vec![Val::List(rows), Val::Nil],
+            Err(err) => {
+                let error = CallError::new(err.message)
+                    .with_int("line", err.line)
+                    .with_int("column", err.column);
+                vec![Val::List(Vec::new()), Val::Error(Box::new(error))]
+            }
+        }))
     }
 
     /// `fs.write_file(path, text)` (§14.2) as its own node: `nil`, or the `fs.Error` of why
@@ -441,6 +488,7 @@ impl Evaluator<'_, '_> {
             (Some("math"), "round" | "floor" | "ceil" | "abs" | "pow" | "min" | "max" | "sum") => {
                 self.math(frame, name, args, ctx)
             }
+            (Some("csv"), "decode" | "decode_rows" | "encode") => self.csv(frame, name, args, ctx),
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -1051,6 +1099,29 @@ fn numbers(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Val>, Fa
     }
 }
 
+/// A `list[list[string]]` argument: its rows of fields, each checked to be a string.
+fn string_rows(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Vec<String>>, Fault> {
+    let Some(Val::List(rows)) = value else {
+        return Err(frame.fault(expected_opt(what, "a list", value)));
+    };
+    rows.into_iter()
+        .map(|row| match row {
+            Val::List(fields) => fields
+                .into_iter()
+                .map(|field| match field {
+                    Val::Str(text) => Ok(text),
+                    other => Err(frame.fault(expected(
+                        &format!("a field of {what}"),
+                        "a string",
+                        &other,
+                    ))),
+                })
+                .collect(),
+            other => Err(frame.fault(expected(&format!("a row of {what}"), "a list", &other))),
+        })
+        .collect()
+}
+
 /// A named-only bool argument, `false` when left out.
 fn flag(frame: &Frame, value: Option<Val>, what: &str) -> Result<bool, Fault> {
     match value {
@@ -1098,6 +1169,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("hash", _) => "14.13",
         ("re", _) => "14.14",
         ("math", _) => "14.15",
+        ("csv", _) => "14.16",
         _ => "14",
     }
 }

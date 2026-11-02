@@ -273,6 +273,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:hash", &["hash."]),
         ("core:re", &["re."]),
         ("core:math", &["math."]),
+        ("core:csv", &["csv."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -5407,6 +5408,104 @@ fn math_faults_fail_the_run() {
         let h = Harness::new(&format!("{body}\n$ echo #{{low}}"), "");
         assert_eq!(h.run(), h.fault("low :=", message), "{body}");
         assert_eq!(h.commands.seen(), Vec::<String>::new(), "{body}");
+    }
+}
+
+/// Procs showing what a csv decoder gives: its rows, or how many it gave beside its error, the
+/// error's `line` and `column` as one int, and its `message`.
+const SHOW_CSV: &str = r##"
+show_maps :: proc(text: string, sep: string) -> string {
+  rows, err := csv.decode(text, sep=sep)
+  if err != nil { return "#{len(rows)} #{err.line * 1000 + err.column} #{err.message}" }
+  out := "#{len(rows)}:"
+  for row in rows { out = out + " <" + (row["vara"] ?? "?") + "=" + (row["öre"] ?? "?") + ">" }
+  return out
+}
+
+show_rows :: proc(text: string, sep: string) -> string {
+  rows, err := csv.decode_rows(text, sep=sep)
+  if err != nil { return "#{len(rows)} #{err.line * 1000 + err.column} #{err.message}" }
+  out := "#{len(rows)}:"
+  for row in rows { out = out + " [" + row[0] + "|" + row[1] + "]" }
+  return out
+}
+"##;
+
+#[test]
+fn csv_calls_give_a_value_and_an_error() {
+    // The rows and `nil`, or `[]` and a `csv.Error` whose `line` and `column` are ints; the
+    // run goes on past it (§14.16). The reader's rules are `csv.rs`'s tables; here is how the
+    // language binds the two values, over text with a byte order mark and `\r\n` rows that
+    // only a process can hand a run.
+    let h = Harness::new(
+        r#"text := sh("cat priser.csv").stdout
+$ echo #{show_maps(text, ";")} #{show_rows(text, ";")}
+bad := sh("cat trasig.csv").stdout
+$ echo #{show_maps(bad, ",")} #{show_rows(bad, ",")} #{show_maps("id;id\n1;2\n", ";")}
+$ echo #{csv.encode([ [ "vara", "öre" ], [ "kaffe; 日本", "say \"hej\"" ] ], sep=";")}"#,
+        SHOW_CSV,
+    );
+    h.commands.push_shell(ShellOutcome {
+        stdout: "\u{feff}vara;öre\r\nkaffe — 日本;1250\r\n\"te; grönt\";87\r\n".into(),
+        ..ShellOutcome::ok()
+    });
+    h.commands.push_shell(ShellOutcome {
+        stdout: "id,namn\n1,\"Åsa\n2,Bo\n".into(),
+        ..ShellOutcome::ok()
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '2: <kaffe — 日本=1250> <te; grönt=87>' \
+             '3: [vara|öre] [kaffe — 日本|1250] [te; grönt|87]'",
+            "echo '0 2003 line 2, column 3: a quoted field is not closed' \
+             '0 2003 line 2, column 3: a quoted field is not closed' \
+             '0 1004 line 1, column 4: header field 2 repeats \"id\" from line 1, column 1'",
+            "echo 'vara;öre\n\"kaffe; 日本\";\"say \"\"hej\"\"\"\n'",
+        ]
+    );
+    let kinds: Vec<NodeKind> = h
+        .opened()
+        .into_iter()
+        .map(|(.., kind, _)| kind)
+        .filter(|kind| *kind != NodeKind::Workflow)
+        .collect();
+    assert_eq!(
+        kinds,
+        [NodeKind::Cmd; 5],
+        "a csv call opens no node of its own"
+    );
+}
+
+#[test]
+fn csv_separator_faults_fail_the_run() {
+    // A separator made at run time that is not one character other than a quote or a line
+    // break fails the run, named for the function, for `encode` too (§14.16).
+    for (call, name) in [
+        (r#"out, _ := csv.decode("a;b\n", sep=sep)"#, "decode"),
+        (
+            r#"out, _ := csv.decode_rows("a;b\n", sep=sep)"#,
+            "decode_rows",
+        ),
+        (r#"out := csv.encode([ [ "a" ] ], sep=sep)"#, "encode"),
+    ] {
+        for (stdout, shown) in [(";;", r#"";;""#), ("\r", r#""\r""#), ("日本", r#""日本""#)] {
+            let h = Harness::new(
+                &format!("sep := sh(\"cat sep.txt\").stdout\n{call}\n$ echo done"),
+                "",
+            );
+            h.commands.push_shell(ShellOutcome {
+                stdout: stdout.into(),
+                ..ShellOutcome::ok()
+            });
+            let message = format!(
+                "csv.{name}: invalid separator {shown}: the separator is one character other \
+                 than a quote or a line break"
+            );
+            assert_eq!(h.run(), h.fault("csv.", &message), "{call} over {stdout:?}");
+            assert_eq!(h.commands.seen(), Vec::<String>::new(), "{call}");
+        }
     }
 }
 

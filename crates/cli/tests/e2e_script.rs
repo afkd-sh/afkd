@@ -1139,6 +1139,80 @@ main :: proc(args: list[string]) {
 }
 
 #[test]
+fn csv_totals_a_price_list_through_a_script() {
+    // A price list exported with `;`, a byte order mark and `\r\n` rows, read off the disk,
+    // decoded by its header, totalled and written back as a report; a file with a quote left
+    // open is an error naming its line and column; and a separator from the command line that
+    // is two characters fails the run with its located reason.
+    let place = Place::new();
+    let script = place.write(
+        "priser — 日本.afkd",
+        r##"import "core:csv"
+import "core:fs"
+import "core:io"
+import "core:strconv"
+
+main :: proc(args: list[string]) {
+  text, err := fs.read_file(args[0])
+  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+  sep := ";"
+  if len(args) > 1 { sep = args[1] }
+  prices, bad := csv.decode(text, sep=sep)
+  if bad != nil {
+    io.println("#{bad.line}:#{bad.column} #{bad.message}")
+    return
+  }
+  total := 0
+  report := [ [ "vara", "öre" ] ]
+  for row in prices {
+    name := row["vara"] ?? ""
+    oere, nan := strconv.parse_int(row["öre"] ?? "")
+    if nan != nil { fail("#{name}: #{nan.message}") }
+    total += oere
+    report += [ [ name, "#{oere}" ] ]
+  }
+  report += [ [ "totalt ✓", "#{total}" ] ]
+  io.print(csv.encode(report))
+}
+"##,
+    );
+    place.write(
+        "priser — 日本.csv",
+        "\u{feff}vara;öre;not\r\nkaffe — 日本;1250;\"a; b\"\r\n\"te; grönt\";87;\r\n\
+         \"mjölk\"\"s\";1599;x\r\n",
+    );
+    place.write("trasig.csv", "vara;öre\r\nkaffe;\"12\r\n50\r\n");
+    let script = script.to_str().unwrap();
+
+    let out = place.run(&[script, "priser — 日本.csv"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "vara,öre\nkaffe — 日本,1250\nte; grönt,87\n\"mjölk\"\"s\",1599\ntotalt ✓,2936\n"
+    );
+
+    let out = place.run(&[script, "trasig.csv"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "2:7 line 2, column 7: a quoted field is not closed\n"
+    );
+
+    let out = place.run(&[script, "priser — 日本.csv", ";;"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert_eq!(text(&out.stdout), "");
+    let reason = format!(
+        "afkd: {script}:11: csv.decode: invalid separator \";;\": the separator is one \
+         character other than a quote or a line break"
+    );
+    assert!(
+        stderr.lines().any(|line| line == reason),
+        "stderr=\n{stderr}"
+    );
+}
+
+#[test]
 fn os_reads_the_platform_the_host_and_the_path() {
     // `os.which` searches the `PATH` a `$` line would: afkd's own, then an `env.vars`
     // overlay's, in a dir with a space and wide glyphs; a file without an execute bit is no

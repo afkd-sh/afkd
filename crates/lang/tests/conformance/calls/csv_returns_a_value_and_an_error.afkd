@@ -1,0 +1,24 @@
+// case: check
+// spec: 14.16, 5.4
+// `csv.decode` gives a `list[map[string]]` and `csv.decode_rows` a `list[list[string]]`, each
+// beside a `csv.Error?` whose `line` and `column` are ints; `csv.encode` gives a `string`
+// alone, so it stands where one value is expected.
+import "core:csv"
+
+COMMA :: ","
+
+tally :: proc(text: string) -> (list[map[string]], list[list[string]], string) {
+  maps, err := csv.decode(text)
+  if err != nil {
+    at: int = err.line * 1000 + err.column
+    fail("#{at}: #{err.message}")
+  }
+  rows, bad := csv.decode_rows(text, sep=(";"))
+  e: csv.Error? = bad
+  if e != nil { return maps, [ ], "" }
+  _, late := csv.decode(text, sep=COMMA)
+  if late != nil { return [ ], [ ], late.message }
+  out: string = csv.encode(rows, sep="\t") + csv.encode([ [ "日本", "✓" ] ])
+  _ = csv.decode_rows(csv.encode(rows))
+  return maps, rows, out
+}

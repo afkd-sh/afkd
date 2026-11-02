@@ -41,6 +41,10 @@ enum StdTy {
     StrList,
     /// `list[int]`
     IntList,
+    /// `list[list[string]]`
+    StrListList,
+    /// `list[map[string]]`
+    StrMapList,
     ProcessResult,
     Scope,
     /// An agent of the vendor kind, whatever its reply type.
@@ -116,6 +120,8 @@ impl StdTy {
             Self::OptFloat => Type::optional(Type::Float),
             Self::StrList => Type::List(Box::new(Type::String)),
             Self::IntList => Type::List(Box::new(Type::Int)),
+            Self::StrListList => Type::List(Box::new(Type::List(Box::new(Type::String)))),
+            Self::StrMapList => Type::List(Box::new(Type::Map(Box::new(Type::String)))),
             Self::ProcessResult => Type::ProcessResult,
             Self::Scope => Type::Scope,
             Self::Agent(kind) => Type::Agent(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
@@ -326,6 +332,19 @@ const RE_REPLACE: ErrorValue = ErrorValue {
 
 /// A pattern call's first parameters: the pattern, then the text it reads (§14.14).
 const RE_READ: &[StdParam] = &[pos("pattern", StdTy::Str), pos("s", StdTy::Str)];
+
+/// A csv decode's failure (§14.16): the list beside it is empty.
+const CSV_ROWS: ErrorValue = ErrorValue {
+    error: StdTy::Error("csv"),
+    name: "rows",
+};
+
+/// A csv decode's parameters: the text, then the named separator, a comma by default
+/// (§14.16).
+const CSV_DECODE: &[StdParam] = &[
+    pos("text", StdTy::Str),
+    named_default("sep", StdTy::Str, "\",\""),
+];
 
 /// The proc a vendor package opens a conversation with (§9.5).
 pub(crate) const SESSION_OPEN: &str = "session_open";
@@ -980,6 +999,40 @@ static FUNCTIONS: &[StdFn] = &[
         "the items of a `list[int]` or a `list[float]` added from left to right; `0` or `0.0` \
          when it is empty",
     ),
+    // §14.16
+    StdFn {
+        error_value: Some(CSV_ROWS),
+        ..fun(
+            Some("csv"),
+            "decode",
+            CSV_DECODE,
+            Some(StdTy::StrMapList),
+            "each row after the header as a map from the header's names to its fields, and \
+             `nil`; or `[]` and where the text is not CSV",
+        )
+    },
+    StdFn {
+        error_value: Some(CSV_ROWS),
+        ..fun(
+            Some("csv"),
+            "decode_rows",
+            CSV_DECODE,
+            Some(StdTy::StrListList),
+            "every row as its fields, the first row included, and `nil`; or `[]` and where the \
+             text is not CSV",
+        )
+    },
+    fun(
+        Some("csv"),
+        "encode",
+        &[
+            pos("rows", StdTy::StrListList),
+            named_default("sep", StdTy::Str, "\",\""),
+        ],
+        Some(StdTy::Str),
+        "the rows as CSV text, each ending in `\\n`, a field quoted where it holds the \
+         separator, a `\"`, a `\\r` or a `\\n`",
+    ),
     // §9.5
     fun(
         Some("claude"),
@@ -1222,6 +1275,11 @@ mod tests {
             assert!(lookup(None, name).is_none(), "{name}");
             assert_eq!(namespaces_of(name), ["math"], "{name}");
         }
+        assert_eq!(members("csv"), ["decode", "decode_rows", "encode"]);
+        for name in ["decode", "decode_rows", "encode"] {
+            assert!(lookup(None, name).is_none(), "{name}");
+            assert_eq!(namespaces_of(name), ["csv"], "{name}");
+        }
         assert_eq!(members("svc"), Vec::<&str>::new());
         assert_eq!(members("queue"), Vec::<&str>::new());
         assert_eq!(members("afkd"), Vec::<&str>::new());
@@ -1284,7 +1342,9 @@ mod tests {
                 (Some("hash"), "sha256_file", "digest"),
                 (Some("re"), "match", "matched"),
                 (Some("re"), "find_all", "found"),
-                (Some("re"), "replace", "replaced")
+                (Some("re"), "replace", "replaced"),
+                (Some("csv"), "decode", "rows"),
+                (Some("csv"), "decode_rows", "rows")
             ]
         );
         assert!(lookup(Some("fs"), "read").is_none());
@@ -1509,6 +1569,46 @@ mod tests {
             }
             assert_eq!(sig.rets, [Type::Unknown], "math.{name}");
         }
+    }
+
+    #[test]
+    fn csv_calls_take_text_and_a_named_separator() {
+        // The decoders hand back their rows and a `csv.Error?`, as `fs.read_file` does;
+        // `encode` cannot fail, so it returns its text alone (§14.16).
+        let strings = Type::List(Box::new(Type::String));
+        let sep = ("sep", Some(&Type::String), true, Presence::Default);
+        let csv_error = Type::optional(Type::Error(ErrorOf::Std("csv")));
+        for (name, rows) in [
+            (
+                "decode",
+                Type::List(Box::new(Type::Map(Box::new(Type::String)))),
+            ),
+            ("decode_rows", Type::List(Box::new(strings.clone()))),
+        ] {
+            let decode = lookup(Some("csv"), name).unwrap();
+            assert_eq!(decode.error_value.map(|e| e.name), Some("rows"), "{name}");
+            let sig = decode.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(
+                shapes,
+                [
+                    ("text", Some(&Type::String), false, Presence::Required),
+                    sep
+                ],
+                "csv.{name}"
+            );
+            assert_eq!(sig.rets, [rows, csv_error.clone()], "csv.{name}");
+        }
+        let encode = lookup(Some("csv"), "encode").unwrap();
+        assert!(encode.error_value.is_none());
+        let sig = encode.signature();
+        let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+        let table = Type::List(Box::new(strings));
+        assert_eq!(
+            shapes,
+            [("rows", Some(&table), false, Presence::Required), sep]
+        );
+        assert_eq!(sig.rets, [Type::String]);
     }
 
     #[test]

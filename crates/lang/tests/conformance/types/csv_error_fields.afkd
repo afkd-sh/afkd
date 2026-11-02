@@ -1,0 +1,13 @@
+// case: fail
+// spec: 14.16, 5.4
+// A `csv.Error`'s `line` and `column` are ints and its `message` a string; it has no other
+// field.
+import "core:csv"
+
+where :: proc(text: string) -> string {
+  _, err := csv.decode_rows(text)
+  if err == nil { return "日本 ✓" }
+  line: int = err.line
+  column: string = err.column // error: expected string, found int // note: local column is declared here (daemon.afkd:11) // hint: interpolate it: "#{err.column}"
+  return "#{line} #{column} #{err.path}" // error: csv.Error has no field "path" // hint: its fields are message, line and column
+}

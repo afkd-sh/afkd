@@ -471,7 +471,7 @@ daemon.afkd:1:8: error: unknown std package "core:filesystem"
 import "core:filesystem"
        ^^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math
+  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv
 == package/unknown_vendor_package ==
 daemon.afkd:1:8: error: unknown vendor package "vendor:gemini"
 import "vendor:gemini"
@@ -1689,6 +1689,11 @@ daemon.afkd:4:29: error: the pattern compiles past the 10 MiB size limit
   replaced, _ := re.replace("\\w{1000}{1000}", text, "—")
                             ^^^^^^^^^^^^^^^^^
   hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
+== check/invalid_separator ==
+daemon.afkd:4:40: error: invalid separator ";;": the separator is one character other than a quote or a line break
+  rows, _ := csv.decode_rows(text, sep=";;")
+                                       ^^^^
+  hint: write one character, such as ";" or "\t"
 == check/send_to_a_non_agent ==
 daemon.afkd:2:12: error: only an agent or a session can be sent to, found string
   reply := name <- "review — 査読"

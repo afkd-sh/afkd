@@ -507,9 +507,10 @@ fn time_reads_are_core_time() {
 /// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file`, §14.8's
 /// time-bounded loop and its dated stamp, §14.10's loop over an API answer, §14.11's asking
 /// script, §14.12's script that checks for its program, §14.13's review that skips an
-/// unchanged diff, §14.14's script that reads its commits and §14.15's script that totals its
-/// runs' cost, as check cases: each case's body after its two header lines.
-const SPEC_EXAMPLES: [&str; 11] = [
+/// unchanged diff, §14.14's script that reads its commits, §14.15's script that totals its
+/// runs' cost and §14.16's script that totals a price list, as check cases: each case's body
+/// after its two header lines.
+const SPEC_EXAMPLES: [&str; 12] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
@@ -521,6 +522,7 @@ const SPEC_EXAMPLES: [&str; 11] = [
     include_str!("conformance/calls/hash_spec_example.afkd"),
     include_str!("conformance/calls/re_spec_example.afkd"),
     include_str!("conformance/calls/math_spec_example.afkd"),
+    include_str!("conformance/calls/csv_spec_example.afkd"),
 ];
 
 #[test]
@@ -862,6 +864,46 @@ fn math_is_core_math() {
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
+}
+
+#[test]
+fn csv_is_core_csv() {
+    // The three csv functions are `core:csv`'s (§14.16), read off the name the file binds.
+    // Without the import it is an error, and so is a bare `decode` or `encode`:
+    // `packages/csv_not_imported`.
+    let reads = [
+        (Some("csv"), "decode"),
+        (Some("csv"), "decode_rows"),
+        (Some("csv"), "encode"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &price_list("; import \"core:csv\"", "csv"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &price_list("; import \"core:csv\" as table", "table"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that reads a price list and writes a report with `core:csv`, the file's std
+/// imports `imports` and the package read off `ns`.
+fn price_list(imports: &str, ns: &str) -> String {
+    format!(
+        r#"import "core"; import "service:manual"{imports}
+
+prices :: service(manual) {{
+  on_run proc(run: core.Run) {{
+    maps, _ := {ns}.decode("vara;öre\nkaffe — 日本;1250\n", sep=";")
+    rows, _ := {ns}.decode_rows("\"a, b\",✓\n")
+    report := {ns}.encode(rows, sep="\t")
+    $ echo #{{len(maps)}} #{{report}}
+  }}
+}}
+"#
+    )
 }
 
 #[test]

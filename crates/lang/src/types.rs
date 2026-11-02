@@ -640,6 +640,9 @@ pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
 /// The fields of a `daemon.Error` (§5.4).
 pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
 
+/// The fields of a `csv.Error` (§14.16): its `line` and `column` are ints.
+pub(crate) const CSV_ERROR_FIELDS: [&str; 3] = ["message", "line", "column"];
+
 /// The fields of a `git.Error`, a `time.Error`, a `strconv.Error`, a `re.Error`, a
 /// `core.Error`, a vendor's `claude.Error` and a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
@@ -677,6 +680,14 @@ pub(crate) fn builtin_field(
                 _ => None,
             },
             &PROCESS_ERROR_FIELDS,
+        ),
+        Type::Error(ErrorOf::Std("csv")) => (
+            match name {
+                "message" => Some(Type::String),
+                "line" | "column" => Some(Type::Int),
+                _ => None,
+            },
+            &CSV_ERROR_FIELDS,
         ),
         Type::Error(of) => {
             let fields: &[&str] = match of {
@@ -1056,6 +1067,7 @@ mod tests {
             ErrorOf::Std("json"),
             ErrorOf::Std("hash"),
             ErrorOf::Std("re"),
+            ErrorOf::Std("csv"),
             kanban,
         ]
         .into_iter()
@@ -1072,6 +1084,7 @@ mod tests {
                 "json.Error",
                 "hash.Error",
                 "re.Error",
+                "csv.Error",
                 "kanban.Error"
             ]
         );
@@ -1094,6 +1107,10 @@ mod tests {
         assert_eq!(
             with_article(&Type::optional(Type::Error(ErrorOf::Std("re")))),
             "a re.Error?"
+        );
+        assert_eq!(
+            with_article(&Type::optional(Type::Error(ErrorOf::Std("csv")))),
+            "a csv.Error?"
         );
         assert!(!Type::Error(ErrorOf::Std("fs")).comparable());
         assert!(!Type::Error(ErrorOf::Std("fs")).interpolates());
@@ -1236,6 +1253,20 @@ mod tests {
             builtin_field(&Type::Error(ErrorOf::Std("git")), "path").map(|(ty, _)| ty),
             Some(None)
         );
+        // A csv error says where its fault starts in numbers a program can count with.
+        let csv = Type::Error(ErrorOf::Std("csv"));
+        for (field, ty) in [
+            ("message", Some(Type::String)),
+            ("line", Some(Type::Int)),
+            ("column", Some(Type::Int)),
+            ("path", None),
+        ] {
+            assert_eq!(
+                builtin_field(&csv, field),
+                Some((ty, &CSV_ERROR_FIELDS[..])),
+                "csv.Error.{field}"
+            );
+        }
         assert_eq!(
             builtin_field(&Type::ProcessResult, "code"),
             Some((Some(Type::Int), &PROCESS_RESULT_FIELDS[..]))

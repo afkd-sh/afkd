@@ -1,0 +1,13 @@
+// case: fail
+// spec: 3.4, 14.16
+// Under `as`, the std hint for a bare `decode` names the file's own spelling, and the default
+// name is no longer bound.
+import "core"; import "service:manual"; import "core:csv" as table
+
+prices :: service(manual) {
+  on_run proc(run: core.Run) {
+    rows, _ := decode("vara;öre\n") // error: unknown name "decode" // hint: did you mean "table.decode()"?
+    text := csv.encode([ [ "日本", "✓" ] ]) // error: unknown name "csv" // hint: this file imports "core:csv" as table: write table.encode
+    $ echo #{len(rows)} #{text}
+  }
+}

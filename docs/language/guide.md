@@ -1969,7 +1969,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return an error
 
-Some calls return an error value instead: the `fs` calls that can fail, `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv`'s parsers, the `json` getters, `hash.sha256_file` and the `re` calls. It is `nil` when the call worked, and an error with a `message` when it did not.
+Some calls return an error value instead: the `fs` calls that can fail, `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv`'s parsers, the `json` getters, `hash.sha256_file`, the `re` calls and the `csv` decoders. It is `nil` when the call worked, and an error with a `message` when it did not.
 
 <!-- validate: steps -->
 ```afkd
@@ -3206,6 +3206,8 @@ main :: proc(args: list[string]) {
 - It matches text without `grep` or `sed` through the `re` package, `import "core:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns its answer and a `re.Error?`, so `ids, err := re.find_all("PROJ-(\\d+)", log)`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
 
 - It adds up and rounds numbers through the `math` package, `import "core:math"`: `math.sum(oere)` totals a list, `math.min` and `math.max` pick its least and greatest item, and `math.round(float(total) / 100.0, places=2)` shows öre as kronor, rounding half away from zero. Money is best kept as whole öre in an `int` and rounded only to show it, since `0.1 + 0.2` is `0.30000000000000004` in a float. `math.floor`, `math.ceil`, `math.abs` and `math.pow` are there too. None returns an error: `math.min` of an empty list, for one, fails the run.
+
+- It reads and writes comma-separated values through the `csv` package, `import "core:csv"`: `prices, err := csv.decode(text, sep=";")` reads a price list into one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an error whose `line` and `column` say where, and its `message` says so too, so `fail(err.message)` is enough.
 
 ### 14.4 Handing its services to the daemon
 

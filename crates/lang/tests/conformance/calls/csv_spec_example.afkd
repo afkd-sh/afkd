@@ -1,0 +1,30 @@
+// case: check
+// spec: 14.16, 3.7
+import "core:csv"
+import "core:fs"
+import "core:io"
+import "core:strconv"
+
+main :: proc(args: list[string]) {
+  text, err := fs.read_file("priser — 日本.csv")
+  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+  prices, bad := csv.decode(text, sep=";")
+  if bad != nil { fail("priser — 日本.csv: #{bad.message}") }
+  gone_text, _ := fs.read_file("utgått.csv")
+  gone, _ := csv.decode_rows(gone_text)
+  skip: list[string] = [ ]
+  for row in gone { skip += [ row[0] ] }
+  report := [ [ "vara", "öre" ] ]
+  total := 0
+  for row in prices {
+    name := row["vara"] ?? ""
+    oere, nan := strconv.parse_int(row["öre"] ?? "")
+    if nan != nil { fail("#{name}: #{nan.message}") }
+    if !contains(skip, name) {
+      total += oere
+      report += [ [ name, "#{oere}" ] ]
+    }
+  }
+  report += [ [ "totalt", "#{total}" ] ]
+  io.print(csv.encode(report))
+}

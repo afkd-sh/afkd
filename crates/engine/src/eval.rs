@@ -39,6 +39,7 @@ use stdlib::{bound, captured, SH_TIMEOUT};
 use value::{CallResult, Val};
 
 mod agent;
+mod csv;
 mod expr;
 #[cfg(test)]
 mod fixture;

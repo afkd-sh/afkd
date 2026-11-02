@@ -1927,6 +1927,11 @@ fn cases() -> Vec<Case> {
             "import \"core:re\"\n\ngo :: proc(text: string) -> string {\n  replaced, _ := re.replace(\"\\\\w{1000}{1000}\", text, \"—\")\n  return replaced\n}\n",
         ),
         main_case(
+            "check/invalid_separator",
+            "invalid separator \";;\": the separator is one character other than a quote or a line break",
+            "import \"core:csv\"\n\ngo :: proc(text: string) -> int {\n  rows, _ := csv.decode_rows(text, sep=\";;\")\n  return len(rows)\n}\n",
+        ),
+        main_case(
             "check/send_to_a_non_agent",
             "only an agent or a session can be sent to",
             "go :: proc(name: string) {\n  reply := name <- \"review — 査読\"\n}\n",
@@ -2547,7 +2552,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 336;
+const SITES: usize = 337;
 
 #[test]
 fn the_catalogue_covers_every_site() {

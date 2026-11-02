@@ -349,6 +349,17 @@ fn math_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
+fn csv_is_a_namespace_only_before_a_dot() {
+    // Like `os`, `csv` paints as the std package only when a `.` follows it.
+    let src = "count :: proc(csv: string) -> int {\n  rows, _ := csv.decode_rows(csv)\n  return len(rows) // csv 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "csv", 0), Role::Plain);
+    assert_eq!(role_of(src, "csv", 1), Role::Identity);
+    assert_eq!(role_of(src, "decode_rows", 0), Role::Plain);
+    assert_eq!(role_of(src, "csv", 2), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn a_dollar_value_paints_as_a_dollar_line() {
     // After `:=`, `=` and `return` the `$` is the operator and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the command word is a name, a flag a

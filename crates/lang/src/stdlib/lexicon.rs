@@ -309,6 +309,18 @@ mod tests {
             written_as(Some("math"), "sum"),
             "math.sum(xs) -> int or float"
         );
+        assert_eq!(
+            written_as(Some("csv"), "decode"),
+            "csv.decode(text: string, ~sep := \",\") -> (list[map[string]], csv.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("csv"), "decode_rows"),
+            "csv.decode_rows(text: string, ~sep := \",\") -> (list[list[string]], csv.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("csv"), "encode"),
+            "csv.encode(rows: list[list[string]], ~sep := \",\") -> string"
+        );
     }
 
     /// The page and the hand-written reference write every signature alike, so neither can

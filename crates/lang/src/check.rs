@@ -19,6 +19,7 @@ use crate::ast::{
 };
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
+use crate::csv;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::frames::{Frames, Named};
 use crate::ir;
@@ -5763,8 +5764,30 @@ impl<'a> Checker<'a> {
                     self.re_pattern(sc, &pattern.value);
                 }
             }
+            (Some("csv"), _) => {
+                if let Some(sep) = arg("sep") {
+                    self.csv_separator(sc, &sep.value);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// §14.16: a separator written as a literal, refused at load as the call would refuse
+    /// it. A separator made when the run gets there is judged then, and an invalid one
+    /// fails the run.
+    fn csv_separator(&mut self, sc: &Scope<'a>, sep: &Expr) {
+        let ExprKind::Str(lit) = &strip_parens(sep).kind else {
+            return;
+        };
+        let Some(message) = lit.plain().and_then(|text| csv::separator(&text).err()) else {
+            return;
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(sep.span, message)
+                .hint("write one character, such as \";\" or \"\\t\""),
+        );
     }
 
     /// §14.14: a pattern written as a literal, refused at load as the call would refuse it.
