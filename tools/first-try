@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+# first-try — how often an agent writes a job that passes `afkd validate` on the first try.
+#
+# For each job description under evals/first-try/tasks/, an agent is given afkd's docs and
+# bundled skills, and nothing else, and writes the job as job/daemon.afkd. `afkd validate`
+# then runs on it once. The report is `P/N passed`, with the errors of every job that failed.
+# evals/first-try/README.md says what the score means and how to compare two of them.
+#
+#   tools/first-try                   every task, with claude's default model
+#   tools/first-try --model sonnet    every task, with that model
+#   tools/first-try 01-nightly-build  the named tasks only
+#   tools/first-try --print-agent-argv
+#                                     print the agent command a run would use, run nothing
+#
+# The default agent is `claude -p`, cut off from everything on the host that is not the docs
+# and skills: --safe-mode drops CLAUDE.md files, user skills, plugins, hooks and MCP servers;
+# --strict-mcp-config keeps MCP servers out; --restricted drops the tools that run code and
+# WebFetch, ignores settings files and keeps the file tools in the cwd; --tools names the
+# file tools it keeps. Auto-memory is turned off through its environment, and each agent runs
+# in a temp dir outside any git work tree, so no project's CLAUDE.md or memory reaches it.
+# The agent finds its own login; every afkd call runs under an empty AFKD_HOME instead, so
+# the operator's config and plugins never reach the skills or the verdict.
+#
+# A job whose agent errors (a non-zero exit, or a JSON result with "is_error") is not
+# measured: a lapsed login or an outage says nothing about the language. It is left out of N
+# and listed with the agent's own words.
+#
+# Exit 0 when at least one job was measured, whatever the score. Exit 2 on the harness's own
+# faults: a usage error, no tasks, an unusable --out, a failed build or unpack, an agent
+# command that is not there, or a run in which no job was measured.
+#
+# Needs a logged-in claude on PATH, spends money, and is in NO gate. Stdlib only.
+
+import argparse
+import concurrent.futures
+import datetime
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+EVAL_DIR = REPO / "evals" / "first-try"
+
+# The agent a run uses unless --agent replaces it. --model is appended to it, never to an
+# --agent command.
+AGENT_ARGV = [
+    "claude",
+    "-p",
+    "--safe-mode",
+    "--strict-mcp-config",
+    "--restricted",
+    "--tools",
+    "Read,Glob,Grep,Write",
+    "--permission-mode",
+    "acceptEdits",
+    "--output-format",
+    "json",
+    "--no-session-persistence",
+]
+
+# Added to every agent's environment, an --agent command's too.
+AGENT_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+
+# What the agent reads, repo-relative: llms.txt and every page its *Further reading* list
+# publishes on afkd.sh, with the tour examples/README.md points at. docs/adr/ needs
+# the checkout, so a user's agent has neither.
+DOCS = [
+    "llms.txt",
+    "docs/getting-started.md",
+    "docs/concepts.md",
+    "docs/language/guide.md",
+    "docs/language/reference.md",
+    "docs/language/overview.md",
+    "docs/configuration.md",
+    "docs/cli.md",
+    "docs/plugins.md",
+    "docs/glossary.md",
+    "examples/README.md",
+    "examples/gallery",
+    "examples/tour",
+]
+
+TAIL_LINES = 20
+
+PASSED = "passed"
+FAILED = "failed"
+NOT_MEASURED = "not measured"
+
+
+def die(message):
+    print(f"first-try: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+def agent_argv(args):
+    if args.agent is not None:
+        return shlex.split(args.agent)
+    if args.model is not None:
+        return [*AGENT_ARGV, "--model", args.model]
+    return list(AGENT_ARGV)
+
+
+def load_tasks(tasks_dir, wanted):
+    if not tasks_dir.is_dir():
+        die(f"no task directory at {tasks_dir}")
+    tasks = {path.stem: path for path in sorted(tasks_dir.glob("*.md"))}
+    if not tasks:
+        die(f"no *.md task in {tasks_dir}")
+    unknown = [slug for slug in wanted if slug not in tasks]
+    if unknown:
+        die(f"no task named {', '.join(unknown)} in {tasks_dir}")
+    if wanted:
+        return {slug: tasks[slug] for slug in sorted(set(wanted))}
+    return tasks
+
+
+def git_work_tree_above(path):
+    # A plain walk for a `.git` entry, file or dir, so a worktree counts and no git is needed.
+    for candidate in (path, *path.parents):
+        if os.path.lexists(candidate / ".git"):
+            return candidate
+    return None
+
+
+def make_out(given):
+    # Check a default against the temp dir it is made in, before anything is made.
+    out = Path(given if given is not None else tempfile.gettempdir()).resolve()
+    tree = git_work_tree_above(out)
+    if tree is not None:
+        die(
+            f"{out} is inside the git work tree at {tree}, where an agent would read its "
+            "CLAUDE.md and project memory; pick an --out outside any repository"
+        )
+    if given is None:
+        return Path(tempfile.mkdtemp(prefix="afkd-first-try-")).resolve()
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        die(f"--out {out} exists and is not an empty directory")
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def build_afkd():
+    build = subprocess.run(["cargo", "build", "--locked", "-p", "afkd"], cwd=REPO)
+    if build.returncode != 0:
+        die("cargo build --locked -p afkd failed")
+    metadata = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        cwd=REPO,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    return Path(json.loads(metadata.stdout)["target_directory"]) / "debug" / "afkd"
+
+
+def afkd_env(home):
+    env = dict(os.environ)
+    env.update(
+        AFKD_HOME=str(home),
+        HOME=str(home),
+        XDG_CONFIG_HOME=str(home / "config"),
+        XDG_STATE_HOME=str(home / "state"),
+    )
+    return env
+
+
+def prepare_inputs(out, afkd, env):
+    home = out / "home"
+    home.mkdir()
+    unpack = subprocess.run(
+        [str(afkd), "unpack-skills"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if unpack.returncode != 0:
+        die(f"afkd unpack-skills failed: {unpack.stdout.strip()}")
+    inputs = out / "inputs"
+    for rel in DOCS:
+        source, target = REPO / rel, inputs / "afkd" / rel
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+    shutil.copytree(home / "skills", inputs / "skills")
+    return inputs
+
+
+def tail(text):
+    return "\n".join(text.rstrip("\n").splitlines()[-TAIL_LINES:])
+
+
+def agent_result(log):
+    # claude's --output-format json ends in one object; take the last line that parses to one.
+    for line in reversed(log.splitlines()):
+        if line.startswith("{"):
+            try:
+                result = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(result, dict):
+                return result
+    return None
+
+
+def agent_said(log):
+    result = agent_result(log)
+    if result is not None and isinstance(result.get("result"), str):
+        return result["result"]
+    return tail(log) or "(the agent printed nothing)"
+
+
+def run_agent(argv, cwd, prompt, timeout):
+    # Run the agent in a session of its own, so a timeout stops everything it started.
+    with open(cwd / "agent.log", "wb") as log:
+        child = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            stdin=subprocess.PIPE,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, **AGENT_ENV},
+            start_new_session=True,
+        )
+        try:
+            child.communicate(prompt, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+            return None
+    return child.returncode
+
+
+def run_task(slug, task, out, inputs, afkd, env, argv, timeout):
+    work = out / "tasks" / slug
+    shutil.copytree(inputs / "afkd", work / "afkd")
+    shutil.copytree(inputs / "skills", work / "skills")
+    (work / "job").mkdir()
+    prompt = (EVAL_DIR / "prompt.md").read_bytes() + b"\n" + task.read_bytes()
+
+    try:
+        code = run_agent(argv, work, prompt, timeout)
+    except OSError as error:
+        return slug, NOT_MEASURED, f"the agent did not start: {error}", ""
+    log = (work / "agent.log").read_text(errors="replace")
+    if code is None:
+        return slug, FAILED, f"the agent wrote no job in {timeout} s", tail(log)
+    result = agent_result(log)
+    if code != 0 or (result is not None and result.get("is_error") is True):
+        return slug, NOT_MEASURED, f"the agent exited {code}", agent_said(log)
+    if not (work / "job" / "daemon.afkd").is_file():
+        return slug, FAILED, "the agent wrote no job/daemon.afkd", agent_said(log)
+
+    validate = subprocess.run(
+        [str(afkd), "validate", "job/daemon.afkd"],
+        cwd=work,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    (work / "validate.log").write_text(validate.stdout)
+    if validate.returncode == 0:
+        return slug, PASSED, "", ""
+    return slug, FAILED, f"afkd validate exited {validate.returncode}", validate.stdout
+
+
+def models_used(out, slugs):
+    models = set()
+    for slug in slugs:
+        log = out / "tasks" / slug / "agent.log"
+        result = agent_result(log.read_text(errors="replace")) if log.is_file() else None
+        if result is not None and isinstance(result.get("modelUsage"), dict):
+            models.update(result["modelUsage"])
+    return sorted(models)
+
+
+def describe_agent(args, out, slugs):
+    if args.agent is not None:
+        return args.agent
+    if args.model is not None:
+        return f"claude (model {args.model})"
+    models = models_used(out, slugs)
+    return f"claude (model {', '.join(models)})" if models else "claude (claude's default)"
+
+
+def describe_afkd(afkd, built):
+    if built:
+        describe = subprocess.run(
+            ["git", "describe", "--always", "--dirty"],
+            cwd=REPO,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        return describe.stdout.strip() or "(no git describe)"
+    version = subprocess.run([str(afkd), "--version"], stdout=subprocess.PIPE, text=True)
+    return f"{version.stdout.strip()} at {afkd}"
+
+
+def indent(text):
+    return "\n".join(f"    {line}" if line else "" for line in text.rstrip("\n").splitlines())
+
+
+def report(outcomes, afkd_name, agent_name):
+    passed = [o for o in outcomes if o[1] == PASSED]
+    failed = [o for o in outcomes if o[1] == FAILED]
+    unmeasured = [o for o in outcomes if o[1] == NOT_MEASURED]
+    measured = len(passed) + len(failed)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    count = f"{len(passed)}/{measured} passed"
+    if unmeasured:
+        count += f", {len(unmeasured)} not measured"
+    lines = [f"first-try: {count} — afkd {afkd_name}, agent {agent_name}, {stamp}"]
+    for slug, _, reason, detail in failed:
+        lines += ["", f"## {slug} — {reason}"]
+        if detail.strip():
+            lines += ["", indent(detail)]
+    for slug, _, reason, detail in unmeasured:
+        lines += ["", f"## {slug} — not measured: {reason}"]
+        if detail.strip():
+            lines += ["", indent(detail)]
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="tools/first-try",
+        description="Measure how often an agent writes a job that passes afkd validate "
+        "on the first try.",
+    )
+    parser.add_argument("slugs", nargs="*", metavar="TASK", help="task file stems to run")
+    parser.add_argument("--tasks", type=Path, default=EVAL_DIR / "tasks")
+    parser.add_argument("--out", help="work dir, outside any git work tree (default: a temp dir)")
+    parser.add_argument("--afkd", help="afkd binary (default: build this checkout's)")
+    parser.add_argument("--agent", help="agent command replacing claude, split like a shell")
+    parser.add_argument("--model", help="model passed to claude (default: claude's own)")
+    parser.add_argument("-j", type=int, default=4, dest="jobs", help="tasks run at once")
+    parser.add_argument("--timeout", type=int, default=1200, help="seconds per agent")
+    parser.add_argument(
+        "--print-agent-argv",
+        action="store_true",
+        help="print the agent's added env and argv, then exit",
+    )
+    args = parser.parse_args()
+    if args.jobs < 1 or args.timeout < 1:
+        die("-j and --timeout take a positive number")
+
+    argv = agent_argv(args)
+    if args.print_agent_argv:
+        env = [f"{name}={value}" for name, value in AGENT_ENV.items()]
+        print(shlex.join([*env, *argv]))
+        return 0
+    if not argv or shutil.which(argv[0]) is None:
+        die(f"no agent command {argv[0] if argv else '(empty)'!r} to run")
+
+    tasks = load_tasks(args.tasks.resolve(), args.slugs)
+    out = make_out(args.out)
+    print(f"first-try: working in {out}", file=sys.stderr)
+
+    built = args.afkd is None
+    if built:
+        afkd = build_afkd()
+    else:
+        found = shutil.which(args.afkd)
+        if found is None:
+            die(f"no afkd binary at {args.afkd}")
+        afkd = Path(found).resolve()
+    env = afkd_env(out / "home")
+    inputs = prepare_inputs(out, afkd, env)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = [
+            pool.submit(run_task, slug, task, out, inputs, afkd, env, argv, args.timeout)
+            for slug, task in tasks.items()
+        ]
+        outcomes = sorted(future.result() for future in futures)
+
+    text = report(outcomes, describe_afkd(afkd, built), describe_agent(args, out, tasks))
+    (out / "report.md").write_text(text)
+    if all(outcome[1] == NOT_MEASURED for outcome in outcomes):
+        first = outcomes[0]
+        reason = first[3].strip().splitlines()[-1] if first[3].strip() else first[2]
+        die(f"no job was measured: {reason}")
+    sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
