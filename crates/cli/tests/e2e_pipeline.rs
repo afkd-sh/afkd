@@ -96,7 +96,6 @@ fn dir_for_pipeline(body: &str) -> tempfile::TempDir {
 /// It is not skills-aware (no `--plugin-dir`) — the agent declares no skill, so the
 /// stub owns the skill invocation directly, which is enough to reach the bot.
 fn stub_claude_dir(message: &str) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().expect("tempdir for a stub claude");
     let claude = dir.path().join("claude");
     let script = format!(
@@ -108,8 +107,7 @@ fn stub_claude_dir(message: &str) -> tempfile::TempDir {
         skill = skill_path("telegram/send_message.py").display(),
         envelope = SUCCESS_ENVELOPE,
     );
-    std::fs::write(&claude, script).expect("write stub claude");
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    write_executable(&claude, script);
     dir
 }
 

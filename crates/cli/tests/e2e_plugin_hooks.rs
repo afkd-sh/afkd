@@ -306,12 +306,6 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
     )
 }
 
-/// Makes `path` runnable.
-fn set_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-}
-
 /// A home holding `@acme/kanban` running [`exec`] and the [`config`].
 fn home_with(units: &[&str], last: &str, on_claim: bool) -> tempfile::TempDir {
     home_configured(units, last, |home| config(home, on_claim))
@@ -340,8 +334,7 @@ fn home_configured_with_hello(
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");
     let exec_path = plugin.join("afkd-kanban");
-    std::fs::write(&exec_path, exec(home.path(), units, last, hello)).expect("write the plugin");
-    set_executable(&exec_path);
+    write_executable(&exec_path, exec(home.path(), units, last, hello));
     home
 }
 

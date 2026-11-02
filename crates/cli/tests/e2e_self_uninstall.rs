@@ -54,15 +54,13 @@ impl Sandbox {
             before: Vec::new(),
         };
         let stub = sandbox.stub.path().join("systemctl");
-        write(
+        write_executable(
             &stub,
-            &format!(
+            format!(
                 "#!/bin/sh\necho \"$@\" >> {}\n",
                 sandbox.stub.path().join("systemctl.log").display()
             ),
         );
-        std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod stub");
         sandbox
     }
 
@@ -79,7 +77,7 @@ impl Sandbox {
     fn install_binary(&self) {
         let bin = self.bin();
         std::fs::create_dir_all(bin.parent().expect("a bin dir")).expect("mk the bin dir");
-        std::fs::copy(bin_path(), bin).expect("copy the afkd binary");
+        copy_executable(&bin_path(), &bin);
     }
 
     /// `afkd <args>` under the sandbox: `$HOME`, `$TMPDIR` inside it, every other anchor
@@ -105,7 +103,7 @@ impl Sandbox {
 
     /// Runs a one-shot `afkd <args>` to completion.
     fn run(&self, args: &[&str]) -> (String, String, Option<i32>) {
-        let out = retry_busy(|| self.command(args).output());
+        let out = self.command(args).output().expect("run afkd");
         (
             String::from_utf8_lossy(&out.stdout).into_owned(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -117,7 +115,7 @@ impl Sandbox {
     fn daemon(&self) -> Daemon {
         let mut cmd = self.command(&[]);
         arm_pdeathsig(&mut cmd);
-        Daemon::new(retry_busy(|| cmd.spawn()))
+        Daemon::new(cmd.spawn().expect("spawn afkd"))
     }
 
     /// Waits until `afkd status` reports the daemon up, and it has rotated the log the
@@ -156,20 +154,6 @@ impl Sandbox {
             .map(PathBuf::from)
             .collect()
     }
-}
-
-/// Retries a spawn while the kernel still reports the freshly copied binary busy
-/// (`ETXTBSY`): a parallel test's fork can briefly hold the write descriptor open.
-fn retry_busy<T>(mut spawn: impl FnMut() -> std::io::Result<T>) -> T {
-    for _ in 0..5 {
-        match spawn() {
-            Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            other => return other.expect("spawn afkd"),
-        }
-    }
-    spawn().expect("spawn afkd")
 }
 
 /// `dir`'s recursive listing, each path relative to it, sorted.

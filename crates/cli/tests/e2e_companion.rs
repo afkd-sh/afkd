@@ -63,15 +63,7 @@ fn place_companion(home: &Path, name: &str, manifest: &str, body: &str) {
     std::fs::create_dir_all(dir.join("bin")).expect("mk the plugin dir");
     std::fs::write(dir.join("afkd-plugin.toml"), manifest).expect("manifest");
     let exec = dir.join("bin").join("webui");
-    std::fs::write(&exec, body).expect("exec");
-    set_executable(&exec);
-}
-
-fn set_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(path).expect("stat").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(path, perms).expect("chmod");
+    write_executable(&exec, body);
 }
 
 /// The cooperative companion: it answers `hello` in the protocol it was greeted in, **attaches to

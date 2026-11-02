@@ -58,7 +58,6 @@ use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1438,9 +1437,8 @@ pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
          param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"item\", type = \"Item\" } ]\n",
     )
     .expect("write the manifest");
-    let exec = dir.join("afkd-inbox");
-    std::fs::write(
-        &exec,
+    write_executable(
+        &dir.join("afkd-inbox"),
         format!(
             r#"#!{python}
 import json, os, pathlib, sys, time
@@ -1476,9 +1474,7 @@ for line in sys.stdin:
             python = python3_path().display(),
             delay = poll_delay.as_secs_f64(),
         ),
-    )
-    .expect("write the plugin executable");
-    std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    );
 }
 
 /// The fenced block a published page marks `<!-- example: NAME -->`, without its fence
@@ -1511,11 +1507,63 @@ pub(crate) fn doc_example_names(doc: &str) -> Vec<String> {
 pub(crate) fn bin_dir_with_stubs(names: &[&str]) -> TempDir {
     let bin = TempDir::new().expect("tempdir for a stub PATH");
     for name in names {
-        let path = bin.path().join(name);
-        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write stub");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+        write_executable(&bin.path().join(name), "#!/bin/sh\nexit 0\n");
     }
     bin
+}
+
+/// Plants `body` at `path` as a `0755` executable that no process holds open for writing.
+///
+/// Linux refuses to exec a file some process holds open for writing (`ETXTBSY`), and a
+/// parallel test's fork inherits every descriptor this process has open until the child
+/// execs. So a child `sh` writes the file, never a descriptor of this process, into a fresh
+/// inode renamed over `path`. Once that child is reaped nothing holds the file open, and an
+/// old file at `path` that a fork may still hold is replaced rather than rewritten.
+pub(crate) fn write_executable(path: &Path, body: impl AsRef<[u8]>) {
+    let mut child = plant_command(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn sh to plant an executable");
+    child
+        .stdin
+        .take()
+        .expect("the planting sh's stdin")
+        .write_all(body.as_ref())
+        .expect("pipe the executable's body to sh");
+    let status = child.wait().expect("wait for the planting sh");
+    assert!(
+        status.success(),
+        "planting {} failed: {status}",
+        path.display()
+    );
+}
+
+/// Copies the executable `from` to `to` the way [`write_executable`] plants one.
+pub(crate) fn copy_executable(from: &Path, to: &Path) {
+    let source = std::fs::File::open(from)
+        .unwrap_or_else(|err| panic!("open {} to copy it: {err}", from.display()));
+    let status = plant_command(to)
+        .stdin(source)
+        .status()
+        .expect("run sh to plant an executable");
+    assert!(
+        status.success(),
+        "planting {} failed: {status}",
+        to.display()
+    );
+}
+
+/// The child that writes its stdin to `path` as an executable, for [`write_executable`] and
+/// [`copy_executable`]. The path is the script's `$1`, never spliced into it.
+fn plant_command(path: &Path) -> Command {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args([
+        "-c",
+        r#"cat > "$1.part" && chmod 755 "$1.part" && mv -f "$1.part" "$1""#,
+        "sh",
+    ])
+    .arg(path);
+    cmd
 }
 
 /// Turns `dir` into a git repository with one commit holding whatever is already in it, so a

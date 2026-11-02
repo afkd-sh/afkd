@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::proc_live;
+use common::{copy_executable, proc_live};
 use tempfile::TempDir;
 
 mod common;
@@ -52,9 +52,7 @@ fn planted_afkd_stand_in() {
 fn plant_afkd(dir: &Path) -> Child {
     std::fs::create_dir_all(dir).expect("mk afkd dir");
     let bin = dir.join("afkd");
-    std::fs::copy(std::env::current_exe().expect("test binary path"), &bin)
-        .expect("copy test binary → afkd");
-    // `fs::copy` carries the source's mode on Unix, so the copy is already executable.
+    copy_executable(&std::env::current_exe().expect("test binary path"), &bin);
     // libtest's own chatter goes nowhere, not into this test's output.
     Command::new(&bin)
         .args(["planted_afkd_stand_in", "--exact", "--ignored"])

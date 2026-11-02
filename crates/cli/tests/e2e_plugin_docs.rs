@@ -173,15 +173,7 @@ fn install_documented(home: &Path, name: &str, manifest: &str, exec_leaf: &str, 
     std::fs::create_dir_all(&dir).expect("mk the documented plugin's dir");
     std::fs::write(dir.join("afkd-plugin.toml"), example(manifest)).expect("write the manifest");
     let program = dir.join(exec_leaf);
-    std::fs::write(&program, example(exec)).expect("write the plugin");
-    make_executable(&program);
-}
-
-fn make_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(path).expect("stat").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(path, perms).expect("chmod");
+    write_executable(&program, example(exec));
 }
 
 /// `(stdout, stderr, code)` of one subcommand run under `dir`.
@@ -243,9 +235,7 @@ fn interpose_recorder(home: &Path, name: &str, exec_leaf: &str) {
     std::fs::rename(plugin_dir.join(exec_leaf), plugin_dir.join("plugin.py"))
         .expect("move the documented plugin aside");
     let program = plugin_dir.join(exec_leaf);
-    std::fs::write(&program, recorder(home, &plugin_dir.join("plugin.py")))
-        .expect("write the recorder");
-    make_executable(&program);
+    write_executable(&program, recorder(home, &plugin_dir.join("plugin.py")));
 }
 
 /// Every JSON line written to `<home>/<leaf>` so far, in order.
@@ -282,8 +272,7 @@ fn the_documented_manifest_v2_installs_and_lists_what_it_provides() {
     std::fs::write(source.join("afkd-plugin.toml"), example("manifest-v2"))
         .expect("write the manifest");
     let exec = source.join("afkd-kanban");
-    std::fs::write(&exec, "#!/bin/sh\nexec cat\n").expect("write the exec");
-    make_executable(&exec);
+    write_executable(&exec, "#!/bin/sh\nexec cat\n");
 
     let (out, err, code) = run(dir.path(), &["install", "afkd-kanban"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -632,8 +621,7 @@ fn the_documented_companion_client_attaches_and_runs() {
         "trigger-plugin",
     );
     let client = dir.path().join("afkd-companion");
-    std::fs::write(&client, example("companion-client")).expect("write the documented client");
-    make_executable(&client);
+    write_executable(&client, example("companion-client"));
 
     let (daemon, bound) = arm_and_drop(dir.path());
     let session = Command::new(python3_path())
@@ -1029,8 +1017,7 @@ fn the_documented_index_entry_is_the_format_afkd_reads() {
     std::fs::create_dir_all(&source).expect("mk the plugin source");
     std::fs::write(source.join("afkd-plugin.toml"), manifest()).expect("write the manifest");
     let exec = source.join("afkd-linear");
-    std::fs::write(&exec, "#!/bin/sh\nexec cat\n").expect("write the exec");
-    make_executable(&exec);
+    write_executable(&exec, "#!/bin/sh\nexec cat\n");
     git_repo(&source);
     let url = format!("file://{}", source.display());
     let rewritten = fence.replace("https://github.com/example/afkd-linear", &url);

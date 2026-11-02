@@ -43,7 +43,6 @@ const MESSAGE: &str = "codex-pipeline-reply-from-the-stub-agent";
 /// alive by the caller). `body` is appended after the `--version` answer, which every
 /// stub owes the readiness probe.
 fn stub_codex_dir(body: &str) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().expect("tempdir for a stub codex");
     let codex = dir.path().join("codex");
     let script = format!(
@@ -51,8 +50,7 @@ fn stub_codex_dir(body: &str) -> tempfile::TempDir {
          if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-codex 0.0.0\"; exit 0; fi\n\
          {body}\n",
     );
-    std::fs::write(&codex, script).expect("write stub codex");
-    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    write_executable(&codex, script);
     dir
 }
 

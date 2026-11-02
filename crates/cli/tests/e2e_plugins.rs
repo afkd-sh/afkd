@@ -202,9 +202,7 @@ fn validate_and_doctor_never_spawn_the_plugin() {
     let plant_probe = |plugin: &str, leaf: &str| -> std::path::PathBuf {
         let exec = plugins_root(dir.path()).join(plugin).join(leaf);
         let sentinel = dir.path().join(format!("{leaf}.spawned"));
-        std::fs::write(&exec, format!("#!/bin/sh\ntouch {}\n", sentinel.display()))
-            .expect("write the plugin executable");
-        set_executable(&exec);
+        write_executable(&exec, format!("#!/bin/sh\ntouch {}\n", sentinel.display()));
         // The positive control: the script works when run.
         let status = std::process::Command::new(&exec)
             .status()
@@ -257,6 +255,38 @@ fn validate_and_doctor_never_spawn_the_plugin() {
 }
 
 #[test]
+fn a_planted_executable_runs_while_a_fork_holds_its_old_file_open() {
+    // A `sleep` handed the probe's write descriptor as its stdout stands in for a parallel
+    // test's fork that inherited it: while it lives, the file at that inode cannot exec.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let probe = dir.path().join("probe");
+    let mut file = std::fs::File::create(&probe).expect("create the probe");
+    std::io::Write::write_all(&mut file, b"#!/bin/sh\nexit 3\n").expect("write the probe");
+    file.set_permissions(std::fs::Permissions::from_mode(0o755))
+        .expect("mark the probe +x");
+    let mut holder = std::process::Command::new("sleep")
+        .arg("30")
+        .stdout(file)
+        .spawn()
+        .expect("spawn a child that holds the probe open for writing");
+
+    let before = std::process::Command::new(&probe).status();
+    write_executable(&probe, "#!/bin/sh\nexit 7\n");
+    let after = std::process::Command::new(&probe).status();
+
+    holder.kill().expect("kill the holder");
+    holder.wait().expect("reap the holder");
+    assert_eq!(
+        before.as_ref().map_err(std::io::Error::kind).err(),
+        Some(std::io::ErrorKind::ExecutableFileBusy),
+        "the holder keeps the old file busy: {before:?}"
+    );
+    let after = after.expect("the replanted probe execs while the holder lives");
+    assert_eq!(after.code(), Some(7), "the replanted body runs: {after}");
+}
+
+#[test]
 fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
     // "Never a silent skip", at the verb: the good plugin still lists on stdout, the
     // broken one is named on stderr with its path and problem, and the exit is 1 — a
@@ -278,15 +308,6 @@ fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
         "the fault locates at the manifest: {err}"
     );
     assert!(err.lines().count() == 1, "one line per fault: {err}");
-}
-
-/// Sets the owner-execute bit on `path` — the plugin `exec` fixture needs to be runnable
-/// for the spawn-nothing test's positive control to mean anything.
-fn set_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(path).expect("stat").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(path, perms).expect("chmod");
 }
 
 /// A proto 2 provider, `@test/echoer`, whose main kind is a **worker**: four typed
@@ -396,15 +417,13 @@ cards :: service(interval) {{
     let exec = plugins_root(dir.path())
         .join("@test/echoer")
         .join("afkd-echoer");
-    std::fs::write(
+    write_executable(
         &exec,
         "#!/bin/sh\nhead -n 1 > request.json\n\
          printf '%s\\n' '{\"outcome\":\"finished\",\"proto\":2,\
          \"text\":\"LGTM — デプロイ ok\\nsecond line\",\
          \"fields\":{\"verdict\":\"approve\",\"score\":4,\"extra\":\"ignored\"}}'\n",
-    )
-    .expect("write the plugin executable");
-    set_executable(&exec);
+    );
 
     let reply = dir.path().join("reply.out");
     let child = spawn_headless(dir.path(), &[]);

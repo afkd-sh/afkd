@@ -219,7 +219,6 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
 /// A home holding `@test/kanban` running [`exec`], its [`settings_file`] at [`TOKEN`], and
 /// `config` of the home.
 fn home_with(config: fn(&Path) -> String) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
     std::fs::create_dir_all(work_dir(home.path())).expect("mk the work dir");
@@ -229,8 +228,7 @@ fn home_with(config: fn(&Path) -> String) -> tempfile::TempDir {
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");
     let exec_path = plugin.join("afkd-kanban");
-    std::fs::write(&exec_path, exec(home.path())).expect("write the plugin");
-    std::fs::set_permissions(&exec_path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_executable(&exec_path, exec(home.path()));
     home
 }
 

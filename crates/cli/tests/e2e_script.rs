@@ -4,7 +4,6 @@
 //! temp `TMPDIR`, so the scratch dirs it mints are this test's to read.
 
 use std::fmt::Write as _;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -40,6 +39,14 @@ impl Place {
         let path = self.files.path().join(name);
         std::fs::create_dir_all(path.parent().expect("has a parent")).expect("mk its dir");
         std::fs::write(&path, text).expect("write the file");
+        path
+    }
+
+    /// Plants `text` at `name` as an executable, the way [`write_executable`] does.
+    fn write_executable(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.files.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("has a parent")).expect("mk its dir");
+        write_executable(&path, text);
         path
     }
 
@@ -85,8 +92,6 @@ impl Place {
     /// The executable `script` run through its `#!` line with `args`, the test binary's
     /// `afkd` first on `PATH`.
     fn exec(&self, script: &Path, args: &[&str]) -> Output {
-        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755))
-            .expect("make the script executable");
         let bin_dir = bin_path()
             .parent()
             .expect("the binary has a parent")
@@ -104,16 +109,7 @@ impl Place {
             .env("PATH", path)
             .args(args)
             .stdin(Stdio::null());
-        // A parallel test's fork can briefly hold the fresh script's write descriptor open.
-        (0..5)
-            .find_map(|_| match cmd.output() {
-                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
-                    std::thread::sleep(Duration::from_millis(50));
-                    None
-                }
-                other => Some(other.expect("execute the script")),
-            })
-            .expect("the script stayed busy")
+        cmd.output().expect("execute the script")
     }
 }
 
@@ -378,7 +374,7 @@ fn a_broken_script_prints_what_validate_prints() {
 #[test]
 fn a_script_runs_through_its_shebang_line() {
     let place = Place::new();
-    let script = place.write(
+    let script = place.write_executable(
         "hello.afkd",
         "#!/usr/bin/env afkd\nmain :: proc(args: list[string]) {\n  $ echo #{len(args)} #{args[0]} #{args[1]}\n}\n",
     );
@@ -390,14 +386,13 @@ fn a_script_runs_through_its_shebang_line() {
 #[test]
 fn an_agent_reply_streams_to_stderr_not_stdout() {
     let place = Place::new();
-    let stub = place.write(
+    let stub = place.write_executable(
         "bin/claude",
         "#!/bin/sh\n\
          if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
          printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"risk: none ✓\"}]}}'\n\
          printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"num_turns\":1}'\n",
     );
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let script = place.write(
         "review.afkd",
         "import \"vendor:claude\"\n\nreviewer :: agent(claude) {\n}\n\nmain :: proc(args: list[string]) {\n  r := reviewer <- \"go\"\n  $ echo done #{r.error == nil}\n}\n",
@@ -1103,7 +1098,7 @@ fn skipped(service: &str) -> String {
 fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
     let place = Place::new();
     let home = place.home.path();
-    let file = place.write("tool.afkd", &mixed(home));
+    let file = place.write_executable("tool.afkd", &mixed(home));
     let markers = ["tick-started", "tick-ran", "pool-started", "pool-ran"];
     for how in ["afkd FILE", "#!"] {
         let out = match how {

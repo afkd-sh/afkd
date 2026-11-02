@@ -143,16 +143,13 @@ fn drain(daemon: Daemon) {
 /// hosts and identical across the two arms: whatever `claude` or `python3` a developer's box
 /// carries would otherwise print its own version into the bytes the parity test compares.
 fn stub_bin_dir() -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().expect("tempdir for the stub tools");
     for (program, version) in [
         ("claude", "afkd-stub-claude 0.0.0"),
         ("python3", "Python 0.0.0"),
     ] {
         let path = dir.path().join(program);
-        std::fs::write(&path, format!("#!/bin/sh\necho '{version}'\nexit 0\n"))
-            .unwrap_or_else(|err| panic!("write the stub `{program}`: {err}"));
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+        write_executable(&path, format!("#!/bin/sh\necho '{version}'\nexit 0\n"));
     }
     dir
 }

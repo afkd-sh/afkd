@@ -10,9 +10,12 @@
 //! through `--print-agent-argv`, which builds and runs nothing.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use common::write_executable;
+
+mod common;
 
 /// The repository root, reached from this crate the way the `llms.txt` contract reaches it.
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -39,12 +42,6 @@ fn stdout(out: &Output) -> String {
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
-}
-
-/// Writes an executable script at `path`.
-fn write_script(path: &Path, body: &str) {
-    fs::write(path, body).expect("write script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod script");
 }
 
 /// Writes one task file per `(slug, body)` into a fresh `tasks/` under `root`.
@@ -93,7 +90,7 @@ case "$prompt" in
 esac
 "#
     );
-    write_script(&path, &body);
+    write_executable(&path, &body);
     format!("sh {}", path.display())
 }
 
@@ -107,7 +104,7 @@ fn counting_afkd(root: &Path) -> (PathBuf, PathBuf) {
         calls = calls.display(),
         afkd = env!("CARGO_BIN_EXE_afkd"),
     );
-    write_script(&path, &body);
+    write_executable(&path, &body);
     (path, calls)
 }
 

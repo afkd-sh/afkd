@@ -278,17 +278,13 @@ demo :: service(interval) {
     let stub = dir.path().join("stub");
     std::fs::create_dir_all(&stub).expect("mk stub dir");
     let claude = stub.join("claude");
-    std::fs::write(
+    write_executable(
         &claude,
         "#!/bin/sh\n\
          if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
          printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"STREAMED-AGENT-LINE\"}]}}'\n\
          printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"num_turns\":1}'\n",
-    )
-    .expect("write stub claude");
-    let mut perms = std::fs::metadata(&claude).expect("stat stub").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&claude, perms).expect("chmod stub");
+    );
 
     // Spawn headless with the stub leading `PATH` so `claude` resolves to it — the guard
     // (via `spawn_headless_with_env`) reaps the daemon even if an assertion below panics.

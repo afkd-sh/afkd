@@ -72,8 +72,7 @@ fn plant_source(root: &Path, name: &str, manifest_body: &str) -> PathBuf {
     std::fs::create_dir_all(&home).expect("mk source dir");
     std::fs::write(home.join("afkd-plugin.toml"), manifest_body).expect("write manifest");
     let exec = home.join("afkd-linear");
-    std::fs::write(&exec, "#!/bin/sh\nexec cat\n").expect("write exec");
-    std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("+x");
+    write_executable(&exec, "#!/bin/sh\nexec cat\n");
     home
 }
 
@@ -576,8 +575,7 @@ fn plant_companion(root: &Path, version: &str) -> PathBuf {
     std::fs::create_dir_all(home.join("bin")).expect("mk source");
     std::fs::write(home.join("afkd-plugin.toml"), companion_manifest(version)).expect("manifest");
     let exec = home.join("bin").join("afkd-web");
-    std::fs::write(&exec, "#!/bin/sh\necho the web companion\n").expect("exec");
-    std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("+x");
+    write_executable(&exec, "#!/bin/sh\necho the web companion\n");
     home
 }
 
@@ -1165,8 +1163,7 @@ fn finished_release(root: &Path, name: &str, version: &str) -> Vec<u8> {
     .expect("write manifest");
     std::fs::write(tree.join("skills/linear/SKILL.md"), SKILL).expect("write skill");
     let exec = tree.join("afkd-linear");
-    std::fs::write(&exec, "#!/bin/sh\nexec cat\n").expect("write the binary");
-    std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("+x");
+    write_executable(&exec, "#!/bin/sh\nexec cat\n");
     let packed = Command::new("tar")
         .current_dir(&pack)
         .args(["czf", "release.tar.gz", "afkd-linear"])
@@ -1221,8 +1218,7 @@ fn plant_legacy(home: &Path, name: &str, version: &str, recorded: &str, ran: &Pa
     .expect("write Cargo.toml");
     std::fs::write(placed.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
     let exec = placed.join("target/release/afkd-linear");
-    std::fs::write(&exec, "#!/bin/sh\nexec cat\n").expect("write the old binary");
-    std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("+x");
+    write_executable(&exec, "#!/bin/sh\nexec cat\n");
     placed
 }
 
