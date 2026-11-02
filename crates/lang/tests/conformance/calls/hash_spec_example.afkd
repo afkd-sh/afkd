@@ -1,0 +1,15 @@
+// case: check
+// spec: 14.13, 3.7
+import "core:fs"
+import "core:hash"
+
+main :: proc(args: list[string]) {
+  diff := $ git diff origin/master
+  key := hash.sha256(diff.stdout)
+  seen, _ := fs.read_file(".reviewed")
+  if key == seen { return }
+  archive, err := hash.sha256_file("dist/site — 日本.tar")
+  if err != nil { fail("cannot hash #{err.path}: #{err.message}") }
+  $ echo reviewing #{key} for #{archive}
+  _ = fs.write_file(".reviewed", key)
+}

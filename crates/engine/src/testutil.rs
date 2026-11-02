@@ -265,6 +265,28 @@ impl FileSystem for MockFs {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))
     }
 
+    /// A [`Self::mkdir`]ed path is a directory, a [`Self::put`] one reads its contents, and a
+    /// [`Self::touch`]ed one, present with no readable contents, is the mock's unreadable
+    /// file: permission denied. An absent path is not found.
+    fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read>> {
+        if lock(&self.dirs).contains(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "is a directory",
+            ));
+        }
+        if let Some(text) = lock(&self.contents).get(path) {
+            return Ok(Box::new(io::Cursor::new(text.clone().into_bytes())));
+        }
+        if lock(&self.present).contains(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "permission denied",
+            ));
+        }
+        Err(io::Error::new(io::ErrorKind::NotFound, "no such file"))
+    }
+
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
         // A directory is not replaced, and a parent that is not a known directory is
         // missing (as in `create_dir`), else the file holds `text`.

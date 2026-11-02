@@ -1,0 +1,17 @@
+// case: fail
+// spec: 5.4, 14.13
+// A `hash.Error` has an `fs.Error`'s two fields: the `message` and the `path` the call
+// was given.
+import "core"; import "service:manual"; import "core:hash"
+
+fingerprint :: service(manual) {
+  on_run proc(run: core.Run) {
+    digest, err := hash.sha256_file("dist/site — 日本.tar")
+    if err != nil {
+      $ echo "#{err.message} — #{err.path} ✓"
+      // error-next: hash.Error has no field "code" // hint: its fields are message and path
+      $ echo #{err.code}
+    }
+    $ echo #{digest}
+  }
+}

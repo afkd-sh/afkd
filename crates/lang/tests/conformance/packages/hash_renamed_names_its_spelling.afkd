@@ -1,0 +1,13 @@
+// case: fail
+// spec: 3.4, 14.13
+// Under `as`, the std hint for a bare `sha256` names the file's own spelling, and the
+// default name is no longer bound.
+import "core"; import "service:manual"; import "core:hash" as digests
+
+fingerprint :: service(manual) {
+  on_run proc(run: core.Run) {
+    k := sha256("diff") // error: unknown name "sha256" // hint: did you mean "digests.sha256()"?
+    f := hash.sha256("日本 ✓") // error: unknown name "hash" // hint: this file imports "core:hash" as digests: write digests.sha256
+    $ echo #{k} #{f}
+  }
+}

@@ -1100,6 +1100,83 @@ main :: proc(args: list[string]) {
     assert_eq!(text(&out.stdout), format!("{}\n", expected.join("\n")));
 }
 
+/// The digest `sha256sum` prints for the bytes `sh -c script` writes to its stdin: an oracle
+/// apart from afkd's own.
+fn sha256sum(script: &str) -> String {
+    let out = Command::new("sh")
+        .args(["-c", &format!("{script} | sha256sum")])
+        .output()
+        .expect("run sha256sum");
+    assert!(out.status.success(), "{script}: {}", text(&out.stderr));
+    text(&out.stdout)
+        .split_whitespace()
+        .next()
+        .expect("a digest")
+        .to_owned()
+}
+
+#[test]
+fn hash_digests_text_and_files_off_the_disk() {
+    // A text, a 3 MiB file of every byte value, which is no UTF-8, and a wide-named note
+    // hash as `sha256sum` does; a directory, a file that cannot be read and a missing one
+    // are each `""` beside the reason and the path as the script gave it.
+    let place = Place::new();
+    let blob: Vec<u8> = (0..=255u8).cycle().take(3 * 1024 * 1024).collect();
+    let blob_path = place.write("blob — 日本.bin", "");
+    std::fs::write(&blob_path, &blob).expect("write the blob");
+    let notes = place.write("notes — 日本.md", "# 計画 ✓\nit's $HOME and `ls`\n");
+    std::fs::create_dir(place.files.path().join("ノート")).expect("mk the dir");
+    let locked = place.write("locked.bin", "secret");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("lock the file");
+    }
+    let script = place.write(
+        "digests.afkd",
+        r#"import "core:hash"
+import "core:io"
+
+main :: proc(args: list[string]) {
+  io.println(hash.sha256("日本 ✓"))
+  for path in args {
+    digest, err := hash.sha256_file(path)
+    if err != nil {
+      io.println("[#{digest}] #{err.message} #{err.path}")
+    } else {
+      io.println(digest)
+    }
+  }
+}
+"#,
+    );
+    let out = place.run(&[
+        script.to_str().unwrap(),
+        "blob — 日本.bin",
+        "notes — 日本.md",
+        "ノート",
+        "locked.bin",
+        "gone ✓.bin",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let quoted = |path: &Path| format!("cat '{}'", path.display());
+    // Root reads a file whatever its mode, so there is no failure to see.
+    let locked_line = if std::fs::File::open(&locked).is_ok() {
+        sha256sum(&quoted(&locked))
+    } else {
+        "[] permission denied locked.bin".to_owned()
+    };
+    let expected = [
+        sha256sum("printf %s '日本 ✓'"),
+        sha256sum(&quoted(&blob_path)),
+        sha256sum(&quoted(&notes)),
+        "[] is a directory ノート".to_owned(),
+        locked_line,
+        "[] no such file gone ✓.bin".to_owned(),
+    ];
+    assert_eq!(text(&out.stdout), format!("{}\n", expected.join("\n")));
+}
+
 #[test]
 fn a_closed_stdout_ends_the_script_quietly() {
     // As a CLI piped into `head`: once stdout is gone the script ends there with status 0,

@@ -487,10 +487,10 @@ fn time_reads_are_core_time() {
 }
 
 /// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file`, §14.8's
-/// time-bounded loop, §14.10's loop over an API answer, §14.11's asking script and §14.12's
-/// script that checks for its program, as check cases: each case's body after its two
-/// header lines.
-const SPEC_EXAMPLES: [&str; 7] = [
+/// time-bounded loop, §14.10's loop over an API answer, §14.11's asking script, §14.12's
+/// script that checks for its program and §14.13's review that skips an unchanged diff, as
+/// check cases: each case's body after its two header lines.
+const SPEC_EXAMPLES: [&str; 8] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
@@ -498,6 +498,7 @@ const SPEC_EXAMPLES: [&str; 7] = [
     include_str!("conformance/calls/io_spec_example.afkd"),
     include_str!("conformance/calls/io_print_spec_example.afkd"),
     include_str!("conformance/calls/os_spec_example.afkd"),
+    include_str!("conformance/calls/hash_spec_example.afkd"),
 ];
 
 #[test]
@@ -710,6 +711,46 @@ fn os_is_core_os() {
     let aliased = config_dir(&[(
         "daemon.afkd",
         &deployer("; import \"core:os\" as machine", "machine"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that fingerprints a diff and an archive with `core:hash`, the file's std imports
+/// `imports` and the package read off `ns`.
+fn fingerprinter(imports: &str, ns: &str) -> String {
+    format!(
+        r#"import "core"; import "service:manual"{imports}
+
+fingerprint :: service(manual) {{
+  on_run proc(run: core.Run) {{
+    diff := $ git diff origin/master
+    key := {ns}.sha256(diff.stdout)
+    archive, err := {ns}.sha256_file("dist/site — 日本.tar")
+    if err != nil {{ fail("cannot hash #{{err.path}}: #{{err.message}}") }}
+    $ echo #{{key}} #{{archive}}
+  }}
+}}
+"#
+    )
+}
+
+#[test]
+fn hash_is_core_hash() {
+    // `hash.sha256` and `hash.sha256_file` are `core:hash`'s (§14.13), read off the name the
+    // file binds. Without the import it is an error, and so is a bare `sha256` or
+    // `sha256_file`: `packages/hash_not_imported`.
+    let reads = [(Some("hash"), "sha256"), (Some("hash"), "sha256_file")];
+    let imported = config_dir(&[(
+        "daemon.afkd",
+        &fingerprinter("; import \"core:hash\"", "hash"),
+    )]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &fingerprinter("; import \"core:hash\" as digests", "digests"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);

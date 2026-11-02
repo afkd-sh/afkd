@@ -1,11 +1,12 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.12) and `float`, `int`, `has_key`
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.13) and `float`, `int`, `has_key`
 //! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
 //! both clocks, and it, `time.since`, `time.to_unix`, the json getters,
 //! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
-//! `io.println` and `io.eprintln`, which write through the command seam, and `os.platform`,
-//! `os.hostname` and `os.which`, which read the host seam, open no node.
+//! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
+//! `os.hostname` and `os.which`, which read the host seam, and `hash.sha256` and
+//! `hash.sha256_file`, which reads through the file seam, open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -16,6 +17,7 @@ use afkd_lang::ir::{Arg, DefRef};
 use afkd_lang::{Float, LifecycleAction, MAX_QUEUE_CAPACITY};
 
 use super::frame::Frame;
+use super::hash;
 use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
 use super::value::{self, CallError, CallResult, Session, Time, Val};
@@ -51,6 +53,28 @@ impl Evaluator<'_, '_> {
             Err(err) => {
                 let reason = read_reason(&err);
                 let error = CallError::new(reason).with("path", given);
+                vec![Val::Str(String::new()), Val::Error(Box::new(error))]
+            }
+        }))
+    }
+
+    /// `hash.sha256_file(path)`'s two values (§14.13): the SHA-256 of the file's bytes, read
+    /// in pieces, and `nil`, or `""` and the `hash.Error` of why it could not be read, worded
+    /// as `fs.read_file`'s. A fault is an argument the checker rules out.
+    fn hash_sha256_file(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let [path] = self.bind(frame, args, ["path"], ctx)?;
+        let given = string(frame, path, "hash.sha256_file's path")?;
+        let path = ctx.resolve_path(&given);
+        let digest = self.seams.fs.open(&path).and_then(hash::sha256_read);
+        Ok(Val::Values(match digest {
+            Ok(digest) => vec![Val::Str(digest), Val::Nil],
+            Err(err) => {
+                let error = CallError::new(read_reason(&err)).with("path", given);
                 vec![Val::Str(String::new()), Val::Error(Box::new(error))]
             }
         }))
@@ -238,6 +262,12 @@ impl Evaluator<'_, '_> {
                 let name = string(frame, name, "os.which's name")?;
                 Ok(self.os_which(&name, ctx))
             }
+            (Some("hash"), "sha256") => {
+                let [text] = self.bind(frame, args, ["text"], ctx)?;
+                let text = string(frame, text, "hash.sha256's text")?;
+                Ok(Val::Str(hash::sha256_text(&text)))
+            }
+            (Some("hash"), "sha256_file") => self.hash_sha256_file(frame, args, ctx),
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -762,6 +792,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("json", _) => "14.10",
         ("io", _) => "14.11",
         ("os", _) => "14.12",
+        ("hash", _) => "14.13",
         _ => "14",
     }
 }

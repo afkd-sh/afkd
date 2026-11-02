@@ -43,6 +43,10 @@ impl FileSystem for RealFileSystem {
         fs::read_to_string(path)
     }
 
+    fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read>> {
+        Ok(Box::new(fs::File::open(path)?))
+    }
+
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
         write_atomic(path, text.as_bytes())
     }
@@ -289,6 +293,30 @@ mod tests {
             listing(dir.path()),
             ["fresh", "link.md", "notes ünï.md", "sibling", "sub"]
         );
+    }
+
+    #[test]
+    fn open_reads_a_files_bytes_whatever_they_are() {
+        use io::Read as _;
+
+        // Bytes that are not UTF-8 come back as they are; a missing path fails to open,
+        // and a directory opens but fails on its first read.
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem;
+        let mut bytes = vec![0xff, 0xfe, 0x00, b'\n', 0x80];
+        bytes.extend_from_slice("日本 ✓".as_bytes());
+        let blob = dir.path().join("site — 日本.tar");
+        fs::write(&blob, &bytes).unwrap();
+        let mut read = Vec::new();
+        fs.open(&blob).unwrap().read_to_end(&mut read).unwrap();
+        assert_eq!(read, bytes);
+
+        let gone = fs.open(&dir.path().join("gone ✓.bin")).err().unwrap();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+
+        let mut opened = fs.open(dir.path()).unwrap();
+        let err = opened.read(&mut [0; 16]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
     }
 
     #[test]

@@ -688,6 +688,27 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::OptStr),
         "the path of program `name` on `PATH`; `nil` when it is not there",
     ),
+    // §14.13
+    fun(
+        Some("hash"),
+        "sha256",
+        &[pos("text", StdTy::Str)],
+        Some(StdTy::Str),
+        "the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits",
+    ),
+    StdFn {
+        error_value: Some(ErrorValue {
+            error: StdTy::Error("hash"),
+            name: "digest",
+        }),
+        ..fun(
+            Some("hash"),
+            "sha256_file",
+            &[pos("path", StdTy::Str)],
+            Some(StdTy::Str),
+            "the SHA-256 of the file's bytes and `nil`; or `\"\"` and why it could not be read",
+        )
+    },
     // §9.5
     fun(
         Some("claude"),
@@ -877,6 +898,11 @@ mod tests {
             assert!(lookup(None, name).is_none(), "{name}");
             assert_eq!(namespaces_of(name), ["os"], "{name}");
         }
+        assert_eq!(members("hash"), ["sha256", "sha256_file"]);
+        for name in ["sha256", "sha256_file"] {
+            assert!(lookup(None, name).is_none(), "{name}");
+            assert_eq!(namespaces_of(name), ["hash"], "{name}");
+        }
         assert_eq!(members("svc"), Vec::<&str>::new());
         assert_eq!(members("queue"), Vec::<&str>::new());
         assert_eq!(members("afkd"), Vec::<&str>::new());
@@ -934,7 +960,8 @@ mod tests {
                 (Some("json"), "float", "value"),
                 (Some("json"), "bool", "value"),
                 (Some("json"), "strings", "values"),
-                (Some("json"), "ints", "values")
+                (Some("json"), "ints", "values"),
+                (Some("hash"), "sha256_file", "digest")
             ]
         );
         assert!(lookup(Some("fs"), "read").is_none());
@@ -1082,6 +1109,36 @@ mod tests {
             [("name", Some(&Type::String), false, Presence::Required)]
         );
         assert_eq!(sig.rets, [Type::optional(Type::String)]);
+    }
+
+    #[test]
+    fn hash_digests_take_a_text_or_a_path() {
+        // `hash.sha256` cannot fail; `hash.sha256_file` hands back its digest and a
+        // `hash.Error?`, as `fs.read_file` does (§14.13).
+        for (name, param, error) in [
+            ("sha256", "text", None),
+            ("sha256_file", "path", Some("digest")),
+        ] {
+            let digest = lookup(Some("hash"), name).unwrap();
+            assert_eq!(digest.error_value.map(|e| e.name), error, "{name}");
+            let sig = digest.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(
+                shapes,
+                [(param, Some(&Type::String), false, Presence::Required)],
+                "hash.{name}"
+            );
+        }
+        let text = lookup(Some("hash"), "sha256").unwrap().signature();
+        assert_eq!(text.rets, [Type::String]);
+        let file = lookup(Some("hash"), "sha256_file").unwrap().signature();
+        assert_eq!(
+            file.rets,
+            [
+                Type::String,
+                Type::optional(Type::Error(ErrorOf::Std("hash")))
+            ]
+        );
     }
 
     #[test]

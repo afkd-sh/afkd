@@ -212,7 +212,8 @@ fn word_role(
     touching: impl Fn(TokenKind) -> bool,
 ) -> Role {
     match name {
-        "daemon" | "time" | "strconv" | "json" | "io" | "os" | "claude" | "codex" | "webhook"
+        "daemon" | "time" | "strconv" | "json" | "io" | "os" | "hash" | "claude" | "codex"
+        | "webhook"
             if next(TokenKind::Dot) =>
         {
             Role::Identity

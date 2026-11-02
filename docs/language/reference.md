@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [trigger packages](#1413-trigger-packages), [vendor packages](#1414-vendor-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [trigger packages](#1414-trigger-packages), [vendor packages](#1415-vendor-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -3867,6 +3867,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.Error` | §14.10 |
 | `import "core:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
 | `import "core:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
+| `import "core:hash"` | `hash` | `hash.sha256`, `hash.sha256_file`, `hash.Error` | §14.13 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -3874,8 +3875,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.14 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.14 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.15 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.15 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -3918,7 +3919,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from vendor, as in import "vendor:claude"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
@@ -4246,8 +4247,9 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `core:json` | `json` | values out of JSON text | §14.10 |
 | `core:io` | `io` | the terminal: reading a line, printing | §14.11 |
 | `core:os` | `os` | the host: its platform, its name and the programs on its `PATH` | §14.12 |
-| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.13 |
-| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.14 |
+| `core:hash` | `hash` | checksums of text and files | §14.13 |
+| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.14 |
+| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.15 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -4775,7 +4777,50 @@ main :: proc(args: list[string]) {
 - `unknown name "hostname"`, for a bare `hostname()`. Hint: `did you mean "os.hostname()"?`, with the file's `as` name for `core:os`. A bare `platform` or `which` reads the same, its hint naming it.
 - `os is not imported in this file` (§12.5).
 
-### 14.13 Trigger packages
+### 14.13 `hash`
+
+| Signature | Does |
+| --- | --- |
+| `hash.sha256(text: string) -> string` | the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits |
+| `hash.sha256_file(path: string) -> (string, hash.Error?)` | the SHA-256 of the file's bytes and `nil`; or `""` and why it could not be read |
+
+- **The digest** is what `sha256sum` prints: 64 lowercase hex digits.
+- **`hash.sha256` hashes the string's bytes exactly**, with nothing added. So `hash.sha256("abc")` is `printf %s abc | sha256sum`, not `echo abc | sha256sum`, whose line ends in a newline.
+- **`hash.sha256_file` reads the file in pieces** and hashes each piece as it comes, so a file of any size is never held in memory whole.
+- **It hashes the file's bytes, not its text**, so a binary or non-UTF-8 file is fine: unlike `fs.read_file`, it has no `not UTF-8 text` error.
+- **The path is relative to the current directory**, as `fs`'s paths are (§14.1). The error's `path` is the path as the call was given it.
+- **Its error's `message` is the bare reason**, as `fs.read_file`'s is: `no such file`, `permission denied`, `is a directory`, or the host's own text. The digest beside an error is `""`.
+- **`hash.sha256` cannot fail**, so it returns no error. `hash.sha256_file` always returns two values: destructure it, or drop the error with `_` (§4.13). Neither opens a node in the run tree.
+
+```afkd
+import "core:fs"
+import "core:hash"
+
+main :: proc(args: list[string]) {
+  diff := $ git diff origin/master
+  key := hash.sha256(diff.stdout)
+  seen, _ := fs.read_file(".reviewed")
+  if key == seen { return }
+  archive, err := hash.sha256_file("dist/site — 日本.tar")
+  if err != nil { fail("cannot hash #{err.path}: #{err.message}") }
+  $ echo reviewing #{key} for #{archive}
+  _ = fs.write_file(".reviewed", key)
+}
+```
+
+**Errors**
+
+- `missing argument text of hash.sha256`, for `hash.sha256()`, and `missing argument path of hash.sha256_file`, for `hash.sha256_file()`.
+- `expected string, found int`, with the note `parameter text of hash.sha256 takes a string`, for a text of another type, such as `hash.sha256(42)`. Hint: `write "42"` for that literal.
+- `hash.sha256_file returns 2 values, where one value is expected` (§3.7). Hint: `destructure them first, one name per value: digest, err := hash.sha256_file(…)`.
+- `?? cannot read the error hash.sha256_file returns` (§3.5). Hint: `destructure it and check the error: digest, err := hash.sha256_file(…), then if err != nil { digest = "" }`. And `== nil cannot read the error hash.sha256_file returns`, hint `destructure it and test the error, nil when the call worked: _, err := hash.sha256_file(…), then if err != nil { … }`.
+- `std namespace hash has no member "<name>"`. Hint: the member it is close to, `did you mean "sha256"?` for `hash.sha265` and `did you mean "sha256_file"?` for `hash.sha256file`, or else `its members are sha256 and sha256_file`.
+- `hash.sha256 is a function`, for `hash.sha256` read without a call. Hint: `call it: hash.sha256(…)`.
+- `hash.Error has no field "code"`. Hint: `its fields are message and path`.
+- `unknown name "sha256"`, for a bare `sha256(…)`. Hint: `did you mean "hash.sha256()"?`, with the file's `as` name for `core:hash`. A bare `sha256_file` reads the same, its hint naming it.
+- `hash is not imported in this file` (§12.5).
+
+### 14.14 Trigger packages
 
 Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
 
@@ -4799,7 +4844,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.14 Vendor packages
+### 14.15 Vendor packages
 
 `vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
 

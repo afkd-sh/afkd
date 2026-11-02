@@ -270,6 +270,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:json", &["json."]),
         ("core:io", &["io."]),
         ("core:os", &["os."]),
+        ("core:hash", &["hash."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -3937,6 +3938,39 @@ fn fs_read_file_destructured_hands_back_its_error() {
             "printf %s '/srv/ノート/gone ✓.md' 'no such file'",
         ]
     );
+}
+
+#[test]
+fn hash_digests_text_and_files_or_hands_back_why() {
+    // A text's digest, a file's by its relative and its absolute path, and `""` beside a
+    // `hash.Error` worded as `fs.read_file`'s for a missing file, a directory and a file
+    // that cannot be read, whose path is the one the call was given. Neither call is a
+    // node of its own.
+    let h = Harness::new(
+        "$ echo #{hash.sha256(\"日本 ✓\")}\nrel, e1 := hash.sha256_file(\"notes ünï.md\")\nabs, e2 := hash.sha256_file(\"/srv/ノート/abc.txt\")\n$ echo #{rel} #{abs} #{e1 == nil} #{e2 == nil}\nfor path in [\"gone ✓.md\", \"web\", \"/srv/ノート/locked.bin\"] {\n  digest, err := hash.sha256_file(path)\n  if err != nil {\n    $ echo [#{digest}] #{err.message} #{err.path}\n  }\n}\n_ = hash.sha256_file(\"gone ✓.md\")",
+        "",
+    );
+    h.fs.put("/work/notes ünï.md", "日本 ✓");
+    h.fs.put("/srv/ノート/abc.txt", "abc");
+    h.fs.mkdir("/work/web");
+    h.fs.touch("/srv/ノート/locked.bin");
+    assert_eq!(h.run(), Signal::Proceed);
+    let ja = "c6fdf59212b060b3987c3ea4ccb94d60bdd17b21faf2bc99be823925b6ef1564";
+    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(
+        h.commands.seen(),
+        [
+            format!("echo '{ja}'"),
+            format!("echo '{ja}' '{abc}' 'true' 'true'"),
+            "echo [''] 'no such file' 'gone ✓.md'".to_owned(),
+            "echo [''] 'is a directory' 'web'".to_owned(),
+            "echo [''] 'permission denied' '/srv/ノート/locked.bin'".to_owned(),
+        ]
+    );
+    assert!(h
+        .opened()
+        .iter()
+        .all(|(_, _, kind, _)| *kind == NodeKind::Cmd));
 }
 
 /// A tree under `/work`: `web/` holding `index.html`, and `notes ünï.txt`.

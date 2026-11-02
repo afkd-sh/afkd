@@ -634,7 +634,7 @@ pub(crate) const PROCESS_RESULT_FIELDS: [&str; 5] =
 /// The fields of a `core.Process_Error` (§5.4).
 pub(crate) const PROCESS_ERROR_FIELDS: [&str; 2] = ["message", "code"];
 
-/// The fields of an `fs.Error` and a `json.Error` (§5.4).
+/// The fields of an `fs.Error`, a `json.Error` and a `hash.Error` (§5.4).
 pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
 
 /// The fields of a `daemon.Error` (§5.4).
@@ -680,7 +680,7 @@ pub(crate) fn builtin_field(
         ),
         Type::Error(of) => {
             let fields: &[&str] = match of {
-                ErrorOf::Std("fs" | "json") => &FS_ERROR_FIELDS,
+                ErrorOf::Std("fs" | "json" | "hash") => &FS_ERROR_FIELDS,
                 ErrorOf::Std("daemon") => &DAEMON_ERROR_FIELDS,
                 ErrorOf::Std(_) | ErrorOf::Process | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
             };
@@ -1035,6 +1035,7 @@ mod tests {
             ErrorOf::Std("daemon"),
             ErrorOf::Std("strconv"),
             ErrorOf::Std("json"),
+            ErrorOf::Std("hash"),
             kanban,
         ]
         .into_iter()
@@ -1048,6 +1049,7 @@ mod tests {
                 "daemon.Error",
                 "strconv.Error",
                 "json.Error",
+                "hash.Error",
                 "kanban.Error"
             ]
         );

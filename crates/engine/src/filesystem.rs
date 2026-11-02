@@ -36,6 +36,13 @@ pub trait FileSystem {
     ///
     /// Returns the [`io::Error`] the read fails with.
     fn read(&self, path: &Path) -> io::Result<String>;
+    /// Opens `path` to read its bytes in pieces, following symlinks; a directory may open
+    /// and fail on its first read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] the open fails with.
+    fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read>>;
     /// Replaces `path`'s content with `text` through a temporary file renamed over it, so a
     /// reader never sees half of it and a failed write leaves the old content. A missing
     /// parent is an error.

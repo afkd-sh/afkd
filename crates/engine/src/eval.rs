@@ -43,6 +43,7 @@ mod expr;
 #[cfg(test)]
 mod fixture;
 mod frame;
+mod hash;
 mod json;
 mod leaves;
 mod node;

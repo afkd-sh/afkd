@@ -22,6 +22,8 @@ afkd-lang.workspace = true
 # which refuses the 128th level the language allows; `eval::json` bounds the depth first.
 serde.workspace = true
 serde_json = { workspace = true, features = ["unbounded_depth"] }
+# `core:hash`'s digest (lang-v2 §14.13).
+sha2 = "0.10"
 thiserror.workspace = true
 
 [dev-dependencies]
