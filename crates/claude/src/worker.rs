@@ -49,12 +49,14 @@ const STRUCTURED_RETRIES: &str = "error_max_structured_output_retries";
 
 /// Classifies the terminal `claude` result envelope into a [`RunOutcome`], keyed off
 /// `is_error` and `subtype`. The exact turn-limit subtype is matched loosely, over
-/// `max_turns`, `max-turns` and `maxturns`, until acceptance pins it. A typed agent's
-/// reply is the envelope's `structured_output`, as compact JSON, over its `result`; a run
-/// that ran out of retries to fit the schema is [`RunOutcome::Unfit`], whatever
-/// `is_error` says. Any other error envelope is [`RunOutcome::NoReply`], with its `result`
-/// as the reason, since claude words the error there.
-pub fn classify(stdout: &str) -> RunOutcome {
+/// `max_turns`, `max-turns` and `maxturns`, until acceptance pins it. A `typed` agent's
+/// reply is the envelope's `structured_output`, as compact JSON; a typed success without one
+/// answered in text instead, and is [`RunOutcome::Unfit`] with its `result` as the text. An
+/// untyped agent's reply is the `result`. A run that ran out of retries to fit the schema is
+/// [`RunOutcome::Unfit`] with no text, whatever `is_error` says. Any other error envelope is
+/// [`RunOutcome::NoReply`], with its `result` as the reason, since claude words the error
+/// there.
+pub fn classify(stdout: &str, typed: bool) -> RunOutcome {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         return RunOutcome::no_reply();
@@ -80,15 +82,28 @@ pub fn classify(stdout: &str) -> RunOutcome {
             cost,
             tokens,
             session: None,
+            text: None,
         },
         (Some(false), Some("success")) => {
-            let text = match value.get("structured_output") {
-                Some(output) if !output.is_null() => output.to_string(),
-                _ => value
+            let result = || {
+                value
                     .get("result")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default()
-                    .to_owned(),
+                    .to_owned()
+            };
+            let text = match value.get("structured_output") {
+                Some(output) if !output.is_null() => output.to_string(),
+                _ if typed => {
+                    return RunOutcome::Unfit {
+                        turns,
+                        cost,
+                        tokens,
+                        session: None,
+                        text: Some(result()),
+                    }
+                }
+                _ => result(),
             };
             RunOutcome::Finished {
                 turns,
@@ -113,14 +128,17 @@ pub fn classify(stdout: &str) -> RunOutcome {
     }
 }
 
-/// Downgrades a success to [`RunOutcome::Abandoned`] when `pending` background tasks were
-/// still open at the final result, which claude killed with the run. Any other outcome is
-/// already a fault with a more useful reason.
+/// Downgrades a success, a finish or an answer in text where a typed reply was due, to
+/// [`RunOutcome::Abandoned`] when `pending` background tasks were still open at the final
+/// result, which claude killed with the run. Any other outcome, a run out of retries to fit
+/// its schema included, is already a fault with a more useful reason.
 fn abandon_if_pending(outcome: RunOutcome, pending: usize) -> RunOutcome {
     match outcome {
-        RunOutcome::Finished { .. } if pending > 0 => RunOutcome::Abandoned {
-            pending: u32::try_from(pending).unwrap_or(u32::MAX),
-        },
+        RunOutcome::Finished { .. } | RunOutcome::Unfit { text: Some(_), .. } if pending > 0 => {
+            RunOutcome::Abandoned {
+                pending: u32::try_from(pending).unwrap_or(u32::MAX),
+            }
+        }
         other => other,
     }
 }
@@ -452,7 +470,10 @@ impl ClaudeWorker {
         // `classify`.
         let stdout = String::from_utf8_lossy(&drained.stdout);
         let outcome = abandon_if_pending(
-            classify(crate::stream::result_envelope(&stdout).unwrap_or("")),
+            classify(
+                crate::stream::result_envelope(&stdout).unwrap_or(""),
+                task.reply.is_some(),
+            ),
             crate::stream::pending_background_tasks(&stdout),
         );
         // The caller decides on a resume miss and on the headless diagnostic.
@@ -663,44 +684,73 @@ mod tests {
                 r#"{"type":"result","subtype":"pending","is_error":false,"result":"half done"}"#,
                 RunOutcome::no_reply(),
             ),
-            // A typed reply is the `structured_output`, compact, over the `result` text
-            // claude writes beside it; unicode is kept as written.
-            (
-                r#"{"type":"result","subtype":"success","is_error":false,"result":"Found two.","structured_output":{"value": [ {"path":"src/日本.rs","reason":"bad \"quote\""} ]},"num_turns":4}"#,
-                finished(
-                    4,
-                    None,
-                    None,
-                    r#"{"value":[{"path":"src/日本.rs","reason":"bad \"quote\""}]}"#,
-                ),
-            ),
+            // An untyped agent's reply is the `result`, whatever `structured_output` holds.
             (
                 r#"{"type":"result","subtype":"success","is_error":false,"result":"plain","structured_output":null,"num_turns":1}"#,
                 finished(1, None, None, "plain"),
             ),
+        ];
+        for (envelope, expected) in cases {
+            assert_eq!(classify(envelope, false), expected, "{envelope}");
+        }
+    }
+
+    #[test]
+    fn classify_reads_a_typed_envelope() {
+        let unfit = |turns, cost, tokens, text: Option<&str>| RunOutcome::Unfit {
+            turns,
+            cost,
+            tokens,
+            session: None,
+            text: text.map(str::to_owned),
+        };
+        let prose = "I can't call StructuredOutput with the sentence because it only accepts \
+                     an integer — « le ciel est bleu » ✓\nAsk me for a count instead.";
+        let cases = [
+            // A typed reply is the `structured_output`, compact, over the `result` text
+            // claude writes beside it; unicode is kept as written.
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"Found two.","structured_output":{"value": [ {"path":"src/日本.rs","reason":"bad \"quote\""} ]},"num_turns":4}"#.to_owned(),
+                RunOutcome::Finished {
+                    turns: Some(4),
+                    cost: None,
+                    tokens: None,
+                    text: r#"{"value":[{"path":"src/日本.rs","reason":"bad \"quote\""}]}"#
+                        .into(),
+                    session: None,
+                    fields: BTreeMap::new(),
+                },
+            ),
+            // A success without `structured_output` answered in text instead: its
+            // `result`, verbatim, with the usage the run spent.
+            (
+                format!(
+                    r#"{{"type":"result","subtype":"success","is_error":false,"result":{},"structured_output":null,"num_turns":2,"total_cost_usd":0.0031,"usage":{{"input_tokens":1200,"output_tokens":45}}}}"#,
+                    serde_json::Value::from(prose)
+                ),
+                unfit(Some(2), Some(0.0031), Some(1245), Some(prose)),
+            ),
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"{\"value\": []}","num_turns":1}"#.to_owned(),
+                unfit(Some(1), None, None, Some(r#"{"value": []}"#)),
+            ),
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1}"#.to_owned(),
+                unfit(Some(1), None, None, Some("")),
+            ),
             // Out of retries to fit the schema: no reply, and the usage the run spent,
             // however `is_error` reads.
             (
-                r#"{"type":"result","subtype":"error_max_structured_output_retries","is_error":true,"num_turns":9,"total_cost_usd":0.21,"usage":{"input_tokens":100,"output_tokens":20}}"#,
-                RunOutcome::Unfit {
-                    turns: Some(9),
-                    cost: Some(0.21),
-                    tokens: Some(120),
-                    session: None,
-                },
+                r#"{"type":"result","subtype":"error_max_structured_output_retries","is_error":true,"num_turns":9,"total_cost_usd":0.21,"usage":{"input_tokens":100,"output_tokens":20}}"#.to_owned(),
+                unfit(Some(9), Some(0.21), Some(120), None),
             ),
             (
-                r#"{"type":"result","subtype":"error_max_structured_output_retries","is_error":false}"#,
-                RunOutcome::Unfit {
-                    turns: None,
-                    cost: None,
-                    tokens: None,
-                    session: None,
-                },
+                r#"{"type":"result","subtype":"error_max_structured_output_retries","is_error":false}"#.to_owned(),
+                unfit(None, None, None, None),
             ),
         ];
         for (envelope, expected) in cases {
-            assert_eq!(classify(envelope), expected, "{envelope}");
+            assert_eq!(classify(&envelope, true), expected, "{envelope}");
         }
     }
 
@@ -782,9 +832,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_finished_run_is_abandoned() {
+    fn only_a_success_is_abandoned() {
         // A fault already carries the more useful reason; pending work does not
-        // overwrite it, and a finish with nothing pending stays a finish.
+        // overwrite it, and a success with nothing pending stays as it was. An answer in
+        // text where a typed reply was due is a success the kill cut off.
+        let unfit = |text: Option<&str>| RunOutcome::Unfit {
+            turns: Some(3),
+            cost: None,
+            tokens: None,
+            session: None,
+            text: text.map(str::to_owned),
+        };
         let cases = [
             (RunOutcome::Unfinished, 2, RunOutcome::Unfinished),
             (RunOutcome::finished(), 0, RunOutcome::finished()),
@@ -793,6 +851,13 @@ mod tests {
                 1,
                 RunOutcome::Abandoned { pending: 1 },
             ),
+            (
+                unfit(Some("prose")),
+                1,
+                RunOutcome::Abandoned { pending: 1 },
+            ),
+            (unfit(Some("prose")), 0, unfit(Some("prose"))),
+            (unfit(None), 1, unfit(None)),
         ];
         for (outcome, pending, expected) in cases {
             assert_eq!(abandon_if_pending(outcome, pending), expected);

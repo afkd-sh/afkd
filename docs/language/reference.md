@@ -2678,7 +2678,7 @@ audit :: proc() -> int {
 - **The type** is JSON data: `string`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, recursive structs included. Only a `claude` or `codex` agent declares one; a plugin kind's agent replies with text.
 - **The schema.** Its root is an object holding the type under `value`. A struct lists every field as required and allows no other, an enum is a string of its members, and a `T?` is its type or `null`. claude takes it as `--json-schema`. codex takes it as an `--output-schema` file in its strict form, where a `map` is a list of `{key, value}` pairs that afkd folds back into a map.
 - **The value** is a `T?`, `nil` when the send failed, and narrows on its own check (§2.6).
-- **A reply that does not fit** is a failed send. The reply is decoded whole or not at all: text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction and a word that is not a member of the enum each leave `value` `nil` and set `error`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The send's `cost`, `turns`, `session` and `duration` stay as the agent reported them, and its node in the run tree is failed.
+- **A reply that does not fit** is a failed send. The reply is decoded whole or not at all: an answer in text instead of the type, text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction and a word that is not a member of the enum each leave `value` `nil` and set `error`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The send's `cost`, `turns`, `session` and `duration` stay as the agent reported them, and its node in the run tree is failed.
 
 **Errors**
 
@@ -2690,7 +2690,8 @@ audit :: proc() -> int {
 
 A reply that does not fit is no load error. Its `reply.error.message` reads:
 
-- `the reply is invalid JSON: expected value at line 1 column 1`, for text that is not JSON;
+- `the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs"`, for a run that ended with prose instead of a reply in the type, quoting what it said, cut to 200 characters;
+- `the reply is invalid JSON: EOF while parsing a list at line 1 column 11`, for a reply that opens as JSON and breaks off;
 - `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`, and `… value[0].lines["日本"] is 1.5, not an int`, for a value of the wrong type;
 - `the reply does not fit list[Bad_File]: value[0].size is not a field of Bad_File`, for an extra key;
 - `the reply does not fit list[Bad_File]: value[0].level is "huge", not one of "low", "high"`, for a word the enum lacks;

@@ -254,21 +254,52 @@ impl Worker for CodexWorker {
         if let (Some(_), RunOutcome::Finished { session, .. }) = (store_key, &mut outcome) {
             *session = collected.thread_id;
         }
-        // The strict schema writes a map as key and value pairs; the reply the engine
-        // decodes writes it as an object.
-        if let (Some(shape), RunOutcome::Finished { text, .. }) = (&task.reply, &mut outcome) {
-            unpair(shape, text);
+        if let Some(shape) = &task.reply {
+            outcome = typed_reply(shape, outcome);
         }
         Ok(outcome)
     }
 }
 
-/// Folds the maps of a typed reply `text`, written in the strict schema's form, back into
-/// objects. Text that is not JSON is left as it is, for the engine's decode to report.
-fn unpair(shape: &ReplyShape, text: &mut String) {
-    if let Ok(mut reply) = serde_json::from_str::<serde_json::Value>(text) {
-        shape.unpair(&mut reply);
-        *text = reply.to_string();
+/// A typed run's finished `outcome` with its reply read for the engine: maps written as the
+/// strict schema's key and value pairs are folded back into objects, and a reply that
+/// answers in prose instead of JSON is [`RunOutcome::Unfit`] with that text. Text that
+/// opens as JSON but does not parse is left for the engine's decode to report.
+fn typed_reply(shape: &ReplyShape, outcome: RunOutcome) -> RunOutcome {
+    let RunOutcome::Finished {
+        turns,
+        cost,
+        tokens,
+        text,
+        session,
+        fields,
+    } = outcome
+    else {
+        return outcome;
+    };
+    let text = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(mut reply) => {
+            shape.unpair(&mut reply);
+            reply.to_string()
+        }
+        Err(_) if !text.trim_start().starts_with(['{', '[']) => {
+            return RunOutcome::Unfit {
+                turns,
+                cost,
+                tokens,
+                session,
+                text: Some(text),
+            };
+        }
+        Err(_) => text,
+    };
+    RunOutcome::Finished {
+        turns,
+        cost,
+        tokens,
+        text,
+        session,
+        fields,
     }
 }
 
@@ -1008,6 +1039,49 @@ mod tests {
             Some("json"),
             "{schemas:?}"
         );
+    }
+
+    #[test]
+    fn typed_reply_reads_prose_and_json() {
+        // JSON is unpaired, prose is a reply in text instead of the type, and text that
+        // opens as JSON but breaks off is left for the engine's decode to report. The usage
+        // and the session ride along either way.
+        let finished = |text: &str| RunOutcome::Finished {
+            turns: Some(1),
+            cost: None,
+            tokens: Some(24_885),
+            text: text.into(),
+            session: Some("019a-thread".into()),
+            fields: BTreeMap::new(),
+        };
+        let unfit = |text: &str| RunOutcome::Unfit {
+            turns: Some(1),
+            cost: None,
+            tokens: Some(24_885),
+            session: Some("019a-thread".into()),
+            text: Some(text.into()),
+        };
+        let prose = "Here are the invalid files: src/日本.rs and ünï.rs\n\nBoth \"look\" stale.";
+        let cases = [
+            (
+                finished(
+                    r#"{"value":[{"path":"src/日本.rs","lines":[{"key":"日本","value":7}]}]}"#,
+                ),
+                finished(r#"{"value":[{"lines":{"日本":7},"path":"src/日本.rs"}]}"#),
+            ),
+            (finished(prose), unfit(prose)),
+            (finished(""), unfit("")),
+            (finished("  \n"), unfit("  \n")),
+            (finished(r#"{"value": ["#), finished(r#"{"value": ["#)),
+            (finished(r#"  [{"path":"#), finished(r#"  [{"path":"#)),
+            (finished("42"), finished("42")),
+            (RunOutcome::no_reply(), RunOutcome::no_reply()),
+            (RunOutcome::Unfinished, RunOutcome::Unfinished),
+        ];
+        for (outcome, expected) in cases {
+            let shown = format!("{outcome:?}");
+            assert_eq!(typed_reply(&bad_files(), outcome), expected, "{shown}");
+        }
     }
 
     #[test]

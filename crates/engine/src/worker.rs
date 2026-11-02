@@ -200,8 +200,9 @@ pub enum RunOutcome {
         /// Why, in the provider's own words, when it gave a reason.
         reason: Option<String>,
     },
-    /// The run ended without a reply that fits the schema it was handed, after the
-    /// provider's own retries, with the usage its envelope confirmed.
+    /// The run ended without a reply that fits the schema it was handed, either after the
+    /// provider's own retries or because the agent answered in text instead, with the usage
+    /// its envelope confirmed.
     Unfit {
         /// The number of agent turns, when the envelope reported it.
         turns: Option<u32>,
@@ -211,6 +212,9 @@ pub enum RunOutcome {
         tokens: Option<u64>,
         /// The id of the conversation the run resumed or created; `None` on a cold start.
         session: Option<String>,
+        /// What the agent answered in text instead of a reply in the schema, verbatim; `None`
+        /// when it gave up fitting one.
+        text: Option<String>,
     },
     /// The engine's per-agent deadline fired and the worker's process group was killed.
     CutShort,

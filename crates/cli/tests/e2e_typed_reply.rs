@@ -1,8 +1,9 @@
 //! End-to-end tests for a typed agent's reply (lang-v2 §9.3), through the real binary.
 //!
 //! One leg per compiled-in kind. A service sends one `-> list[Bad_File]` agent a prompt
-//! per answer a fake CLI on the child's `PATH` gives: one that fits, one that is not
-//! JSON, one of the wrong shape, and for claude one that ran out of its retries to fit.
+//! per answer a fake CLI on the child's `PATH` gives: one that fits, one in prose instead
+//! of the type, one of the wrong shape, for claude one that ran out of its retries to fit,
+//! and for codex one that opens as JSON and breaks off.
 //! The fake records the schema it was handed, from claude's `--json-schema` argument or
 //! codex's `--output-schema` file, and the service writes each `reply.value` item and each
 //! `reply.error.message` to a file. The test reads all three back. One more claude leg
@@ -28,6 +29,12 @@ const MISSHAPEN: &str = r#"[{"path":7,"reason":"stale","lines":{}}]"#;
 
 /// What a reply's value is not: prose.
 const PROSE: &str = "Here are the invalid files: src/日本.rs";
+
+/// What the error of a reply in prose says.
+const PROSE_ERROR: &str = r#"prose true the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs""#;
+
+/// A codex reply that opens as JSON and breaks off.
+const BROKEN: &str = r#"{"value": ["#;
 
 /// What the service writes for each reply, by prompt.
 const VALUES: &str = "values.out";
@@ -210,9 +217,11 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
     assert_eq!(values, FITTING_LINES, "the fitting reply decodes whole");
     assert_eq!(
         errors,
-        "prose true the reply is invalid JSON: expected value at line 1 column 1\n\
-         misshapen true the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n\
-         give_up true the agent gave up fitting its reply to list[Bad_File]\n",
+        format!(
+            "{PROSE_ERROR}\n\
+             misshapen true the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n\
+             give_up true the agent gave up fitting its reply to list[Bad_File]\n"
+        ),
         "each misfit leaves the value nil and says why"
     );
     // claude takes the open form: a map is an object of its values.
@@ -322,24 +331,33 @@ fn a_typed_codex_agent_is_handed_the_schema_file_and_its_reply_fits_or_says_why_
              case \"$prev\" in\n  \
                right) said='{right}' ;;\n  \
                prose) said='{prose}' ;;\n  \
+               broken) said='{broken}' ;;\n  \
                *) said='{misshapen}' ;;\n\
              esac\n\
              printf '%s\\n' '{thread}' \"$said\" '{turn}'",
             seen = dir.path().join(SEEN_SCHEMA).display(),
             right = message(&pairs(FITTING)),
             prose = message(PROSE),
+            broken = message(BROKEN),
             misshapen = message(&pairs(MISSHAPEN)),
         ),
     );
-    let config = config(dir.path(), "codex", &["right", "prose", "misshapen"]);
+    let config = config(
+        dir.path(),
+        "codex",
+        &["right", "prose", "broken", "misshapen"],
+    );
     std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
 
     let (values, errors) = run(dir.path(), stub.path());
     assert_eq!(values, FITTING_LINES, "the pairs fold back into a map");
     assert_eq!(
         errors,
-        "prose true the reply is invalid JSON: expected value at line 1 column 1\n\
-         misshapen true the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n",
+        format!(
+            "{PROSE_ERROR}\n\
+             broken true the reply is invalid JSON: EOF while parsing a list at line 1 column 11\n\
+             misshapen true the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n"
+        ),
         "each misfit leaves the value nil and says why"
     );
     // codex takes the strict form: a map is a list of key and value pairs.

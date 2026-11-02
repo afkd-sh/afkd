@@ -3136,19 +3136,33 @@ fn a_local_typed_agent_replies_with_its_type() {
     assert_eq!(shape.shown, "map[int]");
 }
 
-/// A reply that is not JSON, does not fit the type, or that the agent gave up fitting is
-/// a failed send (§9.3): its value is nil and its error says where it falls short, it
-/// keeps the usage the agent spent, its node closes failed with that usage, its line is
-/// `[ERR]`, and the run goes on.
+/// A reply that is not JSON, does not fit the type, that the agent gave up fitting or
+/// answered in text instead is a failed send (§9.3): its value is nil and its error says
+/// where it falls short, it keeps the usage the agent spent, its node closes failed with that
+/// usage, its line is `[ERR]`, and the run goes on.
 #[test]
 fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
-    let unfit = || RunOutcome::Unfit {
+    let unfit = |text: Option<&str>| RunOutcome::Unfit {
         turns: Some(4),
         cost: Some(0.5),
         tokens: Some(120),
         session: Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2".into()),
+        text: text.map(str::to_owned),
     };
-    let rows: [(RunOutcome, &str); 5] = [
+    // What the agent said is trimmed, then cut to 200 characters, never inside one: the
+    // head is 39, the filler 160, and the 200th is the wide `日`.
+    let head = "Here are the invalid files: src/日本.rs\n\n";
+    let long = format!("  \n{head}{}日本 is stale too.\n ", "a".repeat(160));
+    let long_message = format!(
+        r#"the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs\n\n{}日…""#,
+        "a".repeat(160)
+    );
+    let whole = format!("{head}{}\t ", "a".repeat(161));
+    let whole_message = format!(
+        r#"the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs\n\n{}""#,
+        "a".repeat(161)
+    );
+    let rows: [(RunOutcome, &str); 9] = [
         (
             finished(
                 Some(4),
@@ -3186,8 +3200,22 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
             "the reply does not fit list[Bad_File]: the document is an array, not an object",
         ),
         (
-            unfit(),
+            unfit(None),
             "the agent gave up fitting its reply to list[Bad_File]",
+        ),
+        // What the agent answered in text instead stays on one line, escaped as JSON
+        // writes a string.
+        (
+            unfit(Some(
+                "Here are the invalid files: src/ünï.rs\n\nBoth \"look\" stale.",
+            )),
+            r#"the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/ünï.rs\n\nBoth \"look\" stale.""#,
+        ),
+        (unfit(Some(&long)), &long_message),
+        (unfit(Some(&whole)), &whole_message),
+        (
+            unfit(Some("  \n")),
+            "the agent answered with empty text instead of list[Bad_File]",
         ),
     ];
     for (outcome, message) in rows {

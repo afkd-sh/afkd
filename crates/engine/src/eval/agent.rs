@@ -156,12 +156,28 @@ fn decode(text: &str, shape: Option<&ReplyShape>) -> Result<Val, String> {
     }
 }
 
-/// Why a run that ended without a reply that fits its `shape` has no value.
-fn gave_up(shape: Option<&ReplyShape>) -> String {
-    match shape {
-        Some(shape) => format!("the agent gave up fitting its reply to {}", shape.shown),
-        None => "the agent gave up fitting its reply to its type".to_owned(),
+/// Why a run that ended without a reply that fits its `shape` has no value: the agent gave up
+/// fitting one, or `said` this in text instead, which is trimmed, cut to a set length and
+/// quoted.
+fn gave_up(shape: Option<&ReplyShape>, said: Option<&str>) -> String {
+    /// Enough of what the agent said to show why, without spilling a whole answer into one
+    /// line.
+    const SAID: usize = 200;
+    let shown = shape.map_or("its type", |shape| shape.shown.as_str());
+    let Some(said) = said.map(str::trim) else {
+        return format!("the agent gave up fitting its reply to {shown}");
+    };
+    if said.is_empty() {
+        return format!("the agent answered with empty text instead of {shown}");
     }
+    let mut cut: String = said.chars().take(SAID).collect();
+    if cut.len() < said.len() {
+        cut.push('…');
+    }
+    format!(
+        "the agent answered in text instead of {shown}: {}",
+        json::quoted(&cut)
+    )
 }
 
 /// Why a run that did not finish did not, in the narration's words.
@@ -336,7 +352,9 @@ impl Interpreter<'_> {
         let dur = self.clock.now().saturating_duration_since(start);
         let value = match &outcome {
             Ok(RunOutcome::Finished { text, .. }) => Some(decode(text, agent.reply.as_ref())),
-            Ok(RunOutcome::Unfit { .. }) => Some(Err(gave_up(agent.reply.as_ref()))),
+            Ok(RunOutcome::Unfit { text, .. }) => {
+                Some(Err(gave_up(agent.reply.as_ref(), text.as_deref())))
+            }
             _ => None,
         };
         // A send that did not finish: its `ERR` line names `detail` beside the span, and
@@ -413,7 +431,7 @@ impl Interpreter<'_> {
                 ctx.report.agent_finished(turns, tokens, cost);
                 let why = match misfit {
                     Some(Err(why)) => why.clone(),
-                    _ => gave_up(agent.reply.as_ref()),
+                    _ => gave_up(agent.reply.as_ref(), None),
                 };
                 Flow {
                     usage: Usage {
@@ -818,6 +836,7 @@ mod tests {
                     cost: Some(0.21),
                     tokens: None,
                     session: None,
+                    text: None,
                 },
                 "go",
                 "go",

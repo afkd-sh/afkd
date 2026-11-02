@@ -381,7 +381,7 @@ fn needs(shape: &Shape) -> String {
 }
 
 /// `text` in double quotes, as JSON writes a string.
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     Value::String(text.to_owned()).to_string()
 }
 
