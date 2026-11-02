@@ -685,6 +685,26 @@ audit :: proc(run: core.Run) {
 
 A reply that is not JSON, or does not fit the type, is a failed send: its `value` is `nil`, and its `error.message` says where it falls short, such as `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`.
 
+A proc that takes such an agent writes its type the way messages print it, the reply's type after the arrow: `claude.Agent -> list[Bad_File]`. A plain `claude.Agent` is an agent that replies with text, so it does not take `finder`. Its session and its reply are written the same way, `claude.Session -> list[Bad_File]` and `claude.Reply -> list[Bad_File]`:
+
+<!-- validate: decl -->
+```afkd
+Bad_File :: struct { path: string, reason: string }
+
+finder :: agent(claude) -> list[Bad_File] {
+  model "sonnet"
+}
+
+count_bad :: proc(a: claude.Agent -> list[Bad_File], dir: string) -> int {
+  files := (a <- "Find every invalid file in #{dir} — 無効なファイル.").value ?? [ ]
+  return len(files)
+}
+
+report :: proc(run: core.Run) {
+  $ echo #{count_bad(finder, "src")} invalid files >> #{run.scratch_dir}/bad-files.txt
+}
+```
+
 Full rules: [replies](reference.md#74-replies), [sessions](reference.md#75-sessions).
 
 ### 4.4 The whole config

@@ -347,6 +347,14 @@ pub enum TypeKind {
     /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
     /// another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
+    /// `claude.Agent -> list[Bad_File]`: a named agent, session or reply type and the type
+    /// of its reply's value (lang-v2 §9.3). The checker judges whether the name has one.
+    Replying {
+        /// The named type.
+        name: QName,
+        /// The type of its reply's value.
+        reply: Box<Type>,
+    },
     /// `proc(params) -> T`, a code slot's signature: only ever the whole type of a
     /// schema's field (lang-v2 §5.11). Boxed, so no type grows.
     Proc(Box<ProcType>),

@@ -462,7 +462,7 @@ The language is statically typed: every expression's type is known at load, befo
 | `T?` | a `T` or `nil` | `string?`, `nil` | §2.6 |
 | proc types | a proc of the signature | `proc(dir: string) -> bool` | §2.7 |
 | `core` types | the runtime's values | `core.Run`, `core.Process_Result` | §2.8 |
-| agent types | an agent of one kind, and its reply | `claude.Agent`, `claude.Reply` | §2.8 |
+| agent types | an agent of one kind, and its reply | `claude.Agent`, `claude.Reply`, `claude.Agent -> list[Bad_File]` | §2.8 |
 | error types | why a call failed | `fs.Error`, `kanban.Error` | §2.9 |
 | handle types | items a plugin hands over | `kanban.Card` | §2.10 |
 | schema types | settings types a config declares | `Target`, and its instances | §5.4 |
@@ -471,7 +471,7 @@ The language is statically typed: every expression's type is known at load, befo
 type           = base [ '?' ]
 base           = 'int' | 'float' | 'bool' | 'string' | 'duration'
                | 'list' '[' type ']' | 'map' '[' type ']'
-               | qualified_name
+               | qualified_name [ '->' type ]        (§2.8)
                | proc_type                          (§2.7)
                | '(' type ')'
 qualified_name = identifier [ '.' identifier ]
@@ -480,6 +480,7 @@ qualified_name = identifier [ '.' identifier ]
 - Only the primitives, `list` and `map` are global. Every other type lives in a namespace: the runtime's in `core`, an agent kind's in its `vendor` package (`claude.Reply`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums and schemas in the package that declares them, read from another package as `shared.Repo`.
 - A std or vendor type is written under the name the file imports its package as, so a file that writes `core.Run` imports `"core"`.
 - There is no subtyping between any two types, and nothing converts implicitly.
+- A claude or codex agent, session or reply type names its reply's type after an arrow, `claude.Agent -> list[Bad_File]` (§2.8). A `?` after it is the reply type's, so an optional one is written `(claude.Agent -> list[Bad_File])?`.
 
 **Errors**
 
@@ -808,7 +809,26 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | `claude.Session`, `codex.Session` | none | `claude.session_open`, `codex.session_open` |
 | `<leaf>.Agent`, `<leaf>.Reply` | the reply: `value`, `duration`, `error`, and the fields the plugin declares | an agent of a plugin's main worker kind; `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for its other kinds |
 
-A written `claude.Agent`, `claude.Session` or `claude.Reply` replies with text. An agent declared with a reply type `T` (§7.1) is a `claude.Agent -> T`, a session opened on it a `claude.Session -> T` and its reply a `claude.Reply -> T`, as messages write them. None fits the written type, and no source writes them.
+A written `claude.Agent`, `claude.Session` or `claude.Reply` replies with text, as `-> string` does. An agent declared with a reply type `T` (§7.1) is a `claude.Agent -> T`, a session opened on it a `claude.Session -> T` and its reply a `claude.Reply -> T`, and a type writes them as messages print them, for `codex` alike. A `-> T` one fits a written `-> T` and a written `-> T?` of its own kind, as a `list[T]` fits a `list[T?]`, and never a text one, another `-> T` or another kind. A send through one replies with its type. `(claude.Agent -> T)?` is an optional one.
+
+<!-- validate: decl -->
+```afkd
+Bad_File :: struct { path: string, reason: string }
+
+finder :: agent(claude) -> list[Bad_File] {
+  model "sonnet"
+}
+
+review :: proc(a: claude.Agent -> list[Bad_File]) -> int {
+  reply := a <- "Find every invalid file in the dir — 無効なファイル"
+  if reply.value == nil { return 0 }
+  return len(reply.value)
+}
+
+follow_up :: proc() -> claude.Session -> list[Bad_File] {
+  return claude.session_open(finder, "files")
+}
+```
 
 A `core.Process_Result` tells how a program ran:
 
@@ -858,6 +878,9 @@ spent :: proc(ran: Ran) -> float {
 - `core.Process_Result has no field "<field>"`. Hint: `its fields are code, stdout, stderr, error and duration`.
 - `codex.Reply has no field "cost"`, with the note `cost is a field of claude.Reply`. Hint: `read it from a claude.Reply`.
 - `expected claude.Agent, found codex.Agent`.
+- `expected claude.Agent -> list[Bad_File], found claude.Agent`, for a text agent passed where a typed one is wanted, and `expected claude.Agent -> list[Bad_File], found claude.Agent -> int` for another reply type; the same for a session and a reply.
+- `only a claude or codex agent, session or reply type has a reply type`, for an arrow after any other type, such as `core.Run -> int`; for a plugin worker kind's agent or reply type with the note `an agent of a plugin's worker kind replies with text, which reply.value holds`. Hint: `drop the -> and its type`.
+- `a reply is JSON data, not a duration`, for `claude.Agent -> duration`, as for an agent's own reply type (§7.4).
 - `unknown type "core.Agent"`. Hint: `an agent's type names its kind: claude.Agent from import "vendor:claude", codex.Agent from import "vendor:codex", or a plugin worker kind's <leaf>.Agent`.
 - `unknown type "core.Reply"`. Hint: `a reply's type names its kind: claude.Reply from import "vendor:claude", codex.Reply from import "vendor:codex", or a plugin worker kind's <leaf>.Reply`.
 - `core.Process_Result values cannot be compared`. Hint: `compare their fields one by one`.
@@ -2662,7 +2685,7 @@ audit :: proc() -> int {
 - `an agent replies with one type`, for `-> (A, B)`. Hint: `declare a struct with a field for each value and reply with it`.
 - `a reply is JSON data, not a duration`, or `a reply is JSON data, and Bad_File.when is a duration` for a struct's field. Hint: `declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `only a claude or codex agent declares its reply type`, with the note `an agent of a plugin's worker kind replies with text, which reply.value holds`. Hint: `drop the -> and its type`.
-- `expected claude.Agent, found claude.Agent -> list[Bad_File]`, for a typed agent passed where a written `claude.Agent` is wanted, and the same for its session and its reply.
+- `expected claude.Agent, found claude.Agent -> list[Bad_File]`, for a typed agent passed where a written `claude.Agent` is wanted, and the same for its session and its reply. A proc that takes a typed agent writes its type, `claude.Agent -> list[Bad_File]` (§2.8).
 - `cannot iterate a list[Bad_File]?, which may be nil`, for `reply.value` used before its check. Hint: `reply.value may be nil: check it first with if reply.value != nil { … }, or give a fallback: reply.value ?? …`.
 
 A reply that does not fit is no load error. Its `reply.error.message` reads:

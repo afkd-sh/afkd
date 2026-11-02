@@ -470,9 +470,11 @@ fn ty(ty: &Type) -> String {
         // As `afkd fmt` prints it: `?` binds to the nearest type.
         TypeKind::Optional(item) => match &item.kind {
             TypeKind::Proc(slot) if !slot.rets.is_empty() => format!("({})?", self::ty(item)),
+            TypeKind::Replying { .. } => format!("({})?", self::ty(item)),
             _ => format!("{}?", self::ty(item)),
         },
         TypeKind::Named(name) => qname(name),
+        TypeKind::Replying { name, reply } => format!("{} -> {}", qname(name), self::ty(reply)),
         TypeKind::Proc(slot) => {
             let params: Vec<String> = slot.params.iter().map(slot_param).collect();
             let rets: Vec<String> = slot.rets.iter().map(self::ty).collect();

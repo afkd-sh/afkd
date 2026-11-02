@@ -924,7 +924,7 @@ impl<'a> Checker<'a> {
             // literals and reads type them.
             DeclValue::Struct(decl) => {
                 for ty in decl.fields.iter().filter_map(|f| f.ty.as_ref()) {
-                    self.plugin_types(sc.file, ty);
+                    self.written_type_faults(sc.file, ty);
                 }
             }
             // Its members are the resolver's.
@@ -946,10 +946,10 @@ impl<'a> Checker<'a> {
                 Some(slot) => {
                     let params = slot.params.iter().filter_map(|p| p.ty.as_ref());
                     for ty in params.chain(&slot.rets) {
-                        self.plugin_types(sc.file, ty);
+                        self.written_type_faults(sc.file, ty);
                     }
                 }
-                None => self.plugin_types(sc.file, ty),
+                None => self.written_type_faults(sc.file, ty),
             }
             if let Some(default) = &field.default {
                 let want = self.written_type(sc.file, ty);
@@ -1596,7 +1596,7 @@ impl<'a> Checker<'a> {
             .filter_map(|p| p.ty.as_ref())
             .chain(&proc.rets)
         {
-            self.plugin_types(sc.file, ty);
+            self.written_type_faults(sc.file, ty);
         }
         let sig = self.proc_sig(decl);
         let code = Code::Proc {
@@ -2108,7 +2108,7 @@ impl<'a> Checker<'a> {
                 ty: Some(ty),
                 value,
             } => {
-                self.plugin_types(sc.file, ty);
+                self.written_type_faults(sc.file, ty);
                 let declared = self.written_type(sc.file, ty);
                 let why = Why::Declared {
                     what: format!("local {}", name.name),
@@ -5093,6 +5093,14 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
+    /// Checks what the resolver leaves to the checker in type `ty`, written in `file`: a
+    /// provider's handle type its manifest lacks (§5.9, §16.4) and a written reply type
+    /// (§9.3).
+    fn written_type_faults(&mut self, file: FileId, ty: &ast::Type) {
+        self.plugin_types(file, ty);
+        self.reply_types(file, ty);
+    }
+
     /// Each handle type `ty`, written in `file`, names: a provider plugin's that its
     /// manifest does not declare is reported (§5.9, §16.4).
     fn plugin_types(&mut self, file: FileId, ty: &ast::Type) {
@@ -5106,69 +5114,77 @@ impl<'a> Checker<'a> {
                     self.plugin_types(file, ty);
                 }
             }
-            ast::TypeKind::Named(name) => {
-                let [plugin, handle] = name.segments.as_slice() else {
-                    return;
-                };
-                let Some(PluginOf {
-                    name: leaf,
-                    install,
-                    schema,
-                }) = self.plugin_of(file, &plugin.name)
-                else {
-                    return;
-                };
-                // afkd provides every provider's error type (§16.3), and each of its
-                // worker kinds' agent and reply types (§9.3).
-                let workers: Vec<String> = worker_types(install, schema)
-                    .into_iter()
-                    .map(|(name, _)| name)
-                    .collect();
-                if handle.name == "Error"
-                    || schema.handles.contains_key(&handle.name)
-                    || workers.contains(&handle.name)
-                {
-                    return;
-                }
-                let names: Vec<&str> = schema
-                    .handles
-                    .keys()
-                    .chain(&workers)
-                    .map(String::as_str)
-                    .collect();
-                let written = |names: &mut dyn Iterator<Item = &String>| -> Vec<String> {
-                    names.map(|n| format!("{leaf}.{n}")).collect()
-                };
-                let handles = written(&mut schema.handles.keys());
-                let agents = written(&mut workers.iter());
-                let hint = match nearest(&handle.name, &names) {
-                    Some(near) => format!("did you mean \"{leaf}.{near}\"?"),
-                    None if names.is_empty() => {
-                        format!("plugin {install} declares no handle types")
-                    }
-                    None if agents.is_empty() => {
-                        format!("its handle types are {}", or_list(&handles))
-                    }
-                    None if handles.is_empty() => {
-                        format!("its worker kinds' types are {}", or_list(&agents))
-                    }
-                    None => format!(
-                        "its handle types are {}, and its worker kinds' types {}",
-                        or_list(&handles),
-                        or_list(&agents)
-                    ),
-                };
-                self.push(
-                    file,
-                    Diagnostic::error(
-                        name.span,
-                        format!("plugin {leaf} has no handle type \"{}\"", handle.name),
-                    )
-                    .hint(hint),
-                );
+            ast::TypeKind::Named(name) => self.plugin_type_name(file, name),
+            ast::TypeKind::Replying { name, reply } => {
+                self.plugin_type_name(file, name);
+                self.plugin_types(file, reply);
             }
             _ => {}
         }
+    }
+
+    /// Reports handle type `name`, written in `file`, when it is a provider plugin's that
+    /// its manifest does not declare (§5.9, §16.4).
+    fn plugin_type_name(&mut self, file: FileId, name: &QName) {
+        let [plugin, handle] = name.segments.as_slice() else {
+            return;
+        };
+        let Some(PluginOf {
+            name: leaf,
+            install,
+            schema,
+        }) = self.plugin_of(file, &plugin.name)
+        else {
+            return;
+        };
+        // afkd provides every provider's error type (§16.3), and each of its
+        // worker kinds' agent and reply types (§9.3).
+        let workers: Vec<String> = worker_types(install, schema)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        if handle.name == "Error"
+            || schema.handles.contains_key(&handle.name)
+            || workers.contains(&handle.name)
+        {
+            return;
+        }
+        let names: Vec<&str> = schema
+            .handles
+            .keys()
+            .chain(&workers)
+            .map(String::as_str)
+            .collect();
+        let written = |names: &mut dyn Iterator<Item = &String>| -> Vec<String> {
+            names.map(|n| format!("{leaf}.{n}")).collect()
+        };
+        let handles = written(&mut schema.handles.keys());
+        let agents = written(&mut workers.iter());
+        let hint = match nearest(&handle.name, &names) {
+            Some(near) => format!("did you mean \"{leaf}.{near}\"?"),
+            None if names.is_empty() => {
+                format!("plugin {install} declares no handle types")
+            }
+            None if agents.is_empty() => {
+                format!("its handle types are {}", or_list(&handles))
+            }
+            None if handles.is_empty() => {
+                format!("its worker kinds' types are {}", or_list(&agents))
+            }
+            None => format!(
+                "its handle types are {}, and its worker kinds' types {}",
+                or_list(&handles),
+                or_list(&agents)
+            ),
+        };
+        self.push(
+            file,
+            Diagnostic::error(
+                name.span,
+                format!("plugin {leaf} has no handle type \"{}\"", handle.name),
+            )
+            .hint(hint),
+        );
     }
 
     /// §12.6: a proc taking a `core.Run`, called at `callee` in runless slot `slot`.

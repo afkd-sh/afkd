@@ -1909,6 +1909,11 @@ fn cases() -> Vec<Case> {
             "a reply is JSON data, and Bad_File.when is a duration",
             "import \"vendor:claude\"\n\nBad_File :: struct { path: string, when: duration }\n\nfinder :: agent(claude) -> list[Bad_File] { model \"sonnet\" }\n",
         ),
+        main_case(
+            "check/reply_type_on_a_type_without_replies",
+            "only a claude or codex agent, session or reply type has a reply type",
+            "import \"core\"\n\ncount :: proc(run: core.Run -> int) -> int {\n  return 0\n}\n",
+        ),
         // --- Daemon and plugins -------------------------------------------------------
         main_case(
             "check/plugin_has_no_action",
@@ -2515,7 +2520,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 334;
+const SITES: usize = 335;
 
 #[test]
 fn the_catalogue_covers_every_site() {

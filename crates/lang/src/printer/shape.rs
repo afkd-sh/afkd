@@ -347,6 +347,10 @@ fn ty(t: &mut Type) {
     match &mut t.kind {
         TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => ty(item),
         TypeKind::Named(name) => qname(name),
+        TypeKind::Replying { name, reply } => {
+            qname(name);
+            ty(reply);
+        }
         TypeKind::Proc(slot) => {
             for param in &mut slot.params {
                 ident(&mut param.name);

@@ -1015,7 +1015,7 @@ impl<'s> Parser<'s> {
             None
         };
         let ret = if kind == DefKind::Agent {
-            self.agent_ret(name)?
+            self.reply_type(Some(name))?
         } else {
             None
         };
@@ -1045,11 +1045,12 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// The `-> T` after the kind of the agent named `owner`, or none. An agent replies
-    /// with one value, so `-> (A, B)` is reported and its first type kept.
-    fn agent_ret(&mut self, owner: &str) -> PResult<Option<Type>> {
+    /// The `-> T` of an agent's declaration or of a written agent, session or reply type
+    /// (§9.3), of the one named `owner`, or none. An agent replies with one value, so
+    /// `-> (A, B)` is reported and its first type kept.
+    fn reply_type(&mut self, owner: Option<&str>) -> PResult<Option<Type>> {
         let start = self.peek().span.start;
-        let mut rets = self.rets(Some(owner), RetsAt::Decl)?;
+        let mut rets = self.rets(owner, RetsAt::Decl)?;
         if rets.len() > 1 {
             self.diags.push(
                 Diagnostic::error(self.since(start), "an agent replies with one type")
@@ -1503,7 +1504,8 @@ impl<'s> Parser<'s> {
                 TypeKind::Error
             }
             TokenKind::Ident(_) if self.nth(1) == &TokenKind::Dot => {
-                TypeKind::Named(self.qname("a type")?)
+                let name = self.qname("a type")?;
+                self.named_type(owner, name)?
             }
             TokenKind::Kw(Keyword::Proc) => self.proc_type(owner, ProcTypeAt::Type)?.kind,
             // A type in parentheses is the type itself (§5.1): `(proc() -> bool)?`.
@@ -1527,8 +1529,8 @@ impl<'s> Parser<'s> {
                         self.expect(&TokenKind::RBracket, "`]`")?;
                         build(item)
                     }
-                    (None, None) => match lowercase_builtin(&word) {
-                        Some(hint) => {
+                    (None, None) => {
+                        if let Some(hint) = lowercase_builtin(&word) {
                             self.diags.push(
                                 Diagnostic::error(span, format!("unknown type `{word}`"))
                                     .hint(hint),
@@ -1536,11 +1538,12 @@ impl<'s> Parser<'s> {
                             return Err(Bail);
                         }
                         // A struct, or an unknown type: the resolver's.
-                        None => TypeKind::Named(QName {
+                        let name = QName {
                             segments: vec![Ident { name: word, span }],
                             span,
-                        }),
-                    },
+                        };
+                        self.named_type(owner, name)?
+                    }
                 }
             }
             _ => return Err(self.expected("a type")),
@@ -1550,6 +1553,19 @@ impl<'s> Parser<'s> {
             span: self.since(start),
         };
         Ok(self.optional_suffix(start, ty))
+    }
+
+    /// The type `name`, with the `-> T` after it if there is one: `claude.Agent ->
+    /// list[Bad_File]` (§9.3). The reply type takes a `?` after it, so an optional one is
+    /// written in parentheses. The checker judges whether the name has a reply.
+    fn named_type(&mut self, owner: Option<&str>, name: QName) -> PResult<TypeKind> {
+        Ok(match self.reply_type(owner)? {
+            Some(reply) => TypeKind::Replying {
+                name,
+                reply: Box::new(reply),
+            },
+            None => TypeKind::Named(name),
+        })
     }
 
     /// `ty`, which starts at `start`, with the `?` after it if there is one. A second

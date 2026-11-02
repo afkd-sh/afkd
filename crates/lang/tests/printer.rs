@@ -580,6 +580,43 @@ plain :: agent(claude) { model "opus — 日本" }
 }
 
 #[test]
+fn a_written_agent_types_reply_type_prints_after_the_arrow() {
+    // The arrow is spaced as a proc's return type is, and a redundant pair of parentheses
+    // is dropped; an optional typed agent keeps the pair its `?` needs.
+    assert_format_keeps_values(
+        r#"import "vendor:claude"; import "vendor:codex"
+
+Bad_File :: struct { path: string, reason: string, lines: map[int] }
+Crew :: struct { finder: claude.Agent->list[Bad_File], counts: list[codex.Reply->map[int]] }
+
+finder :: agent(claude) -> list[Bad_File]
+
+review :: proc(a:claude.Agent->list[Bad_File], b: claude.Agent->(list[Bad_File])?, s: ((codex.Session->int))?) -> claude.Agent   ->   list[Bad_File] {
+  r: claude.Reply  ->  list[Bad_File] = a <- "find the invalid files — 日本 ✓"
+  return finder
+}
+"#,
+        r#"import "vendor:claude"
+import "vendor:codex"
+
+Bad_File :: struct { path: string, reason: string, lines: map[int] }
+Crew :: struct { finder: claude.Agent -> list[Bad_File], counts: list[codex.Reply -> map[int]] }
+
+finder :: agent(claude) -> list[Bad_File]
+
+review :: proc(
+  a: claude.Agent -> list[Bad_File],
+  b: claude.Agent -> list[Bad_File]?,
+  s: (codex.Session -> int)?,
+) -> claude.Agent -> list[Bad_File] {
+  r: claude.Reply -> list[Bad_File] = a <- "find the invalid files — 日本 ✓"
+  return finder
+}
+"#,
+    );
+}
+
+#[test]
 fn a_jitter_range_written_with_to_is_refused() {
     // The old spelling is an error on the range itself, whose hint writes it the new way.
     let src =

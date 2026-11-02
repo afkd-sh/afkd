@@ -1,0 +1,7 @@
+// case: fail
+// spec: 9.3
+// A written agent type replies with one type, as an agent declaration does: several
+// types after its arrow are refused.
+import "vendor:claude"
+
+pair :: proc(a: claude.Agent -> (string, int)) { } // error: an agent replies with one type // hint: declare a struct with a field for each value and reply with it

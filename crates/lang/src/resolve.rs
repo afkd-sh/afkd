@@ -1478,6 +1478,10 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_type(file, item, used);
             }
             TypeKind::Named(name) => self.check_type_name(file, name, used),
+            TypeKind::Replying { name, reply } => {
+                self.check_type_name(file, name, used);
+                self.walk_type(file, reply, used);
+            }
             // A proc type's parts are a signature's, wherever it is written (§8.1).
             TypeKind::Proc(sig) => {
                 let params = sig.params.iter().filter_map(|p| p.ty.as_ref());

@@ -1107,7 +1107,7 @@ impl<'a> Checker<'a> {
         let mut given_params = sig.params.iter();
         for param in &written.params {
             let found = param.ty.as_ref().map(|ty| {
-                self.plugin_types(file, ty);
+                self.written_type_faults(file, ty);
                 self.written_type(file, ty)
             });
             if sig.timing == Timing::PreRun && found == Some(Type::Run) {

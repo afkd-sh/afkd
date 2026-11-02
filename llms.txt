@@ -386,7 +386,10 @@ check, `if reply.value != nil { for bad in reply.value { … } }`, never on one 
 `reply.error`, and `reply.value ?? []` gives a fallback; a use without either is a load
 error. A reply that is not JSON or does not fit the type is a failed send whose
 `reply.error.message` says where: `the reply does not fit list[Bad_File]: value[1].reason
-is missing, not a string`.
+is missing, not a string`. A proc takes or returns a typed agent as messages print it,
+`a: claude.Agent -> list[Bad_File]`, and its session and reply as `claude.Session -> T`
+and `claude.Reply -> T`, codex alike; one fits its own `-> T` or `-> T?`, never a plain
+`claude.Agent`, which replies with text. `(claude.Agent -> T)?` is an optional one.
 
 **Sessions.** `session fresh`, the default, makes every send a cold start. `per_claim`
 gives each claimed card, issue or merge request its own conversation, resumed whenever

@@ -116,6 +116,9 @@ impl Type {
             TypeKind::Map(item) => Self::Map(Box::new(Self::from_ast(item, named))),
             TypeKind::Optional(inner) => Self::optional(Self::from_ast(inner, named)),
             TypeKind::Named(name) => named(name),
+            TypeKind::Replying { name, reply } => {
+                named(name).replying(Self::from_ast(reply, named))
+            }
             TypeKind::Proc(sig) => Self::Proc(Arc::new(ProcSig {
                 params: sig
                     .params
@@ -331,9 +334,28 @@ impl Type {
     }
 
     /// Whether `?` after this type needs it in parentheses: a proc type that returns
-    /// something, whose `?` would bind to its last return type.
+    /// something, or an agent, session or reply type that shows its reply type, whose
+    /// `?` would bind to that last type.
     fn parenthesized(&self) -> bool {
-        matches!(self, Self::Proc(sig) if !sig.rets.is_empty())
+        match self {
+            Self::Proc(sig) => !sig.rets.is_empty(),
+            Self::Agent(_, reply) | Self::Session(_, reply) | Self::Reply(_, reply) => {
+                shows_reply(reply)
+            }
+            _ => false,
+        }
+    }
+
+    /// This claude or codex agent, session or reply type with its reply's value of type
+    /// `reply`, as `claude.Agent -> T` writes it (§9.3). Any other type has no reply
+    /// type to write, so it is `Unknown`, whose arrow the checker reports.
+    fn replying(self, reply: Self) -> Self {
+        match self {
+            Self::Agent(kind @ AgentKind::Vendor(_), _) => Self::Agent(kind, Box::new(reply)),
+            Self::Session(kind @ AgentKind::Vendor(_), _) => Self::Session(kind, Box::new(reply)),
+            Self::Reply(kind @ AgentKind::Vendor(_), _) => Self::Reply(kind, Box::new(reply)),
+            _ => Self::Unknown,
+        }
     }
 }
 
@@ -556,10 +578,17 @@ impl fmt::Display for Type {
 /// An agent, session or reply type `name` whose reply is of type `reply`: the name alone
 /// for text or any reply type, `claude.Agent -> list[Bad_File]` for another.
 fn typed(f: &mut fmt::Formatter<'_>, name: &str, reply: &Type) -> fmt::Result {
-    match reply {
-        Type::String | Type::Unknown => f.write_str(name),
-        reply => write!(f, "{name} -> {reply}"),
+    if shows_reply(reply) {
+        write!(f, "{name} -> {reply}")
+    } else {
+        f.write_str(name)
     }
+}
+
+/// Whether an agent, session or reply type whose reply is of type `reply` writes it
+/// after an arrow: every reply type but text, and any.
+fn shows_reply(reply: &Type) -> bool {
+    !matches!(reply, Type::String | Type::Unknown)
 }
 
 /// `ty` with its article: `an int`, `a claude.Agent`, `a list[string]`, `an Item`,
@@ -1267,6 +1296,72 @@ mod tests {
             let ty = proc.params[0].ty.as_ref().expect("typed");
             assert_eq!(Type::from_ast(ty, &|_| Type::Unknown).to_string(), written);
         }
+    }
+
+    /// The type a test names `name` with: the claude and codex agent, session and reply
+    /// types, a plugin kind's agent type, and `Unknown` for any other.
+    fn agent_types(name: &ast::QName) -> Type {
+        let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
+        let kind = match segments[0] {
+            "claude" => CLAUDE,
+            "codex" => CODEX,
+            "kanban" if segments[1] == "Fast_Agent" => return Type::agent(fast()),
+            _ => return Type::Unknown,
+        };
+        match segments[1] {
+            "Agent" => Type::agent(kind),
+            "Session" => Type::session(kind),
+            "Reply" => Type::reply(kind),
+            _ => Type::Unknown,
+        }
+    }
+
+    /// The checked type of the type `written` as a proc's parameter, and the source that
+    /// declares it.
+    fn written_param(written: &str) -> (String, Type) {
+        let src = format!("p :: proc(t: {written}) {{ }}\n");
+        let parsed = crate::parse(&src);
+        let ast::Item::Decl(decl) = &parsed.file.items[0] else {
+            panic!("a declaration");
+        };
+        let ast::DeclValue::Proc(proc) = &decl.value else {
+            panic!("a proc");
+        };
+        let ty = proc.params[0].ty.as_ref().expect("typed");
+        let checked = Type::from_ast(ty, &agent_types);
+        (src, checked)
+    }
+
+    #[test]
+    fn a_written_reply_type_reads_as_messages_print_it() {
+        // One spelling of each shape, which `afkd fmt` keeps and the checker's messages
+        // write the same: the reply type after the arrow takes a `?` of its own.
+        for written in [
+            "claude.Agent -> list[int]",
+            "codex.Session -> int?",
+            "(claude.Reply -> bool)?",
+            "list[(codex.Agent -> map[int])?]",
+            "proc() -> claude.Agent -> int",
+            "map[claude.Session -> list[map[bool?]]]",
+        ] {
+            let (src, checked) = written_param(written);
+            assert_eq!(
+                crate::format(&src).as_deref(),
+                Ok(src.as_str()),
+                "fmt keeps {written}"
+            );
+            assert_eq!(checked.to_string(), written);
+        }
+        // `-> string` is the text agent, which the bare name writes.
+        assert_eq!(
+            written_param("claude.Agent -> string").1,
+            Type::agent(CLAUDE)
+        );
+        assert_eq!(written_param("codex.Reply -> string").1, Type::reply(CODEX));
+        // A plugin kind's agent and any other type have no reply type to write.
+        assert_eq!(written_param("kanban.Fast_Agent -> int").1, Type::Unknown);
+        assert_eq!(written_param("Repo -> int").1, Type::Unknown);
+        assert_eq!(written_param("list[Repo -> int]").1, list(Type::Unknown));
     }
 
     #[test]

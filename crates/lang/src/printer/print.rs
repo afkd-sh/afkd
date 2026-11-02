@@ -827,12 +827,15 @@ impl<'s> Printer<'s> {
             TypeKind::List(item) => format!("list[{}]", self.ty(item)),
             TypeKind::Map(item) => format!("map[{}]", self.ty(item)),
             // `?` binds to the nearest type, so an optional proc that returns something
-            // keeps its parentheses; every other pair is dropped.
+            // and an optional agent type with a reply type keep their parentheses; every
+            // other pair is dropped.
             TypeKind::Optional(inner) => match &inner.kind {
                 TypeKind::Proc(sig) if !sig.rets.is_empty() => format!("({})?", self.ty(inner)),
+                TypeKind::Replying { .. } => format!("({})?", self.ty(inner)),
                 _ => format!("{}?", self.ty(inner)),
             },
             TypeKind::Named(name) => qname(name),
+            TypeKind::Replying { name, reply } => format!("{} -> {}", qname(name), self.ty(reply)),
             TypeKind::Proc(slot) => {
                 let params: Vec<String> = slot
                     .params

@@ -1676,6 +1676,11 @@ daemon.afkd:5:28: error: a reply is JSON data, and Bad_File.when is a duration
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
                            ^^^^^^^^^^^^^^
   hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+== check/reply_type_on_a_type_without_replies ==
+daemon.afkd:3:20: error: only a claude or codex agent, session or reply type has a reply type
+count :: proc(run: core.Run -> int) -> int {
+                   ^^^^^^^^^^^^^^^
+  hint: drop the -> and its type
 == check/plugin_has_no_action ==
 daemon.afkd:4:10: error: plugin kanban has no action "archive"
   kanban.archive(card)

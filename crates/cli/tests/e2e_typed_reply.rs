@@ -5,7 +5,9 @@
 //! JSON, one of the wrong shape, and for claude one that ran out of its retries to fit.
 //! The fake records the schema it was handed, from claude's `--json-schema` argument or
 //! codex's `--output-schema` file, and the service writes each `reply.value` item and each
-//! `reply.error.message` to a file. The test reads all three back.
+//! `reply.error.message` to a file. The test reads all three back. One more claude leg
+//! sends through a proc that takes the agent by its written type, `claude.Agent ->
+//! list[Bad_File]`.
 //!
 //! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
 //! sentinel guard makes only the first run do work.
@@ -150,11 +152,13 @@ fn schema(lines: &Value) -> Value {
 const FITTING_LINES: &str =
     "right src/日本.rs unchecked unwrap — 未確認 7 2\nright docs/a.md stale 0 0\n";
 
-#[test]
-fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not() {
-    let dir = dir_with_config("");
-    let fitting = json!({"value": serde_json::from_str::<Value>(FITTING).unwrap()});
-    let misshapen = json!({"value": serde_json::from_str::<Value>(MISSHAPEN).unwrap()});
+/// A claude stub that records the schema it was handed into `dir` and answers by its
+/// prompt: `right` with the fitting answer, `prose` with prose, `misshapen` with the
+/// wrong shape, and any other with a run out of its retries to fit.
+fn claude_stub(dir: &Path) -> tempfile::TempDir {
+    let answer = |text: &str| serde_json::from_str::<Value>(text).expect("an answer is JSON");
+    let fitting = json!({"value": answer(FITTING)});
+    let misshapen = json!({"value": answer(MISSHAPEN)});
     let envelope = |output: &Value| {
         json!({
             "type": "result", "subtype": "success", "is_error": false,
@@ -171,7 +175,7 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
         "num_turns": 5, "total_cost_usd": 0.11,
     });
     // The prompt is the last argument, after `--`; the schema follows `--json-schema`.
-    let stub = stub_dir(
+    stub_dir(
         "claude",
         &format!(
             "prev=\nfor a; do\n  \
@@ -184,11 +188,17 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
                misshapen) printf '%s\\n' '{misshapen}' ;;\n  \
                *) printf '%s\\n' '{gave_up}' ;;\n\
              esac",
-            seen = dir.path().join(SEEN_SCHEMA).display(),
+            seen = dir.join(SEEN_SCHEMA).display(),
             right = envelope(&fitting),
             misshapen = envelope(&misshapen),
         ),
-    );
+    )
+}
+
+#[test]
+fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not() {
+    let dir = dir_with_config("");
+    let stub = claude_stub(dir.path());
     let config = config(
         dir.path(),
         "claude",
@@ -222,6 +232,65 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
         let line = format!("{tag} run_agent: finder  prompt={prompt}... {detail}");
         assert!(log.contains(&line), "no {line:?} in:\n{log}");
     }
+}
+
+#[test]
+fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
+    // The send is in a proc that takes the agent as a `claude.Agent -> list[Bad_File]`
+    // and returns its `claude.Reply -> list[Bad_File]`: the agent's own schema is handed
+    // to the CLI and its reply decodes, as a send where the agent is declared does.
+    let dir = dir_with_config("");
+    let stub = claude_stub(dir.path());
+    let config = format!(
+        r#"import "core"; import "service:interval"; import "vendor:claude"
+
+Bad_File :: struct {{ path: string, reason: string, lines: map[int] }}
+
+finder :: agent(claude) -> list[Bad_File] {{
+  timeout 5m
+}}
+
+relay :: proc(a: claude.Agent -> list[Bad_File], ask: string) -> claude.Reply -> list[Bad_File] {{
+  return a <- ask
+}}
+
+worker :: service(interval) {{
+  every     100ms
+  work_dir  "{root}"
+  keep_runs always
+
+  on_run proc(run: core.Run) {{
+    if sh("test ! -f done.marker").error == nil {{
+      ask := "right"
+      reply := relay(finder, ask)
+      found: list[Bad_File] = reply.value ?? []
+      for bad in found {{
+        $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+      }}
+      if reply.error != nil {{
+        $ echo #{{ask}} #{{reply.error.message}} >> {ERRORS}
+      }}
+      $ touch done.marker
+    }}
+  }}
+}}
+"#,
+        root = dir.path().display(),
+    );
+    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
+
+    let (values, errors) = run(dir.path(), stub.path());
+    assert_eq!(
+        values, FITTING_LINES,
+        "the reply through the proc decodes whole"
+    );
+    assert_eq!(errors, "", "the reply fits");
+    let lines = json!({"type": "object", "additionalProperties": {"type": "integer"}});
+    assert_eq!(
+        seen_schema(dir.path()),
+        schema(&lines),
+        "the agent's own schema"
+    );
 }
 
 #[test]

@@ -909,6 +909,57 @@ p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> boo
 }
 
 #[test]
+fn a_written_agent_type_takes_its_reply_type_after_the_arrow() {
+    // The arrow after a named type is its reply type (§5.1, §9.3), which takes a `?` of
+    // its own, so an optional typed agent is written in parentheses. The arrow binds to
+    // the right, so a proc type returns a typed agent.
+    let src = "p :: proc(a: claude.Agent -> list[Bad_File]?, b: (claude.Agent -> list[Bad_File])?, c: proc() -> codex.Session -> int) -> claude.Reply -> Bad_File {
+}
+";
+    assert_tree(
+        src,
+        "p :: proc(a: claude.Agent -> list[Bad_File]?, b: (claude.Agent -> list[Bad_File])?, c: proc() -> codex.Session -> int) -> claude.Reply -> Bad_File\n",
+    );
+    let parsed = parse(src);
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    let types: Vec<_> = proc
+        .params
+        .iter()
+        .map(|p| p.ty.as_ref().expect("typed"))
+        .collect();
+    let TypeKind::Replying { name, reply } = &types[0].kind else {
+        panic!("a typed agent, not {:?}", types[0].kind);
+    };
+    assert_eq!(&src[name.span.start..name.span.end], "claude.Agent");
+    assert!(
+        matches!(reply.kind, TypeKind::Optional(_)),
+        "claude.Agent -> list[Bad_File]? replies with a list[Bad_File]?"
+    );
+    assert_eq!(
+        &src[types[0].span.start..types[0].span.end],
+        "claude.Agent -> list[Bad_File]?"
+    );
+    assert!(
+        matches!(&types[1].kind, TypeKind::Optional(inner) if matches!(inner.kind, TypeKind::Replying { .. })),
+        "(claude.Agent -> list[Bad_File])? is an optional typed agent"
+    );
+    assert!(
+        matches!(&types[2].kind, TypeKind::Proc(sig)
+            if matches!(sig.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Replying { .. }))),
+        "proc() -> codex.Session -> int returns a typed session"
+    );
+    assert!(
+        matches!(proc.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Replying { .. })),
+        "the proc returns a typed reply"
+    );
+}
+
+#[test]
 fn a_mark_after_a_parenthesized_optional_is_eaten() {
     // `(T?)?` is `T??` (§5.1, §5.7): the extra mark is reported once
     // (`conformance/syntax/optional_marks.afkd`), every mark eaten, and the type read as

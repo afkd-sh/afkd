@@ -1,10 +1,11 @@
 //! The checker's half of an agent's reply type (lang-v2 §9.3): the `-> T` of
 //! `agent(kind) -> T` names JSON data, on a kind whose CLI takes a schema, and its shape
-//! is what the IR hands the engine to decode a reply with.
+//! is what the IR hands the engine to decode a reply with. The `-> T` of a written agent,
+//! session or reply type, `claude.Agent -> T`, is judged here too.
 
 use super::{key, Checker};
-use crate::ast::{self, Definition};
-use crate::diag::Diagnostic;
+use crate::ast::{self, Definition, QName};
+use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
 use crate::reply::{ReplyShape, ReplyStruct, Shape};
 use crate::types::{with_article as a, AgentKind, Type};
@@ -36,6 +37,13 @@ impl<'a> Checker<'a> {
         let Some(ret) = &def.ret else {
             return;
         };
+        // A fault inside the reply type is the one to fix first, so the whole type is
+        // judged only once nothing in it is reported.
+        let before = self.diags.len();
+        self.reply_types(file, ret);
+        if self.diags.len() > before {
+            return;
+        }
         let ty = self.agent_reply_type(decl, def);
         let Some(kind) = self.agent_kind(decl, def) else {
             return;
@@ -67,20 +75,69 @@ impl<'a> Checker<'a> {
                 };
                 self.agent_replies.insert((file, decl.name.span), shape);
             }
-            Err(Misfit::Data(at)) => {
-                let message = match at {
-                    Some((at, ty)) => format!("a reply is JSON data, and {at} is {}", a(&ty)),
-                    None => format!("a reply is JSON data, not {}", a(&ty)),
-                };
-                self.push(
-                    file,
-                    Diagnostic::error(ret.span, message).hint(
-                        "declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them",
-                    ),
-                );
-            }
+            Err(Misfit::Data(at)) => self.push(file, not_data(ret.span, at, &ty)),
             Err(Misfit::Unknown) => {}
         }
+    }
+
+    /// Checks each `-> T` written in type `ty`, in `file` (§9.3): only a claude or codex
+    /// agent, session or reply type has a reply type, and it is JSON data.
+    pub(super) fn reply_types(&mut self, file: FileId, ty: &ast::Type) {
+        match &ty.kind {
+            ast::TypeKind::List(item)
+            | ast::TypeKind::Map(item)
+            | ast::TypeKind::Optional(item) => self.reply_types(file, item),
+            ast::TypeKind::Proc(sig) => {
+                let params = sig.params.iter().filter_map(|p| p.ty.as_ref());
+                for ty in params.chain(&sig.rets) {
+                    self.reply_types(file, ty);
+                }
+            }
+            ast::TypeKind::Replying { name, reply } => {
+                self.written_reply(file, ty.span, name, reply);
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks the reply type `reply` written after type `name`, in `file`, the whole type
+    /// at `span`. A fault inside `reply` is reported first and alone.
+    fn written_reply(&mut self, file: FileId, span: Span, name: &QName, reply: &ast::Type) {
+        let before = self.diags.len();
+        self.reply_types(file, reply);
+        if self.diags.len() > before {
+            return;
+        }
+        let plugin = match self.named_type(file, name) {
+            // The resolver reported the name.
+            Type::Unknown => return,
+            Type::Agent(AgentKind::Vendor(_), _)
+            | Type::Session(AgentKind::Vendor(_), _)
+            | Type::Reply(AgentKind::Vendor(_), _) => {
+                let ty = self.written_type(file, reply);
+                if ty == Type::String || ty == Type::Unknown {
+                    return;
+                }
+                if let Err(Misfit::Data(at)) = self.shape(&ty, &mut Vec::new()) {
+                    self.push(file, not_data(reply.span, at, &ty));
+                }
+                return;
+            }
+            Type::Agent(AgentKind::Plugin { .. }, _) | Type::Reply(AgentKind::Plugin { .. }, _) => {
+                true
+            }
+            _ => false,
+        };
+        let mut diag = Diagnostic::error(
+            span,
+            "only a claude or codex agent, session or reply type has a reply type",
+        );
+        if plugin {
+            diag = diag.note(
+                "an agent of a plugin's worker kind replies with text, which reply.value holds",
+            );
+        }
+        self.push(file, diag.hint("drop the -> and its type"));
     }
 
     /// The shape of reply type `ty`, each struct it names added to `structs` once, a
@@ -134,4 +191,16 @@ impl<'a> Checker<'a> {
             _ => return Err(Misfit::Data(None)),
         })
     }
+}
+
+/// The error for reply type `ty`, at `span`, that is not JSON data: the struct field `at`
+/// names and its type, or the whole type.
+fn not_data(span: Span, at: Option<(String, Type)>, ty: &Type) -> Diagnostic {
+    let message = match at {
+        Some((at, ty)) => format!("a reply is JSON data, and {at} is {}", a(&ty)),
+        None => format!("a reply is JSON data, not {}", a(ty)),
+    };
+    Diagnostic::error(span, message).hint(
+        "declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them",
+    )
 }
