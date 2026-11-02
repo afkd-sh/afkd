@@ -835,8 +835,9 @@ slots make.
 | `attempt_failed` | after an attempt faulted: attempt `n` of `max`, with the fault's own sentence | `{"ok":true}`; `false` is logged and the next attempt runs |
 
 - **Your claim race lives in `poll`.** If other agents take work from the same place, post
-  your claim, let it settle for a second, re-read, and hand the unit over only if you won.
-  That fits comfortably inside the 60-second call deadline, so no call exists for it.
+  your claim, let it settle for three seconds, re-read, and hand the unit over only if you
+  won: a tracker can be slow to show a claim another client has just posted. That fits
+  comfortably inside the 60-second call deadline, so no call exists for it.
 - **afkd keeps the watch.** You only report a unit's comments; afkd tracks which it has
   delivered, skips the ids in the unit's `seen` and anything written by its `self`, writes
   each new one into the running agent's brief, and gives the unit another round if a
