@@ -263,6 +263,15 @@ fn service_view(state: &serde_json::Value, name: &str) -> serde_json::Value {
         .unwrap_or_else(|| panic!("/state never named {name}:\n{state:#}"))
 }
 
+/// The lines of a service view's log ring, oldest first, or none when it holds no ring.
+fn log_lines(view: &serde_json::Value) -> Vec<String> {
+    view["log"].as_array().map_or_else(Vec::new, |ring| {
+        ring.iter()
+            .map(|entry| entry["line"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    })
+}
+
 /// Polls `/state` until `pred` holds over `name`'s view, up to `budget`.
 fn wait_for_service(
     port: u16,
@@ -541,18 +550,13 @@ fn every_verb_the_page_offers_reaches_the_daemon() {
 
     // …and the run's own output came back up the wire into the page's log ring, wide
     // glyphs intact through the `[name]` prefix the daemon puts on every line.
+    let echoed = "[ops.monitor] [echo] ライン one";
     let view = wait_for_service(port, BUSY, BUDGET, |s| {
-        s["log"].as_array().is_some_and(|ring| ring.len() >= 2)
+        log_lines(s).iter().any(|line| line.contains(echoed))
     });
-    let ring: Vec<String> = view["log"]
-        .as_array()
-        .expect("a log ring")
-        .iter()
-        .map(|entry| entry["line"].as_str().unwrap_or_default().to_owned())
-        .collect();
+    let ring = log_lines(&view);
     assert!(
-        ring.iter()
-            .any(|line| line.contains("[ops.monitor] [echo] ライン one")),
+        ring.iter().any(|line| line.contains(echoed)),
         "the service's own output is on the page: {ring:#?}"
     );
 
