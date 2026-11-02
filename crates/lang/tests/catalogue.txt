@@ -1729,6 +1729,15 @@ daemon.afkd:7:29: error: json.decode reads JSON data, not a duration
   d, _ := json.decode(text, duration)
                             ^^^^^^^^
   hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+== check/encode_not_json_data ==
+daemon.afkd:6:22: error: json.encode writes JSON data, and Row.when is a duration
+  return json.encode(rows) + json.encode(wait, indent=true)
+                     ^^^^
+  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+daemon.afkd:6:42: error: json.encode writes JSON data, not a duration
+  return json.encode(rows) + json.encode(wait, indent=true)
+                                         ^^^^
+  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/send_to_a_non_agent ==
 daemon.afkd:2:12: error: only an agent or a session can be sent to, found string
   reply := name <- "review — 査読"

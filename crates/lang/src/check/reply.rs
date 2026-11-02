@@ -1,8 +1,9 @@
 //! The checker's half of an agent's reply type (lang-v2 §9.3): the `-> T` of
 //! `agent(kind) -> T` names JSON data, on a kind whose CLI takes a schema, and its shape
 //! is what the IR hands the engine to decode a reply with. The `-> T` of a written agent,
-//! session or reply type, `claude.Agent -> T`, is judged here too, and so is the type
-//! `json.decode(text, T)` reads its text as (§14.10), whose shape is a reply's.
+//! session or reply type, `claude.Agent -> T`, is judged here too, and so are the type
+//! `json.decode(text, T)` reads its text as and the type of the value `json.encode(value)`
+//! writes (§14.10), whose shapes are a reply's.
 
 use super::{key, worker_types, Checker, PluginOf, Scope, VALUE};
 use crate::ast::{self, Arg, Definition, Expr, QName};
@@ -180,6 +181,39 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Checks `ty`, the type of `arg`, the value the call written `shown`, its callee at
+    /// `callee`, writes as JSON text (§14.10): JSON data, as a reply's type is, whose shape is
+    /// kept for the IR by the callee. A misfit is reported at `arg`.
+    pub(super) fn encode_source(
+        &mut self,
+        sc: &Scope<'a>,
+        callee: Span,
+        arg: &Expr,
+        shown: &str,
+        ty: &Type,
+    ) {
+        if *ty == Type::Never {
+            self.never_bound(sc, arg);
+            return;
+        }
+        let mut structs = Vec::new();
+        match self.shape(ty, &mut structs) {
+            Ok(root) => {
+                let shape = ReplyShape {
+                    shown: ty.to_string(),
+                    root,
+                    structs: structs.into_iter().map(|(_, s)| s).collect(),
+                };
+                self.encode_shapes.insert((sc.file, callee), shape);
+            }
+            Err(Misfit::Data(at)) => {
+                let lead = format!("{shown} writes");
+                self.push(sc.file, not_data(&lead, arg.span, at, ty));
+            }
+            Err(Misfit::Unknown) => {}
+        }
+    }
+
     /// Checks each `-> T` written in type `ty`, in `file` (§9.3): only a claude or codex
     /// agent, session or reply type has a reply type, and it is JSON data.
     pub(super) fn reply_types(&mut self, file: FileId, ty: &ast::Type) {
@@ -294,8 +328,8 @@ impl<'a> Checker<'a> {
 }
 
 /// The error for type `ty`, at `span`, that is not JSON data where `lead` says it must be,
-/// `a reply is` or `json.decode reads`: the struct field `at` names and its type, or the
-/// whole type.
+/// `a reply is`, `json.decode reads` or `json.encode writes`: the struct field `at` names
+/// and its type, or the whole type.
 fn not_data(lead: &str, span: Span, at: Option<(String, Type)>, ty: &Type) -> Diagnostic {
     let message = match at {
         Some((at, ty)) => format!("{lead} JSON data, and {at} is {}", a(&ty)),

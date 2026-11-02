@@ -8,7 +8,7 @@ catalog :: service(manual) {
   on_run proc(run: core.Run) {
     page := sh("printf '%s' '{\"items\":[{\"id\":\"6ac7…\"}],\"total\":690}'")
     ids, _ := json.strings(page.stdout, "items[].id")
-    total, _ := json.integer(page.stdout, "total") // error: std namespace json has no member "integer" // hint: its members are string, int, float, bool, strings, ints and decode
+    total, _ := json.integer(page.stdout, "total") // error: std namespace json has no member "integer" // hint: its members are string, int, float, bool, strings, ints, decode and encode
     $ echo #{len(ids)} #{total ?? 0}
   }
 }

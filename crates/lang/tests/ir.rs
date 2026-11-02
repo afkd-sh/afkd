@@ -837,6 +837,82 @@ read :: proc(text: string) {{
 }
 
 #[test]
+fn json_encode_lowers_to_its_shape() {
+    // The IR builder has no types, so a `json.encode` lowers to its value, its `indent` as
+    // passed and the shape of the value's type, which the checker kept, through whatever
+    // name the file binds `core:json` as (§14.10). The struct's fields keep their declared
+    // order, which is not byte-wise.
+    for (import, ns) in [("", "json"), (" as j", "j")] {
+        let src = format!(
+            r#"import "core:json"{import}
+
+Level :: enum {{ low, high }}
+Row :: struct {{ title: string, id: int, level: Level, note: string? }}
+
+write :: proc(row: Row) {{
+  flat := {ns}.encode(row)
+  pretty := {ns}.encode([ "日本 ✓" ], indent=true)
+}}
+"#
+        );
+        let program = ir_of(&src, &[]);
+        let encoded: Vec<(&Expr, Option<&Expr>, &ReplyShape)> = program.procs[0].code.body.stmts
+            [..2]
+            .iter()
+            .map(|stmt| match &stmt.kind {
+                StmtKind::Let {
+                    value:
+                        Expr::JsonEncode {
+                            value,
+                            indent,
+                            shape,
+                        },
+                    ..
+                } => (&**value, indent.as_deref(), &**shape),
+                other => panic!("an encode bound to a local: {other:?}"),
+            })
+            .collect();
+        let row = ReplyStruct {
+            name: "Row".into(),
+            def: "Row".into(),
+            fields: vec![
+                ("title".into(), Shape::String),
+                ("id".into(), Shape::Int),
+                (
+                    "level".into(),
+                    Shape::Enum(vec!["low".into(), "high".into()]),
+                ),
+                ("note".into(), Shape::Optional(Box::new(Shape::String))),
+            ],
+        };
+        assert_eq!(
+            encoded,
+            [
+                (
+                    &Expr::Local("row".into()),
+                    None,
+                    &ReplyShape {
+                        shown: "Row".into(),
+                        root: Shape::Struct(0),
+                        structs: vec![row],
+                    }
+                ),
+                (
+                    &Expr::List(vec![Expr::Value(text("日本 ✓"))]),
+                    Some(&Expr::Value(Value::Bool(true))),
+                    &ReplyShape {
+                        shown: "list[string]".into(),
+                        root: Shape::List(Box::new(Shape::String)),
+                        structs: vec![],
+                    }
+                ),
+            ],
+            "{src}"
+        );
+    }
+}
+
+#[test]
 fn env_get_folds_in_a_setting_and_stays_a_read_in_code() {
     // A setting and a parameter default are evaluated at load, so `env.get` reads then;
     // in code it is read when the line runs.

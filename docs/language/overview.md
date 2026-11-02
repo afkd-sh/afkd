@@ -1378,7 +1378,7 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer after its kind, `agent(claude) -> T`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, and `reply.value` is a `T?`. It narrows on its own check, `if reply.value != nil`, not on one of `reply.error`, and `reply.value ?? []` gives a fallback. A reply that is not JSON or does not fit `T` is a failed send whose `error.message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`.
+An agent may declare the type of its answer after its kind, `agent(claude) -> T`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, and `reply.value` is a `T?`. It narrows on its own check, `if reply.value != nil`, not on one of `reply.error`, and `reply.value ?? []` gives a fallback. A reply that is not JSON or does not fit `T` is a failed send whose `error.message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afkd
 import "core"

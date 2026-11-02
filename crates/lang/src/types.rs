@@ -839,6 +839,8 @@ pub(crate) enum ParamTy {
     Numbers,
     /// A type, written as the argument (§3.7): `json.decode`'s `T`.
     Type,
+    /// A value that is JSON data (§7.4): `json.encode`'s `value`.
+    JsonData,
 }
 
 impl ParamTy {
@@ -858,7 +860,8 @@ impl ParamTy {
             | Self::Command
             | Self::Number
             | Self::Numbers
-            | Self::Type => Type::Unknown,
+            | Self::Type
+            | Self::JsonData => Type::Unknown,
         }
     }
 }

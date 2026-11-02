@@ -288,6 +288,10 @@ mod tests {
             "json.decode(text: string, T) -> (T?, json.Error?)"
         );
         assert_eq!(
+            written_as(Some("json"), "encode"),
+            "json.encode(value, ~indent := false) -> string"
+        );
+        assert_eq!(
             written_as(Some("claude"), SESSION_OPEN),
             "claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session"
         );

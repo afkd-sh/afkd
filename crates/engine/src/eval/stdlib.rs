@@ -3,11 +3,12 @@
 //! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
 //! package's error, or a `core.Process_Result`; and the vendor packages' `session_open`
 //! (§9.5), which only makes a value. `time.now` reads both clocks, and it, the other `time`
-//! calls but `time.sleep`, the json getters and `json.decode`, `daemon.get_capacity`,
-//! `io.read_line`, which asks the run's reporter, `io.print`, `io.println` and
-//! `io.eprintln`, which write through the command seam, `os.platform`, `os.hostname` and
-//! `os.which`, which read the host seam, `hash.sha256` and `hash.sha256_file`, which reads
-//! through the file seam, and the `re`, `math` and `csv` calls open no node.
+//! calls but `time.sleep`, the json getters, `json.decode` and `json.encode`,
+//! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
+//! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
+//! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
+//! `hash.sha256_file`, which reads through the file seam, and the `re`, `math` and `csv`
+//! calls open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -316,6 +317,28 @@ impl Evaluator<'_, '_> {
                 vec![Val::Nil, Val::Error(Box::new(error))]
             }
         }))
+    }
+
+    /// `json.encode(value, ~indent)`'s text (§14.10): `value` written as JSON in `shape`, the
+    /// shape of its type, compact or, with `indent`, two spaces per level. It cannot fail: a
+    /// value that does not fit its checked shape is a fault.
+    pub(super) fn json_encode(
+        &self,
+        frame: &mut Frame,
+        value: &ir::Expr,
+        indent: Option<&ir::Expr>,
+        shape: &ReplyShape,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let value = self.eval(frame, value, ctx)?;
+        let indent = match indent {
+            Some(indent) => Some(self.eval(frame, indent, ctx)?),
+            None => None,
+        };
+        let indent = flag(frame, indent, "json.encode's indent")?;
+        json::encode(&value, shape, indent)
+            .map(Val::Str)
+            .map_err(|e| frame.fault(format!("json.encode: {e}")))
     }
 
     /// `io.print`, `io.println` or `io.eprintln` (§14.11), named `name`: its text written

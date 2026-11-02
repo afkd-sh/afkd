@@ -17,13 +17,15 @@
 //!
 //! A typed agent's reply (§9.3) is read here too, whole, by [`reply`], and so is the text
 //! `json.decode` reads as a type (§14.10), by [`decode`]: the same text limits, and the
-//! same phrasing of where a value falls short.
+//! same phrasing of where a value falls short. The text `json.encode` writes is made here
+//! too, by [`encode`], in the same shape, so `decode` reads it back as the value it was.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use afkd_lang::{Float, ReplyShape, Shape, REPLY_KEY};
-use serde::Deserialize;
+use afkd_lang::{Float, ReplyShape, ReplyStruct, Shape, REPLY_KEY};
+use serde::ser::{Error as _, SerializeMap as _};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{error::Category, Map, Number, Value};
 
 use super::value::Val;
@@ -392,6 +394,94 @@ impl Typed<'_> {
             at.pop();
         }
         Ok(Val::Map(fields))
+    }
+}
+
+/// `json.encode(value, ~indent)` (§14.10): `value` written as JSON text in `shape`, its
+/// type's. A struct is an object of its fields in declaration order, a nil optional among
+/// them `null`; a map is an object in its keys' byte-wise order; an enum is its member's name;
+/// a float is written shortest, always with a fraction or an exponent; a string is escaped
+/// as RFC 8259 asks, and nothing more. `indent` writes two spaces per level, one member or
+/// item per line, and an empty list or object as `[]` or `{}`; without it the text holds no
+/// whitespace. The error is the message of a value that does not fit its shape, which the
+/// checker rules out.
+pub(super) fn encode(value: &Val, shape: &ReplyShape, indent: bool) -> Result<String, String> {
+    let encoded = Encoded {
+        value,
+        shape: &shape.root,
+        structs: &shape.structs,
+    };
+    let text = if indent {
+        serde_json::to_string_pretty(&encoded)
+    } else {
+        serde_json::to_string(&encoded)
+    };
+    text.map_err(|e| e.to_string())
+}
+
+/// A value with the shape it is written in.
+struct Encoded<'a> {
+    value: &'a Val,
+    shape: &'a Shape,
+    structs: &'a [ReplyStruct],
+}
+
+impl<'a> Encoded<'a> {
+    /// `value`, a part of this value, with `shape`, its part of this shape.
+    fn part(&self, value: &'a Val, shape: &'a Shape) -> Self {
+        Self {
+            value,
+            shape,
+            structs: self.structs,
+        }
+    }
+}
+
+impl Serialize for Encoded<'_> {
+    /// The recursion follows the value: one level per list, map or struct it holds.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match (self.shape, self.value) {
+            (Shape::Optional(_), Val::Nil) => serializer.serialize_unit(),
+            (Shape::Optional(inner), value) => self.part(value, inner).serialize(serializer),
+            (Shape::String | Shape::Enum(_), Val::Str(text)) => serializer.serialize_str(text),
+            (Shape::Int, Val::Int(n)) => serializer.serialize_i64(*n),
+            (Shape::Float, Val::Float(x)) => serializer.serialize_f64(x.get()),
+            (Shape::Bool, Val::Bool(b)) => serializer.serialize_bool(*b),
+            (Shape::List(item), Val::List(items)) => {
+                serializer.collect_seq(items.iter().map(|value| self.part(value, item)))
+            }
+            (Shape::Map(item), Val::Map(entries)) => serializer.collect_map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key, self.part(value, item))),
+            ),
+            (Shape::Struct(i), Val::Map(fields)) => {
+                let declared = &self.structs[*i];
+                let mut object = serializer.serialize_map(Some(declared.fields.len()))?;
+                for (name, shape) in &declared.fields {
+                    match fields.get(name) {
+                        Some(value) => object.serialize_entry(name, &self.part(value, shape))?,
+                        // A field left out of the value is nil, if its type allows it.
+                        None if matches!(shape, Shape::Optional(_)) => {
+                            object.serialize_entry(name, &())?;
+                        }
+                        None => {
+                            return Err(S::Error::custom(format!(
+                                "{}.{name} is missing, not {}",
+                                declared.name,
+                                needs(shape)
+                            )))
+                        }
+                    }
+                }
+                object.end()
+            }
+            (shape, value) => Err(S::Error::custom(format!(
+                "{} does not fit {}",
+                value.describe(),
+                needs(shape)
+            ))),
+        }
     }
 }
 
@@ -1368,6 +1458,262 @@ mod tests {
             ))
         );
         assert!(decode(&"[".repeat(1_000_000), &nested(1)).is_err());
+    }
+
+    /// `value` written compact in `shape`, which it fits.
+    fn compact(value: &Val, shape: Shape) -> String {
+        encode(value, &decoding(shape), false).unwrap()
+    }
+
+    /// A report whose declaration order, `level, files, tree, counts`, is not byte-wise,
+    /// holding unicode, escapes, a nil optional and empty containers.
+    fn sample_report() -> Val {
+        map(&[
+            ("level", s("high")),
+            (
+                "files",
+                Val::List(vec![
+                    map(&[
+                        ("path", s("src/ünï.rs")),
+                        ("score", f(0.25)),
+                        ("ok", Val::Bool(false)),
+                        ("lines", map(&[("日本", Val::Int(7)), ("", Val::Int(-1))])),
+                    ]),
+                    map(&[
+                        ("path", s("docs/a \"b\".md\nnext")),
+                        ("score", f(690.0)),
+                        ("ok", Val::Bool(true)),
+                        ("lines", map(&[])),
+                    ]),
+                ]),
+            ),
+            ("tree", Val::Nil),
+            ("counts", map(&[("b", Val::Int(1)), ("B", Val::Int(2))])),
+        ])
+    }
+
+    #[test]
+    fn encode_writes_each_type() {
+        // A string is escaped as RFC 8259 asks, and every other character kept as UTF-8.
+        let text = "q\" b\\ n\n t\t \u{1} \u{1f} \u{8}\u{c}\r / \u{7f} Kia — 日本 ✓ 🚗";
+        assert_eq!(
+            compact(&s(text), Shape::String),
+            "\"q\\\" b\\\\ n\\n t\\t \\u0001 \\u001f \\b\\f\\r / \u{7f} Kia — 日本 ✓ 🚗\""
+        );
+        assert_eq!(compact(&s(""), Shape::String), "\"\"");
+        // An int is written whole.
+        for (n, want) in [
+            (i64::MIN, "-9223372036854775808"),
+            (i64::MAX, "9223372036854775807"),
+            (0, "0"),
+        ] {
+            assert_eq!(compact(&Val::Int(n), Shape::Int), want, "{n}");
+        }
+        // A float always has a fraction or an exponent, in its shortest form.
+        for (x, want) in [
+            (690.0, "690.0"),
+            (-0.0, "-0.0"),
+            (0.1, "0.1"),
+            (1e21, "1e+21"),
+            (1e-7, "1e-7"),
+            (5e-324, "5e-324"),
+            (f64::MAX, "1.7976931348623157e+308"),
+        ] {
+            assert_eq!(compact(&f(x), Shape::Float), want, "{x}");
+        }
+        assert_eq!(compact(&Val::Bool(true), Shape::Bool), "true");
+        assert_eq!(compact(&Val::Bool(false), Shape::Bool), "false");
+        let level = Shape::Enum(vec!["low".into(), "high".into()]);
+        assert_eq!(compact(&s("high"), level), "\"high\"");
+        let maybe = Shape::Optional(Box::new(Shape::Int));
+        assert_eq!(compact(&Val::Nil, maybe.clone()), "null");
+        assert_eq!(compact(&Val::Int(3), maybe), "3");
+        assert_eq!(
+            compact(
+                &Val::List(vec![s("a"), s("日本")]),
+                Shape::List(Box::new(Shape::String))
+            ),
+            r#"["a","日本"]"#
+        );
+        // A map's keys come out byte-wise.
+        let keys = map(&[
+            ("b", Val::Int(1)),
+            ("B", Val::Int(2)),
+            ("", Val::Int(3)),
+            ("日本", Val::Int(4)),
+            ("a.b", Val::Int(5)),
+        ]);
+        assert_eq!(
+            compact(&keys, Shape::Map(Box::new(Shape::Int))),
+            r#"{"":3,"B":2,"a.b":5,"b":1,"日本":4}"#
+        );
+        // A struct's fields come out in declaration order, a nil optional as null.
+        assert_eq!(
+            compact(&sample_report(), Shape::Struct(0)),
+            r#"{"level":"high","files":[{"path":"src/ünï.rs","score":0.25,"ok":false,"lines":{"":-1,"日本":7}},{"path":"docs/a \"b\".md\nnext","score":690.0,"ok":true,"lines":{}}],"tree":null,"counts":{"B":2,"b":1}}"#
+        );
+        // A field missing from the value is null when its type is optional.
+        let bare = map(&[
+            ("level", s("low")),
+            ("files", Val::List(vec![])),
+            ("counts", map(&[])),
+        ]);
+        assert_eq!(
+            compact(&bare, Shape::Struct(0)),
+            r#"{"level":"low","files":[],"tree":null,"counts":{}}"#
+        );
+        assert_eq!(
+            compact(&Val::List(vec![]), Shape::List(Box::new(Shape::Int))),
+            "[]"
+        );
+        assert_eq!(compact(&map(&[]), Shape::Map(Box::new(Shape::Int))), "{}");
+        let empty = ReplyShape {
+            shown: "Empty".into(),
+            root: Shape::Struct(0),
+            structs: vec![ReplyStruct {
+                name: "Empty".into(),
+                def: "Empty".into(),
+                fields: vec![],
+            }],
+        };
+        assert_eq!(encode(&map(&[]), &empty, true).unwrap(), "{}");
+    }
+
+    #[test]
+    fn encode_indents_two_spaces_per_level() {
+        let shape = decoding(Shape::Struct(0));
+        let pretty = encode(&sample_report(), &shape, true).unwrap();
+        assert_eq!(
+            pretty,
+            r#"{
+  "level": "high",
+  "files": [
+    {
+      "path": "src/ünï.rs",
+      "score": 0.25,
+      "ok": false,
+      "lines": {
+        "": -1,
+        "日本": 7
+      }
+    },
+    {
+      "path": "docs/a \"b\".md\nnext",
+      "score": 690.0,
+      "ok": true,
+      "lines": {}
+    }
+  ],
+  "tree": null,
+  "counts": {
+    "B": 2,
+    "b": 1
+  }
+}"#
+        );
+        // Without indent the text holds no whitespace outside its strings.
+        let flat = encode(&sample_report(), &shape, false).unwrap();
+        let mut in_string = false;
+        let mut escaped = false;
+        for c in flat.chars() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if in_string => escaped = true,
+                '"' => in_string = !in_string,
+                _ => assert!(
+                    in_string || !c.is_whitespace(),
+                    "whitespace outside a string: {flat}"
+                ),
+            }
+        }
+        assert_eq!(flat.chars().filter(|c| *c == '\n').count(), 0, "{flat}");
+    }
+
+    #[test]
+    fn encode_refuses_a_value_that_does_not_fit() {
+        assert_eq!(
+            encode(&Val::Duration(1000), &decoding(Shape::String), false),
+            Err("a duration does not fit a string".into())
+        );
+        assert_eq!(
+            encode(
+                &map(&[("level", s("low"))]),
+                &decoding(Shape::Struct(0)),
+                true
+            ),
+            Err("Report.files is missing, not an array".into())
+        );
+        assert_eq!(
+            encode(
+                &Val::List(vec![Val::Nil]),
+                &decoding(Shape::List(Box::new(Shape::Int))),
+                false
+            ),
+            Err("nil does not fit an int".into())
+        );
+    }
+
+    #[test]
+    fn encode_then_decode_gives_the_value_back() {
+        let shape = decoding(Shape::Struct(0));
+        let mut report = sample_report();
+        for indent in [false, true] {
+            let text = encode(&report, &shape, indent).unwrap();
+            assert_eq!(decode(&text, &shape), Ok(report.clone()), "{text}");
+        }
+        // The same with the optional set, to a recursive struct.
+        let Val::Map(fields) = &mut report else {
+            unreachable!("a report is a map")
+        };
+        fields.insert(
+            "tree".into(),
+            map(&[
+                ("name", s("root \u{1} ✓")),
+                (
+                    "kids",
+                    Val::List(vec![map(&[
+                        ("name", s("日本")),
+                        ("kids", Val::List(vec![])),
+                    ])]),
+                ),
+            ]),
+        );
+        for indent in [false, true] {
+            let text = encode(&report, &shape, indent).unwrap();
+            assert_eq!(decode(&text, &shape), Ok(report.clone()), "{text}");
+        }
+    }
+
+    #[test]
+    fn floats_survive_the_round_trip() {
+        let shape = decoding(Shape::Float);
+        let mut edges = vec![
+            5e-324,
+            2.225_073_858_507_201_4e-308,
+            f64::MAX,
+            f64::MIN,
+            0.300_000_000_000_000_04,
+            -0.0,
+            1.071_566_039_146_582_6e-75,
+        ];
+        // A fixed xorshift walk over finite bit patterns, so a failure reproduces.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        while edges.len() < 100_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let x = f64::from_bits(state);
+            if x.is_finite() {
+                edges.push(x);
+            }
+        }
+        for x in edges {
+            let text = compact(&f(x), Shape::Float);
+            let Ok(Val::Float(back)) = decode(&text, &shape) else {
+                panic!("{text} does not decode as a float");
+            };
+            assert_eq!(back.get().to_bits(), x.to_bits(), "{text}");
+        }
     }
 
     #[test]

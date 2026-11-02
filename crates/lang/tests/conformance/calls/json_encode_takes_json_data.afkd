@@ -1,0 +1,37 @@
+// case: check
+// spec: 14.10, 9.3
+// json.encode writes every type a typed reply takes: a primitive, an enum, a struct, and a
+// list, map or optional of them, at the root and in a field, nested and recursive. It
+// returns one string and no error, and `indent` is a bool, written or computed.
+import "core:json"
+
+Level :: enum { low, high }
+Row :: struct { name: string, level: Level, seats: int?, tags: map[float] }
+Tree :: struct { name: string, kids: list[Tree] }
+
+main :: proc(args: list[string]) {
+  row := Row { name: "Kia — 日本 ✓", level: .high, seats: nil, tags: { "a.b": 1.5 } }
+  tree := Tree { name: "root", kids: [ Tree { name: "leaf", kids: [ ] } ] }
+  maybe: Row? = row
+  none: list[Row?]? = nil
+  texts := [
+    json.encode(args[0]),
+    json.encode(690),
+    json.encode(690.0),
+    json.encode(true),
+    json.encode(Level.low),
+    json.encode(row),
+    json.encode([ row, row ]),
+    json.encode({ "日本": [ 1, 2 ] }),
+    json.encode(maybe),
+    json.encode(none),
+    json.encode({ "rows": [ maybe ] }),
+    json.encode(tree),
+  ]
+  text := json.encode(row)
+  n := len(text)
+  pretty := json.encode(tree, indent=true)
+  flag := len(args) > 1
+  either := json.encode(texts, indent=flag)
+  all: list[string] = texts
+}

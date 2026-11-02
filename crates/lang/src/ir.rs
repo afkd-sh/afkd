@@ -437,6 +437,16 @@ pub enum Expr {
         /// The shape of `T`.
         shape: Box<ReplyShape>,
     },
+    /// `json.encode(value, ~indent := false)` (§14.10): the value written as JSON text in
+    /// its type's shape, which the checker took from the argument's type.
+    JsonEncode {
+        /// The value to write.
+        value: Box<Self>,
+        /// `indent` as passed; `false` when left out.
+        indent: Option<Box<Self>>,
+        /// The shape of the value's type.
+        shape: Box<ReplyShape>,
+    },
     /// `[ a, b ]`.
     List(Vec<Self>),
     /// `{ key: value }`, in source order.

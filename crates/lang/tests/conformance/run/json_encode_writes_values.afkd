@@ -1,0 +1,35 @@
+// case: run
+// spec: 14.10
+// json.encode writes each JSON data type as its text: a struct's fields in declaration
+// order, a map's keys byte-wise, an enum as its name, nil as null, an int whole, a float
+// with a fraction or an exponent, a string escaped with its unicode kept, and with indent
+// two spaces per level. json.decode reads the text back as the value it was.
+import "core"; import "service:manual"; import "core:io"; import "core:json"
+
+Level :: enum { low, high }
+Row :: struct { title: string, id: int, level: Level, note: string?, seats: map[int], price: float, kids: list[Row] }
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    leaf := Row { title: "VW \"ID.3\"\tback\\slash", id: -9223372036854775807, level: .low, note: "a/b", seats: { }, price: 0.1, kids: [ ] }
+    row := Row {
+      title: "Kia — 日本 ✓ 🚗",
+      id: 690,
+      level: .high,
+      note: nil,
+      seats: { "b": 1, "B": 2, "日本": 3, "": 4, "a.b": 5 },
+      price: 690.0,
+      kids: [ leaf ],
+    }
+    io.println(json.encode(row))
+    io.println(json.encode(row, indent=true))
+    io.println(json.encode([ 1.0, -0.0, 2.5, 1000000000000000000000.0, 1.0 / 3.0 ]))
+    io.println(json.encode({ "on": true, "off": false }))
+    maybe: Level? = nil
+    io.println("#{json.encode(maybe)} #{json.encode(Level.high)} #{json.encode("line\nnext")}")
+    io.println(json.encode([ [ ] , [ 1 ] ], indent=true))
+    back, err := json.decode(json.encode(row), Row)
+    pretty, _ := json.decode(json.encode(row, indent=true), Row)
+    io.println("#{back == row} #{pretty == row} #{err == nil}")
+  }
+}

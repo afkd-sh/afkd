@@ -5801,6 +5801,78 @@ $ echo #{show_rows(bad)} #{show_rows("null")} #{show_rows("[")}"#,
 }
 
 #[test]
+fn the_json_encode_example_posts_the_row() {
+    // The body curl is handed is the row's compact text, one argument however it is quoted.
+    let h = Harness::case(include_str!(
+        "../../../lang/tests/conformance/calls/json_encode_spec_example.afkd"
+    ));
+    h.commands.push_shell(ShellOutcome::ok());
+    let body = Harness::slot(h.service("catalog").on_trigger.as_ref());
+    assert_eq!(h.run_body(&h.commands, &body, &h.ctx()), Signal::Proceed);
+    assert_eq!(
+        h.shell_lines(),
+        [
+            "curl -fsS -X POST -H 'Content-Type: application/json' --data \
+             '{\"id\":\"6ac7\",\"title\":\"Kia Ceed — 日本 ✓\",\"level\":\"high\",\"seats\":null,\
+             \"labels\":{\"body\":\"hatch\",\"fuel\":\"electric\"}}' \
+             https://catalog.example.com/api/rows"
+        ]
+    );
+}
+
+const SHOW_ENCODED: &str = r"
+Level :: enum { low, high }
+Seat_Row :: struct { name: string, level: Level, seats: int?, tags: map[int], price: float }
+";
+
+#[test]
+fn json_encode_writes_text_and_round_trips() {
+    // The text of a row a process handed the run, compact and indented, and the row read
+    // back from it (§14.10). The text's rules are `json.rs`'s tables; here is the call as
+    // the language makes it, over a value only a process hands a run.
+    let h = Harness::new(
+        r#"rows, err := json.decode(sh("cat rows.json").stdout, list[Seat_Row])
+if err != nil { fail(err.message) }
+row := (rows ?? [])[0]
+$ echo #{json.encode(row)}
+$ echo #{json.encode(row, indent=true)}
+back, _ := json.decode(json.encode(rows ?? []), list[Seat_Row])
+$ echo #{back == rows} #{json.encode([1.5, 690.0])}"#,
+        SHOW_ENCODED,
+    );
+    h.commands.push_shell(ShellOutcome {
+        stdout: "[{\"tags\":{\"日本\":1,\"\":2},\"name\":\"Kia — \\\"日本\\\" ✓\\n\",\"level\":\"high\",\
+                 \"price\":690,\"seats\":5},\n\
+                 {\"name\":\"VW\",\"level\":\"low\",\"tags\":{},\"price\":0.1}]\n"
+            .into(),
+        ..ShellOutcome::ok()
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '{\"name\":\"Kia — \\\"日本\\\" ✓\\n\",\"level\":\"high\",\"seats\":5,\
+             \"tags\":{\"\":2,\"日本\":1},\"price\":690.0}'",
+            "echo '{\n  \"name\": \"Kia — \\\"日本\\\" ✓\\n\",\n  \"level\": \"high\",\n  \
+             \"seats\": 5,\n  \"tags\": {\n    \"\": 2,\n    \"日本\": 1\n  },\n  \
+             \"price\": 690.0\n}'",
+            "echo 'true' '[1.5,690.0]'",
+        ]
+    );
+    let kinds: Vec<NodeKind> = h
+        .opened()
+        .into_iter()
+        .map(|(.., kind, _)| kind)
+        .filter(|kind| *kind != NodeKind::Workflow)
+        .collect();
+    assert_eq!(
+        kinds,
+        [NodeKind::Cmd; 4],
+        "a json.encode call opens no node of its own"
+    );
+}
+
+#[test]
 fn self_passed_to_a_proc_is_the_running_service() {
     // The run case checks the service passes; the slot running for another service
     // passes that one.

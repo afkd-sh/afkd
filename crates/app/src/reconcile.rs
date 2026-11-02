@@ -366,6 +366,16 @@ fn expr_refs<'a>(
             expr_refs(agent, config, refs, seen_workflows);
             expr_refs(prompt, config, refs, seen_workflows);
         }
+        ir::Expr::JsonEncode {
+            value,
+            indent,
+            shape: _,
+        } => {
+            expr_refs(value, config, refs, seen_workflows);
+            if let Some(indent) = indent {
+                expr_refs(indent, config, refs, seen_workflows);
+            }
+        }
         ir::Expr::Fail(reason) => {
             if let Some(reason) = reason {
                 expr_refs(reason, config, refs, seen_workflows);

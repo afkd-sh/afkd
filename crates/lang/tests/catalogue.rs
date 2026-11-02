@@ -1953,6 +1953,11 @@ fn cases() -> Vec<Case> {
             "import \"core:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(text: string) {\n  rows, _ := json.decode(text, list[Row])\n  d, _ := json.decode(text, duration)\n}\n",
         ),
         main_case(
+            "check/encode_not_json_data",
+            "json.encode writes JSON data, and Row.when is a duration",
+            "import \"core:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(rows: list[Row], wait: duration) -> string {\n  return json.encode(rows) + json.encode(wait, indent=true)\n}\n",
+        ),
+        main_case(
             "check/send_to_a_non_agent",
             "only an agent or a session can be sent to",
             "go :: proc(name: string) {\n  reply := name <- \"review — 査読\"\n}\n",

@@ -1278,6 +1278,63 @@ main :: proc(args: list[string]) {
 }
 
 #[test]
+fn json_encode_writes_rows_through_a_script() {
+    // Rows decoded from an API answer saved to a file are changed and written back as JSON
+    // text, compact and indented: fields in declaration order, map keys byte-wise, a nil
+    // optional as null, a whole float with its fraction, unicode kept and quotes escaped.
+    // The compact text decodes back to the same rows.
+    let place = Place::new();
+    let script = place.write(
+        "skriv — 日本.afkd",
+        r##"import "core:fs"
+import "core:io"
+import "core:json"
+
+Level :: enum { low, high }
+
+Row :: struct { name: string, level: Level, seats: int?, tags: map[int], price: float }
+
+main :: proc(args: list[string]) {
+  text, err := fs.read_file(args[0])
+  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+  rows, bad := json.decode(text, list[Row])
+  if bad != nil { fail("#{bad.path}: #{bad.message}") }
+  raised: list[Row] = [ ]
+  for row in rows ?? [ ] {
+    copy := row
+    copy.price = row.price * 2.0
+    raised += [ copy ]
+  }
+  io.println(json.encode(raised))
+  io.println(json.encode(raised[0], indent=true))
+  back, _ := json.decode(json.encode(raised), list[Row])
+  io.println("#{back == raised}")
+}
+"##,
+    );
+    place.write(
+        "rader.json",
+        "[\n  {\"tags\": {\"日本\": 1, \"B\": 2, \"a.b\": 3}, \"price\": 345, \"name\": \
+         \"Kia Ceed — 日本 ✓\", \"level\": \"high\", \"seats\": 5},\n  {\"name\": \"VW \
+         \\\"ID.3\\\"\\ttab\", \"level\": \"low\", \"seats\": null, \"tags\": {}, \"price\": \
+         0.05}\n]\n",
+    );
+    let script = script.to_str().unwrap();
+
+    let out = place.run(&[script, "rader.json"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "[{\"name\":\"Kia Ceed — 日本 ✓\",\"level\":\"high\",\"seats\":5,\"tags\":{\"B\":2,\
+         \"a.b\":3,\"日本\":1},\"price\":690.0},{\"name\":\"VW \\\"ID.3\\\"\\ttab\",\"level\":\
+         \"low\",\"seats\":null,\"tags\":{},\"price\":0.1}]\n\
+         {\n  \"name\": \"Kia Ceed — 日本 ✓\",\n  \"level\": \"high\",\n  \"seats\": 5,\n  \
+         \"tags\": {\n    \"B\": 2,\n    \"a.b\": 3,\n    \"日本\": 1\n  },\n  \"price\": 690.0\n}\n\
+         true\n"
+    );
+}
+
+#[test]
 fn os_reads_the_platform_the_host_and_the_path() {
     // `os.which` searches the `PATH` a `$` line would: afkd's own, then an `env.vars`
     // overlay's, in a dir with a space and wide glyphs; a file without an execute bit is no

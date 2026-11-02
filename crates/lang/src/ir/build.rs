@@ -70,6 +70,7 @@ pub fn build<'p>(
         float_sums: &checked.float_sums,
         agent_replies: &checked.agent_replies,
         decode_shapes: &checked.decode_shapes,
+        encode_shapes: &checked.encode_shapes,
         diags: Vec::new(),
         out: Program {
             script: program.script,
@@ -108,6 +109,8 @@ struct Builder<'a> {
     agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
     /// The shape of the type each `json.decode` call names, by the callee's file and span.
     decode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
+    /// The shape of the value each `json.encode` call writes, by the callee's file and span.
+    encode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
     diags: Vec<FileDiagnostic>,
     out: Program,
     /// Every identity given out: the top level's, and each hoisted one's (§4.4).
@@ -1453,6 +1456,19 @@ impl<'a> Builder<'a> {
             if let Some(text) = args.iter().find(|arg| arg.name.is_none()) {
                 return Expr::JsonDecode {
                     text: Box::new(self.expr(cx, &text.value, VALUE)),
+                    shape: Box::new(shape.clone()),
+                };
+            }
+        }
+        if let Some(shape) = self.encode_shapes.get(&(cx.file, callee.span)) {
+            // The value is the one positional argument; `indent` is passed by name.
+            if let Some(value) = args.iter().find(|arg| arg.name.is_none()) {
+                let indent = args
+                    .iter()
+                    .find(|arg| arg.name.as_ref().is_some_and(|name| name.name == "indent"));
+                return Expr::JsonEncode {
+                    value: Box::new(self.expr(cx, &value.value, VALUE)),
+                    indent: indent.map(|arg| Box::new(self.expr(cx, &arg.value, VALUE))),
                     shape: Box::new(shape.clone()),
                 };
             }

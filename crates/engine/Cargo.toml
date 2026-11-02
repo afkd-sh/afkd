@@ -20,8 +20,9 @@ testutil = []
 afkd-lang.workspace = true
 # `core:json`'s parser (lang-v2 §14.10). `unbounded_depth` lifts serde_json's own limit,
 # which refuses the 128th level the language allows; `eval::json` bounds the depth first.
+# `float_roundtrip` parses a float back to the double `json.encode` wrote.
 serde.workspace = true
-serde_json = { workspace = true, features = ["unbounded_depth"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
 # `core:hash`'s digest (lang-v2 §14.13).
 sha2 = "0.10"
 thiserror.workspace = true

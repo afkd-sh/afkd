@@ -1,0 +1,41 @@
+// case: fail
+// spec: 14.10, 9.3
+// json.encode writes JSON data, as a typed reply is: a duration, a struct with a field that
+// is not data, a proc, an agent, a handle, a core value, a time, a schema instance and an
+// optional duration are each refused at the value, and a fail(…) has no value to write.
+import "core"
+import "core:json"
+import "core:time"
+import "vendor:claude"
+import "@test/kanban"
+
+Row :: struct { name: string, when: duration }
+Repo :: schema { url: string }
+
+upstream :: Repo {
+  url "https://git.example.com/日本.git"
+}
+
+researcher :: agent(claude) { }
+
+helper :: proc(x: int) -> int {
+  return x
+}
+
+on_card :: proc(card: kanban.Card, run: core.Run) {
+  _ = json.encode(card) // error: json.encode writes JSON data, not a kanban.Card
+  _ = json.encode(run) // error: json.encode writes JSON data, not a core.Run
+}
+
+main :: proc(args: list[string]) {
+  wait := 90s
+  _ = json.encode(wait) // error: json.encode writes JSON data, not a duration // hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = json.encode([ Row { name: "Kia — 日本 ✓", when: 2m } ]) // error: json.encode writes JSON data, and Row.when is a duration // hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = json.encode(helper) // error: json.encode writes JSON data, not a proc(x: int) -> int
+  _ = json.encode(researcher) // error: json.encode writes JSON data, not a claude.Agent
+  _ = json.encode(time.now()) // error: json.encode writes JSON data, not a time.Time
+  _ = json.encode(upstream) // error: json.encode writes JSON data, not a Repo
+  maybe: duration? = nil
+  _ = json.encode(maybe) // error: json.encode writes JSON data, not a duration?
+  _ = json.encode(fail("no row")) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("no row")
+}

@@ -1,0 +1,20 @@
+// case: fail
+// spec: 14.10, 6.6
+// json.encode cannot fail, so it returns one value and destructures into one name;
+// `indent` is a named-only bool; the value is required, and a nil or a misspelt member is
+// reported as anywhere else.
+import "core:json"
+
+Row :: struct { name: string }
+
+main :: proc(args: list[string]) {
+  r := Row { name: args[0] }
+  t, err := json.encode(r) // error: 2 names, but json.encode(r) gives 1 value // hint: give one name per value; _ drops one
+  _ = json.encode(r, true) // error: indent is named-only // hint: pass it by name: indent=true
+  _ = json.encode(r, indent="yes") // error: expected bool, found string // note: parameter indent of json.encode takes a bool
+  _ = json.encode() // error: missing argument value of json.encode
+  _ = json.encode(value=r) // error: value is positional // hint: pass it without the name: r
+  _ = json.encode(nil) // error: nil has no type here
+  _ = json.encode(r) ?? "{}" // error: the left side of ?? is never nil
+  _ = json.encod(r) // error: std namespace json has no member "encod" // hint: did you mean "encode"?
+}

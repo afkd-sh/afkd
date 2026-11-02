@@ -85,6 +85,8 @@ enum StdTy {
     TypeArg,
     /// `T?`, of the type the call's `TypeArg` argument names.
     Decoded,
+    /// A value that is JSON data (§7.4): `json.encode`'s `value`.
+    JsonData,
 }
 
 impl StdTy {
@@ -102,6 +104,7 @@ impl StdTy {
             Self::Number => ParamTy::Number,
             Self::Numbers => ParamTy::Numbers,
             Self::TypeArg => ParamTy::Type,
+            Self::JsonData => ParamTy::JsonData,
             ty => ParamTy::Is(ty.ty()),
         }
     }
@@ -146,7 +149,8 @@ impl StdTy {
             | Self::Number
             | Self::Numbers
             | Self::TypeArg
-            | Self::Decoded => Type::Unknown,
+            | Self::Decoded
+            | Self::JsonData => Type::Unknown,
         }
     }
 }
@@ -246,6 +250,11 @@ impl StdFn {
     /// `json.decode` (§14.10).
     pub(crate) fn takes_a_type(&self) -> bool {
         matches!(self.ret, Some(StdTy::Decoded))
+    }
+
+    /// Whether it takes a value that must be JSON data (§7.4): `json.encode` (§14.10).
+    pub(crate) fn takes_json_data(&self) -> bool {
+        self.params.iter().any(|p| matches!(p.ty, StdTy::JsonData))
     }
 
     /// Whether it returns the int or float its number argument is, or its list of numbers
@@ -863,6 +872,17 @@ static FUNCTIONS: &[StdFn] = &[
              falls short of `T`",
         )
     },
+    fun(
+        Some("json"),
+        "encode",
+        &[
+            pos("value", StdTy::JsonData),
+            named_default("indent", StdTy::Bool, "false"),
+        ],
+        Some(StdTy::Str),
+        "the JSON text of `value`, with no whitespace, or with `indent` two spaces per level \
+         and one member or item per line",
+    ),
     // §14.11
     fun(
         Some("io"),
@@ -1281,7 +1301,7 @@ mod tests {
         assert!(lookup(None, "parse_int").is_none());
         assert_eq!(
             members("json"),
-            ["string", "int", "float", "bool", "strings", "ints", "decode"]
+            ["string", "int", "float", "bool", "strings", "ints", "decode", "encode"]
         );
         assert!(lookup(None, "strings").is_none());
         assert_eq!(namespaces_of("decode"), ["json", "csv"]);
@@ -1317,7 +1337,7 @@ mod tests {
             assert!(namespaces_of(name).contains(&"csv"), "{name}");
         }
         assert_eq!(namespaces_of("decode_rows"), ["csv"]);
-        assert_eq!(namespaces_of("encode"), ["csv"]);
+        assert_eq!(namespaces_of("encode"), ["json", "csv"]);
         assert_eq!(members("svc"), Vec::<&str>::new());
         assert_eq!(members("queue"), Vec::<&str>::new());
         assert_eq!(members("afkd"), Vec::<&str>::new());
@@ -1507,6 +1527,32 @@ mod tests {
             .map(|f| (f.ns, f.name))
             .collect();
         assert_eq!(typed, [(Some("json"), "decode")]);
+    }
+
+    #[test]
+    fn json_encode_takes_json_data_and_a_named_indent() {
+        let encode = lookup(Some("json"), "encode").unwrap();
+        assert!(encode.takes_json_data());
+        assert!(!encode.takes_a_type());
+        assert!(encode.error_value.is_none());
+        let sig = encode.signature();
+        assert_eq!(sig.rets, [Type::String]);
+        let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+        assert_eq!(
+            shapes,
+            [
+                ("value", None, false, Presence::Required),
+                ("indent", Some(&Type::Bool), true, Presence::Default),
+            ]
+        );
+        assert!(matches!(sig.params[0].ty, ParamTy::JsonData));
+        // No other function takes JSON data.
+        let data: Vec<_> = FUNCTIONS
+            .iter()
+            .filter(|f| f.takes_json_data())
+            .map(|f| (f.ns, f.name))
+            .collect();
+        assert_eq!(data, [(Some("json"), "encode")]);
     }
 
     #[test]

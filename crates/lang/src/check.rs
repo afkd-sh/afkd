@@ -67,6 +67,9 @@ pub struct Checked {
     /// The shape of the type each `json.decode` call names (§14.10), by the callee's file
     /// and span: what the IR builder hands the engine to decode the text with.
     pub(crate) decode_shapes: HashMap<(FileId, Span), ReplyShape>,
+    /// The shape of the value each `json.encode` call writes (§14.10), by the callee's file
+    /// and span: what the IR builder hands the engine to write the text with.
+    pub(crate) encode_shapes: HashMap<(FileId, Span), ReplyShape>,
 }
 
 /// What [`check`] needs besides the program.
@@ -239,6 +242,8 @@ struct Checker<'a> {
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
     /// The shape of the type each `json.decode` call names, by the callee's file and span.
     decode_shapes: HashMap<(FileId, Span), ReplyShape>,
+    /// The shape of the value each `json.encode` call writes, by the callee's file and span.
+    encode_shapes: HashMap<(FileId, Span), ReplyShape>,
     edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
@@ -569,7 +574,8 @@ struct Bound<'a> {
     /// The argument each parameter got.
     args: Vec<Option<&'a Arg>>,
     /// The type a return follows: the reply type of the agent passed for a parameter that
-    /// takes an agent of any reply type, or the int or float a number parameter got (§14.15).
+    /// takes an agent of any reply type, the int or float a number parameter got (§14.15),
+    /// the type a type parameter names (§3.7), or the type of a JSON data argument (§14.10).
     follows: Option<Type>,
     /// The type of the list, map or string a prelude call was passed (§14.1).
     collection: Option<Type>,
@@ -619,6 +625,7 @@ impl<'a> Checker<'a> {
             float_sums: HashSet::new(),
             agent_replies: HashMap::new(),
             decode_shapes: HashMap::new(),
+            encode_shapes: HashMap::new(),
             edges: Vec::new(),
             slots: Vec::new(),
             calls: Vec::new(),
@@ -4724,6 +4731,15 @@ impl<'a> Checker<'a> {
                 self.decode_target(sc.file, callee.span, &arg.value, shown, &target);
             }
             rets[0] = Type::optional(target);
+        } else if std.is_some_and(StdFn::takes_json_data) {
+            // `json.encode` writes the value it is passed in its type's shape (§14.10).
+            let at = sig
+                .params
+                .iter()
+                .position(|p| matches!(p.ty, ParamTy::JsonData));
+            if let (Some(arg), Some(ty)) = (at.and_then(|i| bound.args[i]), &bound.follows) {
+                self.encode_source(sc, callee.span, &arg.value, shown, ty);
+            }
         } else if let [Type::Session(_, open)] = rets.as_mut_slice() {
             // A session replies with the type the agent it is opened on replies with (§9.5).
             if let Some(reply) = bound.follows {
@@ -5516,6 +5532,7 @@ impl<'a> Checker<'a> {
                 ParamTy::Key => self.map_key(sc, &arg.value),
                 ParamTy::Command => self.command(sc, &arg.value, param, shown, pos),
                 ParamTy::Type => follows = Some(self.type_argument(sc, arg, shown)),
+                ParamTy::JsonData => follows = Some(self.expr(sc, &arg.value, None, pos)),
                 ParamTy::AnyList if has_item && is_empty_literal(&arg.value) => {
                     deferred = Some(arg);
                 }
@@ -6039,6 +6056,7 @@ impl<'a> Checker<'a> {
             float_sums: self.float_sums,
             agent_replies: self.agent_replies,
             decode_shapes: self.decode_shapes,
+            encode_shapes: self.encode_shapes,
         }
     }
 }
