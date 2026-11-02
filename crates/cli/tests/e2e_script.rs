@@ -1589,6 +1589,127 @@ main :: proc(args: list[string]) {
 }
 
 #[test]
+fn git_rebase_leaves_a_rebase_already_in_progress_alone() {
+    // In a linked worktree under a dir with a space and wide glyphs, where a rebase's state is
+    // an absolute path: a conflicting rebase the call starts is aborted; one a `sh` started
+    // and left stopped, its conflict resolved and staged, is refused by git and left in
+    // progress, for each of git's two backends.
+    let place = Place::new();
+    let repo = place.files.path().join("repo — 日本");
+    std::fs::create_dir(&repo).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    git_in(&repo, &["config", "user.name", "t"]);
+    git_in(&repo, &["config", "user.email", "t@t.example"]);
+    let notes = "notes — メモ.md";
+    std::fs::write(repo.join(notes), "base\n").unwrap();
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-q", "-m", "base"]);
+    git_in(&repo, &["checkout", "-q", "-b", "topic"]);
+    std::fs::write(repo.join(notes), "topic ✓\n").unwrap();
+    git_in(&repo, &["commit", "-q", "-am", "topic"]);
+    git_in(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join(notes), "main\n").unwrap();
+    git_in(&repo, &["commit", "-q", "-am", "main"]);
+    let wt = place.files.path().join("wt — 日本");
+    git_in(
+        &repo,
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "topic"],
+    );
+    let state = |backend: &str| {
+        let path = git_in(&wt, &["rev-parse", "--git-path", backend]);
+        PathBuf::from(path.trim_end_matches('\n'))
+    };
+    assert!(state("rebase-merge").is_absolute());
+
+    let fresh = place.write(
+        "fresh — 日本.afkd",
+        r#"import "core:git"
+import "core:io"
+
+main :: proc(args: list[string]) {
+  stopped := git.rebase("main")
+  clean, _ := git.is_clean()
+  on, _ := git.current_branch()
+  if stopped != nil { io.println("» stopped #{clean} #{on ?? "detached"}") }
+}
+"#,
+    );
+    let out = place
+        .command(&wt, &[fresh.to_str().unwrap()], &[])
+        .output()
+        .expect("run the fresh script");
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        marked(&out.stdout),
+        ["stopped true topic"],
+        "stdout=\n{stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(wt.join(notes)).unwrap(),
+        "topic ✓\n"
+    );
+    assert!(!state("rebase-merge").exists() && !state("rebase-apply").exists());
+    assert_eq!(git_in(&wt, &["status", "--porcelain"]), "");
+
+    let stop = place.write(
+        "stop — 日本.afkd",
+        r#"import "core:fs"
+import "core:git"
+import "core:io"
+
+main :: proc(args: list[string]) {
+  stopped := sh([ "git", "rebase", args[0], "main" ])
+  wrote := fs.write_file("notes — メモ.md", "resolved — 日本 ✓\n")
+  if wrote != nil { fail(wrote.message) }
+  staged := git.add([ "notes — メモ.md" ])
+  again := git.rebase("main")
+  if again != nil { io.println("» again #{stopped.code} #{staged == nil} #{again.message}") }
+}
+"#,
+    );
+    for (flag, backend) in [("--merge", "rebase-merge"), ("--apply", "rebase-apply")] {
+        let out = place
+            .command(&wt, &[stop.to_str().unwrap(), flag], &[])
+            .output()
+            .expect("run the stop script");
+        let stdout = text(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+        let lines = marked(&out.stdout);
+        assert_eq!(lines.len(), 1, "{flag}: stdout=\n{stdout}");
+        assert!(
+            lines[0].starts_with("again 1 true exit status 128: fatal: ")
+                && stdout.contains(&format!("already a {backend} directory")),
+            "{flag}: stdout=\n{stdout}"
+        );
+        // The rebase is still in progress, its staged resolution as the script left it.
+        assert!(state(backend).exists(), "{flag}: no {backend}");
+        assert_eq!(
+            std::fs::read_to_string(wt.join(notes)).unwrap(),
+            "resolved — 日本 ✓\n",
+            "{flag}"
+        );
+        assert_eq!(git_in(&wt, &["ls-files", "--unmerged"]), "", "{flag}");
+        assert_eq!(
+            git_in(
+                &wt,
+                &[
+                    "-c",
+                    "core.quotePath=false",
+                    "diff",
+                    "--cached",
+                    "--name-only"
+                ]
+            ),
+            format!("{notes}\n"),
+            "{flag}"
+        );
+        git_in(&wt, &["rebase", "--abort"]);
+        assert_eq!(git_in(&wt, &["symbolic-ref", "HEAD"]), "refs/heads/topic\n");
+    }
+}
+
+#[test]
 fn os_reads_the_platform_the_host_and_the_path() {
     // `os.which` searches the `PATH` a `$` line would: afkd's own, then an `env.vars`
     // overlay's, in a dir with a space and wide glyphs; a file without an execute bit is no

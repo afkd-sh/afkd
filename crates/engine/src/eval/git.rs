@@ -10,7 +10,8 @@
 //!   hand back their value and `nil`, or a zero value and a `git.Error`.
 //! - The writes, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, hand
 //!   back `nil` or a `git.Error`. A rebase that stops is aborted, so the branch and the tree
-//!   are as the call found them.
+//!   are as the call found them; one already in progress is left as it is, and git's refusal
+//!   to start another is the error.
 //!
 //! A `git.Error`'s `message` is how git ended and what it said ([`error`]).
 
@@ -24,11 +25,6 @@ use super::value::{CallError, CallResult, Val};
 use super::{Evaluator, Fault};
 use crate::command::shell_quote;
 use crate::context::RunContext;
-
-/// `git rebase`'s line, ended by the rebase's own status after an abort when it stops, so no
-/// rebase is left in progress. Aborting when none started (a bad upstream, a dirty tree) is
-/// harmless, and its output is dropped.
-const REBASE_OR_ABORT: &str = "|| { s=$?; git rebase --abort >/dev/null 2>&1; exit $s; }";
 
 impl Evaluator<'_, '_> {
     /// Calls `git.<name>`, any git function but `worktree` (§14.5). A fault is an argument the
@@ -110,8 +106,7 @@ impl Evaluator<'_, '_> {
             "rebase" => {
                 let [onto] = self.bind(frame, args, ["onto"], ctx)?;
                 let onto = word(frame, onto, "git.rebase's onto")?;
-                let line = format!("git rebase --end-of-options {onto} {REBASE_OR_ABORT}");
-                (line, |result| written(&result))
+                (rebase_line(&onto), |result| written(&result))
             }
             "add" => {
                 let [paths] = self.bind(frame, args, ["paths"], ctx)?;
@@ -155,6 +150,24 @@ impl Evaluator<'_, '_> {
         };
         Ok(answer(self.shell(&captured(line), &BTreeMap::new(), ctx)))
     }
+}
+
+/// `git rebase`'s line onto the quoted word `onto`. `git rev-parse` first reads where a rebase
+/// in progress keeps its state, `rebase-merge` and `rebase-apply`: relative to the current
+/// directory, or absolute in a linked worktree. A rebase found there is git's to refuse, and is
+/// left as it is, whatever was resolved in it included. A rebase the line starts that stops is
+/// aborted, and the line ends with the rebase's own status, so the branch and the tree are as
+/// it found them. Aborting a rebase that failed before it began (a bad upstream, a dirty tree,
+/// outside a repository) is harmless, and its output and `rev-parse`'s stderr are dropped. The
+/// line starts with `git`, so its output is tagged as every git call's is.
+fn rebase_line(onto: &str) -> String {
+    format!(
+        "git rev-parse --git-path rebase-merge --git-path rebase-apply 2>/dev/null | {{ \
+         IFS= read -r merge; IFS= read -r apply; started=; \
+         test -e \"$merge\" || test -e \"$apply\" || started=1; \
+         git rebase --end-of-options {onto} || \
+         {{ s=$?; test -n \"$started\" && git rebase --abort >/dev/null 2>&1; exit $s; }}; }}"
+    )
 }
 
 /// A string argument as one `/bin/sh` word.

@@ -4464,9 +4464,9 @@ if e7 != nil {
 }
 
 /// The git writes run their command lines, `hard=true` and `force=true` adding their flag,
-/// `add`'s paths after `--` and `rebase`'s abort when it stops. Each is `nil` when git
-/// exits 0, whatever it wrote, else a `git.Error` of how git ended and its stderr, its
-/// stdout when stderr is empty, or the end alone when it wrote nothing (§14.5).
+/// `add`'s paths after `--` and `rebase`'s abort of a rebase it started that stops. Each is
+/// `nil` when git exits 0, whatever it wrote, else a `git.Error` of how git ended and its
+/// stderr, its stdout when stderr is empty, or the end alone when it wrote nothing (§14.5).
 #[test]
 fn git_writes_run_their_command_lines_and_hand_back_gits_message() {
     let h = Harness::new(
@@ -4547,8 +4547,10 @@ if e2 != nil && e5 != nil && e9 != nil && e10 != nil && e11 != nil && e13 != nil
             "git checkout --end-of-options 'feat/日本 it'\\''s' --",
             "git reset --end-of-options 'HEAD~1' --",
             "git reset --hard --end-of-options '--hard' --",
-            "git rebase --end-of-options 'origin/feat/日本 it'\\''s' || { s=$?; git rebase \
-             --abort >/dev/null 2>&1; exit $s; }",
+            "git rev-parse --git-path rebase-merge --git-path rebase-apply 2>/dev/null | { IFS= \
+             read -r merge; IFS= read -r apply; started=; test -e \"$merge\" || test -e \
+             \"$apply\" || started=1; git rebase --end-of-options 'origin/feat/日本 it'\\''s' \
+             || { s=$?; test -n \"$started\" && git rebase --abort >/dev/null 2>&1; exit $s; }; }",
             "git add -- 'notes — メモ.md' 'it'\\''s.md' '-n'",
             "git add --",
             "git commit -m 'docs: 日本 ✓\n\nit'\\''s \"quoted\", $HOME and `ls`'",
