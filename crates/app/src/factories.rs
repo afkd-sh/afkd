@@ -476,7 +476,7 @@ impl Worker for WorkerRouter {
         match self.workers.get(&task.worker_kind) {
             Some(worker) => worker.run(task),
             // Unreachable: every agent's kind was validated at wiring.
-            None => Ok(RunOutcome::NoReply),
+            None => Ok(RunOutcome::no_reply()),
         }
     }
 

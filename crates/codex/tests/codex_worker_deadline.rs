@@ -80,7 +80,7 @@ fn a_group_stop_reaches_the_workers_child() {
     // The child was stopped mid-turn, so the stream carries no terminal event: the
     // run classifies `NoReply` (the engine, not the worker, maps its own expiry to
     // `CutShort` — ADR-0006 OQ1).
-    assert_eq!(outcome, RunOutcome::NoReply);
+    assert_eq!(outcome, RunOutcome::no_reply());
     assert!(
         started.elapsed() < Duration::from_secs(20),
         "the run ended well inside the 600s the stub would have slept"

@@ -3067,7 +3067,7 @@ fn reply_value_and_duration_read_the_send() {
     h.clock = SteppingClock::new([], Duration::from_secs(2));
     let text = "yes\n\nThe diff renames `ünï` — it's safe ✓ 日本";
     h.worker.push(finished(Some(3), None, text, None));
-    h.worker.push(RunOutcome::NoReply);
+    h.worker.push(RunOutcome::no_reply());
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
@@ -3239,15 +3239,20 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
 #[test]
 fn reply_error_says_why_the_agent_did_not_finish() {
     let h = Harness::new(
-        "for _ in 0..<6 {\n  r := builder <- \"go\"\n  if r.error == nil {\n    $ echo worked\n  } else {\n    $ echo #{r.error.message}\n  }\n}",
+        "for _ in 0..<7 {\n  r := builder <- \"go\"\n  if r.error == nil {\n    $ echo worked\n  } else {\n    $ echo #{r.error.message}\n  }\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
     h.worker.push(RunOutcome::CutShort);
-    h.worker.push(RunOutcome::NoReply);
+    h.worker.push(RunOutcome::no_reply());
+    h.worker.push(RunOutcome::NoReply {
+        reason: Some(
+            "Failed to authenticate. API Error: 401 OAuth access token is invalid.".to_owned(),
+        ),
+    });
     h.worker.push(RunOutcome::Unfinished);
     h.worker.push(RunOutcome::Abandoned { pending: 2 });
-    // The sixth finds the script empty: the worker's own error.
+    // The seventh finds the script empty: the worker's own error.
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
@@ -3256,12 +3261,14 @@ fn reply_error_says_why_the_agent_did_not_finish() {
             // The agent's own `timeout`, in the language's spelling.
             "echo 'timed out after 20m'",
             "echo 'no reply'",
+            // The provider's own reason, after the fixed words.
+            "echo 'no reply: Failed to authenticate. API Error: 401 OAuth access token is invalid.'",
             "echo 'stopped at its turn limit'",
             "echo 'ended with 2 background tasks running'",
             "echo 'mock worker has no scripted outcome left for this task'",
         ]
     );
-    assert_eq!(h.worker.tasks().len(), 6);
+    assert_eq!(h.worker.tasks().len(), 7);
 }
 
 #[test]
@@ -3307,7 +3314,7 @@ fn a_failed_send_never_fails_the_run() {
         Row {
             body: "builder <- \"fix the build ✓\"\n$ echo next",
             rest: AGENTS,
-            replies: &[|| RunOutcome::NoReply],
+            replies: &[RunOutcome::no_reply],
             seen: &["echo next"],
             check: |h| assert_eq!(h.closed("builder").0, NodeStatus::Failed),
         },
@@ -3328,7 +3335,7 @@ fn a_failed_send_never_fails_the_run() {
         Row {
             body: "chat := codex.session_open(reviewer, \"review ✓\")\nr := chat <- \"assigned\"\nif r.error != nil {\n  $ echo failed #{r.error.message}\n}\nchat <- \"unused\"\n$ echo after",
             rest: CODERS,
-            replies: &[|| RunOutcome::Unfinished, || RunOutcome::NoReply],
+            replies: &[|| RunOutcome::Unfinished, RunOutcome::no_reply],
             seen: &["echo failed 'stopped at its turn limit'", "echo after"],
             check: |h| {
                 assert_eq!(
@@ -3741,11 +3748,11 @@ fn reply_cost_and_turns_read_as_the_runs_cost_and_turns() {
         finished(Some(0), Some(0.0), "", None),
         finished(Some(u32::MAX), Some(12_345.678_9), "", None),
         finished(None, Some(1e-9), "", None),
-        RunOutcome::NoReply,
+        RunOutcome::no_reply(),
     ];
     for reply in replies {
         let label = format!("{reply:?}");
-        let failed = matches!(reply, RunOutcome::NoReply);
+        let failed = matches!(reply, RunOutcome::NoReply { .. });
         let h = Harness::new(
             "r := builder <- \"go\"\n$ echo #{r.cost} #{r.turns}",
             AGENTS,
@@ -3818,8 +3825,14 @@ fn a_plugin_replys_declared_fields_read_as_reported_or_at_zero() {
     let program = scorer_program(
         "r := scorer <- \"score it\"\nif r.error != nil {\n  $ echo #{r.error.message} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)}\n}",
     );
-    let ends: [(Result<RunOutcome, WorkerError>, &str); 3] = [
-        (Ok(RunOutcome::NoReply), "no reply"),
+    let ends: [(Result<RunOutcome, WorkerError>, &str); 4] = [
+        (Ok(RunOutcome::no_reply()), "no reply"),
+        (
+            Ok(RunOutcome::NoReply {
+                reason: Some("quota spent — retry after 14:00 ✓".into()),
+            }),
+            "no reply: quota spent — retry after 14:00 ✓",
+        ),
         (
             Err(WorkerError::Unavailable(
                 "it wrote a malformed outcome envelope".into(),

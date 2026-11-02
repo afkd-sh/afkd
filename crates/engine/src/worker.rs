@@ -196,7 +196,10 @@ pub enum RunOutcome {
     /// The run stopped short under a provider-specific bound, such as a turn limit.
     Unfinished,
     /// The provider produced no usable reply.
-    NoReply,
+    NoReply {
+        /// Why, in the provider's own words, when it gave a reason.
+        reason: Option<String>,
+    },
     /// The run ended without a reply that fits the schema it was handed, after the
     /// provider's own retries, with the usage its envelope confirmed.
     Unfit {
@@ -232,6 +235,12 @@ impl RunOutcome {
             session: None,
             fields: BTreeMap::new(),
         }
+    }
+
+    /// A [`RunOutcome::NoReply`] with no reason, for a run whose provider gave none.
+    #[must_use]
+    pub fn no_reply() -> Self {
+        Self::NoReply { reason: None }
     }
 }
 

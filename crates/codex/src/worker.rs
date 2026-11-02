@@ -52,15 +52,16 @@ impl CodexWorker {
 
 /// Classifies the terminal `codex exec --json` turn event into a [`RunOutcome`].
 /// `turn.completed` is the only success: one `codex exec` runs one turn, and codex
-/// reports no USD figure, so the cost is `None`. Anything else is `NoReply`; codex
-/// reports no turn cap, so `Unfinished` is unreachable.
+/// reports no USD figure, so the cost is `None`. Anything else is `NoReply`, with the
+/// message of a `turn.failed` or `error` event as its reason; codex reports no turn cap,
+/// so `Unfinished` is unreachable.
 pub fn classify(terminal: &str) -> RunOutcome {
     let trimmed = terminal.trim();
     if trimmed.is_empty() {
-        return RunOutcome::NoReply;
+        return RunOutcome::no_reply();
     }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-        return RunOutcome::NoReply;
+        return RunOutcome::no_reply();
     };
     match value.get("type").and_then(serde_json::Value::as_str) {
         Some("turn.completed") => RunOutcome::Finished {
@@ -71,9 +72,26 @@ pub fn classify(terminal: &str) -> RunOutcome {
             session: None,
             fields: BTreeMap::new(),
         },
-        // A failed turn, a run-level error, or an unexpected frame: no usable reply.
-        _ => RunOutcome::NoReply,
+        // A failed turn or a run-level error: no usable reply, and codex's word on why.
+        Some("turn.failed") => RunOutcome::NoReply {
+            reason: reason(value["error"].get("message")),
+        },
+        Some("error") => RunOutcome::NoReply {
+            reason: reason(value.get("message")),
+        },
+        // An unexpected frame: no usable reply, and no reason.
+        _ => RunOutcome::no_reply(),
     }
+}
+
+/// An event's error `message` as a reason: the text trimmed at its ends, or `None` when it
+/// is missing, not a string or blank.
+fn reason(message: Option<&serde_json::Value>) -> Option<String> {
+    message
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned)
 }
 
 /// Folds a completed turn's `usage` block into one total, or `None` when it is absent.
@@ -267,7 +285,7 @@ struct Collected {
 /// resume with no reply and no id never got going, while an empty reply still has its
 /// id. A guessed error string would be unpinnable without the binary.
 fn is_resume_miss(c: &Collected) -> bool {
-    matches!(c.outcome, RunOutcome::NoReply) && c.thread_id.is_none()
+    matches!(c.outcome, RunOutcome::NoReply { .. }) && c.thread_id.is_none()
 }
 
 /// Builds this run's session plan: the session value's key, else the agent's `session`
@@ -331,7 +349,7 @@ impl CodexWorker {
         );
         let Some(drained) = drained else {
             return Collected {
-                outcome: RunOutcome::NoReply,
+                outcome: RunOutcome::no_reply(),
                 thread_id: None,
                 stderr: String::new(),
             };
@@ -372,6 +390,10 @@ mod tests {
     const ITEM_COMPLETED: &str =
         r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"…"}}"#;
     const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}"#;
+    /// The reason codex gives for a turn its API refused: its `unexpected status` error,
+    /// with the API's JSON body after the status.
+    const UNAUTHORIZED: &str = r#"unexpected status 401 Unauthorized: {"error":{"message":"Incorrect API key provided: sk-proj-****Qx7w. You can find your API key at https://platform.openai.com/account/api-keys.","type":"invalid_request_error","code":"invalid_api_key"}}"#;
+    const TURN_FAILED_401: &str = r#"{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: {\"error\":{\"message\":\"Incorrect API key provided: sk-proj-****Qx7w. You can find your API key at https://platform.openai.com/account/api-keys.\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}}"}}"#;
 
     /// A realistic agent message: several lines, wide/unicode text, and a `{` that a
     /// naive "is this a raw frame?" filter would trip over. The prefix must land on
@@ -414,7 +436,7 @@ mod tests {
     fn run_until_launched(worker: &CodexWorker, task: &WorkerTask) -> RunOutcome {
         for _ in 0..50 {
             let outcome = worker.run(task).expect("run does not error");
-            if outcome != RunOutcome::NoReply {
+            if outcome != RunOutcome::no_reply() {
                 return outcome;
             }
         }
@@ -452,9 +474,13 @@ mod tests {
             session: None,
             fields: BTreeMap::new(),
         };
+        let no_reply = |reason: &str| RunOutcome::NoReply {
+            reason: Some(reason.into()),
+        };
         // A failed turn, a run-level error, no terminal event at all (the locator hands
         // over `""`) and garbage are all `NoReply` — never `Unfinished`, which codex
-        // cannot reach: it reports no turn limit.
+        // cannot reach: it reports no turn limit. The two error events carry codex's
+        // message as the reason, trimmed at its ends only.
         let cases = [
             (TURN_COMPLETED, finished(Some(24_885))),
             (
@@ -464,18 +490,30 @@ mod tests {
             (r#"{"type":"turn.completed"}"#, finished(None)),
             (
                 r#"{"type":"turn.failed","error":{"message":"boom"}}"#,
-                RunOutcome::NoReply,
+                no_reply("boom"),
             ),
             (
                 r#"{"type":"error","message":"stream disconnected"}"#,
-                RunOutcome::NoReply,
+                no_reply("stream disconnected"),
             ),
-            ("", RunOutcome::NoReply),
-            ("   ", RunOutcome::NoReply),
-            ("not json at all", RunOutcome::NoReply),
+            (TURN_FAILED_401, no_reply(UNAUTHORIZED)),
+            (
+                r#"{"type":"error","message":"  stream error: 速率限制 — retrying 5/5\nlast: 429 Too Many Requests \n"}"#,
+                no_reply("stream error: 速率限制 — retrying 5/5\nlast: 429 Too Many Requests"),
+            ),
+            (r#"{"type":"error"}"#, RunOutcome::no_reply()),
+            (r#"{"type":"error","message":7}"#, RunOutcome::no_reply()),
+            (
+                r#"{"type":"turn.failed","error":{"message":""}}"#,
+                RunOutcome::no_reply(),
+            ),
+            (r#"{"type":"turn.failed"}"#, RunOutcome::no_reply()),
+            ("", RunOutcome::no_reply()),
+            ("   ", RunOutcome::no_reply()),
+            ("not json at all", RunOutcome::no_reply()),
             (
                 r#"{"type":"item.started","item":{"id":"i","type":"command_execution"}}"#,
-                RunOutcome::NoReply,
+                RunOutcome::no_reply(),
             ),
         ];
         for (terminal, expected) in cases {
@@ -519,13 +557,13 @@ mod tests {
         // empty reply still reported its conversation, so it is not a miss and must not
         // trigger a respawn; a finished run never is, id or not.
         let miss = Collected {
-            outcome: RunOutcome::NoReply,
+            outcome: RunOutcome::no_reply(),
             thread_id: None,
             stderr: String::new(),
         };
         assert!(is_resume_miss(&miss), "NoReply with no conversation");
         let empty_reply = Collected {
-            outcome: RunOutcome::NoReply,
+            outcome: RunOutcome::no_reply(),
             thread_id: Some("0199a213-81c0-7800-8aa1-bbab2a035a53".into()),
             stderr: String::new(),
         };

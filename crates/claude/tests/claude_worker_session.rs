@@ -56,7 +56,7 @@ fn run_until_finished(worker: &ClaudeWorker, task: &WorkerTask) -> RunOutcome {
             rx.recv_timeout(Duration::from_secs(20))
                 .expect("worker hung")
         });
-        if outcome != RunOutcome::NoReply {
+        if outcome != RunOutcome::no_reply() {
             return outcome;
         }
     }

@@ -52,14 +52,15 @@ const STRUCTURED_RETRIES: &str = "error_max_structured_output_retries";
 /// `max_turns`, `max-turns` and `maxturns`, until acceptance pins it. A typed agent's
 /// reply is the envelope's `structured_output`, as compact JSON, over its `result`; a run
 /// that ran out of retries to fit the schema is [`RunOutcome::Unfit`], whatever
-/// `is_error` says.
+/// `is_error` says. Any other error envelope is [`RunOutcome::NoReply`], with its `result`
+/// as the reason, since claude words the error there.
 pub fn classify(stdout: &str) -> RunOutcome {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
-        return RunOutcome::NoReply;
+        return RunOutcome::no_reply();
     }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-        return RunOutcome::NoReply;
+        return RunOutcome::no_reply();
     };
     let is_error = value.get("is_error").and_then(serde_json::Value::as_bool);
     let subtype = value.get("subtype").and_then(serde_json::Value::as_str);
@@ -100,7 +101,15 @@ pub fn classify(stdout: &str) -> RunOutcome {
         }
         (Some(true), Some(sub)) if is_turn_limit(sub) => RunOutcome::Unfinished,
         // Any other error subtype, or a missing or garbled envelope: no usable reply.
-        _ => RunOutcome::NoReply,
+        _ => RunOutcome::NoReply {
+            reason: value
+                .get("result")
+                .and_then(serde_json::Value::as_str)
+                .filter(|_| is_error == Some(true))
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty())
+                .map(str::to_owned),
+        },
     }
 }
 
@@ -353,7 +362,7 @@ const BASH_MAX_TIMEOUT_ENV: (&str, &str) = ("BASH_MAX_TIMEOUT_MS", "3600000");
 /// Whether a collected outcome is a resume miss: no reply and the not-found marker. A
 /// bare `NoReply` must not trigger a respawn.
 fn is_resume_miss(c: &Collected) -> bool {
-    matches!(c.outcome, RunOutcome::NoReply) && c.stderr.contains(RESUME_MISS)
+    matches!(c.outcome, RunOutcome::NoReply { .. }) && c.stderr.contains(RESUME_MISS)
 }
 
 /// Builds this run's session plan: the session value's key, else the agent's `session`
@@ -435,7 +444,7 @@ impl ClaudeWorker {
         );
         let Some(drained) = drained else {
             return Collected {
-                outcome: RunOutcome::NoReply,
+                outcome: RunOutcome::no_reply(),
                 stderr: String::new(),
             };
         };
@@ -545,7 +554,7 @@ mod tests {
         assert_eq!(value["name"], crate::plugin::PLUGIN_NAME);
 
         let under_file = blocker.join("claude-plugin");
-        assert_eq!(run(&under_file), RunOutcome::NoReply);
+        assert_eq!(run(&under_file), RunOutcome::no_reply());
         assert!(!crate::plugin::manifest_path(&under_file).exists());
     }
 
@@ -568,8 +577,15 @@ mod tests {
         log_stderr("agent", &multi);
     }
 
+    /// The `result` envelope claude 2.1.312 prints when it cannot authenticate: an error
+    /// whose subtype still reads `success`.
+    const AUTH_FAILURE_ENVELOPE: &str = r#"{"type":"result","subtype":"success","is_error":true,"duration_ms":312,"duration_api_ms":0,"num_turns":0,"result":"Failed to authenticate. API Error: 401 OAuth access token is invalid.","stop_reason":"stop_sequence","session_id":"5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"terminal_reason":"api_error","api_error_status":401}"#;
+
     #[test]
     fn classify_reads_the_result_envelope() {
+        let no_reply = |reason: &str| RunOutcome::NoReply {
+            reason: Some(reason.into()),
+        };
         let finished = |turns, cost, tokens, text: &str| RunOutcome::Finished {
             turns: Some(turns),
             cost,
@@ -615,14 +631,38 @@ mod tests {
             ),
             (
                 r#"{"subtype":"error_during_execution","is_error":true}"#,
-                RunOutcome::NoReply,
+                RunOutcome::no_reply(),
             ),
             (
                 r#"{"permission_denials":["x"],"is_error":true,"subtype":"error"}"#,
-                RunOutcome::NoReply,
+                RunOutcome::no_reply(),
             ),
-            ("not json", RunOutcome::NoReply),
-            ("   ", RunOutcome::NoReply),
+            ("not json", RunOutcome::no_reply()),
+            ("   ", RunOutcome::no_reply()),
+            // An error claude explains carries its `result` as the reason, whatever the
+            // subtype: claude 2.1.312 on a bad token.
+            (
+                AUTH_FAILURE_ENVELOPE,
+                no_reply("Failed to authenticate. API Error: 401 OAuth access token is invalid."),
+            ),
+            // Trimmed at its ends only: inner lines and unicode stay as claude wrote them.
+            (
+                r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"\n  API Error: 529 Overloaded — réessayez ✓\nrequest_id: req_01 日本  \n"}"#,
+                no_reply("API Error: 529 Overloaded — réessayez ✓\nrequest_id: req_01 日本"),
+            ),
+            (
+                r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"  "}"#,
+                RunOutcome::no_reply(),
+            ),
+            (
+                r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":401}"#,
+                RunOutcome::no_reply(),
+            ),
+            // A reason is read only off an error: an odd subtype that is not one has none.
+            (
+                r#"{"type":"result","subtype":"pending","is_error":false,"result":"half done"}"#,
+                RunOutcome::no_reply(),
+            ),
             // A typed reply is the `structured_output`, compact, over the `result` text
             // claude writes beside it; unicode is kept as written.
             (
@@ -684,7 +724,7 @@ mod tests {
     fn run_until_launched(worker: &ClaudeWorker, task: &WorkerTask) -> RunOutcome {
         for _ in 0..50 {
             let outcome = worker.run(task).expect("run does not error");
-            if outcome != RunOutcome::NoReply {
+            if outcome != RunOutcome::no_reply() {
                 return outcome;
             }
         }
@@ -992,12 +1032,12 @@ mod tests {
         // A resume miss is `NoReply` AND the not-found marker in stderr — precise, so a
         // genuine empty reply (bare `NoReply`) or a finished run never triggers a respawn.
         let miss = Collected {
-            outcome: RunOutcome::NoReply,
+            outcome: RunOutcome::no_reply(),
             stderr: format!("{RESUME_MISS}: 1234-abcd\n"),
         };
         assert!(is_resume_miss(&miss), "NoReply + marker is a miss");
         let empty_reply = Collected {
-            outcome: RunOutcome::NoReply,
+            outcome: RunOutcome::no_reply(),
             stderr: "some unrelated diagnostic".into(),
         };
         assert!(!is_resume_miss(&empty_reply), "bare NoReply is not a miss");

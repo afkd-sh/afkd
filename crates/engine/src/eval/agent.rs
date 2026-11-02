@@ -173,9 +173,12 @@ fn unfinished(outcome: &RunOutcome, timeout: Duration) -> String {
             let noun = if *pending == 1 { "task" } else { "tasks" };
             format!("ended with {pending} background {noun} running")
         }
-        RunOutcome::NoReply | RunOutcome::Finished { .. } | RunOutcome::Unfit { .. } => {
-            "no reply".to_owned()
-        }
+        RunOutcome::NoReply {
+            reason: Some(reason),
+        } => format!("no reply: {reason}"),
+        RunOutcome::NoReply { reason: None }
+        | RunOutcome::Finished { .. }
+        | RunOutcome::Unfit { .. } => "no reply".to_owned(),
     }
 }
 
@@ -428,7 +431,7 @@ impl Interpreter<'_> {
                 let detail = format!("ended with {pending} background {noun} running");
                 failed(&detail, " (Abandoned)")
             }
-            (Ok(RunOutcome::NoReply), _) => failed("no reply", " (NoReply)"),
+            (Ok(RunOutcome::NoReply { .. }), _) => failed("no reply", " (NoReply)"),
             (Ok(RunOutcome::CutShort), _) => {
                 // The deadline reason rides a separate earlier `[wf]` line. The engine cannot
                 // see which signal reaped the child, so it names SIGKILL, the guaranteed final
@@ -482,7 +485,7 @@ impl Interpreter<'_> {
                     self.process.kill_group(run_token);
                     Ok(RunOutcome::CutShort)
                 }
-                Err(RecvTimeoutError::Disconnected) => Ok(RunOutcome::NoReply),
+                Err(RecvTimeoutError::Disconnected) => Ok(RunOutcome::no_reply()),
             }
         })
     }
@@ -792,7 +795,23 @@ mod tests {
                 "[ERR]",
                 "(ended with 2 background tasks running, 0ms)",
             ),
-            (RunOutcome::NoReply, "go", "go", "[ERR]", "(no reply, 0ms)"),
+            (
+                RunOutcome::no_reply(),
+                "go",
+                "go",
+                "[ERR]",
+                "(no reply, 0ms)",
+            ),
+            // The provider's reason reaches the reply's error, not the narration line.
+            (
+                RunOutcome::NoReply {
+                    reason: Some("Failed to authenticate. API Error: 401".to_owned()),
+                },
+                "go",
+                "go",
+                "[ERR]",
+                "(no reply, 0ms)",
+            ),
             (
                 RunOutcome::Unfit {
                     turns: Some(9),

@@ -252,7 +252,7 @@ impl Worker for PluginWorker {
                 fields: self.reply_fields(&envelope.fields)?,
             }),
             "unfinished" => Ok(RunOutcome::Unfinished),
-            "no_reply" => Ok(RunOutcome::NoReply),
+            "no_reply" => Ok(RunOutcome::no_reply()),
             "cut_short" => Ok(RunOutcome::CutShort),
             // A newer plugin's tag decodes, then faults by name: coercing an unreadable
             // outcome into a success is the reading nobody can recover from.
@@ -528,7 +528,7 @@ role = "worker"
             (
                 "no_reply",
                 r#"{"outcome":"no_reply","proto":2}"#,
-                RunOutcome::NoReply,
+                RunOutcome::no_reply(),
             ),
             (
                 "cut_short",

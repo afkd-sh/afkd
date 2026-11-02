@@ -2600,7 +2600,7 @@ A send gives its agent kind's reply type: `claude.Reply` for a claude agent, `co
 | --- | --- | --- | --- |
 | `value` | every kind | `T?` for an agent declared `-> T`, else `string?` | the reply as the agent's type, the final message for text; `nil` when the send failed |
 | `duration` | every kind | `duration` | the send's wall time |
-| `error` | every kind | `claude.Error?`, `codex.Error?`, `<leaf>.Error?` | why the send failed, in its `message`; `nil` when the agent finished without an error or a timeout |
+| `error` | every kind | `claude.Error?`, `codex.Error?`, `<leaf>.Error?` | why the send failed, in its `message`, such as `timed out after 20m`, or `no reply: ` and the reason the agent's CLI gave (`no reply` alone when it gave none); `nil` when the agent finished without an error or a timeout |
 | `cost` | `claude` | `float` | the US dollars claude reported for the send; `0.0` when it reported none |
 | `turns` | `claude`, `codex` | `int` | the agent's turns |
 | `session` | `claude`, `codex` | `string` | the conversation's id; empty on a cold start |

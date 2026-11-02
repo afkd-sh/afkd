@@ -413,6 +413,84 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
     assert!(reply.contains("[review] "), "{reply}");
 }
 
+/// The reason claude 2.1.312 gives in its `result` envelope when it cannot authenticate.
+const CLAUDE_AUTH_FAILURE: &str =
+    "Failed to authenticate. API Error: 401 OAuth access token is invalid.";
+
+/// The reason codex gives for a turn its API refused.
+const CODEX_UNAUTHORIZED: &str = r#"unexpected status 401 Unauthorized: {"error":{"message":"Incorrect API key provided: sk-proj-****Qx7w. You can find your API key at https://platform.openai.com/account/api-keys.","type":"invalid_request_error","code":"invalid_api_key"}}"#;
+
+/// Runs a script whose `kind` agent is answered by a stub `kind` CLI printing `lines`, and
+/// returns the script's stdout, its `reply.error.message`, with its stderr.
+fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
+    let place = Place::new();
+    let mut body = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-{kind} 0.0.0\"; exit 0; fi\n"
+    );
+    for line in lines {
+        let _ = writeln!(body, "printf '%s\\n' '{line}'");
+    }
+    let stub = place.write_executable(&format!("bin/{kind}"), &body);
+    let script = place.write(
+        "ask.afkd",
+        &format!(
+            "import \"vendor:{kind}\"\n\nbot :: agent({kind}) {{\n}}\n\nmain :: proc(args: list[string]) {{\n  r := bot <- \"List the first three primes.\"\n  if r.error != nil {{\n    $ echo #{{r.error.message}}\n  }}\n}}\n"
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        stub.parent().expect("the stub has a dir").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = place.run_with_env(
+        &[script.to_str().expect("a UTF-8 script path")],
+        &[("PATH", &path)],
+    );
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    (text(&out.stdout), stderr)
+}
+
+#[test]
+fn an_agent_that_got_no_reply_says_why() {
+    // claude: an error envelope whose subtype still reads `success`, as on a bad token.
+    let envelope = serde_json::json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": true,
+        "num_turns": 0,
+        "result": CLAUDE_AUTH_FAILURE,
+        "total_cost_usd": 0,
+        "terminal_reason": "api_error",
+        "api_error_status": 401,
+    });
+    let (stdout, stderr) = reply_error_from("claude", &[envelope.to_string()]);
+    assert_eq!(
+        stdout,
+        format!("no reply: {CLAUDE_AUTH_FAILURE}\n"),
+        "stderr=\n{stderr}"
+    );
+
+    // codex: the run-level `error`, then the `turn.failed` that ends the turn.
+    let thread = r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#;
+    let error = serde_json::json!({"type": "error", "message": CODEX_UNAUTHORIZED});
+    let failed =
+        serde_json::json!({"type": "turn.failed", "error": {"message": CODEX_UNAUTHORIZED}});
+    let (stdout, stderr) = reply_error_from(
+        "codex",
+        &[thread.to_owned(), error.to_string(), failed.to_string()],
+    );
+    assert_eq!(
+        stdout,
+        format!("no reply: {CODEX_UNAUTHORIZED}\n"),
+        "stderr=\n{stderr}"
+    );
+
+    // A CLI that says nothing gives no reason, and the message is the fixed words.
+    let (stdout, stderr) = reply_error_from("claude", &[]);
+    assert_eq!(stdout, "no reply\n", "stderr=\n{stderr}");
+}
+
 #[test]
 fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     let place = Place::new();
