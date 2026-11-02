@@ -1277,9 +1277,9 @@ Inside `build_jail`, a command lists the SSH keys and another fetches a page. Af
 <!-- validate: steps -->
 ```afkd
 with sandbox(build_jail) {
-  keys := $ ls /home/you/.ssh
+  listed := $ ls /home/you/.ssh
   page := $ curl -sS https://example.com
-  $ echo ls exit #{keys.code}, curl exit #{page.code}
+  $ echo ls exit #{listed.code}, curl exit #{page.code}
 }
 $ ls /home/you/.ssh
 ```
@@ -2893,7 +2893,7 @@ Full rules: [declarations](reference.md#51-declarations), [packages](reference.m
 Three types hold several values under names. Pick by what the names are:
 
 - **A struct** when the names are fixed, and known when you write the code. Each field has its own type, and a misspelt field is a load error. `Check` and `Site` are structs. A list of structs, such as `CHECKS`, holds records.
-- **A `map`** when the names are data. Its keys are strings, its values share one type, as in `map[string]`, and reading a key gives a `T?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `contains` asks the same of a `list` of plain values.
+- **A `map`** when the names are data. Its keys are strings, its values share one type, as in `map[string]`, and reading a key gives a `T?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `keys` lists its keys in that order and `values` its values. `contains` asks the same of a `list` of plain values, and `sort`, `reverse`, `unique` and `slice` give a new list from one; `slice` cuts a string too.
 - **A schema** when the config itself should declare records as settings bodies, each a named instance that afkd checks at load, and each with code of its own in slots:
 
 <!-- validate: decl -->

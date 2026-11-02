@@ -805,15 +805,21 @@ pub(crate) enum ParamTy {
     Is(Type),
     /// A list, map or string: `len`'s argument.
     Sized,
-    /// A map of any value type: `delete_key`'s and `has_key`'s.
+    /// A map of any value type: `delete_key`'s, `has_key`'s, `keys`'s and `values`'s.
     AnyMap,
     /// A map's key, a string or an enum value: `delete_key`'s and `has_key`'s.
     Key,
-    /// A list of any item type: `contains`'s.
+    /// A list of any item type: `contains`'s and `reverse`'s.
     AnyList,
     /// One item of the list an `AnyList` parameter of the same call takes: `contains`'s
     /// `x`.
     Item,
+    /// A list of strings, ints or floats: `sort`'s.
+    Ordered,
+    /// A list whose items compare with `==`: `unique`'s.
+    ComparableList,
+    /// A list or a string: `slice`'s.
+    Sliceable,
     /// `sh`'s command: a string or a `list[string]`.
     Command,
     /// An int or a float: `math.abs`'s.
@@ -833,6 +839,9 @@ impl ParamTy {
             | Self::Key
             | Self::AnyList
             | Self::Item
+            | Self::Ordered
+            | Self::ComparableList
+            | Self::Sliceable
             | Self::Command
             | Self::Number
             | Self::Numbers => Type::Unknown,

@@ -1,0 +1,42 @@
+// case: check
+// spec: 6.7, 14.1, 14.15
+// `sort`, `reverse`, `slice`, `unique`, `keys` and `values` over the lists, maps and
+// strings a program holds, each result the type of what it was passed: a list of the same
+// items, a string from a string, and a list of the map's value type, `keys` a list of
+// strings. They nest, feed a `for`, take enum and struct items, and a `math` sum or max
+// of one is of its item type.
+import "core:math"
+
+Target :: enum { staging, production }
+
+Site :: struct { name: string, owners: map[string] }
+
+OWNERS :: { blog: "ada", "web-ui": "グレース", "日本": "花子" }
+
+report :: proc(names: list[string]) {
+  $ echo #{len(names)}
+}
+
+ship :: proc(names: list[string], counts: map[int], sites: list[Site], title: string) {
+  ns: list[int] = sort([ 3, -1, 2 ])
+  zs: list[float] = sort([ 2.5, -0.0 ])
+  ws: list[string] = reverse(names)
+  t: string = slice("naïve — 素朴", 2, to=5)
+  head: string = slice(title, 0)
+  xs: list[Target] = unique([ Target.staging, .production, .staging ])
+  ks: list[string] = keys(OWNERS)
+  vs: list[float] = values({ a: 1.5 })
+  for k in keys(counts) {
+    $ echo #{k} #{counts[k] ?? 0}
+  }
+  total := 0
+  for n in values(counts) {
+    total += n
+  }
+  firsts: list[Site] = slice(unique(sites), 0, to=2)
+  low: float = math.sum(sort([ 2.5, -0.0 ]))
+  top: int = math.max(unique(ns))
+  report(slice(sort(unique(names)), 0, to=3))
+  report(slice(names, 1, to=nil))
+  $ echo #{len(ns)} #{len(zs)} #{len(ws)} #{t} #{head} #{len(xs)} #{len(ks)} #{len(vs)} #{total} #{len(firsts)} #{low} #{top}
+}

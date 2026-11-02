@@ -1,13 +1,13 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.15) and `float`, `int`, `has_key`
-//! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
-//! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
-//! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
-//! both clocks, and it, the other `time` calls but `time.sleep`, the json getters,
-//! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
-//! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
-//! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
-//! `hash.sha256_file`, which reads through the file seam, and the `re` and `math` calls open
-//! no node.
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.15) and `float`, `int`, `has_key`,
+//! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
+//! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
+//! package's error, or a `core.Process_Result`; and the vendor packages' `session_open`
+//! (§9.5), which only makes a value. `time.now` reads both clocks, and it, the other `time`
+//! calls but `time.sleep`, the json getters, `daemon.get_capacity`, `io.read_line`, which
+//! asks the run's reporter, `io.print`, `io.println` and `io.eprintln`, which write through
+//! the command seam, `os.platform`, `os.hostname` and `os.which`, which read the host seam,
+//! `hash.sha256` and `hash.sha256_file`, which reads through the file seam, and the `re` and
+//! `math` calls open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -82,6 +82,34 @@ impl Evaluator<'_, '_> {
                 vec![Val::Str(String::new()), Val::Error(Box::new(error))]
             }
         }))
+    }
+
+    /// `slice(xs, from, ~to)` (§14.1): the items of a list, or the characters of a string,
+    /// from `from` up to `to`, each index clamped to its length, so it never fails. A fault
+    /// is an argument the checker rules out.
+    fn slice(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
+        let [xs, from, to] = self.bind(frame, args, ["xs", "from", "to"], ctx)?;
+        let from = match from {
+            Some(Val::Int(from)) => from,
+            other => return Err(frame.fault(expected_opt("slice's from", "an int", other))),
+        };
+        let to = match to {
+            None | Some(Val::Nil) => None,
+            Some(Val::Int(to)) => Some(to),
+            Some(other) => return Err(frame.fault(expected("slice's to", "an int", &other))),
+        };
+        match xs {
+            Some(Val::List(mut items)) => {
+                let range = value::clamp_range(items.len(), from, to);
+                Ok(Val::List(items.drain(range).collect()))
+            }
+            Some(Val::Str(text)) => {
+                let range = value::clamp_range(text.chars().count(), from, to);
+                let taken = text.chars().skip(range.start).take(range.len());
+                Ok(Val::Str(taken.collect()))
+            }
+            _ => Err(frame.fault("slice takes a list or a string")),
+        }
     }
 
     /// A `math` call's value (§14.15), or the fault of why it has none, named for the
@@ -433,6 +461,34 @@ impl Evaluator<'_, '_> {
             (None, "contains") => match self.bind(frame, args, ["xs", "x"], ctx)? {
                 [Some(Val::List(items)), Some(x)] => Ok(Val::Bool(value::contains(&items, &x))),
                 _ => Err(frame.fault("contains takes a list and a value")),
+            },
+            (None, "sort") => match self.bind(frame, args, ["xs"], ctx)? {
+                [Some(Val::List(items))] => value::sorted(items)
+                    .map(Val::List)
+                    .map_err(|message| frame.fault(message)),
+                _ => Err(frame.fault("sort takes a list")),
+            },
+            (None, "reverse") => match self.bind(frame, args, ["xs"], ctx)? {
+                [Some(Val::List(mut items))] => {
+                    items.reverse();
+                    Ok(Val::List(items))
+                }
+                _ => Err(frame.fault("reverse takes a list")),
+            },
+            (None, "slice") => self.slice(frame, args, ctx),
+            (None, "unique") => match self.bind(frame, args, ["xs"], ctx)? {
+                [Some(Val::List(items))] => Ok(Val::List(value::unique(items))),
+                _ => Err(frame.fault("unique takes a list")),
+            },
+            (None, "keys") => match self.bind(frame, args, ["m"], ctx)? {
+                [Some(Val::Map(entries))] => {
+                    Ok(Val::List(entries.into_keys().map(Val::Str).collect()))
+                }
+                _ => Err(frame.fault("keys takes a map")),
+            },
+            (None, "values") => match self.bind(frame, args, ["m"], ctx)? {
+                [Some(Val::Map(entries))] => Ok(Val::List(entries.into_values().collect())),
+                _ => Err(frame.fault("values takes a map")),
             },
             (Some("fs"), "read_file") => self.fs_read_file(frame, args, ctx),
             (Some("fs"), "write_file") => self.fs_write_file(frame, args, ctx),

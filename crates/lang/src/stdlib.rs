@@ -58,6 +58,16 @@ enum StdTy {
     AnyList,
     /// One item of the list the call's `AnyList` parameter takes.
     Item,
+    /// A list of strings, ints or floats.
+    Ordered,
+    /// A list whose items compare with `==`.
+    ComparableList,
+    /// A list or a string.
+    Sliceable,
+    /// The type of the call's list or string: `list[T]` for a list, `string` for a string.
+    Same,
+    /// A list of the value type of the call's map.
+    Values,
     /// `never`: `fail`'s, which never returns.
     Never,
     /// `sh`'s command: a string or a `list[string]`.
@@ -77,6 +87,9 @@ impl StdTy {
             Self::Key => ParamTy::Key,
             Self::AnyList => ParamTy::AnyList,
             Self::Item => ParamTy::Item,
+            Self::Ordered => ParamTy::Ordered,
+            Self::ComparableList => ParamTy::ComparableList,
+            Self::Sliceable => ParamTy::Sliceable,
             Self::Command => ParamTy::Command,
             Self::Number => ParamTy::Number,
             Self::Numbers => ParamTy::Numbers,
@@ -113,6 +126,11 @@ impl StdTy {
             | Self::Key
             | Self::AnyList
             | Self::Item
+            | Self::Ordered
+            | Self::ComparableList
+            | Self::Sliceable
+            | Self::Same
+            | Self::Values
             | Self::Command
             | Self::Number
             | Self::Numbers => Type::Unknown,
@@ -179,6 +197,24 @@ impl StdFn {
             params,
             rets: self.ret.map(StdTy::ty).into_iter().chain(error).collect(),
             at: None,
+        }
+    }
+
+    /// The type a call gives when its list, map or string argument is `collection`, for a
+    /// function whose return type is taken from it: `sort`, `reverse`, `slice`, `unique`
+    /// and `values`. `None` for every other, whose signature fixes its type.
+    #[must_use]
+    pub(crate) fn ret_from(&self, collection: &Type) -> Option<Type> {
+        match self.ret? {
+            StdTy::Same => Some(match collection {
+                Type::Never => Type::Unknown,
+                ty => ty.clone(),
+            }),
+            StdTy::Values => Some(Type::List(Box::new(match collection {
+                Type::Map(value) => (**value).clone(),
+                _ => Type::Unknown,
+            }))),
+            _ => None,
         }
     }
 
@@ -264,7 +300,7 @@ const JSON_ONE: ErrorValue = ErrorValue {
 /// A json list getter's failure (§14.10): the list beside it is empty.
 const JSON_LIST: ErrorValue = ErrorValue {
     error: StdTy::Error("json"),
-    name: "values",
+    name: "items",
 };
 
 /// A json getter's parameters: the JSON text, then the path to read (§14.10).
@@ -353,6 +389,53 @@ static FUNCTIONS: &[StdFn] = &[
         &[pos("xs", StdTy::AnyList), pos("x", StdTy::Item)],
         Some(StdTy::Bool),
         "whether an item of list `xs` equals `x` (§3.3)",
+    ),
+    fun(
+        None,
+        "sort",
+        &[pos("xs", StdTy::Ordered)],
+        Some(StdTy::Same),
+        "the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3)",
+    ),
+    fun(
+        None,
+        "reverse",
+        &[pos("xs", StdTy::AnyList)],
+        Some(StdTy::Same),
+        "the items of `xs`, last first",
+    ),
+    fun(
+        None,
+        "slice",
+        &[
+            pos("xs", StdTy::Sliceable),
+            pos("from", StdTy::Int),
+            named_default("to", StdTy::OptInt, "nil"),
+        ],
+        Some(StdTy::Same),
+        "the items of a list, or the characters of a string, from `from` up to `to`, clamped \
+         to its length",
+    ),
+    fun(
+        None,
+        "unique",
+        &[pos("xs", StdTy::ComparableList)],
+        Some(StdTy::Same),
+        "the items of `xs` without repeats, the first of each kept in order (§3.3)",
+    ),
+    fun(
+        None,
+        "keys",
+        &[pos("m", StdTy::AnyMap)],
+        Some(StdTy::StrList),
+        "the keys of map `m` in byte-wise order",
+    ),
+    fun(
+        None,
+        "values",
+        &[pos("m", StdTy::AnyMap)],
+        Some(StdTy::Values),
+        "the values of map `m`, in the order of its keys",
     ),
     fun(
         None,
@@ -1043,6 +1126,29 @@ mod tests {
     }
 
     #[test]
+    fn list_functions_return_the_type_of_their_collection() {
+        let ret = |name, collection: &Type| lookup(None, name).unwrap().ret_from(collection);
+        let ints = Type::List(Box::new(Type::Int));
+        for name in ["sort", "reverse", "unique", "slice"] {
+            assert_eq!(ret(name, &ints), Some(ints.clone()), "{name}");
+        }
+        assert_eq!(ret("slice", &Type::String), Some(Type::String));
+        assert_eq!(ret("sort", &Type::Never), Some(Type::Unknown));
+        assert_eq!(
+            ret("values", &Type::Map(Box::new(Type::Float))),
+            Some(Type::List(Box::new(Type::Float)))
+        );
+        assert_eq!(ret("keys", &Type::Map(Box::new(Type::Float))), None);
+        assert_eq!(ret("len", &ints), None);
+        let keys = lookup(None, "keys").unwrap().signature();
+        assert_eq!(keys.rets, [Type::List(Box::new(Type::String))]);
+        let slice = lookup(None, "slice").unwrap().signature();
+        let to = &slice.params[2];
+        assert_eq!((to.name.as_str(), to.named_only), ("to", true));
+        assert_eq!(to.presence, Presence::Default);
+    }
+
+    #[test]
     fn namespaces_list_their_members() {
         assert_eq!(
             members("daemon"),
@@ -1173,8 +1279,8 @@ mod tests {
                 (Some("json"), "int", "value"),
                 (Some("json"), "float", "value"),
                 (Some("json"), "bool", "value"),
-                (Some("json"), "strings", "values"),
-                (Some("json"), "ints", "values"),
+                (Some("json"), "strings", "items"),
+                (Some("json"), "ints", "items"),
                 (Some("hash"), "sha256_file", "digest"),
                 (Some("re"), "match", "matched"),
                 (Some("re"), "find_all", "found"),

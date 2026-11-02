@@ -2,7 +2,8 @@
 //! becomes one, and how one is written into text.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::time::Instant;
 
 use afkd_lang::ast::{BinaryOp, UnaryOp};
@@ -362,6 +363,55 @@ pub(crate) fn contains(items: &[Val], x: &Val) -> bool {
         .any(|item| binary(BinaryOp::Eq, x, item) == Ok(Val::Bool(true)))
 }
 
+/// `sort`'s answer (§14.1): strings in byte-wise order, ints and floats from least to
+/// greatest. The sort is stable, so `-0.0` and `0.0`, which are equal, keep their order.
+/// A list of anything else, or of two kinds, which the checker rules out, is an `Err`.
+pub(crate) fn sorted(mut items: Vec<Val>) -> Result<Vec<Val>, String> {
+    let order = |a: &Val, b: &Val| match (a, b) {
+        (Val::Int(a), Val::Int(b)) => Some(a.cmp(b)),
+        (Val::Float(a), Val::Float(b)) => Some(a.cmp(b)),
+        (Val::Str(a), Val::Str(b)) => Some(a.cmp(b)),
+        _ => None,
+    };
+    let orderable = items
+        .first()
+        .is_none_or(|first| items.iter().all(|item| order(first, item).is_some()));
+    if !orderable {
+        return Err("sort takes a list of strings, ints or floats".to_owned());
+    }
+    items.sort_by(|a, b| order(a, b).unwrap_or(Ordering::Equal));
+    Ok(items)
+}
+
+/// `unique`'s answer (§14.1): `items` without repeats, the first of each kept in order.
+/// A repeat is an item `==` one kept (§6.3), as for `contains`: strings and ints are looked
+/// up in a set, and anything else is compared with each item kept so far.
+pub(crate) fn unique(items: Vec<Val>) -> Vec<Val> {
+    let (mut texts, mut ints) = (BTreeSet::new(), BTreeSet::new());
+    let mut kept = Vec::with_capacity(items.len());
+    for item in items {
+        let fresh = match &item {
+            Val::Str(text) => texts.insert(text.clone()),
+            Val::Int(n) => ints.insert(*n),
+            _ => !contains(&kept, &item),
+        };
+        if fresh {
+            kept.push(item);
+        }
+    }
+    kept
+}
+
+/// The items `slice` takes of a list or string of `len` items (§14.1): from `from` up to
+/// `to`, or to the end when `to` is `None`. Each is clamped into `0..=len`, so a negative
+/// index counts as 0 and one past the end as the end; a `to` at or below `from` takes
+/// nothing.
+pub(crate) fn clamp_range(len: usize, from: i64, to: Option<i64>) -> Range<usize> {
+    let clamp = |at: i64| usize::try_from(at.max(0)).map_or(len, |at| at.min(len));
+    let start = clamp(from);
+    start..to.map_or(len, clamp).max(start)
+}
+
 /// An operator's outcome as a value: its fault's own message, or `mismatch` for
 /// operands of the wrong types, which the checker rules out.
 fn settle(
@@ -379,4 +429,95 @@ fn settle(
 /// was reported or it is not finite.
 pub(super) fn dollars(cost: Option<f64>) -> Float {
     cost.and_then(Float::new).unwrap_or(Float::from_int(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(items: &[&str]) -> Vec<Val> {
+        items.iter().map(|s| Val::Str((*s).to_owned())).collect()
+    }
+
+    fn floats(items: &[f64]) -> Vec<Val> {
+        items
+            .iter()
+            .map(|f| Val::Float(Float::new(*f).expect("finite")))
+            .collect()
+    }
+
+    /// Each float's text, which shows the sign of a zero.
+    fn shown(items: &[Val]) -> Vec<String> {
+        items
+            .iter()
+            .map(|item| item.interp_text().expect("data"))
+            .collect()
+    }
+
+    #[test]
+    fn sorted_orders_strings_byte_wise_and_numbers_by_value() {
+        let words = texts(&["Émile", "apple", "Zebra", "日本", "", "apple"]);
+        assert_eq!(
+            sorted(words),
+            Ok(texts(&["", "Zebra", "apple", "apple", "Émile", "日本"]))
+        );
+        let ints = [3, i64::MAX, -1, i64::MIN, 0].map(Val::Int).to_vec();
+        assert_eq!(
+            sorted(ints),
+            Ok([i64::MIN, -1, 0, 3, i64::MAX].map(Val::Int).to_vec())
+        );
+        let zeros = sorted(floats(&[2.5, -0.0, 0.0, -1.5])).unwrap();
+        assert_eq!(shown(&zeros), ["-1.5", "-0.0", "0.0", "2.5"]);
+        let zeros = sorted(floats(&[0.0, -0.0])).unwrap();
+        assert_eq!(shown(&zeros), ["0.0", "-0.0"]);
+        assert_eq!(sorted(Vec::new()), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn sorted_refuses_a_list_it_cannot_order() {
+        let refused = Err("sort takes a list of strings, ints or floats".to_owned());
+        assert_eq!(sorted(vec![Val::Int(1), Val::Str("1".to_owned())]), refused);
+        assert_eq!(sorted(vec![Val::Bool(true)]), refused);
+        assert_eq!(sorted(vec![Val::Nil, Val::Nil]), refused);
+    }
+
+    #[test]
+    fn unique_keeps_the_first_of_each() {
+        let words = texts(&["b", "a", "b", "", "日本", "a", ""]);
+        assert_eq!(unique(words), texts(&["b", "a", "", "日本"]));
+        let ints = [2, -2, 2, 0, -2].map(Val::Int).to_vec();
+        assert_eq!(unique(ints), [2, -2, 0].map(Val::Int).to_vec());
+        // `-0.0 == 0.0`, so the zero seen first is kept.
+        let zeros = unique(floats(&[0.0, -0.0, 1.0, 1.0]));
+        assert_eq!(shown(&zeros), ["0.0", "1.0"]);
+        let zeros = unique(floats(&[-0.0, 0.0]));
+        assert_eq!(shown(&zeros), ["-0.0"]);
+        let lists = vec![
+            Val::List(texts(&["x"])),
+            Val::List(Vec::new()),
+            Val::List(texts(&["x"])),
+        ];
+        assert_eq!(
+            unique(lists),
+            [Val::List(texts(&["x"])), Val::List(Vec::new())]
+        );
+        let optional = vec![Val::Nil, Val::Str("a".to_owned()), Val::Nil];
+        assert_eq!(unique(optional), [Val::Nil, Val::Str("a".to_owned())]);
+        assert_eq!(unique(Vec::new()), Vec::new());
+    }
+
+    #[test]
+    fn clamp_range_keeps_every_index_inside_the_items() {
+        assert_eq!(clamp_range(5, 1, Some(3)), 1..3);
+        assert_eq!(clamp_range(5, 2, None), 2..5);
+        assert_eq!(clamp_range(5, 3, Some(99)), 3..5);
+        assert_eq!(clamp_range(5, 7, None), 5..5);
+        assert_eq!(clamp_range(5, 7, Some(9)), 5..5);
+        assert_eq!(clamp_range(5, 4, Some(2)), 4..4);
+        assert_eq!(clamp_range(5, -3, Some(2)), 0..2);
+        assert_eq!(clamp_range(5, 0, Some(-1)), 0..0);
+        assert_eq!(clamp_range(5, i64::MIN, Some(i64::MAX)), 0..5);
+        assert_eq!(clamp_range(0, 0, None), 0..0);
+        assert_eq!(clamp_range(0, 2, Some(4)), 0..0);
+    }
 }

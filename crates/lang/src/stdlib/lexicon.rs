@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use super::{StdFn, StdParam, FUNCTIONS};
+use super::{StdFn, StdParam, StdTy, FUNCTIONS};
 use crate::collection::{StdPackage, PACKAGES};
 use crate::types::{show_types, ParamTy, Type};
 
@@ -135,11 +135,15 @@ fn section<'a>(
 
 /// A function's signature as the reference writes it:
 /// `fs.read_file(path: string) -> (string, fs.Error?)`. A function that returns nothing, or
-/// never returns, writes no arrow, and one that returns the number it was given writes
-/// `int or float`.
+/// never returns, writes no arrow; one whose type is taken from its collection writes
+/// `list[T]`, and one that returns the number it was given writes `int or float`.
 fn written(f: &StdFn) -> String {
     let params: Vec<String> = f.params.iter().map(written_param).collect();
     let mut text = format!("{}({})", qualified(f), params.join(", "));
+    if matches!(f.ret, Some(StdTy::Same | StdTy::Values)) {
+        text.push_str(" -> list[T]");
+        return text;
+    }
     match f.signature().rets.as_slice() {
         [] | [Type::Never] => {}
         _ if f.returns_its_number() => text.push_str(" -> int or float"),
@@ -284,6 +288,15 @@ mod tests {
             "io.println(text := \"\")"
         );
         assert_eq!(written_as(Some("time"), "now"), "time.now() -> time.Time");
+        assert_eq!(written_as(None, "sort"), "sort(xs) -> list[T]");
+        assert_eq!(written_as(None, "reverse"), "reverse(xs) -> list[T]");
+        assert_eq!(
+            written_as(None, "slice"),
+            "slice(xs, from: int, ~to: int? = nil) -> list[T]"
+        );
+        assert_eq!(written_as(None, "unique"), "unique(xs) -> list[T]");
+        assert_eq!(written_as(None, "keys"), "keys(m) -> list[string]");
+        assert_eq!(written_as(None, "values"), "values(m) -> list[T]");
         assert_eq!(
             written_as(Some("math"), "round"),
             "math.round(x: float, ~places := 0) -> float"

@@ -558,6 +558,17 @@ enum Callee<'a> {
     Open,
 }
 
+/// What [`Checker::bind`] found.
+struct Bound<'a> {
+    /// The argument each parameter got.
+    args: Vec<Option<&'a Arg>>,
+    /// The type a return follows: the reply type of the agent passed for a parameter that
+    /// takes an agent of any reply type, or the int or float a number parameter got (§14.15).
+    follows: Option<Type>,
+    /// The type of the list, map or string a prelude call was passed (§14.1).
+    collection: Option<Type>,
+}
+
 /// What the static part of a field chain names, before any value's fields.
 struct Head {
     ty: Type,
@@ -4669,23 +4680,27 @@ impl<'a> Checker<'a> {
             }
         };
         let shown = self.text(sc.file, callee.span);
-        let (bound, follows) = self.bind(sc, expr.span, &sig, args, shown, words);
-        if let Some(f) = std {
-            self.std_rules(sc, f, &sig, &bound);
-        }
+        let bound = self.bind(sc, expr.span, &sig, args, shown, words);
         let mut rets = sig.rets.clone();
+        if let Some(f) = std {
+            self.std_rules(sc, f, &sig, &bound.args);
+            // `sort`, `slice` and the rest give the type of the collection they are passed.
+            if let Some(ty) = bound.collection.as_ref().and_then(|c| f.ret_from(c)) {
+                rets = vec![ty];
+            }
+        }
         // A session replies with the type the agent it is opened on replies with (§9.5).
         if let [Type::Session(_, open)] = rets.as_mut_slice() {
-            if let Some(reply) = follows {
+            if let Some(reply) = bound.follows {
                 **open = reply;
             }
         } else if let Some(f) = std.filter(|f| f.returns_its_number()) {
             // An empty `list[float]` sums to `0.0`, which the IR builder, having no types, is
             // told by the callee (§14.15).
-            if f.name == "sum" && follows == Some(Type::Float) {
+            if f.name == "sum" && bound.follows == Some(Type::Float) {
                 self.float_sums.insert((sc.file, callee.span));
             }
-            rets = vec![follows.unwrap_or(Type::Unknown)];
+            rets = vec![bound.follows.unwrap_or(Type::Unknown)];
         }
         if sig.rets == [Type::Scope] && !pos.with_operand {
             self.push(
@@ -5298,9 +5313,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Binds `args` to `sig`'s parameters (§6.6, §8.1) and checks each against its
-    /// type. Returns the argument each parameter got, and the type a return follows: the
-    /// reply type of the agent passed for a parameter that takes an agent of any reply
-    /// type, or the int or float a number parameter got (§14.15).
+    /// type.
     fn bind(
         &mut self,
         sc: &mut Scope<'a>,
@@ -5309,7 +5322,7 @@ impl<'a> Checker<'a> {
         args: &'a [Arg],
         shown: &str,
         words: Words,
-    ) -> (Vec<Option<&'a Arg>>, Option<Type>) {
+    ) -> Bound<'a> {
         let params = &sig.params;
         let spellings: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         let mut bound: Vec<Option<&'a Arg>> = vec![None; params.len()];
@@ -5320,10 +5333,13 @@ impl<'a> Checker<'a> {
         // The parameters a misspelt name is nearest to, which it stands for.
         let mut misspelt: HashSet<usize> = HashSet::new();
         // `contains`'s list (§6.7): its item type, which the item is typed against, or the
-        // empty `[ ]` that takes its item type from the item.
+        // empty `[ ]` that takes its item type from the item. Only a signature with an item
+        // defers its `[ ]`.
         let mut item: Option<Type> = None;
         let mut deferred: Option<&'a Arg> = None;
+        let has_item = params.iter().any(|p| matches!(p.ty, ParamTy::Item));
         let mut follows: Option<Type> = None;
+        let mut collection: Option<Type> = None;
         for arg in args {
             let slot = match &arg.name {
                 None => {
@@ -5464,7 +5480,9 @@ impl<'a> Checker<'a> {
                 }
                 ParamTy::Key => self.map_key(sc, &arg.value),
                 ParamTy::Command => self.command(sc, &arg.value, param, shown, pos),
-                ParamTy::AnyList if is_empty_literal(&arg.value) => deferred = Some(arg),
+                ParamTy::AnyList if has_item && is_empty_literal(&arg.value) => {
+                    deferred = Some(arg);
+                }
                 ParamTy::Item => {
                     // A deferred `[ ]` is typed after the item, as nothing gives it context.
                     let context = match deferred {
@@ -5494,15 +5512,16 @@ impl<'a> Checker<'a> {
                 ParamTy::Sized
                 | ParamTy::AnyMap
                 | ParamTy::AnyList
+                | ParamTy::Ordered
+                | ParamTy::ComparableList
+                | ParamTy::Sliceable
                 | ParamTy::Number
                 | ParamTy::Numbers => {
                     let ty = self.expr(sc, &arg.value, None, pos);
+                    let unknown = matches!(ty, Type::Never | Type::Unknown);
                     let (fits, wanted) = match param.ty {
                         ParamTy::Sized => (
-                            matches!(
-                                ty,
-                                Type::List(_) | Type::Map(_) | Type::Never | Type::Unknown
-                            ) || ty.is_string(),
+                            matches!(ty, Type::List(_) | Type::Map(_)) || ty.is_string() || unknown,
                             "a list, map or string",
                         ),
                         ParamTy::AnyList => {
@@ -5510,18 +5529,31 @@ impl<'a> Checker<'a> {
                                 Type::List(item) => (**item).clone(),
                                 _ => Type::Unknown,
                             });
-                            let fits = matches!(ty, Type::List(_) | Type::Never | Type::Unknown);
-                            (fits, "a list")
+                            (matches!(ty, Type::List(_)) || unknown, "a list")
                         }
+                        ParamTy::ComparableList => {
+                            (matches!(ty, Type::List(_)) || unknown, "a list")
+                        }
+                        ParamTy::Ordered => (
+                            match &ty {
+                                Type::List(item) => matches!(
+                                    **item,
+                                    Type::String
+                                        | Type::Int
+                                        | Type::Float
+                                        | Type::Never
+                                        | Type::Unknown
+                                ),
+                                _ => unknown,
+                            },
+                            "a list of strings or numbers",
+                        ),
                         ParamTy::Number => {
                             let fits = matches!(ty, Type::Int | Type::Float);
                             if fits {
                                 follows = Some(ty.clone());
                             }
-                            (
-                                fits || matches!(ty, Type::Never | Type::Unknown),
-                                "an int or a float",
-                            )
+                            (fits || unknown, "an int or a float")
                         }
                         ParamTy::Numbers => {
                             let fits = match &ty {
@@ -5530,16 +5562,25 @@ impl<'a> Checker<'a> {
                                     true
                                 }
                                 Type::List(item) => **item == Type::Unknown,
-                                _ => matches!(ty, Type::Never | Type::Unknown),
+                                _ => unknown,
                             };
                             (fits, "a list[int] or a list[float]")
                         }
-                        _ => (
-                            matches!(ty, Type::Map(_) | Type::Never | Type::Unknown),
-                            "a map",
+                        ParamTy::Sliceable => (
+                            matches!(ty, Type::List(_)) || ty.is_string() || unknown,
+                            "a list or string",
                         ),
+                        _ => (matches!(ty, Type::Map(_)) || unknown, "a map"),
                     };
-                    if !fits {
+                    if fits {
+                        // `unique` finds a repeat by `==` (§6.3).
+                        if let (ParamTy::ComparableList, Type::List(item)) = (&param.ty, &ty) {
+                            if !self.comparable(item) {
+                                self.not_comparable(sc, arg.value.span, &arg.value, item);
+                            }
+                        }
+                        collection = Some(ty);
+                    } else {
                         let mut diag = Diagnostic::error(
                             arg.value.span,
                             format!("expected {wanted}, found {ty}"),
@@ -5580,7 +5621,11 @@ impl<'a> Checker<'a> {
             }
             self.push(sc.file, diag);
         }
-        (bound, follows)
+        Bound {
+            args: bound,
+            follows,
+            collection,
+        }
     }
 
     /// The hint for `expr`, a `T?` used where a `T` is needed (§5.7).

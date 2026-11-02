@@ -14,7 +14,7 @@ X :: retry(1, 2, 3, 4) // error: a constant must be known at load: a call is not
 Y :: [ develop ] // error: a constant must be known at load: service "develop" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 Z :: some_proc
 
-values :: proc() {
+tallies :: proc() {
   x := shared // error: package shared is not a value // hint: name one of its members, as in shared.<name>
   y := kanban // error: plugin kanban is not a value // hint: name one of its members, as in kanban.<name>
   shared() // error: package shared is not a value // hint: name one of its members, as in shared.<name>

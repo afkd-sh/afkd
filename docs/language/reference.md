@@ -257,7 +257,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
 | Definition kinds | `agent` `sandbox` `queue` `service` |
-| Prelude | `sh` `len` `delete_key` `has_key` `contains` `int` `float` `fail` |
+| Prelude | `sh` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
 
 `sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12).
 
@@ -531,7 +531,7 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 - A literal's items, or its values, share one type: the first item's. A `.member` item takes the enum a typed context gives, or the one the first item names.
 - An empty `[ ]` or `{ }` takes its item type from where it stands: an argument, an assignment to a typed local or field, the other side of `+`. Where nothing gives it one, such as `x := [ ]`, it is an error.
 - A list or map is copied on assignment and on every call (§2.12), and changed only through the name that holds it (§4.4).
-- Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `contains` and `has_key` look for one (§3.3), and `+` joins two lists (§3.2).
+- Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `contains` and `has_key` look for one (§3.3), and `+` joins two lists (§3.2). `sort`, `reverse`, `slice` and `unique` give a new list from one, and `keys` and `values` list a map's keys and values in key order (§14.2).
 
 <!-- validate: steps -->
 ```afkd
@@ -1290,7 +1290,7 @@ nightly :: proc() {
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `agent "<name>" is sent to, not called`. Hint: `send it a prompt: critic <- prompt`.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
-- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `values, err := json.strings(…)`, `digest, err := hash.sha256_file(…)` or `matched, err := re.match(…)`.
+- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `items, err := json.strings(…)`, `digest, err := hash.sha256_file(…)` or `matched, err := re.match(…)`.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
 - `plugin kanban has no action "<name>"`. Hint: `its actions are add_label, add_member, comment or move_to`, or the nearest.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`, for a function read without a call. Hint: `call it: sh(…)`.
@@ -4242,7 +4242,7 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 
 | Package | Binds | Provides | Section |
 | --- | --- | --- | --- |
-| the prelude | nothing: built in | `sh`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `int`, `float`, `fail` | §14.2 |
+| the prelude | nothing: built in | `sh`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
 | `core` | `core` | the runtime's types | §2.8 |
 | `core:fs` | `fs` | files and directories | §14.3 |
 | `core:git` | `git` | fetching, ancestry and worktrees | §14.4 |
@@ -4274,6 +4274,12 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `delete_key(m, key)` | removes `key`, a `string` or an enum value, from a map that a local holds (§4.4); a statement only |
 | `has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) |
 | `contains(xs, x) -> bool` | whether an item of list `xs` equals `x` (§3.3) |
+| `sort(xs) -> list[T]` | the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3) |
+| `reverse(xs) -> list[T]` | the items of `xs`, last first |
+| `slice(xs, from: int, ~to: int? = nil) -> list[T]` | the items of a list, or the characters of a string, from `from` up to `to`, clamped to its length |
+| `unique(xs) -> list[T]` | the items of `xs` without repeats, the first of each kept in order (§3.3) |
+| `keys(m) -> list[string]` | the keys of map `m` in byte-wise order |
+| `values(m) -> list[T]` | the values of map `m`, in the order of its keys |
 | `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) |
 | `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ |
 | `fail(reason := "failed")` | ends the run with a fault (§4.9); its type is `never` |
@@ -4304,13 +4310,43 @@ $ echo #{count.stdout} #{len(name)} #{contains([ "a", "b" ], "b")}
 
 `cp` gets `drafts/café menu; v2 — メニュー` as one argument, and `len(name)` is 20.
 
+**`sort`, `reverse`, `slice`, `unique`, `keys` and `values`** each give a new value and leave their argument as it was. None of them can fail, so each returns its one value:
+
+- **`sort`** orders a `list[string]` byte-wise, the order a map's keys iterate in (§4.6), so `"Zebra"` comes before `"apple"` and `"Émile"` after both. It orders a `list[int]` or a `list[float]` from least to greatest. It is stable, so `-0.0` and `0.0`, which are equal, keep their order. A list of anything else, enums and bools included, is a load error.
+- **`reverse`** gives the items of a list, last first.
+- **`slice`** takes the items of a list, or the characters of a string as `len` counts them, from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `[ ]` or `""`. Nothing counts from the end. On a string it gives a `string`, and on a list a list of the same items.
+- **`unique`** drops each item that is `==` an earlier one (§3.3), so the first of each stays, in order: `unique([ 0.0, -0.0 ])` is `[ 0.0 ]`. Its items must compare, so a list of procs or agents is a load error.
+- **`keys`** lists a map's keys in byte-wise order, and **`values`** its values in that same order. A key written as an enum value is its member's name.
+- A result has the type of the argument: `sort(xs)` over a `list[int]` is a `list[int]`, `slice(s, 0, to=3)` over a `string` is a `string`, and `values(m)` over a `map[float]` is a `list[float]`.
+
+<!-- validate: steps -->
+```afkd
+owners := { api: "ada", docs: "ada", web: "grace", "édition": "chen" }
+branches := [ "fix/login", "feat/日本", "fix/login", "chore/deps" ]
+for site in keys(owners) {
+  $ echo #{site}
+}
+people := unique(sort(values(owners)))
+latest := slice(reverse(sort(unique(branches))), 0, to=2)
+title := slice("naïve — 素朴", 0, to=5)
+$ echo #{len(people)} #{len(latest)} #{title}
+```
+
+The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` sorts after every ASCII letter. `people` is `[ "ada", "chen", "grace" ]`, `latest` is `[ "fix/login", "feat/日本" ]`, and `title` is `naïve`.
+
 **Errors**
 
 - `expected a string or a list[string], found int`, for `sh(3)`.
 - `the command list is empty`, for `sh([ ])`. Hint: `name the program as its first item, as in sh([ "make", "test" ])`.
 - `detached=true cannot take a timeout`. Hint: `drop the timeout, or set detached=false`.
 - `timeout is named-only` (§3.7), and the other errors of binding an argument.
-- `expected a list, map or string, found int`, for `len(3)`.
+- `expected a list, map or string, found int`, for `len(3)`; `expected a list, found string`, for `reverse("abc")` or `unique("abc")`; `expected a map, found list[int]`, for `keys([ 1 ])` or `values([ 1 ])`.
+- `expected a list of strings or numbers, found list[bool]`, for `sort([ true ])`.
+- `expected a list or string, found int`, for `slice(3, 0)`.
+- `proc() values cannot be compared`, for `unique` over a list of procs, and the same for any item `==` cannot compare (§3.3).
+- `cannot infer the item type of an empty list`, for `sort([ ])` or `reverse([ ])`. Hint: `write it where its type is known, such as an argument or an assignment to a typed local`.
+- `missing argument from of slice`, and `to is named-only` for `slice(names, 0, 2)` with the hint `pass it by name: to=2` (§3.7).
+- `unknown name "revers"`. Hint: `did you mean "reverse"?`, and the same for each prelude function.
 - `prelude function "sh" is not a value` (§3.7).
 - Warning: `this sh command duplicates fs.make_dir`, and the same for each std function. Hint: `call fs.make_dir(…), which needs no shell`.
 - Fails the run: `sh's command list is empty`, `sh's timeout cannot be negative`, and `int: <x> is outside the 64-bit integer range` (§2.2).
@@ -4745,7 +4781,7 @@ $ echo #{note ?? "no note — 日本"}
 
 **Errors**
 
-- `json.string returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: value, err := json.string(…)`, and for a list getter `values, err := json.strings(…)`.
+- `json.string returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: value, err := json.string(…)`, and for a list getter `items, err := json.strings(…)`.
 - `?? cannot read the error json.int returns`. Hint: `destructure it and check the error: value, err := json.int(…), then if err != nil { value = 0 }`.
 - `== nil cannot read the error json.bool returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := json.bool(…), then if err != nil { … }`.
 - `json.Error has no field "<field>"`. Hint: `its fields are message and path`.

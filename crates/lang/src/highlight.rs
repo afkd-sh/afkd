@@ -223,7 +223,8 @@ fn word_role(
         "bool" | "string" | "duration" if !after_dot => Role::Identity,
         "list" | "map" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
         "core" | "fs" | "git" | "env" | "int" | "float" | "sh" | "len" | "delete_key"
-        | "has_key" | "contains" | "fail" => Role::Identity,
+        | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
+        | "fail" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "agent" | "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         name if is_constant_name(name) || is_type_name(name) => Role::Identity,

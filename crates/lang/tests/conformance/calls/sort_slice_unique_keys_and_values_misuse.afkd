@@ -1,0 +1,52 @@
+// case: fail
+// spec: 6.7, 14.1
+// Each of the six called without its argument, over a value of the wrong kind, and under
+// a misspelt name; `sort` and `reverse` over an empty `[ ]`, which has no item type to give;
+// `slice`'s `from` of the wrong type, `to` passed by position or misspelt; `unique` over
+// items `==` cannot compare; `keys` read as a value; `values` giving the map's value type,
+// which a local of another type refuses; a result left unused; and a call in a constant.
+Target :: enum { staging, production }
+
+greet :: proc() {
+  $ echo hi
+}
+
+FIRST :: sort([ 1 ]) // error: a constant must be known at load: a call is not
+
+go :: proc(names: list[string], counts: map[int]) {
+  _ = sort() // error: missing argument xs of sort
+  _ = sort(3) // error: expected a list of strings or numbers, found int
+  _ = sort([ true ]) // error: expected a list of strings or numbers, found list[bool]
+  _ = sort([ Target.staging, .production ]) // error: expected a list of strings or numbers, found list[Target]
+  _ = sortt(names) // error: unknown name "sortt" // hint: did you mean "sort"?
+  _ = sort([ ]) // error: cannot infer the item type of an empty list // hint: write it where its type is known
+  _ = reverse() // error: missing argument xs of reverse
+  _ = reverse("abc") // error: expected a list, found string
+  _ = revers(names) // error: unknown name "revers" // hint: did you mean "reverse"?
+  _ = reverse([ ]) // error: cannot infer the item type of an empty list // hint: write it where its type is known
+  _ = slice(names) // error: missing argument from of slice
+  _ = slice() // error: missing arguments xs and from of slice
+  _ = slice(3, 0) // error: expected a list or string, found int
+  _ = slic(names, 0) // error: unknown name "slic" // hint: did you mean "slice"?
+  _ = slice(names, "1") // error: expected int, found string // note: parameter from of slice takes an int // hint: write 1 without quotes
+  _ = slice(names, 0, 2) // error: to is named-only // hint: pass it by name: to=2
+  _ = slice(names, 0, upto=2) // error: slice has no parameter "upto" // hint: did you mean "to"?
+  _ = unique() // error: missing argument xs of unique
+  _ = unique("abc") // error: expected a list, found string
+  _ = uniqe(names) // error: unknown name "uniqe" // hint: did you mean "unique"?
+  _ = unique([ greet ]) // error: proc() values cannot be compared // hint: a proc value is code, not data
+  _ = keys() // error: missing argument m of keys
+  _ = keys([ 1 ]) // error: expected a map, found list[int]
+  _ = key(counts) // error: unknown name "key" // hint: did you mean "keys"?
+  _ = keys // error: prelude function "keys" is not a value // hint: call it: keys(…)
+  _ = values() // error: missing argument m of values
+  _ = values("x") // error: expected a map, found string
+  _ = valus(counts) // error: unknown name "valus" // hint: did you mean "values"?
+  n: list[string] = values({ a: 1 }) // error: expected list[string], found list[int]
+  report(n)
+  reverse(names) // warning: the list[string] that reverse returns is never used // hint: drop it with _ = reverse(…)
+}
+
+report :: proc(names: list[string]) {
+  $ echo #{len(names)}
+}

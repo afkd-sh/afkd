@@ -30,7 +30,7 @@ use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::Type;
 
 /// The prelude functions (§14.1).
-pub(crate) const PRELUDE: [&str; 10] = [
+pub(crate) const PRELUDE: [&str; 16] = [
     "sh",
     "sandbox",
     "queue",
@@ -38,6 +38,12 @@ pub(crate) const PRELUDE: [&str; 10] = [
     "delete_key",
     "has_key",
     "contains",
+    "sort",
+    "reverse",
+    "slice",
+    "unique",
+    "keys",
+    "values",
     "int",
     "float",
     "fail",
@@ -45,7 +51,7 @@ pub(crate) const PRELUDE: [&str; 10] = [
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 30] = [
+const RESERVED: [&str; 36] = [
     "package",
     "import",
     "proc",
@@ -73,6 +79,12 @@ const RESERVED: [&str; 30] = [
     "delete_key",
     "has_key",
     "contains",
+    "sort",
+    "reverse",
+    "slice",
+    "unique",
+    "keys",
+    "values",
     "int",
     "float",
     "fail",
