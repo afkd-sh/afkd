@@ -1641,8 +1641,6 @@ mod tests {
                 "daily · at 02:00 17:30 · day mon tue wed thu fri · timezone Africa/Nairobi \
                  · catch_up true",
             ),
-            // An empty `at` is absent, not a facet: never `Daily at `.
-            ("daily", r#"at [ "" ]"#, "Daily", "daily · at "),
             (
                 "hourly",
                 r#"at [ ":15" ]; between [ "08:00", "20:00" ]"#,
@@ -1737,6 +1735,24 @@ mod tests {
                 "{kind} {settings}: the fields fold to the detail"
             );
         }
+
+        // An empty `at` is absent, not a facet: never `Daily at `. The checker refuses an
+        // empty time, so the service loads with one and has it emptied after.
+        let mut config = load_src(&trigger_src("daily", r#"at [ "02:00" ]"#));
+        let svc = config.services.iter_mut().find(|s| s.name == "s").unwrap();
+        svc.trigger.settings =
+            afkd_lang::SettingsTree::from_entries(vec![afkd_lang::SettingsEntry {
+                key: "at".to_owned(),
+                line: svc.trigger.line,
+                value: Some(afkd_lang::SettingsValue::Scalar(String::new())),
+                block: None,
+            }]);
+        assert_eq!(trigger_label(svc), "Daily", "an empty at: the label");
+        assert_eq!(
+            trigger_detail(svc),
+            "daily · at ",
+            "an empty at: the detail"
+        );
     }
 
     #[test]

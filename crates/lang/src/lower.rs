@@ -355,7 +355,7 @@ fn lower_main(proc: &ir::Proc) -> Arc<ir::Code> {
 }
 
 /// v1's shape for a value of `atoms`: one is a scalar, any other number a list.
-fn atoms_value(mut atoms: Vec<String>) -> SettingsValue {
+pub(crate) fn atoms_value(mut atoms: Vec<String>) -> SettingsValue {
     if atoms.len() == 1 {
         SettingsValue::Scalar(atoms.remove(0))
     } else {

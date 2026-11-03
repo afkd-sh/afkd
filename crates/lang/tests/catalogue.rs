@@ -2221,6 +2221,12 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"service:daily\"\nnightly :: service(daily) {\n  at       \"02:30\"\n  timezone \"Mars/Olympus\"\n  on_run proc(run: core.Run) {\n    $ echo 夜\n  }\n}\n",
         ),
         main_case(
+            "settings/trigger_format",
+            "Invalid daily setting `at`: `25:00` is not a `HH:MM` time",
+            "import \"core\"; import \"service:daily\"\nnightly :: service(daily) {\n  at \"25:00\"\n  on_run proc(run: core.Run) {\n    $ echo 夜\n  }\n}\n",
+        )
+        .bare("the message names the format the value must take"),
+        main_case(
             "settings/priority_needs_a_queue",
             "priority needs a queue",
             "import \"core\"; import \"service:manual\"\nsite :: service(manual) {\n  priority high\n  on_run proc(run: core.Run) {\n    $ make\n  }\n}\n",
@@ -2583,7 +2589,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 339;
+const SITES: usize = 340;
 
 #[test]
 fn the_catalogue_covers_every_site() {

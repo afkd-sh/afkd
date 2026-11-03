@@ -17,7 +17,9 @@ use crate::ast::{
 use crate::collection;
 use crate::consts::{self, Size, Value};
 use crate::diag::{Diagnostic, Span};
+use crate::error::ConfigError;
 use crate::ir;
+use crate::lower::atoms_value;
 use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target};
 use crate::schema::{
@@ -25,8 +27,9 @@ use crate::schema::{
     Schemas, SettingsCx, SlotParam, SlotSig, Timing, ValueType, MAX_DESCRIPTION_LEN,
     MAX_ICON_WIDTH, MIN_SECRET_LEN,
 };
+use crate::settings::{SettingsEntry, SettingsTree};
 use crate::suggest::nearest;
-use crate::triggers::WEEKDAY_TOKENS;
+use crate::triggers::{self, WEEKDAY_TOKENS};
 use crate::types::{article, kind_text, show_types, ParamTy, Type};
 
 /// The body of a definition written without one: `name :: queue`.
@@ -657,6 +660,9 @@ impl<'a> Checker<'a> {
                 self.timezone(sc, timezone);
             }
         }
+        if !builtin.is_empty() {
+            self.trigger_formats(sc, &builtin, &set);
+        }
         if let (Some(work_dir), Some(sandbox)) =
             (expr_of(&set, "work_dir"), expr_of(&set, "sandbox"))
         {
@@ -842,6 +848,52 @@ impl<'a> Checker<'a> {
             )
             .hint(hint),
         );
+    }
+
+    /// §13.2-§13.4, §13.6: the first bad time, minute, window or address of a `kind`
+    /// trigger, in the words and order of the reader `afkd validate` builds it with. It
+    /// judges a service only when each of those settings it writes is text known at load.
+    fn trigger_formats(&mut self, sc: &Scope<'a>, kind: &str, set: &HashMap<&'a str, &'a Setting>) {
+        let mut entries = Vec::new();
+        for key in ["at", "between", "listen"] {
+            let Some(expr) = expr_of(set, key) else {
+                continue;
+            };
+            let atoms = match self.load_value(sc, expr) {
+                Some(Value::Str(text)) => vec![text],
+                Some(Value::List(items)) => {
+                    let texts = items.into_iter().map(|item| match item {
+                        Value::Str(text) => Some(text),
+                        _ => None,
+                    });
+                    match texts.collect::<Option<Vec<_>>>() {
+                        Some(texts) => texts,
+                        None => return,
+                    }
+                }
+                _ => return,
+            };
+            entries.push(SettingsEntry {
+                key: key.to_owned(),
+                line: 0,
+                value: Some(atoms_value(atoms)),
+                block: None,
+            });
+        }
+        let Err(err) = triggers::check_formats(kind, &SettingsTree::from_entries(entries)) else {
+            return;
+        };
+        let Some(setting) = set.get(err.key.as_str()) else {
+            return;
+        };
+        let message = ConfigError::InvalidSetting {
+            kind: kind.to_owned(),
+            key: err.key,
+            line: err.line,
+            problem: err.problem,
+        }
+        .card_message();
+        self.push(sc.file, Diagnostic::error(setting.value.span(), message));
     }
 
     /// §13.4, §18.3: a day some months skip.

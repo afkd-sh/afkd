@@ -514,11 +514,12 @@ fn a_short_webhook_secret_warns_once_in_text_and_json() {
 
 #[test]
 fn a_triggers_format_errors_name_the_kind_the_key_and_the_line() {
-    // Reference §11.1: `afkd validate` checks a time, a minute, a window and an address when it
-    // builds the trigger, and names the file, the line, the kind and the key. Each service
-    // holds one bad value, its last setting, so each error is reported once at its own line.
-    // The same services with the bad values put right validate clean, so a validator that
-    // refused every trigger could not pass.
+    // Reference §11.1: the checker judges a time, a minute, a window and an address in the
+    // words of the trigger's reader, and names the file, the line, the kind and the key. Each
+    // service holds one bad value, its last setting, so each error is reported once at its own
+    // line: the checker's, and not the trigger factory's again. The same services with the bad
+    // values put right validate clean, so a validator that refused every trigger could not
+    // pass.
     let services = [
         (
             "nightly",
@@ -604,7 +605,7 @@ fn a_triggers_format_errors_name_the_kind_the_key_and_the_line() {
         let reported: Vec<&str> = stderr.lines().filter(|l| l.contains(message)).collect();
         assert_eq!(reported.len(), 1, "{message} once:\n{stderr}");
         assert!(
-            reported[0].contains(&format!("daemon.afkd:{line} ")),
+            reported[0].contains(&format!("daemon.afkd:{line}:")),
             "{message} at line {line}:\n{stderr}"
         );
     }

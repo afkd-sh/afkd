@@ -4,6 +4,7 @@
 //! no file is touched, since an absent root is an arm-time fault. The schema has already
 //! refused unknown keys and words, so this checks only the string formats it leaves.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::settings::{SettingsError, SettingsTree};
@@ -221,16 +222,14 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
 }
 
 /// A validated `webhook` trigger. The `id` is the secret of a capability URL, the setting a
-/// config writes `secret`; `listen` is the opaque `host:port` whose default the adapter
-/// applies. The `listen` line lets the app place a bad-`listen` fault.
+/// config writes `secret`; `listen` is the `host:port` the shared server binds, whose
+/// default the adapter applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookConfig {
     /// The capability-URL secret, non-empty.
     pub id: String,
-    /// The opaque `host:port` the shared server binds; `None` takes the adapter's default.
-    pub listen: Option<String>,
-    /// Source line of the `listen` setting, `0` when absent.
-    pub listen_line: usize,
+    /// The address the shared server binds; `None` takes the adapter's default.
+    pub listen: Option<SocketAddr>,
 }
 
 /// The lowered key a `webhook` trigger's secret is read from; the config writes it `secret`.
@@ -242,7 +241,8 @@ const WEBHOOK_SECRET: &str = "id";
 ///
 /// # Errors
 ///
-/// Returns a [`SettingsError`] when the secret is missing or empty.
+/// Returns a [`SettingsError`] when the secret is missing or empty, or when `listen` is not
+/// a `host:port` address.
 pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, SettingsError> {
     let written = crate::lower::v2_trigger_key("webhook", WEBHOOK_SECRET);
     let id = settings
@@ -270,9 +270,41 @@ pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, Settings
     }
     Ok(WebhookConfig {
         id,
-        listen: settings.opt_scalar("listen").map(str::to_owned),
-        listen_line: setting_line(settings, "listen"),
+        listen: parse_listen(settings)?,
     })
+}
+
+/// Runs the format checks of `kind`'s reader on `settings`, in the reader's order, and
+/// reports the first bad setting: a `daily` or `monthly` time, an `hourly` minute and
+/// window, a `webhook` address. The checker calls it on the settings it knows at load, so
+/// it reports what `afkd validate` reports when it builds the trigger. A required setting
+/// that is missing is the reader's alone, and any other kind has no format to check.
+pub(crate) fn check_formats(kind: &str, settings: &SettingsTree) -> Result<(), SettingsError> {
+    match kind {
+        "daily" | "monthly" => parse_times_of_day(settings, "at").map(drop),
+        "hourly" => {
+            parse_minutes_past_hour(settings, "at")?;
+            parse_between(settings).map(drop)
+        }
+        "webhook" => parse_listen(settings).map(drop),
+        _ => Ok(()),
+    }
+}
+
+/// Parses the optional `listen` setting into the address the shared server binds.
+fn parse_listen(settings: &SettingsTree) -> Result<Option<SocketAddr>, SettingsError> {
+    settings
+        .opt_scalar("listen")
+        .map(|listen| {
+            listen.parse().map_err(|_| {
+                bad(
+                    "listen",
+                    setting_line(settings, "listen"),
+                    format!("`{listen}` is not a valid `host:port` address"),
+                )
+            })
+        })
+        .transpose()
 }
 
 /// Parses the optional `events` flag-list, de-duplicated; empty means every kind.
@@ -1385,7 +1417,32 @@ mod tests {
         ]))
         .expect("valid webhook");
         assert_eq!(cfg.id, "s3cret-long-random-capability-url-value");
-        assert_eq!(cfg.listen.as_deref(), Some("127.0.0.1:9000"));
+        assert_eq!(cfg.listen, "127.0.0.1:9000".parse().ok());
+    }
+
+    #[test]
+    fn webhook_rejects_a_listen_that_is_no_address() {
+        // A host without a port, a name, which the server never resolves, an IPv6 address
+        // without a port and a port past 65535 each fault at the setting's line.
+        for listen in ["localhost", "example.com:8787", "[::1]", "127.0.0.1:99999"] {
+            let err = webhook_config(&tree(vec![
+                scalar("id", "0123456789abcdef0123456789abcdef"),
+                scalar("listen", listen),
+            ]))
+            .unwrap_err();
+            assert_eq!(err.key, "listen", "{listen}");
+            assert_eq!(err.line, 5, "{listen}");
+            assert_eq!(
+                err.problem,
+                format!("`{listen}` is not a valid `host:port` address")
+            );
+        }
+        let cfg = webhook_config(&tree(vec![
+            scalar("id", "0123456789abcdef0123456789abcdef"),
+            scalar("listen", "[::1]:8787"),
+        ]))
+        .expect("an IPv6 address with a port");
+        assert_eq!(cfg.listen, "[::1]:8787".parse().ok());
     }
 
     #[test]
@@ -1397,6 +1454,68 @@ mod tests {
         )]))
         .expect("valid");
         assert!(cfg.listen.is_none());
+    }
+
+    // --- formats -----------------------------------------------------------
+
+    #[test]
+    fn check_formats_reports_each_reader_s_first_format_error() {
+        // Each kind's error is the one its reader gives, so the checker and the trigger
+        // factory cannot word it apart.
+        for (kind, entries, reader) in [
+            (
+                "daily",
+                vec![list("at", &["02:30", "25:00"])],
+                daily_config(&tree(vec![list("at", &["02:30", "25:00"])])).map(drop),
+            ),
+            (
+                "monthly",
+                vec![scalar("at", "6pm")],
+                monthly_config(&tree(vec![scalar("at", "6pm"), list("day", &["1"])])).map(drop),
+            ),
+            (
+                "hourly",
+                vec![scalar("at", "09:15"), list("between", &["18:00", "08:00"])],
+                hourly_config(&tree(vec![
+                    scalar("at", "09:15"),
+                    list("between", &["18:00", "08:00"]),
+                ]))
+                .map(drop),
+            ),
+            (
+                "hourly",
+                vec![scalar("at", ":15"), list("between", &["18:00", "08:00"])],
+                hourly_config(&tree(vec![
+                    scalar("at", ":15"),
+                    list("between", &["18:00", "08:00"]),
+                ]))
+                .map(drop),
+            ),
+            (
+                "webhook",
+                vec![scalar("listen", "localhost")],
+                webhook_config(&tree(vec![
+                    scalar("id", "0123456789abcdef0123456789abcdef"),
+                    scalar("listen", "localhost"),
+                ]))
+                .map(drop),
+            ),
+        ] {
+            let err = check_formats(kind, &tree(entries)).unwrap_err();
+            assert_eq!(Err(err), reader, "{kind}");
+        }
+    }
+
+    #[test]
+    fn check_formats_leaves_a_missing_setting_and_other_kinds_alone() {
+        // A missing time or secret is the reader's error, not a format's.
+        for kind in ["daily", "hourly", "monthly", "webhook"] {
+            assert_eq!(check_formats(kind, &tree(vec![])), Ok(()), "{kind}");
+        }
+        for kind in ["interval", "fswatch", "manual", "acme.kanban"] {
+            let bad = tree(vec![scalar("at", "25:00"), scalar("listen", "localhost")]);
+            assert_eq!(check_formats(kind, &bad), Ok(()), "{kind}");
+        }
     }
 
     /// Whether `text` holds `word` as a whole identifier, not inside a longer one.

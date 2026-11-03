@@ -90,6 +90,63 @@ fn a_steps_error_reads_against_the_block_not_the_frame() {
     );
 }
 
+/// A `decl` block of three services, each with one setting `afkd validate` refuses when it
+/// builds the trigger.
+const TRIGGERS: &str = "// 夜間ビルド — nightly ✓\n\
+                        nightly :: service(daily) {\n  at \"25:00\"\n\n  \
+                        on_run proc(run: core.Run) {\n    $ echo \"夜間 ✓\"\n  }\n}\n\n\
+                        overnight :: service(hourly) {\n  at      \":15\"\n  \
+                        between \"18:00\", \"08:00\"\n\n  \
+                        on_run proc(run: core.Run) {\n    $ echo \"夜通し ✓\"\n  }\n}\n\n\
+                        deploy :: service(webhook) {\n  \
+                        secret \"0123456789abcdef0123456789abcdef\"\n  listen \"localhost\"\n\n  \
+                        on_run proc(run: core.Run, request: webhook.Request) {\n    \
+                        $ echo \"配備 — #{request.path}\"\n  }\n}\n";
+
+#[test]
+fn a_trigger_s_format_errors_read_as_afkd_validate_s() {
+    let found = block(Shape::Decl, TRIGGERS);
+    let errors = errors_of(&found);
+    let want = [
+        (
+            "at \"25:00\"",
+            "\"25:00\"",
+            "Invalid daily setting `at`: `25:00` is not a `HH:MM` time",
+        ),
+        (
+            "between \"18:00\", \"08:00\"",
+            "\"18:00\", \"08:00\"",
+            "Invalid hourly setting `between`: `between` start must be before end",
+        ),
+        (
+            "listen \"localhost\"",
+            "\"localhost\"",
+            "Invalid webhook setting `listen`: `localhost` is not a valid `host:port` address",
+        ),
+    ];
+    assert_eq!(errors.len(), want.len(), "{}", rendered(&found));
+    for (error, (setting, value, message)) in errors.iter().zip(want) {
+        assert_eq!(error.file.path(), "daemon.afkd");
+        assert_eq!(
+            error.file.text(),
+            TRIGGERS,
+            "the block's own text, no frame"
+        );
+        assert_eq!(error.diagnostic.message, message);
+        let span = error.diagnostic.span;
+        assert_eq!(&TRIGGERS[span.start..span.end], value);
+        let line = TRIGGERS
+            .lines()
+            .position(|l| l.trim() == setting)
+            .map(|index| index + 1);
+        assert_eq!(
+            Some(error.file.position(span.start).line),
+            line,
+            "{setting}"
+        );
+    }
+}
+
 #[test]
 fn a_hint_naming_a_frame_line_loses_it() {
     // `cleanup` is a service the frame defines; the reader never sees its line, so the

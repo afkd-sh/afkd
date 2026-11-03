@@ -1,8 +1,14 @@
+// case: fail
+// spec: 13.2, 13.3, 13.4, 13.6
+// A bad time, minute, window or address is one error that names the trigger's kind and
+// the key, at the setting's line. A value read from a constant is judged as written.
 import "core"
 import "service:daily"
 import "service:hourly"
 import "service:monthly"
 import "service:webhook"
+
+MIDNIGHT :: "24:00"
 
 nightly :: service(daily) {
   at "25:00" // error: Invalid daily setting `at`: `25:00` is not a `HH:MM` time
@@ -35,6 +41,14 @@ overnight :: service(hourly) {
 
   on_run proc(run: core.Run) {
     $ echo "夜通し — overnight ✓"
+  }
+}
+
+backup :: service(daily) {
+  at MIDNIGHT // error: Invalid daily setting `at`: `24:00` is not a `HH:MM` time
+
+  on_run proc(run: core.Run) {
+    $ echo "バックアップ — backup ✓"
   }
 }
 

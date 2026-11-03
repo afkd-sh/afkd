@@ -3336,7 +3336,7 @@ A service's kind is its trigger: what starts its runs. Its settings sit flat in 
 
 - **Each kind is imported.** A file that writes `service(daily)` imports `"service:daily"`, and one that imports it `as nightly_kind` writes `service(nightly_kind)`. A plugin the file imports under a kind's name wins over that kind.
 - **Lists.** A key that takes several values is a `list`, written as its items with commas between them (§5.3): `at "09:00", "17:30"`, and `at "09:00"` for one.
-- **Formats.** The text of a time, a minute, a window and an address is checked by `afkd validate` when it builds the trigger, and an error there names the file and line, the kind and the key.
+- **Formats.**
 - **Coalescing.** Whatever the kind, a run never overlaps another run of its service, and an event that arrives during a run waits as one pending run (§10.4). A run started by hand, from the dashboard, `afkd run` or `daemon.run(…)`, runs any kind.
 
 The compiled-in kinds' slots:
@@ -3431,7 +3431,7 @@ standup :: service(daily) {
 
 **Errors**
 
-- `` Invalid daily setting `at`: `25:00` is not a `HH:MM` time ``, reported by `afkd validate` at the setting's line.
+- `` Invalid daily setting `at`: `25:00` is not a `HH:MM` time ``, at the setting's line.
 - `day has no value "mnday"`, with the note `day takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as day mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
 - `unknown name "yes"`, for `catch_up yes`. Hint: `did you mean "true"?`.
 - `unknown timezone "Europe/Olso"`. Hint: `did you mean "Europe/Oslo"?`. A name with no zone near it, `"Mars/Olympus"`, has the hint `write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone`.
@@ -5726,10 +5726,10 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 - **The verdict** follows the findings: `✓ <path>: valid`, or `✗ <path>: invalid — <n> errors, <m> warnings`.
 - **`--log-format json`** writes one JSON object per finding instead, uncapped, with the fields `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `hints`, `notes` and `source`.
 
-A few checks are not the language's own but `afkd validate`'s, made as it builds the services the checked config describes: the text of a trigger's times, windows and addresses (§11.3 to §11.7) among them. Each is one line, naming the file and line:
+A few checks are not the language's own but `afkd validate`'s, made as it builds the services the checked config describes: an empty webhook secret among them. Each is one line, naming the file and line:
 
 ```text
-  ✗ /home/you/.config/afkd/daemon.afkd:5  Invalid daily setting `at`: `25:00` is not a `HH:MM` time
+  ✗ /home/you/.config/afkd/daemon.afkd:5  Invalid webhook setting `secret`: setting `secret` must not be empty (an empty secret is an open door any request runs)
 ```
 
 Those checks are listed with their constructs.

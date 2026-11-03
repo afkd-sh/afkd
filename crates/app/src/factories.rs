@@ -4,7 +4,7 @@
 //! arrives as an installed plugin instead.
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -708,7 +708,8 @@ fn manual_trigger_factory(
 
 /// The default loopback address the shared webhook server binds without a `listen`. TLS and
 /// public exposure stay the operator's reverse proxy.
-const DEFAULT_WEBHOOK_LISTEN: &str = "127.0.0.1:8787";
+const DEFAULT_WEBHOOK_LISTEN: SocketAddr =
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8787));
 
 /// Process-wide shared webhook servers by bind address: triggers on one address share one
 /// port, routed by id, and a reload reuses the bound server. A reload registers every id it
@@ -742,8 +743,8 @@ impl WebhookSource for DetachedWebhookSource {
     }
 }
 
-/// The `webhook` trigger's factory: resolve the bind address, validated on every path so a bad
-/// one faults at `validate`. On the run path the `secret`, lowered to `id`, registers against
+/// The `webhook` trigger's factory: resolve the bind address, which [`webhook_config`]
+/// validates on every path. On the run path the `secret`, lowered to `id`, registers against
 /// the shared server, the secret being the capability. A short secret is the checker's
 /// warning, at its span.
 fn webhook_trigger_factory(
@@ -752,13 +753,7 @@ fn webhook_trigger_factory(
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     let cfg = webhook_config(settings).map_err(|e| invalid_setting(WEBHOOK_KIND, e))?;
-    let listen = cfg.listen.as_deref().unwrap_or(DEFAULT_WEBHOOK_LISTEN);
-    let addr: SocketAddr = listen.parse().map_err(|_| ConfigError::InvalidSetting {
-        kind: WEBHOOK_KIND.to_owned(),
-        key: "listen".to_owned(),
-        line: cfg.listen_line,
-        problem: format!("`{listen}` is not a valid `host:port` address"),
-    })?;
+    let addr = cfg.listen.unwrap_or(DEFAULT_WEBHOOK_LISTEN);
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     let source: Box<dyn WebhookSource + Send + Sync> = if ctx.webhook_bind {
         shared_webhook_registry(addr).register(&cfg.id)
@@ -1535,9 +1530,8 @@ mod tests {
         // A short id still builds the trigger (no scratch, not manual) and raises no warning:
         // the checker's span warning is the one; a 32+-char id is silent too. `webhook_bind:
         // false` (the ctx default) uses the detached source, so no socket is bound. A missing
-        // `id` and a malformed `host:port` fault at build (so `validate` catches them too),
-        // tagged with the `webhook` kind and the key as the config writes it (`secret`,
-        // lowered to `id`).
+        // `id` and a malformed `host:port` fault at build, tagged with the `webhook` kind and
+        // the key as the config writes it (`secret`, lowered to `id`).
         let groups = ChildProcessGroups::new();
         let strong = "0123456789abcdef0123456789abcdef";
         for (entries, want) in [

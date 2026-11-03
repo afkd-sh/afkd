@@ -1999,6 +1999,10 @@ daemon.afkd:4:12: error: unknown timezone "Mars/Olympus"
   timezone "Mars/Olympus"
            ^^^^^^^^^^^^^^
   hint: write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone
+== settings/trigger_format ==
+daemon.afkd:3:6: error: Invalid daily setting `at`: `25:00` is not a `HH:MM` time
+  at "25:00"
+     ^^^^^^^
 == settings/priority_needs_a_queue ==
 daemon.afkd:3:3: error: priority needs a queue
   priority high
