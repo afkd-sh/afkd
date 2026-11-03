@@ -1147,7 +1147,7 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 - `core.Process_Result values cannot be compared`, and the same for other values that do not compare. Hint: `compare their fields one by one`.
 - `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call: `write has_key(counts, t)`, `write contains(TARGETS, .staging)`, or, for `!(x in xs)`, `write !contains(xs, x)`. When the right side's type is not known it names both: `write has_key(m, x) over a map, or contains(m, x) over a list`.
 - `cannot compare int with string`, for a `contains` item of another type. Hint: `the second argument of contains is one item of the list`.
-- `expected a list, found string`, for `contains`; `expected a map, found list[string]`, for `has_key`.
+- `expected a list, found string`, for `contains` given a string, with §14.2's hint toward `str.contains`; `expected a map, found list[string]`, for `has_key`.
 - `a constant must be known at load: a call is not`, for `contains`, `has_key` or `len` in a constant. Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
 - The `nil` comparisons' errors are §2.6's.
 
@@ -4357,7 +4357,8 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - `the command list is empty`, for `sh([ ])`. Hint: `name the program as its first item, as in sh([ "make", "test" ])`.
 - `detached=true cannot take a timeout`. Hint: `drop the timeout, or set detached=false`.
 - `timeout is named-only` (§3.7), and the other errors of binding an argument.
-- `expected a list, map or string, found int`, for `len(3)`; `expected a list, found string`, for `reverse("abc")` or `unique("abc")`; `expected a map, found list[int]`, for `keys([ 1 ])` or `values([ 1 ])`.
+- `expected a list, map or string, found int`, for `len(3)`; `expected a list, found string`, for `reverse("abc")` or `unique("abc")`, with no hint; `expected a map, found list[int]`, for `keys([ 1 ])` or `values([ 1 ])`.
+- `expected a list, found string`, for `contains("abc", "b")`. Hint: `did you mean "str.contains()"?`, with the file's `as` name for `core:str`, and in a file that does not import `core:str`, `did you mean "str.contains()"? add import "core:str" at the top of the file` (§14.19). A list of the wrong item type is §3.3's `cannot compare` error, with no such hint.
 - `expected a list of strings or numbers, found list[bool]`, for `sort([ true ])`.
 - `expected a list or string, found int`, for `slice(3, 0)`.
 - `proc() values cannot be compared`, for `unique` over a list of procs, and the same for any item `==` cannot compare (§3.3).
@@ -5553,7 +5554,8 @@ main :: proc(args: list[string]) {
 - `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, replace, contains, starts_with, ends_with, lower and upper`.
 - `str.trim is a function`, for `str.trim` read without a call. Hint: `call it: str.trim(…)`.
 - `"str" is already declared`, for a local or a parameter named `str` in a file that imports `core:str`, with the note `the imported std package str is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
-- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `core:str`. A bare `lines`, `trim`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `core:str` and not `core:path`, `did you mean "path.join()"?` in one that imports only `core:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `core:re`, `did you mean "re.replace()" or "str.replace()"?`. A bare `contains(…)` is the prelude's, which tests a list's items (§14.2).
+- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `core:str`. A bare `lines`, `trim`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `core:str` and not `core:path`, `did you mean "path.join()"?` in one that imports only `core:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `core:re`, `did you mean "re.replace()" or "str.replace()"?`.
+- `expected a list, found string`, for a bare `contains(…)` given a string, such as `contains("abc", "b")`: a bare `contains` is the prelude's, which tests a list's items (§14.2). Hint: `did you mean "str.contains()"?`, with the file's `as` name for `core:str`, and in a file that does not import `core:str`, `did you mean "str.contains()"? add import "core:str" at the top of the file`.
 - `unknown name "str"`, for `str.trim(…)` in a file that imports `core:str` under another name. Hint: `this file imports "core:str" as text: write text.trim`.
 - `str is not imported in this file` (§12.5).
 

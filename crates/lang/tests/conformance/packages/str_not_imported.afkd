@@ -2,7 +2,8 @@
 // spec: 3.4, 14.19
 // `str` is `core:str`'s (§14.19): without the import it is an error like every `core:`
 // namespace's, and a bare `split`, `trim` or another of its calls is an unknown name whose
-// hint is the std one. A bare `join` or `replace` names both packages that hold one.
+// hint is the std one. A bare `join` or `replace` names both packages that hold one. A bare
+// `contains` over a string keeps the prelude's error, and its hint adds the import.
 import "core"; import "service:manual"
 
 tidy :: service(manual) {
@@ -17,6 +18,7 @@ tidy :: service(manual) {
     h := ends_with("notes.md", ".md") // error: unknown name "ends_with" // hint: did you mean "str.ends_with()"?
     i := join([ "a", "日本" ], ", ") // error: unknown name "join" // hint: did you mean "path.join()" or "str.join()"?
     j := replace("rapport — 日本", "日本", "ü") // error: unknown name "replace" // hint: did you mean "re.replace()" or "str.replace()"?
-    $ echo #{len(a)} #{len(b)} #{c} #{len(d)} #{e} #{f} #{g} #{h} #{i} #{j}
+    k := contains("rapport — 日本", "日本") // error: expected a list, found string // hint: did you mean "str.contains()"? add import "core:str" at the top of the file
+    $ echo #{len(a)} #{len(b)} #{c} #{len(d)} #{e} #{f} #{g} #{h} #{i} #{j} #{k}
   }
 }

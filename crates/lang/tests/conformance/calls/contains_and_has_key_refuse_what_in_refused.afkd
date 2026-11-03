@@ -9,7 +9,7 @@ TARGETS :: [ Target.staging ]
 
 go :: proc(name: string, xs: list[string], m: map[int], maybe: list[string]?) {
   a := contains([ "a", "日本" ], 3) // error: cannot compare int with string // hint: the second argument of contains is one item of the list
-  b := contains("abc", name) // error: expected a list, found string
+  b := contains("abc", name) // error: expected a list, found string // hint: did you mean "str.contains()"? add import "core:str" at the top of the file
   c := has_key(xs, "a") // error: expected a map, found list[string]
   d := has_key(m, 3) // error: expected string, found int // hint: write "3"
   e := contains(TARGETS, .stagng) // error: Target has no member "stagng" // hint: did you mean .staging?

@@ -1055,6 +1055,33 @@ tidy :: service(manual) {{
 }
 
 #[test]
+fn a_list_function_given_no_string_takes_no_str_hint() {
+    // A bare `contains` given a string hints `str.contains()`, the case
+    // `calls/a_bare_contains_on_a_string_hints_str_contains`. A list of the wrong item type,
+    // and `reverse`, which `str` has no twin of, keep their errors without it.
+    let src = r#"import "core:str"
+
+go :: proc(xs: list[string]) {
+  a := contains([ 1, 2 ], "日本")
+  b := contains(xs, "✓")
+  c := reverse("rapport — 日本")
+  $ echo #{a} #{b} #{len(c)}
+}
+"#;
+    assert_text(
+        &diagnostics_of(src),
+        r#"daemon.afkd:4:8: error: cannot compare string with int
+  a := contains([ 1, 2 ], "日本")
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: the second argument of contains is one item of the list
+daemon.afkd:6:16: error: expected a list, found string
+  c := reverse("rapport — 日本")
+               ^^^^^^^^^^^^^^^^
+"#,
+    );
+}
+
+#[test]
 fn settings_files_read_env_without_an_import() {
     // `top.afkd` takes no imports, so its `env.get(…)` raises no missing-import error.
     let src = "endpoint \"orion:8788\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\n";

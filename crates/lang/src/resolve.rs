@@ -3053,6 +3053,20 @@ pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String>
     }
 }
 
+/// A did-you-mean for the prelude function `name` given a string where it takes a list,
+/// naming the `str` function of that name as a file with std imports `std` writes it, and the
+/// import to add where the file lacks `core:str`: `contains("abc", "b")` is `str.contains()`.
+/// `None` where `str` has no function `name`, as for `reverse`.
+pub(crate) fn str_twin_hint(name: &str, std: &StdBindings) -> Option<String> {
+    stdlib::lookup(Some("str"), name)?;
+    let call = format!("did you mean \"{}.{name}()\"?", std.namespace_name("str"));
+    Some(if std.imports("core:str") {
+        call
+    } else {
+        format!("{call} add import \"core:str\" at the top of the file")
+    })
+}
+
 /// `sleep is time.sleep` at `span`, a bare `sleep` that names nothing (§14.8), with the
 /// rewritten call as a file with std imports `std` writes it: `args` is the call's
 /// argument list as written, or `(d)` for a read that is no call.

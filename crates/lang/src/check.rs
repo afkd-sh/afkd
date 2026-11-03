@@ -32,7 +32,7 @@ use crate::re::{self, PatternErrorKind, SyntaxFault};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, reads, slot_identity, std_member_hint,
-    type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, PRELUDE,
+    str_twin_hint, type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
@@ -5642,6 +5642,12 @@ impl<'a> Checker<'a> {
                         );
                         if ty.is_optional() {
                             diag = diag.hint(self.nil_use_hint(sc, &arg.value));
+                        } else if matches!(param.ty, ParamTy::AnyList) && ty.is_string() {
+                            // Point a string given to a list function at its `str` twin (§14.19).
+                            let std = self.resolved.files.get(&sc.file).map(|scope| &scope.std);
+                            if let Some(hint) = std.and_then(|std| str_twin_hint(shown, std)) {
+                                diag = diag.hint(hint);
+                            }
                         }
                         self.push(sc.file, diag);
                     }
