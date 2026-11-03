@@ -2744,7 +2744,7 @@ The `session` setting says which conversation a plain send continues:
 | `shared` | continues one conversation of this agent in this service |
 
 - Conversations are always scoped by the service and the agent, so two services, or two agents of one service, never share one.
-- `per_claim` is valid only where every service that sends to the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `per_claim` (§18.1).
+- `per_claim` is valid only where every service that sends to the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `per_claim` (§18.1). Opening a session with the agent, as in `claude.session_open(coder)`, is not a use either rule counts, since a send to the session continues the session's own conversation. A plain send to the agent, or the agent passed to a proc, still is.
 
 **Session values.** Code that picks which sends share a conversation opens one, with its kind's package's `session_open`:
 

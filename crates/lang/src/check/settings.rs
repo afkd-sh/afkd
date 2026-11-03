@@ -1364,8 +1364,9 @@ impl<'a> Checker<'a> {
 
     /// §9.4, §13.8, §18.1: an agent whose `session` is `per_claim`, used by code a
     /// script's `main` or a slot of a service whose trigger claims nothing reaches,
-    /// directly or through other procs. Each is reported once, noting the script's `main`
-    /// first, then the first such service.
+    /// directly or through other procs. A name passed as a compiled-in kind's
+    /// `session_open` agent is no use (§7.5). Each is reported once, noting the script's
+    /// `main` first, then the first such service.
     pub(super) fn reach(&mut self) {
         let mut graph: HashMap<Owner, Vec<Node>> = HashMap::new();
         for (from, to) in &self.calls {
@@ -1403,7 +1404,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            for (owner, agent) in &self.agent_refs {
+            for (owner, agent, _) in &self.agent_refs {
                 if !owners.contains(owner) {
                     continue;
                 }

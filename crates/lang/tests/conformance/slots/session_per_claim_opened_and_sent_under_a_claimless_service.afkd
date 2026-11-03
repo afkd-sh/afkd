@@ -1,0 +1,17 @@
+// case: fail
+// spec: 9.4, 9.5, 12.6
+// Opening a session is no use of the agent, but a plain send in the same slot still is.
+import "core"; import "service:daily"; import "vendor:claude"
+
+groomer :: agent(claude) {
+  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afkd:10), and service(daily) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
+}
+
+nightly :: service(daily) {
+  at [ "09:00" ]
+  on_run proc(run: core.Run) {
+    chat := claude.session_open(groomer)
+    _ = chat <- "groom the board — 日本"
+    _ = groomer <- "and once more, plainly"
+  }
+}

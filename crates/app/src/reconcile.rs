@@ -101,7 +101,12 @@ impl EffectiveDef {
 #[derive(Default)]
 pub(crate) struct ReachableRefs {
     workflows: Vec<String>,
+    /// Each agent named, a compiled-in kind's `session_open` agent too.
     pub(crate) agents: Vec<String>,
+    /// Each agent named other than as a compiled-in kind's `session_open` agent: the uses
+    /// its `session` setting governs, since a send to a session continues that session
+    /// (§7.5).
+    pub(crate) used_agents: Vec<String>,
     pub(crate) sandboxes: Vec<String>,
 }
 
@@ -358,7 +363,14 @@ fn expr_refs<'a>(
         }
         ir::Expr::Call { callee, args } => {
             callee_refs(callee, config, refs, seen_workflows);
-            for ir::Arg { name: _, value } in args {
+            let rest = match opened_agent(callee, args) {
+                Some(identity) => {
+                    push_unique(&mut refs.agents, identity);
+                    &args[1..]
+                }
+                None => args,
+            };
+            for ir::Arg { name: _, value } in rest {
                 expr_refs(value, config, refs, seen_workflows);
             }
         }
@@ -476,12 +488,35 @@ fn value_refs<'a>(
     }
 }
 
+/// The agent a compiled-in kind's `session_open` opens a session with, when its first
+/// argument, the positional `agent`, is the agent's own name: a value that only holds the
+/// agent, such as a local or a proc's return, is walked as any other.
+fn opened_agent<'a>(callee: &ir::Callee, args: &'a [ir::Arg]) -> Option<&'a str> {
+    let ir::Callee::Std {
+        ns: Some("claude" | "codex"),
+        name: "session_open",
+    } = callee
+    else {
+        return None;
+    };
+    match args.first().map(|a| &a.value) {
+        Some(ir::Expr::Def(ir::DefRef {
+            kind: DefKind::Agent,
+            identity,
+        })) => Some(identity),
+        _ => None,
+    }
+}
+
 /// Records a definition named in code. A queue or service reference is daemon control, which
 /// no effective def closes over.
 fn def_ref(def: &ir::DefRef, refs: &mut ReachableRefs) {
     let ir::DefRef { kind, identity } = def;
     match kind {
-        DefKind::Agent => push_unique(&mut refs.agents, identity),
+        DefKind::Agent => {
+            push_unique(&mut refs.agents, identity);
+            push_unique(&mut refs.used_agents, identity);
+        }
         DefKind::Sandbox => push_unique(&mut refs.sandboxes, identity),
         DefKind::Queue | DefKind::Service => {}
     }
@@ -691,6 +726,47 @@ mod tests {
             .map(|(name, cmd)| service(name, "", cmd))
             .collect();
         program(&defs)
+    }
+
+    /// §7.5: an agent named only as a compiled-in kind's `session_open` agent is reached, so
+    /// the drift snapshot still closes over its definition, but is no use its `session`
+    /// setting governs. A plain send is one, and so is the agent
+    /// passed to a proc, beside the open or inside its argument.
+    #[test]
+    fn an_agent_only_opened_a_session_with_is_reached_but_not_used() {
+        let config = load_src(&format!(
+            "{}; import \"vendor:claude\"\n\n\
+             opened :: agent(claude) {{ model \"haiku\" }}\n\
+             sent :: agent(claude) {{ model \"haiku\" }}\n\
+             passed :: agent(claude) {{ model \"haiku\" }}\n\
+             picked :: agent(claude) {{ model \"haiku\" }}\n\n\
+             relay :: proc(a: claude.Agent) {{\n  _ = a <- \"relay «this» — 日本\"\n}}\n\n\
+             pick :: proc(a: claude.Agent) -> claude.Agent {{\n  return a\n}}\n\n\
+             nightly :: service(interval) {{\n  every 1h\n  \
+             on_run proc(run: core.Run) {{\n    \
+             o := claude.session_open(opened)\n    _ = o <- \"hi\"\n    \
+             k := claude.session_open(opened, \"board ✓\")\n    _ = k <- \"hi\"\n    \
+             s := claude.session_open(sent)\n    _ = s <- \"in the session\"\n    \
+             _ = sent <- \"then plainly\"\n    \
+             relay(passed)\n    \
+             p := claude.session_open(pick(picked))\n    _ = p <- \"picked\"\n  }}\n}}\n",
+            crate::testconfig::kind_imports("interval")
+        ));
+        let service = &config.services[0];
+        let mut refs = ReachableRefs::default();
+        let mut seen_workflows: Vec<&str> = Vec::new();
+        for body in service.bodies() {
+            collect_reachable_refs(body, &config, &mut refs, &mut seen_workflows);
+        }
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        assert_eq!(sorted(refs.agents), ["opened", "passed", "picked", "sent"]);
+        assert_eq!(sorted(refs.used_agents), ["passed", "picked", "sent"]);
+        let def = effective_def(&config, service);
+        let agents: Vec<&str> = def.agents.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(agents, ["opened", "passed", "picked", "sent"]);
     }
 
     // --- ADR-0028 cold reload: pure reconcile + effective-def drift ------------

@@ -268,8 +268,8 @@ struct Checker<'a> {
     /// `default`, by file and span: the parameter's name and its default as a config
     /// writes it, for the hint that a plugin exposes no values.
     defaulted_reads: HashMap<(FileId, Span), (String, String)>,
-    /// Each agent a slot or proc names.
-    agent_refs: Vec<(Owner, DeclKey)>,
+    /// Each agent a slot or proc names, and where the name is read.
+    agent_refs: Vec<(Owner, DeclKey, Span)>,
     /// Each agent whose `session` is `per_claim`: where that word is, and the
     /// `session_open` its kind's package has.
     agent_per_claim: HashMap<DeclKey, PerClaim>,
@@ -1372,7 +1372,7 @@ impl<'a> Checker<'a> {
     fn decl_value(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, span: Span) -> Type {
         if let (Some(owner), DeclValue::Def(def)) = (Self::owner(sc), &decl.value) {
             if def.kind == DefKind::Agent {
-                self.agent_refs.push((owner, key(decl)));
+                self.agent_refs.push((owner, key(decl), span));
             }
         }
         if self.program.script
@@ -5884,6 +5884,14 @@ impl<'a> Checker<'a> {
                             ),
                         );
                     }
+                }
+            }
+            (Some(_), stdlib::SESSION_OPEN) => {
+                // A send to the opened session continues that session, which the agent's
+                // `session` setting does not govern (§7.5): opening it is no use of the agent.
+                if let (Some(agent), Some(owner)) = (arg("agent"), Self::owner(sc)) {
+                    let span = strip_parens(&agent.value).span;
+                    self.agent_refs.retain(|&(o, _, s)| (o, s) != (owner, span));
                 }
             }
             (Some("re"), _) => {

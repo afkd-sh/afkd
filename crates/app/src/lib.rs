@@ -580,8 +580,9 @@ fn build_trigger(
 
 /// The keyless-gate join: one `path:line` fault per `@{run:thread}` in a worker
 /// setting of an agent a claim-less `service` can run, since it names a unit the service
-/// does not have. The reachable agents come from [`crate::reconcile::effective_def`]'s walk
-/// and the reference from [`run_ref::mentions_pre_run`], never a raw string scan.
+/// does not have. The reachable agents come from [`crate::reconcile::effective_def`]'s walk,
+/// less those only opened a session with (§7.5), and the reference from
+/// [`run_ref::mentions_pre_run`], never a raw string scan.
 fn claim_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<ConfigError> {
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
@@ -589,7 +590,7 @@ fn claim_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<Confi
         collect_reachable_refs(body, config, &mut refs, &mut seen_workflows);
     }
     let mut errors = Vec::new();
-    for name in &refs.agents {
+    for name in &refs.used_agents {
         let Some(agent) = config.agents.iter().find(|a| &a.name == name) else {
             continue;
         };
@@ -4685,5 +4686,26 @@ role = "worker"
         assert!(text.contains("the `daily` trigger claims none"), "{text}");
         assert!(text.contains("drop `session per_claim`"), "{text}");
         assert!(!text.contains("run:thread"), "{text}");
+    }
+
+    /// §7.5: a send to a session continues that session, so a claim-less service that only
+    /// opens sessions with a `per_claim` agent, bare and parenthesised, keyed and not,
+    /// builds: the keyless gate counts no `@{run:thread}` it never resolves.
+    #[test]
+    fn a_claimless_service_that_only_opens_a_per_claim_agents_session_validates() {
+        let src = format!(
+            "{}; import \"vendor:claude\"\n\n\
+             groomer :: agent(claude) {{\n  session per_claim\n}}\n\n\
+             nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
+             on_run proc(run: core.Run) {{\n    \
+             chat := claude.session_open(groomer)\n    \
+             _ = chat <- \"groom the board — 日本\"\n    \
+             keyed := claude.session_open((groomer), \"nightly «board»\")\n    \
+             _ = keyed <- \"again\\nover two lines\"\n  }}\n}}\n",
+            testconfig::kind_imports("daily")
+        );
+        let (_dir, entry) = write_tree(&[("daemon.afkd", src)]);
+        let report = validate_report(&entry, &ProviderRegistry::builtin());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
 }
