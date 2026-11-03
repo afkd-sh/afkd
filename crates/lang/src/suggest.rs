@@ -1,9 +1,10 @@
 //! "Did you mean …?" for unknown names: the crate's one suggestion helper, which the
 //! root re-exports as `nearest_keyword` for the wiring layer's kinds, keys and names.
 //!
-//! v2 names have no `::` segments, so the distance is the flat Levenshtein one, with
-//! one rule in front of it: a candidate that differs only in case wins outright, since
-//! §2.4 makes `repo` for `REPO` the likeliest slip of all.
+//! v2 names have no `::` segments, so the distance is the flat optimal string alignment
+//! one, Levenshtein's with a swap of two adjacent characters as one edit, since `ko` for
+//! `ok` is as common a slip as any. One rule goes in front of it: a candidate that differs
+//! only in case wins outright, since §2.4 makes `repo` for `REPO` the likeliest slip of all.
 //!
 //! Beside it sit the habits other languages leave: `null` and `None`, `True` and `yes`,
 //! each with the hint naming its v2 form, and the short quote of source a hint echoes.
@@ -12,9 +13,9 @@
 const MAX_DISTANCE: usize = 2;
 
 /// The candidate closest to `input`: one equal to it ignoring case, else the nearest
-/// by Levenshtein distance when that distance is at most two and less than the
-/// input's length, so a short input needs a tight match. Ties go to the earliest
-/// candidate.
+/// by [`osa_distance`], where swapping two adjacent characters is one edit, when that
+/// distance is at most two and less than the input's length, so a short input needs a
+/// tight match. Ties go to the earliest candidate.
 #[must_use]
 pub fn nearest<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
     if input.is_empty() {
@@ -29,7 +30,7 @@ pub fn nearest<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
     let limit = MAX_DISTANCE.min(input.chars().count().saturating_sub(1));
     candidates
         .iter()
-        .map(|candidate| (*candidate, levenshtein(input, candidate)))
+        .map(|candidate| (*candidate, osa_distance(input, candidate)))
         .filter(|&(_, distance)| distance <= limit)
         .min_by_key(|&(_, distance)| distance)
         .map(|(candidate, _)| candidate)
@@ -80,19 +81,26 @@ pub(crate) fn snippet(text: &str) -> String {
     }
 }
 
-/// The Levenshtein edit distance between `a` and `b` over `char`s, with a rolling
-/// two-row table.
-fn levenshtein(a: &str, b: &str) -> usize {
+/// The optimal string alignment distance between `a` and `b` over `char`s: Levenshtein's
+/// insert, delete and substitute, plus swapping two adjacent characters, each one edit, with
+/// no substring edited twice. A rolling three-row table.
+fn osa_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
+    let mut prev2: Vec<usize> = vec![0; b.len() + 1];
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut curr: Vec<usize> = vec![0; b.len() + 1];
-    for (i, ca) in a.iter().enumerate() {
+    for (i, &ca) in a.iter().enumerate() {
         curr[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
+        for (j, &cb) in b.iter().enumerate() {
             let cost = usize::from(ca != cb);
             curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+            // Take the swap of this pair and the one before it as a single edit.
+            if i > 0 && j > 0 && ca == b[j - 1] && a[i - 1] == cb {
+                curr[j + 1] = curr[j + 1].min(prev2[j - 1] + 1);
+            }
         }
+        std::mem::swap(&mut prev2, &mut prev);
         std::mem::swap(&mut prev, &mut curr);
     }
     prev[b.len()]
@@ -105,10 +113,22 @@ mod tests {
     const NAMES: &[&str] = &["builder", "critic", "REPO", "gate"];
 
     #[test]
-    fn levenshtein_counts_chars() {
-        assert_eq!(levenshtein("", ""), 0);
-        assert_eq!(levenshtein("buidler", "builder"), 2);
-        assert_eq!(levenshtein("café", "cafe"), 1);
+    fn distance_counts_chars() {
+        assert_eq!(osa_distance("", ""), 0);
+        assert_eq!(osa_distance("buidler", "builder"), 1);
+        assert_eq!(osa_distance("café", "cafe"), 1);
+    }
+
+    #[test]
+    fn a_swap_of_two_adjacent_letters_is_one_edit() {
+        assert_eq!(osa_distance("ko", "ok"), 1);
+        assert_eq!(osa_distance("ture", "true"), 1);
+        assert_eq!(osa_distance("éa", "aé"), 1);
+        // No substring is edited twice, so this is not the unrestricted distance of two.
+        assert_eq!(osa_distance("ca", "abc"), 3);
+        assert_eq!(nearest("di", &["id"]), Some("id"));
+        assert_eq!(nearest("ture", &["core", "true"]), Some("true"));
+        assert_eq!(nearest("mgs", &["msg"]), Some("msg"));
     }
 
     #[test]
