@@ -42,7 +42,7 @@ use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
     builtin_field, failure_field, kind_text, reply_field, show_types, with_article as a,
     worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcSig, ReplyField, SigParam,
-    Signature, Type, AGENT_TYPES, CORE_REPLY, REPLY_FIELDS,
+    Signature, Type, AGENT_TYPES, CORE_REPLY, INTERPOLATES_HINT, REPLY_FIELDS,
 };
 
 pub(crate) use settings::{find_kind, FoundKind};
@@ -3372,7 +3372,7 @@ impl<'a> Checker<'a> {
                                 "{x} may be nil: #{{{x} ?? \"…\"}}, or check it first: if {x} != nil {{ … }}"
                             )
                         }
-                        _ => "#{…} takes a string, int, duration or bool".to_owned(),
+                        _ => INTERPOLATES_HINT.to_owned(),
                     };
                     self.push(
                         sc.file,

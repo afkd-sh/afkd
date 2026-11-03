@@ -20,7 +20,7 @@ staging :: Target {
 
 ship :: proc(t: Target) {
   if t == staging { // error: Target values cannot be compared // hint: compare their fields one by one
-    // error-next: cannot interpolate a Target // hint: #{…} takes a string, int, duration or bool
+    // error-next: cannot interpolate a Target // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
     $ echo #{t}
   }
   if contains([ staging ], t) { // error: Target values cannot be compared // hint: compare their fields one by one

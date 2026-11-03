@@ -365,6 +365,11 @@ impl Type {
     }
 }
 
+/// The hint on a value that does not interpolate: the types [`Type::interpolates`] takes, in
+/// the words of §2.6. The checker and the settings check of a settings file share it.
+pub(crate) const INTERPOLATES_HINT: &str =
+    "#{…} takes a string, int, float, duration, bool, time.Time or enum value";
+
 /// A proc type's signature (§8.1): its parameters, named as written, and its return
 /// types. Two are equal when their types are; the names never count.
 #[derive(Debug, Clone)]

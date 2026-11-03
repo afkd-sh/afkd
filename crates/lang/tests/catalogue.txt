@@ -1387,7 +1387,7 @@ daemon.afkd:4:46: error: unknown name "top"
 daemon.afkd:2:12: error: cannot interpolate a list[string]
   $ echo #{xs}
            ^^
-  hint: #{…} takes a string, int, duration or bool
+  hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
 == check/empty_literal ==
 daemon.afkd:2:9: error: cannot infer the item type of an empty list
   xs := [ ]
@@ -2136,7 +2136,7 @@ top.afkd:3:10: error: quit takes a list of chords
 top.afkd:1:13: error: cannot interpolate a list[int]
 endpoint "#{[ 1 ]}:8788"
             ^^^^^
-  hint: #{…} takes a string, int, duration or bool
+  hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
 == top/env_default ==
 top.afkd:1:38: error: expected string, found int
 password env.get("AFKD_PASSWORD") ?? 3

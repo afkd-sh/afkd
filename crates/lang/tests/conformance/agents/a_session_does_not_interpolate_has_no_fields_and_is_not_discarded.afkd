@@ -9,7 +9,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 site :: service(manual) {
   on_run proc(run: core.Run) {
     chat := claude.session_open(coder)
-    // error-next: cannot interpolate a claude.Session // hint: #{…} takes a string, int, duration or bool
+    // error-next: cannot interpolate a claude.Session // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
     $ echo "#{chat}"
     // error-next: claude.Session has no field "value" // hint: a field is read off a struct, a handle, a map or an afkd value
     $ echo "#{chat.value}"

@@ -441,7 +441,7 @@ The last line prints `0.75 2h`.
 - `` unexpected `<token>` in interpolation ``. Hint: `an interpolation holds one expression`.
 - `unterminated interpolation`. Hint: ``close it with `}` on the same line; `##{` writes a literal `#{` ``.
 - `` a backtick string cannot appear inside `#{...}` ``. Hint: `bind the text to a local first, then interpolate the local`.
-- `cannot interpolate a <type>`. For a list, a map or a `core.Process_Result` the hint is `#{…} takes a string, int, duration or bool`. For a struct, a handle or an error it is `interpolate one of its fields: #{<name>.<field>}`, for a `T?` it is `<name> may be nil: #{<name> ?? "…"}, or check it first: if <name> != nil { … }`, and for a proc value it is `a proc value is code, not text: interpolate a name kept beside it`.
+- `cannot interpolate a <type>`. For a list, a map or a `core.Process_Result` the hint is `#{…} takes a string, int, float, duration, bool, time.Time or enum value`. For a struct, a handle or an error it is `interpolate one of its fields: #{<name>.<field>}`, for a `T?` it is `<name> may be nil: #{<name> ?? "…"}, or check it first: if <name> != nil { … }`, and for a proc value it is `a proc value is code, not text: interpolate a name kept beside it`.
 
 ## 2. Types
 
@@ -2202,7 +2202,7 @@ deploy :: service(manual) {
 - `cannot assign to instance "<name>"`, and `cannot assign to a field of t, an instance of Target`. Hint: `an instance is fixed at load; copy the field into a local with :=`.
 - `"on_done" is a slot of Target, called rather than read`. Hint: `call it: t.on_done(…)`.
 - `Target values cannot be compared`. Hint: `compare their fields one by one`.
-- `cannot interpolate a Target`. Hint: `#{…} takes a string, int, duration or bool`.
+- `cannot interpolate a Target`. Hint: `#{…} takes a string, int, float, duration, bool, time.Time or enum value`.
 - `instance "staging" is not callable`, with the note `only procs, prelude functions, std functions and plugin actions are called`. Hint: `call one of its slots: staging.<slot>(…)`. A schema called is `schema "Target" is not callable`, hint `fill it in at the top level: name :: Target { … }`.
 - `recursive call: deploy -> staging::on_done -> deploy` (§6.3).
 
@@ -2787,7 +2787,7 @@ review :: proc(chat: claude.Session) {
 - `expected string?, found int`, with the note `parameter key of claude.session_open takes a string?`.
 - `plugin echoer has no sessions`, with the note `its worker kind echoer declares no session support`. Hint: `send to the agent itself: <agent> <- prompt, which its session setting governs`.
 - `claude.session_open is a function`. Hint: `call it: claude.session_open(…)`.
-- `cannot interpolate a claude.Session`. Hint: `#{…} takes a string, int, duration or bool`.
+- `cannot interpolate a claude.Session`. Hint: `#{…} takes a string, int, float, duration, bool, time.Time or enum value`.
 - Warning: `the claude.Session that claude.session_open returns is never used`. Hint: `use it, as in a condition or an assignment, or drop it with _ = claude.session_open(…)`.
 - Fails the run: `claude.session_open: the key is empty`.
 
@@ -4465,7 +4465,7 @@ main :: proc(args: list[string]) {
 - `expected string, found int`, with the note `parameter pattern of fs.glob takes a string`, for `fs.glob(3)`. Hint: `write "3"`.
 - `fs.Stat has no field "<field>"`. Hint: `its fields are size, modified, is_file, is_dir and is_link`.
 - `cannot read .size of an fs.Stat?, which may be nil`, for `stat.size` read before the `nil` check. Hint: `stat may be nil: check it first with if stat != nil { … stat.size … }, or give a fallback: (stat ?? …).size`.
-- `cannot interpolate an fs.Stat`. Hint: `#{…} takes a string, int, duration or bool`.
+- `cannot interpolate an fs.Stat`. Hint: `#{…} takes a string, int, float, duration, bool, time.Time or enum value`.
 - `a core.Scope is valid only directly after with`, for `fs.temp_dir()` or `fs.lock(…)` outside a `with`. Hint: `enter it: with fs.temp_dir() { … }`.
 - `fs.read_file is a function`. Hint: `call it: fs.read_file(…)`.
 - `std namespace fs is not a value`. Hint: `name one of its members, as in fs.<name>`.

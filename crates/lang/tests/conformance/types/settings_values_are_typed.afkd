@@ -13,7 +13,7 @@ reviewer :: agent(claude) {
 
 nightly :: service(monthly) {
   day      [ 1, 15, last ]; at [ "02:30" ]
-  work_dir "/srv/#{REPOS}" // error: cannot interpolate a list[string] // hint: #{…} takes a string, int, duration or bool
+  work_dir "/srv/#{REPOS}" // error: cannot interpolate a list[string] // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
   env { }
   on_run proc(run: core.Run) {
     $ echo nightly

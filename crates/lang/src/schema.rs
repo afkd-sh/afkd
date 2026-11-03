@@ -18,7 +18,7 @@ use crate::package::SettingsFile;
 use crate::stdlib;
 use crate::suggest::{boolean_spelling, nearest, null_word, snippet, NO_NULL};
 use crate::triggers::{DAY_CLASS_TOKENS, EVENT_TOKENS, ORDINAL_TOKENS, WEEKDAY_TOKENS};
-use crate::types::{with_article, Type};
+use crate::types::{with_article, Type, INTERPOLATES_HINT};
 
 /// The widest `icon`, in display cells (§12.1).
 pub const MAX_ICON_WIDTH: usize = 8;
@@ -1804,7 +1804,7 @@ impl FileCx<'_> {
                                     inner.span,
                                     format!("cannot interpolate {}", with_article(&ty)),
                                 )
-                                .hint("#{…} takes a string, int, duration or bool"),
+                                .hint(INTERPOLATES_HINT),
                             );
                         }
                     }
