@@ -1,6 +1,7 @@
 // case: fail
 // spec: 2.5, 3.5, 7.2
 // One case-only slip and one two-edit typo per source: a local, the package's top
-// level, an imported package, an imported plugin, std, the prelude, and an installed
-// plugin the file does not import, which the hint says to import.
+// level, an imported package, an imported plugin, a std package the file does not
+// import, the prelude, and an installed plugin the file does not import. The hint says
+// to import either unimported one.
 import "apps"

@@ -11,7 +11,7 @@ check_all :: proc() {
   $ echo #{SHARED} #{sahred}
   // error-next: unknown name "Kanban" // hint: did you mean "kanban"? // error-next: unknown name "kanbna" // hint: did you mean "kanban"?
   $ echo #{Kanban} #{kanbna}
-  // error-next: unknown name "Git" // hint: did you mean "git"? // error-next: unknown name "gti" // hint: did you mean "git"?
+  // error-next: unknown name "Git" // hint: did you mean "git"? add import "core:git" // error-next: unknown name "gti" // hint: did you mean "git"? add import "core:git"
   $ echo #{Git} #{gti}
   // error-next: unknown name "LEN" // hint: did you mean "len"? // error-next: unknown name "lenn" // hint: did you mean "len"?
   $ echo #{LEN} #{lenn}

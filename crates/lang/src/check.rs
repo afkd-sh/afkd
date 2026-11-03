@@ -32,7 +32,7 @@ use crate::re::{self, PatternErrorKind, SyntaxFault};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, reads, slot_identity, std_member_hint,
-    str_twin_hint, type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, PRELUDE,
+    str_twin_hint, type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
@@ -801,15 +801,19 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The nearest name visible in `sc` to `name`, which names nothing, as a hint: a
-    /// local, a name of the file's package, an import, a std namespace or a prelude
-    /// function (§18.1).
+    /// The nearest name visible in `sc` to `name`, which names nothing, as a hint: the
+    /// literal `true` or `false`, a local, a name of the file's package, an import, a std
+    /// namespace, with the import an unimported one needs, or a prelude function (§18.1).
     fn near_name(&self, sc: &Scope<'a>, name: &str) -> Option<String> {
-        let mut candidates: Vec<(&str, Origin<'_>)> = sc
-            .frames
-            .iter()
-            .map(|local| (local.name, Origin::At(self.at(sc.file, local.span))))
+        let mut candidates: Vec<(&str, Origin<'_>)> = LITERALS
+            .into_iter()
+            .map(|literal| (literal, Origin::Visible))
             .collect();
+        candidates.extend(
+            sc.frames
+                .iter()
+                .map(|local| (local.name, Origin::At(self.at(sc.file, local.span)))),
+        );
         let resolved = self.resolved;
         if let Some(package) = self
             .file_pkg(sc.file)
@@ -828,7 +832,7 @@ impl<'a> Checker<'a> {
                     .std
                     .value_names()
                     .into_iter()
-                    .map(|n| (n, Origin::Visible)),
+                    .map(|(n, import)| (n, Origin::of_std(import))),
             );
         }
         candidates.extend(PRELUDE.iter().map(|n| (*n, Origin::Visible)));

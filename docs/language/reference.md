@@ -208,7 +208,7 @@ _ = $ ./notify.sh #{notes}
 
 - `` invalid identifier `<text>` ``. Hint: ``an identifier is ASCII letters, digits and `_` ``.
 - `"<name>" and "<name>" differ only in case`, with a note at the earlier one. Hint: `names are case-sensitive but must not differ only in case; rename one`.
-- `unknown name "<name>"`. Its hint names the nearest visible name and where it is declared, as in `did you mean "verdict" (daemon.afkd:5)?`. A name that an installed plugin the file does not import would bind gets `did you mean "inbox"? add import "@local/inbox"`.
+- `unknown name "<name>"`. Its hint names the nearest visible name and where it is declared, as in `did you mean "verdict" (daemon.afkd:5)?`. The literals `true` and `false` are candidates too, so `treu` gets `did you mean "true"?`. A name that an installed plugin or a std package the file does not import would bind gets its import, as in `did you mean "inbox"? add import "@local/inbox"` or `did you mean "str"? add import "core:str"`.
 - `"_" cannot be read`. Hint: `give the value a name to read it`.
 - `"_" discards a value and declares nothing`, at `_ := …` or `_ :: …`. Hint: ``drop the value with `_ = …`, or give it a name``.
 - `a destructuring of only _ keeps nothing`. Hint: ``drop every value with `_ = …` ``.

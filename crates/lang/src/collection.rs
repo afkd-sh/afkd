@@ -410,12 +410,14 @@ impl StdBindings {
     }
 
     /// The names code may read a std namespace by in the file, for a did-you-mean: its
-    /// bound ones, and the unimported namespaces.
-    pub(crate) fn value_names(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = self.names().collect();
+    /// bound ones, and the unimported namespaces, each with the path of the import it
+    /// needs.
+    pub(crate) fn value_names(&self) -> Vec<(&str, Option<&'static str>)> {
+        let mut names: Vec<(&str, Option<&'static str>)> =
+            self.names().map(|name| (name, None)).collect();
         for package in PACKAGES.iter().filter(|p| p.namespace) {
-            if !self.imports(package.path) && !names.contains(&package.binds) {
-                names.push(package.binds);
+            if !self.imports(package.path) && names.iter().all(|(n, _)| *n != package.binds) {
+                names.push((package.binds, Some(package.path)));
             }
         }
         names
@@ -1101,9 +1103,9 @@ mod tests {
             None,
             "imported under another name"
         );
-        assert!(
-            aliased.value_names().contains(&"std_fs") && aliased.value_names().contains(&"git")
-        );
+        let names = aliased.value_names();
+        assert!(names.contains(&("std_fs", None)), "{names:?}");
+        assert!(names.contains(&("git", Some("core:git"))), "{names:?}");
 
         let kinds = bindings(&[
             ("service:daily", "daily"),

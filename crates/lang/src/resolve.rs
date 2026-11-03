@@ -49,6 +49,9 @@ pub(crate) const PRELUDE: [&str; 16] = [
     "fail",
 ];
 
+/// The boolean literals, which a did-you-mean for an unknown name offers (§2.6).
+pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
+
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
 const RESERVED: [&str; 36] = [
@@ -1287,10 +1290,15 @@ impl<'p> Resolver<'p, '_> {
         } else if let Some(hint) = habit_hint(name) {
             diag = diag.hint(hint);
         } else {
-            let mut candidates: Vec<(&str, Origin<'_>)> = locals
-                .iter()
-                .map(|(local, at)| (*local, Origin::At(self.at(file, *at))))
+            let mut candidates: Vec<(&str, Origin<'_>)> = LITERALS
+                .into_iter()
+                .map(|literal| (literal, Origin::Visible))
                 .collect();
+            candidates.extend(
+                locals
+                    .iter()
+                    .map(|(local, at)| (*local, Origin::At(self.at(file, *at)))),
+            );
             candidates.extend(
                 self.tables[pkg]
                     .iter()
@@ -1306,8 +1314,9 @@ impl<'p> Resolver<'p, '_> {
                 .collect();
             imported.sort_unstable();
             candidates.extend(imported.into_iter().map(|n| (n, Origin::Visible)));
-            let std = names.std.value_names();
-            candidates.extend(std.into_iter().chain(PRELUDE).map(|n| (n, Origin::Visible)));
+            let std = names.std.value_names().into_iter();
+            candidates.extend(std.map(|(n, import)| (n, Origin::of_std(import))));
+            candidates.extend(PRELUDE.map(|n| (n, Origin::Visible)));
             for plugin in self.opts.installed {
                 let unimported = plugin.shape != PluginShape::Companion
                     && !installed_imports.contains(plugin.name.as_str());
@@ -2970,13 +2979,20 @@ fn renames_nothing(span: Span, name: &str) -> Diagnostic {
 pub(crate) enum Origin<'a> {
     /// A local or top-level name, declared at this `(path:line)`.
     At(String),
-    /// An import, a std namespace or a prelude function.
+    /// An import, an imported std namespace, a prelude function or a literal.
     Visible,
-    /// The leaf of this installed plugin, which the file does not import.
+    /// The leaf of this installed plugin, or the default name of this std package, which
+    /// the file does not import (`@local/inbox`, `core:str`).
     Unimported(&'a str),
 }
 
 impl Origin<'_> {
+    /// The origin of a std namespace's name, `import` being the path of the import an
+    /// unimported one needs.
+    pub(crate) fn of_std(import: Option<&'static str>) -> Self {
+        import.map_or(Origin::Visible, Origin::Unimported)
+    }
+
     /// The hint suggesting `near`, the candidate from here.
     pub(crate) fn did_you_mean(&self, near: &str) -> String {
         match self {
