@@ -3986,7 +3986,11 @@ impl<'a> Checker<'a> {
             Why::Field { name, of, .. } => {
                 format!("make field {name} of {of} {} to hold nil", a(&optional))
             }
-            _ => format!("only a {optional} holds nil; {} never does", a(expected)),
+            _ => format!(
+                "only {} holds nil; {} never does",
+                a(&optional),
+                a(expected)
+            ),
         };
         self.push(sc.file, diag.hint(hint));
     }
