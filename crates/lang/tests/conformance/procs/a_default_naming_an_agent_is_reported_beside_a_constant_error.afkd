@@ -1,0 +1,10 @@
+// case: fail
+// spec: 8.1, 5.2
+// A default that names an agent is reported in the same pass as a constant that names one.
+import "vendor:claude"
+
+builder :: agent(claude) { model "opus — 作家" }
+
+X :: builder // error: a constant must be known at load: agent "builder" is not
+
+q :: proc(a: claude.Agent = builder) { _ = a <- "hi — こんにちは" } // error: a default is a load-time value // hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body

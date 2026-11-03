@@ -607,6 +607,8 @@ pub(crate) const NEVER_NIL_HINT: &str =
 const EMPTY_HINT: &str =
     "write it where its type is known, such as an argument or an assignment to a typed local";
 
+const DEFAULT_HINT: &str = "use a literal or a constant; compute anything else in the body";
+
 impl<'a> Checker<'a> {
     fn new(program: &'a Program, resolved: &'a Resolved<'a>, opts: &'a CheckOptions<'a>) -> Self {
         let mut checker = Self {
@@ -836,15 +838,15 @@ impl<'a> Checker<'a> {
         Some(origin.did_you_mean(near))
     }
 
-    /// A call or send in a parameter's default (§8.1).
-    fn not_default(&mut self, sc: &Scope<'a>, span: Span) {
+    /// A call, a send or a definition in a parameter's default (§8.1), with `hint`.
+    fn not_default(&mut self, sc: &Scope<'a>, span: Span, hint: impl Into<String>) {
         self.push(
             sc.file,
             Diagnostic::error(
                 span,
                 "a default is a load-time value: literals and constants",
             )
-            .hint("use a literal or a constant; compute anything else in the body"),
+            .hint(hint),
         );
     }
 
@@ -1386,6 +1388,21 @@ impl<'a> Checker<'a> {
             DeclValue::Const(_) => self.const_type(decl),
             // Not known at load, which the evaluator reports.
             DeclValue::Def(_) if sc.site == Site::LoadTime => Type::Unknown,
+            // Not known at load, so no default (§8.1); typed as itself, so nothing else is
+            // reported.
+            DeclValue::Def(def) if sc.site == Site::Default => {
+                let written = self.text(sc.file, span);
+                let kind = def.kind.as_str();
+                self.not_default(
+                    sc,
+                    span,
+                    format!(
+                        "{kind} \"{written}\" is not known at load; drop the default and pass it, \
+                         or name it in the body"
+                    ),
+                );
+                self.def_type(decl, def)
+            }
             DeclValue::Def(def) => self.def_type(decl, def),
             // A proc is known at load, as a definition in scope is (§4.4, §8.1).
             DeclValue::Proc(proc) => self.proc_value(sc, decl, proc, span),
@@ -4640,7 +4657,7 @@ impl<'a> Checker<'a> {
             // looked at.
             Site::LoadTime => return vec![Type::Unknown],
             Site::Default => {
-                self.not_default(sc, expr.span);
+                self.not_default(sc, expr.span, DEFAULT_HINT);
                 return vec![Type::Unknown];
             }
             Site::Code | Site::Setting => {}
@@ -6033,7 +6050,7 @@ impl<'a> Checker<'a> {
             // Not known at load, which the evaluator reports.
             Site::LoadTime => return Type::Unknown,
             Site::Default => {
-                self.not_default(sc, expr.span);
+                self.not_default(sc, expr.span, DEFAULT_HINT);
                 return Type::Unknown;
             }
             Site::Code | Site::Setting => {}

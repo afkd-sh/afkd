@@ -1127,6 +1127,11 @@ daemon.afkd:1:22: error: a default is a load-time value: literals and constants
 stamp :: proc(~at := sh("date")) {
                      ^^^^^^^^^^
   hint: use a literal or a constant; compute anything else in the body
+== check/default_names_a_definition ==
+daemon.afkd:4:31: error: a default is a load-time value: literals and constants
+ask :: proc(a: claude.Agent = builder) {
+                              ^^^^^^^
+  hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
 == check/every_slot_in_one_scope ==
 daemon.afkd:4:1: error: every slot of service "site" runs inside the same sandbox(jail)
 site :: service(manual) {

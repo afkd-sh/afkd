@@ -1362,6 +1362,11 @@ fn cases() -> Vec<Case> {
             "stamp :: proc(~at := sh(\"date\")) {\n}\n",
         ),
         main_case(
+            "check/default_names_a_definition",
+            "a default is a load-time value",
+            "import \"vendor:claude\"\nbuilder :: agent(claude) { model \"opus\" }\n\nask :: proc(a: claude.Agent = builder) {\n  _ = a <- \"日本 — レビュー\"\n}\n",
+        ),
+        main_case(
             "check/every_slot_in_one_scope",
             "runs inside the same",
             "import \"core\"; import \"service:manual\"\njail :: sandbox { network off }\n\nsite :: service(manual) {\n  on_run proc(run: core.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
