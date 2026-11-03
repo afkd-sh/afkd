@@ -165,6 +165,7 @@ mod tests {
             name: "a".into(),
             namespace: String::new(),
             line: 1,
+            file: PathBuf::new(),
             worker_kind: super::super::WORKER_KIND.into(),
             timeout: Duration::from_secs(3600),
             // `skills` is a typed core field (ADR-0017 §3), not a vendor setting:

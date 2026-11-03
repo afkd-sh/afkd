@@ -169,6 +169,9 @@ pub struct Service {
     pub name: String,
     /// Source line of the definition header.
     pub line: usize,
+    /// The source file the service was defined in, named as the load's findings name it, so
+    /// a diagnostic can render `path:line`.
+    pub file: PathBuf,
     /// Working location (`work_dir`); defaults to `.`.
     pub root: PathBuf,
     /// The single trigger that runs this service.
@@ -467,6 +470,9 @@ pub struct Agent {
     pub namespace: String,
     /// Source line of the definition header.
     pub line: usize,
+    /// The source file the agent was defined in, named as the load's findings name it, so a
+    /// diagnostic can render `path:line`.
+    pub file: PathBuf,
     /// Launcher kind; empty when unset, so the core stores no vendor token.
     pub worker_kind: String,
     /// Maximum running time, one hour by default, raced against every worker run.

@@ -666,6 +666,7 @@ impl Lowering {
             name: origin.identity.clone(),
             namespace: namespace(origin),
             line: origin.line,
+            file: origin.file.clone(),
             worker_kind,
             timeout,
             skills,
@@ -687,6 +688,7 @@ impl Lowering {
         let mut lowered = Service {
             name: origin.identity.clone(),
             line: origin.line,
+            file: origin.file.clone(),
             root: PathBuf::from("."),
             trigger: Trigger {
                 kind: kind.clone(),
@@ -1105,5 +1107,43 @@ mod tests {
         assert_eq!(claude_word("dont_ask"), "dontAsk");
         assert_eq!(claude_word("manual"), "manual");
         assert_eq!(claude_word("high"), "high");
+    }
+
+    #[test]
+    fn a_definition_carries_the_file_it_was_declared_in() {
+        let service_src = |name: &str| {
+            format!(
+                "{name} :: service(interval) {{\n  every 1m\n  on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+            )
+        };
+        let root = format!(
+            "import \"core\"; import \"service:interval\"; import \"vendor:claude\"; import \"workers\"\n\n\
+             lead :: agent(claude) {{ model \"opus\" }}\n\n{}",
+            service_src("watch")
+        );
+        let package = format!(
+            "import \"core\"; import \"service:interval\"; import \"vendor:claude\"\n\n\
+             helper :: agent(claude) {{ model \"sonnet\" }}\n\n{}",
+            service_src("batch")
+        );
+        let config = crate::testload::v2(&[
+            ("daemon.afkd", root.as_str()),
+            ("workers/workers.afkd", package.as_str()),
+        ]);
+        let agent_file = |name: &str| {
+            let agent = config.agents.iter().find(|a| a.name == name);
+            agent.unwrap_or_else(|| panic!("agent {name}")).file.clone()
+        };
+        let service_file = |name: &str| {
+            let service = config.services.iter().find(|s| s.name == name);
+            service
+                .unwrap_or_else(|| panic!("service {name}"))
+                .file
+                .clone()
+        };
+        assert!(agent_file("lead").ends_with("daemon.afkd"));
+        assert!(service_file("watch").ends_with("daemon.afkd"));
+        assert!(agent_file("workers.helper").ends_with("workers/workers.afkd"));
+        assert!(service_file("workers.batch").ends_with("workers/workers.afkd"));
     }
 }

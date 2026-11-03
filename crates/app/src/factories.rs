@@ -928,6 +928,7 @@ mod tests {
             name: name.to_owned(),
             namespace: String::new(),
             line,
+            file: PathBuf::new(),
             worker_kind: worker_kind.to_owned(),
             timeout: Duration::from_secs(1),
             skills: Vec::new(),

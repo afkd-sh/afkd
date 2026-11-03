@@ -58,7 +58,7 @@ pub enum ConfigWarning {
         kind: String,
         /// Line of the service's block header, what the operator edits.
         line: usize,
-        /// The source file, empty until stamped at the wiring seam.
+        /// The source file the service was defined in.
         file: PathBuf,
     },
     /// A `keys { … }` binding took a key already bound to a different action. Overriding is
@@ -87,7 +87,7 @@ pub enum ConfigWarning {
         skill: String,
         /// Line of the `agent` header.
         line: usize,
-        /// The source file, empty until stamped at the wiring seam.
+        /// The source file the agent was defined in.
         file: PathBuf,
     },
     /// A warning the language pipeline reports, carried already rendered and displayed as
@@ -124,7 +124,7 @@ impl ConfigWarning {
     }
 
     /// Stamps `source` as this warning's file: a warning built without knowing its path is
-    /// completed at the one wiring seam that owns the root config path.
+    /// completed at the one wiring seam, which stamps the file the warning's line is in.
     #[must_use]
     pub fn with_source_file(mut self, source: PathBuf) -> Self {
         match &mut self {
@@ -579,7 +579,7 @@ mod tests {
     /// namespaced near-miss of the bundled `kanban`): the body names the skill, the agent
     /// it was declared on, and what a namespaced name actually means — a path under a
     /// skills root, not a child of `kanban` — while the `→` names the file to provide.
-    /// Produced with an empty `file` and stamped at the wiring seam, like `UnknownModel`.
+    /// Its `location()` is `:31` until a file is stamped on it.
     #[test]
     fn unbundled_skill_renders_a_namespaced_definition() {
         let unstamped = ConfigWarning::UnbundledSkill {

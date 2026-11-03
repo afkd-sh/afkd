@@ -4,7 +4,8 @@
 //! `none` is no setting's word while `password nil` stays valid, and `daily` and `hourly`
 //! take `day`, with `days` an unknown setting, and a service kind imported from `core` is
 //! one error whose hint is its `service` import. A webhook `secret` shorter than 32 characters
-//! warns once, in text and in JSON, and a 32-character one not at all.
+//! warns once, in text and in JSON, and a 32-character one not at all. An unknown model on
+//! an agent of a package file warns at that file's line.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -592,4 +593,57 @@ fn validate_is_static_and_creates_no_run_artifacts() {
         "`validate` touched the filesystem — it must be config-only"
     );
     assert_eq!(run_logs(dir.path(), "worker"), [] as [PathBuf; 0]);
+}
+
+#[test]
+fn a_package_agents_unknown_model_warns_at_its_own_file() {
+    // The tour with `agents.coder`'s model changed to one afkd does not know: the row names
+    // `agents/agents.afkd`, the file the `model` line is in, not the entry `daemon.afkd`,
+    // whose line of the same number is something else. The files are copied by read and
+    // write, so the copies are fresh, and the line is found, so a tour edit moves it along.
+    let dir = dir_with_config("");
+    let tour = Path::new(EXAMPLES).join("tour");
+    let read = |rel: &str| {
+        std::fs::read_to_string(tour.join(rel)).unwrap_or_else(|e| panic!("read tour/{rel}: {e}"))
+    };
+    let agents = read("agents/agents.afkd");
+    let coder = agents
+        .lines()
+        .position(|l| l.starts_with("coder :: agent("))
+        .expect("the tour declares `coder`");
+    let offset = agents
+        .lines()
+        .skip(coder)
+        .position(|l| l.trim_start().starts_with("model "))
+        .expect("`coder` sets a model");
+    let line = coder + offset + 1;
+    let mut lines: Vec<String> = agents.lines().map(str::to_owned).collect();
+    lines[line - 1] = lines[line - 1].replace("\"sonnet\"", "\"claude-sonnet-5-5\"");
+    let edited = lines.join("\n") + "\n";
+    assert_ne!(edited, agents, "the `coder` model line is rewritten");
+    std::fs::write(dir.path().join("daemon.afkd"), read("daemon.afkd")).expect("write the entry");
+    std::fs::create_dir_all(dir.path().join("agents")).expect("mk the agents package");
+    std::fs::write(dir.path().join("agents/agents.afkd"), edited).expect("write the package");
+
+    let out = run_subcommand_args(dir.path(), &["validate", "daemon.afkd"]);
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "a warning is not a fault:\n{printed}"
+    );
+    assert!(
+        printed.contains(&format!(
+            "⚠ agents/agents.afkd:{line}  Unrecognized model `claude-sonnet-5-5`"
+        )),
+        "the row names the package file:\n{printed}"
+    );
+    assert!(
+        !printed.contains(&format!("daemon.afkd:{line}  Unrecognized")),
+        "the row is not stamped with the entry file:\n{printed}"
+    );
 }

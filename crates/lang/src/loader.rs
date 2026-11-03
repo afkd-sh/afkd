@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::error::ConfigError;
 use crate::keymap::Keymap;
 use crate::lower::{lower, lower_top, LowerError};
-use crate::model::TopSetting;
+use crate::model::{Config, TopSetting};
 use crate::report::{Finding, ImportEdge, LoadOutcome};
 use crate::warning::ConfigWarning;
 use crate::{
@@ -153,7 +153,10 @@ pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
     }
     match crate::build(&program, &resolved, &checked, &check) {
         Ok(ir) => match lower(&ir) {
-            Ok(config) => outcome.config = Some(config),
+            Ok(mut config) => {
+                paths.name_definitions(&mut config);
+                outcome.config = Some(config);
+            }
             Err(errors) => {
                 outcome.errors = errors.iter().map(|e| paths.lower_error(e)).collect();
             }
@@ -268,13 +271,7 @@ impl Paths<'_> {
     /// read. Should its file somehow not be one of the program's, it is read again from
     /// disk.
     fn lower_error(&self, error: &LowerError) -> Finding {
-        let loaded = self
-            .program
-            .packages
-            .values()
-            .flat_map(|package| &package.files)
-            .find(|file| file.path == error.file);
-        let (file, source) = if let Some(loaded) = loaded {
+        let (file, source) = if let Some(loaded) = self.read_from(&error.file) {
             (self.path(loaded.id), self.program.source(loaded.id).clone())
         } else {
             let text = std::fs::read_to_string(&error.file).unwrap_or_default();
@@ -285,6 +282,27 @@ impl Paths<'_> {
             file,
             error: rendered_error(&line_diagnostic(error, &source), &source),
         }
+    }
+
+    /// Names each agent's and service's file in `config` as a finding names it, so a
+    /// diagnostic the wiring raises about one points where the load's own would.
+    fn name_definitions(&self, config: &mut Config) {
+        let agents = config.agents.iter_mut().map(|agent| &mut agent.file);
+        let services = config.services.iter_mut().map(|service| &mut service.file);
+        for file in agents.chain(services) {
+            if let Some(loaded) = self.read_from(file) {
+                *file = self.path(loaded.id);
+            }
+        }
+    }
+
+    /// The file the program read from `path`, if it read one.
+    fn read_from(&self, path: &Path) -> Option<&LoadedFile> {
+        self.program
+            .packages
+            .values()
+            .flat_map(|package| &package.files)
+            .find(|file| file.path == path)
     }
 
     /// The loaded files: `main`'s first, the entry file leading, then the other packages'

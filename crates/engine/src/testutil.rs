@@ -2655,6 +2655,7 @@ pub fn agent(name: &str) -> Agent {
         name: name.to_owned(),
         namespace: String::new(),
         line: 1,
+        file: PathBuf::new(),
         worker_kind: "test-worker".into(),
         timeout: Dur::from_secs(3600),
         skills: Vec::new(),

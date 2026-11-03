@@ -628,6 +628,7 @@ mod tests {
             name: name.into(),
             namespace: String::new(),
             line: 1,
+            file: PathBuf::new(),
             worker_kind: "test-worker".into(),
             timeout: Duration::from_secs(3600),
             skills: Vec::new(),

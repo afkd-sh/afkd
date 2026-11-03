@@ -432,8 +432,9 @@ pub(crate) fn splice_manifest_faults(report: &mut ValidationReport, faults: Vec<
 
 /// Accumulates the wiring-layer faults of an otherwise-clean [`Config`]: the worker router
 /// (first-`Err`), each sandbox policy, and each service's trigger, independently so several
-/// surface together. Also returns the wiring's warnings, stamped here with the root
-/// config path, the one seam that knows it.
+/// surface together. Also returns the wiring's warnings, each stamped here with the file of
+/// the agent or service it names, the one seam that knows it; only a warning that names no
+/// definition takes the root config path.
 fn collect_wiring_errors(
     providers: &ProviderRegistry,
     config: &Config,
@@ -446,13 +447,18 @@ fn collect_wiring_errors(
     let process_groups = ChildProcessGroups::new();
     let roster: Arc<[String]> = service_roster(config).into();
 
-    // The vendor crate left each warning's `file` empty.
+    // The vendor crate left each warning's `file` empty; it names its agent, whose file
+    // holds the line.
     match build_worker_router(providers, &agents, &process_groups) {
-        Ok((_router, _reqs, worker_warnings)) => warnings.extend(
-            worker_warnings
-                .into_iter()
-                .map(|w| w.with_source_file(path.to_path_buf())),
-        ),
+        Ok((_router, _reqs, worker_warnings)) => {
+            warnings.extend(worker_warnings.into_iter().map(|w| {
+                let file = match &w {
+                    ConfigWarning::UnknownModel { agent, .. } => agent_file(config, agent, path),
+                    _ => path,
+                };
+                w.with_source_file(file.to_path_buf())
+            }));
+        }
         Err(e) => errors.push(e),
     }
     if let Err(err) = checked_sandbox_registry(config) {
@@ -486,7 +492,7 @@ fn collect_wiring_errors(
                     built
                         .warnings
                         .into_iter()
-                        .map(|w| w.with_source_file(path.to_path_buf())),
+                        .map(|w| w.with_source_file(service.file.clone())),
                 );
                 // A `@{run:thread}` an agent of a claim-less service could run is a hard
                 // fault: a keyless service has no claim.
@@ -497,17 +503,14 @@ fn collect_wiring_errors(
                 // off `provides_claim` rather than a second kind table. Non-fatal, and named
                 // as authored (`bosse`, not `bosse.0`), the block the operator edits.
                 if service.pool == Some(PoolSpec::Auto) && !built.provides_claim {
-                    warnings.push(
-                        ConfigWarning::AutoInstancesWithoutClaims {
-                            service: instance_base(&service.name)
-                                .unwrap_or(&service.name)
-                                .to_owned(),
-                            kind: service.trigger.kind.clone(),
-                            line: service.line,
-                            file: PathBuf::new(),
-                        }
-                        .with_source_file(path.to_path_buf()),
-                    );
+                    warnings.push(ConfigWarning::AutoInstancesWithoutClaims {
+                        service: instance_base(&service.name)
+                            .unwrap_or(&service.name)
+                            .to_owned(),
+                        kind: service.trigger.kind.clone(),
+                        line: service.line,
+                        file: service.file.clone(),
+                    });
                 }
             }
             Err(e) => errors.push(e),
@@ -516,11 +519,10 @@ fn collect_wiring_errors(
 
     // A declared skill neither the embed nor a plugin carries is a note, not a fault:
     // only `doctor` may stat the roots that could still supply it.
-    warnings.extend(
-        collect_unbundled_skill_warnings(config, &providers.plugins.skill_names())
-            .into_iter()
-            .map(|w| w.with_source_file(path.to_path_buf())),
-    );
+    warnings.extend(collect_unbundled_skill_warnings(
+        config,
+        &providers.plugins.skill_names(),
+    ));
 
     let findings = errors
         .into_iter()
@@ -530,6 +532,15 @@ fn collect_wiring_errors(
         })
         .collect();
     (findings, warnings)
+}
+
+/// The file the agent named `name` was defined in, or `root` when no agent has that name.
+fn agent_file<'a>(config: &'a Config, name: &str, root: &'a Path) -> &'a Path {
+    config
+        .agents
+        .iter()
+        .find(|agent| agent.name == name)
+        .map_or(root, |agent| &agent.file)
 }
 
 /// Builds one service's trigger provider over `ctx`, shared by `validate`'s pass and
@@ -923,10 +934,10 @@ fn is_bundled_skill(name: &str) -> bool {
 }
 
 /// Every declared `skills` name neither the embed nor an installed plugin carries, as
-/// unstamped [`ConfigWarning::UnbundledSkill`] notes: such a name is silently dropped at
-/// run time. A warning, not a fault, since a physical root on the target may supply it and
-/// only `doctor` may stat. Takes no [`FileSystem`](afkd_engine::filesystem::FileSystem), so it
-/// cannot stat.
+/// [`ConfigWarning::UnbundledSkill`] notes at the agent's own file: such a name is silently
+/// dropped at run time. A warning, not a fault, since a physical root on the target may supply
+/// it and only `doctor` may stat. Takes no
+/// [`FileSystem`](afkd_engine::filesystem::FileSystem), so it cannot stat.
 fn collect_unbundled_skill_warnings(
     config: &Config,
     plugin_skills: &[String],
@@ -941,7 +952,7 @@ fn collect_unbundled_skill_warnings(
                 agent: agent.name.clone(),
                 skill: skill.clone(),
                 line: agent.line,
-                file: PathBuf::new(),
+                file: agent.file.clone(),
             };
             // One note per name per definition.
             if !warnings.contains(&warning) {
@@ -1824,7 +1835,7 @@ mod tests {
     use afkd_lang::QueuePriority;
     use std::sync::PoisonError;
 
-    use crate::testconfig::{load_src, load_tree, write_tree};
+    use crate::testconfig::{load_entry, load_src, load_tree, write_tree};
     use std::os::unix::fs::PermissionsExt;
 
     // The bootstrap concern moved to the sibling `bootstrap` module (ADR-0020 §3/§4);
@@ -2233,6 +2244,74 @@ mod tests {
     }
 
     #[test]
+    fn validate_report_stamps_a_package_agents_unknown_model_with_its_file() {
+        // An agent declared in a package file: its `UnknownModel` row names that file, the
+        // one its line is in, not the root `daemon.afkd`, whose line 6 is a comment.
+        let (dir, path) = write_tree(&[
+            (
+                "daemon.afkd",
+                r#"import "core"; import "service:interval"; import "agents"
+
+// The service below sends to the package's agent; nothing on this file's line 6 sets a
+// model, so a row reading `daemon.afkd:6` would point at this comment.
+//
+// — prose with a dash and 漢字, as a real comment has.
+s :: service(interval) {
+  every    1s
+  work_dir "/repo"
+  on_run proc(run: core.Run) {
+    agents.bot <- "x"
+  }
+}
+"#,
+            ),
+            (
+                "agents/agents.afkd",
+                r#"import "vendor:claude"
+
+// The reviewer: a model afkd's list does not carry yet.
+bot :: agent(claude) {
+  timeout 20m
+  model   "opus-4-8"
+}
+"#,
+            ),
+        ]);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
+        assert!(
+            report.errors.is_empty(),
+            "warning-only: {:?}",
+            report.errors
+        );
+        let model_warnings: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, ConfigWarning::UnknownModel { .. }))
+            .collect();
+        let [warning] = &model_warnings[..] else {
+            panic!("exactly one unknown-model warning: {model_warnings:?}");
+        };
+        let ConfigWarning::UnknownModel {
+            agent, file, line, ..
+        } = warning
+        else {
+            unreachable!("filtered to UnknownModel");
+        };
+        let package_file = dir.path().join("agents/agents.afkd");
+        assert_eq!(agent, "agents.bot");
+        assert_eq!(
+            (file, *line),
+            (&package_file, 6),
+            "stamped with the agent's own file"
+        );
+        assert_eq!(
+            warning.location(),
+            format!("{}:6", package_file.display()),
+            "the row renders the package file's path and line"
+        );
+    }
+
+    #[test]
     fn the_run_corpus_lands_under_each_anchor_per_service() {
         // Where each service's run tree goes (ADR-0050 §2/§6b, ADR-0075), on the writer's own
         // composition, against hard-coded paths rather than re-derived through the seams:
@@ -2548,9 +2627,10 @@ mod tests {
         // ADR-0047 `auto`: an `instances auto` pool behind a kind that claims nothing earns a
         // non-fatal warning naming *which* service and *why*, sited at the authored block
         // header (`Service` carries no `instances` line, and the header is what the operator
-        // edits) and stamped with the root config path like every other wiring warning. It
-        // keys on `pool`, not on `instances`: a fixed count expands at load and leaves nothing
-        // behind, so neither it nor a plain service on a timer or a lane earns a word.
+        // edits) and stamped with the service's own file, not the root path the seam is
+        // handed. It keys on `pool`, not on `instances`: a fixed count expands at load and
+        // leaves nothing behind, so neither it nor a plain service on a timer or a lane earns
+        // a word.
         let pool_warnings = |decl: &str, settings: &str| {
             let config = load_src(&format!(
                 "import \"core\"; import \"service:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
@@ -2561,13 +2641,14 @@ mod tests {
                 &config,
                 Path::new("/etc/afkd.conf"),
             );
-            warnings
+            let warnings = warnings
                 .into_iter()
                 .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (config, warnings)
         };
 
-        let warnings = pool_warnings("", "instances auto");
+        let (config, warnings) = pool_warnings("", "instances auto");
         let [warning] = &warnings[..] else {
             panic!("one warning: {warnings:?}");
         };
@@ -2580,12 +2661,25 @@ mod tests {
         else {
             unreachable!("filtered to AutoInstancesWithoutClaims");
         };
+        let bosse = config
+            .services
+            .iter()
+            .find(|s| instance_base(&s.name).unwrap_or(&s.name) == "bosse")
+            .expect("the pool's service is loaded");
         assert_eq!(
-            (service.as_str(), kind.as_str(), *line, file.as_path()),
-            ("bosse", "interval", 5, Path::new("/etc/afkd.conf"))
+            (service.as_str(), kind.as_str(), *line, file),
+            ("bosse", "interval", 5, &bosse.file)
+        );
+        assert!(
+            file.ends_with("daemon.afkd"),
+            "the service's own file: {file:?}"
         );
         assert!(warning.card_body().contains("bosse"));
-        assert!(warning.location().starts_with("/etc/afkd.conf:"));
+        assert!(
+            !warning.location().starts_with("/etc/afkd.conf"),
+            "the root path handed to the seam is not a service's file: {}",
+            warning.location()
+        );
 
         for (decl, settings) in [
             ("", ""),
@@ -2593,10 +2687,112 @@ mod tests {
             ("lane :: queue", "instances 3; queue lane"),
         ] {
             assert!(
-                pool_warnings(decl, settings).is_empty(),
+                pool_warnings(decl, settings).1.is_empty(),
                 "{decl} {settings}"
             );
         }
+    }
+
+    #[test]
+    fn the_pool_warning_names_its_package_file() {
+        // A pool declared in a package file is named at that file and its header line, not
+        // at the root config path the seam is handed.
+        let (dir, entry) = write_tree(&[
+            ("daemon.afkd", "import \"workers\"\n"),
+            (
+                "workers/workers.afkd",
+                r#"import "core"; import "service:interval"
+
+// Röntgen's batch pool — an elastic pool behind a timer, which claims nothing.
+bosse :: service(interval) {
+  every     1m
+  instances auto
+  on_run proc(run: core.Run) {
+    $ true
+  }
+}
+"#,
+            ),
+        ]);
+        let config = load_entry(&entry, &ProviderRegistry::builtin());
+        let (_findings, warnings) =
+            collect_wiring_errors(&ProviderRegistry::builtin(), &config, &entry);
+        let pool: Vec<_> = warnings
+            .iter()
+            .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
+            .collect();
+        let [ConfigWarning::AutoInstancesWithoutClaims {
+            service,
+            file,
+            line,
+            ..
+        }] = &pool[..]
+        else {
+            panic!("one pool warning: {pool:?}");
+        };
+        assert_eq!(service, "workers.bosse");
+        assert_eq!(
+            (file, *line),
+            (&dir.path().join("workers/workers.afkd"), 4),
+            "the service's own file and header line"
+        );
+    }
+
+    #[test]
+    fn an_unbundled_skill_names_its_package_file() {
+        // A skill neither the embed nor a plugin carries, declared on a package agent, is
+        // named at the agent's file and header line, not at the root config path.
+        let (dir, entry) = write_tree(&[
+            (
+                "daemon.afkd",
+                r#"import "core"; import "service:interval"; import "agents"
+
+s :: service(interval) {
+  every 1m
+  on_run proc(run: core.Run) {
+    agents.coder <- "x"
+  }
+}
+"#,
+            ),
+            (
+                "agents/agents.afkd",
+                r#"import "vendor:claude"
+
+// The coder, with a skill only the target's own skill root could supply.
+
+coder :: agent(claude) {
+  timeout 30m
+  skills  "no-such-skill-漢"
+}
+"#,
+            ),
+        ]);
+        let config = load_entry(&entry, &ProviderRegistry::builtin());
+        let (_findings, warnings) =
+            collect_wiring_errors(&ProviderRegistry::builtin(), &config, &entry);
+        let skills: Vec<_> = warnings
+            .iter()
+            .filter(|w| matches!(w, ConfigWarning::UnbundledSkill { .. }))
+            .collect();
+        let [ConfigWarning::UnbundledSkill {
+            agent,
+            skill,
+            file,
+            line,
+        }] = &skills[..]
+        else {
+            panic!("one unbundled-skill warning: {skills:?}");
+        };
+        assert_eq!(
+            (agent.as_str(), skill.as_str()),
+            ("agents.coder", "no-such-skill-漢")
+        );
+        assert_eq!(
+            (file, *line),
+            (&dir.path().join("agents/agents.afkd"), 5),
+            "the agent's own file and header line"
+        );
     }
 
     #[test]
@@ -4461,6 +4657,7 @@ role = "worker"
             name: "reviewer".to_owned(),
             namespace: String::new(),
             line: 2,
+            file: PathBuf::new(),
             worker_kind: "claude".to_owned(),
             timeout: std::time::Duration::from_secs(1),
             skills: Vec::new(),

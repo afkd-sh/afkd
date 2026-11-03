@@ -8,6 +8,7 @@
 //! unclassified new field does not build. [`Service`] and [`Agent`] are written by hand
 //! because they also sort an order-insensitive list.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::model::{Agent, Service};
@@ -67,6 +68,9 @@ impl StripSpans for Service {
         let Self {
             name: _,
             line,
+            // A span too: the same service written in another file of its package is the
+            // same service.
+            file,
             root: _,
             trigger,
             autostart: _,
@@ -95,6 +99,7 @@ impl StripSpans for Service {
             pool: _,
         } = self;
         *line = 0;
+        *file = PathBuf::new();
         *icon = String::new();
         *description = String::new();
         trigger.strip_spans();
@@ -120,6 +125,9 @@ impl StripSpans for Agent {
             // Not a span: a pure function of the kept `name`.
             namespace: _,
             line,
+            // A span too: the same agent written in another file of its package is the same
+            // agent.
+            file,
             worker_kind: _,
             timeout: _,
             skills,
@@ -130,6 +138,7 @@ impl StripSpans for Agent {
             reply: _,
         } = self;
         *line = 0;
+        *file = PathBuf::new();
         // Skill order is not semantic, so it is sorted; duplicates are kept.
         skills.sort();
         settings.strip_spans();
@@ -354,6 +363,7 @@ watch :: service(fswatch) {
 
         let svc = service(&cfg, "svc.0");
         assert_eq!(svc.line, 0);
+        assert_eq!(svc.file, PathBuf::new());
         assert_eq!(svc.trigger.line, 0);
         assert_eq!(svc.trigger.kind, "interval");
         let token = svc.env.iter().find(|b| b.name == "TOKEN").expect("TOKEN");
@@ -366,6 +376,7 @@ watch :: service(fswatch) {
 
         let agent = &cfg.agents[0];
         assert_eq!(agent.line, 0);
+        assert_eq!(agent.file, PathBuf::new());
         assert_eq!(agent.settings.entries()[0].line, 0);
 
         let wf = &cfg.workflows[0];
