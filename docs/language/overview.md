@@ -661,7 +661,7 @@ What a call returns is a type of its own: `sh` returns a `core.Process_Result`, 
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `core.Process_Result` | `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, a `$` command used as a value |
-| `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, and `fs.read_file`'s second value |
+| `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.symlink`, and the second value of `fs.read_file`, `fs.list_dir`, `fs.glob` and `fs.stat` |
 | `daemon.Error?` | `message`, `service` | every `daemon` call |
 | `git.Error?` | `message` | the second value of `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files`, and what the `git` writes return |
 | `time.Error?` | `message` | `time.parse`'s second value |

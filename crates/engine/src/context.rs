@@ -3,7 +3,7 @@
 //! both no-ops by default.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -129,6 +129,10 @@ pub struct RunContext {
     /// `on_run`, and every enclosing `with queue(…)` block's. A block on one of them takes no
     /// second place; a `parallel` branch's context is a clone, so it holds them too.
     pub lanes_held: Vec<String>,
+    /// The files this run holds an `fs.lock` on, each as its path resolved, through every
+    /// enclosing `with fs.lock(…)` block. A block on one of them takes no second lock; a
+    /// `parallel` branch's context is a clone, so it holds them too.
+    pub locks_held: Vec<PathBuf>,
     /// The run's `parallel` branch counter, shared by every clone, so no two branches in one
     /// run share a token.
     pub(crate) branch_seq: Arc<AtomicUsize>,
@@ -163,6 +167,7 @@ impl std::fmt::Debug for RunContext {
             .field("post_run", &self.post_run)
             .field("payload", &self.payload)
             .field("lanes_held", &self.lanes_held)
+            .field("locks_held", &self.locks_held)
             .field("branch_seq", &self.branch_seq)
             .field("session_seq", &self.session_seq)
             .finish()
@@ -198,6 +203,7 @@ impl RunContext {
             post_run: None,
             payload: None,
             lanes_held: Vec::new(),
+            locks_held: Vec::new(),
             branch_seq: Arc::new(AtomicUsize::new(0)),
             session_seq: Arc::new(AtomicUsize::new(0)),
         }
@@ -290,6 +296,24 @@ impl RunContext {
     #[must_use]
     pub fn holds_lane(&self, lane: &str) -> bool {
         self.lanes_held.iter().any(|held| held == lane)
+    }
+
+    /// A copy of this context holding the `fs.lock` on the file `path`, so a
+    /// `with fs.lock(…)` on it inside goes straight through.
+    #[must_use]
+    pub fn with_lock_held(&self, path: &Path) -> Self {
+        let mut locks_held = self.locks_held.clone();
+        locks_held.push(path.to_path_buf());
+        Self {
+            locks_held,
+            ..self.clone()
+        }
+    }
+
+    /// Whether this run already holds the `fs.lock` on the file `path`.
+    #[must_use]
+    pub fn holds_lock(&self, path: &Path) -> bool {
+        self.locks_held.iter().any(|held| held == path)
     }
 
     /// A copy of this context with `id` as the current trace node, the parent of every node

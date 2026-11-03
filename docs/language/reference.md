@@ -806,6 +806,7 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
 | `http.Response` | `status`, `headers`, `body` | `http.get`, `http.post` and `http.request` (§14.17) |
+| `fs.Stat` | `size`, `modified`, `is_file`, `is_dir`, `is_link` | `fs.stat` (§14.3) |
 | `claude.Agent`, `codex.Agent` | none | a reference to an agent of the kind |
 | `claude.Reply` | `value`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (§7.4) |
 | `codex.Reply` | `value`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
@@ -894,7 +895,7 @@ A call that can fail returns its failure as a value: its package's error type, `
 
 | Type | Fields | Returned by |
 | --- | --- | --- |
-| `fs.Error` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, and `fs.read_file` beside its text |
+| `fs.Error` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink`, and `fs.read_file`, `fs.list_dir`, `fs.glob` and `fs.stat` beside their value |
 | `git.Error` | `message` | the `git` reads, beside their value, and the `git` writes alone |
 | `daemon.Error` | `message`, `service` | every `daemon.*` call |
 | `time.Error` | `message` | `time.parse`, beside its time |
@@ -934,7 +935,7 @@ $ echo #{n}
 - `fs.Error? values cannot be compared`. Hint: `an error compares only with nil: err != nil`.
 - `a condition is a bool, found kanban.Error?`. Hint: `compare it with nil: moved != nil`.
 - `cannot interpolate an fs.Error`. Hint: `interpolate one of its fields: #{err.<field>}`. Before the check it is `cannot interpolate an fs.Error?`, hint `err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }`.
-- `unknown type "fs.Eror"`. Hint: `fs's only type is fs.Error`.
+- `unknown type "fs.Eror"`. Hint: `did you mean "fs.Error"?`.
 - `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, hash.Error, re.Error, csv.Error, http.Error, or <plugin>.Error for a plugin's actions`.
 
 ### 2.10 Plugin handle types
@@ -1761,9 +1762,9 @@ with_stmt = 'with' expr block
 `with` runs a block inside a scope: its setup runs before the block, and its teardown after it, always.
 
 - `with` takes exactly one expression of type `core.Scope`, then a block. A `core.Scope` comes only from a withable, and is valid only directly after `with`: a withable as a statement, assigned or passed is an error.
-- The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.4's and §14.5's.
+- The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
 - Teardown runs when the block ends for any reason: success, `return`, `break`, `fail(…)`, a failure of the run, a timeout or a stop.
-- Scopes nest, and an inner scope sees the outer ones: sandboxes meet, env overlays stack with the inner value winning, and the current directory moves into a worktree.
+- Scopes nest, and an inner scope sees the outer ones: sandboxes meet, env overlays stack with the inner value winning, and the current directory moves into a worktree or a temp dir.
 - Everything called inside the block runs in the scope, procs and agent sends included.
 - When every slot of a service is wrapped whole in the same `with sandbox(…)` or `with env.vars(…)`, it is an error: the service's own `sandbox` or `env` setting does that (§10.2). Wrapping only some slots stays legal.
 - When a service's `on_run` is wrapped whole in one `with queue(…)`, it is an error: the service's own `queue` setting puts every run on the lane (§9.2). It stays legal when the service's `queue` names another lane, which holds both lanes for the whole run, and in `on_start` and `on_stop`, which never take the service's lane.
@@ -1795,7 +1796,7 @@ deploy :: service(manual) {
 
 **Errors**
 
-- `with takes a core.Scope, found <type>`. Hint: `with enters a scope, such as sandbox(…), queue(…), git.worktree(…) or env.vars(…)`.
+- `with takes a core.Scope, found <type>`. Hint: `with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)`.
 - `a core.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }`.
 - `` expected `{`, found `,` ``, for two scopes after one `with`: nest them instead.
 - `expected core.Sandbox, found string`, and the like, for a withable's argument of the wrong type.
@@ -1823,7 +1824,7 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a value and an error.** `fs.read_file` gives its text and an `fs.Error?`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files` their value and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and `json.decode` the value it decodes, each with a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, the `re` calls their answer and a `re.Error?`, the `csv` decoders their rows and a `csv.Error?`, and the `http` calls their response and an `http.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
+**Calls that return a value and an error.** `fs.read_file` gives its text, `fs.list_dir` and `fs.glob` their names or paths, and `fs.stat` its `fs.Stat?`, each with an `fs.Error?`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files` their value and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and `json.decode` the value it decodes, each with a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, the `re` calls their answer and a `re.Error?`, the `csv` decoders their rows and a `csv.Error?`, and the `http` calls their response and an `http.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
 
 <!-- validate: steps -->
 ```afkd
@@ -3870,7 +3871,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
 | `import "core"` | `core` | the runtime's types: `core.Run`, `core.Outcome`, `core.Scope`, `core.Service`, `core.Sandbox`, `core.Queue`, `core.Process_Result`, `core.Process_Error`, `core.Error` | §2.8, §2.9 |
-| `import "core:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` | §14.3 |
+| `import "core:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3 |
 | `import "core:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
 | `import "core:env"` | `env` | `env.get`, `env.vars` | §14.5 |
 | `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.get_capacity`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
@@ -4377,11 +4378,33 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 | `fs.make_dir(path: string, ~parents := false) -> fs.Error?` | creates a directory; `parents=true` creates its missing parents and accepts one that exists |
 | `fs.remove_file(path: string, ~force := false) -> fs.Error?` | deletes a file; `force=true` accepts one that is missing |
 | `fs.remove_dir(path: string, ~recursive := false, ~force := false) -> fs.Error?` | deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one that is missing |
+| `fs.list_dir(path: string) -> (list[string], fs.Error?)` | the names in the directory, sorted, and `nil`; or `[]` and why it could not be read |
+| `fs.glob(pattern: string) -> (list[string], fs.Error?)` | the paths `pattern`'s `*`, `?` and `**` match, sorted, and `nil`; or `[]` and why the pattern is wrong |
+| `fs.copy(from: string, to: string) -> fs.Error?` | copies a file, or a directory whole, to `to` |
+| `fs.move(from: string, to: string) -> fs.Error?` | moves a file or a directory to `to` |
+| `fs.append_file(path: string, text: string) -> fs.Error?` | adds `text` at the file's end, creating a missing file |
+| `fs.stat(path: string) -> (fs.Stat?, fs.Error?)` | the entry's size, modified time and kind, and `nil`; or `nil` and why it could not be read |
+| `fs.symlink(target: string, link: string) -> fs.Error?` | makes `link` a symbolic link to `target`, replacing a link already there |
+| `fs.temp_dir() -> core.Scope` | a withable: runs its block in a new directory, removed after it |
+| `fs.lock(path: string) -> core.Scope` | a withable: holds an exclusive lock on the file `path` for its block |
 
 - **`fs.read_file`** always returns two values: destructure it, or drop the error with `_` (§4.13). Its error's `message` is the bare reason: `no such file`, `permission denied`, `is a directory`, `not UTF-8 text`, or the host's own text.
 - **`fs.write_file`** creates the file or replaces its whole content, as UTF-8. It writes a temporary file beside it and renames it over, so a reader never sees half a file and a failed write leaves the old content. It never creates a missing parent: call `fs.make_dir(dir, parents=true)` first. Its error's `message` is `no such directory`, `permission denied`, `is a directory`, or the host's text.
 - **The predicates** answer and cannot fail, so they return a `bool`. One alone as a statement is §4.2's warning.
-- **The others** return `nil`, or an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
+- **`fs.make_dir`, `fs.remove_file` and `fs.remove_dir`** return `nil`, or an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
+- **`fs.list_dir`** gives every name in the directory but `.` and `..`, a hidden one too, sorted byte-wise, as `sort` sorts strings. A link to a directory is listed through. Its error's `message` is `no such directory`, `not a directory`, `permission denied`, `a name in it is not UTF-8`, or the host's text.
+- **`fs.glob`** splits its pattern on `/` and drops empty names. `*` matches any run of characters within one name, and `?` one character. `**`, which must be a whole name, matches zero or more directories, so `docs/**/*.md` finds `docs/a.md` and `docs/日本/b.md`; as the last name it matches every entry beneath. None of the three matches a name that starts with `.` unless the pattern's name starts with one too, so `**` never walks into `.git`. `**` never enters a symlinked directory, so it cannot loop, but a `*` or a literal name follows one. There is no escape and no `[…]`: `[` is an ordinary character.
+- **A glob's paths** are the pattern's literal names as written, joined by `/` to the names matched: relative for a relative pattern, so `./docs/*.md` gives `./docs/a.md`, and absolute for an absolute one. They are sorted byte-wise, with no path twice. A pattern that matches nothing gives `[]` and `nil`. A directory the walk cannot read, and a name that is not UTF-8, are skipped, as a shell skips them. The error, whose `path` is the pattern, is only `the pattern is empty` or `** must be a whole name between separators, as in "docs/**/*.md"`.
+- **`fs.copy`** copies a file with its permission bits, replacing a file at `to`; a link given as `from` is followed. A directory is copied whole to a `to` that must not exist: links inside it are copied as links, and fifos, sockets and devices are skipped. `to` is always the copy itself, never a directory to copy into, as `cp` would guess. A directory copy that fails partway leaves what it copied.
+- **`fs.move`** renames `from` to `to`, a link as the link. Across devices it copies, then removes `from` only once the copy landed. A file at `to` is replaced; a directory at `to` never is. A move onto another name of the same file, a hard link to it, changes nothing, as `rename` does.
+- **A copy's or a move's error** names the side that failed in its `path`: `no such file` for a missing `from`; `no such directory` for a missing parent of `to`, `already exists` for a directory onto anything, `is a directory` for a file onto a directory, and `cannot copy a directory into itself` or `cannot move a directory into itself`, all on `to`. `fs.copy` onto `from` itself, through a link or a hard link too, is `from and to are the same file`, and the file is left whole. `permission denied`, or the host's text, is on whichever side refused.
+- **`fs.append_file`** adds `text` as UTF-8 at the file's end, creating a missing file, as a shell's `>>` does. It never creates a missing parent. Its errors are `fs.write_file`'s.
+- **`fs.stat`** reads the entry itself and does not follow a link. An `fs.Stat` has the fields `size`, an `int` of bytes, `modified`, a `time.Time` in whole seconds, and `is_file`, `is_dir` and `is_link`, `bool`s of which at most one is true: none is for a fifo, a socket or a device. It does not compare and does not interpolate. Beside an error it is `nil`, since there is no entry to describe, and its error is `fs.read_file`'s, `no such file` among them.
+- **`fs.symlink`** writes `target` as given, so a relative target is relative to the link's own directory, as with `ln -s`. A link already at `link` is replaced in one rename, as `ln -sfn` replaces it. Any other entry there is `already exists`. The error's `path` is `link`.
+- **`with fs.temp_dir()`** makes `temp-<n>` under the run's scratch dir, the first `n` free from 1, and moves the current directory into it for the block (§17.3). A sandbox always binds the scratch dir read-write (§8.2). `with` binds no name, so the block reaches the directory as its current one: `path.abs(".")` names it, and a path taken before the `with` needs `path.abs` first. The directory and all in it are removed when the block ends, however it ends. One that cannot be removed is reported as an `[ERR]` line, and the block's outcome stands.
+- **`with fs.lock(path)`** opens the file `path`, creating it and never truncating it, and holds an exclusive `flock` on it for the block. Every process that locks the same file waits for it: another run, another service, another daemon. A lock held elsewhere is tried again every 25ms, and the first miss is reported as a `[lock] wait <path>` line. Waiters are not served in order. A block inside another on the same file, its path resolved, goes straight through, as a held lane does, so a proc that locks can call another that locks the same file. The two must name it alike once joined to the current directory: a block that reaches the file another way, through `..` or a linked directory, waits on its own lock until a stop. Parallel branches that each take the lock still wait for each other. The file is left in place after the block, since removing it would race a waiter that has it open.
+- **The withables return a `core.Scope`, not an error**, so a withable that cannot be set up fails the run at the `with`, its block not run, as `git.worktree` does.
+- **The writes are nodes of the run tree** (§17.7), labelled with the operation and its paths as given: `copy <from> <to>`, `move <from> <to>`, `append_file <path>`, `symlink <target> <link>`. `with fs.temp_dir()` is a node labelled `temp_dir` and the directory it made, and `with fs.lock(…)` one labelled `lock` and its path. `fs.list_dir`, `fs.glob` and `fs.stat` open none.
 
 <!-- validate: steps -->
 ```afkd
@@ -4398,15 +4421,55 @@ if fs.exists("cache") && !fs.is_file("cache") {
 _ = fs.remove_file("#{dir}/stale.lock", force=true)
 ```
 
+A deploy script that packs its pages in a scratch directory and keeps the build under a lock, so two runs never write it at once:
+
+```afkd
+import "core:fs"
+import "core:io"
+import "core:path"
+
+main :: proc(args: list[string]) {
+  site := path.abs("site — 日本")
+  with fs.lock("#{site}.lock") {
+    pages, bad := fs.glob("#{site}/docs/**/*.md")
+    if bad != nil { fail("#{bad.path}: #{bad.message}") }
+    with fs.temp_dir() {
+      for page in pages {
+        copied := fs.copy(page, path.base(page))
+        if copied != nil { fail("cannot copy #{copied.path}: #{copied.message}") }
+      }
+      $ tar -czf pages.tgz *.md
+      _ = fs.make_dir("#{site}/releases", parents=true)
+      moved := fs.move("pages.tgz", "#{site}/releases/pages.tgz")
+      if moved != nil { fail("cannot keep the build: #{moved.message}") }
+    }
+    stat, err := fs.stat("#{site}/releases/pages.tgz")
+    if err != nil { fail(err.message) }
+    if stat != nil { io.println("#{stat.size} bytes at #{stat.modified}") }
+    _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
+    names, _ := fs.list_dir("#{site}/releases")
+    _ = fs.append_file("#{site}/deploy.log", "#{len(names)} releases ✓\n")
+  }
+}
+```
+
 **Errors**
 
-- `fs.read_file returns 2 values, where one value is expected` (§3.7), and `?? cannot read the error fs.read_file returns` (§3.5).
+- `fs.read_file returns 2 values, where one value is expected` (§3.7), and `?? cannot read the error fs.read_file returns` (§3.5). `fs.list_dir`, `fs.glob` and `fs.stat` read the same: `fs.list_dir returns 2 values, where one value is expected`, with the hint `destructure them first, one name per value: names, err := fs.list_dir(…)`, and `?? cannot read the error fs.glob returns`.
 - `fs.read is now fs.read_file`. Hint: `write fs.read_file`.
-- `std namespace fs has no member "<name>"`. Hint: `its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir`, or the nearest.
+- `std namespace fs has no member "<name>"`. Hint: the member it is close to, `did you mean "glob"?` for `fs.globb`, or else `its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock`.
+- `missing argument to of fs.copy`, for `fs.copy(from)`, and `missing argument link of fs.symlink`, for `fs.symlink(target)`.
+- `expected string, found int`, with the note `parameter pattern of fs.glob takes a string`, for `fs.glob(3)`. Hint: `write "3"`.
+- `fs.Stat has no field "<field>"`. Hint: `its fields are size, modified, is_file, is_dir and is_link`.
+- `cannot read .size of an fs.Stat?, which may be nil`, for `stat.size` read before the `nil` check. Hint: `stat may be nil: check it first with if stat != nil { … stat.size … }, or give a fallback: (stat ?? …).size`.
+- `cannot interpolate an fs.Stat`. Hint: `#{…} takes a string, int, duration or bool`.
+- `a core.Scope is valid only directly after with`, for `fs.temp_dir()` or `fs.lock(…)` outside a `with`. Hint: `enter it: with fs.temp_dir() { … }`.
 - `fs.read_file is a function`. Hint: `call it: fs.read_file(…)`.
 - `std namespace fs is not a value`. Hint: `name one of its members, as in fs.<name>`.
 - `unknown name "yes"`, for `parents=yes`, with the note `std functions take no bare enum words`. Hint: `did you mean "true"?`.
 - Warning: `the fs.Error? that fs.make_dir returns is never used` (§4.2).
+- Fails the run: `fs.temp_dir: could not create <dir>: <reason>`, `fs.lock: could not open <path>: <reason>`, and `stopped while waiting on lock <path>`, for a stop that comes while the block waits.
+- Reported, the block's outcome standing: `[ERR] fs.temp_dir: could not remove <dir>: <reason>`, for a temp dir that cannot be removed after its block.
 
 ### 14.4 `git`
 
@@ -5698,9 +5761,9 @@ $ ./summarise.sh "$AFKD_SCRATCH_DIR" "copy ${AFKD_INSTANCE:-0} of ${AFKD_INSTANC
 ### 17.3 The current directory
 
 - Each run starts in its service's `work_dir`, or in afkd's own working directory when the service sets none (§10.2).
-- `with git.worktree(rev)` moves the current directory into the worktree for its block, and back at its teardown (§14.4).
+- `with git.worktree(rev)` moves the current directory into the worktree for its block, and back at its teardown (§14.4). `with fs.temp_dir()` moves it into its new directory the same way (§14.3).
 - Relative paths resolve against the current directory: `sh`'s and `$` lines' commands and `cwd`, every `fs` path, and `git`'s repository. An agent starts in it.
-- A `cd` on a `$` line holds for that line and its continuations only (§4.10). Only `git.worktree` moves the current directory for the code after it.
+- A `cd` on a `$` line holds for that line and its continuations only (§4.10). Only `git.worktree` and `fs.temp_dir` move the current directory for the code inside them.
 
 ### 17.4 The child environment
 
@@ -5790,16 +5853,17 @@ Each run records a tree of what it did, one node per:
 | proc call, schema slot or call through a proc value | the proc's identity: `add`, `lib.tidy`, `staging::on_done` (§6.5) |
 | `$` line, `sh(…)` and every `git` call but `git.worktree` | the command, a list's items shell-quoted where they need it |
 | send | the agent |
-| `fs.write_file`, `fs.make_dir`, `fs.remove_file` and `fs.remove_dir` | the operation and its path: `write_file notes — メモ.md`, `create_dir a/b`, `delete_file missing.txt` |
+| `fs.write_file`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` | the operation and its paths: `write_file notes — メモ.md`, `create_dir a/b`, `delete_file missing.txt`, `copy docs backup`, `symlink releases/v2 current` |
 | `time.sleep` | `sleep` and its duration |
 | `http.get`, `http.post` and `http.request` | the method and the host, then the status once an answer comes: `GET api.acme.example 200` |
 | `daemon.start`, `stop`, `restart` and `run` | `daemon.<verb> <service>`, a deferred one closed at once |
 | `with sandbox(…)` and `with git.worktree(…)` | the sandbox, or the worktree |
+| `with fs.temp_dir()` and `with fs.lock(…)` | `temp_dir` and the directory it made, or `lock` and the path as given |
 | `with queue(…)`, `🚦`, and its wait for a place, `⏳`, opened only when it waits | the lane |
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines, and a request's the size of the body it got back.
-- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 
 ```text

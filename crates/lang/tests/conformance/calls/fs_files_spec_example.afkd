@@ -1,0 +1,29 @@
+// case: check
+// spec: 14.2, 15.2
+import "core:fs"
+import "core:io"
+import "core:path"
+
+main :: proc(args: list[string]) {
+  site := path.abs("site — 日本")
+  with fs.lock("#{site}.lock") {
+    pages, bad := fs.glob("#{site}/docs/**/*.md")
+    if bad != nil { fail("#{bad.path}: #{bad.message}") }
+    with fs.temp_dir() {
+      for page in pages {
+        copied := fs.copy(page, path.base(page))
+        if copied != nil { fail("cannot copy #{copied.path}: #{copied.message}") }
+      }
+      $ tar -czf pages.tgz *.md
+      _ = fs.make_dir("#{site}/releases", parents=true)
+      moved := fs.move("pages.tgz", "#{site}/releases/pages.tgz")
+      if moved != nil { fail("cannot keep the build: #{moved.message}") }
+    }
+    stat, err := fs.stat("#{site}/releases/pages.tgz")
+    if err != nil { fail(err.message) }
+    if stat != nil { io.println("#{stat.size} bytes at #{stat.modified}") }
+    _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
+    names, _ := fs.list_dir("#{site}/releases")
+    _ = fs.append_file("#{site}/deploy.log", "#{len(names)} releases ✓\n")
+  }
+}

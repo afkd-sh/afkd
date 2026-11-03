@@ -71,7 +71,7 @@ const fn vendor(path: &'static str, kind: &'static str) -> StdPackage {
 /// The std collections, `core` first, then `service`, then `vendor`.
 pub const PACKAGES: [StdPackage; 25] = [
     core("core", "core", &crate::types::CORE_TYPES, false),
-    core("core:fs", "fs", &["Error"], true),
+    core("core:fs", "fs", &["Error", "Stat"], true),
     core("core:git", "git", &["Error"], true),
     core("core:env", "env", &[], true),
     core("core:daemon", "daemon", &["Error"], true),
@@ -640,8 +640,9 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
         "service:webhook" => Some(Type::WebhookRequest),
         "core:time" if ty == "Time" => Some(Type::Time),
         "core:http" if ty == "Response" => Some(Type::HttpResponse),
-        // fs, git, daemon, strconv, json, hash, re and csv, whose one type is their error,
-        // and time's and http's error.
+        "core:fs" if ty == "Stat" => Some(Type::FsStat),
+        // git, daemon, strconv, json, hash, re and csv, whose one type is their error, and
+        // fs's, time's and http's error.
         _ => Some(Type::Error(ErrorOf::Std(package.binds))),
     }
 }
@@ -1229,7 +1230,7 @@ mod tests {
         assert_eq!(core.std_type(&["core", "Run"]), StdType::NotStd);
         assert_eq!(
             none.std_type(&["fs", "Eror"]),
-            StdType::Unknown("fs's only type is fs.Error".into())
+            StdType::Unknown("did you mean \"fs.Error\"?".into())
         );
         assert!(matches!(
             none.std_type(&["afkd", "Result"]),

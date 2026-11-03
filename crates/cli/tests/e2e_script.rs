@@ -2486,3 +2486,70 @@ fn two_installed_files_each_with_main_run_side_by_side() {
         std::fs::remove_file(home.join(format!("{stem}-main-ran"))).expect("its main ran");
     }
 }
+
+#[test]
+fn two_scripts_take_an_fs_lock_one_after_the_other() {
+    // Each script appends `<who> in`, holds the lock until `go.flag` appears, then appends
+    // `<who> out`. The second script starts while the first holds the lock, so it can only get
+    // in once the first lets go, whatever the timing.
+    let place = Place::new();
+    let script = place.write(
+        "locked.afkd",
+        r##"import "core:fs"
+import "core:time"
+
+main :: proc(args: list[string]) {
+  who := args[0]
+  with fs.lock("shared — 日本.lock") {
+    _ = fs.append_file("order", "#{who} in\n")
+    for _ in 0..<750 {
+      if fs.exists("go.flag") {
+        break
+      }
+      time.sleep(20ms)
+    }
+    _ = fs.append_file("order", "#{who} out\n")
+  }
+}
+"##,
+    );
+    let script = script.to_str().unwrap();
+    let order = place.files.path().join("order");
+    let read = || std::fs::read_to_string(&order).unwrap_or_default();
+    let spawn = |who: &str| {
+        place
+            .command(place.files.path(), &[script, who], &[])
+            .spawn()
+            .expect("spawn afkd")
+    };
+
+    let first = spawn("a");
+    let deadline = std::time::Instant::now() + BUDGET;
+    while read() != "a in\n" && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(read(), "a in\n", "the first script took the lock");
+    let second = spawn("b");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        read(),
+        "a in\n",
+        "the second script waits while the first holds the lock"
+    );
+    std::fs::write(place.files.path().join("go.flag"), "").expect("write go.flag");
+
+    let first = first.wait_with_output().expect("wait for a");
+    let second = second.wait_with_output().expect("wait for b");
+    assert_eq!(first.status.code(), Some(0), "a: {}", text(&first.stderr));
+    assert_eq!(second.status.code(), Some(0), "b: {}", text(&second.stderr));
+    assert_eq!(read(), "a in\na out\nb in\nb out\n");
+    assert!(
+        text(&second.stderr).contains("[lock] wait shared — 日本.lock"),
+        "the wait is narrated: {}",
+        text(&second.stderr)
+    );
+    assert!(
+        place.files.path().join("shared — 日本.lock").is_file(),
+        "the lock file is left"
+    );
+}

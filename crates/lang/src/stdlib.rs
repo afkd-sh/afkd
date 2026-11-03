@@ -47,6 +47,8 @@ enum StdTy {
     StrMapList,
     /// `http.Response`
     HttpResponse,
+    /// `fs.Stat?`
+    OptFsStat,
     ProcessResult,
     Scope,
     /// An agent of the vendor kind, whatever its reply type.
@@ -133,6 +135,7 @@ impl StdTy {
             Self::StrListList => Type::List(Box::new(Type::List(Box::new(Type::String)))),
             Self::StrMapList => Type::List(Box::new(Type::Map(Box::new(Type::String)))),
             Self::HttpResponse => Type::HttpResponse,
+            Self::OptFsStat => Type::optional(Type::FsStat),
             Self::ProcessResult => Type::ProcessResult,
             Self::Scope => Type::Scope,
             Self::Agent(kind) => Type::Agent(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
@@ -325,6 +328,24 @@ const fn fun(
         error_value: None,
     }
 }
+
+/// An fs listing's failure (§14.2): the list of names beside it is empty.
+const FS_NAMES: ErrorValue = ErrorValue {
+    error: StdTy::Error("fs"),
+    name: "names",
+};
+
+/// `fs.glob`'s failure (§14.2): the list of paths beside it is empty.
+const FS_PATHS: ErrorValue = ErrorValue {
+    error: StdTy::Error("fs"),
+    name: "paths",
+};
+
+/// `fs.stat`'s failure (§14.2): the `fs.Stat?` beside it is `nil`.
+const FS_STAT: ErrorValue = ErrorValue {
+    error: StdTy::Error("fs"),
+    name: "stat",
+};
 
 /// `git.rev_parse`'s failure (§14.5): the hash beside it is `""`.
 const GIT_SHA: ErrorValue = ErrorValue {
@@ -618,6 +639,80 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Error("fs")),
         "deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one \
          that is missing",
+    ),
+    StdFn {
+        error_value: Some(FS_NAMES),
+        ..fun(
+            Some("fs"),
+            "list_dir",
+            &[pos("path", StdTy::Str)],
+            Some(StdTy::StrList),
+            "the names in the directory, sorted, and `nil`; or `[]` and why it could not be read",
+        )
+    },
+    StdFn {
+        error_value: Some(FS_PATHS),
+        ..fun(
+            Some("fs"),
+            "glob",
+            &[pos("pattern", StdTy::Str)],
+            Some(StdTy::StrList),
+            "the paths `pattern`'s `*`, `?` and `**` match, sorted, and `nil`; or `[]` and why \
+             the pattern is wrong",
+        )
+    },
+    fun(
+        Some("fs"),
+        "copy",
+        &[pos("from", StdTy::Str), pos("to", StdTy::Str)],
+        Some(StdTy::Error("fs")),
+        "copies a file, or a directory whole, to `to`",
+    ),
+    fun(
+        Some("fs"),
+        "move",
+        &[pos("from", StdTy::Str), pos("to", StdTy::Str)],
+        Some(StdTy::Error("fs")),
+        "moves a file or a directory to `to`",
+    ),
+    fun(
+        Some("fs"),
+        "append_file",
+        &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
+        Some(StdTy::Error("fs")),
+        "adds `text` at the file's end, creating a missing file",
+    ),
+    StdFn {
+        error_value: Some(FS_STAT),
+        ..fun(
+            Some("fs"),
+            "stat",
+            &[pos("path", StdTy::Str)],
+            Some(StdTy::OptFsStat),
+            "the entry's size, modified time and kind, and `nil`; or `nil` and why it could not \
+             be read",
+        )
+    },
+    fun(
+        Some("fs"),
+        "symlink",
+        &[pos("target", StdTy::Str), pos("link", StdTy::Str)],
+        Some(StdTy::Error("fs")),
+        "makes `link` a symbolic link to `target`, replacing a link already there",
+    ),
+    fun(
+        Some("fs"),
+        "temp_dir",
+        &[],
+        Some(StdTy::Scope),
+        "a withable: runs its block in a new directory, removed after it",
+    ),
+    fun(
+        Some("fs"),
+        "lock",
+        &[pos("path", StdTy::Str)],
+        Some(StdTy::Scope),
+        "a withable: holds an exclusive lock on the file `path` for its block",
     ),
     // §14.3
     fun(
@@ -1625,6 +1720,98 @@ mod tests {
     }
 
     #[test]
+    fn fs_lists_copies_and_locks_by_path() {
+        // The reads hand back their value and an `fs.Error?`, as `fs.read_file` does; the
+        // writes hand back the error alone, and the withables a scope (§14.2).
+        let fs_error = Type::optional(Type::Error(ErrorOf::Std("fs")));
+        let names = Type::List(Box::new(Type::String));
+        let string = |name| (name, Some(&Type::String), false, Presence::Required);
+        for (name, params, rets) in [
+            (
+                "list_dir",
+                vec![string("path")],
+                vec![names.clone(), fs_error.clone()],
+            ),
+            (
+                "glob",
+                vec![string("pattern")],
+                vec![names.clone(), fs_error.clone()],
+            ),
+            (
+                "copy",
+                vec![string("from"), string("to")],
+                vec![fs_error.clone()],
+            ),
+            (
+                "move",
+                vec![string("from"), string("to")],
+                vec![fs_error.clone()],
+            ),
+            (
+                "append_file",
+                vec![string("path"), string("text")],
+                vec![fs_error.clone()],
+            ),
+            (
+                "stat",
+                vec![string("path")],
+                vec![Type::optional(Type::FsStat), fs_error.clone()],
+            ),
+            (
+                "symlink",
+                vec![string("target"), string("link")],
+                vec![fs_error.clone()],
+            ),
+            ("temp_dir", vec![], vec![Type::Scope]),
+            ("lock", vec![string("path")], vec![Type::Scope]),
+        ] {
+            let sig = lookup(Some("fs"), name).unwrap().signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "fs.{name}");
+            assert_eq!(sig.rets, rets, "fs.{name}");
+        }
+        assert_eq!(
+            members("fs"),
+            [
+                "read_file",
+                "write_file",
+                "is_file",
+                "is_dir",
+                "exists",
+                "make_dir",
+                "remove_file",
+                "remove_dir",
+                "list_dir",
+                "glob",
+                "copy",
+                "move",
+                "append_file",
+                "stat",
+                "symlink",
+                "temp_dir",
+                "lock"
+            ]
+        );
+        for name in [
+            "glob",
+            "copy",
+            "move",
+            "append_file",
+            "symlink",
+            "temp_dir",
+            "lock",
+        ] {
+            assert!(lookup(None, name).is_none(), "{name}");
+            assert_eq!(namespaces_of(name), ["fs"], "{name}");
+        }
+        let with: Vec<String> = withables();
+        assert!(
+            with.contains(&"fs.temp_dir(…)".to_owned()) && with.contains(&"fs.lock(…)".to_owned()),
+            "{with:?}"
+        );
+    }
+
+    #[test]
     fn fs_read_file_hands_back_its_error() {
         let read = lookup(Some("fs"), "read_file").unwrap().signature();
         let fs_error = Type::optional(Type::Error(ErrorOf::Std("fs")));
@@ -1639,7 +1826,7 @@ mod tests {
         }
         assert_eq!(write.params.len(), 2);
         let remove_dir = lookup(Some("fs"), "remove_dir").unwrap().signature();
-        assert_eq!(remove_dir.rets, [fs_error]);
+        assert_eq!(remove_dir.rets, std::slice::from_ref(&fs_error));
         let reload = lookup(Some("daemon"), "reload").unwrap().signature();
         assert_eq!(
             reload.rets,
@@ -1653,6 +1840,9 @@ mod tests {
             erring,
             [
                 (Some("fs"), "read_file", "text"),
+                (Some("fs"), "list_dir", "names"),
+                (Some("fs"), "glob", "paths"),
+                (Some("fs"), "stat", "stat"),
                 (Some("daemon"), "get_capacity", "capacity"),
                 (Some("git"), "is_merged", "merged"),
                 (Some("git"), "rev_parse", "sha"),
@@ -2196,6 +2386,7 @@ mod tests {
     #[test]
     fn no_std_call_reports_a_failure_as_nil() {
         const ABSENCE: &[(Option<&str>, &str)] = &[
+            (Some("fs"), "stat"),
             (Some("git"), "current_branch"),
             (Some("env"), "get"),
             (Some("json"), "string"),

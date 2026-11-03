@@ -1,14 +1,15 @@
 //! The real [`FileSystem`] adapter over `std::fs`.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, FileType, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use afkd_engine::filesystem::FileSystem;
+use afkd_engine::filesystem::{DirEntry, EntryKind, FileLock, FileStat, FileSystem, TransferError};
 
 /// A [`FileSystem`] backed by the local filesystem.
 #[derive(Debug, Default, Clone, Copy)]
@@ -44,7 +45,7 @@ impl FileSystem for RealFileSystem {
     }
 
     fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read>> {
-        Ok(Box::new(fs::File::open(path)?))
+        Ok(Box::new(File::open(path)?))
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
@@ -69,6 +70,236 @@ impl FileSystem for RealFileSystem {
         }
         copy_dir_all(src, dst)
     }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        fs::read_dir(path)?
+            .map(|entry| {
+                let entry = entry?;
+                Ok(DirEntry {
+                    name: entry.file_name(),
+                    kind: kind_of(entry.file_type()?),
+                })
+            })
+            .collect()
+    }
+
+    fn stat(&self, path: &Path) -> io::Result<FileStat> {
+        let meta = path.symlink_metadata()?;
+        Ok(FileStat {
+            size: meta.len(),
+            modified: unix_seconds(meta.modified()?),
+            kind: kind_of(meta.file_type()),
+        })
+    }
+
+    fn copy_path(&self, from: &Path, to: &Path) -> Result<(), TransferError> {
+        let source = fs::metadata(from).map_err(TransferError::From)?;
+        if source.is_dir() {
+            refuse_onto_or_into(from, to)?;
+            fs::create_dir(to).map_err(TransferError::To)?;
+            return copy_entries(from, to);
+        }
+        if !source.is_file() {
+            let odd = io::Error::other("not a file or a directory");
+            return Err(TransferError::From(odd));
+        }
+        // Tell one file by its inode, so a hard link or a symlink to `from` is caught too.
+        if let Ok(dest) = fs::metadata(to) {
+            if (dest.dev(), dest.ino()) == (source.dev(), source.ino()) {
+                return Err(TransferError::SameFile);
+            }
+        }
+        copy_file(from, to)
+    }
+
+    fn move_path(&self, from: &Path, to: &Path) -> Result<(), TransferError> {
+        let source = from.symlink_metadata().map_err(TransferError::From)?;
+        if source.is_dir() {
+            refuse_onto_or_into(from, to)?;
+        } else if to.is_dir() && !is_link(to) {
+            let dir = io::Error::from(io::ErrorKind::IsADirectory);
+            return Err(TransferError::To(dir));
+        }
+        match fs::rename(from, to) {
+            Err(err) if err.kind() == io::ErrorKind::CrossesDevices => move_across(from, to),
+            renamed => renamed.map_err(TransferError::To),
+        }
+    }
+
+    fn append(&self, path: &Path, text: &str) -> io::Result<()> {
+        OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o666)
+            .open(path)?
+            .write_all(text.as_bytes())
+    }
+
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        if !is_link(link) {
+            return std::os::unix::fs::symlink(target, link);
+        }
+        // Re-point a link in one rename, so a reader never finds it missing.
+        let temp = temp_beside(link)?;
+        std::os::unix::fs::symlink(target, &temp)?;
+        let renamed = fs::rename(&temp, link);
+        if renamed.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        renamed
+    }
+
+    fn try_lock(&self, path: &Path) -> io::Result<Option<FileLock>> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o666)
+            .open(path)?;
+        // The lock is the open file's, so closing the file when the lock drops releases it.
+        match file.try_lock() {
+            Ok(()) => Ok(Some(FileLock::new(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(err)) => Err(err),
+        }
+    }
+}
+
+/// What an entry of `file_type` is, as `lstat` read it.
+fn kind_of(file_type: FileType) -> EntryKind {
+    if file_type.is_symlink() {
+        EntryKind::Link
+    } else if file_type.is_dir() {
+        EntryKind::Dir
+    } else if file_type.is_file() {
+        EntryKind::File
+    } else {
+        EntryKind::Other
+    }
+}
+
+/// `time` in whole seconds since the Unix epoch, rounded down, so a time before it is
+/// negative.
+fn unix_seconds(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_secs() as i64,
+        Err(before) => {
+            let before = before.duration();
+            -(before.as_secs() as i64) - i64::from(before.subsec_nanos() > 0)
+        }
+    }
+}
+
+/// Whether `path` is a symbolic link itself.
+fn is_link(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// A free temp name beside `path`, `.<name>.afkd-<pid>-<n>.tmp`, as [`write_atomic`] names
+/// its own.
+fn temp_beside(path: &Path) -> io::Result<PathBuf> {
+    let Some(name) = path.file_name() else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    let mut temp_name = OsString::from(".");
+    temp_name.push(name);
+    temp_name.push(format!(
+        ".afkd-{}-{}.tmp",
+        process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    Ok(path.with_file_name(temp_name))
+}
+
+/// Refuses to put the directory `from` at `to` when anything is there already, or when
+/// `to` is inside `from`.
+fn refuse_onto_or_into(from: &Path, to: &Path) -> Result<(), TransferError> {
+    if to.symlink_metadata().is_ok() {
+        let exists = io::Error::from(io::ErrorKind::AlreadyExists);
+        return Err(TransferError::To(exists));
+    }
+    let parent = match to.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let inside = match (fs::canonicalize(from), fs::canonicalize(parent)) {
+        (Ok(from), Ok(parent)) => parent.starts_with(from),
+        _ => false,
+    };
+    if inside {
+        return Err(TransferError::IntoItself);
+    }
+    Ok(())
+}
+
+/// Copies the file at `from`, following a link, to `to` with its permission bits, replacing
+/// a file there; a failure is tagged with the side it happened on.
+fn copy_file(from: &Path, to: &Path) -> Result<(), TransferError> {
+    let mut source = File::open(from).map_err(TransferError::From)?;
+    let mode = source
+        .metadata()
+        .map_err(TransferError::From)?
+        .permissions();
+    let mut dest = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(to)
+        .map_err(TransferError::To)?;
+    io::copy(&mut source, &mut dest).map_err(TransferError::To)?;
+    dest.set_permissions(mode).map_err(TransferError::To)
+}
+
+/// Copies the entries of the directory `src` into the existing directory `dst` without
+/// following a link: a symlink is recreated with its target text, so a dangling or directory
+/// link arrives as it was, and a directory is made afresh. FIFOs, sockets and devices are
+/// skipped: a copy would block on a FIFO or fail on a socket. A failure is tagged with the
+/// side it happened on.
+fn copy_entries(src: &Path, dst: &Path) -> Result<(), TransferError> {
+    for entry in fs::read_dir(src).map_err(TransferError::From)? {
+        let entry = entry.map_err(TransferError::From)?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let file_type = entry.file_type().map_err(TransferError::From)?;
+        if file_type.is_symlink() {
+            let target = fs::read_link(&from).map_err(TransferError::From)?;
+            std::os::unix::fs::symlink(target, &to).map_err(TransferError::To)?;
+        } else if file_type.is_dir() {
+            fs::create_dir(&to).map_err(TransferError::To)?;
+            copy_entries(&from, &to)?;
+        } else if file_type.is_file() {
+            copy_file(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves `from` to `to` on another device, where `rename` cannot: a copy, a link as the
+/// link, then the source removed only once the copy landed. A file at `to` is replaced.
+fn move_across(from: &Path, to: &Path) -> Result<(), TransferError> {
+    let file_type = from
+        .symlink_metadata()
+        .map_err(TransferError::From)?
+        .file_type();
+    if file_type.is_dir() {
+        fs::create_dir(to).map_err(TransferError::To)?;
+        copy_entries(from, to)?;
+        return fs::remove_dir_all(from).map_err(TransferError::From);
+    }
+    if file_type.is_symlink() {
+        let target = fs::read_link(from).map_err(TransferError::From)?;
+        let temp = temp_beside(to).map_err(TransferError::To)?;
+        std::os::unix::fs::symlink(target, &temp).map_err(TransferError::To)?;
+        if let Err(err) = fs::rename(&temp, to) {
+            let _ = fs::remove_file(&temp);
+            return Err(TransferError::To(err));
+        }
+    } else {
+        copy_file(from, to)?;
+    }
+    fs::remove_file(from).map_err(TransferError::From)
 }
 
 /// The next [`write_atomic`] temp name's number, so two writes in this process never
@@ -146,25 +377,13 @@ pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
 
 /// Recursively copy `src` into `dst` without following a link, the run-dir move behind
 /// [`dispose_run_dir`]: temp and the runs tree are different devices, so a `rename` would
-/// fail with `EXDEV`. A symlink is recreated with its target text, so a dangling or
-/// directory link arrives as it was. FIFOs, sockets and devices are skipped: `fs::copy`
-/// would block on a FIFO or fail on a socket, aborting the move.
+/// fail with `EXDEV`. Links and special files are handled as [`copy_entries`] handles them.
 fn copy_tree_preserving_links(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
-        } else if file_type.is_dir() {
-            copy_tree_preserving_links(&from, &to)?;
-        } else if file_type.is_file() {
-            fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
+    copy_entries(src, dst).map_err(|err| match err {
+        TransferError::From(err) | TransferError::To(err) => err,
+        other => io::Error::other(other),
+    })
 }
 
 /// Disposes of a `persist_runs false` run dir at the end of its run, for the keyless
@@ -527,6 +746,325 @@ mod tests {
         let persist = dir.path().join("runs/svc-kept");
         dispose_run_dir(Path::new("/"), Some(&persist), false);
         assert!(!persist.exists(), "no destination is invented for `/`");
+    }
+
+    /// The kind of each entry `read_dir` lists, sorted by name.
+    fn kinds(dir: &Path) -> Vec<(String, EntryKind)> {
+        let mut kinds: Vec<_> = RealFileSystem
+            .read_dir(dir)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.name.into_string().unwrap(), entry.kind))
+            .collect();
+        kinds.sort_by(|a, b| a.0.cmp(&b.0));
+        kinds
+    }
+
+    #[test]
+    fn read_dir_and_stat_read_each_entry_without_following_a_link() {
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem;
+        let notes = dir.path().join("rapport — 日本.md");
+        fs::write(&notes, NOTES).unwrap();
+        fs::create_dir(dir.path().join("深い dir")).unwrap();
+        std::os::unix::fs::symlink("深い dir", dir.path().join("to dir")).unwrap();
+        std::os::unix::fs::symlink("gone ✓", dir.path().join("dangling")).unwrap();
+        nix::unistd::mkfifo(&dir.path().join("pipe"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        assert_eq!(
+            kinds(dir.path()),
+            [
+                ("dangling".to_owned(), EntryKind::Link),
+                ("pipe".to_owned(), EntryKind::Other),
+                ("rapport — 日本.md".to_owned(), EntryKind::File),
+                ("to dir".to_owned(), EntryKind::Link),
+                ("深い dir".to_owned(), EntryKind::Dir),
+            ]
+        );
+        assert_eq!(
+            kinds(&dir.path().join("to dir")),
+            [],
+            "a link to a dir is listed through"
+        );
+        let not_dir = fs.read_dir(&notes).unwrap_err();
+        assert_eq!(not_dir.kind(), io::ErrorKind::NotADirectory);
+
+        let stamp = UNIX_EPOCH + std::time::Duration::from_millis(1_760_015_760_900);
+        File::options()
+            .write(true)
+            .open(&notes)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let stat = fs.stat(&notes).unwrap();
+        assert_eq!(
+            stat,
+            FileStat {
+                size: NOTES.len() as u64,
+                modified: 1_760_015_760,
+                kind: EntryKind::File
+            },
+            "the size in bytes, the time rounded down"
+        );
+        let link = fs.stat(&dir.path().join("to dir")).unwrap();
+        assert_eq!(
+            (link.kind, link.size),
+            (EntryKind::Link, "深い dir".len() as u64)
+        );
+        assert_eq!(
+            fs.stat(&dir.path().join("dangling")).unwrap().kind,
+            EntryKind::Link
+        );
+        assert_eq!(
+            fs.stat(&dir.path().join("深い dir")).unwrap().kind,
+            EntryKind::Dir
+        );
+        let gone = fs.stat(&dir.path().join("gone ✓")).unwrap_err();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_time_before_the_epoch_rounds_down_to_negative_seconds() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(unix_seconds(UNIX_EPOCH + secs(7)), 7);
+        assert_eq!(unix_seconds(UNIX_EPOCH - secs(7)), -7);
+        let a_bit = std::time::Duration::from_millis(1_500);
+        assert_eq!(unix_seconds(UNIX_EPOCH - a_bit), -2);
+    }
+
+    #[test]
+    fn copy_path_copies_a_file_with_its_mode_and_a_tree_with_its_links() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem;
+        let script = dir.path().join("build — 日本.sh");
+        fs::write(&script, NOTES).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o750)).unwrap();
+        let copy = dir.path().join("copie ✓.sh");
+        fs::write(&copy, "an older, longer copy that is replaced whole\n").unwrap();
+        fs.copy_path(&script, &copy).unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), NOTES);
+        let mode = fs::metadata(&copy).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o750);
+
+        // A link given as the source is followed.
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink("build — 日本.sh", &alias).unwrap();
+        let through = dir.path().join("through");
+        fs.copy_path(&alias, &through).unwrap();
+        assert!(through.symlink_metadata().unwrap().is_file());
+
+        let run = dir.path().join("run");
+        let links = plant_run_dir(&run);
+        nix::unistd::mkfifo(&run.join("agent.pipe"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let kept = dir.path().join("kept 日本");
+        fs.copy_path(&run, &kept).unwrap();
+        for (link, target) in links {
+            assert_eq!(
+                fs::read_link(kept.join(link)).unwrap(),
+                Path::new(target),
+                "{link}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(kept.join("sub/深い/file.txt")).unwrap(),
+            "ネスト\n"
+        );
+        assert!(
+            kept.join("agent.pipe").symlink_metadata().is_err(),
+            "the fifo is skipped"
+        );
+        assert!(run.join("task.md").is_file(), "the source stays");
+    }
+
+    #[test]
+    fn copy_path_refuses_each_copy_it_cannot_make_by_its_side() {
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem;
+        let tree = dir.path().join("web");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("index.html"), "<p>日本</p>").unwrap();
+        let notes = dir.path().join("notes ünï.md");
+        fs::write(&notes, NOTES).unwrap();
+        let empty = dir.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let side = |result: Result<(), TransferError>| match result.unwrap_err() {
+            TransferError::From(err) => format!("from {:?}", err.kind()),
+            TransferError::To(err) => format!("to {:?}", err.kind()),
+            TransferError::IntoItself => "into itself".to_owned(),
+            TransferError::SameFile => "same file".to_owned(),
+        };
+        assert_eq!(
+            side(fs.copy_path(&dir.path().join("gone"), &empty)),
+            "from NotFound"
+        );
+        assert_eq!(side(fs.copy_path(&tree, &empty)), "to AlreadyExists");
+        assert_eq!(side(fs.copy_path(&tree, &notes)), "to AlreadyExists");
+        assert_eq!(side(fs.copy_path(&notes, &empty)), "to IsADirectory");
+        assert_eq!(
+            side(fs.copy_path(&tree, &tree.join("inner"))),
+            "into itself"
+        );
+        assert_eq!(side(fs.copy_path(&notes, &notes)), "same file");
+        let alias = dir.path().join("alias.md");
+        std::os::unix::fs::symlink("notes ünï.md", &alias).unwrap();
+        assert_eq!(side(fs.copy_path(&notes, &alias)), "same file");
+        let hard = dir.path().join("hard.md");
+        fs::hard_link(&notes, &hard).unwrap();
+        assert_eq!(side(fs.copy_path(&notes, &hard)), "same file");
+        assert_eq!(side(fs.copy_path(&alias, &hard)), "same file");
+        assert_eq!(
+            fs::read_to_string(&notes).unwrap(),
+            NOTES,
+            "never truncated"
+        );
+        let orphan = dir.path().join("gone/x.md");
+        assert_eq!(side(fs.copy_path(&notes, &orphan)), "to NotFound");
+        assert_eq!(side(fs.copy_path(&tree, &orphan)), "to NotFound");
+        assert_eq!(
+            listing(&empty),
+            Vec::<String>::new(),
+            "nothing was copied into a refusal"
+        );
+        assert_eq!(listing(&tree), ["index.html"]);
+    }
+
+    #[test]
+    fn move_path_renames_replacing_a_file_but_never_a_directory() {
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem;
+        let notes = dir.path().join("notes ünï.md");
+        fs::write(&notes, NOTES).unwrap();
+        let moved = dir.path().join("déplacé ✓.md");
+        fs::write(&moved, "old").unwrap();
+        fs.move_path(&notes, &moved).unwrap();
+        assert!(!notes.exists());
+        assert_eq!(fs::read_to_string(&moved).unwrap(), NOTES);
+        // A move onto a hard link of the source changes nothing, as `rename` does.
+        let hard = dir.path().join("hard.md");
+        fs::hard_link(&moved, &hard).unwrap();
+        fs.move_path(&moved, &hard).unwrap();
+        assert_eq!(fs::read_to_string(&moved).unwrap(), NOTES);
+        assert_eq!(fs::read_to_string(&hard).unwrap(), NOTES);
+
+        let tree = dir.path().join("web");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("index.html"), "x").unwrap();
+        let empty = dir.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(matches!(
+            fs.move_path(&tree, &empty),
+            Err(TransferError::To(err)) if err.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert!(matches!(
+            fs.move_path(&moved, &empty),
+            Err(TransferError::To(err)) if err.kind() == io::ErrorKind::IsADirectory
+        ));
+        assert!(matches!(
+            fs.move_path(&tree, &tree.join("inner")),
+            Err(TransferError::IntoItself)
+        ));
+        assert!(matches!(
+            fs.move_path(&dir.path().join("gone"), &empty.join("x")),
+            Err(TransferError::From(err)) if err.kind() == io::ErrorKind::NotFound
+        ));
+        let site = dir.path().join("site 日本");
+        fs.move_path(&tree, &site).unwrap();
+        assert!(site.join("index.html").is_file() && !tree.exists());
+
+        // A link moves as the link, its target text kept.
+        let link = dir.path().join("current");
+        std::os::unix::fs::symlink("site 日本", &link).unwrap();
+        let renamed = empty.join("lien");
+        fs.move_path(&link, &renamed).unwrap();
+        assert_eq!(fs::read_link(&renamed).unwrap(), Path::new("site 日本"));
+    }
+
+    #[test]
+    fn a_move_across_devices_copies_then_removes_the_source() {
+        let dir = TempDir::new().unwrap();
+        let run = dir.path().join("run");
+        let links = plant_run_dir(&run);
+        let kept = dir.path().join("kept");
+        move_across(&run, &kept).unwrap();
+        assert!(!run.exists(), "the source is gone once the copy landed");
+        for (link, target) in links {
+            assert_eq!(
+                fs::read_link(kept.join(link)).unwrap(),
+                Path::new(target),
+                "{link}"
+            );
+        }
+        let task = kept.join("task.md");
+        let file = dir.path().join("task — moved.md");
+        fs::write(&file, "old").unwrap();
+        move_across(&task, &file).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "# 課題 🦀\n\nline two\n"
+        );
+        assert!(!task.exists());
+        let link = dir.path().join("link_dir");
+        move_across(&kept.join("link_dir"), &link).unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("sub"));
+        assert!(kept.join("link_dir").symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn append_creates_a_file_then_adds_to_its_end_but_never_makes_a_parent() {
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem;
+        let log = dir.path().join("journal — 日本.log");
+        fs.append(&log, "一\n").unwrap();
+        fs.append(&log, NOTES).unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), format!("一\n{NOTES}"));
+        let orphan = fs.append(&dir.path().join("gone/x.log"), "x").unwrap_err();
+        assert_eq!(orphan.kind(), io::ErrorKind::NotFound);
+        assert!(!dir.path().join("gone").exists());
+        let into_dir = fs.append(dir.path(), "x").unwrap_err();
+        assert_eq!(into_dir.kind(), io::ErrorKind::IsADirectory);
+    }
+
+    #[test]
+    fn symlink_writes_its_target_as_given_and_re_points_only_a_link() {
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem;
+        let link = dir.path().join("current ✓");
+        fs.symlink(Path::new("releases/v1 — 日本"), &link).unwrap();
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            Path::new("releases/v1 — 日本")
+        );
+        fs.symlink(Path::new("releases/v2"), &link).unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("releases/v2"));
+        assert_eq!(listing(dir.path()), ["current ✓"], "no temp link is left");
+
+        let notes = dir.path().join("notes.md");
+        fs::write(&notes, NOTES).unwrap();
+        let taken = fs.symlink(Path::new("releases/v2"), &notes).unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&notes).unwrap(), NOTES);
+        let orphan = fs
+            .symlink(Path::new("x"), &dir.path().join("gone/link"))
+            .unwrap_err();
+        assert_eq!(orphan.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn try_lock_holds_a_file_until_the_lock_drops_and_never_truncates_it() {
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem;
+        let path = dir.path().join("ビルド.lock");
+        let first = fs.try_lock(&path).unwrap();
+        assert!(first.is_some(), "a free file locks");
+        assert!(fs.try_lock(&path).unwrap().is_none(), "a held one does not");
+        drop(first);
+        fs::write(&path, "pid 42\n").unwrap();
+        let again = fs.try_lock(&path).unwrap();
+        assert!(again.is_some(), "a released one locks again");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "pid 42\n");
+        let orphan = fs.try_lock(&dir.path().join("gone/x.lock")).unwrap_err();
+        assert_eq!(orphan.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

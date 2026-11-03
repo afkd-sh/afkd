@@ -55,6 +55,8 @@ pub enum Type {
     Time,
     /// `http.Response`: what an http call got back (§14.17).
     HttpResponse,
+    /// `fs.Stat`: what `fs.stat` read of one entry (§14.3).
+    FsStat,
     /// A plugin's handle type, such as `kanban.Card`: opaque, its fields `id`, `key` and
     /// the manifest's.
     Handle {
@@ -267,6 +269,7 @@ impl Type {
             | Self::Outcome
             | Self::WebhookRequest
             | Self::HttpResponse
+            | Self::FsStat
             | Self::Schema { .. }
             | Self::Proc(_) => false,
             Self::List(item) | Self::Map(item) | Self::Optional(item) => item.comparable(),
@@ -563,6 +566,7 @@ impl fmt::Display for Type {
             Self::WebhookRequest => f.write_str("webhook.Request"),
             Self::Time => f.write_str("time.Time"),
             Self::HttpResponse => f.write_str("http.Response"),
+            Self::FsStat => f.write_str("fs.Stat"),
             Self::Handle { install, name } => write!(f, "{}.{name}", leaf(install)),
             Self::Struct { name, .. } | Self::Schema { name, .. } => f.write_str(name),
             Self::Error(ErrorOf::Process) => f.write_str("core.Process_Error"),
@@ -663,6 +667,9 @@ pub(crate) const WEBHOOK_FIELDS: [&str; 4] = ["method", "path", "body", "headers
 /// The fields of an `http.Response` (§14.17).
 pub(crate) const HTTP_RESPONSE_FIELDS: [&str; 3] = ["status", "headers", "body"];
 
+/// The fields of an `fs.Stat` (§14.3).
+pub(crate) const FS_STAT_FIELDS: [&str; 5] = ["size", "modified", "is_file", "is_dir", "is_link"];
+
 /// The type of field `name` of a value of built-in type `ty`, and the fields it has;
 /// `None` for a type whose fields are not these.
 pub(crate) fn builtin_field(
@@ -732,6 +739,15 @@ pub(crate) fn builtin_field(
                 _ => None,
             },
             &HTTP_RESPONSE_FIELDS,
+        ),
+        Type::FsStat => (
+            match name {
+                "size" => Some(Type::Int),
+                "modified" => Some(Type::Time),
+                "is_file" | "is_dir" | "is_link" => Some(Type::Bool),
+                _ => None,
+            },
+            &FS_STAT_FIELDS,
         ),
         _ => return None,
     })
@@ -1329,6 +1345,28 @@ mod tests {
             builtin_field(&Type::Error(ErrorOf::Std("http")), "url").map(|(ty, _)| ty),
             Some(None)
         );
+    }
+
+    #[test]
+    fn an_fs_stat_has_a_size_a_modified_time_and_its_kind() {
+        let stat = Type::FsStat;
+        assert_eq!(stat.to_string(), "fs.Stat");
+        assert_eq!(with_article(&stat), "an fs.Stat");
+        assert!(!stat.comparable() && !stat.interpolates());
+        for (field, ty) in [
+            ("size", Some(Type::Int)),
+            ("modified", Some(Type::Time)),
+            ("is_file", Some(Type::Bool)),
+            ("is_dir", Some(Type::Bool)),
+            ("is_link", Some(Type::Bool)),
+            ("mode", None),
+        ] {
+            assert_eq!(
+                builtin_field(&stat, field),
+                Some((ty, &FS_STAT_FIELDS[..])),
+                "fs.Stat.{field}"
+            );
+        }
     }
 
     fn proc_type(params: &[(&str, Type)], rets: Vec<Type>) -> Type {

@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use crate::clock::{Clock, WaitOutcome};
 use crate::command::{CommandOutcome, CommandRunner, CommandStatus, ShellOutcome, ShellRequest};
 use crate::context::RunContext;
-use crate::filesystem::FileSystem;
+use crate::filesystem::{DirEntry, EntryKind, FileLock, FileStat, FileSystem, TransferError};
 use crate::fswatch::{FsWatch, PathEvent, WatchOutcome};
 use crate::host::Host;
 use crate::http::{HttpClient, HttpError, HttpRequest, HttpResponse};
@@ -148,6 +148,19 @@ pub struct MockFs {
     /// When set, every [`FileSystem::link_skill`] records the attempt but returns an
     /// error — to drive the non-fatal link-failure path (ADR-0017 §6).
     fail_links: bool,
+    /// The subset of `present` paths that are symbolic links, each to its target as written.
+    links: Mutex<BTreeMap<PathBuf, PathBuf>>,
+    /// Each path's modified time in Unix seconds, `0` for one not set.
+    modified: Mutex<HashMap<PathBuf, i64>>,
+    /// The directories [`FileSystem::read_dir`] is refused on.
+    forbidden: Mutex<HashSet<PathBuf>>,
+    /// The paths a [`FileLock`] holds now, shared with each lock so it gives its path back
+    /// when it drops.
+    held: Arc<Mutex<HashSet<PathBuf>>>,
+    /// The paths [`FileSystem::try_lock`] was asked for, in order.
+    lock_calls: Mutex<Vec<PathBuf>>,
+    /// The paths someone else holds the lock on for the next tries, each with how many.
+    contended: Mutex<HashMap<PathBuf, usize>>,
 }
 
 impl MockFs {
@@ -193,6 +206,143 @@ impl MockFs {
     /// The `(src, dst)` link-skill calls, in order (ADR-0017 §6).
     pub fn linked(&self) -> Vec<(PathBuf, PathBuf)> {
         lock(&self.linked).clone()
+    }
+
+    /// Makes `path` a symbolic link to `target`, as written.
+    pub fn link(&self, path: impl Into<PathBuf>, target: impl Into<PathBuf>) {
+        let path = path.into();
+        lock(&self.present).insert(path.clone());
+        lock(&self.links).insert(path, target.into());
+    }
+
+    /// The target of the link at `path`, `None` when it is no link.
+    pub fn link_target(&self, path: &Path) -> Option<PathBuf> {
+        lock(&self.links).get(path).cloned()
+    }
+
+    /// Sets `path`'s modified time to `secs` since the Unix epoch.
+    pub fn set_modified(&self, path: impl Into<PathBuf>, secs: i64) {
+        lock(&self.modified).insert(path.into(), secs);
+    }
+
+    /// Makes [`FileSystem::read_dir`] on the directory `path` fail as permission denied.
+    pub fn forbid(&self, path: impl Into<PathBuf>) {
+        lock(&self.forbidden).insert(path.into());
+    }
+
+    /// Takes the lock on `path` as another process would, held until the lock drops.
+    pub fn hold_lock(&self, path: impl Into<PathBuf>) -> FileLock {
+        let path = path.into();
+        lock(&self.held).insert(path.clone());
+        FileLock::new(MockLockGuard {
+            held: Arc::clone(&self.held),
+            path,
+        })
+    }
+
+    /// Makes the next `tries` [`FileSystem::try_lock`] calls on `path` find it held, as
+    /// another process's lock released after them would.
+    pub fn contend(&self, path: impl Into<PathBuf>, tries: usize) {
+        lock(&self.contended).insert(path.into(), tries);
+    }
+
+    /// The paths [`FileSystem::try_lock`] was asked for, in order.
+    pub fn lock_calls(&self) -> Vec<PathBuf> {
+        lock(&self.lock_calls).clone()
+    }
+
+    /// The error of a missing parent, when `path` has a parent that is not a known directory.
+    fn parent_missing(&self, path: &Path) -> Option<io::Error> {
+        let parent = path.parent()?;
+        (!parent.as_os_str().is_empty() && !lock(&self.dirs).contains(parent))
+            .then(|| io::Error::new(io::ErrorKind::NotFound, "no such directory"))
+    }
+
+    /// The present paths at or under `root`, each beside its place relative to `root`.
+    fn tree(&self, root: &Path) -> Vec<(PathBuf, PathBuf)> {
+        lock(&self.present)
+            .iter()
+            .filter_map(|p| Some((p.clone(), p.strip_prefix(root).ok()?.to_path_buf())))
+            .collect()
+    }
+
+    /// Copies every present path at or under `from` to the same place under `to`.
+    fn copy_tree(&self, from: &Path, to: &Path) {
+        for (path, rel) in self.tree(from) {
+            let dest = if rel.as_os_str().is_empty() {
+                to.to_path_buf()
+            } else {
+                to.join(rel)
+            };
+            lock(&self.present).insert(dest.clone());
+            if lock(&self.dirs).contains(&path) {
+                lock(&self.dirs).insert(dest.clone());
+            }
+            // Each read is let go before the write, as one mutex cannot be locked twice.
+            let target = lock(&self.links).get(&path).cloned();
+            if let Some(target) = target {
+                lock(&self.links).insert(dest.clone(), target);
+            }
+            let text = lock(&self.contents).get(&path).cloned();
+            if let Some(text) = text {
+                lock(&self.contents).insert(dest.clone(), text);
+            }
+            let secs = lock(&self.modified).get(&path).copied();
+            if let Some(secs) = secs {
+                lock(&self.modified).insert(dest, secs);
+            }
+        }
+    }
+
+    /// Removes every present path at or under `root`.
+    fn remove_tree(&self, root: &Path) {
+        for (path, _) in self.tree(root) {
+            lock(&self.present).remove(&path);
+            lock(&self.dirs).remove(&path);
+            lock(&self.links).remove(&path);
+            lock(&self.contents).remove(&path);
+            lock(&self.modified).remove(&path);
+        }
+    }
+
+    /// Why `from` cannot go to `to` before anything is written, shared by copy and move: a
+    /// missing source, a directory onto anything or into itself, a file onto a directory or
+    /// onto itself, or a missing parent.
+    fn transfer_refusal(&self, from: &Path, to: &Path, moving: bool) -> Option<TransferError> {
+        if !lock(&self.present).contains(from) {
+            let missing = io::Error::new(io::ErrorKind::NotFound, "no such file");
+            return Some(TransferError::From(missing));
+        }
+        let from_dir = lock(&self.dirs).contains(from);
+        let to_dir = lock(&self.dirs).contains(to);
+        if from_dir && to.starts_with(from) {
+            return Some(TransferError::IntoItself);
+        }
+        if from_dir && (lock(&self.present).contains(to)) {
+            let exists = io::Error::new(io::ErrorKind::AlreadyExists, "already exists");
+            return Some(TransferError::To(exists));
+        }
+        if to_dir {
+            let dir = io::Error::new(io::ErrorKind::IsADirectory, "is a directory");
+            return Some(TransferError::To(dir));
+        }
+        if from == to && !moving {
+            return Some(TransferError::SameFile);
+        }
+        self.parent_missing(to).map(TransferError::To)
+    }
+}
+
+/// A [`MockFs`] lock's guard, which gives its path back when it drops.
+#[derive(Debug)]
+struct MockLockGuard {
+    held: Arc<Mutex<HashSet<PathBuf>>>,
+    path: PathBuf,
+}
+
+impl Drop for MockLockGuard {
+    fn drop(&mut self) {
+        lock(&self.held).remove(&self.path);
     }
 }
 
@@ -357,6 +507,147 @@ impl FileSystem for MockFs {
             lock(&self.present).insert(dst.to_path_buf());
         }
         Ok(())
+    }
+
+    /// The direct children of a [`Self::mkdir`]ed path, a link to one followed; a
+    /// [`Self::forbid`]den one is permission denied.
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        if let Some(target) = self.link_target(path) {
+            let parent = path.parent().unwrap_or(Path::new(""));
+            return self.read_dir(&parent.join(target));
+        }
+        if !lock(&self.present).contains(path) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
+        }
+        if !lock(&self.dirs).contains(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "not a directory",
+            ));
+        }
+        if lock(&self.forbidden).contains(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "permission denied",
+            ));
+        }
+        let children: Vec<PathBuf> = lock(&self.present)
+            .iter()
+            .filter(|p| p.parent() == Some(path))
+            .cloned()
+            .collect();
+        Ok(children
+            .into_iter()
+            .filter_map(|child| {
+                let name = child.file_name()?.to_os_string();
+                let kind = self.stat(&child).ok()?.kind;
+                Some(DirEntry { name, kind })
+            })
+            .collect())
+    }
+
+    /// A link's size is its target's length, a file's its contents', a directory's 0.
+    fn stat(&self, path: &Path) -> io::Result<FileStat> {
+        if !lock(&self.present).contains(path) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
+        }
+        let modified = lock(&self.modified).get(path).copied().unwrap_or(0);
+        let (size, kind) = if let Some(target) = self.link_target(path) {
+            (target.as_os_str().len(), EntryKind::Link)
+        } else if lock(&self.dirs).contains(path) {
+            (0, EntryKind::Dir)
+        } else {
+            let size = lock(&self.contents).get(path).map_or(0, String::len);
+            (size, EntryKind::File)
+        };
+        Ok(FileStat {
+            size: size as u64,
+            modified,
+            kind,
+        })
+    }
+
+    fn copy_path(&self, from: &Path, to: &Path) -> Result<(), TransferError> {
+        if let Some(refusal) = self.transfer_refusal(from, to, false) {
+            return Err(refusal);
+        }
+        self.copy_tree(from, to);
+        Ok(())
+    }
+
+    fn move_path(&self, from: &Path, to: &Path) -> Result<(), TransferError> {
+        if let Some(refusal) = self.transfer_refusal(from, to, true) {
+            return Err(refusal);
+        }
+        if from != to {
+            self.remove_tree(to);
+            self.copy_tree(from, to);
+            self.remove_tree(from);
+        }
+        Ok(())
+    }
+
+    fn append(&self, path: &Path, text: &str) -> io::Result<()> {
+        if lock(&self.dirs).contains(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "is a directory",
+            ));
+        }
+        if let Some(missing) = self.parent_missing(path) {
+            return Err(missing);
+        }
+        let mut contents = lock(&self.contents);
+        contents
+            .entry(path.to_path_buf())
+            .or_default()
+            .push_str(text);
+        lock(&self.present).insert(path.to_path_buf());
+        Ok(())
+    }
+
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        let is_link = lock(&self.links).contains_key(link);
+        if !is_link && lock(&self.present).contains(link) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "already exists",
+            ));
+        }
+        if let Some(missing) = self.parent_missing(link) {
+            return Err(missing);
+        }
+        self.link(link, target);
+        Ok(())
+    }
+
+    /// Records the call; a path a lock holds is `None`, and a free one is held by the lock
+    /// returned, created as an empty file when missing.
+    fn try_lock(&self, path: &Path) -> io::Result<Option<FileLock>> {
+        lock(&self.lock_calls).push(path.to_path_buf());
+        if lock(&self.dirs).contains(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "is a directory",
+            ));
+        }
+        if let Some(missing) = self.parent_missing(path) {
+            return Err(missing);
+        }
+        if lock(&self.held).contains(path) {
+            return Ok(None);
+        }
+        if let Some(tries) = lock(&self.contended)
+            .get_mut(path)
+            .filter(|tries| **tries > 0)
+        {
+            *tries -= 1;
+            return Ok(None);
+        }
+        if !lock(&self.present).contains(path) {
+            self.put(path, "");
+        }
+        Ok(Some(self.hold_lock(path)))
     }
 }
 

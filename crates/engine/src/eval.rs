@@ -45,6 +45,7 @@ mod expr;
 #[cfg(test)]
 mod fixture;
 mod frame;
+mod fs;
 mod git;
 mod hash;
 mod json;

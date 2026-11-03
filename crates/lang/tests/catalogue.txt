@@ -1216,7 +1216,7 @@ daemon.afkd:4:13: error: "on_done" is a slot of Target, called rather than read
 daemon.afkd:2:8: error: with takes a core.Scope, found core.Process_Result
   with sh("make") {
        ^^^^^^^^^^
-  hint: with enters a scope, such as sandbox(…), queue(…), git.worktree(…) or env.vars(…)
+  hint: with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
 == check/break_leaves_a_branch ==
 daemon.afkd:4:7: error: break cannot leave a parallel branch
       break
@@ -1530,7 +1530,7 @@ daemon.afkd:3:8: error: std namespace fs is not a value
 daemon.afkd:3:13: error: std namespace fs has no member "scrtch_dir"
   dir := fs.scrtch_dir
             ^^^^^^^^^^
-  hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+  hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock
 == check/fs_read_is_renamed ==
 daemon.afkd:3:17: error: fs.read is now fs.read_file
   notes, err := fs.read("/srv/メモ — notes ✓.md")

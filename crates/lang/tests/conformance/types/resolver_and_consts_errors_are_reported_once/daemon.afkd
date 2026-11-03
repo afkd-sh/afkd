@@ -26,7 +26,7 @@ tallies :: proc() {
   n := len(shared) // error: package shared is not a value // hint: name one of its members, as in shared.<name>
   p := some_proc
   q := sh // error: prelude function "sh" is not a value // hint: call it: sh(…)
-  t := fs.nope // error: std namespace fs has no member "nope" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+  t := fs.nope // error: std namespace fs has no member "nope" // hint: did you mean "copy"?
   r := fs.read_file // error: fs.read_file is a function // hint: call it: fs.read_file(…)
   s := fs["x"] // error: std namespace fs is not a value // hint: name one of its members, as in fs.<name>
 }

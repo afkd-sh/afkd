@@ -2,6 +2,9 @@
 //! after it however it ends.
 
 use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Block, Callee, Expr};
@@ -9,11 +12,15 @@ use afkd_lang::Value;
 
 use super::frame::Frame;
 use super::node::{Flow, Node};
-use super::stdlib::{def, string};
+use super::stdlib::{def, string, write_reason};
 use super::{vars, Ctl, Evaluator, Fault, Interpreter};
+use crate::clock::WaitOutcome;
 use crate::context::RunContext;
 use crate::signal::Signal;
 use crate::trace::{NodeKind, NodeStatus};
+
+/// How long a `with fs.lock(…)` block waits between two tries at a lock someone holds.
+const LOCK_POLL: Duration = Duration::from_millis(25);
 
 /// A scope `with` enters (§15.2), its argument evaluated.
 pub(super) enum Withable {
@@ -23,6 +30,10 @@ pub(super) enum Withable {
     Queue(String),
     /// `git.worktree(rev)`: the revision the worktree is cut from.
     Worktree(String),
+    /// `fs.temp_dir()`.
+    TempDir,
+    /// `fs.lock(path)`: the path as the call was given it.
+    Lock(String),
     /// `env.vars(vars)`: the variables overlaid.
     Env(BTreeMap<String, String>),
     /// `<leaf>.name(args)`: plugin `install`'s withable `withable`, set up and torn down
@@ -61,6 +72,8 @@ impl Evaluator<'_, '_> {
             Withable::Sandbox(name) => self.seams.in_sandbox(&name, ctx, run),
             Withable::Queue(lane) => self.seams.in_queue(&lane, ctx, run),
             Withable::Worktree(rev) => self.seams.in_worktree(&rev, ctx, run),
+            Withable::TempDir => self.seams.in_temp_dir(ctx, run),
+            Withable::Lock(path) => self.seams.in_lock(&path, ctx, run),
             // Dropping the overlaid context is the teardown.
             Withable::Env(vars) => run(&ctx.with_env(&vars)),
             Withable::Plugin {
@@ -107,6 +120,20 @@ impl Evaluator<'_, '_> {
             } => {
                 let [rev] = self.bind(frame, args, ["rev"], ctx)?;
                 Ok(Withable::Worktree(string(frame, rev, "the revision")?))
+            }
+            Callee::Std {
+                ns: Some("fs"),
+                name: "temp_dir",
+            } => {
+                self.bind(frame, args, [], ctx)?;
+                Ok(Withable::TempDir)
+            }
+            Callee::Std {
+                ns: Some("fs"),
+                name: "lock",
+            } => {
+                let [path] = self.bind(frame, args, ["path"], ctx)?;
+                Ok(Withable::Lock(string(frame, path, "fs.lock's path")?))
             }
             Callee::Std {
                 ns: Some("env"),
@@ -255,6 +282,110 @@ impl Interpreter<'_> {
         .signal
     }
 
+    /// Runs `body` in a new directory for `with fs.temp_dir()` (lang-v2 §15.2): an `Fs` node
+    /// labelled with the directory once it is made, `temp-<n>` under the run's scratch dir
+    /// with the first free `n` from 1, as the current directory of `body`, removed after it
+    /// however it ends. A directory that cannot be made fails at the `with`, `body` not run;
+    /// one that cannot be removed is narrated, and `body`'s signal stands.
+    pub(super) fn in_temp_dir(
+        &self,
+        ctx: &RunContext,
+        body: impl FnOnce(&RunContext) -> Signal,
+    ) -> Signal {
+        let node = (NodeKind::Fs, "temp_dir".to_owned(), String::new());
+        self.traced(Some(node), ctx, |ctx| {
+            let dir = match self.make_temp_dir(&ctx.scratch_dir) {
+                Ok(dir) => dir,
+                Err(fault) => return Flow::of(Signal::Fault(fault)),
+            };
+            if let Some(id) = ctx.trace_node {
+                ctx.trace
+                    .relabeled(id, format!("temp_dir {}", dir.display()));
+            }
+            let inner = RunContext {
+                working_dir: dir.clone(),
+                ..ctx.clone()
+            };
+            let flow = Flow::of(body(&inner));
+            // Teardown always runs and never masks the body's outcome.
+            if let Err(err) = self.fs.remove_dir_all(&dir) {
+                let reason = format!("fs.temp_dir: could not remove {}: {err}", dir.display());
+                Self::narrate(ctx, "ERR", &reason);
+            }
+            flow
+        })
+        .0
+        .signal
+    }
+
+    /// Makes `temp-<n>` under `scratch`, the first `n` from 1 that is free, or says why it
+    /// could not.
+    fn make_temp_dir(&self, scratch: &Path) -> Result<PathBuf, String> {
+        let mut n = 0_u32;
+        loop {
+            n += 1;
+            let dir = scratch.join(format!("temp-{n}"));
+            match self.fs.create_dir(&dir) {
+                Ok(()) => return Ok(dir),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => {
+                    let reason = write_reason(&err);
+                    return Err(format!(
+                        "fs.temp_dir: could not create {}: {reason}",
+                        dir.display()
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Runs `body` holding an exclusive lock on the file `path` for `with fs.lock(path)`
+    /// (lang-v2 §15.2): an `Fs` node labelled `lock <path>` around the wait and `body`, the
+    /// lock released however `body` ends. A file the run already holds the lock on, through an
+    /// enclosing block, is gone straight through, taking no second lock.
+    ///
+    /// A lock someone else holds is tried again every [`LOCK_POLL`], the first miss narrated.
+    /// A stop that cuts the wait, or a file that cannot be opened, fails at the `with`, `body`
+    /// not run.
+    pub(super) fn in_lock(
+        &self,
+        path: &str,
+        ctx: &RunContext,
+        body: impl FnOnce(&RunContext) -> Signal,
+    ) -> Signal {
+        let resolved = ctx.resolve_path(path);
+        if ctx.holds_lock(&resolved) {
+            return body(ctx);
+        }
+        let node = (NodeKind::Fs, format!("lock {path}"), String::new());
+        self.traced(Some(node), ctx, |ctx| {
+            let mut waited = false;
+            // Held to the end of this closure, so the lock is released however `body` ends.
+            let _lock = loop {
+                match self.fs.try_lock(&resolved) {
+                    Ok(Some(lock)) => break lock,
+                    Ok(None) => {}
+                    Err(err) => {
+                        let reason = write_reason(&err);
+                        let fault = format!("fs.lock: could not open {path}: {reason}");
+                        return Flow::of(Signal::Fault(fault));
+                    }
+                }
+                if !waited {
+                    Self::narrate(ctx, "lock", &format!("wait {path}"));
+                    waited = true;
+                }
+                if self.clock.wait(LOCK_POLL, &ctx.stop) == WaitOutcome::Interrupted {
+                    let fault = format!("stopped while waiting on lock {path}");
+                    return Flow::of(Signal::Fault(fault));
+                }
+            };
+            Flow::of(body(&ctx.with_lock_held(&resolved)))
+        })
+        .0
+        .signal
+    }
+
     /// The body of a worktree scope.
     fn worktree_scope(
         &self,
@@ -315,7 +446,6 @@ pub(super) fn sandbox_node(name: &str) -> Node {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::Arc;
 
     use afkd_lang::SettingsTree;
@@ -323,10 +453,12 @@ mod tests {
     use super::*;
     use crate::command::CommandRunner;
     use crate::eval::fixture::{ctx, Parts};
+    use crate::filesystem::FileSystem;
     use crate::queue::QueueRegistry;
     use crate::report::ReportHandle;
     use crate::sandbox::SandboxPolicy;
-    use crate::testutil::{MockWorktrees, RecordingReporter};
+    use crate::testutil::{MockWorktrees, RecordingReporter, Tick};
+    use crate::trace::TraceEvent;
     use crate::worker::RunOutcome;
     use crate::worktree::BackingStore;
 
@@ -419,9 +551,9 @@ mod tests {
         let narrated = p.narrated(|interp, c| {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
                     while lane.waiting() == 0 && std::time::Instant::now() < deadline {
-                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        std::thread::sleep(Duration::from_millis(2));
                     }
                     lane.set_capacity(1);
                 });
@@ -456,6 +588,195 @@ mod tests {
             Signal::Fault("queue(heavy) has no lanes outside the daemon".into())
         );
         assert!(p.commands.seen().is_empty(), "the block ran off the lane");
+    }
+
+    // ---- with fs.temp_dir and fs.lock ----------------------------------------
+
+    /// The body runs in `temp-<n>` under the scratch dir, the first `n` free, and the
+    /// directory is gone after it, whether it proceeded or faulted.
+    #[test]
+    fn a_temp_dir_is_the_bodys_current_directory_and_gone_after_it() {
+        let p = Parts::new();
+        p.fs.mkdir("/scratch/run1");
+        let c = ctx();
+        let interp = p.interp();
+        let mut seen = Vec::new();
+        let signal = interp.in_temp_dir(&c, |outer| {
+            seen.push(outer.working_dir.clone());
+            p.fs.put(outer.working_dir.join("rapport — 日本.md"), "x");
+            interp.in_temp_dir(outer, |inner| {
+                seen.push(inner.working_dir.clone());
+                Signal::Fault("make failed".into())
+            })
+        });
+        assert_eq!(signal, Signal::Fault("make failed".into()));
+        assert_eq!(
+            seen,
+            [
+                PathBuf::from("/scratch/run1/temp-1"),
+                PathBuf::from("/scratch/run1/temp-2")
+            ]
+        );
+        assert_eq!(
+            c.working_dir,
+            PathBuf::from("/work"),
+            "the outer context stays"
+        );
+        for dir in &seen {
+            assert!(!p.fs.exists(dir), "{} is removed", dir.display());
+        }
+        assert!(!p
+            .fs
+            .exists(Path::new("/scratch/run1/temp-1/rapport — 日本.md")));
+    }
+
+    /// The node opens as `temp_dir`, takes the directory's path once it is made, and holds the
+    /// body's nodes.
+    #[test]
+    fn a_temp_dir_node_is_labelled_with_its_directory_and_holds_the_body() {
+        let p = Parts::new();
+        p.fs.mkdir("/scratch/run1");
+        let events = p.traced(|interp, c| {
+            interp.in_temp_dir(c, |inner| {
+                let id = inner.trace.opened(
+                    inner.trace_node,
+                    NodeKind::Cmd,
+                    "make".into(),
+                    String::new(),
+                );
+                inner
+                    .trace
+                    .closed(id, NodeStatus::Ok, 0, None, None, None, None);
+                Signal::Proceed
+            });
+        });
+        let opened: Vec<_> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => Some((node.id, node.parent, node.label.clone())),
+                _ => None,
+            })
+            .collect();
+        let [(scope, None, label), (_, Some(parent), make)] = opened.as_slice() else {
+            panic!("a scope node and its child: {opened:?}");
+        };
+        assert_eq!(
+            (label.as_str(), make.as_str(), parent),
+            ("temp_dir", "make", scope)
+        );
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            TraceEvent::Relabeled { id, label } if id == scope && label == "temp_dir /scratch/run1/temp-1"
+        )));
+    }
+
+    /// A directory that cannot be made fails at the `with`, its body not run.
+    #[test]
+    fn a_temp_dir_that_cannot_be_made_faults_before_the_body() {
+        let p = Parts::new();
+        let signal = p.interp().in_temp_dir(&ctx(), |inner| run(&p, "x", inner));
+        assert_eq!(
+            signal,
+            Signal::Fault(
+                "fs.temp_dir: could not create /scratch/run1/temp-1: no such directory".into()
+            )
+        );
+        assert!(p.commands.seen().is_empty(), "the body did not run");
+    }
+
+    /// A directory that cannot be removed after the body is narrated as an `[ERR]` line, and
+    /// the body's signal stands, whether it proceeded or faulted.
+    #[test]
+    fn a_temp_dir_that_cannot_be_removed_keeps_the_bodys_signal() {
+        for outcome in [Signal::Proceed, Signal::Fault("make failed".into())] {
+            let p = Parts::new();
+            p.fs.mkdir("/scratch/run1");
+            let mut signal = None;
+            let narrated = p.narrated(|interp, c| {
+                signal = Some(interp.in_temp_dir(c, |inner| {
+                    // Take the directory away, so the teardown finds nothing to remove.
+                    p.fs.remove_dir_all(&inner.working_dir).unwrap();
+                    outcome.clone()
+                }));
+            });
+            assert_eq!(signal, Some(outcome), "the body's signal stands");
+            assert_eq!(
+                narrated,
+                ["[svc] [ERR] fs.temp_dir: could not remove /scratch/run1/temp-1: no such directory"]
+            );
+        }
+    }
+
+    /// A lock someone holds is tried again every 25ms, the wait narrated once; the body then
+    /// runs holding it, and it is released after.
+    #[test]
+    fn a_lock_scope_waits_for_a_held_lock_then_runs_its_body() {
+        let p = Parts::with_ticks([Tick::Elapsed, Tick::Elapsed]);
+        p.fs.mkdir("/work");
+        p.fs.contend("/work/ビルド.lock", 2);
+        let narrated = p.narrated(|interp, c| {
+            let signal = interp.in_lock("ビルド.lock", c, |inner| {
+                Interpreter::narrate(inner, "OK", "inside");
+                Signal::Proceed
+            });
+            assert_eq!(signal, Signal::Proceed);
+        });
+        assert_eq!(
+            narrated,
+            ["[svc] [lock] wait ビルド.lock", "[svc] [OK] inside"]
+        );
+        assert_eq!(p.clock.waits(), [LOCK_POLL, LOCK_POLL]);
+        assert_eq!(p.fs.lock_calls().len(), 3);
+        assert!(
+            p.fs.try_lock(Path::new("/work/ビルド.lock"))
+                .unwrap()
+                .is_some(),
+            "the lock is released after the body"
+        );
+    }
+
+    /// A block inside another on the same file goes straight through, taking no second lock;
+    /// another file takes its own.
+    #[test]
+    fn a_nested_lock_on_the_same_file_takes_no_second_lock() {
+        let p = Parts::new();
+        p.fs.mkdir("/work");
+        let interp = p.interp();
+        let signal = interp.in_lock("build.lock", &ctx(), |outer| {
+            interp.in_lock("/work/build.lock", outer, |inner| {
+                interp.in_lock("other.lock", inner, |last| run(&p, "inside", last))
+            })
+        });
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), ["inside"]);
+        assert_eq!(
+            p.fs.lock_calls(),
+            [
+                PathBuf::from("/work/build.lock"),
+                PathBuf::from("/work/other.lock")
+            ]
+        );
+    }
+
+    /// A stop during the wait, or a file that cannot be opened, fails at the `with`, the body
+    /// not run.
+    #[test]
+    fn a_lock_scope_faults_on_a_stop_or_a_file_it_cannot_open() {
+        let p = Parts::with_ticks([Tick::Interrupted]);
+        p.fs.mkdir("/work");
+        let _theirs = p.fs.hold_lock("/work/build.lock");
+        let interp = p.interp();
+        let stopped = interp.in_lock("build.lock", &ctx(), |inner| run(&p, "x", inner));
+        assert_eq!(
+            stopped,
+            Signal::Fault("stopped while waiting on lock build.lock".into())
+        );
+        let unopened = interp.in_lock("gone ✓/build.lock", &ctx(), |inner| run(&p, "x", inner));
+        assert_eq!(
+            unopened,
+            Signal::Fault("fs.lock: could not open gone ✓/build.lock: no such directory".into())
+        );
+        assert!(p.commands.seen().is_empty(), "no body ran");
     }
 
     // ---- with sandbox (ADR-0015 §2) -----------------------------------------

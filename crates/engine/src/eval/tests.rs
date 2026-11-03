@@ -4241,6 +4241,366 @@ $ printf %s #{again}"##,
     );
 }
 
+/// What a listing, a glob or a stat reads, each as its own `$ echo` line: the value's items
+/// or fields, then `nil` or the error's `<path> — <message>`.
+const FS_READS: &str = r#"names, err := fs.list_dir("docs")
+for name in names {
+  $ echo #{name}
+}
+$ echo #{err == nil}
+for pattern in [ "docs/**/*.md", "*.md", "none/*", "a**", "" ] {
+  paths, bad := fs.glob(pattern)
+  for p in paths {
+    $ echo #{p}
+  }
+  if bad != nil {
+    $ echo #{bad.path} — #{bad.message}
+  }
+}
+for path in [ "gone", "top.md", "secret", "odd" ] {
+  none, why := fs.list_dir(path)
+  if why != nil {
+    $ echo #{len(none)} #{why.path} — #{why.message}
+  }
+}
+for path in [ "docs/rapport — 日本.md", "docs", "current", "gone ✓" ] {
+  stat, serr := fs.stat(path)
+  if stat != nil {
+    $ echo #{stat.size} #{stat.modified} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
+  }
+  if serr != nil {
+    $ echo #{stat == nil} #{serr.path} — #{serr.message}
+  }
+}"#;
+
+/// The tree [`FS_READS`] reads: unicode and spaced names, a hidden file, a dir it cannot
+/// read, a link, and a dir holding a name that is not UTF-8.
+fn read_tree(h: &Harness) {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    for dir in [
+        "/work",
+        "/work/docs",
+        "/work/docs/日本",
+        "/work/secret",
+        "/work/odd",
+    ] {
+        h.fs.mkdir(dir);
+    }
+    h.fs.put("/work/docs/rapport — 日本.md", "# 計画\n✓\n");
+    h.fs.put("/work/docs/日本/b.md", "x");
+    h.fs.put("/work/docs/.hidden", "x");
+    h.fs.put("/work/docs/Zeta.txt", "x");
+    h.fs.put("/work/top.md", "x");
+    h.fs.link("/work/current", "docs");
+    h.fs.forbid("/work/secret");
+    h.fs.put(
+        Path::new("/work/odd").join(std::ffi::OsStr::from_bytes(b"bad\xff")),
+        "x",
+    );
+    h.fs.set_modified("/work/docs/rapport — 日本.md", 1_760_015_760);
+}
+
+/// `fs.list_dir`, `fs.glob` and `fs.stat` hand back their value and `nil`, or an empty value
+/// and an `fs.Error` whose `path` is the path as given and whose `message` is the bare reason,
+/// and none opens a node. A listing is every name sorted byte-wise, a hidden one too; a glob
+/// skips hidden names; a stat reads the entry itself, a link not followed, its `modified` a
+/// `time.Time`.
+#[test]
+fn fs_reads_hand_back_their_value_or_an_error() {
+    let h = Harness::new(FS_READS, "");
+    read_tree(&h);
+    let (signal, record) = h.recorded_run();
+    assert_eq!(signal, Signal::Proceed);
+    let echoed: Vec<String> = h
+        .commands
+        .seen()
+        .iter()
+        .map(|line| line.trim_start_matches("echo ").replace('\'', ""))
+        .collect();
+    assert_eq!(
+        echoed,
+        [
+            ".hidden",
+            "Zeta.txt",
+            "rapport — 日本.md",
+            "日本",
+            "true",
+            "docs/rapport — 日本.md",
+            "docs/日本/b.md",
+            "top.md",
+            "a** — ** must be a whole name between separators, as in \"docs/**/*.md\"",
+            " — the pattern is empty",
+            "0 gone — no such directory",
+            "0 top.md — not a directory",
+            "0 secret — permission denied",
+            "0 odd — a name in it is not UTF-8",
+            "13 @1760015760 true false false",
+            "0 @0 false true false",
+            "4 @0 false false true",
+            "true gone ✓ — no such file",
+        ]
+    );
+    assert!(
+        !record
+            .nodes
+            .iter()
+            .any(|(_, _, kind, ..)| *kind == NodeKind::Fs),
+        "a read opens no node: {:?}",
+        record.nodes
+    );
+}
+
+/// One row of [`each_fs_copy_move_append_and_link_ends_as_it_says`]: the call, the error's
+/// `path` and `message` or `None`, its node's label, and what the disk holds after.
+struct FsTransfer {
+    call: &'static str,
+    error: Option<(&'static str, &'static str)>,
+    label: &'static str,
+    disk: fn(&MockFs),
+}
+
+/// Each `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` ends as its row says, over a
+/// tree of `web/` (holding `index.html`), an empty `empty/`, `notes ünï.txt` and a link
+/// `current` to `web`: `r` reads `nil` or `<path> — <message>`, the path the one of the two
+/// that failed, as given; the call opens one `Fs` node labelled with its verb and its paths,
+/// closed ok or failed, and narrates nothing.
+#[test]
+fn each_fs_copy_move_append_and_link_ends_as_it_says() {
+    let rows = [
+        FsTransfer {
+            call: "fs.copy(\"notes ünï.txt\", \"copie ✓.txt\")",
+            error: None,
+            label: "copy notes ünï.txt copie ✓.txt",
+            disk: |fs| {
+                assert_eq!(fs.read(Path::new("/work/copie ✓.txt")).unwrap(), "一\n");
+                assert!(fs.exists(Path::new("/work/notes ünï.txt")));
+            },
+        },
+        FsTransfer {
+            call: "fs.copy(\"web\", \"site 日本\")",
+            error: None,
+            label: "copy web site 日本",
+            disk: |fs| {
+                let copied = fs.read(Path::new("/work/site 日本/index.html")).unwrap();
+                assert_eq!(copied, "<p>日本</p>");
+                assert!(fs.is_dir(Path::new("/work/web")));
+            },
+        },
+        FsTransfer {
+            call: "fs.copy(\"gone.txt\", \"x.txt\")",
+            error: Some(("gone.txt", "no such file")),
+            label: "copy gone.txt x.txt",
+            disk: |fs| assert!(!fs.exists(Path::new("/work/x.txt"))),
+        },
+        FsTransfer {
+            call: "fs.copy(\"web\", \"empty\")",
+            error: Some(("empty", "already exists")),
+            label: "copy web empty",
+            disk: |fs| assert!(!fs.exists(Path::new("/work/empty/index.html"))),
+        },
+        FsTransfer {
+            call: "fs.copy(\"notes ünï.txt\", \"web\")",
+            error: Some(("web", "is a directory")),
+            label: "copy notes ünï.txt web",
+            disk: |fs| assert!(fs.is_dir(Path::new("/work/web"))),
+        },
+        FsTransfer {
+            call: "fs.copy(\"web\", \"web/inner\")",
+            error: Some(("web/inner", "cannot copy a directory into itself")),
+            label: "copy web web/inner",
+            disk: |fs| assert!(!fs.exists(Path::new("/work/web/inner"))),
+        },
+        FsTransfer {
+            call: "fs.copy(\"notes ünï.txt\", \"notes ünï.txt\")",
+            error: Some(("notes ünï.txt", "from and to are the same file")),
+            label: "copy notes ünï.txt notes ünï.txt",
+            disk: |fs| assert_eq!(fs.read(Path::new("/work/notes ünï.txt")).unwrap(), "一\n"),
+        },
+        FsTransfer {
+            call: "fs.copy(\"notes ünï.txt\", \"gone/x.txt\")",
+            error: Some(("gone/x.txt", "no such directory")),
+            label: "copy notes ünï.txt gone/x.txt",
+            disk: |fs| assert!(!fs.exists(Path::new("/work/gone"))),
+        },
+        FsTransfer {
+            call: "fs.move(\"notes ünï.txt\", \"déplacé ✓.txt\")",
+            error: None,
+            label: "move notes ünï.txt déplacé ✓.txt",
+            disk: |fs| {
+                assert!(!fs.exists(Path::new("/work/notes ünï.txt")));
+                assert_eq!(fs.read(Path::new("/work/déplacé ✓.txt")).unwrap(), "一\n");
+            },
+        },
+        FsTransfer {
+            call: "fs.move(\"web\", \"empty\")",
+            error: Some(("empty", "already exists")),
+            label: "move web empty",
+            disk: |fs| assert!(fs.exists(Path::new("/work/web/index.html"))),
+        },
+        FsTransfer {
+            call: "fs.move(\"web\", \"web/inner\")",
+            error: Some(("web/inner", "cannot move a directory into itself")),
+            label: "move web web/inner",
+            disk: |fs| assert!(fs.exists(Path::new("/work/web/index.html"))),
+        },
+        FsTransfer {
+            call: "fs.move(\"gone.txt\", \"x.txt\")",
+            error: Some(("gone.txt", "no such file")),
+            label: "move gone.txt x.txt",
+            disk: |_| {},
+        },
+        FsTransfer {
+            call: "fs.append_file(\"notes ünï.txt\", \"二 — \\\"two\\\"\\n\")",
+            error: None,
+            label: "append_file notes ünï.txt",
+            disk: |fs| {
+                let text = fs.read(Path::new("/work/notes ünï.txt")).unwrap();
+                assert_eq!(text, "一\n二 — \"two\"\n");
+            },
+        },
+        FsTransfer {
+            call: "fs.append_file(\"new ✓.log\", \"x\")",
+            error: None,
+            label: "append_file new ✓.log",
+            disk: |fs| assert_eq!(fs.read(Path::new("/work/new ✓.log")).unwrap(), "x"),
+        },
+        FsTransfer {
+            call: "fs.append_file(\"gone/x.log\", \"x\")",
+            error: Some(("gone/x.log", "no such directory")),
+            label: "append_file gone/x.log",
+            disk: |fs| assert!(!fs.exists(Path::new("/work/gone"))),
+        },
+        FsTransfer {
+            call: "fs.append_file(\"web\", \"x\")",
+            error: Some(("web", "is a directory")),
+            label: "append_file web",
+            disk: |fs| assert!(fs.is_dir(Path::new("/work/web"))),
+        },
+        FsTransfer {
+            call: "fs.symlink(\"../web\", \"empty/lien ✓\")",
+            error: None,
+            label: "symlink ../web empty/lien ✓",
+            disk: |fs| {
+                let target = fs.link_target(Path::new("/work/empty/lien ✓"));
+                assert_eq!(target, Some(PathBuf::from("../web")), "written as given");
+            },
+        },
+        FsTransfer {
+            call: "fs.symlink(\"empty\", \"current\")",
+            error: None,
+            label: "symlink empty current",
+            disk: |fs| {
+                let target = fs.link_target(Path::new("/work/current"));
+                assert_eq!(target, Some(PathBuf::from("empty")), "a link is re-pointed");
+            },
+        },
+        FsTransfer {
+            call: "fs.symlink(\"web\", \"notes ünï.txt\")",
+            error: Some(("notes ünï.txt", "already exists")),
+            label: "symlink web notes ünï.txt",
+            disk: |fs| assert!(fs.link_target(Path::new("/work/notes ünï.txt")).is_none()),
+        },
+        FsTransfer {
+            call: "fs.symlink(\"web\", \"gone/lien\")",
+            error: Some(("gone/lien", "no such directory")),
+            label: "symlink web gone/lien",
+            disk: |_| {},
+        },
+    ];
+    for row in rows {
+        let body = format!(
+            "r := {}\nif r == nil {{\n  $ echo nil\n}} else {{\n  $ echo #{{r.path}} — #{{r.message}}\n}}",
+            row.call
+        );
+        let h = Harness::new(&body, "");
+        h.fs.mkdir("/work");
+        h.fs.mkdir("/work/web");
+        h.fs.mkdir("/work/empty");
+        h.fs.put("/work/web/index.html", "<p>日本</p>");
+        h.fs.put("/work/notes ünï.txt", "一\n");
+        h.fs.link("/work/current", "web");
+        let (signal, record) = h.recorded_run();
+        assert_eq!(signal, Signal::Proceed, "{}", row.call);
+        let (read, status) = match row.error {
+            None => ("echo nil".to_owned(), NodeStatus::Ok),
+            Some((path, message)) => (
+                format!("echo {} — {}", shell_quote(path), shell_quote(message)),
+                NodeStatus::Failed,
+            ),
+        };
+        assert_eq!(h.commands.seen(), [read], "{}", row.call);
+        let fs_nodes: Vec<_> = record
+            .nodes
+            .iter()
+            .filter(|(_, _, kind, ..)| *kind == NodeKind::Fs)
+            .map(|(_, _, _, label, status)| (label.as_str(), *status))
+            .collect();
+        assert_eq!(fs_nodes, [(row.label, Some(status))], "{}", row.call);
+        assert!(
+            !record.lines.iter().any(|line| line.contains(row.label)),
+            "{}: {:?}",
+            row.call,
+            record.lines
+        );
+        (row.disk)(&h.fs);
+    }
+}
+
+/// `with fs.temp_dir()` moves the current directory into a fresh directory under the scratch
+/// dir, as `path.abs` and a `$` line inside read it, and removes it after, a `return` out of
+/// the block included; `with fs.lock(…)` runs its block holding the lock, a nested one on the
+/// same file taking no second lock. Each scope is an `Fs` node holding its block's nodes.
+#[test]
+fn fs_scopes_move_into_a_temp_dir_and_hold_a_lock() {
+    let h = Harness::new(
+        r#"with fs.temp_dir() {
+  fs.write_file("rapport — 日本.md", "x")
+  $ echo #{path.abs("rapport — 日本.md")}
+}
+leave()
+with fs.lock("ビルド.lock") {
+  with fs.lock("/work/ビルド.lock") {
+    $ echo locked
+  }
+}"#,
+        "leave :: proc() {\n  with fs.temp_dir() {\n    return\n  }\n}\n",
+    );
+    h.fs.mkdir("/work");
+    h.fs.mkdir("/scratch/run1");
+    let (signal, record) = h.recorded_run();
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '/scratch/run1/temp-1/rapport — 日本.md'",
+            "echo locked"
+        ]
+    );
+    assert!(!h.fs.exists(Path::new("/scratch/run1/temp-1")));
+    assert!(!h.fs.exists(Path::new("/scratch/run1/temp-2")));
+    assert_eq!(h.fs.lock_calls(), [PathBuf::from("/work/ビルド.lock")]);
+    assert!(
+        h.fs.exists(Path::new("/work/ビルド.lock")),
+        "the lock file is left"
+    );
+    let node = |label: &str| {
+        record
+            .nodes
+            .iter()
+            .find(|(.., l, _)| l == label)
+            .unwrap_or_else(|| panic!("no node {label:?} in {:?}", record.nodes))
+            .clone()
+    };
+    let (temp, ..) = node("temp_dir");
+    let (_, written_in, ..) = node("write_file rapport — 日本.md");
+    assert_eq!(written_in, Some(temp));
+    let (lock, _, kind, _, status) = node("lock ビルド.lock");
+    assert_eq!((kind, status), (NodeKind::Fs, Some(NodeStatus::Ok)));
+    let (_, echoed_in, ..) = node("echo locked");
+    assert_eq!(echoed_in, Some(lock));
+}
+
 /// What `fs.write_file` writes and reads back: multi-line, wide, quoted, with a `$`, a
 /// backtick and a backslash for the shell to keep.
 const NOTES_TEXT: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n";

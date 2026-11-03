@@ -1,0 +1,7 @@
+in temp-1
+nested in temp-2
+false false true
+leaving temp-1
+after return false
+locked once
+lock file left true

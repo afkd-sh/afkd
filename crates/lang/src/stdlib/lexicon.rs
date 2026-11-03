@@ -370,6 +370,22 @@ mod tests {
             "path.join(parts: list[string]) -> string"
         );
         assert_eq!(written_as(Some("path"), "home"), "path.home() -> string?");
+        assert_eq!(
+            written_as(Some("fs"), "stat"),
+            "fs.stat(path: string) -> (fs.Stat?, fs.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("fs"), "glob"),
+            "fs.glob(pattern: string) -> (list[string], fs.Error?)"
+        );
+        assert_eq!(
+            written_as(Some("fs"), "temp_dir"),
+            "fs.temp_dir() -> core.Scope"
+        );
+        assert_eq!(
+            written_as(Some("fs"), "lock"),
+            "fs.lock(path: string) -> core.Scope"
+        );
     }
 
     /// The page and the hand-written reference write every signature alike, so neither can

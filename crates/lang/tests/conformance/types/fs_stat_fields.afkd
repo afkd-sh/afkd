@@ -1,0 +1,19 @@
+// case: fail
+// spec: 14.2, 5.4
+// An `fs.Stat`'s `size` is an int, its `modified` a `time.Time` and `is_file`, `is_dir` and
+// `is_link` bools; it has no other field, and it does not interpolate. Beside its error it is
+// `nil`, so it is read after a nil check.
+import "core:fs"; import "core:time"
+
+describe :: proc(path: string) -> string {
+  stat, err := fs.stat(path)
+  if err != nil { return "#{err.path} — #{err.message}" }
+  early := stat.size // error: cannot read .size of an fs.Stat?, which may be nil // hint: stat may be nil: check it first with if stat != nil { … stat.size … }, or give a fallback: (stat ?? …).size
+  if stat == nil { return "gone ✓" }
+  big: bool = stat.size > 1024
+  when: time.Time = stat.modified
+  kind: bool = stat.is_file || stat.is_dir || stat.is_link
+  mode := stat.mode // error: fs.Stat has no field "mode" // hint: its fields are size, modified, is_file, is_dir and is_link
+  size: string = stat.size // error: expected string, found int // note: local size is declared here (daemon.afkd:17) // hint: interpolate it: "#{stat.size}"
+  return "#{stat} #{big} #{when} #{kind} 日本" // error: cannot interpolate an fs.Stat // hint: #{…} takes a string, int, duration or bool
+}

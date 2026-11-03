@@ -1,0 +1,37 @@
+// case: run
+// spec: 15.2, 14.2
+// `with fs.temp_dir()` runs its block in `temp-<n>` under the scratch dir, the first `n`
+// free, and removes it after, a `return` out of the block included. `with fs.lock(…)` runs
+// its block holding the lock; one inside it on the same file goes straight through, and the
+// lock file is left.
+import "core"; import "service:manual"; import "core:fs"; import "core:path"
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    keep := path.abs("kept — 日本.txt")
+    with fs.temp_dir() {
+      $ test "$(pwd)" = #{path.join([ run.scratch_dir, "temp-1" ])} && echo in temp-1
+      _ = fs.write_file("scratch ✓.txt", "x")
+      _ = fs.write_file(keep, "kept")
+      with fs.temp_dir() {
+        $ test "$(pwd)" = #{path.join([ run.scratch_dir, "temp-2" ])} && echo nested in temp-2
+      }
+    }
+    $ echo #{fs.exists(path.join([ run.scratch_dir, "temp-1" ]))} #{fs.exists(path.join([ run.scratch_dir, "temp-2" ]))} #{fs.is_file("kept — 日本.txt")}
+    leave(run.scratch_dir)
+    $ echo after return #{fs.exists(path.join([ run.scratch_dir, "temp-1" ]))}
+    with fs.lock("build — 日本.lock") {
+      with fs.lock(path.abs("build — 日本.lock")) {
+        $ echo locked once
+      }
+    }
+    $ echo lock file left #{fs.is_file("build — 日本.lock")}
+  }
+}
+
+leave :: proc(scratch: string) {
+  with fs.temp_dir() {
+    $ test -d #{path.join([ scratch, "temp-1" ])} && echo leaving temp-1
+    return
+  }
+}

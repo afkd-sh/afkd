@@ -13,7 +13,7 @@ develop :: service(manual) {
     reply := reviewer <- "review the diff"
     cost := reply.cost // error: codex.Reply has no field "cost" // note: cost is a field of claude.Reply // hint: read it from a claude.Reply
     turns := reply.turns + 1
-    dir := fs.scrtch_dir // error: std namespace fs has no member "scrtch_dir" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+    dir := fs.scrtch_dir // error: std namespace fs has no member "scrtch_dir" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock
     read := fs.read_file // error: fs.read_file is a function // hint: call it: fs.read_file(…)
     copy := develop.1
     other := self.names // error: core.Service has no field "names" // hint: did you mean "name"?

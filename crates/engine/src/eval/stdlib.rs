@@ -10,7 +10,9 @@
 //! `hash.sha256_file`, which reads through the file seam, the `re`, `math` and `csv` calls,
 //! and the `path` calls, of which `path.home` reads the host seam, open no node. The `git`
 //! calls but `git.worktree` run in [`super::git`], each as a `Cmd` node. An `http` call opens
-//! an `Http` node around the request it sends through the http seam.
+//! an `Http` node around the request it sends through the http seam. `fs.list_dir`, `fs.glob`,
+//! `fs.stat`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` run in [`super::fs`],
+//! where the three reads open no node either.
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -351,29 +353,16 @@ impl Evaluator<'_, '_> {
         let given = string(frame, path, "fs.write_file's path")?;
         let text = string(frame, text, "fs.write_file's text")?;
         let path = ctx.resolve_path(&given);
-        let id = ctx.trace.opened(
-            ctx.trace_node,
-            NodeKind::Fs,
-            format!("write_file {given}"),
-            String::new(),
-        );
-        let started = self.seams.clock.now();
-        let written = self.seams.fs.write(&path, &text);
-        let elapsed = self.seams.clock.now().saturating_duration_since(started);
-        let status = if written.is_ok() {
-            NodeStatus::Ok
-        } else {
-            NodeStatus::Failed
-        };
-        ctx.trace
-            .closed(id, status, super::millis(elapsed), None, None, None, None);
-        Ok(match written {
-            Ok(()) => Val::Nil,
-            Err(err) => {
-                let reason = write_reason(&err);
-                Val::Error(Box::new(CallError::new(reason).with("path", given)))
-            }
-        })
+        let label = format!("write_file {given}");
+        Ok(
+            match self.fs_node(label, ctx, || self.seams.fs.write(&path, &text)) {
+                Ok(()) => Val::Nil,
+                Err(err) => {
+                    let reason = write_reason(&err);
+                    Val::Error(Box::new(CallError::new(reason).with("path", given)))
+                }
+            },
+        )
     }
 
     /// A json getter's two values (§14.10): a single getter's value, `nil` where the path
@@ -738,6 +727,12 @@ impl Evaluator<'_, '_> {
             },
             (Some("fs"), "read_file") => self.fs_read_file(frame, args, ctx),
             (Some("fs"), "write_file") => self.fs_write_file(frame, args, ctx),
+            (Some("fs"), "list_dir") => self.fs_list_dir(frame, args, ctx),
+            (Some("fs"), "glob") => self.fs_glob(frame, args, ctx),
+            (Some("fs"), "stat") => self.fs_stat(frame, args, ctx),
+            (Some("fs"), verb @ ("copy" | "move")) => self.fs_transfer(frame, verb, args, ctx),
+            (Some("fs"), "append_file") => self.fs_append_file(frame, args, ctx),
+            (Some("fs"), "symlink") => self.fs_symlink(frame, args, ctx),
             (Some("fs"), "is_file" | "is_dir" | "exists") => {
                 let [path] = self.bind(frame, args, ["path"], ctx)?;
                 let path = ctx.resolve_path(&string(frame, path, "the path")?);
@@ -914,7 +909,7 @@ impl Evaluator<'_, '_> {
 
     /// The `time.Time` at second `seconds`, which lies in [`UNIX_SECONDS`], its monotonic
     /// reading `mono`.
-    fn wall_time(&self, mono: Option<Instant>, seconds: i64) -> Val {
+    pub(super) fn wall_time(&self, mono: Option<Instant>, seconds: i64) -> Val {
         let wall = self.seams.unix.at(seconds);
         Val::Time(Box::new(Time {
             mono,
@@ -1100,7 +1095,7 @@ fn daemon_error(service: &str, message: String) -> Val {
 
 /// Why a file could not be read, in the language's words: `no such file`, `permission
 /// denied`, `is a directory`, `not UTF-8 text`, else the host's own text.
-fn read_reason(err: &io::Error) -> String {
+pub(super) fn read_reason(err: &io::Error) -> String {
     match err.kind() {
         io::ErrorKind::NotFound => "no such file".to_owned(),
         io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
@@ -1113,7 +1108,7 @@ fn read_reason(err: &io::Error) -> String {
 /// Why a file could not be written, in the language's words: `no such directory` (the
 /// file itself need not exist, so only its parent can be missing), `permission denied`,
 /// `is a directory`, else the host's own text.
-fn write_reason(err: &io::Error) -> String {
+pub(super) fn write_reason(err: &io::Error) -> String {
     match err.kind() {
         io::ErrorKind::NotFound => "no such directory".to_owned(),
         io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
