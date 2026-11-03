@@ -620,7 +620,24 @@ impl<'a> Checker<'a> {
             "webhook" => {
                 if let Some(secret) = expr_of(&set, "secret") {
                     if let Some(Value::Str(text)) = self.load_value(sc, secret) {
-                        if text.chars().count() < MIN_SECRET_LEN {
+                        if text.is_empty() {
+                            // Word it as the trigger's own fault, which a checked config
+                            // never reaches.
+                            let fault = triggers::empty_webhook_secret(0);
+                            let message = ConfigError::InvalidSetting {
+                                kind: builtin.clone(),
+                                key: fault.key,
+                                line: fault.line,
+                                problem: fault.problem,
+                            }
+                            .card_message();
+                            self.push(
+                                sc.file,
+                                Diagnostic::error(secret.span, message).hint(format!(
+                                    "set a random secret of at least {MIN_SECRET_LEN} characters"
+                                )),
+                            );
+                        } else if text.chars().count() < MIN_SECRET_LEN {
                             self.push(
                                 sc.file,
                                 Diagnostic::warning(

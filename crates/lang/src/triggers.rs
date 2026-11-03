@@ -259,19 +259,27 @@ pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, Settings
         })?
         .to_owned();
     if id.is_empty() {
-        return Err(bad(
-            written,
-            setting_line(settings, WEBHOOK_SECRET),
-            format!(
-                "setting `{written}` must not be empty (an empty {written} is an open door any \
-                 request runs)"
-            ),
-        ));
+        return Err(empty_webhook_secret(setting_line(settings, WEBHOOK_SECRET)));
     }
     Ok(WebhookConfig {
         id,
         listen: parse_listen(settings)?,
     })
+}
+
+/// The fault an empty webhook secret is, at `line`: an empty secret is an open door any
+/// request runs. The checker raises the same text at the secret's span, so a checked config
+/// stops there before [`webhook_config`] sees it.
+pub(crate) fn empty_webhook_secret(line: usize) -> SettingsError {
+    let written = crate::lower::v2_trigger_key("webhook", WEBHOOK_SECRET);
+    bad(
+        written,
+        line,
+        format!(
+            "setting `{written}` must not be empty (an empty {written} is an open door any \
+             request runs)"
+        ),
+    )
 }
 
 /// Runs the format checks of `kind`'s reader on `settings`, in the reader's order, and

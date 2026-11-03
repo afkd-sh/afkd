@@ -514,6 +514,36 @@ fn a_check_answer_is_the_18_1_shape_with_byte_offsets() {
 }
 
 #[test]
+fn an_empty_webhook_secret_is_the_checks_one_error() {
+    // Reference §11.7: the check afkd.sh runs on a code block refuses an empty secret as
+    // `afkd validate` does, at the secret's line and in its words, with no short-secret
+    // warning beside it.
+    let source = "import \"core\"\nimport \"service:webhook\"\n\n\
+                  deploy :: service(webhook) {\n  secret \"\"\n\n  \
+                  on_run proc(run: core.Run, request: webhook.Request) { }\n}\n";
+    let request = serde_json::json!({ "shape": "complete", "source": source }).to_string();
+    let answer = check_answer(&request);
+    let diagnostics = answer["diagnostics"]
+        .as_array()
+        .expect("a diagnostics list");
+    assert_eq!(diagnostics.len(), 1, "{answer}");
+    let d = &diagnostics[0];
+    assert_eq!(d["severity"], "error", "{d}");
+    assert_eq!((&d["line"], &d["col"]), (&5.into(), &10.into()), "{d}");
+    assert_eq!(
+        d["message"],
+        "Invalid webhook setting `secret`: setting `secret` must not be empty (an empty secret \
+         is an open door any request runs)",
+        "{d}"
+    );
+    assert_eq!(
+        d["hints"],
+        serde_json::json!(["set a random secret of at least 32 characters"]),
+        "{d}"
+    );
+}
+
+#[test]
 fn a_malformed_check_request_is_answered_with_its_error() {
     let files = |paths: &[&str]| {
         let files: Vec<Value> = paths

@@ -2586,6 +2586,7 @@ critic :: agent(claude) {
 - `timeout must be longer than 0s`. Hint: `write a duration above 0s, such as 30m`.
 - `unknown name "opus"`, for an unquoted model. Hint: `a string is quoted: "opus"`.
 - Warning: `skill "<name>" is not bundled or provided by an installed plugin`, with the note `afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/`.
+- Warning, for `claude`: `` Unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written ``. Hint: `` Did you mean `<model>`? ``. `afkd validate` makes it as it builds the agent, so it is one line without a caret (§16.2).
 - The errors of a key's value are §5.3's.
 
 ### 7.3 Sending
@@ -3565,7 +3566,7 @@ notes :: service(fswatch) {
 | `secret` | `string` | required | the last segment of the hook's URL, `/hook/<secret>` |
 | `listen` | `string`, `host:port` | `"127.0.0.1:8787"` | the address the hook's server listens on |
 
-- **The secret is the credential.** A request to `/hook/<secret>` runs the service whose secret it names, and any other path is answered `404`. A secret under 32 characters is a warning.
+- **The secret is the credential.** A request to `/hook/<secret>` runs the service whose secret it names, and any other path is answered `404`. An empty secret is an error, and a secret under 32 characters a warning.
 - **Shared servers.** Services with the same `listen` share one server, and each request is routed by its secret.
 - **One pending request.** A request that arrives while a run is in flight replaces any that is still waiting, so the next run gets the latest.
 - **`request`.** `on_run proc(run: core.Run, request: webhook.Request)` is passed the request that rang. A run started by hand is passed an empty one.
@@ -3600,6 +3601,7 @@ deploy :: service(webhook) {
 **Errors**
 
 - `missing required setting "secret" for service(webhook)`. Hint: `add secret "…"`.
+- `` Invalid webhook setting `secret`: setting `secret` must not be empty (an empty secret is an open door any request runs) ``. Hint: `set a random secret of at least 32 characters`.
 - Warning: `webhook secret is shorter than 32 characters`, with the note `the secret is the only credential the trigger has`.
 - `` Invalid webhook setting `listen`: `localhost` is not a valid `host:port` address ``.
 - `webhook.Request has no field "<field>"`. Hint: `its fields are method, path, body and headers`.
@@ -5726,10 +5728,10 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 - **The verdict** follows the findings: `✓ <path>: valid`, or `✗ <path>: invalid — <n> errors, <m> warnings`.
 - **`--log-format json`** writes one JSON object per finding instead, uncapped, with the fields `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `hints`, `notes` and `source`.
 
-A few checks are not the language's own but `afkd validate`'s, made as it builds the services the checked config describes: an empty webhook secret among them. Each is one line, naming the file and line:
+A few checks are not the language's own but `afkd validate`'s, made as it builds the services and agents the checked config describes: a `claude` agent's unrecognised `model` among them. Each is one line, naming the file and line:
 
 ```text
-  ✗ /home/you/.config/afkd/daemon.afkd:5  Invalid webhook setting `secret`: setting `secret` must not be empty (an empty secret is an open door any request runs)
+  ⚠ /home/you/.config/afkd/daemon.afkd:6  Unrecognized model `sonet` in agent `writer` — forwarded to the worker as written  → Did you mean `sonnet`?
 ```
 
 Those checks are listed with their constructs.

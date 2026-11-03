@@ -4,9 +4,10 @@
 //! `none` is no setting's word while `password nil` stays valid, and `daily` and `hourly`
 //! take `day`, with `days` an unknown setting, and a service kind imported from `core` is
 //! one error whose hint is its `service` import. A webhook `secret` shorter than 32 characters
-//! warns once, in text and in JSON, and a 32-character one not at all. An unknown model on
-//! an agent of a package file warns at that file's line. A trigger's bad time, minute, window
-//! or address is one error naming the kind, the key and the setting's line.
+//! warns once, in text and in JSON, and a 32-character one not at all; an empty one is one
+//! error, the checker's, with no warning beside it. An unknown model on an agent of a package
+//! file warns at that file's line. A trigger's bad time, minute, window or address is one error
+//! naming the kind, the key and the setting's line.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -510,6 +511,51 @@ fn a_short_webhook_secret_warns_once_in_text_and_json() {
             );
         }
     }
+}
+
+#[test]
+fn an_empty_webhook_secret_is_one_error_in_text_and_json() {
+    // Reference §11.7: an empty `secret` is the checker's error at its span, so `afkd validate`
+    // stops there and never builds the trigger, whose own fault would say it again; and the
+    // short-secret warning does not join it.
+    const MESSAGE: &str = "Invalid webhook setting `secret`: setting `secret` must not be \
+                           empty (an empty secret is an open door any request runs)";
+    let dir = dir_with_config(&main(&service(
+        "deploy",
+        "webhook",
+        "  secret \"\"\n",
+        "    $ echo \"デプロイ — deploy ✓\"\n",
+    )));
+
+    let (stdout, stderr, code) = validate(dir.path());
+    let both = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{both}");
+    assert_eq!(both.matches("must not be empty").count(), 1, "{both}");
+    assert!(
+        stderr.contains(&format!("daemon.afkd:4:10: error: {MESSAGE}")),
+        "{both}"
+    );
+    assert!(!both.contains("shorter than 32"), "{both}");
+
+    let (stdout, stderr, code) = validate_json(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let records: Vec<serde_json::Value> = stderr
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("not one JSON object ({e}): {line}"))
+        })
+        .collect();
+    let [record] = &records[..] else {
+        panic!("one record: {stderr}");
+    };
+    assert_eq!(record["severity"], "error", "{record}");
+    assert_eq!(
+        (&record["line"], &record["col"]),
+        (&4.into(), &10.into()),
+        "{record}"
+    );
+    assert_eq!(record["message"], MESSAGE, "{record}");
 }
 
 #[test]
