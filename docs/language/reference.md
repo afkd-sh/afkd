@@ -1410,6 +1410,7 @@ $ echo #{verdict} #{attempts} #{reply.error == nil} #{len(plan)} #{len(readme)}
 - `"<name>" is already declared`, for a name an enclosing block, a parameter, a loop or the package already holds, with a note saying which. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
 - `<n> names, but <call> gives <m> values`. Hint: `give one name per value; _ drops one`.
 - `` `:=` declares a plain name ``, for `m.k := v` or `m.k, b := …`. Hint: ``assign into a field or index with `=` ``.
+- `a destructuring of only _ keeps nothing` (§1.4).
 - `` expected `=` and the local's value, found a line break `` (§2.11).
 - `nil has no type of its own` (§2.6), and `fail never returns, so it has no value to bind` (§4.9).
 
@@ -1820,7 +1821,7 @@ deploy :: service(manual) {
 - a `$` line on its own (§4.10) that exits non-zero, is killed by a signal, or times out;
 - `fail(…)` (§4.9);
 - a proc whose body failed: a proc's failure reaches its caller, which cannot catch it;
-- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, an `sh` list that is empty when it runs, a `parallel` `max` below 1, and a `math` function's faults: `min` or `max` of an empty list, a `pow` with no finite real value, and a negative `round` `places` (§14.15).
+- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, and a `parallel` `max` below 1; and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `daemon`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `http`'s (§14.17), `session_open`'s (§14.21), and a plugin's (§2.10, §13.5, §13.8).
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
@@ -1845,7 +1846,7 @@ if !merged { fail("the push did not land") }
 - `?? cannot read the error <callee> returns` (§3.5).
 - `== nil cannot read the error git.is_merged returns`, and `!= nil`. Hint: `destructure it and test the error, nil when the call worked: _, err := git.is_merged(…), then if err != nil { … }`.
 - `<callee> returns 2 values, where one value is expected` (§3.7).
-- Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `sh's command list is empty`, `math.min: the list is empty`, `math.max: the list is empty`, `math.sum: integer overflow`, `math.sum: float overflow`, `math.abs: integer overflow`, `math.pow: <x> to the power <y> is not a real number`, `math.pow: float overflow`, `math.pow: division by zero`, `math.round: places cannot be negative, found <n>`, `csv.decode: invalid separator "<sep>": …` and the same for `csv.decode_rows` and `csv.encode`, `http.get's timeout cannot be negative` and the same for `http.post` and `http.request`, and `max must be at least 1, not 0`.
+- Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, and `max must be at least 1, not 0`. A function's own faults are listed in its section.
 
 ## 5. Declarations and constants
 
@@ -2323,7 +2324,7 @@ log :: proc(text: string) {
 - **Positional.** Parameters are passed by position, and a call may pass a defaulted one by position too.
 - **Defaults last.** Among the positional parameters, those with a default come after those without.
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `pause=1s`, never by position. The `~` is written in the declaration only. Named-only parameters come after every positional one, and may be required, with no default: `~into: string`.
-- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant or `env.get(…)`, never a call or a local. It is evaluated at load.
+- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4) or a schema instance (§5.5), never a call or a local. It is evaluated at load.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: string? = nil`.
 - **Locals.** A parameter is a local of the proc's body: the proc may assign it, and only its own copy changes (§2.12).
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
@@ -2409,7 +2410,7 @@ A named proc is a value of its signature's proc type (§2.7) wherever a value of
 - `x := run_tests` gives `x` the proc's type.
 - **Positional defaults count.** A proc with defaulted positional parameters is a value of its full signature: `retry` of §6.2, without its `~pause`, would be a `proc(cmd: string, tries: int) -> bool`. A call through the value passes every argument, by position.
 - **Named-only parameters do not.** A proc with a `~` parameter is a value of no proc type, and using it as one is an error.
-- **Only procs.** Prelude and std functions, plugin actions, withables, agents and a schema's slots are not proc values: naming one where a proc value is expected is an error, and the hint calls it.
+- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it.
 - **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), with positional arguments only (§3.7). For the call graph, it reaches every proc of the value's type that the program uses as a value anywhere, in any package, so a cycle closed through a value is the recursion error.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).

@@ -1,0 +1,19 @@
+import "core"; import "service:manual"; import "vendor:claude"
+
+builder :: agent(claude) { model "opus" }
+
+jail :: sandbox { network off }
+
+go :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ echo "日本 — 起動"
+  }
+}
+
+q :: proc(a: claude.Agent = builder) { _ = a <- "hi — こんにちは" } // error: a default is a load-time value
+
+r :: proc(s: core.Sandbox = jail) { with sandbox(s) { } } // error: a default is a load-time value
+
+u :: proc(a := builder) { _ = a <- "hi" } // error: a default is a load-time value
+
+w :: proc(s: core.Service = go) { } // error: a default is a load-time value

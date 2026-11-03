@@ -836,7 +836,7 @@ nightly :: service(daily) {
 - A parameter is written `name: T`; `name := default`, which takes its type from the default; or `name: T = default`.
 - Arguments are passed by position. A parameter with a default may be left out, so those come after the ones without. The first call makes three tries, and the second five.
 - A `~` before the name makes a parameter named-only: a call passes it as `pause=2m`, never by position. The `~` is written in the declaration only.
-- A default is fixed when the config loads: a literal, a constant or `env.get(…)`, never another call or a local.
+- A default is fixed when the config loads: a literal, a constant, `env.get(…)`, a named proc or a schema instance, never another call or a local.
 - A parameter is a local of the proc's body. The proc may assign it, and only its own copy changes.
 
 `0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "core:time"`.

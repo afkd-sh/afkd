@@ -1,0 +1,31 @@
+// case: run
+// spec: 8.1, 5.11
+// A parameter's default may name a proc or a schema instance, written with its type or
+// with `:=`: a call that leaves it out gets the default, and one that passes it gets its
+// own.
+import "core"; import "service:manual"
+
+lint :: proc(dir: string) -> bool { return dir != "" }
+
+strict :: proc(dir: string) -> bool { return false }
+
+check :: proc(dir: string, step: proc(dir: string) -> bool = lint) -> bool { return step(dir) }
+
+check2 :: proc(dir: string, step := lint) -> bool { return step(dir) }
+
+Target :: schema { host: string }
+
+staging :: Target { host "日本 x" }
+
+prod :: Target { host "prod" }
+
+host :: proc(t: Target = staging) -> string { return t.host }
+
+host2 :: proc(t := staging) -> string { return t.host }
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ echo #{check("日本")} #{check("日本", strict)} #{check2("")}
+    $ echo #{host()} #{host2()} #{host(prod)}
+  }
+}

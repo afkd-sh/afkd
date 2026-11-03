@@ -1,0 +1,39 @@
+// case: fail
+// spec: 4.3, 11.1, 11.2, 13.1
+// A setting's value that does not fit says what fits: a quoted number, a constant of
+// another type, a missing required setting, a priority that is not a bare word, and a
+// queue or sandbox name nothing declares each hint their fix.
+import "core"; import "service:interval"; import "service:manual"
+
+heavy :: queue { capacity "4"; size 2 } // error: expected int, found string // note: setting "capacity" takes an int // hint: write 4 without quotes // error: unknown setting "size" for queue // hint: its settings are capacity
+
+PORT :: "8080 — 日本"
+q2 :: queue { capacity PORT } // error: expected int, found string // note: "PORT" is a string, declared here
+
+ticker :: service(interval) { // error: missing required setting "every" for service(interval) // hint: add every 5m
+  on_run proc(run: core.Run) { }
+}
+
+ranked :: service(manual) {
+  queue    heavy
+  priority 3 // error: priority takes a bare word // hint: write one of low, normal or high
+  on_run proc(run: core.Run) {
+    $ echo "順位"
+  }
+}
+
+dotted :: service(manual) {
+  queue    heavy
+  priority .high // error: .high is written bare in a setting // hint: write priority high
+  on_run proc(run: core.Run) {
+    $ echo "#{run.id}"
+  }
+}
+
+stray :: service(manual) {
+  queue   lane9 // error: unknown name "lane9" // hint: declare it: lane9 :: queue { … }
+  sandbox jail // error: unknown name "jail" // hint: declare it: jail :: sandbox { … }
+  on_run proc(run: core.Run) {
+    $ echo 'it'"'"'s — ok'
+  }
+}

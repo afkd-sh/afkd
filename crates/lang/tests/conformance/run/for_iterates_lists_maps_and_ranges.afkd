@@ -1,7 +1,8 @@
 // case: run
 // spec: 7.5
 // `for` walks a list's items, with or without their index, a map's keys and values in
-// byte-wise key order (`B` < `a` < `b` < `日本`), and a half-open range, which may be empty.
+// byte-wise key order (`B` < `a` < `b` < `日本`), and a half-open range `a..<b`, which runs
+// zero times when `b <= a`.
 import "core"; import "service:manual"
 
 site :: service(manual) {
@@ -25,6 +26,9 @@ site :: service(manual) {
       $ echo #{i}
     }
     for i in 5..<5 {
+      $ echo never #{i}
+    }
+    for i in 4..<2 {
       $ echo never #{i}
     }
   }
