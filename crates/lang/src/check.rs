@@ -40,7 +40,7 @@ use crate::schema::{
 use crate::stdlib::{self, ErrorValue, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
-    builtin_field, failure_field, kind_text, reply_field, show_types, with_article as a,
+    article, builtin_field, failure_field, kind_text, reply_field, show_types, with_article as a,
     worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcSig, ReplyField, SigParam,
     Signature, Type, AGENT_TYPES, CORE_REPLY, INTERPOLATES_HINT, REPLY_FIELDS,
 };
@@ -3979,8 +3979,9 @@ impl<'a> Checker<'a> {
                 Type::optional(ty.clone())
             ),
             Why::Declared { what, .. } if is_identifier(&what) => format!(
-                "{what} is {}: a local that may be nil starts from a {optional} value",
-                a(expected)
+                "{what} is {}: a local that may be nil starts from {} value",
+                a(expected),
+                a(&optional)
             ),
             Why::Declared { what, .. } => format!("make {what} {} to hold nil", a(&optional)),
             Why::Field { name, of, .. } => {
@@ -4441,7 +4442,7 @@ impl<'a> Checker<'a> {
                     let diag =
                         Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""))
                             .note(format!("{field} is a field of {owners}"))
-                            .hint(format!("read it from a {owners}"));
+                            .hint(format!("read it from {}", article(&owners)));
                     self.push(sc.file, diag);
                     return (Type::Unknown, false);
                 }
@@ -6133,7 +6134,9 @@ pub(crate) fn mismatch_hint(
                 format!("an enum value is one of {}", or_list(&dotted))
             }
         }
-        (Type::Struct { .. }, Type::Map(_)) => format!("build a {expected} with {expected}{{ … }}"),
+        (Type::Struct { .. }, Type::Map(_)) => {
+            format!("build {} with {expected}{{ … }}", a(expected))
+        }
         (Type::String, Type::Int | Type::Float | Type::Duration | Type::Bool | Type::Enum(_)) => {
             if is_literal(inner) {
                 format!("write \"{text}\"")

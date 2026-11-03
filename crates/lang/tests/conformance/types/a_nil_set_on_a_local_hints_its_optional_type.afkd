@@ -1,0 +1,10 @@
+// case: fail
+// spec: 5.7
+// A `nil` set on a local of a plain type hints the local's optional type, with its article.
+go :: proc() {
+  n := 1
+  n = nil // error: expected int, found nil // note: n is declared here (daemon.afkd:5) // hint: n is an int: a local that may be nil starts from an int? value
+  s := "main"
+  s = nil // error: expected string, found nil // note: s is declared here (daemon.afkd:7) // hint: s is a string: a local that may be nil starts from a string? value
+  $ echo #{n} #{s}
+}

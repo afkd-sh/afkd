@@ -1,0 +1,18 @@
+// case: fail
+// spec: 5.8
+// A map passed where a struct goes hints the struct's literal, with the struct's article.
+Item :: struct { n: int }
+Problem :: struct { n: int }
+
+take :: proc(i: Item) {
+  $ echo #{i.n}
+}
+
+raise :: proc(p: Problem) {
+  $ echo #{p.n}
+}
+
+go :: proc() {
+  take({ n: 1 }) // error: expected Item, found map[int] // note: parameter i of take is declared here (daemon.afkd:7) // hint: build an Item with Item{ … }
+  raise({ n: 1 }) // error: expected Problem, found map[int] // note: parameter p of raise is declared here (daemon.afkd:11) // hint: build a Problem with Problem{ … }
+}
