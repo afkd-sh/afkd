@@ -200,6 +200,8 @@ pub struct StructDecl {
     pub span: Span,
     /// The comments and blank lines before its closing `}`.
     pub end: Trivia,
+    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    pub description: Option<String>,
 }
 
 /// One field of a struct: `name: type`.
@@ -213,6 +215,8 @@ pub struct FieldDecl {
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
+    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    pub description: Option<String>,
 }
 
 /// `enum { member, … }` (lang-v2 §5.2).
@@ -224,6 +228,8 @@ pub struct EnumDecl {
     pub span: Span,
     /// The comments and blank lines before its closing `}`.
     pub end: Trivia,
+    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    pub description: Option<String>,
 }
 
 /// One member of an enum.
@@ -1075,6 +1081,10 @@ pub struct Comment {
 /// - anything else, such as a comment before an operator, trails the innermost node
 ///   it sits in.
 ///
+/// The last run of `///` lines leading a struct, an enum or a struct field, with no
+/// blank line inside it or after it, is also that node's description
+/// ([`Trivia::description`]).
+///
 /// Blank lines are counted per gap, uncapped: before each comment, before each line's
 /// outermost node and before each `end`. A blank line anywhere else, inside an
 /// expression, before an operator or before a list's closer, is not kept.
@@ -1115,6 +1125,42 @@ impl Trivia {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
+    }
+
+    /// The description the leading comments give the node (lang-v2 §2.2): the last run
+    /// of `///` line comments, with no blank line inside it or between it and the node.
+    /// Each line is its comment without the `///`, one space after it and its trailing
+    /// blanks, and the lines are joined with `\n`. `None` where no such run leads it.
+    pub(crate) fn description(&self) -> Option<String> {
+        if self.blank_lines() > 0 {
+            return None;
+        }
+        let leading = self.leading();
+        let mut first = leading.len();
+        while let Some(at) = first.checked_sub(1) {
+            let comment = &leading[at];
+            let doc = comment.text.starts_with("///") && !comment.text.starts_with("////");
+            if !doc {
+                break;
+            }
+            first = at;
+            if comment.blank_lines > 0 {
+                break;
+            }
+        }
+        let run = &leading[first..];
+        if run.is_empty() {
+            return None;
+        }
+        let lines: Vec<&str> = run
+            .iter()
+            .map(|comment| {
+                let line = &comment.text["///".len()..];
+                let line = line.strip_prefix(' ').unwrap_or(line);
+                line.trim_end_matches([' ', '\t'])
+            })
+            .collect();
+        Some(lines.join("\n"))
     }
 
     /// Appends a run of leading comments, growing the list once.

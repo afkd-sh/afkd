@@ -9,7 +9,7 @@ use afkd_lang::ir::{
     Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, PluginConfig, Program, Setting,
     SettingValue, Settings, StmtKind,
 };
-use afkd_lang::{Float, ReplyShape, ReplyStruct, Shape, Value};
+use afkd_lang::{Float, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 use support::{build_ir, companion, config_dir, provider};
 
 mod support;
@@ -769,6 +769,23 @@ totals :: proc(oere: list[int], kronor: list[float]) {{
     }
 }
 
+/// A field of a reply shape with no description.
+fn shape_field(name: &str, shape: Shape) -> ShapeField {
+    ShapeField {
+        name: name.into(),
+        shape,
+        description: None,
+    }
+}
+
+/// The shape of `Level :: enum { low, high }`, with no description.
+fn levels() -> Shape {
+    Shape::Enum {
+        members: vec!["low".into(), "high".into()],
+        description: None,
+    }
+}
+
 #[test]
 fn json_decode_lowers_to_its_shape() {
     // The IR builder has no types, so a `json.decode` lowers to its text and the shape of
@@ -801,14 +818,12 @@ read :: proc(text: string) {{
         let row = ReplyStruct {
             name: "Row".into(),
             def: "Row".into(),
+            description: None,
             fields: vec![
-                ("name".into(), Shape::String),
-                (
-                    "level".into(),
-                    Shape::Enum(vec!["low".into(), "high".into()]),
-                ),
-                ("note".into(), Shape::Optional(Box::new(Shape::String))),
-                ("tags".into(), Shape::Map(Box::new(Shape::Int))),
+                shape_field("name", Shape::String),
+                shape_field("level", levels()),
+                shape_field("note", Shape::Optional(Box::new(Shape::String))),
+                shape_field("tags", Shape::Map(Box::new(Shape::Int))),
             ],
         };
         assert_eq!(
@@ -834,6 +849,75 @@ read :: proc(text: string) {{
             "{src}"
         );
     }
+}
+
+#[test]
+fn a_local_described_struct_lowers_with_its_descriptions() {
+    // A struct and an enum declared in a proc's body (§4.4) are described by the `///`
+    // lines above them as a top-level one is, and the shape a `json.decode` lowers to
+    // carries the descriptions; a `//` comment over a field gives it none.
+    let src = r#"import "core:json"
+
+read :: proc(text: string) {
+  /// How bad a row is.
+  Level :: enum { low, high }
+  /// One row of the report — 日本 ✓.
+  Row :: struct {
+    /// The row's title.
+    title: string,
+    /// How bad it is.
+    level: Level,
+    // A note, if any.
+    note: string?,
+  }
+  rows, err := json.decode(text, list[Row])
+}
+"#;
+    let program = ir_of(src, &[]);
+    let shape = program.procs[0]
+        .code
+        .body
+        .stmts
+        .iter()
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::LetMany {
+                value: Expr::JsonDecode { shape, .. },
+                ..
+            } => Some(&**shape),
+            _ => None,
+        })
+        .expect("a decode bound to two locals");
+    let described = |text: &str| Some(text.to_owned());
+    let row = ReplyStruct {
+        name: "Row".into(),
+        def: "Row".into(),
+        fields: vec![
+            ShapeField {
+                name: "title".into(),
+                shape: Shape::String,
+                description: described("The row's title."),
+            },
+            ShapeField {
+                name: "level".into(),
+                shape: Shape::Enum {
+                    members: vec!["low".into(), "high".into()],
+                    description: described("How bad a row is."),
+                },
+                description: described("How bad it is."),
+            },
+            shape_field("note", Shape::Optional(Box::new(Shape::String))),
+        ],
+        description: described("One row of the report — 日本 ✓."),
+    };
+    assert_eq!(
+        shape,
+        &ReplyShape {
+            shown: "list[Row]".into(),
+            root: Shape::List(Box::new(Shape::Struct(0))),
+            structs: vec![row],
+        },
+        "{src}"
+    );
 }
 
 #[test]
@@ -875,14 +959,12 @@ write :: proc(row: Row) {{
         let row = ReplyStruct {
             name: "Row".into(),
             def: "Row".into(),
+            description: None,
             fields: vec![
-                ("title".into(), Shape::String),
-                ("id".into(), Shape::Int),
-                (
-                    "level".into(),
-                    Shape::Enum(vec!["low".into(), "high".into()]),
-                ),
-                ("note".into(), Shape::Optional(Box::new(Shape::String))),
+                shape_field("title", Shape::String),
+                shape_field("id", Shape::Int),
+                shape_field("level", levels()),
+                shape_field("note", Shape::Optional(Box::new(Shape::String))),
             ],
         };
         assert_eq!(

@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use afkd_lang::{Float, ReplyShape, ReplyStruct, Shape, REPLY_KEY};
+use afkd_lang::{Float, ReplyShape, ReplyStruct, Shape, ShapeField, REPLY_KEY};
 use serde::ser::{Error as _, SerializeMap as _};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{error::Category, Map, Number, Value};
@@ -336,7 +336,7 @@ impl Typed<'_> {
                 Some(x) => Val::Float(x),
                 None => return Err(is_not(at, &[], &n.to_string(), "a float")),
             },
-            (Shape::Enum(members), Value::String(word)) => {
+            (Shape::Enum { members, .. }, Value::String(word)) => {
                 if !members.contains(word) {
                     return Err(is_not(at, &[], &quoted(word), &needs(shape)));
                 }
@@ -376,7 +376,7 @@ impl Typed<'_> {
         let declared = &self.shape.structs[i];
         if let Some(extra) = members
             .keys()
-            .find(|key| !declared.fields.iter().any(|(name, _)| name == *key))
+            .find(|key| !declared.fields.iter().any(|field| field.name == **key))
         {
             at.push(Step::Key(extra.clone()));
             return Err(format!(
@@ -386,9 +386,10 @@ impl Typed<'_> {
             ));
         }
         let mut fields = BTreeMap::new();
-        for (name, shape) in &declared.fields {
-            at.push(Step::Key(name.clone()));
-            fields.insert(name.clone(), self.decode(members.get(name), shape, at)?);
+        for field in &declared.fields {
+            at.push(Step::Key(field.name.clone()));
+            let value = self.decode(members.get(&field.name), &field.shape, at)?;
+            fields.insert(field.name.clone(), value);
             at.pop();
         }
         Ok(Val::Map(fields))
@@ -441,7 +442,7 @@ impl Serialize for Encoded<'_> {
         match (self.shape, self.value) {
             (Shape::Optional(_), Val::Nil) => serializer.serialize_unit(),
             (Shape::Optional(inner), value) => self.part(value, inner).serialize(serializer),
-            (Shape::String | Shape::Enum(_), Val::Str(text)) => serializer.serialize_str(text),
+            (Shape::String | Shape::Enum { .. }, Val::Str(text)) => serializer.serialize_str(text),
             (Shape::Int, Val::Int(n)) => serializer.serialize_i64(*n),
             (Shape::Float, Val::Float(x)) => serializer.serialize_f64(x.get()),
             (Shape::Bool, Val::Bool(b)) => serializer.serialize_bool(*b),
@@ -456,7 +457,7 @@ impl Serialize for Encoded<'_> {
             (Shape::Struct(i), Val::Map(fields)) => {
                 let declared = &self.structs[*i];
                 let mut object = serializer.serialize_map(Some(declared.fields.len()))?;
-                for (name, shape) in &declared.fields {
+                for ShapeField { name, shape, .. } in &declared.fields {
                     match fields.get(name) {
                         Some(value) => object.serialize_entry(name, &self.part(value, shape))?,
                         // A field left out of the value is nil, if its type allows it.
@@ -491,7 +492,7 @@ fn needs(shape: &Shape) -> String {
         Shape::Int => "an int".to_owned(),
         Shape::Float => "a float".to_owned(),
         Shape::Bool => "a bool".to_owned(),
-        Shape::Enum(members) => {
+        Shape::Enum { members, .. } => {
             let words: Vec<String> = members.iter().map(|m| quoted(m)).collect();
             format!("one of {}", words.join(", "))
         }
@@ -1030,16 +1031,29 @@ mod tests {
         );
     }
 
+    /// `Level :: enum { low, high }`.
+    fn levels() -> Shape {
+        Shape::Enum {
+            members: vec!["low".into(), "high".into()],
+            description: None,
+        }
+    }
+
     /// `Report :: struct { level: Level, files: list[Bad_File], tree: Tree?, counts:
     /// map[int] }`, with `Bad_File :: struct { path: string, score: float, ok: bool, lines:
     /// map[int] }` and the recursive `Tree :: struct { name: string, kids: list[Tree] }`.
     fn report() -> ReplyShape {
         use afkd_lang::ReplyStruct;
-        let field = |name: &str, shape| (name.to_owned(), shape);
+        let field = |name: &str, shape| ShapeField {
+            name: name.to_owned(),
+            shape,
+            description: None,
+        };
         let strukt = |name: &str, fields| ReplyStruct {
             name: name.into(),
             def: name.into(),
             fields,
+            description: None,
         };
         let map_of_ints = || Shape::Map(Box::new(Shape::Int));
         ReplyShape {
@@ -1049,7 +1063,7 @@ mod tests {
                 strukt(
                     "Report",
                     vec![
-                        field("level", Shape::Enum(vec!["low".into(), "high".into()])),
+                        field("level", levels()),
                         field("files", Shape::List(Box::new(Shape::Struct(1)))),
                         field("tree", Shape::Optional(Box::new(Shape::Struct(2)))),
                         field("counts", map_of_ints()),
@@ -1298,7 +1312,7 @@ mod tests {
                 ("a.b", Val::Int(1))
             ]))
         );
-        let level = decoding(Shape::Enum(vec!["low".into(), "high".into()]));
+        let level = decoding(levels());
         assert_eq!(decode(" \"high\"\n", &level), Ok(s("high")));
         // An optional at the root: `null` is nil, and so is a list's `null` item.
         let maybe = decoding(Shape::Optional(Box::new(Shape::Struct(1))));
@@ -1521,7 +1535,7 @@ mod tests {
         }
         assert_eq!(compact(&Val::Bool(true), Shape::Bool), "true");
         assert_eq!(compact(&Val::Bool(false), Shape::Bool), "false");
-        let level = Shape::Enum(vec!["low".into(), "high".into()]);
+        let level = levels();
         assert_eq!(compact(&s("high"), level), "\"high\"");
         let maybe = Shape::Optional(Box::new(Shape::Int));
         assert_eq!(compact(&Val::Nil, maybe.clone()), "null");
@@ -1572,6 +1586,7 @@ mod tests {
                 name: "Empty".into(),
                 def: "Empty".into(),
                 fields: vec![],
+                description: None,
             }],
         };
         assert_eq!(encode(&map(&[]), &empty, true).unwrap(), "{}");
@@ -1730,7 +1745,7 @@ mod tests {
         };
         let fixed = |shape: &ReplyShape| {
             let mut shape = shape.clone();
-            shape.structs[0].fields[1].1 = Shape::List(Box::new(Shape::Struct(0)));
+            shape.structs[0].fields[1].shape = Shape::List(Box::new(Shape::Struct(0)));
             shape
         };
         let deep = fixed(&deep);

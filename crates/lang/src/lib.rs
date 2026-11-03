@@ -77,7 +77,7 @@ pub use parser::{
     IMPORT_AS,
 };
 pub use printer::{format, format_settings, FormatError};
-pub use reply::{ReplyShape, ReplyStruct, SchemaForm, Shape, REPLY_KEY};
+pub use reply::{ReplyShape, ReplyStruct, SchemaForm, Shape, ShapeField, REPLY_KEY};
 pub use report::{Finding, ImportEdge, LoadOutcome};
 pub use resolve::{
     is_reserved_word, reserved_words, resolve, Declared, FileScope, ImportedPlugin, PackageNames,

@@ -189,6 +189,12 @@ fn line(out: &mut String, depth: usize, text: &str) {
     out.push('\n');
 }
 
+/// A struct's, an enum's or a field's description as the dump writes it after the node,
+/// nothing for none.
+fn described(description: Option<&str>) -> String {
+    description.map_or_else(String::new, |text| format!(" /// {text:?}"))
+}
+
 fn dump_file(file: &File, out: &mut String) {
     for import in &file.imports {
         let alias = import
@@ -253,21 +259,24 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                 .iter()
                 .map(|field| {
                     let t = field.ty.as_ref().map_or_else(|| "<none>".into(), ty);
-                    format!("{}: {t}", field.name.name)
+                    let doc = described(field.description.as_deref());
+                    format!("{}: {t}{doc}", field.name.name)
                 })
                 .collect();
+            let doc = described(decl.description.as_deref());
             line(
                 out,
                 depth,
-                &format!("{name} :: struct {{ {} }}", fields.join(", ")),
+                &format!("{name} :: struct {{ {} }}{doc}", fields.join(", ")),
             );
         }
         DeclValue::Enum(decl) => {
             let members: Vec<&str> = decl.members.iter().map(|m| m.name.name.as_str()).collect();
+            let doc = described(decl.description.as_deref());
             line(
                 out,
                 depth,
-                &format!("{name} :: enum {{ {} }}", members.join(", ")),
+                &format!("{name} :: enum {{ {} }}{doc}", members.join(", ")),
             );
         }
         DeclValue::Schema(decl) => {

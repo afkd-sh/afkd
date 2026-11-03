@@ -1282,6 +1282,60 @@ Wide :: struct {
 }
 
 #[test]
+fn doc_comments_stay_where_they_stand() {
+    // Every `///` line keeps its place above its node, re-indented, and gives the same
+    // description after the print. A described field breaks its struct onto lines, as
+    // any comment inside it does, and a described one-line struct stays on its line.
+    let before = r"  /// A point.
+Point :: struct {   /// Across.
+x: int,
+      /// Down, in 画素.
+  y: int,}
+    /// How bad.
+Level :: enum {
+      /// A plain comment on a member.
+  low, high, }
+
+/// A plain comment on a proc.
+sweep :: proc() {
+/// A local row.
+      ///
+  Row :: struct { cell: string }
+  $ true
+}
+";
+    let after = r"/// A point.
+Point :: struct {
+  /// Across.
+  x: int,
+  /// Down, in 画素.
+  y: int,
+}
+
+/// How bad.
+Level :: enum {
+  /// A plain comment on a member.
+  low,
+  high,
+}
+
+/// A plain comment on a proc.
+sweep :: proc() {
+  /// A local row.
+  ///
+  Row :: struct { cell: string }
+  $ true
+}
+";
+    assert_format_keeps_values(before, after);
+    assert!(
+        tree(after).contains(r#"Point :: struct { x: int /// "Across.", y: int /// "Down, in 画素." } /// "A point.""#),
+        "{}",
+        tree(after)
+    );
+}
+
+#[test]
 fn schema_fields_keep_the_spelling_they_are_given() {
     // A field written `name := default` stays so, and one written with its type keeps
     // the type, even where the default shows it.

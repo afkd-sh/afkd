@@ -1889,14 +1889,7 @@ impl<'a> Checker<'a> {
         let Type::Struct { pkg, name, local } = ty else {
             return None;
         };
-        let resolved = self.resolved;
-        let (decl, file) = if let Some(at) = local {
-            let local = resolved.locals.defs.get(at)?;
-            (local.decl, local.file)
-        } else {
-            let declared = resolved.packages.get(pkg)?.names.get(name)?;
-            (declared.decl, declared.file)
-        };
+        let (decl, file) = self.type_decl(pkg, name, *local)?;
         let key: DeclKey = decl;
         if let Some(fields) = self.struct_fields.borrow().get(&key) {
             return Some(Rc::clone(fields));
@@ -1921,6 +1914,45 @@ impl<'a> Checker<'a> {
             .borrow_mut()
             .insert(key, Rc::clone(&fields));
         Some(fields)
+    }
+
+    /// The declaration of the type `name` of package `pkg`, or of the local one `local`
+    /// names (§4.4), with the file it is in.
+    fn type_decl(
+        &self,
+        pkg: &str,
+        name: &str,
+        local: Option<(FileId, usize)>,
+    ) -> Option<(&'a ast::Decl, FileId)> {
+        let resolved = self.resolved;
+        if let Some(at) = local {
+            let local = resolved.locals.defs.get(&at)?;
+            Some((local.decl, local.file))
+        } else {
+            let declared = resolved.packages.get(pkg)?.names.get(name)?;
+            Some((declared.decl, declared.file))
+        }
+    }
+
+    /// The declaration of struct type `ty`; `None` when `ty` is not a struct.
+    fn struct_decl(&self, ty: &Type) -> Option<&'a ast::StructDecl> {
+        let Type::Struct { pkg, name, local } = ty else {
+            return None;
+        };
+        match &self.type_decl(pkg, name, *local)?.0.value {
+            DeclValue::Struct(decl) => Some(decl),
+            _ => None,
+        }
+    }
+
+    /// The description of enum `e`'s declaration (lang-v2 §2.2); `None` for an enum
+    /// without one, and for afkd's and a plugin's sets of words.
+    fn enum_description(&self, e: &EnumType) -> Option<String> {
+        let (pkg, name) = e.name.as_ref()?;
+        match &self.type_decl(pkg, name, e.local)?.0.value {
+            DeclValue::Enum(decl) => decl.description.clone(),
+            _ => None,
+        }
     }
 
     /// The fields of schema type `ty` (§5.11), in declaration order, each typed in the

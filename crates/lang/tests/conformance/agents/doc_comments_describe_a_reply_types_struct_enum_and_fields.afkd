@@ -1,0 +1,65 @@
+// case: check
+// spec: 2.2, 9.3
+// `///` lines directly above a struct, an enum or a struct field describe it, and the
+// schema a typed agent is handed carries the text, for claude and codex alike. A local
+// struct or enum is described as a top-level one is. A `//` comment describes nothing,
+// and `///` above a proc, a constant or an enum member is a plain comment.
+import "core"; import "core:json"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+
+/// How bad a finding is.
+Severity :: enum {
+  /// Worth a look.
+  low,
+  high,
+}
+
+/// One finding of the review — 日本, ünï and all.
+///
+///   Each file is reported once.
+Finding :: struct {
+  /// The path, from the repo root.
+  file: string,
+  /// How bad it is.
+  severity: Severity,
+  /// Who owns the file, if anyone does.
+  owner: Owner?,
+  // Why it is wrong.
+  reason: string,
+}
+
+// A person, by name.
+Owner :: struct { name: string }
+
+/// The prompt the auditor is sent.
+ASK :: "audit the dir"
+
+auditor :: agent(claude) -> list[Finding] { model "sonnet" }
+counter :: agent(codex) -> map[Finding]
+
+/// Reads the findings a file holds.
+read :: proc(text: string) -> int {
+  /// One row of a saved report.
+  Row :: struct {
+    /// The finding's path.
+    file: string,
+    /// How bad a row is.
+    level: Level,
+  }
+  /// How bad a row is.
+  Level :: enum { minor, major }
+  rows, _ := json.decode(text, list[Row])
+  return len(rows ?? [])
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    reply := auditor <- ASK
+    if reply.value != nil {
+      for f in reply.value {
+        $ echo "#{f.file} #{f.severity} #{f.reason}"
+      }
+    }
+    counted := counter <- ASK
+    $ echo "#{len(counted.value ?? {})} #{read("[]")}"
+  }
+}

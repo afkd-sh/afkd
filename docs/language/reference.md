@@ -106,6 +106,7 @@ greet :: service(manual) {
 
 ```text
 line_comment  = '//' { any character but a line break }
+doc_comment   = '///' { any character but a line break }
 block_comment = '/*' { block_comment | any character } '*/'
 ```
 
@@ -113,6 +114,7 @@ block_comment = '/*' { block_comment | any character } '*/'
 - `/* … */` is a block comment. Block comments nest, so commenting out code that already holds one works.
 - Neither is a comment inside a string, or on the part of a `$` line that belongs to the shell (§4.10). There, `//` and `/*` are the text the shell gets.
 - `#` does not start a comment. It appears only in `#{…}` interpolation (§1.8), in a first-line `#!` (§1.1), and as shell text on a `$` line.
+- `///` lines directly above a struct, an enum or a struct field are its description, which the JSON schema a typed agent is handed carries (§7.4). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A `////` line is a plain comment, and so is `///` above anything else. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
 
 ```afkd
 // The nightly build. A line comment runs to the end of the line.
@@ -2666,13 +2668,23 @@ second_opinion :: proc(a: codex.Agent, diff: string) -> bool {
 
 #### A typed reply
 
-An agent declared `-> T` replies with a `T`. afkd hands its CLI a JSON schema of the type and decodes the reply into it, so code reads the answer's fields instead of picking them out of text.
+An agent declared `-> T` replies with a `T`. afkd hands its CLI a JSON schema of the type and decodes the reply into it, so code reads the answer's fields instead of picking them out of text. `///` lines above a struct, an enum or a field (§1.2) tell the agent what it means.
 
 <!-- validate: decl -->
 ```afkd
+/// How bad it is: low for style, high for a bug.
 Level :: enum { low, high }
 
-Bad_File :: struct { path: string, reason: string, level: Level, lines: map[int] }
+/// A file the review found invalid.
+Bad_File :: struct {
+  /// The file's path, from the repo root.
+  path: string,
+  /// Why it is invalid, in one sentence.
+  reason: string,
+  level: Level,
+  /// How many invalid lines each author wrote, by name.
+  lines: map[int],
+}
 
 finder :: agent(claude) -> list[Bad_File] {
   model "sonnet"
@@ -2691,6 +2703,7 @@ audit :: proc() -> int {
 
 - **The type** is JSON data: `string`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, recursive structs included. Only a `claude` or `codex` agent declares one; a plugin kind's agent replies with text.
 - **The schema.** Its root is an object holding the type under `value`. A struct lists every field as required and allows no other, an enum is a string of its members, and a `T?` is its type or `null`. claude takes it as `--json-schema`. codex takes it as an `--output-schema` file in its strict form, where a `map` is a list of `{key, value}` pairs that afkd folds back into a map.
+- **Descriptions.** A described struct, enum or field has its text as `"description"` on the struct's `$defs` entry, on the enum's schema and on the field's property: `"path": {"type": "string", "description": "The file's path, from the repo root."}`. A field whose type is a struct keeps its own beside the `$ref`, and one around an optional, a list or a map sits on that, outside its type's. A field whose type is a described enum, as `level` above, has the two in one text, the field's first and a blank line between, or the enum's alone when the field has none. Both forms carry them: codex's strict form takes a `"description"` everywhere the open form has one.
 - **The value** is a `T?`, `nil` when the send failed, and narrows on its own check (§2.6).
 - **A reply that does not fit** is a failed send. The reply is decoded whole or not at all: an answer in text instead of the type, text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction and a word that is not a member of the enum each leave `value` `nil` and set `error`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The send's `cost`, `turns`, `session` and `duration` stay as the agent reported them, and its node in the run tree is failed.
 

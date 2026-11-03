@@ -962,7 +962,12 @@ mod tests {
     /// `list[Bad_File]` with `Bad_File :: struct { path: string, lines: map[int] }`: a map
     /// inside a list, the position the strict schema writes as pairs.
     fn bad_files() -> ReplyShape {
-        use afkd_lang::{ReplyStruct, Shape};
+        use afkd_lang::{ReplyStruct, Shape, ShapeField};
+        let field = |name: &str, shape| ShapeField {
+            name: name.into(),
+            shape,
+            description: None,
+        };
         ReplyShape {
             shown: "list[Bad_File]".into(),
             root: Shape::List(Box::new(Shape::Struct(0))),
@@ -970,9 +975,10 @@ mod tests {
                 name: "Bad_File".into(),
                 def: "Bad_File".into(),
                 fields: vec![
-                    ("path".into(), Shape::String),
-                    ("lines".into(), Shape::Map(Box::new(Shape::Int))),
+                    field("path", Shape::String),
+                    field("lines", Shape::Map(Box::new(Shape::Int))),
                 ],
+                description: None,
             }],
         }
     }

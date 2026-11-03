@@ -30,7 +30,20 @@ pub struct ReplyStruct {
     /// structs of two packages share one.
     pub def: String,
     /// Its fields, in declaration order, each required.
-    pub fields: Vec<(String, Shape)>,
+    pub fields: Vec<ShapeField>,
+    /// Its description, from the `///` lines above its declaration (lang-v2 §2.2).
+    pub description: Option<String>,
+}
+
+/// One field of a [`ReplyStruct`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShapeField {
+    /// Its name.
+    pub name: String,
+    /// Its type's shape.
+    pub shape: Shape,
+    /// Its description, from the `///` lines above it (lang-v2 §2.2).
+    pub description: Option<String>,
 }
 
 /// One position of a [`ReplyShape`].
@@ -45,7 +58,12 @@ pub enum Shape {
     /// `bool`
     Bool,
     /// An enum: one of its members' names.
-    Enum(Vec<String>),
+    Enum {
+        /// Its members' names, in declaration order.
+        members: Vec<String>,
+        /// Its description, from the `///` lines above its declaration (lang-v2 §2.2).
+        description: Option<String>,
+    },
     /// `list[T]`
     List(Box<Self>),
     /// `map[T]`
@@ -69,7 +87,10 @@ pub enum SchemaForm {
 impl ReplyShape {
     /// The JSON schema of a reply of this shape, in `form`: an object with the value
     /// under [`REPLY_KEY`], every struct a `$defs` entry that lists each field as
-    /// required and allows no other, and an optional as its type or `null`.
+    /// required and allows no other, and an optional as its type or `null`. A described
+    /// struct, enum or field has its text as `"description"` on its `$defs` entry, its
+    /// schema or its property, beside the `$ref` of a struct-typed field. A field whose
+    /// type is a described enum has the two joined by a blank line, the field's first.
     #[must_use]
     pub fn schema(&self, form: SchemaForm) -> Json {
         let mut root = object(vec![(
@@ -84,9 +105,19 @@ impl ReplyShape {
                     let fields = s
                         .fields
                         .iter()
-                        .map(|(name, shape)| (name.clone(), self.position(shape, form)))
+                        .map(|field| {
+                            let mut property = self.position(&field.shape, form);
+                            if let Some(text) = &field.description {
+                                describe(&mut property, text);
+                            }
+                            (field.name.clone(), property)
+                        })
                         .collect();
-                    (s.def.clone(), object(fields))
+                    let mut def = object(fields);
+                    if let Some(text) = &s.description {
+                        describe(&mut def, text);
+                    }
+                    (s.def.clone(), def)
                 })
                 .collect();
             root["$defs"] = Json::Object(defs);
@@ -100,7 +131,16 @@ impl ReplyShape {
             Shape::Int => json!({"type": "integer"}),
             Shape::Float => json!({"type": "number"}),
             Shape::Bool => json!({"type": "boolean"}),
-            Shape::Enum(members) => json!({"type": "string", "enum": members}),
+            Shape::Enum {
+                members,
+                description,
+            } => {
+                let mut schema = json!({"type": "string", "enum": members});
+                if let Some(text) = description {
+                    describe(&mut schema, text);
+                }
+                schema
+            }
             Shape::List(item) => json!({"type": "array", "items": self.position(item, form)}),
             Shape::Map(item) => match form {
                 SchemaForm::Open => {
@@ -159,9 +199,9 @@ impl ReplyShape {
             }
             (Shape::Optional(inner), json) => self.unpair_at(inner, json, depth),
             (Shape::Struct(i), Json::Object(map)) => {
-                for (name, shape) in &self.structs[*i].fields {
-                    if let Some(json) = map.get_mut(name) {
-                        self.unpair_at(shape, json, depth + 1);
+                for field in &self.structs[*i].fields {
+                    if let Some(json) = map.get_mut(&field.name) {
+                        self.unpair_at(&field.shape, json, depth + 1);
                     }
                 }
             }
@@ -183,6 +223,16 @@ fn object(fields: Vec<(String, Json)>) -> Json {
         "required": required,
         "additionalProperties": false,
     })
+}
+
+/// Gives `schema` the description `text`, ahead of the one it has, which only an enum's
+/// schema does, with a blank line between them.
+fn describe(schema: &mut Json, text: &str) {
+    let description = match schema.get("description").and_then(Json::as_str) {
+        Some(own) => format!("{text}\n\n{own}"),
+        None => text.to_owned(),
+    };
+    schema["description"] = Json::String(description);
 }
 
 /// The object a list of `{"key": …, "value": …}` pairs `json` writes, or `None` when it
@@ -209,7 +259,10 @@ mod tests {
     /// `Bad_File :: struct { path: string, lines: map[int], score: float, ok: bool }` and
     /// `Tree :: struct { name: string, kids: list[Tree] }`: every position there is.
     fn report() -> ReplyShape {
-        let levels = Shape::Enum(vec!["low".into(), "high".into()]);
+        let levels = Shape::Enum {
+            members: vec!["low".into(), "high".into()],
+            description: None,
+        };
         ReplyShape {
             shown: "Report".into(),
             root: Shape::Struct(0),
@@ -218,30 +271,41 @@ mod tests {
                     name: "Report".into(),
                     def: "Report".into(),
                     fields: vec![
-                        ("level".into(), levels),
-                        ("files".into(), Shape::List(Box::new(Shape::Struct(1)))),
-                        ("tree".into(), Shape::Optional(Box::new(Shape::Struct(2)))),
+                        field("level", levels),
+                        field("files", Shape::List(Box::new(Shape::Struct(1)))),
+                        field("tree", Shape::Optional(Box::new(Shape::Struct(2)))),
                     ],
+                    description: None,
                 },
                 ReplyStruct {
                     name: "Bad_File".into(),
                     def: "Bad_File".into(),
                     fields: vec![
-                        ("path".into(), Shape::String),
-                        ("lines".into(), Shape::Map(Box::new(Shape::Int))),
-                        ("score".into(), Shape::Float),
-                        ("ok".into(), Shape::Bool),
+                        field("path", Shape::String),
+                        field("lines", Shape::Map(Box::new(Shape::Int))),
+                        field("score", Shape::Float),
+                        field("ok", Shape::Bool),
                     ],
+                    description: None,
                 },
                 ReplyStruct {
                     name: "Tree".into(),
                     def: "Tree".into(),
                     fields: vec![
-                        ("name".into(), Shape::String),
-                        ("kids".into(), Shape::List(Box::new(Shape::Struct(2)))),
+                        field("name", Shape::String),
+                        field("kids", Shape::List(Box::new(Shape::Struct(2)))),
                     ],
+                    description: None,
                 },
             ],
+        }
+    }
+
+    fn field(name: &str, shape: Shape) -> ShapeField {
+        ShapeField {
+            name: name.into(),
+            shape,
+            description: None,
         }
     }
 
@@ -300,6 +364,116 @@ mod tests {
         let mut want = strict_object(&json!({"value": {"$ref": "#/$defs/Report"}}), &["value"]);
         want["$defs"] = defs(&json!({"type": "array", "items": pair}));
         assert_eq!(report().schema(SchemaForm::Strict), want, "strict schema");
+    }
+
+    #[test]
+    fn the_schema_carries_the_descriptions_doc_comments_write() {
+        // `///` lines describe a struct, an enum and a field, in both forms; a `//`
+        // comment describes nothing. A field of a described enum's type carries both
+        // texts, a field's beside a `$ref` or around an optional, list or map its own.
+        let src = "import \"vendor:claude\"
+
+/// A file the review found wrong — パス, ünï and all.
+///   Each one is reported once.
+Bad_File :: struct {
+  /// The path, from the repo root.
+  path: string,
+  /// How bad it is.
+  level: Level,
+  /// Every level it was seen at.
+  seen: list[Level],
+  /// Who owns the file.
+  owner: Owner,
+  /// Who reviewed it, if anyone did.
+  reviewer: Owner?,
+  /// Line counts by author.
+  lines: map[int],
+  // Why it is wrong.
+  reason: string,
+}
+
+/// How bad a finding is.
+Level :: enum { low, high }
+
+// A person.
+Owner :: struct { name: string }
+
+finder :: agent(claude) -> list[Bad_File] {
+  timeout 5m
+}
+";
+        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let finder = config.agents.iter().find(|a| a.name == "finder");
+        let reply = finder
+            .and_then(|a| a.reply.as_ref())
+            .expect("finder's reply shape");
+        let level = json!({
+            "type": "string",
+            "enum": ["low", "high"],
+            "description": "How bad a finding is.",
+        });
+        let bad_file = |lines: Json| {
+            let mut def = strict_object(
+                &json!({
+                    "path": {"type": "string", "description": "The path, from the repo root."},
+                    "level": {
+                        "type": "string",
+                        "enum": ["low", "high"],
+                        "description": "How bad it is.\n\nHow bad a finding is.",
+                    },
+                    "seen": {
+                        "type": "array",
+                        "items": level,
+                        "description": "Every level it was seen at.",
+                    },
+                    "owner": {"$ref": "#/$defs/Owner", "description": "Who owns the file."},
+                    "reviewer": {
+                        "anyOf": [{"$ref": "#/$defs/Owner"}, {"type": "null"}],
+                        "description": "Who reviewed it, if anyone did.",
+                    },
+                    "lines": lines,
+                    "reason": {"type": "string"},
+                }),
+                &[
+                    "path", "level", "seen", "owner", "reviewer", "lines", "reason",
+                ],
+            );
+            def["description"] = json!(
+                "A file the review found wrong — パス, ünï and all.\n  Each one is reported once."
+            );
+            def
+        };
+        let want = |lines: Json| {
+            let mut want = strict_object(
+                &json!({"value": {"type": "array", "items": {"$ref": "#/$defs/Bad_File"}}}),
+                &["value"],
+            );
+            want["$defs"] = json!({
+                "Bad_File": bad_file(lines),
+                "Owner": strict_object(&json!({"name": {"type": "string"}}), &["name"]),
+            });
+            want
+        };
+        let open = json!({
+            "type": "object",
+            "additionalProperties": {"type": "integer"},
+            "description": "Line counts by author.",
+        });
+        assert_eq!(reply.schema(SchemaForm::Open), want(open), "open schema");
+        let pair = strict_object(
+            &json!({"key": {"type": "string"}, "value": {"type": "integer"}}),
+            &["key", "value"],
+        );
+        let strict = json!({
+            "type": "array",
+            "items": pair,
+            "description": "Line counts by author.",
+        });
+        assert_eq!(
+            reply.schema(SchemaForm::Strict),
+            want(strict),
+            "strict schema"
+        );
     }
 
     #[test]

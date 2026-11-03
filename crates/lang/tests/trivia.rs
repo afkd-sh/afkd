@@ -1,8 +1,8 @@
 //! The comments and blank lines the parser keeps (`ast::Trivia`): every comment of every
 //! v2 file in the repo lands on exactly one node, each placement rule as a
 //! `support::attachments` golden, the blank-line counts per gap, what is not a comment,
-//! the raw text of `$` lines and backtick strings, and a check that nothing past the
-//! parser reads any of it.
+//! the raw text of `$` lines and backtick strings, the descriptions `///` lines give,
+//! and a check that nothing past the parser reads a plain comment.
 
 use std::fs;
 use std::path::Path;
@@ -409,6 +409,92 @@ blank=1 {"p :: proc() {"}
     assert!(one.trivia.is_empty());
     assert!(decl.trivia.is_empty());
     assert!(parsed.file.end.is_empty());
+}
+
+/// A file whose `///` lines describe a struct, an enum and their fields, top-level and
+/// local, beside every comment that describes nothing.
+const DESCRIBED: &str = "\
+/// A file afkd found wrong.
+///
+///  Indented once more.
+/// パス — ünï \t
+Bad_File :: struct {
+  /// Where it is, from the repo root.
+  path: string,
+  // Why it is wrong.
+  reason: string,
+  /// Set apart by a blank line.
+
+  lines: map[int],
+  /// A doc line, then a plain one.
+  // plain
+  owner: string,
+  // plain, then a doc line
+  /// Only this line.
+  team: string,
+  //// Four slashes.
+  four: string,
+  /* /// inside a block comment */
+  block: string,
+  late: bool, /// Trails late.
+  next: bool,
+}
+
+/// How bad a finding is.
+Level :: enum {
+  /// A member stays a plain comment.
+  low,
+  high,
+}
+
+// A plain comment only.
+Plain :: struct { a: int }
+
+/// A proc stays a plain comment.
+sweep :: proc() {
+  /// A local row.
+  Row :: struct {
+    /// Its cell.
+    cell: string,
+  }
+  /// A local mark.
+  Mark :: enum { on, off }
+  $ true
+}
+
+/// A constant stays a plain comment.
+LIMIT :: 3
+
+Target :: schema {
+  /// A schema field stays a plain comment.
+  retries := 3,
+}
+";
+
+#[test]
+fn a_doc_comment_describes_the_struct_enum_or_field_below_it() {
+    let parsed = parse(DESCRIBED);
+    assert_eq!(support::parse_diagnostics(DESCRIBED), "");
+    assert_each_comment_once(DESCRIBED, &holders(&parsed.file), "the source");
+    assert_eq!(
+        support::tree(DESCRIBED),
+        r#"Bad_File :: struct { path: string /// "Where it is, from the repo root.", reason: string, lines: map[int], owner: string, team: string /// "Only this line.", four: string, block: string, late: bool, next: bool } /// "A file afkd found wrong.\n\n Indented once more.\nパス — ünï"
+Level :: enum { low, high } /// "How bad a finding is."
+Plain :: struct { a: int }
+sweep :: proc()
+  Row :: struct { cell: string /// "Its cell." } /// "A local row."
+  Mark :: enum { on, off } /// "A local mark."
+  $ true
+LIMIT :: 3
+Target :: schema { retries: <none> = 3 }
+"#
+    );
+}
+
+#[test]
+fn a_doc_comment_line_keeps_crlf_out() {
+    let crlf = DESCRIBED.replace('\n', "\r\n");
+    assert_eq!(support::tree(&crlf), support::tree(DESCRIBED));
 }
 
 #[test]

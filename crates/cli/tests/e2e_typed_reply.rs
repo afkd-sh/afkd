@@ -6,7 +6,8 @@
 //! and for codex one that opens as JSON and breaks off.
 //! The fake records the schema it was handed, from claude's `--json-schema` argument or
 //! codex's `--output-schema` file, and the service writes each `reply.value` item and each
-//! `reply.error.message` to a file. The test reads all three back. One more claude leg
+//! `reply.error.message` to a file. The test reads all three back. `Bad_File` and its fields
+//! are described by `///` lines, so the schema carries the descriptions. One more claude leg
 //! sends through a proc that takes the agent by its written type, `claude.Agent ->
 //! list[Bad_File]`.
 //!
@@ -43,6 +44,24 @@ const ERRORS: &str = "errors.out";
 /// The schema the CLI records, beside the config.
 const SEEN_SCHEMA: &str = "seen-schema.json";
 
+/// The reply's struct, described by `///` lines over two of its fields and over itself in
+/// two lines, with wide text and a quote; `reason` has a `//` comment, which describes
+/// nothing.
+const BAD_FILE: &str = r#"/// A file the review found wrong — 日本 and "ünï" alike.
+/// Each file is reported once.
+Bad_File :: struct {
+  /// The path, from the repo root.
+  path: string,
+  // Why it is wrong.
+  reason: string,
+  /// Lines found wrong, by author.
+  lines: map[int],
+}"#;
+
+/// The description of `BAD_FILE`, as the schema writes it.
+const BAD_FILE_DESCRIPTION: &str =
+    "A file the review found wrong — 日本 and \"ünï\" alike.\nEach file is reported once.";
+
 /// A config whose one run sends `finder`, an agent of `kind` declared
 /// `-> list[Bad_File]`, each of `prompts`, and writes what each reply holds.
 fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
@@ -50,7 +69,7 @@ fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
     format!(
         r#"import "core"; import "service:interval"; import "vendor:{kind}"
 
-Bad_File :: struct {{ path: string, reason: string, lines: map[int] }}
+{BAD_FILE}
 
 finder :: agent({kind}) -> list[Bad_File] {{
   timeout 5m
@@ -136,22 +155,25 @@ fn object(properties: &Value, required: &[&str]) -> Value {
     })
 }
 
-/// The schema of `list[Bad_File]` with `lines` written as `lines`.
+/// The schema of `list[Bad_File]` with `lines` written as `lines`, each description
+/// `BAD_FILE` writes in place.
 fn schema(lines: &Value) -> Value {
     let mut root = object(
         &json!({"value": {"type": "array", "items": {"$ref": "#/$defs/Bad_File"}}}),
         &["value"],
     );
-    root["$defs"] = json!({
-        "Bad_File": object(
-            &json!({
-                "path": {"type": "string"},
-                "reason": {"type": "string"},
-                "lines": lines,
-            }),
-            &["path", "reason", "lines"],
-        ),
-    });
+    let mut lines = lines.clone();
+    lines["description"] = json!("Lines found wrong, by author.");
+    let mut bad_file = object(
+        &json!({
+            "path": {"type": "string", "description": "The path, from the repo root."},
+            "reason": {"type": "string"},
+            "lines": lines,
+        }),
+        &["path", "reason", "lines"],
+    );
+    bad_file["description"] = json!(BAD_FILE_DESCRIPTION);
+    root["$defs"] = json!({ "Bad_File": bad_file });
     root
 }
 
@@ -253,7 +275,7 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
     let config = format!(
         r#"import "core"; import "service:interval"; import "vendor:claude"
 
-Bad_File :: struct {{ path: string, reason: string, lines: map[int] }}
+{BAD_FILE}
 
 finder :: agent(claude) -> list[Bad_File] {{
   timeout 5m

@@ -9,7 +9,7 @@ use super::{key, worker_types, Checker, PluginOf, Scope, VALUE};
 use crate::ast::{self, Arg, Definition, Expr, QName};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
-use crate::reply::{ReplyShape, ReplyStruct, Shape};
+use crate::reply::{ReplyShape, ReplyStruct, Shape, ShapeField};
 use crate::resolve::TypeArg;
 use crate::types::{with_article as a, AgentKind, Type};
 
@@ -282,7 +282,10 @@ impl<'a> Checker<'a> {
             Type::Int => Shape::Int,
             Type::Float => Shape::Float,
             Type::Bool => Shape::Bool,
-            Type::Enum(e) => Shape::Enum(e.members.clone()),
+            Type::Enum(e) => Shape::Enum {
+                members: e.members.clone(),
+                description: self.enum_description(e),
+            },
             Type::List(item) => Shape::List(Box::new(self.shape(item, structs)?)),
             Type::Map(item) => Shape::Map(Box::new(self.shape(item, structs)?)),
             Type::Optional(inner) => Shape::Optional(Box::new(self.shape(inner, structs)?)),
@@ -291,6 +294,7 @@ impl<'a> Checker<'a> {
                     return Ok(Shape::Struct(i));
                 }
                 let fields = self.struct_fields(ty).ok_or(Misfit::Unknown)?;
+                let decl = self.struct_decl(ty).ok_or(Misfit::Unknown)?;
                 let name = ty.to_string();
                 let same = structs.iter().filter(|(_, s)| s.name == name).count();
                 let def = match same {
@@ -303,10 +307,12 @@ impl<'a> Checker<'a> {
                     name,
                     def,
                     fields: Vec::new(),
+                    description: decl.description.clone(),
                 };
                 structs.push((ty.clone(), placed));
                 let mut shaped = Vec::with_capacity(fields.len());
-                for (field, field_ty, ..) in fields.iter() {
+                // The fields are typed from the declaration's, one for one and in order.
+                for ((field, field_ty, ..), declared) in fields.iter().zip(&decl.fields) {
                     let shape = self
                         .shape(field_ty, structs)
                         .map_err(|misfit| match misfit {
@@ -316,7 +322,11 @@ impl<'a> Checker<'a> {
                             ))),
                             misfit => misfit,
                         })?;
-                    shaped.push(((*field).to_owned(), shape));
+                    shaped.push(ShapeField {
+                        name: (*field).to_owned(),
+                        shape,
+                        description: declared.description.clone(),
+                    });
                 }
                 structs[i].1.fields = shaped;
                 Shape::Struct(i)

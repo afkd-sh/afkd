@@ -1284,6 +1284,7 @@ impl<'s> Parser<'s> {
             fields,
             span,
             end: Trivia::NONE,
+            description: None,
         })
     }
 
@@ -1361,6 +1362,7 @@ impl<'s> Parser<'s> {
             ty,
             span,
             trivia: Trivia::NONE,
+            description: None,
         })
     }
 
@@ -1523,6 +1525,7 @@ impl<'s> Parser<'s> {
             members,
             span,
             end: Trivia::NONE,
+            description: None,
         })
     }
 

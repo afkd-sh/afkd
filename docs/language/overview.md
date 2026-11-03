@@ -1379,16 +1379,26 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer after its kind, `agent(claude) -> T`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, and `reply.value` is a `T?`. It narrows on its own check, `if reply.value != nil`, not on one of `reply.error`, and `reply.value ?? []` gives a fallback. A reply that is not JSON or does not fit `T` is a failed send whose `error.message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+An agent may declare the type of its answer after its kind, `agent(claude) -> T`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum or a field as its description, and `reply.value` is a `T?`. It narrows on its own check, `if reply.value != nil`, not on one of `reply.error`, and `reply.value ?? []` gives a fallback. A reply that is not JSON or does not fit `T` is a failed send whose `error.message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afkd
 import "core"
 import "service:manual"
 import "vendor:claude"
 
+/// How much the finding matters: high for a crash waiting to happen.
 Severity :: enum { low, high }
 
-Finding :: struct { file: string, line: int, severity: Severity, why: string }
+/// One unchecked unwrap.
+Finding :: struct {
+  /// The file's path, from the repo root.
+  file: string,
+  /// The 1-based line of the unwrap.
+  line: int,
+  severity: Severity,
+  /// Why it can panic, in one sentence.
+  why: string,
+}
 
 auditor :: agent(claude) -> list[Finding] {
   timeout 15m
