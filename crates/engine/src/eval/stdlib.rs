@@ -1031,7 +1031,7 @@ impl Evaluator<'_, '_> {
         let started = self.seams.clock.now();
         let outcome = self
             .seams
-            .lifecycle(action, &name, wait, Some(timeout), &ctx.with_node(id));
+            .lifecycle(action, &name, wait, timeout, &ctx.with_node(id));
         Ok(self.closed_lifecycle(id, started, &name, outcome_error(outcome, timeout), ctx))
     }
 

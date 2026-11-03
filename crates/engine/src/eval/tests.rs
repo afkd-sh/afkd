@@ -5197,6 +5197,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
     let sent: Vec<ControlRequest> = rx.try_iter().collect();
     assert_eq!(sent.len(), 1);
     assert!(matches!(&sent[0].command, ServiceControl::Restart { name } if name == "site"));
+    assert!(sent[0].ack.is_none());
     assert_eq!(sent[0].scope, ControlScope::Family);
 
     // Waiting on it, through a parameter the checker cannot see through, fails.
