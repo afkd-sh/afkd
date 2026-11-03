@@ -1764,6 +1764,72 @@ main :: proc(args: list[string]) {
     assert_eq!(text(&out.stdout), format!("{}\n", expected.join("\n")));
 }
 
+#[test]
+fn path_joins_splits_and_anchors_at_the_scripts_directory() {
+    // `path.abs` joins onto the directory the script was started in, and `path.home` reads
+    // the `HOME` afkd was started with: a set one, an empty one and none at all.
+    let place = Place::new();
+    let script = place.write(
+        "paths.afkd",
+        r#"import "core:io"
+import "core:path"
+
+main :: proc(args: list[string]) {
+  io.println(path.abs("notes/今日.md"))
+  io.println(path.join([ "/srv/", "/site" ]))
+  report := path.join([ args[0], "logs", "", "rapport — 日本.md" ])
+  io.println(report)
+  io.println(path.base(report))
+  io.println(path.dir(report))
+  io.println(path.ext(report))
+  io.println(path.home() ?? "none")
+}
+"#,
+    );
+    let home = place.home.path().join("ホーム — ü");
+    std::fs::create_dir(&home).expect("mk the home dir");
+    let cwd = std::fs::canonicalize(place.files.path()).expect("the script's dir");
+    let args = [script.to_str().unwrap(), "/srv/site — 日本/"];
+    let expected = |home: &str| {
+        let lines = [
+            &format!("{}/notes/今日.md", cwd.display()),
+            "/srv/site",
+            "/srv/site — 日本/logs/rapport — 日本.md",
+            "rapport — 日本.md",
+            "/srv/site — 日本/logs",
+            ".md",
+            home,
+        ];
+        format!("{}\n", lines.join("\n"))
+    };
+
+    let out = place.run_with_env(&args, &[("HOME", home.to_str().unwrap())]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), expected(home.to_str().unwrap()));
+
+    let empty = place.run_with_env(&args, &[("HOME", "")]);
+    assert_eq!(
+        empty.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        text(&empty.stderr)
+    );
+    assert_eq!(text(&empty.stdout), expected("none"));
+
+    let unset = place
+        .command(place.files.path(), &args, &[])
+        .env_remove("HOME")
+        .output()
+        .expect("run afkd");
+    assert_eq!(
+        unset.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        text(&unset.stderr)
+    );
+    assert_eq!(text(&unset.stdout), expected("none"));
+}
+
 /// The digest `sha256sum` prints for the bytes `sh -c script` writes to its stdin: an oracle
 /// apart from afkd's own.
 fn sha256sum(script: &str) -> String {

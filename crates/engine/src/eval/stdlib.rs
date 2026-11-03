@@ -1,4 +1,4 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.17) and `float`, `int`, `has_key`,
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.18) and `float`, `int`, `has_key`,
 //! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
 //! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
 //! package's error, or a `core.Process_Result`; and the vendor packages' `session_open`
@@ -7,10 +7,10 @@
 //! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
 //! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
 //! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
-//! `hash.sha256_file`, which reads through the file seam, and the `re`, `math` and `csv`
-//! calls open no node. The `git` calls but `git.worktree` run in [`super::git`], each as a
-//! `Cmd` node. An `http` call opens an `Http` node around the request it sends through the
-//! http seam.
+//! `hash.sha256_file`, which reads through the file seam, the `re`, `math` and `csv` calls,
+//! and the `path` calls, of which `path.home` reads the host seam, open no node. The `git`
+//! calls but `git.worktree` run in [`super::git`], each as a `Cmd` node. An `http` call opens
+//! an `Http` node around the request it sends through the http seam.
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ use super::hash;
 use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
 use super::math;
+use super::path;
 use super::re;
 use super::value::{self, record, CallError, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
@@ -488,6 +489,45 @@ impl Evaluator<'_, '_> {
         self.seams.host.which(name, path).map_or(Val::Nil, Val::Str)
     }
 
+    /// A `path` call's value (§14.18): a path joined or taken apart as text, the current
+    /// directory made absolute as a command's is, or the daemon's home directory. None can
+    /// fail: a fault is an argument the checker rules out.
+    fn path(
+        &self,
+        frame: &mut Frame,
+        name: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        match name {
+            "join" => {
+                let [parts] = self.bind(frame, args, ["parts"], ctx)?;
+                let parts = strings(frame, parts, "path.join's parts")?;
+                Ok(Val::Str(path::join(&parts)))
+            }
+            "home" => {
+                self.bind(frame, args, [], ctx)?;
+                Ok(self.seams.host.home().map_or(Val::Nil, Val::Str))
+            }
+            _ => {
+                let [p] = self.bind(frame, args, ["p"], ctx)?;
+                let p = string(frame, p, &format!("path.{name}'s path"))?;
+                Ok(Val::Str(match name {
+                    "base" => path::base(&p),
+                    "dir" => path::dir(&p),
+                    "ext" => path::ext(&p),
+                    _ => {
+                        // Anchor where a command run here starts: a relative work dir
+                        // reads against afkd's own working directory.
+                        let current = std::path::absolute(&ctx.working_dir)
+                            .unwrap_or_else(|_| ctx.working_dir.clone());
+                        path::abs(&p, &current)
+                    }
+                }))
+            }
+        }
+    }
+
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
     /// `None`, that `sh`, `len` and `delete_key` aside.
     pub(super) fn std(
@@ -644,6 +684,9 @@ impl Evaluator<'_, '_> {
             }
             (Some("csv"), "decode" | "decode_rows" | "encode") => self.csv(frame, name, args, ctx),
             (Some("http"), "get" | "post" | "request") => self.http(frame, name, args, ctx),
+            (Some("path"), "join" | "base" | "dir" | "ext" | "abs" | "home") => {
+                self.path(frame, name, args, ctx)
+            }
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -1317,6 +1360,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("math", _) => "14.15",
         ("csv", _) => "14.16",
         ("http", _) => "14.17",
+        ("path", _) => "14.18",
         _ => "14",
     }
 }

@@ -1,5 +1,6 @@
-//! The real [`Host`] adapter: the machine's name from `gethostname(2)`, and a program's
-//! path off a `PATH`, which `core:os` reads (lang-v2 §14.12).
+//! The real [`Host`] adapter: the machine's name from `gethostname(2)` and a program's path
+//! off a `PATH`, which `core:os` reads (lang-v2 §14.12), and the daemon's home directory,
+//! which `core:path` reads (lang-v2 §14.18).
 
 use std::ffi::{OsStr, OsString};
 
@@ -24,6 +25,21 @@ impl Host for SystemHost {
         let path = path.map_or_else(|| std::env::var_os("PATH"), |path| Some(path.into()))?;
         which_in(program, &path)
     }
+
+    fn home(&self) -> Option<String> {
+        home_from(std::env::var_os(if cfg!(windows) {
+            "USERPROFILE"
+        } else {
+            "HOME"
+        }))
+    }
+}
+
+/// A home directory variable's `value` as text; `None` when it is unset, empty or not UTF-8.
+fn home_from(value: Option<OsString>) -> Option<String> {
+    value
+        .and_then(|value| value.into_string().ok())
+        .filter(|home| !home.is_empty())
 }
 
 /// The first `<dir>/<program>` that is a regular file with an execute bit, symlinks
@@ -187,5 +203,17 @@ mod tests {
         let kernel = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
         assert_eq!(SystemHost.hostname(), kernel.trim_end());
         assert_ne!(SystemHost.hostname(), "");
+    }
+
+    #[test]
+    fn home_is_a_set_non_empty_utf8_value() {
+        assert_eq!(home_from(None), None);
+        assert_eq!(home_from(Some(OsString::new())), None);
+        assert_eq!(
+            home_from(Some("/home/ünï 日本".into())).as_deref(),
+            Some("/home/ünï 日本")
+        );
+        let odd = OsString::from_vec(b"/home/\xffbuild".to_vec());
+        assert_eq!(home_from(Some(odd)), None);
     }
 }

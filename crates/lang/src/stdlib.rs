@@ -1273,6 +1273,50 @@ static FUNCTIONS: &[StdFn] = &[
              response and why no answer came",
         )
     },
+    // §14.18
+    fun(
+        Some("path"),
+        "join",
+        &[pos("parts", StdTy::StrList)],
+        Some(StdTy::Str),
+        "`parts` joined by one separator each, empty parts dropped and no separator doubled \
+         where two parts meet",
+    ),
+    fun(
+        Some("path"),
+        "base",
+        &[pos("p", StdTy::Str)],
+        Some(StdTy::Str),
+        "the last name in `p`, trailing separators ignored",
+    ),
+    fun(
+        Some("path"),
+        "dir",
+        &[pos("p", StdTy::Str)],
+        Some(StdTy::Str),
+        "`p` without its last name; `\".\"` when it has no directory",
+    ),
+    fun(
+        Some("path"),
+        "ext",
+        &[pos("p", StdTy::Str)],
+        Some(StdTy::Str),
+        "the last name's extension from its last `.`, or `\"\"`",
+    ),
+    fun(
+        Some("path"),
+        "abs",
+        &[pos("p", StdTy::Str)],
+        Some(StdTy::Str),
+        "`p` joined onto the current directory, or `p` when it is absolute",
+    ),
+    fun(
+        Some("path"),
+        "home",
+        &[],
+        Some(StdTy::OptStr),
+        "the daemon's home directory; `nil` when it is unset or empty",
+    ),
     // §9.5
     fun(
         Some("claude"),
@@ -1534,6 +1578,9 @@ mod tests {
         assert_eq!(members("math"), math);
         for name in math {
             assert!(lookup(None, name).is_none(), "{name}");
+            assert!(namespaces_of(name).contains(&"math"), "{name}");
+        }
+        for name in math.into_iter().filter(|name| *name != "abs") {
             assert_eq!(namespaces_of(name), ["math"], "{name}");
         }
         assert_eq!(members("csv"), ["decode", "decode_rows", "encode"]);
@@ -1543,6 +1590,15 @@ mod tests {
         }
         assert_eq!(namespaces_of("decode_rows"), ["csv"]);
         assert_eq!(namespaces_of("encode"), ["json", "csv"]);
+        assert_eq!(
+            members("path"),
+            ["join", "base", "dir", "ext", "abs", "home"]
+        );
+        for name in ["join", "base", "dir", "ext", "home"] {
+            assert!(lookup(None, name).is_none(), "{name}");
+            assert_eq!(namespaces_of(name), ["path"], "{name}");
+        }
+        assert_eq!(namespaces_of("abs"), ["math", "path"]);
         assert_eq!(members("http"), ["get", "post", "request"]);
         for name in ["post", "request"] {
             assert!(lookup(None, name).is_none(), "{name}");
@@ -1978,6 +2034,33 @@ mod tests {
     }
 
     #[test]
+    fn path_calls_take_strings_and_cannot_fail() {
+        // Each reads text alone, or the home directory, so none hands back an error value
+        // (§14.18).
+        let parts = Type::List(Box::new(Type::String));
+        let p = ("p", Some(&Type::String), false, Presence::Required);
+        for (name, params, ret) in [
+            (
+                "join",
+                vec![("parts", Some(&parts), false, Presence::Required)],
+                Type::String,
+            ),
+            ("base", vec![p], Type::String),
+            ("dir", vec![p], Type::String),
+            ("ext", vec![p], Type::String),
+            ("abs", vec![p], Type::String),
+            ("home", vec![], Type::optional(Type::String)),
+        ] {
+            let call = lookup(Some("path"), name).unwrap();
+            assert!(call.error_value.is_none(), "{name}");
+            let sig = call.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "path.{name}");
+            assert_eq!(sig.rets, [ret], "path.{name}");
+        }
+    }
+
+    #[test]
     fn git_calls_take_revisions_and_hand_back_a_git_error() {
         // The reads hand back their value and a `git.Error?`, as `fs.read_file` does; the
         // writes return the `git.Error?` alone (§14.5).
@@ -2121,6 +2204,7 @@ mod tests {
             (Some("json"), "bool"),
             (Some("io"), "read_line"),
             (Some("os"), "which"),
+            (Some("path"), "home"),
         ];
         let optional: Vec<_> = FUNCTIONS
             .iter()

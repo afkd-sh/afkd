@@ -1,0 +1,23 @@
+// case: check
+// spec: 3.4, 14.18
+// Under `import "core:path" as paths`, the name `path` is free again: a local, a parameter,
+// a struct's field and a webhook request's `path` all read as written.
+import "core"; import "service:webhook"; import "core:path" as paths
+
+Upload :: struct {
+  path: string,
+  size: int,
+}
+
+copy :: proc(path: string) {
+  $ cp #{path} /srv/site/
+}
+
+inbox :: service(webhook) {
+  secret "0123456789abcdef0123456789abcdef"
+  on_run proc(run: core.Run, request: webhook.Request) {
+    path := paths.join([ "/srv/uploads — 日本", paths.base(request.path) ])
+    upload := Upload { path: path, size: len(request.body) }
+    copy(upload.path)
+  }
+}

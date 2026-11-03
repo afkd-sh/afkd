@@ -3212,6 +3212,8 @@ main :: proc(args: list[string]) {
 
 - It calls an API without `curl` through the `http` package, `import "core:http"`: `resp, err := http.get(url, headers={ authorization: "Bearer #{token}" })` gives the response, whose `status`, `headers` and `body` it reads, and `json.string(resp.body, "name")` reads a field out of it. `http.post(url, body)` sends a body, as JSON when it is JSON, and `http.request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; `err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network is `off` or `loopback`, nothing is sent and `err` says which sandbox stopped it.
 
+- It builds paths through the `path` package, `import "core:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `core:path` cannot have a local called `path`; write `import "core:path" as paths` to keep the name.
+
 ### 14.4 Handing its services to the daemon
 
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:

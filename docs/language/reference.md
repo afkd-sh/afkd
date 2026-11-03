@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [trigger packages](#1418-trigger-packages), [vendor packages](#1419-vendor-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [trigger packages](#1419-trigger-packages), [vendor packages](#1420-vendor-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -3884,6 +3884,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:math"` | `math` | `math.round`, `math.floor`, `math.ceil`, `math.abs`, `math.pow`, `math.min`, `math.max`, `math.sum` | §14.15 |
 | `import "core:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
 | `import "core:http"` | `http` | `http.get`, `http.post`, `http.request`, `http.Response`, `http.Error` | §14.17 |
+| `import "core:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -3891,8 +3892,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.19 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.19 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.20 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.20 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -3935,7 +3936,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from vendor, as in import "vendor:claude"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
@@ -4268,8 +4269,9 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `core:math` | `math` | numbers: rounding, absolute values, powers, and a list's least, greatest and total | §14.15 |
 | `core:csv` | `csv` | text: comma-separated values, read and written | §14.16 |
 | `core:http` | `http` | the web: requests to HTTP APIs | §14.17 |
-| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.18 |
-| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.19 |
+| `core:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
+| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.19 |
+| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.20 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -5391,7 +5393,51 @@ main :: proc(args: list[string]) {
 - The call's error, an `http.Error` whose `message` says why no answer came: `not sent: sandbox "offline" has network off`; `not sent: sandbox "lab" has network loopback, which reaches only the sandbox's own loopback`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
 - Fails the run: `http.get's timeout cannot be negative`, and the same for `http.post` and `http.request`.
 
-### 14.18 Trigger packages
+### 14.18 `path`
+
+| Signature | Does |
+| --- | --- |
+| `path.join(parts: list[string]) -> string` | `parts` joined by one separator each, empty parts dropped and no separator doubled where two parts meet |
+| `path.base(p: string) -> string` | the last name in `p`, trailing separators ignored |
+| `path.dir(p: string) -> string` | `p` without its last name; `"."` when it has no directory |
+| `path.ext(p: string) -> string` | the last name's extension from its last `.`, or `""` |
+| `path.abs(p: string) -> string` | `p` joined onto the current directory, or `p` when it is absolute |
+| `path.home() -> string?` | the daemon's home directory; `nil` when it is unset or empty |
+
+- **They read text only**, `path.home` aside. None touches the filesystem, resolves a symlink, or resolves `.` or `..`, and a path need not exist. A separator is `/`, and `\` too on Windows. Names are UTF-8 and keep every character: `path.base("logs/rapport — 日本.md")` is `"rapport — 日本.md"`.
+- **`path.join` takes its parts as one list**, since a proc takes no variadic arguments (§6.2): `path.join([ dir, "logs", name ])`, not `"#{dir}/#{name}"`. It drops empty parts and writes the platform's separator, `/` or `\`, between the parts it keeps. Where two parts meet, the separators that end the first and start the second become one, so `path.join([ "/srv/", "/site" ])` is `"/srv/site"` and `path.join([ "a", "/", "b" ])` is `"a/b"`. The first part's leading separators, the last part's trailing ones and a doubled separator inside one part stay as written: `path.join([ "a", "b/" ])` is `"a/b/"`. `path.join([])` is `""`.
+- **`path.base` and `path.dir` split a path at its last name**, trailing separators ignored: `path.base("/a/b/")` is `"b"` and `path.dir("/a/b/")` is `"/a"`. A path with no separator has the `dir` `"."`, as `path.dir("b")` does. A root is its own `dir` and `base`: `path.dir("/")` and `path.base("/")` are `"/"`. `path.base("")` is `""`.
+- **`path.ext` is the base name's text from its last `.`**, unless that `.` starts the name: `path.ext("a.tar.gz")` is `".gz"`, and `path.ext("a")`, `path.ext(".bashrc")` and `path.ext("..")` are `""`.
+- **`path.abs` joins `p` onto the current directory** (§17.3), as `path.join` does: the service's `work_dir`, the worktree inside `with git.worktree(…)`, or afkd's own working directory when the service sets none, made absolute as a command's is. So `path.abs("x")` is the `$(pwd)/x` a `$` line in the same place prints. An absolute `p` comes back as written, and a `..` in it is kept.
+- **`path.home` reads `HOME`**, or `USERPROFILE` on Windows, from the daemon's environment, as `env.get` reads it (§14.5). It is `nil` when the variable is unset or empty, and when its value is not UTF-8, as `os.which` gives `nil` for absence (§14.12).
+- **None of the six can fail**, so none returns an error and there is no `path.Error`. They open no node in the run tree.
+- **A file that imports `core:path` cannot also name a local, a parameter or a local definition `path`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "core:path" as paths`, and call `paths.join(…)`.
+
+```afkd
+import "core:path"
+
+main :: proc(args: list[string]) {
+  report := path.join([ path.home() ?? "/tmp", "reports", "rapport — 日本.md" ])
+  if path.ext(report) != ".md" { fail("#{path.base(report)} is not markdown") }
+  $ mkdir -p #{path.dir(report)}
+  $ pandoc -o #{report} #{path.abs("notes/今日.md")}
+}
+```
+
+**Errors**
+
+- `missing argument parts of path.join`, for `path.join()`, and `missing argument p of path.abs`, for `path.abs()`; `path.base`, `path.dir` and `path.ext` read the same.
+- `expected list[string], found string`, with the note `parameter parts of path.join takes a list[string]`, for one string given to `path.join`, such as `path.join("logs — 日本")`. Hint: `write [ "logs — 日本" ]` for that literal.
+- `expected string, found int`, with the note `parameter p of path.base takes a string`, for a path of another type, such as `path.base(42)`. Hint: `write "42"` for that literal.
+- `path.home takes 0 positional arguments`, for an argument to `path.home`. Hint: `remove the extra argument`.
+- `expected string, found string?`, for `s: string = path.home()`. Hint: `path.home() may be nil: give a fallback with path.home() ?? …, or copy it into a local and check that: x := path.home(), then if x != nil { … }`.
+- `std namespace path has no member "<name>"`. Hint: the member it is close to, `did you mean "home"?` for `path.hom`, or else `its members are join, base, dir, ext, abs and home`.
+- `path.home is a function`, for `path.home` read without a call. Hint: `call it: path.home(…)`.
+- `"path" is already declared`, for a local or a parameter named `path` in a file that imports `core:path`, with the note `the imported std package path is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
+- `unknown name "join"`, for a bare `join(…)`. Hint: `did you mean "path.join()"?`, with the file's `as` name for `core:path`. A bare `base`, `dir`, `ext` or `home` reads the same, its hint naming it. A bare `abs(…)` hints `did you mean "path.abs()"?` in a file that imports `core:path` and not `core:math`, `did you mean "math.abs()"?` in one that imports only `core:math`, and `did you mean "math.abs()" or "path.abs()"?` in one that imports neither.
+- `path is not imported in this file` (§12.5).
+
+### 14.19 Trigger packages
 
 Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
 
@@ -5415,7 +5461,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.19 Vendor packages
+### 14.20 Vendor packages
 
 `vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
 

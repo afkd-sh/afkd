@@ -1,0 +1,13 @@
+// case: fail
+// spec: 3.4, 14.18
+// Under `as`, the std hint for a bare `dir` names the file's own spelling, and the default
+// name is no longer bound.
+import "core"; import "service:manual"; import "core:path" as paths
+
+archive :: service(manual) {
+  on_run proc(run: core.Run) {
+    d := dir("logs/rapport — 日本.md") // error: unknown name "dir" // hint: did you mean "paths.dir()"?
+    j := path.join([ "logs", "✓" ]) // error: unknown name "path" // hint: this file imports "core:path" as paths: write paths.join
+    $ echo #{d} #{j}
+  }
+}

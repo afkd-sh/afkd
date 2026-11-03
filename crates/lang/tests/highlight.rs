@@ -315,6 +315,19 @@ fn os_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
+fn path_is_a_namespace_only_before_a_dot() {
+    // Like `os`, `path` paints as the std package only when a `.` follows it.
+    let src = "log :: proc(path: string) -> string {\n  path := path.join([ path, \"rapport — 日本.md\" ])\n  return path\n}\n";
+    assert_eq!(role_of(src, "path", 0), Role::Plain);
+    assert_eq!(role_of(src, "path", 1), Role::Plain);
+    assert_eq!(role_of(src, "path", 2), Role::Identity);
+    assert_eq!(role_of(src, "join", 0), Role::Plain);
+    assert_eq!(role_of(src, "path", 3), Role::Plain);
+    assert_eq!(role_of(src, "path", 4), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn hash_is_a_namespace_only_before_a_dot() {
     // Like `os`, `hash` paints as the std package only when a `.` follows it.
     let src = "key :: proc(hash: string) -> string {\n  digest := hash.sha256(hash)\n  if digest == hash { return hash }\n  return digest // 日本 ✓\n}\n";

@@ -509,9 +509,10 @@ fn time_reads_are_core_time() {
 /// script, §14.12's script that checks for its program, §14.13's review that skips an
 /// unchanged diff, §14.14's script that reads its commits, §14.15's script that totals its
 /// runs' cost, §14.16's script that totals a price list, §14.5's script that commits and
-/// pushes with no `$ git` and §14.17's script that reads and comments on an API, as check
-/// cases: each case's body after its two header lines.
-const SPEC_EXAMPLES: [&str; 14] = [
+/// pushes with no `$ git`, §14.17's script that reads and comments on an API and §14.18's
+/// script that files a report under its directory, as check cases: each case's body after its
+/// two header lines.
+const SPEC_EXAMPLES: [&str; 15] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
@@ -526,6 +527,7 @@ const SPEC_EXAMPLES: [&str; 14] = [
     include_str!("conformance/calls/csv_spec_example.afkd"),
     include_str!("conformance/calls/git_spec_example.afkd"),
     include_str!("conformance/calls/http_spec_example.afkd"),
+    include_str!("conformance/calls/path_spec_example.afkd"),
 ];
 
 #[test]
@@ -945,6 +947,52 @@ pinger :: service(manual) {{
     t: {ns}.Response = resp
     e: {ns}.Error? = err
     $ echo #{{t.status}} #{{sent.body}} #{{gone.headers["etag"] ?? ""}} #{{e == nil}}
+  }}
+}}
+"#
+    )
+}
+
+#[test]
+fn path_is_core_path() {
+    // The six path functions are `core:path`'s (§14.18), read off the name the file binds.
+    // Without the import it is an error, and so is a bare `join` or `home`:
+    // `packages/path_not_imported`.
+    let reads = [
+        (Some("path"), "join"),
+        (Some("path"), "base"),
+        (Some("path"), "dir"),
+        (Some("path"), "ext"),
+        (Some("path"), "abs"),
+        (Some("path"), "home"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &archiver("; import \"core:path\"", "path"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &archiver("; import \"core:path\" as paths", "paths"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that files a report under its directory with `core:path`, the file's std
+/// imports `imports` and the package read off `ns`.
+fn archiver(imports: &str, ns: &str) -> String {
+    format!(
+        r#"import "core"; import "service:manual"{imports}
+
+archive :: service(manual) {{
+  on_run proc(run: core.Run) {{
+    report := {ns}.join([ "reports", "日本", "rapport — ü.md" ])
+    name := {ns}.base(report)
+    parent := {ns}.dir(report)
+    kind := {ns}.ext(name)
+    full := {ns}.abs(parent)
+    home := {ns}.home()
+    $ echo #{{name}} #{{kind}} #{{full}} #{{home ?? "/tmp"}}
   }}
 }}
 "#

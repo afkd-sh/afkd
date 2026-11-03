@@ -276,6 +276,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:math", &["math."]),
         ("core:csv", &["csv."]),
         ("core:http", &["http."]),
+        ("core:path", &["path."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -363,8 +364,8 @@ struct Harness {
     /// What `time.now` reads beside `clock`: 2026-10-09T15:16:00+02:00 unless a test
     /// scripts it.
     unix: FakeUnixClock,
-    /// What `os.hostname` and `os.which` read: `afkd-test-host`, with no programs, unless a
-    /// test gives it some.
+    /// What `os.hostname`, `os.which` and `path.home` read: `afkd-test-host`, with no
+    /// programs and no home directory, unless a test gives it some.
     host: FakeHost,
     /// What the `http` calls send through: `200` with an empty body, unless a test scripts
     /// its answers.
@@ -5428,6 +5429,64 @@ fn os_which_searches_the_path_a_dollar_line_would() {
             ("git".to_owned(), None)
         ]
     );
+}
+
+#[test]
+fn path_takes_text_apart_and_anchors_at_the_current_directory() {
+    // The text calls read their argument alone; `abs` joins onto the current directory, the
+    // service's `/work` and then the worktree's, and keeps an absolute path as written.
+    let h = Harness::new(
+        "report := path.join([ \"/srv/\", \"/logs — 日本\", \"\", \"rapport — ü.md\" ])\n$ echo #{report} #{path.base(report)} #{path.dir(report)} #{path.ext(report)}\n$ echo #{path.join([])} #{path.base(\"/a/b/\")} #{path.dir(\"b\")} #{path.dir(\"/\")} #{path.ext(\".bashrc\")}\n$ echo #{path.abs(\"notes/今日.md\")} #{path.abs(\"/etc/hosts\")} #{path.abs(\"../x\")}\nwith git.worktree(\"main\") {\n  $ echo #{path.abs(\"notes/今日.md\")}\n}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '/srv/logs — 日本/rapport — ü.md' 'rapport — ü.md' '/srv/logs — 日本' '.md'",
+            "echo '' 'b' '.' '/' ''",
+            "echo '/work/notes/今日.md' '/etc/hosts' '/work/../x'",
+            "echo '/wt/run1/notes/今日.md'",
+        ]
+    );
+    let kinds: Vec<NodeKind> = h.opened().into_iter().map(|(.., kind, _)| kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            NodeKind::Cmd,
+            NodeKind::Cmd,
+            NodeKind::Cmd,
+            NodeKind::Worktree,
+            NodeKind::Cmd
+        ],
+        "a path call opens no node"
+    );
+}
+
+#[test]
+fn path_abs_makes_a_relative_work_dir_absolute() {
+    // A service with no `work_dir` runs in `.`: `abs` anchors at afkd's own working
+    // directory, where its commands start, never at a relative `./`.
+    let h = Harness::new("$ echo #{path.abs(\"rapport — 日本.md\")}", "");
+    let mut ctx = h.ctx();
+    ctx.working_dir = PathBuf::from(".");
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    let cwd = std::env::current_dir().unwrap();
+    let want = format!("{}/rapport — 日本.md", cwd.display());
+    assert_eq!(h.commands.seen(), [format!("echo {}", shell_quote(&want))]);
+}
+
+#[test]
+fn path_home_reads_the_host() {
+    let body = "$ echo #{path.home() ?? \"none\"} #{path.home() == nil}";
+    let h = Harness::new(body, "");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'none' 'true'"]);
+
+    let mut h = Harness::new(body, "");
+    h.host = FakeHost::default().with_home("/home/ünï 日本");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '/home/ünï 日本' 'false'"]);
 }
 
 #[test]

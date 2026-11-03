@@ -365,6 +365,11 @@ mod tests {
              ~headers: map[string] = { }, ~timeout := 30s) \
              -> (http.Response, http.Error?)"
         );
+        assert_eq!(
+            written_as(Some("path"), "join"),
+            "path.join(parts: list[string]) -> string"
+        );
+        assert_eq!(written_as(Some("path"), "home"), "path.home() -> string?");
     }
 
     /// The page and the hand-written reference write every signature alike, so neither can

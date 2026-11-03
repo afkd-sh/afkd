@@ -55,7 +55,7 @@ const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:
                              import \"core:json\"\nimport \"core:io\"\nimport \"core:os\"\n\
                              import \"core:hash\"\n\
                              import \"core:re\"\nimport \"core:math\"\nimport \"core:csv\"\n\
-                             import \"core:http\"\n\
+                             import \"core:http\"\nimport \"core:path\"\n\
                              import \"service:interval\"\nimport \"service:daily\"\n\
                              import \"service:hourly\"\nimport \"service:monthly\"\n\
                              import \"service:manual\"\nimport \"service:fswatch\"\n\

@@ -979,17 +979,19 @@ impl UnixClock for FakeUnixClock {
     }
 }
 
-/// A fixed [`Host`]: its `hostname`, and the programs `which` finds, each at its path,
-/// whatever `PATH` it is asked over. Records every `which` call as (program, `PATH`).
+/// A fixed [`Host`]: its `hostname`, the programs `which` finds, each at its path, whatever
+/// `PATH` it is asked over, and its `home`. Records every `which` call as (program, `PATH`).
 #[derive(Debug)]
 pub struct FakeHost {
     hostname: String,
     programs: BTreeMap<String, String>,
+    home: Option<String>,
     seen: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl FakeHost {
-    /// A host named `hostname` on which `which` finds each of `programs` (program, path).
+    /// A host named `hostname` on which `which` finds each of `programs` (program, path), and
+    /// which has no home directory.
     pub fn new<'p>(hostname: &str, programs: impl IntoIterator<Item = (&'p str, &'p str)>) -> Self {
         Self {
             hostname: hostname.to_owned(),
@@ -997,7 +999,17 @@ impl FakeHost {
                 .into_iter()
                 .map(|(program, path)| (program.to_owned(), path.to_owned()))
                 .collect(),
+            home: None,
             seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The same host, whose home directory is `home`.
+    #[must_use]
+    pub fn with_home(self, home: &str) -> Self {
+        Self {
+            home: Some(home.to_owned()),
+            ..self
         }
     }
 
@@ -1008,7 +1020,7 @@ impl FakeHost {
 }
 
 impl Default for FakeHost {
-    /// `afkd-test-host`, on which `which` finds nothing.
+    /// `afkd-test-host`, on which `which` finds nothing, with no home directory.
     fn default() -> Self {
         Self::new("afkd-test-host", [])
     }
@@ -1022,6 +1034,10 @@ impl Host for FakeHost {
     fn which(&self, program: &str, path: Option<&str>) -> Option<String> {
         lock(&self.seen).push((program.to_owned(), path.map(str::to_owned)));
         self.programs.get(program).cloned()
+    }
+
+    fn home(&self) -> Option<String> {
+        self.home.clone()
     }
 }
 

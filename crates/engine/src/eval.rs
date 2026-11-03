@@ -52,6 +52,7 @@ mod leaves;
 mod math;
 mod node;
 mod parallel;
+mod path;
 mod re;
 mod scope;
 mod slot;
@@ -84,7 +85,7 @@ pub struct Interpreter<'a> {
     clock: &'a (dyn Clock + Sync),
     /// `time.now`'s wall reading (§14.8), beside the monotonic one `clock` gives.
     unix: &'a (dyn UnixClock + Sync),
-    /// The machine `os.hostname` and `os.which` read (§14.12).
+    /// The machine `os.hostname`, `os.which` and `path.home` read (§14.12, §14.18).
     host: &'a (dyn Host + Sync),
     /// Sends the requests the `http` calls make (§14.17).
     http: &'a (dyn HttpClient + Sync),

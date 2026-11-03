@@ -1,0 +1,17 @@
+// case: fail
+// spec: 3.4, 3.5, 14.18
+// Where a file imports `core:path`, `path` is the std package's, as `time` is beside
+// `core:time`: a local or a parameter named so is the shadowing error. The file imports it
+// `as` another name to free the name (`path_under_as_frees_the_name`).
+import "core"; import "service:manual"; import "core:path"
+
+copy :: proc(path: string) { // error: "path" is already declared // note: the imported std package path is here (daemon.afkd:6) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+  $ cp #{path} /srv/site/
+}
+
+archive :: service(manual) {
+  on_run proc(run: core.Run) {
+    path := "logs/rapport — 日本.md" // error: "path" is already declared // note: the imported std package path is here (daemon.afkd:6) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+    $ echo #{path}
+  }
+}

@@ -1,0 +1,21 @@
+// case: run
+// spec: 14.18
+// The path calls read text alone: `join` writes one `/` where two parts meet and drops
+// empty parts, `base`, `dir` and `ext` take a path apart, and every character of a name is
+// kept. `abs` joins onto the directory a `$` line starts in, and `home` is the daemon's
+// `HOME`.
+import "core"; import "service:manual"; import "core:path"
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ echo #{path.join([ "/srv/", "/site" ])} #{path.join([ "a", "/", "b/" ])} [#{path.join([])}]
+    $ echo #{path.base("/a/b/")} #{path.dir("/a/b/")} #{path.dir("b")} #{path.dir("/")}
+    $ echo #{path.ext("a.tar.gz")} [#{path.ext("a")}] [#{path.ext(".bashrc")}]
+    report := path.join([ "/srv/logs — 日本/", "", "rapport — ü.md" ])
+    $ echo #{report}
+    $ echo #{path.base(report)} / #{path.dir(report)} / #{path.ext(report)}
+    $ test #{path.abs("notes/今日.md")} = "$(pwd)/notes/今日.md" && echo abs ok
+    $ echo #{path.abs("/etc/hosts")} #{path.abs("../x") == path.join([ path.abs(""), "../x" ])}
+    $ test #{path.home() ?? ""} = "$HOME" && echo home ok
+  }
+}

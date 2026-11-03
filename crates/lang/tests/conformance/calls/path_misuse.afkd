@@ -1,0 +1,22 @@
+// case: fail
+// spec: 14.18
+// `path.join` takes one list of strings and the other calls one string each; `path.home`
+// takes no argument and returns a `string?`, which reads as a `string` only through `??`. A
+// misspelt member is the std namespace's no-member error, near a member or not, and a
+// function is called, not read.
+import "core"; import "service:manual"; import "core:path"
+
+archive :: service(manual) {
+  on_run proc(run: core.Run) {
+    a := path.join() // error: missing argument parts of path.join
+    b := path.join("logs — 日本") // error: expected list[string], found string // note: parameter parts of path.join takes a list[string] // hint: write [ "logs — 日本" ]
+    c := path.base(42) // error: expected string, found int // note: parameter p of path.base takes a string // hint: write "42"
+    d := path.abs() // error: missing argument p of path.abs
+    e := path.home("~") // error: path.home takes 0 positional arguments // hint: remove the extra argument
+    s: string = path.home() // error: expected string, found string? // note: local s is declared here (daemon.afkd:16) // hint: path.home() may be nil: give a fallback with path.home() ?? …, or copy it into a local and check that: x := path.home(), then if x != nil { … }
+    f := path.hom() // error: std namespace path has no member "hom" // hint: did you mean "home"?
+    g := path.normalize("a/../b") // error: std namespace path has no member "normalize" // hint: its members are join, base, dir, ext, abs and home
+    h := path.home // error: path.home is a function // hint: call it: path.home(…)
+    $ echo #{a} #{b} #{c} #{d} #{e ?? ""} #{s} #{f} #{g} #{h}
+  }
+}
