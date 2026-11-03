@@ -1,7 +1,7 @@
 // case: fail
 // spec: 3.4
-import "core:gti" // error: unknown std package "core:gti" // hint: did you mean import "core:git"? // note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path
-import "core:filesystem" // error: unknown std package "core:filesystem" // hint: import one of the packages the note lists // note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path
+import "core:gti" // error: unknown std package "core:gti" // hint: did you mean import "core:git"? // note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str
+import "core:filesystem" // error: unknown std package "core:filesystem" // hint: import one of the packages the note lists // note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str
 import "core:fs"
 import "core:fs" // error: "core:fs" is imported twice in this file // note: the first is here (daemon.afkd:5) // hint: delete this import
 import "service:daily" as clock

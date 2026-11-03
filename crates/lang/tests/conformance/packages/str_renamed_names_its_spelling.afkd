@@ -1,0 +1,15 @@
+// case: fail
+// spec: 3.4, 14.19
+// Under `as`, the std hint for a bare `trim` names the file's own spelling, and the default
+// name is no longer bound. The file imports `core:str` and not `core:path`, so a bare `join`
+// names only the imported package's.
+import "core"; import "service:manual"; import "core:str" as text
+
+tidy :: service(manual) {
+  on_run proc(run: core.Run) {
+    t := trim("  rapport — 日本 ") // error: unknown name "trim" // hint: did you mean "text.trim()"?
+    j := join([ "a", "✓" ], ", ") // error: unknown name "join" // hint: did you mean "text.join()"?
+    u := str.trim("  ü ") // error: unknown name "str" // hint: this file imports "core:str" as text: write text.trim
+    $ echo #{t} #{j} #{u}
+  }
+}

@@ -509,10 +509,10 @@ fn time_reads_are_core_time() {
 /// script, §14.12's script that checks for its program, §14.13's review that skips an
 /// unchanged diff, §14.14's script that reads its commits, §14.15's script that totals its
 /// runs' cost, §14.16's script that totals a price list, §14.5's script that commits and
-/// pushes with no `$ git`, §14.17's script that reads and comments on an API and §14.18's
-/// script that files a report under its directory, as check cases: each case's body after its
-/// two header lines.
-const SPEC_EXAMPLES: [&str; 15] = [
+/// pushes with no `$ git`, §14.17's script that reads and comments on an API, §14.18's script
+/// that files a report under its directory and §14.19's script that tidies its branch list, as
+/// check cases: each case's body after its two header lines.
+const SPEC_EXAMPLES: [&str; 16] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
@@ -528,6 +528,7 @@ const SPEC_EXAMPLES: [&str; 15] = [
     include_str!("conformance/calls/git_spec_example.afkd"),
     include_str!("conformance/calls/http_spec_example.afkd"),
     include_str!("conformance/calls/path_spec_example.afkd"),
+    include_str!("conformance/calls/str_spec_example.afkd"),
 ];
 
 #[test]
@@ -993,6 +994,60 @@ archive :: service(manual) {{
     full := {ns}.abs(parent)
     home := {ns}.home()
     $ echo #{{name}} #{{kind}} #{{full}} #{{home ?? "/tmp"}}
+  }}
+}}
+"#
+    )
+}
+
+#[test]
+fn str_is_core_str() {
+    // The ten str functions are `core:str`'s (§14.19), read off the name the file binds.
+    // Without the import it is an error, and so is a bare `split` or `trim`:
+    // `packages/str_not_imported`.
+    let reads = [
+        (Some("str"), "lines"),
+        (Some("str"), "trim"),
+        (Some("str"), "split"),
+        (Some("str"), "join"),
+        (Some("str"), "replace"),
+        (Some("str"), "contains"),
+        (Some("str"), "starts_with"),
+        (Some("str"), "ends_with"),
+        (Some("str"), "lower"),
+        (Some("str"), "upper"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &tidier("; import \"core:str\"", "str"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &tidier("; import \"core:str\" as text", "text"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that tidies a command's output with `core:str`, the file's std imports
+/// `imports` and the package read off `ns`.
+fn tidier(imports: &str, ns: &str) -> String {
+    format!(
+        r#"import "core"; import "service:manual"{imports}
+
+tidy :: service(manual) {{
+  on_run proc(run: core.Run) {{
+    rows := {ns}.lines(sh("git branch --list").stdout)
+    first := {ns}.trim(rows[0])
+    words := {ns}.split(first, "-")
+    title := {ns}.join(words, " ")
+    plain := {ns}.replace(title, "*", "")
+    wip := {ns}.contains(plain, "wip")
+    ours := {ns}.starts_with(plain, "afk")
+    old := {ns}.ends_with(plain, "old — 日本")
+    quiet := {ns}.lower(plain)
+    loud := {ns}.upper(plain)
+    $ echo #{{wip}} #{{ours}} #{{old}} #{{quiet}} #{{loud}}
   }}
 }}
 "#

@@ -3214,6 +3214,8 @@ main :: proc(args: list[string]) {
 
 - It builds paths through the `path` package, `import "core:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `core:path` cannot have a local called `path`; write `import "core:path" as paths` to keep the name.
 
+- It works on text without `sed`, `cut`, `tr` or `grep` through the `str` package, `import "core:str"`: `str.lines(out)` gives a command's output as its lines, without the `\n` or `\r\n` that ends each one, `str.trim(line)` drops the spaces around one, `str.split(line, ",")` cuts it at every comma and `str.join(fields, " ")` puts the pieces back together. `str.replace(s, "*", "")` replaces every match, `str.contains`, `str.starts_with` and `str.ends_with` look for text, and `str.lower` and `str.upper` change case for any language, `straße` too. None returns an error. A file that imports `core:str` cannot have a local called `str`; write `import "core:str" as text` to keep the name.
+
 ### 14.4 Handing its services to the daemon
 
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:

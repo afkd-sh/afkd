@@ -1830,6 +1830,49 @@ main :: proc(args: list[string]) {
     assert_eq!(text(&unset.stdout), expected("none"));
 }
 
+#[test]
+fn str_tidies_a_file_s_lines_through_a_script() {
+    // A list saved with Windows line ends reads back as its lines, each trimmed, split,
+    // replaced, matched and upper-cased by the script, with no `sed` or `tr`.
+    let place = Place::new();
+    let script = place.write(
+        "tidy.afkd",
+        r##"import "core:fs"
+import "core:io"
+import "core:str"
+
+main :: proc(args: list[string]) {
+  text, err := fs.read_file("branches — 日本.txt")
+  if err != nil { fail(err.message) }
+  rows := str.lines(text)
+  io.println("#{len(rows)}: #{str.join(rows, "|")}")
+  for row in rows {
+    b := str.trim(str.replace(row, "*", ""))
+    io.println("[#{b}] #{str.starts_with(b, "afk-")} #{str.contains(str.lower(b), "wip")} #{str.ends_with(b, "日本")}")
+  }
+  io.println(str.join(str.split(args[0], " — "), " / "))
+  io.println(str.upper(str.replace(args[0], ".md", "")))
+}
+"##,
+    );
+    place.write(
+        "branches — 日本.txt",
+        "* afk-12-ünï — 日本\r\n  ENG-9-wip\t\r\n\r\n  main ✓\r\n",
+    );
+    let out = place.run(&[script.to_str().unwrap(), "rapport — straße — 日本.md"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "4: * afk-12-ünï — 日本|  ENG-9-wip\t||  main ✓\n\
+         [afk-12-ünï — 日本] true false true\n\
+         [ENG-9-wip] false true false\n\
+         [] false false false\n\
+         [main ✓] false false false\n\
+         rapport / straße / 日本.md\n\
+         RAPPORT — STRASSE — 日本\n"
+    );
+}
+
 /// The digest `sha256sum` prints for the bytes `sh -c script` writes to its stdin: an oracle
 /// apart from afkd's own.
 fn sha256sum(script: &str) -> String {

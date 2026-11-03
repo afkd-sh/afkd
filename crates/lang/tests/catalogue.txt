@@ -471,7 +471,7 @@ daemon.afkd:1:8: error: unknown std package "core:filesystem"
 import "core:filesystem"
        ^^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path
+  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str
 == package/unknown_vendor_package ==
 daemon.afkd:1:8: error: unknown vendor package "vendor:gemini"
 import "vendor:gemini"

@@ -1,0 +1,22 @@
+// case: check
+// spec: 3.4, 14.19
+// Under `import "core:str" as text`, the name `str` is free again: a local, a parameter and
+// a struct's field all read as written.
+import "core"; import "service:manual"; import "core:str" as text
+
+Label :: struct {
+  str: string,
+  width: int,
+}
+
+shout :: proc(str: string) {
+  $ echo #{text.upper(str)}
+}
+
+tidy :: service(manual) {
+  on_run proc(run: core.Run) {
+    str := text.trim("  rapport — 日本 ✓ ")
+    label := Label { str: str, width: len(str) }
+    shout(label.str)
+  }
+}

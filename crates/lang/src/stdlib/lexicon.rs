@@ -386,6 +386,18 @@ mod tests {
             written_as(Some("fs"), "lock"),
             "fs.lock(path: string) -> core.Scope"
         );
+        assert_eq!(
+            written_as(Some("str"), "split"),
+            "str.split(s: string, sep: string) -> list[string]"
+        );
+        assert_eq!(
+            written_as(Some("str"), "join"),
+            "str.join(xs: list[string], sep: string) -> string"
+        );
+        assert_eq!(
+            written_as(Some("str"), "contains"),
+            "str.contains(s: string, sub: string) -> bool"
+        );
     }
 
     /// The page and the hand-written reference write every signature alike, so neither can

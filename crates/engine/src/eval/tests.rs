@@ -277,6 +277,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:csv", &["csv."]),
         ("core:http", &["http."]),
         ("core:path", &["path."]),
+        ("core:str", &["str."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -5847,6 +5848,42 @@ fn path_home_reads_the_host() {
     h.host = FakeHost::default().with_home("/home/ünï 日本");
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo '/home/ünï 日本' 'false'"]);
+}
+
+#[test]
+fn str_calls_work_on_a_command_s_output_and_open_no_node() {
+    // The calls read the text a command wrote, CRLF line ends and all, and open no node of
+    // their own: only the `sh` and the `$` lines do.
+    let h = Harness::new(
+        r#"out := sh("git branch --list").stdout
+rows := str.lines(out)
+$ echo #{len(rows)} #{str.join(rows, "|")}
+for row in rows {
+  b := str.trim(str.replace(row, "*", ""))
+  $ echo #{b} #{str.starts_with(b, "afk-")} #{str.contains(str.lower(b), "wip")} #{str.ends_with(b, "日本")}
+}
+$ echo #{str.join(str.split("afk-12 — 日本", "-"), " ")} #{len(str.split("", ","))} #{str.upper("straße")}"#,
+        "",
+    );
+    h.commands.push_shell(git_said(
+        ShellEnd::Exited(0),
+        "* afk-12 — 日本\r\n  ENG-9-WIP\r\n\n  main ✓\n",
+        "",
+    ));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '4' '* afk-12 — 日本|  ENG-9-WIP||  main ✓'",
+            "echo 'afk-12 — 日本' 'true' 'false' 'true'",
+            "echo 'ENG-9-WIP' 'false' 'true' 'false'",
+            "echo '' 'false' 'false' 'false'",
+            "echo 'main ✓' 'false' 'false' 'false'",
+            "echo 'afk 12 — 日本' '1' 'STRASSE'",
+        ]
+    );
+    let kinds: Vec<NodeKind> = h.opened().into_iter().map(|(.., kind, _)| kind).collect();
+    assert_eq!(kinds, [NodeKind::Cmd; 7], "a str call opens no node");
 }
 
 #[test]

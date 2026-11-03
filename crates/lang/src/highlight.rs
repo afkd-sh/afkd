@@ -213,7 +213,7 @@ fn word_role(
 ) -> Role {
     match name {
         "daemon" | "time" | "strconv" | "json" | "io" | "os" | "hash" | "re" | "math" | "csv"
-        | "http" | "path" | "claude" | "codex" | "webhook"
+        | "http" | "path" | "str" | "claude" | "codex" | "webhook"
             if next(TokenKind::Dot) =>
         {
             Role::Identity

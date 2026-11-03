@@ -1,0 +1,22 @@
+// case: fail
+// spec: 3.4, 14.19
+// `str` is `core:str`'s (§14.19): without the import it is an error like every `core:`
+// namespace's, and a bare `split`, `trim` or another of its calls is an unknown name whose
+// hint is the std one. A bare `join` or `replace` names both packages that hold one.
+import "core"; import "service:manual"
+
+tidy :: service(manual) {
+  on_run proc(run: core.Run) {
+    a := str.split("a,b", ",") // error: str is not imported in this file // hint: add import "core:str" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    b := split("a,b", ",") // error: unknown name "split" // hint: did you mean "str.split()"?
+    c := trim("  ü ") // error: unknown name "trim" // hint: did you mean "str.trim()"?
+    d := lines("a\nb") // error: unknown name "lines" // hint: did you mean "str.lines()"?
+    e := lower("ÅSA") // error: unknown name "lower" // hint: did you mean "str.lower()"?
+    f := upper("straße") // error: unknown name "upper" // hint: did you mean "str.upper()"?
+    g := starts_with("afk-12", "afk-") // error: unknown name "starts_with" // hint: did you mean "str.starts_with()"?
+    h := ends_with("notes.md", ".md") // error: unknown name "ends_with" // hint: did you mean "str.ends_with()"?
+    i := join([ "a", "日本" ], ", ") // error: unknown name "join" // hint: did you mean "path.join()" or "str.join()"?
+    j := replace("rapport — 日本", "日本", "ü") // error: unknown name "replace" // hint: did you mean "re.replace()" or "str.replace()"?
+    $ echo #{len(a)} #{len(b)} #{c} #{len(d)} #{e} #{f} #{g} #{h} #{i} #{j}
+  }
+}

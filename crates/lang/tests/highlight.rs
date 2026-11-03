@@ -328,6 +328,20 @@ fn path_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
+fn str_is_a_namespace_only_before_a_dot() {
+    // Like `os`, `str` paints as the std package only when a `.` follows it. The two
+    // `string`s hold the second and third "str".
+    let src = "tidy :: proc(str: string) -> string {\n  str := str.trim(\"  rapport — 日本 \" + str)\n  return str\n}\n";
+    assert_eq!(role_of(src, "str", 0), Role::Plain);
+    assert_eq!(role_of(src, "str", 3), Role::Plain);
+    assert_eq!(role_of(src, "str", 4), Role::Identity);
+    assert_eq!(role_of(src, "trim", 0), Role::Plain);
+    assert_eq!(role_of(src, "str", 5), Role::Plain);
+    assert_eq!(role_of(src, "str", 6), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn hash_is_a_namespace_only_before_a_dot() {
     // Like `os`, `hash` paints as the std package only when a `.` follows it.
     let src = "key :: proc(hash: string) -> string {\n  digest := hash.sha256(hash)\n  if digest == hash { return hash }\n  return digest // 日本 ✓\n}\n";

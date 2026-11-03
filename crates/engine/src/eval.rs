@@ -58,6 +58,7 @@ mod re;
 mod scope;
 mod slot;
 mod stdlib;
+mod str;
 mod value;
 
 #[cfg(test)]

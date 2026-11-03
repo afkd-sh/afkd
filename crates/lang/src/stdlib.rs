@@ -1412,6 +1412,82 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::OptStr),
         "the daemon's home directory; `nil` when it is unset or empty",
     ),
+    // §14.19
+    fun(
+        Some("str"),
+        "split",
+        &[pos("s", StdTy::Str), pos("sep", StdTy::Str)],
+        Some(StdTy::StrList),
+        "`s` cut at every `sep`, which is dropped; its characters when `sep` is `\"\"`",
+    ),
+    fun(
+        Some("str"),
+        "join",
+        &[pos("xs", StdTy::StrList), pos("sep", StdTy::Str)],
+        Some(StdTy::Str),
+        "the strings of `xs` with `sep` between each two",
+    ),
+    fun(
+        Some("str"),
+        "lines",
+        &[pos("s", StdTy::Str)],
+        Some(StdTy::StrList),
+        "the lines of `s`, each without its `\\n` or `\\r\\n`; no empty last line after a final \
+         line end",
+    ),
+    fun(
+        Some("str"),
+        "trim",
+        &[pos("s", StdTy::Str)],
+        Some(StdTy::Str),
+        "`s` without the whitespace at either end",
+    ),
+    fun(
+        Some("str"),
+        "replace",
+        &[
+            pos("s", StdTy::Str),
+            pos("old", StdTy::Str),
+            pos("new", StdTy::Str),
+        ],
+        Some(StdTy::Str),
+        "`s` with every `old` replaced by `new`, left to right",
+    ),
+    fun(
+        Some("str"),
+        "contains",
+        &[pos("s", StdTy::Str), pos("sub", StdTy::Str)],
+        Some(StdTy::Bool),
+        "whether `sub` occurs in `s`",
+    ),
+    fun(
+        Some("str"),
+        "starts_with",
+        &[pos("s", StdTy::Str), pos("prefix", StdTy::Str)],
+        Some(StdTy::Bool),
+        "whether `s` begins with `prefix`",
+    ),
+    fun(
+        Some("str"),
+        "ends_with",
+        &[pos("s", StdTy::Str), pos("suffix", StdTy::Str)],
+        Some(StdTy::Bool),
+        "whether `s` ends with `suffix`",
+    ),
+    fun(
+        Some("str"),
+        "lower",
+        &[pos("s", StdTy::Str)],
+        Some(StdTy::Str),
+        "`s` in lower case, by Unicode's case mapping",
+    ),
+    fun(
+        Some("str"),
+        "upper",
+        &[pos("s", StdTy::Str)],
+        Some(StdTy::Str),
+        "`s` in upper case, by Unicode's case mapping",
+    ),
     // §9.5
     fun(
         Some("claude"),
@@ -1667,6 +1743,9 @@ mod tests {
         assert_eq!(members("re"), ["match", "find_all", "replace"]);
         for name in ["match", "find_all", "replace"] {
             assert!(lookup(None, name).is_none(), "{name}");
+            assert!(namespaces_of(name).contains(&"re"), "{name}");
+        }
+        for name in ["match", "find_all"] {
             assert_eq!(namespaces_of(name), ["re"], "{name}");
         }
         let math = ["round", "floor", "ceil", "abs", "pow", "min", "max", "sum"];
@@ -1691,9 +1770,36 @@ mod tests {
         );
         for name in ["join", "base", "dir", "ext", "home"] {
             assert!(lookup(None, name).is_none(), "{name}");
+        }
+        for name in ["base", "dir", "ext", "home"] {
             assert_eq!(namespaces_of(name), ["path"], "{name}");
         }
         assert_eq!(namespaces_of("abs"), ["math", "path"]);
+        let text = [
+            "split",
+            "join",
+            "lines",
+            "trim",
+            "replace",
+            "contains",
+            "starts_with",
+            "ends_with",
+            "lower",
+            "upper",
+        ];
+        assert_eq!(members("str"), text);
+        for name in text.into_iter().filter(|name| *name != "contains") {
+            assert!(lookup(None, name).is_none(), "{name}");
+        }
+        assert!(lookup(None, "contains").is_some());
+        for name in text
+            .into_iter()
+            .filter(|name| !["join", "replace"].contains(name))
+        {
+            assert_eq!(namespaces_of(name), ["str"], "{name}");
+        }
+        assert_eq!(namespaces_of("join"), ["path", "str"]);
+        assert_eq!(namespaces_of("replace"), ["re", "str"]);
         assert_eq!(members("http"), ["get", "post", "request"]);
         for name in ["post", "request"] {
             assert!(lookup(None, name).is_none(), "{name}");
@@ -2247,6 +2353,42 @@ mod tests {
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(shapes, params, "path.{name}");
             assert_eq!(sig.rets, [ret], "path.{name}");
+        }
+    }
+
+    #[test]
+    fn str_calls_take_strings_and_cannot_fail() {
+        // Each has a value for every input, an empty `sep` or `old` included, so none hands
+        // back an error value (§14.19).
+        let xs = Type::List(Box::new(Type::String));
+        let string = Type::String;
+        let req = |name| (name, Some(&string), false, Presence::Required);
+        for (name, params, ret) in [
+            ("split", vec![req("s"), req("sep")], xs.clone()),
+            (
+                "join",
+                vec![("xs", Some(&xs), false, Presence::Required), req("sep")],
+                Type::String,
+            ),
+            ("lines", vec![req("s")], xs.clone()),
+            ("trim", vec![req("s")], Type::String),
+            (
+                "replace",
+                vec![req("s"), req("old"), req("new")],
+                Type::String,
+            ),
+            ("contains", vec![req("s"), req("sub")], Type::Bool),
+            ("starts_with", vec![req("s"), req("prefix")], Type::Bool),
+            ("ends_with", vec![req("s"), req("suffix")], Type::Bool),
+            ("lower", vec![req("s")], Type::String),
+            ("upper", vec![req("s")], Type::String),
+        ] {
+            let call = lookup(Some("str"), name).unwrap();
+            assert!(call.error_value.is_none(), "{name}");
+            let sig = call.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "str.{name}");
+            assert_eq!(sig.rets, [ret], "str.{name}");
         }
     }
 

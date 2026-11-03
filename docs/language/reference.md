@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [trigger packages](#1419-trigger-packages), [vendor packages](#1420-vendor-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [trigger packages](#1420-trigger-packages), [vendor packages](#1421-vendor-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -3886,6 +3886,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
 | `import "core:http"` | `http` | `http.get`, `http.post`, `http.request`, `http.Response`, `http.Error` | §14.17 |
 | `import "core:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
+| `import "core:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper` | §14.19 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -3893,8 +3894,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.20 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.20 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.21 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.21 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -3937,7 +3938,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from vendor, as in import "vendor:claude"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
@@ -4271,8 +4272,9 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `core:csv` | `csv` | text: comma-separated values, read and written | §14.16 |
 | `core:http` | `http` | the web: requests to HTTP APIs | §14.17 |
 | `core:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
-| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.19 |
-| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.20 |
+| `core:str` | `str` | text: splitting, joining, trimming, replacing, searching and changing case | §14.19 |
+| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.20 |
+| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.21 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -5265,7 +5267,7 @@ main :: proc(args: list[string]) {
 - `re.Error has no field "<field>"`. Hint: `its fields are message`.
 - `std namespace re has no member "<name>"`. Hint: the member it is close to, `did you mean "match"?` for `re.matches`, or else `its members are match, find_all and replace`.
 - `re.match is a function`, for `re.match` read without a call. Hint: `call it: re.match(…)`.
-- `unknown name "find_all"`, for a bare `find_all(…)`. Hint: `did you mean "re.find_all()"?`, with the file's `as` name for `core:re`. A bare `match` or `replace` reads the same, its hint naming it.
+- `unknown name "find_all"`, for a bare `find_all(…)`. Hint: `did you mean "re.find_all()"?`, with the file's `as` name for `core:re`. A bare `match` reads the same, its hint naming it. A bare `replace(…)` hints `did you mean "re.replace()"?` in a file that imports `core:re` and not `core:str`, `did you mean "str.replace()"?` in one that imports only `core:str`, and `did you mean "re.replace()" or "str.replace()"?` in one that imports neither.
 - `re is not imported in this file` (§12.5).
 
 ### 14.15 `math`
@@ -5497,10 +5499,65 @@ main :: proc(args: list[string]) {
 - `std namespace path has no member "<name>"`. Hint: the member it is close to, `did you mean "home"?` for `path.hom`, or else `its members are join, base, dir, ext, abs and home`.
 - `path.home is a function`, for `path.home` read without a call. Hint: `call it: path.home(…)`.
 - `"path" is already declared`, for a local or a parameter named `path` in a file that imports `core:path`, with the note `the imported std package path is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
-- `unknown name "join"`, for a bare `join(…)`. Hint: `did you mean "path.join()"?`, with the file's `as` name for `core:path`. A bare `base`, `dir`, `ext` or `home` reads the same, its hint naming it. A bare `abs(…)` hints `did you mean "path.abs()"?` in a file that imports `core:path` and not `core:math`, `did you mean "math.abs()"?` in one that imports only `core:math`, and `did you mean "math.abs()" or "path.abs()"?` in one that imports neither.
+- `unknown name "home"`, for a bare `home()`. Hint: `did you mean "path.home()"?`, with the file's `as` name for `core:path`. A bare `base`, `dir` or `ext` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "path.join()"?` in a file that imports `core:path` and not `core:str`, `did you mean "str.join()"?` in one that imports only `core:str`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither. A bare `abs(…)` hints `did you mean "path.abs()"?` in a file that imports `core:path` and not `core:math`, `did you mean "math.abs()"?` in one that imports only `core:math`, and `did you mean "math.abs()" or "path.abs()"?` in one that imports neither.
 - `path is not imported in this file` (§12.5).
 
-### 14.19 Trigger packages
+### 14.19 `str`
+
+| Signature | Does |
+| --- | --- |
+| `str.split(s: string, sep: string) -> list[string]` | `s` cut at every `sep`, which is dropped; its characters when `sep` is `""` |
+| `str.join(xs: list[string], sep: string) -> string` | the strings of `xs` with `sep` between each two |
+| `str.lines(s: string) -> list[string]` | the lines of `s`, each without its `\n` or `\r\n`; no empty last line after a final line end |
+| `str.trim(s: string) -> string` | `s` without the whitespace at either end |
+| `str.replace(s: string, old: string, new: string) -> string` | `s` with every `old` replaced by `new`, left to right |
+| `str.contains(s: string, sub: string) -> bool` | whether `sub` occurs in `s` |
+| `str.starts_with(s: string, prefix: string) -> bool` | whether `s` begins with `prefix` |
+| `str.ends_with(s: string, suffix: string) -> bool` | whether `s` ends with `suffix` |
+| `str.lower(s: string) -> string` | `s` in lower case, by Unicode's case mapping |
+| `str.upper(s: string) -> string` | `s` in upper case, by Unicode's case mapping |
+
+- **They keep every character.** A string is UTF-8, and a character is a Unicode scalar value, the unit `len` counts (§2.2). Matching is exact, with no case folding and no normalization: `str.contains("ABC", "b")` is `false`, and a precomposed `é` does not match `e` followed by U+0301.
+- **`str.split` cuts at every `sep`**, left to right and without overlap, and gives one more item than `sep` occurs: `str.split("a,b,,c", ",")` is `[ "a", "b", "", "c" ]`, and `str.split("", ",")` is `[ "" ]`. So `str.join(str.split(s, sep), sep)` is `s` again. An empty `sep` gives the characters: `str.split("日本ü", "")` is `[ "日", "本", "ü" ]`, and `str.split("", "")` is `[ ]`. A run of spaces is not one separator, so `str.split("a  b", " ")` is `[ "a", "", "b" ]`.
+- **`str.join` puts `sep` between each two items** and nothing at either end: `str.join([ ], ",")` is `""`, and `str.join([ "a" ], ",")` is `"a"`.
+- **`str.lines` ends a line at `\n` or `\r\n`** and drops it, so a command's output with Windows line ends splits as cleanly as one without. A lone `\r` is not a line end and stays in its line. A line end that ends `s` gives no empty last line: `"a\r\nb\n\nc\n"` gives `[ "a", "b", "", "c" ]`, `""` gives `[ ]` and `"\n"` gives `[ "" ]`.
+- **`str.trim` drops Unicode whitespace from both ends**: spaces, tabs, `\r`, `\n`, a no-break space and an ideographic space U+3000 go. A zero-width space U+200B is not whitespace and stays.
+- **`str.replace` replaces every `old`**, left to right and without overlap: `str.replace("aaa", "aa", "b")` is `"ba"`. An empty `old` puts `new` before every character and at the end: `str.replace("abc", "", "-")` is `"-a-b-c-"`.
+- **`str.contains`, `str.starts_with` and `str.ends_with` find an empty `sub`, `prefix` or `suffix`** in every string, `""` included.
+- **`str.lower` and `str.upper` use Unicode's default case mapping**, with no locale's: `str.upper("straße")` is `"STRASSE"`, longer than what it was given, `str.lower("ΟΔΟΣ")` is `"οδος"` with a final sigma, and `str.lower("İ")` is `"i̇"`, an `i` and a combining dot.
+- **None of the ten can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
+- **A file that imports `core:str` cannot also name a local, a parameter or a local definition `str`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "core:str" as text`, and call `text.trim(…)`.
+
+```afkd
+import "core:str"
+
+main :: proc(args: list[string]) {
+  for line in str.lines(sh("git branch --list --no-color").stdout) {
+    branch := str.trim(str.replace(line, "*", ""))
+    stale := str.contains(str.lower(branch), "wip") || str.ends_with(branch, "-old")
+    if str.starts_with(branch, "afk-") && !stale {
+      $ echo #{str.upper(branch)}: #{str.join(str.split(branch, "-"), " ")} — 日本 ✓
+    }
+  }
+}
+```
+
+**Errors**
+
+- `missing argument sep of str.split`, for `str.split("a")`; `missing argument new of str.replace`, for `str.replace("a", "b")`; `missing argument sub of str.contains`, `missing argument prefix of str.starts_with` and `missing argument suffix of str.ends_with` for one argument to those; and `missing argument s of str.trim`, for `str.trim()`, with `str.lines`, `str.lower` and `str.upper` reading the same. `str.join()` gives `missing arguments xs and sep of str.join`.
+- `expected list[string], found string`, with the note `parameter xs of str.join takes a list[string]`, for one string given to `str.join`, such as `str.join("a, 日本", ", ")`. Hint: `write [ "a, 日本" ]` for that literal.
+- `expected string, found int`, for an item of another type in the list given to `str.join`, such as the `7` of `str.join([ "日本", 7 ], ",")`. Hint: `write "7"` for that literal.
+- `expected string, found int`, with the note `parameter s of str.split takes a string`, for text of another type, such as `str.split(42, ",")`. Hint: `write "42"` for that literal.
+- `str.trim takes 1 positional argument`, for a second argument to `str.trim`. Hint: `remove the extra argument`.
+- `expected int, found list[string]`, for `n: int = str.lines(s)`, with the note `local n is declared here (<file>:<line>)`.
+- `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, replace, contains, starts_with, ends_with, lower and upper`.
+- `str.trim is a function`, for `str.trim` read without a call. Hint: `call it: str.trim(…)`.
+- `"str" is already declared`, for a local or a parameter named `str` in a file that imports `core:str`, with the note `the imported std package str is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
+- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `core:str`. A bare `lines`, `trim`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `core:str` and not `core:path`, `did you mean "path.join()"?` in one that imports only `core:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `core:re`, `did you mean "re.replace()" or "str.replace()"?`. A bare `contains(…)` is the prelude's, which tests a list's items (§14.2).
+- `unknown name "str"`, for `str.trim(…)` in a file that imports `core:str` under another name. Hint: `this file imports "core:str" as text: write text.trim`.
+- `str is not imported in this file` (§12.5).
+
+### 14.20 Trigger packages
 
 Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
 
@@ -5524,7 +5581,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.20 Vendor packages
+### 14.21 Vendor packages
 
 `vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
 

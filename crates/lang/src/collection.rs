@@ -69,7 +69,7 @@ const fn vendor(path: &'static str, kind: &'static str) -> StdPackage {
 }
 
 /// The std collections, `core` first, then `service`, then `vendor`.
-pub const PACKAGES: [StdPackage; 25] = [
+pub const PACKAGES: [StdPackage; 26] = [
     core("core", "core", &crate::types::CORE_TYPES, false),
     core("core:fs", "fs", &["Error", "Stat"], true),
     core("core:git", "git", &["Error"], true),
@@ -86,6 +86,7 @@ pub const PACKAGES: [StdPackage; 25] = [
     core("core:csv", "csv", &["Error"], true),
     core("core:http", "http", &["Error", "Response"], true),
     core("core:path", "path", &[], true),
+    core("core:str", "str", &[], true),
     kind("service:interval", "interval"),
     kind("service:daily", "daily"),
     kind("service:hourly", "hourly"),
@@ -141,8 +142,8 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 
 /// The names the std imports bind by default, in the collections' order: `core`, `fs`,
 /// `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`,
-/// `http`, `path`, `interval`, `daily`, `hourly`, `monthly`, `manual`, `fswatch`, `webhook`,
-/// `claude`, `codex`.
+/// `http`, `path`, `str`, `interval`, `daily`, `hourly`, `monthly`, `manual`, `fswatch`,
+/// `webhook`, `claude`, `codex`.
 #[must_use]
 pub fn std_names() -> Vec<&'static str> {
     PACKAGES.iter().map(|p| p.binds).collect()
@@ -786,6 +787,7 @@ mod tests {
                 "core:csv",
                 "core:http",
                 "core:path",
+                "core:str",
                 "service:interval",
                 "service:daily",
                 "service:hourly",
@@ -801,7 +803,7 @@ mod tests {
             std_names(),
             [
                 "core", "fs", "git", "env", "daemon", "time", "strconv", "json", "io", "os",
-                "hash", "re", "math", "csv", "http", "path", "interval", "daily", "hourly",
+                "hash", "re", "math", "csv", "http", "path", "str", "interval", "daily", "hourly",
                 "monthly", "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
@@ -908,7 +910,7 @@ mod tests {
             core.labels[1].message,
             "the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, \
              core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, \
-             core:http, core:path"
+             core:http, core:path, core:str"
         );
         let near = find("service:dialy", Span::default()).unwrap_err();
         assert_eq!(near.message, "unknown service package \"service:dialy\"");

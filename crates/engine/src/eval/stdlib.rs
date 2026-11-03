@@ -1,4 +1,4 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.18) and `float`, `int`, `has_key`,
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.19) and `float`, `int`, `has_key`,
 //! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
 //! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
 //! package's error, or a `core.Process_Result`; and the vendor packages' `session_open`
@@ -7,8 +7,8 @@
 //! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
 //! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
 //! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
-//! `hash.sha256_file`, which reads through the file seam, the `re`, `math` and `csv` calls,
-//! and the `path` calls, of which `path.home` reads the host seam, open no node. The `git`
+//! `hash.sha256_file`, which reads through the file seam, the `re`, `math`, `csv` and `str`
+//! calls, and the `path` calls, of which `path.home` reads the host seam, open no node. The `git`
 //! calls but `git.worktree` run in [`super::git`], each as a `Cmd` node. An `http` call opens
 //! an `Http` node around the request it sends through the http seam. `fs.list_dir`, `fs.glob`,
 //! `fs.stat`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` run in [`super::fs`],
@@ -29,6 +29,7 @@ use super::leaves::{control_of, targets_self};
 use super::math;
 use super::path;
 use super::re;
+use super::str;
 use super::value::{self, record, CallError, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
 use crate::command::ShellRequest;
@@ -517,6 +518,57 @@ impl Evaluator<'_, '_> {
         }
     }
 
+    /// A `str` call's value (§14.19): text split, joined, trimmed, replaced, searched or
+    /// changed in case. None can fail: a fault is an argument the checker rules out.
+    fn str(
+        &self,
+        frame: &mut Frame,
+        name: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let text = |frame: &Frame, v, param| string(frame, v, &format!("str.{name}'s {param}"));
+        let list = |items: Vec<String>| Val::List(items.into_iter().map(Val::Str).collect());
+        match name {
+            "join" => {
+                let [xs, sep] = self.bind(frame, args, ["xs", "sep"], ctx)?;
+                let xs = strings(frame, xs, "str.join's xs")?;
+                Ok(Val::Str(xs.join(&text(frame, sep, "sep")?)))
+            }
+            "replace" => {
+                let [s, old, new] = self.bind(frame, args, ["s", "old", "new"], ctx)?;
+                let (s, old) = (text(frame, s, "s")?, text(frame, old, "old")?);
+                Ok(Val::Str(s.replace(&old, &text(frame, new, "new")?)))
+            }
+            "split" | "contains" | "starts_with" | "ends_with" => {
+                let second = match name {
+                    "split" => "sep",
+                    "contains" => "sub",
+                    "starts_with" => "prefix",
+                    _ => "suffix",
+                };
+                let [s, other] = self.bind(frame, args, ["s", second], ctx)?;
+                let (s, other) = (text(frame, s, "s")?, text(frame, other, second)?);
+                Ok(match name {
+                    "split" => list(str::split(&s, &other)),
+                    "contains" => Val::Bool(s.contains(&other)),
+                    "starts_with" => Val::Bool(s.starts_with(&other)),
+                    _ => Val::Bool(s.ends_with(&other)),
+                })
+            }
+            _ => {
+                let [s] = self.bind(frame, args, ["s"], ctx)?;
+                let s = text(frame, s, "s")?;
+                Ok(match name {
+                    "lines" => list(str::lines(&s)),
+                    "trim" => Val::Str(s.trim().to_owned()),
+                    "lower" => Val::Str(s.to_lowercase()),
+                    _ => Val::Str(s.to_uppercase()),
+                })
+            }
+        }
+    }
+
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
     /// `None`, that `sh`, `len` and `delete_key` aside.
     pub(super) fn std(
@@ -676,6 +728,11 @@ impl Evaluator<'_, '_> {
             (Some("path"), "join" | "base" | "dir" | "ext" | "abs" | "home") => {
                 self.path(frame, name, args, ctx)
             }
+            (
+                Some("str"),
+                "split" | "join" | "lines" | "trim" | "replace" | "contains" | "starts_with"
+                | "ends_with" | "lower" | "upper",
+            ) => self.str(frame, name, args, ctx),
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -1356,6 +1413,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("csv", _) => "14.16",
         ("http", _) => "14.17",
         ("path", _) => "14.18",
+        ("str", _) => "14.19",
         _ => "14",
     }
 }
