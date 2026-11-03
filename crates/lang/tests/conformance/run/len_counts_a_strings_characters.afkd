@@ -1,0 +1,10 @@
+// case: run
+// spec: 6.7
+// `len` of a string counts its Unicode scalar values, not its bytes.
+import "core"; import "service:manual"
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ echo #{len("日本語✓é")} #{len("café")} #{len("")} #{len("🦀 ok")}
+  }
+}

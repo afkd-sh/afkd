@@ -1,0 +1,5 @@
+// `x ?? nil` says nothing, and its hint writes the optional type with its own article.
+go :: proc(x: int?) {
+  y := x ?? nil // error: expected int, found nil // hint: only an int? holds nil; an int never does
+  $ echo #{y}
+}

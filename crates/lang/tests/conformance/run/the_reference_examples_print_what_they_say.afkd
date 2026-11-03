@@ -1,0 +1,61 @@
+// case: run
+// spec: 2.6, 6.2, 5.6
+// The language reference's examples of strings, primitive types, arithmetic and value
+// semantics, each run as written, print what the reference says they print.
+import "core"; import "service:manual"
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    strings()
+    primitives()
+    arithmetic()
+    copies()
+  }
+}
+
+strings :: proc() {
+  title := "Ship the café menu — メニュー ✓"
+  quote := "she said \"ship it\"\n\tand left"
+  ratio := 0.75
+  took := 1h + 59m + 31s
+  prompt := ``
+    Implement "#{title}", try #{1 + 1} of 3.
+    Start your answer with `## Plan`, and write ##{name} as it is.
+    Leave $AFKD_SCRATCH_DIR to the shell.
+    ``
+  $ printf '%s\n' #{prompt} #{quote}
+  $ echo #{ratio} #{took}
+}
+
+primitives :: proc() {
+  done := 3
+  total := 4
+  ratio := float(done) / float(total)
+  budget := int(ratio * 7.0)
+  pause := 1m30s + 500ms
+  label := "#{done}/#{total} — 進捗"
+  if ratio >= 0.5 && pause < 2m {
+    $ echo #{label} #{ratio} #{budget} #{pause}
+  }
+}
+
+arithmetic :: proc() {
+  done := 7
+  total := 9
+  percent := done * 100 / total
+  ratio := float(done) / float(total)
+  eta := 4m30s - 30s + 1h
+  label := "build " + "#{done}" + " of #{total} — ビルド"
+  checks := [ "cargo fmt --check" ] + [ "cargo test --workspace" ]
+  $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
+}
+
+copies :: proc() {
+  sites := [ "blog", "web-ui" ]
+  mirror := sites
+  mirror += [ "日本語サイト" ]
+  ports := { blog: 8789 }
+  ports["web-ui"] = 8788
+  delete_key(ports, "blog")
+  $ echo #{len(sites)} #{len(mirror)} #{len(ports)}
+}

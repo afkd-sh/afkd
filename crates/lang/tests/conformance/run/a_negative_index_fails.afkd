@@ -1,0 +1,13 @@
+// case: run
+// spec: 6.5
+// A negative index fails the run as one past the end does, naming the index.
+import "core"; import "service:manual"
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    xs := [ "日本", "ünï" ]
+    i := -1
+    $ echo #{xs[0]}
+    $ echo #{xs[i]}
+  }
+}

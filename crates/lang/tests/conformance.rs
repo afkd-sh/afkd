@@ -50,11 +50,10 @@
 //! environment. These are compiletest's `//@ rustc-env:` and
 //! `//@ aux-build:`.
 //!
-//! A case that follows the spec where the code does not yet carries `// skip: <card short
-//! link>: <reason>` after its spec line, before any env line, naming the change that
-//! tracks the mismatch. A skipped run case's golden is the spec's and is never blessed.
-//! This is Go's `test/` `// skip` and compiletest's `//@ ignore-*`, with the tracking card
-//! required.
+//! It is still checked, or run, and its misses are dropped; once it misses nothing it is
+//! reported, `a skipped case passes: drop its skip line`, so the skip and the issue close
+//! together. A skipped run case's golden is the spec's and is never blessed. This is Go's
+//! `test/` `// skip` and compiletest's `//@ ignore-*`, with the tracking issue required.
 //!
 //! The spec gate holds every numbered section of `docs/lang-v2.md` in chapters [`GATED`]
 //! with text of its own to two sides: a `check` or `run` case, and a `fail` case, each
@@ -774,26 +773,30 @@ From v1.
 }
 
 #[test]
-fn a_skip_line_names_its_card_and_a_reason() {
+fn a_skip_line_names_its_issue_and_a_reason() {
     for line in [
         "// skip: no",
-        "// skip: AbCd1234:",
-        "// skip: AbCd12: x",
+        "// skip: ENG-1234:",
+        "// skip: AFK-: x",
+        "// skip: -1234: x",
+        "// skip: afk-12: x",
+        "// skip: ENG-12a: x",
+        "// skip: AbCd1234: x",
         "// skip:",
     ] {
         assert_eq!(
             failures_of(&format!("// case: check\n// spec: 2.2\n{line}\nX :: 1\n")),
-            ["tests/conformance/t/x.afkd:3: a skip line is // skip: <card short link>: <reason>"],
+            ["tests/conformance/t/x.afkd:3: a skip line is // skip: <issue id>: <reason>"],
             "{line}"
         );
     }
-    let skip = "// skip: AbCd1234: the code gives no error where §2.2 says it does ✗";
+    let skip = "// skip: ENG-1234: the code gives no error where §2.2 says it does ✗";
     let read = header("t.afkd", &format!("// case: fail\n{skip}\nX :: 1\n")).expect("it reads");
     assert_eq!(
         read.skip,
         Some((
             2,
-            "AbCd1234: the code gives no error where §2.2 says it does ✗".to_owned()
+            "ENG-1234: the code gives no error where §2.2 says it does ✗".to_owned()
         ))
     );
     // A skipped case that passes is stale; one that misses is quiet.

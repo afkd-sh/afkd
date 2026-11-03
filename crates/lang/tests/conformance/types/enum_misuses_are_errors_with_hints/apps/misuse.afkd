@@ -49,6 +49,8 @@ develop :: service(kanban) {
     v := Target // error: enum "Target" is a type, not a value // hint: write one of its members: Target.staging
     built := Target{} // error: a Target cannot be built from a literal // hint: an enum value is Name.member, or .member where its type is known
     gone := Target.canary // error: Target has no member "canary" // hint: its members are Target.staging and Target.production
+    near := Target.stagin // error: Target has no member "stagin" // hint: did you mean Target.staging?
+    bare: Target = .qqq // error: Target has no member "qqq" // hint: its members are .staging and .production
     far := shared.Stage.canry // error: Stage has no member "canry" // hint: did you mean shared.Stage.canary?
     kanban.move_to(card, "Review — 査読", at=top) // error: unknown name "top" // note: an enum value is written with a leading dot // hint: write .top // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
     kanban.move_to(card, "Review — 査読", at=.middle) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…) // error: enum { top, bottom } has no member "middle" // hint: its members are .top and .bottom

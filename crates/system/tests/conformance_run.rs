@@ -536,7 +536,7 @@ fn a_skipped_run_case_is_never_blessed_and_reddens_once_it_passes() {
     let skipped = |body: &str| {
         site(body, "").replacen(
             "// case: run\n",
-            "// case: run\n// spec: 7.11\n// skip: AbCd1234: the shell's line is the spec's ✓\n",
+            "// case: run\n// spec: 7.11\n// skip: ENG-1234: the shell's line is the spec's ✓\n",
             1,
         )
     };

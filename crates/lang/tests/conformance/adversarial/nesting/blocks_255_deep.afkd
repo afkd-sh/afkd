@@ -261,7 +261,7 @@ site :: service(manual) {
 {
 {
 {
-{ // error: nesting deeper than 256
+{ // error: nesting deeper than 256 // hint: brackets, blocks, bodies, operator chains and interpolations nest at most 256 deep
 $ echo 媒体
 }
 }

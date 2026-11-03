@@ -1,0 +1,16 @@
+// case: run
+// spec: 6.1
+// `&&` and `||` evaluate their right side only when the left does not decide: an index
+// past the end on the right is never read after a deciding left, and fails the run after
+// one that does not decide.
+import "core"; import "service:manual"
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    xs := [ 1, 2 ]
+    a := false && xs[5] == 1
+    b := true || xs[5] == 1
+    $ echo #{a} #{b}
+    $ echo #{true && xs[1] == 2} #{false || xs[5] == 1}
+  }
+}

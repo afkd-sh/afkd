@@ -1,7 +1,7 @@
 // case: check
 // spec: 3.4, 3.5, 2.5
-// Package directories, locals and parameters spelled like std packages and kinds, in
-// files that do not import those packages: all clean.
+// Package directories, locals and parameters spelled like std packages, vendor packages
+// and kinds, in files that do not import those packages: all clean.
 import "core"
 import "service:manual"
 import "afkd"
@@ -14,9 +14,24 @@ daemon_of :: proc(fs: string, env: map[string], time: int) -> string {
   return "#{len(webhook)}"
 }
 
+every_std_name :: proc(os: string, hash: int) -> string {
+  re := "#{os} #{hash}"
+  math := [ re ]
+  csv := len(math)
+  http := { path: re }
+  path := http["path"] ?? "日本"
+  str := "#{csv} #{path}"
+  strconv := str
+  json := strconv
+  claude := json
+  codex := claude
+  return codex
+}
+
 nightly :: service(manual) {
   on_run proc(run: core.Run) {
     $ echo #{daemon_of("日本", { home: "/home/ünï" }, 3)}
+    $ echo #{every_std_name("ünï", 2)}
     afkd.note("夜")
     git.sync()
     shown()

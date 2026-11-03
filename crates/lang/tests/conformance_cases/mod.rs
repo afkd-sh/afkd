@@ -516,13 +516,14 @@ pub(crate) struct Header {
     pub(crate) env: Vec<(String, String)>,
 }
 
-/// Whether `text`, after `// skip: `, is `<card short link>: <reason>`: eight ASCII
-/// letters and digits, then `: ` and a reason.
 fn is_skip(text: &str) -> bool {
-    text.split_once(": ").is_some_and(|(link, reason)| {
-        link.len() == 8
-            && link.chars().all(|c| c.is_ascii_alphanumeric())
-            && !reason.trim().is_empty()
+    text.split_once(": ").is_some_and(|(id, reason)| {
+        id.split_once('-').is_some_and(|(team, number)| {
+            !team.is_empty()
+                && team.chars().all(|c| c.is_ascii_uppercase())
+                && !number.is_empty()
+                && number.chars().all(|c| c.is_ascii_digit())
+        }) && !reason.trim().is_empty()
     })
 }
 
@@ -561,7 +562,7 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<Header, String> {
         let text = line["// skip:".len()..].trim_start();
         if !is_skip(text) {
             return Err(format!(
-                "{shown}:{}: a skip line is // skip: <card short link>: <reason>",
+                "{shown}:{}: a skip line is // skip: <issue id>: <reason>",
                 index + 1
             ));
         }

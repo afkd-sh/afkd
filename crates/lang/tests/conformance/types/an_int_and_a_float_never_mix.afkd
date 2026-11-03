@@ -12,9 +12,10 @@ mixes :: proc(n: int, a: int, b: int, x: float) {
   v := int(1) // error: expected float, found int // note: parameter x of int takes a float // hint: write 1.0
   w := float(1.5) // error: expected int, found float // note: parameter x of float takes an int // hint: write int(1.5), which drops the fraction
   z := int // error: prelude function "int" is not a value // hint: call it: int(…)
+  zf := float // error: prelude function "float" is not a value // hint: call it: float(…)
   y := x
-  y += 1 // error: expected float, found int // note: y is declared here (daemon.afkd:15) // hint: write 1.0
+  y += 1 // error: expected float, found int // note: y is declared here (daemon.afkd:16) // hint: write 1.0
   k := (n + // error: cannot apply + to int and float // hint: convert the int side with `float(…)`
     x)
-  $ echo #{p} #{q} #{r} #{s} #{t} #{u} #{v} #{w} #{z} #{y} #{k}
+  $ echo #{p} #{q} #{r} #{s} #{t} #{u} #{v} #{w} #{z} #{zf} #{y} #{k}
 }

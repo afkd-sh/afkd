@@ -4,4 +4,6 @@ A :: true
 B :: false
 // A lone `?` is a token, the optional type's mark: only the parser judges it.
 X :: A ? B & A @ B // error: unexpected `?` // error: unexpected `&` // hint: `&&` is logical and // error: unexpected character `@` // hint: delete it
+// There is no `%` operator.
+R :: 5 % 2 // error: unexpected character `%` // hint: delete it
 名前 :: café // error: invalid identifier `名前` // hint: an identifier is ASCII letters, digits and `_` // error: invalid identifier `café`

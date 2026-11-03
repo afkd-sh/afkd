@@ -263,7 +263,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
-- Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io` and the trigger kinds, are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` and `str`, the vendor packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -354,7 +354,7 @@ poll :: service(interval) {
 
 **Errors**
 
-- `` invalid number `<text>` ``, for a number that does not read. Its hint says why: ``` `_` goes between two digits, as in `1_000` ```, `write 1.0` or `write 0.5` for a missing digit, ``a float is digits, `.` and digits, as in `1.5`; there is no exponent``, `numbers are decimal; there is no hex`, `the largest integer is 9223372036854775807`, `the float is too large`, and ``a duration's numbers are whole, as in `1500ms` or `1s500ms` `` for `1.5s`.
+- `` invalid number `<text>` ``, for a number that does not read. Its hint says why: ``` `_` goes between two digits, as in `1_000` ```, ``write `1.0` `` or ``write `0.5` `` for a missing digit, ``a float is digits, `.` and digits, as in `1.5`; there is no exponent``, `numbers are decimal; there is no hex`, `the largest integer is 9223372036854775807`, `the float is too large`, and ``a duration's numbers are whole, as in `1500ms` or `1s500ms` `` for `1.5s`.
 - `` invalid duration `<text>` ``, for a duration that does not read. Its hint writes the duration in order, each unit once with its numbers summed: ``a duration's units go from largest to smallest, each once: write `1h30m` `` for `30m1h`, `` write `3h` `` for `1h2h`, ``a duration has no spaces inside: write `1h30m` `` for `1h 30m`. The other hints are ``unknown unit `min`; a duration's units are `d`, `h`, `m`, `s` and `ms` ``, ``each part of a duration is a number and a unit, as in `1h30m` `` and `the duration is too large`.
 - `a jitter range runs from low to high`, for `3m~2m`. Hint: `write 2m~3m`.
 - `a jitter range needs two different durations`, for `2m~2m`. Hint: `write one duration for a fixed value`.
@@ -488,7 +488,7 @@ qualified_name = identifier [ '.' identifier ]
 
 - `unknown type "<name>"`. Its hint names the nearest type, as in `did you mean "string"?`, or else lists what a type can be: `the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card`.
 - `` unknown type `queue` ``, and the same for `sandbox`, `scope` and `service`. Hint: ``built-in types live in core: write `core.Queue` ``. For `agent` and `reply` the hint names the kind's own type, ``an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent` ``.
-- `unknown type "afkd.<name>"`. Hint: `the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result, core.Process_Error, core.Error`, or the nearest of them.
+- `unknown type "afkd.<name>"`, for a name that is no retired spelling. Hint: `the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result, core.Process_Error, core.Error`, or the nearest of them.
 
 ### 2.2 Primitive types
 
@@ -730,7 +730,7 @@ report :: proc(path: string, name: string?) {
 - `expected string, found string?`. Its hint shows the check and the fallback: `maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …`. For a read that is not a name it is `m["k"] may be nil: give a fallback with m["k"] ?? …, or copy it into a local and check that: x := m["k"], then if x != nil { … }`.
 - `expected string, found nil`. Its hint makes the place optional: `declare s: string? to take nil, then check it with if s != nil { … }`, or `make field path of Repo a string? to hold nil`.
 - `cannot read .<field> of a <type>?, which may be nil`. Hint: `problem may be nil: check it first with if problem != nil { … problem.reason … }, or give a fallback: (problem ?? …).reason`, and the same for a reply's value, `reply.value.path`. An error is read under its check, and an assignment has no fallback, so for `r.error.message` and for the target of `problem.reason = …` it is the check alone: `check it first: if r.error != nil { … r.error.message … }`. For a field path it is `copy it into a local and check that: x := a.b, then if x != nil { … }`.
-- `cannot index a list[string]?, which may be nil`, and `cannot iterate …`, `cannot call …`, `cannot order int?` and `cannot apply + to int? and int`, each with the check-or-fallback hint.
+- `cannot index a list[string]?, which may be nil`, and `cannot iterate …`, `cannot call on_fail, a proc(name: string)?, which may be nil`, `cannot order int?` and `cannot apply + to int? and int`, each with the check-or-fallback hint.
 - `a condition is a bool, found bool?`. Hint: `flag may be nil: give a fallback, flag ?? false`.
 - `<name> is a string, which is never nil`. Hint: `only a T? may be nil, and a string always holds a value: drop the comparison`.
 - `nil compared with nil`. Hint: `compare a T? value with nil: if x != nil { … }`.
@@ -847,7 +847,7 @@ The other rules:
 - No literal builds one: these values come from slot parameters, calls and sends. Their fields are read-only.
 - A result, a reply and an outcome have no `ok`: a failure is the value's `error`, `nil` when it worked, so `r.error != nil` tests a failure and `r.error == nil` a success.
 - There is no subtyping: a `codex.Reply` does not fit a `claude.Reply`, nor a `codex.Agent` a `claude.Agent`. There is no kind-neutral agent or reply type, so a parameter that takes an agent names its kind.
-- `afkd` names nothing: it is free as a name, and `afkd.Run` is an unknown type.
+- `afkd` names nothing: it is free as a name, and `afkd.Run` is the retired spelling of `core.Run`, an error whose hint writes `core.Run` (§12.5).
 
 <!-- validate: decl -->
 ```afkd
@@ -3959,7 +3959,7 @@ A name that is not dotted resolves to the first of these that has it:
 - **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
-- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json` or `io`, a type such as `core.Run` or `webhook.Request`, and a kind such as `service(daily)` or `agent(claude)`. A file that imports the package under another name gets no such fallback.
+- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` or `str`, a type such as `core.Run` or `webhook.Request`, and a kind such as `service(daily)` or `agent(claude)`. A file that imports the package under another name gets no such fallback.
 - A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
 
 **Errors**
