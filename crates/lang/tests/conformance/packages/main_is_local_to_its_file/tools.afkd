@@ -1,0 +1,4 @@
+// A file of package main with a main of its own, which no other file can name.
+main :: proc() {
+  $ echo tools
+}

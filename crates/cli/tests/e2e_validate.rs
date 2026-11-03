@@ -5,7 +5,8 @@
 //! take `day`, with `days` an unknown setting, and a service kind imported from `core` is
 //! one error whose hint is its `service` import. A webhook `secret` shorter than 32 characters
 //! warns once, in text and in JSON, and a 32-character one not at all. An unknown model on
-//! an agent of a package file warns at that file's line.
+//! an agent of a package file warns at that file's line. A trigger's bad time, minute, window
+//! or address is one error naming the kind, the key and the setting's line.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -509,6 +510,109 @@ fn a_short_webhook_secret_warns_once_in_text_and_json() {
             );
         }
     }
+}
+
+#[test]
+fn a_triggers_format_errors_name_the_kind_the_key_and_the_line() {
+    // Reference §11.1: `afkd validate` checks a time, a minute, a window and an address when it
+    // builds the trigger, and names the file, the line, the kind and the key. Each service
+    // holds one bad value, its last setting, so each error is reported once at its own line.
+    // The same services with the bad values put right validate clean, so a validator that
+    // refused every trigger could not pass.
+    let services = [
+        (
+            "nightly",
+            "daily",
+            "",
+            "at \"25:00\"",
+            "at \"02:30\"",
+            "Invalid daily setting `at`: `25:00` is not a `HH:MM` time",
+        ),
+        (
+            "sweep",
+            "hourly",
+            "",
+            "at \"09:15\"",
+            "at \":15\"",
+            "Invalid hourly setting `at`: `09:15` is not a `:MM` minute past the hour",
+        ),
+        (
+            "office",
+            "hourly",
+            "  at      \":15\"\n",
+            "between \"08:00\"",
+            "between \"08:00\", \"18:00\"",
+            "Invalid hourly setting `between`: `between` expects two `HH:MM` times (start and end)",
+        ),
+        (
+            "overnight",
+            "hourly",
+            "  at      \":45\"\n",
+            "between \"18:00\", \"08:00\"",
+            "between \"08:00\", \"18:00\"",
+            "Invalid hourly setting `between`: `between` start must be before end",
+        ),
+        (
+            "invoices",
+            "monthly",
+            "  day 1\n",
+            "at \"6pm\"",
+            "at \"18:00\"",
+            "Invalid monthly setting `at`: `6pm` is not a `HH:MM` time",
+        ),
+        (
+            "deploy",
+            "webhook",
+            "  secret \"0123456789abcdef0123456789abcdef\"\n",
+            "listen \"localhost\"",
+            "listen \"127.0.0.1:8787\"",
+            "Invalid webhook setting `listen`: `localhost` is not a valid `host:port` address",
+        ),
+    ];
+    let config = |bad: bool| {
+        main(
+            &services
+                .iter()
+                .map(|(name, kind, settings, wrong, right, _)| {
+                    let last = if bad { wrong } else { right };
+                    service(
+                        name,
+                        kind,
+                        &format!("{settings}  {last}\n"),
+                        &format!("    $ echo \"夜間ビルド — {name} ✓\"\n"),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    };
+
+    let bad = config(true);
+    let dir = dir_with_config(&bad);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    for (_, _, _, wrong, _, message) in &services {
+        let lines: Vec<usize> = bad
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.trim() == *wrong)
+            .map(|(index, _)| index + 1)
+            .collect();
+        let [line] = lines[..] else {
+            panic!("one line holds {wrong}: {lines:?}\n{bad}");
+        };
+        let reported: Vec<&str> = stderr.lines().filter(|l| l.contains(message)).collect();
+        assert_eq!(reported.len(), 1, "{message} once:\n{stderr}");
+        assert!(
+            reported[0].contains(&format!("daemon.afkd:{line} ")),
+            "{message} at line {line}:\n{stderr}"
+        );
+    }
+
+    let dir = dir_with_config(&config(false));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 /// A manual service `name` running `$ true`.

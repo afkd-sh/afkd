@@ -1,0 +1,13 @@
+// case: fail
+// spec: 9.3
+// A reply is a value that never compares, whatever its kind: compare its fields.
+import "vendor:claude"
+
+critic :: agent(claude)
+
+same :: proc(diff: string) -> bool {
+  a := critic <- "Review #{diff}"
+  b := critic <- "Review it again — もう一度: #{diff}"
+  if a.value == b.value { return true }
+  return a == b // error: claude.Reply values cannot be compared // hint: compare their fields one by one
+}

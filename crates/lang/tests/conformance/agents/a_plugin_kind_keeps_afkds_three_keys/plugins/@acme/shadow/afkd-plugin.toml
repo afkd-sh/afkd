@@ -1,0 +1,22 @@
+name = "@acme/shadow"
+version = "1.0.0"
+proto = 2
+shape = "provider"
+exec = "afkd-shadow"
+
+[[kind]]
+name = "scout"
+role = "worker"
+main = true
+
+  [[kind.setting]]
+  name = "timeout"
+  type = "string"
+
+  [[kind.setting]]
+  name = "skills"
+  type = "int"
+
+  [[kind.setting]]
+  name = "session"
+  type = "bool"

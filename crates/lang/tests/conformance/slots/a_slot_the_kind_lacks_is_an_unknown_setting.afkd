@@ -1,0 +1,18 @@
+// case: fail
+// spec: 12.6
+// A slot is a setting, so a slot the kind does not have is an unknown setting, whose
+// hint lists the service's keys.
+import "core"
+import "service:interval"
+
+heartbeat :: service(interval) {
+  every 5m
+
+  on_run proc(run: core.Run) {
+    $ echo tick
+  }
+
+  on_tick proc() { // error: unknown setting "on_tick" for service(interval) // hint: its settings are on_run, on_start, on_stop
+    $ echo never
+  }
+}

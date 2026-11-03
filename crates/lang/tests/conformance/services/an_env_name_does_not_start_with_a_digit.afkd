@@ -1,0 +1,13 @@
+// case: fail
+// spec: 12.1
+// Each `env` key is a name of letters, digits and `_` that does not start with a digit.
+import "core"
+import "service:manual"
+
+site :: service(manual) {
+  env { A_1: "a", _Z: "z", "1X": "x" } // error: "1X" is not an environment variable name // note: a name is letters, digits and _, not starting with a digit // hint: write _1X
+
+  on_run proc(run: core.Run) {
+    $ echo "$A_1"
+  }
+}

@@ -1,0 +1,14 @@
+// case: check
+// spec: 13, 3.4
+// A plugin imported under a compiled-in kind's name wins over that kind where the file
+// does not import the kind's package: `service(hourly)` here is @local/inbox's.
+import "core"
+import "@local/inbox" as hourly
+
+triage :: service(hourly) {
+  dir "/srv/inbox"
+
+  on_run proc(run: core.Run, item: hourly.Item) {
+    $ echo #{item.id}
+  }
+}

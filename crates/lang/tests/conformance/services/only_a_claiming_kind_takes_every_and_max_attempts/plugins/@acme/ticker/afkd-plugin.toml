@@ -1,0 +1,17 @@
+name = "@acme/ticker"
+version = "1.0.0"
+proto = 2
+shape = "provider"
+exec = "afkd-ticker"
+
+[[kind]]
+name = "tick"
+role = "trigger"
+main = true
+
+  [[kind.slot]]
+  name = "on_run"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
