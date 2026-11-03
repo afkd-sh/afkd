@@ -1,13 +1,13 @@
 //! The checker's half of the settings checks (lang-v2 §9-§13, §16.3, §16.4, §17.1,
 //! §18.2, §18.3): which schema each body is checked against, and the rules that need more
 //! than one body: a plugin's kinds through the file's imports, a service's lane and
-//! sandbox, which service reaches which agent for `session per_claim`, and the plugins'
-//! config files. Value checks judge only values known at load and skip the rest.
+//! sandbox, which service or script reaches which agent for `session per_claim`, and the
+//! plugins' config files. Value checks judge only values known at load and skip the rest.
 
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    and_list, key, param_local, terminates, Checker, Code, FieldKind, Local, Node, Owner,
+    and_list, key, param_local, terminates, Checker, Code, FieldKind, Local, Node, Owner, PerClaim,
     SchemaFieldOf, Scope, Site, Slot, Why, VALUE,
 };
 use crate::ast::{
@@ -47,6 +47,16 @@ struct Service<'a> {
     /// Its trigger kind as written.
     kind: &'a QName,
     claims: bool,
+}
+
+/// Code that runs with no claimed item, where a `session per_claim` agent has no
+/// conversation to key (§7.5).
+#[derive(Clone, Copy)]
+enum Claimless<'s> {
+    /// A script's `main`, declared in the entry file.
+    Main { file: FileId, decl: &'s ast::Decl },
+    /// A service's code slot whose trigger claims nothing.
+    Slot(&'s Slot<'s>),
 }
 
 /// [`SettingsCx`] for a definition's, an instance's or the `daemon` block's body.
@@ -516,8 +526,17 @@ impl<'a> Checker<'a> {
             self.skills(sc, skills);
         }
         if let Some(session) = expr_of(&set, "session").filter(|e| is_word(e, "per_claim")) {
-            self.agent_per_claim
-                .insert(key(decl), (sc.file, session.span));
+            // A plugin worker kind has no sessions to open (§7.5).
+            let session_open = matches!(found_kind, ir::Kind::Builtin(_))
+                .then(|| format!("{written}.session_open"));
+            self.agent_per_claim.insert(
+                key(decl),
+                PerClaim {
+                    file: sc.file,
+                    span: session.span,
+                    session_open,
+                },
+            );
         }
     }
 
@@ -1343,23 +1362,40 @@ impl<'a> Checker<'a> {
             .map(|(name, _)| name.as_str())
     }
 
-    /// §9.4, §13.8: an agent whose `session` is `per_claim`, used by code a slot of a
-    /// service whose trigger claims nothing reaches, directly or through other procs.
-    /// Each is reported once, noting the first such service.
+    /// §9.4, §13.8, §18.1: an agent whose `session` is `per_claim`, used by code a
+    /// script's `main` or a slot of a service whose trigger claims nothing reaches,
+    /// directly or through other procs. Each is reported once, noting the script's `main`
+    /// first, then the first such service.
     pub(super) fn reach(&mut self) {
         let mut graph: HashMap<Owner, Vec<Node>> = HashMap::new();
         for (from, to) in &self.calls {
             let targets = self.targets(to);
             graph.entry(*from).or_default().extend(targets);
         }
+        let main = self
+            .entry_main()
+            .filter(|_| self.program.script)
+            .map(|(entry, decl)| {
+                let root = Owner::Code(Node::Proc(key(decl)));
+                (
+                    root,
+                    Claimless::Main {
+                        file: entry.id,
+                        decl,
+                    },
+                )
+            });
+        let slots = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| !slot.claims)
+            .map(|(i, slot)| (Owner::Slot(i), Claimless::Slot(slot)));
         let mut reported: HashSet<(FileId, usize)> = HashSet::new();
         let mut diags = Vec::new();
-        for (i, slot) in self.slots.iter().enumerate() {
-            if slot.claims {
-                continue;
-            }
-            let mut owners: HashSet<Owner> = HashSet::from([Owner::Slot(i)]);
-            let mut queue = vec![Owner::Slot(i)];
+        for (root, claimless) in main.into_iter().chain(slots) {
+            let mut owners: HashSet<Owner> = HashSet::from([root]);
+            let mut queue = vec![root];
             while let Some(owner) = queue.pop() {
                 for &to in graph.get(&owner).into_iter().flatten() {
                     if owners.insert(Owner::Code(to)) {
@@ -1367,27 +1403,48 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            let service = &slot.service.name;
             for (owner, agent) in &self.agent_refs {
                 if !owners.contains(owner) {
                     continue;
                 }
-                let Some(&(file, span)) = self.agent_per_claim.get(agent) else {
+                let Some(per_claim) = self.agent_per_claim.get(agent) else {
                     continue;
                 };
-                if !reported.insert((file, span.start)) {
+                if !reported.insert((per_claim.file, per_claim.span.start)) {
                     continue;
                 }
                 let agent_name = &self.sites[agent].decl.name.name;
-                let diag = Diagnostic::error(span, "session per_claim needs a trigger that claims work")
-                    .note(format!(
-                        "agent \"{agent_name}\" is used by service \"{}\" {}, and service({}) claims nothing",
-                        service.name,
-                        self.at(slot.file, service.span),
-                        slot.kind
-                    ))
-                    .hint("drop session per_claim, or use the agent only under a claiming trigger");
-                diags.push((file, diag));
+                let (note, hint) = match claimless {
+                    Claimless::Main { file, decl } => (
+                        format!(
+                            "agent \"{agent_name}\" is used by the script's main {}, and a script claims nothing",
+                            self.at(file, decl.name.span)
+                        ),
+                        match &per_claim.session_open {
+                            Some(open) => {
+                                format!("write session shared, or open a session with {open}")
+                            }
+                            None => "write session shared".to_owned(),
+                        },
+                    ),
+                    Claimless::Slot(slot) => (
+                        format!(
+                            "agent \"{agent_name}\" is used by service \"{}\" {}, and service({}) claims nothing",
+                            slot.service.name.name,
+                            self.at(slot.file, slot.service.name.span),
+                            slot.kind
+                        ),
+                        "drop session per_claim, or use the agent only under a claiming trigger"
+                            .to_owned(),
+                    ),
+                };
+                let diag = Diagnostic::error(
+                    per_claim.span,
+                    "session per_claim needs a trigger that claims work",
+                )
+                .note(note)
+                .hint(hint);
+                diags.push((per_claim.file, diag));
             }
         }
         for (file, diag) in diags {

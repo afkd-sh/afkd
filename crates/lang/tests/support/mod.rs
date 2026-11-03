@@ -1047,10 +1047,12 @@ pub(crate) fn companion(dir: &Path, name: &str) -> InstalledPlugin {
 
 /// Loads `dir`'s `daemon.afkd`.
 pub(crate) fn load_dir(dir: &Path, installed: &[InstalledPlugin]) -> Program {
-    let opts = LoadOptions {
-        installed,
-        by_hand: false,
-    };
+    load_dir_as(dir, installed, false)
+}
+
+/// Loads `dir`'s `daemon.afkd`, as a file run by hand when `by_hand` (§3.7).
+pub(crate) fn load_dir_as(dir: &Path, installed: &[InstalledPlugin], by_hand: bool) -> Program {
+    let opts = LoadOptions { installed, by_hand };
     load(&dir.join("daemon.afkd"), &opts)
 }
 

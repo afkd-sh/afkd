@@ -1,0 +1,16 @@
+// case: fail
+// spec: 3.7, 9.4
+import "vendor:claude"
+import "core:io"
+
+coder :: agent(claude) {
+  model "haiku"
+  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "coder" is used by the script's main (daemon.afkd:11), and a script claims nothing // hint: write session shared, or open a session with claude.session_open
+}
+
+main :: proc(args: list[string]) {
+  a := coder <- "remember the word kiwi and answer only ok"
+  io.println("1: #{a.value ?? ""} #{a.session}")
+  b := coder <- "what word did i ask you to remember? answer with the word only, or none"
+  io.println("2: #{b.value ?? ""} #{b.session}")
+}

@@ -2744,7 +2744,7 @@ The `session` setting says which conversation a plain send continues:
 | `shared` | continues one conversation of this agent in this service |
 
 - Conversations are always scoped by the service and the agent, so two services, or two agents of one service, never share one.
-- `per_claim` is valid only where every service that sends to the agent, directly or through procs, has a trigger that claims work (§11.9).
+- `per_claim` is valid only where every service that sends to the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `per_claim` (§18.1).
 
 **Session values.** Code that picks which sends share a conversation opens one, with its kind's package's `session_open`:
 
@@ -2796,6 +2796,7 @@ review :: proc(chat: claude.Session) {
 **Errors**
 
 - `session per_claim needs a trigger that claims work`, at the setting, with the note `agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing`. Hint: `drop session per_claim, or use the agent only under a claiming trigger`.
+- `session per_claim needs a trigger that claims work`, at the setting, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session shared, or open a session with claude.session_open`, or `write session shared` for a plugin kind.
 - `session has no value "<word>"`, with the note `session takes fresh, per_claim or shared` (§5.3).
 - `session has no value "none"`, with the note `session takes fresh, per_claim or shared`. Hint: `write session fresh`.
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session_open takes a claude.Agent`.
@@ -5997,6 +5998,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
 - It declares constants, structs, enums, schemas, procs, agents and sandboxes. A queue or a `daemon` block is an error. A service is skipped, as above.
+- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session per_claim` (§7.5). Write `session shared`, or open a session with the kind's `session_open`.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
 ### 18.2 `main`
@@ -6040,6 +6042,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - `a script cannot declare a queue` and `a script cannot declare a daemon block`, at the queue's name or at `daemon`.
 - `a script's main takes (run: core.Run, args: list[string]) or (args: list[string])`, at `main`, for any other signature.
 - `a script cannot name the service <name>, which it skips`, at the name, for code outside the services that names one, when a file with `main` and services runs by hand. Hint: `name it from a service's code, or delete main to make this file a daemon config`.
+- `session per_claim needs a trigger that claims work`, at the setting, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session shared, or open a session with claude.session_open`, or `write session shared` for a plugin kind.
 
 **Warnings**
 

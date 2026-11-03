@@ -2359,6 +2359,11 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"service:daily\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: core.Run) {\n    _ = groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
         ),
         main_case(
+            "settings/session_per_claim_in_a_script",
+            "session per_claim needs a trigger that claims work",
+            "import \"vendor:claude\"\ncoder :: agent(claude) {\n  session per_claim\n}\n\nmain :: proc(args: list[string]) {\n  _ = coder <- \"remember the word «kiwi» — 覚えて\"\n}\n",
+        ),
+        main_case(
             "settings/plugin_setting_without_a_file",
             "missing required setting \"token\" for plugin @examples/web_ui",
             "LABEL :: \"日本\"\n",

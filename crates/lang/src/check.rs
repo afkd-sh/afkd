@@ -25,7 +25,8 @@ use crate::frames::{Frames, Named};
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{
-    is_main, settle, FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program, MAIN,
+    is_main, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PluginShape, Program,
+    MAIN,
 };
 use crate::parser::{self, MAX_DEPTH};
 use crate::re::{self, PatternErrorKind, SyntaxFault};
@@ -211,6 +212,14 @@ struct Edge {
     span: Span,
 }
 
+/// An agent's `session per_claim` (§7.5, §9.4): the file and span of the word, and the
+/// `<package>.session_open` a hint can name, which only a compiled-in kind has.
+struct PerClaim {
+    file: FileId,
+    span: Span,
+    session_open: Option<String>,
+}
+
 struct Checker<'a> {
     program: &'a Program,
     resolved: &'a Resolved<'a>,
@@ -261,8 +270,9 @@ struct Checker<'a> {
     defaulted_reads: HashMap<(FileId, Span), (String, String)>,
     /// Each agent a slot or proc names.
     agent_refs: Vec<(Owner, DeclKey)>,
-    /// Each agent whose `session` is `per_claim`, and where that word is.
-    agent_per_claim: HashMap<DeclKey, (FileId, Span)>,
+    /// Each agent whose `session` is `per_claim`: where that word is, and the
+    /// `session_open` its kind's package has.
+    agent_per_claim: HashMap<DeclKey, PerClaim>,
     /// The constants, locals and parameters already reported as the wrong type for a
     /// use, by declaration file and start and the type the use expected.
     mistyped: HashSet<(FileId, usize, String)>,
@@ -871,22 +881,21 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The entry file, the main package's first, and its `main` proc, when it declares one.
+    fn entry_main(&self) -> Option<(&'a LoadedFile, &'a ast::Decl)> {
+        let entry = self.program.packages.get(MAIN)?.files.first()?;
+        let main = entry.ast.items.iter().find_map(|item| match item {
+            Item::Decl(decl) if is_main(decl) => Some(decl),
+            _ => None,
+        })?;
+        Some((entry, main))
+    }
+
     /// The entry file's rules as a script (§3.7): it declares no queue and no `daemon`
     /// block, each service it declares is skipped with a warning, and its `main` takes one
     /// of two signatures. In a daemon config, `main` is a proc nobody calls.
     fn script_rules(&mut self) {
-        let Some(entry) = self
-            .program
-            .packages
-            .get(MAIN)
-            .and_then(|p| p.files.first())
-        else {
-            return;
-        };
-        let Some(main) = entry.ast.items.iter().find_map(|item| match item {
-            Item::Decl(decl) if is_main(decl) => Some(decl),
-            _ => None,
-        }) else {
+        let Some((entry, main)) = self.entry_main() else {
             return;
         };
         if !self.program.script {
