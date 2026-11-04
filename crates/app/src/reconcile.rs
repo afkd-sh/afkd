@@ -740,16 +740,16 @@ mod tests {
              sent :: agent(claude) {{ model \"haiku\" }}\n\
              passed :: agent(claude) {{ model \"haiku\" }}\n\
              picked :: agent(claude) {{ model \"haiku\" }}\n\n\
-             relay :: proc(a: claude.Agent) {{\n  _ = a <- \"relay «this» — 日本\"\n}}\n\n\
+             relay :: proc(a: claude.Agent) {{\n  _ = a(\"relay «this» — 日本\")\n}}\n\n\
              pick :: proc(a: claude.Agent) -> claude.Agent {{\n  return a\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: core.Run) {{\n    \
-             o := claude.session_open(opened)\n    _ = o <- \"hi\"\n    \
-             k := claude.session_open(opened, \"board ✓\")\n    _ = k <- \"hi\"\n    \
-             s := claude.session_open(sent)\n    _ = s <- \"in the session\"\n    \
-             _ = sent <- \"then plainly\"\n    \
+             o := claude.session_open(opened)\n    _ = o(\"hi\")\n    \
+             k := claude.session_open(opened, \"board ✓\")\n    _ = k(\"hi\")\n    \
+             s := claude.session_open(sent)\n    _ = s(\"in the session\")\n    \
+             _ = sent(\"then plainly\")\n    \
              relay(passed)\n    \
-             p := claude.session_open(pick(picked))\n    _ = p <- \"picked\"\n  }}\n}}\n",
+             p := claude.session_open(pick(picked))\n    _ = p(\"picked\")\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));
         let service = &config.services[0];

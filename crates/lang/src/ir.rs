@@ -343,7 +343,7 @@ pub enum StmtKind {
     Fail(Option<Expr>),
     /// A bare `{ }`.
     Block(Block),
-    /// A call or a send, run for its effect.
+    /// A call, run for its effect.
     Expr(Expr),
     /// A `$` line (§7.11): its interpolations are quoted as one shell word each.
     Shell(Vec<Part>),
@@ -492,7 +492,7 @@ pub enum Expr {
         /// (§14.15).
         args: Vec<Arg>,
     },
-    /// `agent <- prompt` (§9.3).
+    /// An agent or a session called with its prompt, `agent(prompt)` (§9.3).
     Send {
         /// The agent.
         agent: Box<Self>,

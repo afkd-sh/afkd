@@ -258,12 +258,12 @@ fn the_complete_example_reads_as_written() {
         excerpt(SELFDEV, "gate"),
         r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict
   for _ in 0..<3
-    built := (builder <- prompt(build))
+    built := builder(prompt(build))
     if (built.error != nil)
       fail("builder: #{built.error.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
       return .blocked
-    critiqued := (critic <- prompt(critique))
+    critiqued := critic(prompt(critique))
     if (critiqued.error != nil)
       fail("critic: #{critiqued.error.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
@@ -290,7 +290,7 @@ fn the_complete_example_reads_as_written() {
   if (fetched.error != nil)
     fail("git fetch: #{fetched.error.message}")
   with git.worktree("origin/master")
-    reply := (discusser <- DISCUSS_PROMPT)
+    reply := discusser(DISCUSS_PROMPT)
     if (reply.error != nil)
       fail("discusser: #{reply.error.message}")
 "#
@@ -394,10 +394,10 @@ fn the_before_and_after_example_parses_clean() {
         excerpt(BEFORE_AFTER, "task"),
         r##"task :: proc(run: core.Run)
   for _ in 0..<3
-    built := (builder <- "Implement the next item in TODO.md.")
+    built := builder("Implement the next item in TODO.md.")
     if (built.error != nil)
       fail("builder: #{built.error.message}")
-    critiqued := (critic <- "Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
+    critiqued := critic("Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
     if (critiqued.error != nil)
       fail("critic: #{critiqued.error.message}")
     if fs.is_file("#{run.scratch_dir}/review.ok")

@@ -11,11 +11,11 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 plain :: agent(claude) { model "sonnet" }
 
 ask :: proc(a: claude.Agent) -> string {
-  return (a <- "go").value ?? ""
+  return a("go").value ?? ""
 }
 
 read :: proc(s: claude.Session) -> string {
-  return (s <- "go").value ?? ""
+  return s("go").value ?? ""
 }
 
 worked :: proc(r: claude.Reply) -> bool {
@@ -27,7 +27,7 @@ site :: service(manual) {
     a := ask(plain)
     b := ask(finder) // error: expected claude.Agent, found claude.Agent -> list[Bad_File]
     c := read(claude.session_open(finder)) // error: expected claude.Session, found claude.Session -> list[Bad_File]
-    d := worked(finder <- "go") // error: expected claude.Reply, found claude.Reply -> list[Bad_File]
+    d := worked(finder("go")) // error: expected claude.Reply, found claude.Reply -> list[Bad_File]
     e := read(claude.session_open(plain))
     $ echo "#{a} #{b} #{c} #{d} #{e}"
   }

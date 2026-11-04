@@ -21,6 +21,6 @@ nightly_report :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: core.Run) {
-    reporter <- "Summarize what changed since the last run and write a status report."
+    reporter("Summarize what changed since the last run and write a status report.")
   }
 }

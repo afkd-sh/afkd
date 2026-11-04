@@ -318,10 +318,6 @@ fn expr(e: &mut Expr) {
                 expr(&mut arg.value);
             }
         }
-        ExprKind::Send { agent, prompt } => {
-            expr(agent);
-            expr(prompt);
-        }
         ExprKind::Type(t) => ty(t),
         ExprKind::Int(_)
         | ExprKind::Float(_)

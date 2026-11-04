@@ -25,7 +25,7 @@ published crate. Three things have to be in place first:
 | **`git`** | to clone the repo (and later, for `with git.worktree(…)`) |
 
 Everything else is **per-feature, not up front**. You need the `claude` CLI only
-when your config actually sends a prompt to an agent, and Bubblewrap (`bwrap`) only
+when your config actually calls an agent, and Bubblewrap (`bwrap`) only
 when code runs under a sandbox, `with sandbox(…)` or a service's `sandbox` setting. A
 config that just runs shell commands needs neither, and neither does the `welcome`
 service you are about to run.

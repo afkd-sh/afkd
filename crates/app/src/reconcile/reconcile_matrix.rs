@@ -143,7 +143,7 @@ au :: agent(claude) { model "sonnet" }
 
 wa :: proc() {
   with sandbox(sa) {
-    _ = aa <- "review the diff — 日本語のコメントも"
+    _ = aa("review the diff — 日本語のコメントも")
   }
 }
 
@@ -152,14 +152,14 @@ wb :: proc() {
 }
 
 ask :: proc(a: claude.Agent) {
-  _ = a <- "plan the next step"
+  _ = a("plan the next step")
 }
 
 reacher :: service(manual) {
   on_run proc(run: core.Run) {
     wa()
     l := al
-    _ = l <- "summarise\nthe thread"
+    _ = l("summarise\nthe thread")
     ask(ap)
   }
 }
@@ -168,7 +168,7 @@ bystander :: service(manual) {
   sandbox sb
   on_run proc(run: core.Run) {
     wb()
-    _ = ab <- "triage"
+    _ = ab("triage")
   }
 }
 "#;
@@ -197,7 +197,7 @@ g :: agent(claude) { model "opus" }
 o :: agent(claude) { model "opus" }
 
 groom :: proc() {
-  _ = g <- "groom"
+  _ = g("groom")
 }
 
 HOOKS :: [ groom ]
@@ -212,7 +212,7 @@ nightly :: service(manual) {
 
 other :: service(manual) {
   on_run proc(run: core.Run) {
-    _ = o <- "x"
+    _ = o("x")
   }
 }
 "#;
@@ -231,7 +231,7 @@ Target :: schema {
 staging :: Target {
   host "staging.example.com"
   on_done proc() {
-    _ = s <- "groom the deploy of #{staging.host} — 日本"
+    _ = s("groom the deploy of #{staging.host} — 日本")
   }
 }
 
@@ -243,7 +243,7 @@ deployer :: service(manual) {
 
 other :: service(manual) {
   on_run proc(run: core.Run) {
-    _ = o <- "x"
+    _ = o("x")
   }
 }
 "#;
@@ -294,8 +294,8 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
         (
             A3_V2,
             (
-                "    _ = aa <- \"review the diff — 日本語のコメントも\"\n".into(),
-                "    _ = aa <- \"review the diff — 日本語のコメントも\"\n    $ echo more\n".into(),
+                "    _ = aa(\"review the diff — 日本語のコメントも\")\n".into(),
+                "    _ = aa(\"review the diff — 日本語のコメントも\")\n    $ echo more\n".into(),
             ),
             &["reacher"],
         ),
@@ -307,8 +307,8 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
         (
             A3_V2,
             (
-                "  _ = a <- \"plan the next step\"\n".into(),
-                "  _ = a <- \"plan the next two steps\"\n".into(),
+                "  _ = a(\"plan the next step\")\n".into(),
+                "  _ = a(\"plan the next two steps\")\n".into(),
             ),
             &["reacher"],
         ),
@@ -330,7 +330,7 @@ fn a_v2_proc_cycle_terminates_and_still_drifts() {
 c :: agent(claude) { model "opus" }
 
 p :: proc() {
-  _ = c <- "x"
+  _ = c("x")
   q()
 }
 

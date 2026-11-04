@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.4, 9.5, 12.6
-// Opening a session is no use of the agent, but a plain send in the same slot still is.
+// Opening a session is no use of the agent, but a call to the agent in the same slot still is.
 import "core"; import "service:daily"; import "vendor:claude"
 
 groomer :: agent(claude) {
@@ -11,7 +11,7 @@ nightly :: service(daily) {
   at [ "09:00" ]
   on_run proc(run: core.Run) {
     chat := claude.session_open(groomer)
-    _ = chat <- "groom the board — 日本"
-    _ = groomer <- "and once more, plainly"
+    _ = chat("groom the board — 日本")
+    _ = groomer("and once more, plainly")
   }
 }

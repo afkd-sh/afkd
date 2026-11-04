@@ -1,14 +1,15 @@
 // 09 — Agent tool permissions
 //
-// An `agent` is a pre-tuned worker that code sends a prompt to with `<-`. Its kind is
-// fixed in the header and every setting sits flat in the block. Three tool-permission
-// lists scope what a claude agent may do, each forwarded to a `claude` flag verbatim:
+// An `agent` is a pre-tuned worker that code calls with a prompt, as in
+// `reviewer(prompt)`. Its kind is fixed in the header and every setting sits flat in
+// the block. Three tool-permission lists scope what a claude agent may do, each
+// forwarded to a `claude` flag verbatim:
 //   tools   the loaded universe
 //   allow   auto-approved without a prompt
 //   deny    blocked (deny wins over allow)
 // These are SCOPING, not confinement: the OS sandbox stays the security boundary.
 //
-// A send has no call-site overrides. A stricter set of permissions (or a shorter
+// An agent's call has no call-site overrides. A stricter set of permissions (or a shorter
 // timeout) for one job is a second agent with those settings, so each agent's
 // permissions read in one place.
 
@@ -41,9 +42,9 @@ implement_and_review :: service(interval) {
   work_dir "/path/to/repo"
 
   on_run proc(run: core.Run) {
-    built := coder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
+    built := coder("Implement the next item in TODO.md. Keep changes minimal and tested.")
     if built.error != nil { fail("coder: #{built.error.message}") }
-    reviewed := reviewer <- "Review the diff for correctness and clarity. Do not modify anything."
+    reviewed := reviewer("Review the diff for correctness and clarity. Do not modify anything.")
     if reviewed.error != nil { fail("reviewer: #{reviewed.error.message}") }
 
     // `fs.read_file` loads a prompt from a file when it runs: reach for it when the
@@ -53,7 +54,7 @@ implement_and_review :: service(interval) {
     if err != nil {
       fail("cannot read #{err.path}: #{err.message}")
     }
-    summarized := coder <- prompt
+    summarized := coder(prompt)
     if summarized.error != nil { fail("coder: #{summarized.error.message}") }
   }
 }

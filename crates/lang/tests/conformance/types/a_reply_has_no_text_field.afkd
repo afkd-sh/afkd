@@ -17,9 +17,9 @@ keep :: proc(files: list[Bad_File]) -> int {
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    r := finder <- "find them"
-    s := reviewer <- "review it"
-    w := writer <- "draft it"
+    r := finder("find them")
+    s := reviewer("review it")
+    w := writer("draft it")
     // error-next: claude.Reply -> list[Bad_File] has no field "text" // hint: its fields are value, duration, error, cost, turns and session
     $ echo "#{r.text}"
     // error-next: codex.Reply has no field "text" // hint: its fields are value, duration, error, cost, turns and session

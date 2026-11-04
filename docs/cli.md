@@ -102,7 +102,7 @@ renders these very events trimmed for a terminal.
 260701 14:35:00.932 [backlog] [sbox] leave backlog_sandbox
 ```
 
-Each `$` line narrates as `run_cmd:` and each `<-` send as `run_agent:`, naming the
+Each `$` line narrates as `run_cmd:` and each agent call as `run_agent:`, naming the
 agent and the prompt's first words.
 
 An interrupt (`Ctrl-C`, or `SIGTERM` under a service manager) begins a graceful
@@ -140,7 +140,7 @@ reviewer :: agent(claude) {
 main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
-    r := reviewer <- "Review this branch and summarise the risks."
+    r := reviewer("Review this branch and summarise the risks.")
     if r.error != nil { fail("reviewer: #{r.error.message}") }
     $ echo #{r.value ?? ""} > "$AFKD_SCRATCH_DIR/review.md"
   }

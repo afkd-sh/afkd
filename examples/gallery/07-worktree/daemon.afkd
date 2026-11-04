@@ -15,7 +15,7 @@ import "core:git"
 import "service:interval"
 import "vendor:claude"
 
-// The agent the service below sends to. Minimal, so this file validates on its own.
+// The agent the service below calls. Minimal, so this file validates on its own.
 fixer :: agent(claude) {
   timeout         30m
   model           "sonnet"
@@ -30,7 +30,7 @@ fix_flaky :: service(interval) {
   on_run proc(run: core.Run) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {
-        reply := fixer <- "Make `cargo test` pass. Keep changes minimal."
+        reply := fixer("Make `cargo test` pass. Keep changes minimal.")
         if reply.error != nil { fail("fixer: #{reply.error.message}") }
         // stop the loop once the suite is green
         if sh("cargo test", timeout=30m).error == nil {

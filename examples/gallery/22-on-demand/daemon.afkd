@@ -14,7 +14,7 @@ import "core"
 import "service:manual"
 import "vendor:claude"
 
-// The agent the service below sends to. Minimal, so this file validates on its own.
+// The agent the service below calls. Minimal, so this file validates on its own.
 maintainer :: agent(claude) {
   model "sonnet"
 }
@@ -23,7 +23,7 @@ reindex_search :: service(manual) {
   work_dir "/path/to/repo"
 
   on_run proc(run: core.Run) {
-    reply := maintainer <- "Rebuild the search index from scratch and report the new document count."
+    reply := maintainer("Rebuild the search index from scratch and report the new document count.")
     if reply.error != nil { fail("maintainer: #{reply.error.message}") }
   }
 }

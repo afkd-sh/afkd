@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.2
-// Parity: a send straight to the definition and one through a `claude.Agent`
+// Parity: a call straight to the definition and one through a `claude.Agent`
 // parameter read the same type, as the checker reports each.
 import "core"; import "service:manual"; import "vendor:claude"
 
@@ -11,7 +11,7 @@ count :: proc(n: int) -> int {
 }
 
 through :: proc(a: claude.Agent) -> int {
-  return count(a <- "via the parameter — 経由") // error: expected int, found claude.Reply // note: parameter n of count is declared here (daemon.afkd:9)
+  return count(a("via the parameter — 経由")) // error: expected int, found claude.Reply // note: parameter n of count is declared here (daemon.afkd:9)
 }
 
 site :: service(manual) {
@@ -20,6 +20,6 @@ site :: service(manual) {
       Straight to the definition — 定義へ直接.
       `
     // error-next: expected int, found claude.Reply // note: parameter n of count is declared here (daemon.afkd:9)
-    $ echo "#{count(builder <- prompt)} #{through(builder)}"
+    $ echo "#{count(builder(prompt))} #{through(builder)}"
   }
 }

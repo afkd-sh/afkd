@@ -37,6 +37,10 @@
 //! a hyphen or a dot counts (`force-fire`), one inside a longer identifier does not
 //! (`misfire`, `workflow_id`). This file is test code, outside every surface it reads,
 //! so it spells the words it forbids.
+//!
+//! One retired mark is gated apart: no `.afkd` file writes the send arrow `<-`, which an
+//! agent's call replaced (§3.7), in its code, strings or comments, but for the lines of
+//! the one case that pins the arrow's error ([`ARROW_CASE`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -122,6 +126,12 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
         "inits       = init { ',' init } [ ',' ]",
     ),
 ];
+
+/// The one `.afkd` file that writes `<-`: the case that pins its error. In it a line may
+/// write the arrow only where its marker, or an `error-next:` marker on the line above,
+/// expects that error.
+const ARROW_CASE: &str =
+    "crates/lang/tests/conformance/agents/an_agent_is_not_sent_to_with_an_arrow.afkd";
 
 /// The kind of text a tracked file holds, for the files the gate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -699,6 +709,108 @@ fn no_retired_word_in_user_facing_text() {
          comment saying which.",
         hit_lines.join("\n")
     );
+}
+
+/// The lines of the `.afkd` file at `path` that write the send arrow `<-`, as `(line,
+/// text)`, and how many arrows [`ARROW_CASE`]'s marked lines write. The text is read
+/// whole, so an arrow in a comment or a string counts, as one a reader copies would.
+fn arrows(path: &str, text: &str) -> (Vec<(usize, String)>, usize) {
+    const EXPECTED: &str = "error: unexpected `<-`";
+    let (mut found, mut pinned, mut next) = (Vec::new(), 0, false);
+    for (index, line) in text.lines().enumerate() {
+        // The case's marker quotes the error, so only the code before it is read there.
+        let (code, marker) = match line.find("// error") {
+            Some(at) if path == ARROW_CASE => line.split_at(at),
+            _ => (line, ""),
+        };
+        let expected = next || marker.contains(EXPECTED);
+        next = marker.contains(&format!("error-next: {}", &EXPECTED["error: ".len()..]));
+        if !code.contains("<-") {
+            continue;
+        }
+        if path == ARROW_CASE && expected {
+            pinned += code.matches("<-").count();
+        } else {
+            found.push((index + 1, line.to_owned()));
+        }
+    }
+    (found, pinned)
+}
+
+#[test]
+fn no_afkd_file_writes_a_send_arrow() {
+    let root = Path::new(REPO_ROOT);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z", "*.afkd"])
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run `git ls-files` in {}: {e}", root.display()));
+    assert!(
+        output.status.success(),
+        "`git ls-files` failed in {}",
+        root.display()
+    );
+    let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
+    let (mut read, mut pinned, mut found) = (0, None, Vec::new());
+    for path in listing.split('\0').filter(|p| !p.is_empty()) {
+        let text = match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        read += 1;
+        let (lines, arrows) = arrows(path, &text);
+        if path == ARROW_CASE {
+            pinned = Some(arrows);
+        }
+        found.extend(
+            lines
+                .into_iter()
+                .map(|(line, text)| format!("{path}:{line}: {text}")),
+        );
+    }
+    assert!(
+        read > 1000,
+        "only {read} .afkd files read — the walk is not reaching the tree"
+    );
+    // The definition's, the session's and the backtick prompt's legs.
+    assert!(
+        pinned.is_some_and(|n| n >= 3),
+        "{ARROW_CASE} was not read with its three marked arrows: {pinned:?}"
+    );
+    assert!(
+        found.is_empty(),
+        "an agent is called with its prompt, `critic(prompt)`, not sent to with `<-` \
+         (§3.7):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn an_arrow_is_found_in_code_and_comments_and_allowed_only_where_the_case_expects_it() {
+    let text = "r := critic <- \"go — 行け\"\n// code sends with `<-`\n_ = critic(\"ok\")\n";
+    let (found, pinned) = arrows("examples/x/daemon.afkd", text);
+    assert_eq!(
+        found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(pinned, 0);
+    let case = "// An arrow is an error.\n\
+                r := critic <- \"go\" // error: unexpected `<-` // hint: x\n\
+                // error-next: unexpected `<-`\n\
+                long := critic <- ``\n  text\n  ``\n\
+                chat <- \"x\" // error: expected string\n\
+                // error: unexpected `<-`\n";
+    let (found, pinned) = arrows(ARROW_CASE, case);
+    assert_eq!(pinned, 2);
+    assert_eq!(
+        found,
+        [(7, "chat <- \"x\" // error: expected string".to_owned())]
+    );
+    // The same lines in any other file are found, markers and all.
+    assert_eq!(arrows("x/y.afkd", case).0.len(), 5);
 }
 
 #[test]

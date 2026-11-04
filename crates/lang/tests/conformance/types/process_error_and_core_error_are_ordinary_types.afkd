@@ -34,8 +34,8 @@ site :: service(manual) {
   on_run proc(run: core.Run) {
     built := sh("cargo build — 日本 ✓")
     tested := $ cargo test
-    reply := writer <- "summarise"
-    second := reviewer <- "review"
+    reply := writer("summarise")
+    second := reviewer("review")
     failures := Failures{ build: built.error, run: nil, review: reply.error, second: second.error }
     e := first([ built.error, tested.error ])
     if e != nil { fail(why(e)) }

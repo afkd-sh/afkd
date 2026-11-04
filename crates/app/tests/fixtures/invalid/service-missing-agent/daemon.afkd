@@ -1,5 +1,5 @@
-// A send to an agent that no `agent` defines. The send sits in package `ops`, which
-// defines *another* agent, and `main` defines one of the very name it sends to, so it
+// A call of an agent that no `agent` defines. The call sits in package `ops`, which
+// defines *another* agent, and `main` defines one of the very name it calls, so it
 // is the name that is unknown in `ops`: a package never sees `main`'s definitions.
 //@ expect: err
 //@ message: unknown name "coder"

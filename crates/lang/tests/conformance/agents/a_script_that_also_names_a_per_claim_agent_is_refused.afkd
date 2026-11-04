@@ -1,6 +1,6 @@
 // case: fail
 // spec: 3.7, 9.4, 9.5
-// Opening a session is no use of the agent, but a plain send beside it is, and so is the
+// Opening a session is no use of the agent, but a call to the agent beside it is, and so is the
 // agent passed to a proc, beside the open or inside its argument.
 import "vendor:claude"
 
@@ -17,7 +17,7 @@ picked :: agent(claude) {
 }
 
 relay :: proc(a: claude.Agent) {
-  _ = a <- "relay «this» — 日本"
+  _ = a("relay «this» — 日本")
 }
 
 pick :: proc(a: claude.Agent) -> claude.Agent {
@@ -26,11 +26,11 @@ pick :: proc(a: claude.Agent) -> claude.Agent {
 
 main :: proc(args: list[string]) {
   t := claude.session_open(talker)
-  _ = t <- "first, in the session"
-  _ = talker <- "then plainly ✓"
+  _ = t("first, in the session")
+  _ = talker("then plainly ✓")
   r := claude.session_open(relayed, "relay")
-  _ = r <- "hi"
+  _ = r("hi")
   relay(relayed)
   p := claude.session_open(pick(picked))
-  _ = p <- "picked\nover two lines"
+  _ = p("picked\nover two lines")
 }

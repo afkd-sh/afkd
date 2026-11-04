@@ -88,7 +88,7 @@ pub enum Type {
     Error(ErrorOf),
     /// `core.Process_Result`: what `sh` and `git.fetch` return (§5.4).
     ProcessResult,
-    /// What a send to an agent of the kind returns (§9.3): `claude.Reply`,
+    /// What a call of an agent of the kind returns (§9.3): `claude.Reply`,
     /// `codex.Reply`, a plugin worker kind's `<leaf>.Reply` or `<leaf>.<Kind>_Reply`, and
     /// the type of its value.
     Reply(AgentKind, Box<Self>),
@@ -486,11 +486,11 @@ pub(crate) fn worker_type(kind: &str, main: bool, suffix: &str) -> String {
 }
 
 /// The two types each agent kind gives (§9.3): a reference to an agent of it, and what
-/// a send to one returns.
+/// a call of one returns.
 pub(crate) const AGENT_TYPES: [&str; 2] = ["Agent", "Reply"];
 
 /// The types a vendor package gives its kind: [`AGENT_TYPES`], a conversation with an
-/// agent of it (§9.5), which no plugin worker kind has, and the error a failed send's
+/// agent of it (§9.5), which no plugin worker kind has, and the error a failed call's
 /// reply carries.
 pub(crate) const VENDOR_TYPES: [&str; 4] = ["Agent", "Reply", "Session", "Error"];
 

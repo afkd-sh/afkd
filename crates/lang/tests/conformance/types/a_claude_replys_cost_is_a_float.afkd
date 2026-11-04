@@ -7,7 +7,7 @@ coder :: agent(claude) { model "opus" }
 work :: proc(a: claude.Agent, tasks: list[string]) {
   spent := 0.0
   for task in tasks {
-    reply := a <- task
+    reply := a(task)
     spent += reply.cost
     if spent > 5.0 { fail("over budget: #{spent}") }
   }
@@ -20,7 +20,7 @@ price :: proc(r: claude.Reply) -> float {
 site :: service(manual) {
   on_run proc(run: core.Run) {
     work(coder, ["plan the 日本語 docs", "build it"])
-    reply := coder <- "go"
+    reply := coder("go")
     $ echo "#{reply.cost} $#{price(reply)}"
     // error-next: cannot compare float with string // hint: compare values of one type
     if reply.cost == "$0.00" { fail("free") }

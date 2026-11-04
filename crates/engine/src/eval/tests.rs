@@ -1427,7 +1427,7 @@ fn nested_sandboxes_stack_outer_to_inner_for_the_meet() {
 #[test]
 fn a_sandbox_scope_confines_sends_too() {
     let h = Harness::new(
-        "with sandbox(box) {\n  builder <- \"fix the ünï 日本 test\"\n}\n$ echo after",
+        "with sandbox(box) {\n  builder(\"fix the ünï 日本 test\")\n}\n$ echo after",
         &format!("box :: sandbox {{\n  network off\n}}\n{AGENTS}"),
     );
     h.worker.push(RunOutcome::finished());
@@ -1770,7 +1770,7 @@ fn a_bare_failed_sh_in_a_branch_fails_its_node_alone() {
 #[test]
 fn a_branch_send_runs_under_the_branch_token() {
     let h = Harness::new(
-        "parallel {\n  builder <- \"review the ünï 日本 diff\"\n  $ echo b\n}",
+        "parallel {\n  builder(\"review the ünï 日本 diff\")\n  $ echo b\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -1996,7 +1996,7 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
     // yet name included — parents under it, the `[fail]` line lands before `[sbox]
     // leave`, and the node closes failed with the send's usage.
     let h = Harness::new(
-        "builder <- \"fix the ünï 日本 test\"\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
+        "builder(\"fix the ünï 日本 test\")\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
         &format!("jail :: sandbox {{\n  network off\n}}\n{AGENTS}"),
     );
     h.worker.push(finished(Some(2), Some(0.25), "done ✓", None));
@@ -3000,7 +3000,7 @@ fn finished(
 #[test]
 fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     let h = Harness::new(
-        "attempt := 2\nr := builder <- \"implement task.md\\ntry #{attempt} — it's ünï 日本\"\n$ echo #{r.error == nil}",
+        "attempt := 2\nr := builder(\"implement task.md\\ntry #{attempt} — it's ünï 日本\")\n$ echo #{r.error == nil}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -3029,7 +3029,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
   MAX_TRIES :: 3
 
   for _ in 0..<MAX_TRIES {
-    r := critic <- "is this diff safe to ship? #{diff}"
+    r := critic("is this diff safe to ship? #{diff}")
     if r.value == "yes" { return true }
   }
   return false
@@ -3074,7 +3074,7 @@ fn reply_value_and_duration_read_the_send() {
     // value, multi-line and all, and its span (each read of the stepping clock is 2 s
     // on); its node closes at that span. A failed send has no value.
     let mut h = Harness::new(
-        "r := builder <- \"is it safe?\"\n$ printf %s #{r.value ?? \"\"}\n$ echo #{r.duration}\nf := builder <- \"again\"\n$ printf %s #{f.value ?? \"(nil)\"}",
+        "r := builder(\"is it safe?\")\n$ printf %s #{r.value ?? \"\"}\n$ echo #{r.duration}\nf := builder(\"again\")\n$ printf %s #{f.value ?? \"(nil)\"}",
         AGENTS,
     );
     h.clock = SteppingClock::new([], Duration::from_secs(2));
@@ -3102,7 +3102,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
     // The task carries the shape, the reply decodes whole, and its value narrows on its
     // own check: an absent or `null` optional is nil, a map key keeps its wide text.
     let h = Harness::new(
-        "r := finder <- \"find the invalid files\"\nif r.value != nil {\n  for bad in r.value {\n    $ echo #{bad.path} #{bad.level} #{bad.lines[\"日本\"] ?? -1} #{bad.note ?? \"none\"}\n  }\n}\n$ echo #{r.error == nil} #{r.turns} #{len(r.value ?? [])}",
+        "r := finder(\"find the invalid files\")\nif r.value != nil {\n  for bad in r.value {\n    $ echo #{bad.path} #{bad.level} #{bad.lines[\"日本\"] ?? -1} #{bad.note ?? \"none\"}\n  }\n}\n$ echo #{r.error == nil} #{r.turns} #{len(r.value ?? [])}",
         FINDER,
     );
     let text = r#"{"value":[{"path":"src/ünï.rs","level":"high","lines":{"日本":7,"a":1},"note":null},{"path":"docs/a b.md","level":"low","lines":{},"note":"line one\nline two ✓"},{"path":"x","level":"low","lines":{"日本":-3}}]}"#;
@@ -3130,7 +3130,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
 fn a_local_typed_agent_replies_with_its_type() {
     // A typed agent declared inside the slot is hoisted with its reply's shape.
     let h = Harness::new(
-        "counter :: agent(codex) -> map[int] {\n  timeout 5m\n}\nr := counter <- \"count the files — 日本\"\nm := r.value ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "counter :: agent(codex) -> map[int] {\n  timeout 5m\n}\nr := counter(\"count the files — 日本\")\nm := r.value ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
         "",
     );
     h.worker.push(finished(
@@ -3233,7 +3233,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
     ];
     for (outcome, message) in rows {
         let h = Harness::new(
-            "r := finder <- \"find the invalid files\"\n$ echo #{r.value == nil} #{r.turns} #{r.session}\nif r.error != nil {\n  $ echo #{r.error.message}\n}",
+            "r := finder(\"find the invalid files\")\n$ echo #{r.value == nil} #{r.turns} #{r.session}\nif r.error != nil {\n  $ echo #{r.error.message}\n}",
             FINDER,
         );
         h.worker.push(outcome);
@@ -3280,7 +3280,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
 #[test]
 fn reply_error_says_why_the_agent_did_not_finish() {
     let h = Harness::new(
-        "for _ in 0..<7 {\n  r := builder <- \"go\"\n  if r.error == nil {\n    $ echo worked\n  } else {\n    $ echo #{r.error.message}\n  }\n}",
+        "for _ in 0..<7 {\n  r := builder(\"go\")\n  if r.error == nil {\n    $ echo worked\n  } else {\n    $ echo #{r.error.message}\n  }\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -3315,7 +3315,7 @@ fn reply_error_says_why_the_agent_did_not_finish() {
 #[test]
 fn reply_session_is_the_conversation_or_empty() {
     let h = Harness::new(
-        "a := builder <- \"one\"\nb := reviewer <- \"two\"\nc := builder <- \"three\"\n$ echo #{a.session} #{b.session} #{c.session}",
+        "a := builder(\"one\")\nb := reviewer(\"two\")\nc := builder(\"three\")\n$ echo #{a.session} #{b.session} #{c.session}",
         AGENTS,
     );
     h.worker.push(finished(
@@ -3353,28 +3353,28 @@ fn a_failed_send_never_fails_the_run() {
     }
     let rows = [
         Row {
-            body: "builder <- \"fix the build ✓\"\n$ echo next",
+            body: "builder(\"fix the build ✓\")\n$ echo next",
             rest: AGENTS,
             replies: &[RunOutcome::no_reply],
             seen: &["echo next"],
             check: |h| assert_eq!(h.closed("builder").0, NodeStatus::Failed),
         },
         Row {
-            body: "r := builder <- \"fix it\"\nif r.error != nil {\n  $ echo #{r.error.message}\n}",
+            body: "r := builder(\"fix it\")\nif r.error != nil {\n  $ echo #{r.error.message}\n}",
             rest: AGENTS,
             replies: &[|| RunOutcome::CutShort],
             seen: &["echo 'timed out after 20m'"],
             check: |_| {},
         },
         Row {
-            body: "if (builder <- \"fix it\").error == nil {\n  $ echo yes\n} else {\n  $ echo no\n}",
+            body: "if builder(\"fix it\").error == nil {\n  $ echo yes\n} else {\n  $ echo no\n}",
             rest: AGENTS,
             replies: &[|| RunOutcome::Unfinished],
             seen: &["echo no"],
             check: |_| {},
         },
         Row {
-            body: "chat := codex.session_open(reviewer, \"review ✓\")\nr := chat <- \"assigned\"\nif r.error != nil {\n  $ echo failed #{r.error.message}\n}\nchat <- \"unused\"\n$ echo after",
+            body: "chat := codex.session_open(reviewer, \"review ✓\")\nr := chat(\"assigned\")\nif r.error != nil {\n  $ echo failed #{r.error.message}\n}\nchat(\"unused\")\n$ echo after",
             rest: CODERS,
             replies: &[|| RunOutcome::Unfinished, RunOutcome::no_reply],
             seen: &["echo failed 'stopped at its turn limit'", "echo after"],
@@ -3404,7 +3404,7 @@ fn a_failed_send_never_fails_the_run() {
 #[test]
 fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
     let src = service(
-        "a := cold <- \"one\"\nb := groomer <- \"two\"\nc := keeper <- \"three\"\n$ echo #{a.error == nil} #{b.error == nil} #{c.error == nil}",
+        "a := cold(\"one\")\nb := groomer(\"two\")\nc := keeper(\"three\")\n$ echo #{a.error == nil} #{b.error == nil} #{c.error == nil}",
         "",
     )
     .replacen(
@@ -3493,17 +3493,18 @@ coder :: agent(claude) {
 site :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     chat := claude.session_open(coder)                 // a new conversation
-    chat <- "read task.md and plan the change"
-    chat <- `
+    chat("read task.md and plan the change")
+    chat(`
       now implement the plan — 計画を実装する
       and run the tests
       `
+    )
     review(chat)
 
     memory := claude.session_open(coder, card.key)     // resume the card's conversation across runs
-    memory <- "the reviewer asked for changes, apply them"
+    memory("the reviewer asked for changes, apply them")
 
-    coder <- "summarise the repo"                      // a plain send is unchanged
+    coder("summarise the repo")                      // a call to the agent is unchanged
   }
   on_run proc(run: core.Run, card: kanban.Card) {
     $ true
@@ -3511,7 +3512,7 @@ site :: service(kanban) {
 }
 
 review :: proc(chat: claude.Session) {
-  r := chat <- "list the risks in what you just wrote"
+  r := chat("list the risks in what you just wrote")
   if r.error != nil { fail(r.error.message) }
 }
 "#;
@@ -3554,7 +3555,7 @@ review :: proc(chat: claude.Session) {
 #[test]
 fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
     let h = Harness::new(
-        "chat := claude.session_open(coder)\nagain := claude.session_open(coder)\nmemory := claude.session_open(coder, \"notes — メモ ✓\")\nnone := claude.session_open(coder, nil)\npassed := open_with()\nchat <- \"one\"\nagain <- \"two\"\nmemory <- \"three\"\nnone <- \"four\"\npassed <- \"five\"",
+        "chat := claude.session_open(coder)\nagain := claude.session_open(coder)\nmemory := claude.session_open(coder, \"notes — メモ ✓\")\nnone := claude.session_open(coder, nil)\npassed := open_with()\nchat(\"one\")\nagain(\"two\")\nmemory(\"three\")\nnone(\"four\")\npassed(\"five\")",
         &format!("{CODERS}\nopen_with :: proc(key: string? = nil) -> claude.Session {{\n  return claude.session_open(coder, key)\n}}\n"),
     );
     for run in ["run1", "run2"] {
@@ -3588,7 +3589,7 @@ fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
 #[test]
 fn session_keys_are_unique_across_slots_procs_and_branches() {
     let h = Harness::new(
-        "a := claude.session_open(coder)\nparallel {\n  open() <- \"in a branch\"\n  open() <- \"in another\"\n}\na <- \"after\"\nopen() <- \"from a proc\"",
+        "a := claude.session_open(coder)\nparallel {\n  open()(\"in a branch\")\n  open()(\"in another\")\n}\na(\"after\")\nopen()(\"from a proc\")",
         &format!("{CODERS}\nopen :: proc() -> claude.Session {{\n  return claude.session_open(coder)\n}}\n"),
     );
     h.worker.set_dwell(Duration::from_millis(1));
@@ -3615,7 +3616,7 @@ fn session_keys_are_unique_across_slots_procs_and_branches() {
 #[test]
 fn an_empty_session_key_fails_the_run() {
     let h = Harness::new(
-        "key := \"\"\nnotes := claude.session_open(coder, key)\nnotes <- \"never sent\"",
+        "key := \"\"\nnotes := claude.session_open(coder, key)\nnotes(\"never sent\")",
         CODERS,
     );
     assert_eq!(
@@ -3635,7 +3636,7 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
     // two agents. Held in a map or a struct field, a session sends on the same
     // conversation.
     let h = Harness::new(
-        "a := claude.session_open(coder)\ncopy := a\nb := claude.session_open(coder)\nk1 := claude.session_open(coder, \"notes\")\nk2 := claude.session_open(coder, \"notes\")\nother := claude.session_open(critic, \"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\na <- \"one\"\n(by_name[\"first\"] ?? a) <- \"two\"\npair.chat <- \"three\"\n$ echo #{pair.chat == a} #{pair.label}",
+        "a := claude.session_open(coder)\ncopy := a\nb := claude.session_open(coder)\nk1 := claude.session_open(coder, \"notes\")\nk2 := claude.session_open(coder, \"notes\")\nother := claude.session_open(critic, \"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\na(\"one\")\n(by_name[\"first\"] ?? a)(\"two\")\npair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
         &format!("{CODERS}\ncritic :: agent(claude) {{\n  timeout 5m\n}}\n\nPair :: struct {{\n  chat: claude.Session,\n  label: string,\n}}\n"),
     );
     for _ in 0..3 {
@@ -3660,8 +3661,8 @@ fn sends_on_one_conversation_run_one_at_a_time() {
     // another agent, is another conversation.)
     let critic = format!("{CODERS}\ncritic :: agent(claude) {{\n  timeout 5m\n}}\n");
     let rows = [
-        "chat := claude.session_open(coder)\nparallel {\n  chat <- \"a ✓\"\n  chat <- \"b ✓\"\n}",
-        "x := claude.session_open(coder, \"notes\")\ny := claude.session_open(coder, \"notes\")\nz := claude.session_open(critic, \"notes\")\nparallel {\n  x <- \"a\"\n  y <- \"b\"\n}",
+        "chat := claude.session_open(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
+        "x := claude.session_open(coder, \"notes\")\ny := claude.session_open(coder, \"notes\")\nz := claude.session_open(critic, \"notes\")\nparallel {\n  x(\"a\")\n  y(\"b\")\n}",
     ];
     for body in rows {
         let h = Harness::new(body, &critic);
@@ -3682,7 +3683,7 @@ fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
     // waits its turn; the run is stopped then. The waiting send ends `stopped` and the
     // worker never sees it, though it got the conversation once the first was done.
     let h = Harness::new(
-        "chat := claude.session_open(coder)\nparallel {\n  chat <- \"a ✓\"\n  chat <- \"b ✓\"\n}",
+        "chat := claude.session_open(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
         CODERS,
     );
     h.worker.set_dwell(Duration::from_millis(300));
@@ -3703,9 +3704,9 @@ fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
     let tasks = h.worker.tasks();
     assert_eq!(tasks.len(), 1);
     let waiting = if tasks[0].prompt == "a ✓" {
-        "chat <- \"b ✓\""
+        "chat(\"b ✓\")"
     } else {
-        "chat <- \"a ✓\""
+        "chat(\"a ✓\")"
     };
     assert_eq!(signal, h.fault(waiting, "stopped"));
 }
@@ -3713,8 +3714,8 @@ fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
 #[test]
 fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
     let h = Harness::new(
-        "builder <- \"top\"\nask()",
-        &format!("{AGENTS}\nask :: proc() {{\n  r := reviewer <- \"from a proc\"\n  $ echo #{{r.turns}}\n}}\n"),
+        "builder(\"top\")\nask()",
+        &format!("{AGENTS}\nask :: proc() {{\n  r := reviewer(\"from a proc\")\n  $ echo #{{r.turns}}\n}}\n"),
     );
     h.worker.push(RunOutcome::Finished {
         turns: Some(3),
@@ -3794,10 +3795,7 @@ fn reply_cost_and_turns_read_as_the_runs_cost_and_turns() {
     for reply in replies {
         let label = format!("{reply:?}");
         let failed = matches!(reply, RunOutcome::NoReply { .. });
-        let h = Harness::new(
-            "r := builder <- \"go\"\n$ echo #{r.cost} #{r.turns}",
-            AGENTS,
-        );
+        let h = Harness::new("r := builder(\"go\")\n$ echo #{r.cost} #{r.turns}", AGENTS);
         h.worker.push(reply);
         let facts = h.facts(&h.ctx());
         let folded = afkd_lang::Float::new(facts.cost).unwrap();
@@ -3837,7 +3835,7 @@ fn a_plugin_replys_declared_fields_read_as_reported_or_at_zero() {
     let h = Harness::files(&[(
         "daemon.afkd",
         &scorer_program(
-            "r := scorer <- \"score it\"\n$ echo #{r.value ?? \"\"} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}",
+            "r := scorer(\"score it\")\n$ echo #{r.value ?? \"\"} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}",
         ),
     )]);
     h.worker.push(RunOutcome::Finished {
@@ -3864,7 +3862,7 @@ fn a_plugin_replys_declared_fields_read_as_reported_or_at_zero() {
     );
 
     let program = scorer_program(
-        "r := scorer <- \"score it\"\nif r.error != nil {\n  $ echo #{r.error.message} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)}\n}",
+        "r := scorer(\"score it\")\nif r.error != nil {\n  $ echo #{r.error.message} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)}\n}",
     );
     let ends: [(Result<RunOutcome, WorkerError>, &str); 4] = [
         (Ok(RunOutcome::no_reply()), "no reply"),

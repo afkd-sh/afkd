@@ -1,6 +1,6 @@
 // case: check
 // spec: 3.7, 9.4, 9.5
-// A send to a session continues the session it was opened as, which the agent's session
+// A call on a session continues the session it was opened as, which the agent's session
 // setting does not govern, so a script that only opens a session with a per_claim agent
 // does not use it.
 import "vendor:claude"
@@ -12,6 +12,6 @@ coder :: agent(claude) {
 
 main :: proc(args: list[string]) {
   s := claude.session_open(coder)
-  a := s <- "hi"
+  a := s("hi")
   io.println(a.value ?? "")
 }

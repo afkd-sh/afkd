@@ -1,7 +1,7 @@
 // case: check
 // spec: 9.5
 // A session is a handle: passed, returned, and stored in a list, a map, a struct and a
-// `T?`, sent to through each, and compared with `==`.
+// `T?`, called through each, and compared with `==`.
 import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
 
 coder :: agent(claude) { model "opus" }
@@ -17,10 +17,11 @@ open :: proc(a: claude.Agent, key: string) -> claude.Session {
 }
 
 critique :: proc(s: codex.Session) -> codex.Reply {
-  return s <- `
+  return s(`
     Review the diff — 差分を確認.
     Line two.
     `
+  )
 }
 
 site :: service(manual) {
@@ -32,12 +33,12 @@ site :: service(manual) {
     pair := Pair{ chat: chat, label: "naïve" }
     maybe: claude.Session? = nil
     maybe = chat
-    r := pair.chat <- "plan"
+    r := pair.chat("plan")
     s := by_name["first"] ?? chat
-    t := both[1] <- "again"
+    t := both[1]("again")
     u := critique(codex.session_open(reviewer, "review"))
     same := chat == keyed && both[0] != chat
     $ echo "#{r.cost} #{r.session} #{t.turns} #{u.session} #{same} #{pair.label}"
-    _ = s <- "and once more"
+    _ = s("and once more")
   }
 }

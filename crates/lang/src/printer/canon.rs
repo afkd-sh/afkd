@@ -206,11 +206,7 @@ impl Canon {
             }
             ExprKind::Paren(inner) => Self::expr(inner),
             ExprKind::Unary { operand, .. } => Self::expr(operand),
-            ExprKind::Binary { lhs, rhs, .. }
-            | ExprKind::Send {
-                agent: lhs,
-                prompt: rhs,
-            } => {
+            ExprKind::Binary { lhs, rhs, .. } => {
                 Self::expr(lhs);
                 Self::expr(rhs);
             }

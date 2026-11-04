@@ -83,7 +83,7 @@ worker :: service(interval) {{
   on_run proc(run: core.Run) {{
     if sh("test ! -f done.marker").error == nil {{
       for ask in [ {prompts} ] {{
-        reply := finder <- ask
+        reply := finder(ask)
         if reply.value != nil {{
           for bad in reply.value {{
             $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
@@ -282,7 +282,7 @@ finder :: agent(claude) -> list[Bad_File] {{
 }}
 
 relay :: proc(a: claude.Agent -> list[Bad_File], ask: string) -> claude.Reply -> list[Bad_File] {{
-  return a <- ask
+  return a(ask)
 }}
 
 worker :: service(interval) {{

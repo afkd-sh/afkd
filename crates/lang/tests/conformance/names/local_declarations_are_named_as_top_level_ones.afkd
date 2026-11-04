@@ -24,5 +24,5 @@ fine :: proc(diff: string) {
     $ echo #{text}
   }
   helper(diff)
-  critic <- "review #{diff}, at most #{MAX_TRIES} times" // warning: the claude.Reply that critic <- … returns is never used // hint: check it, as in r := critic <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = critic <- …
+  critic("review #{diff}, at most #{MAX_TRIES} times") // warning: the claude.Reply that critic(…) returns is never used // hint: check it, as in r := critic(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = critic(…)
 }

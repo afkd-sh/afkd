@@ -23,11 +23,11 @@ fetch :: proc() -> (int, fs.Error?) {
 }
 
 ask :: proc(who: codex.Agent, q: string) -> codex.Reply {
-  return who <- q
+  return who(q)
 }
 
 draft :: proc(task: string) -> claude.Reply {
-  return builder <- task
+  return builder(task)
 }
 
 settle :: proc(r: fs.Error? = nil) -> string {
@@ -57,7 +57,7 @@ site :: service(manual) {
     n, r := fetch()
     made := { cache: r }
     made["logs"] = fs.make_dir("/var/log/ログ 📦")
-    ran := Ran{ result: sh("make lint"), replies: [ draft("fix the lint"), builder <- "again" ], last: reviewer <- "review it" }
+    ran := Ran{ result: sh("make lint"), replies: [ draft("fix the lint"), builder("again") ], last: reviewer("review it") }
     plain := ask(reviewer, "summarise #{run.id}")
     $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{plain.value ?? ""} #{ran.result.code}"
   }

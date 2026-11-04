@@ -301,12 +301,11 @@
     },
 
     "operator": {
-      "comment": "Binding (:=) and sending (<-) take scopes of their own, as the $ that opens a shell line does: a theme can mark the three places a value moves without marking every operator. Each is still a keyword.operator, so a theme that colours that colours them all alike.",
-      "match": "(:=)|(<-)|(::|\\.\\.<|\\?\\??|->|~)",
+      "comment": "Binding (:=) takes a scope of its own, as the $ that opens a shell line does: a theme can mark the two places a value moves without marking every operator. Each is still a keyword.operator, so a theme that colours that colours them all alike.",
+      "match": "(:=)|(::|\\.\\.<|\\?\\??|->|~)",
       "captures": {
         "1": { "name": "keyword.operator.assignment.afkd" },
-        "2": { "name": "keyword.operator.send.afkd" },
-        "3": { "name": "keyword.operator.afkd" }
+        "2": { "name": "keyword.operator.afkd" }
       }
     },
 

@@ -57,7 +57,7 @@ pub enum TokenKind {
     MinusEq,
     /// `->`
     Arrow,
-    /// `<-`
+    /// `<-`, read only to report an arrow written for an agent's call (§3.7).
     LArrow,
     /// `??`
     QuestionQuestion,

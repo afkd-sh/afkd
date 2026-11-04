@@ -67,6 +67,7 @@ pub fn build<'p>(
         resolved,
         opts,
         value_calls: &checked.value_calls,
+        agent_calls: &checked.agent_calls,
         float_sums: &checked.float_sums,
         agent_replies: &checked.agent_replies,
         decode_shapes: &checked.decode_shapes,
@@ -103,6 +104,8 @@ struct Builder<'a> {
     opts: &'a CheckOptions<'a>,
     /// The callee of each call through a value of a proc type, by file and span.
     value_calls: &'a HashSet<(FileId, Span)>,
+    /// The callee of each call of an agent or a session, by file and span.
+    agent_calls: &'a HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]`, by file and span.
     float_sums: &'a HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
@@ -797,7 +800,6 @@ impl<'a> Builder<'a> {
             }
             ExprKind::SelfRef
             | ExprKind::Call { .. }
-            | ExprKind::Send { .. }
             | ExprKind::Shell(_)
             | ExprKind::Type(_)
             | ExprKind::Error => {
@@ -1189,10 +1191,6 @@ impl<'a> Builder<'a> {
                 }
                 None => self.call(cx, callee, args),
             },
-            ExprKind::Send { agent, prompt } => Expr::Send {
-                agent: Box::new(self.expr(cx, agent, VALUE)),
-                prompt: Box::new(self.expr(cx, prompt, VALUE)),
-            },
             ExprKind::Shell(line) => Expr::Shell(self.parts(cx, line)),
             // A type outside json.decode's second argument is a checker error.
             ExprKind::Type(_) | ExprKind::Error => {
@@ -1445,6 +1443,15 @@ impl<'a> Builder<'a> {
     }
 
     fn call(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr, args: &[ast::Arg]) -> Expr {
+        // Before a static callee, which would read `agents.bot` as a slot's.
+        if self.agent_calls.contains(&(cx.file, callee.span)) {
+            if let [prompt] = args {
+                return Expr::Send {
+                    agent: Box::new(self.expr(cx, callee, VALUE)),
+                    prompt: Box::new(self.expr(cx, &prompt.value, VALUE)),
+                };
+            }
+        }
         if self.is_env_get(cx, callee) {
             if let [arg] = args {
                 return Expr::EnvGet(Box::new(self.expr(cx, &arg.value, VALUE)));
@@ -1657,5 +1664,85 @@ mod tests {
             );
             assert_eq!(lowered.matches("callee: Slot").count(), 0);
         }
+    }
+
+    #[test]
+    fn agent_calls_are_exactly_the_sends() {
+        // The checker marks each call of an agent or a session; the builder lowers exactly
+        // those to a send, and a proc's call or a call through a proc value beside them
+        // stays a call.
+        let src = r##"import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+
+coder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+
+Crew :: struct { critic: claude.Agent }
+
+ask :: proc(a: claude.Agent, chat: claude.Session) -> string {
+  first := a("from a parameter — 日本")
+  again := chat("and now?")
+  return "#{first.value ?? ""} #{again.value ?? ""}"
+}
+
+label :: proc(n: string) -> string {
+  return "#{n} ✓"
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    n := coder("count ✓").value ?? ""
+    local :: agent(claude) { model "haiku" }
+    l := local(`
+      Read the plan.
+      `
+    )
+    held := reviewer
+    h := held("again")
+    for each in [coder] {
+      _ = each("once more")
+    }
+    crew := Crew{ critic: coder }
+    c := crew.critic("from a field")
+    chat := claude.session_open(coder)
+    said := ask(coder, chat)
+    show := label
+    $ echo "#{show(n)} #{l.value ?? ""} #{h.value ?? ""} #{c.value ?? ""} #{said}"
+  }
+}
+"##;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("daemon.afkd"), src).unwrap();
+        let program = load(
+            &dir.path().join("daemon.afkd"),
+            &LoadOptions {
+                installed: &[],
+                by_hand: false,
+            },
+        );
+        let env = |_: &str| None;
+        let resolved = resolve(
+            &program,
+            &ResolveOptions {
+                installed: &[],
+                env: &env,
+            },
+        );
+        let opts = CheckOptions {
+            installed: &[],
+            schemas: &NoPlugins,
+            env: &env,
+        };
+        let checked = check(&program, &resolved, &opts);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let built = super::build(&program, &resolved, &checked, &opts).expect("it builds");
+        // The IR keeps no spans, so its sends are counted through its debug form.
+        let lowered = format!("{built:?}");
+        assert_eq!(checked.agent_calls.len(), 7);
+        assert_eq!(lowered.matches("Send {").count(), checked.agent_calls.len());
+        assert_eq!(
+            lowered.matches("callee: Value(").count(),
+            checked.value_calls.len()
+        );
+        assert_eq!(lowered.matches("callee: Slot").count(), 0);
     }
 }

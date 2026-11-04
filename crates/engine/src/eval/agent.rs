@@ -1,4 +1,4 @@
-//! Agent sends (lang-v2 §9.3): `agent <- prompt`, and a send on a session value (§9.5),
+//! Agent sends (lang-v2 §9.3): `agent(prompt)`, and a send on a session value (§9.5),
 //! run as an `Agent` node over the worker seam. The deadline is core-guaranteed: the
 //! worker call races the agent's `timeout` on a scoped thread, and on expiry the run's
 //! process group is killed, so even a hung provider is bounded.
@@ -26,7 +26,7 @@ use crate::trace::{NodeKind, NodeStatus};
 use crate::worker::{RunOutcome, WorkerError, WorkerTask};
 
 impl Evaluator<'_, '_> {
-    /// `agent <- prompt` or `session <- prompt`: the target, then the prompt, evaluated,
+    /// `agent(prompt)` or `session(prompt)`: the target, then the prompt, evaluated,
     /// and the send as an `Agent` node, a session's once its conversation's turn comes.
     /// Its outcome is a reply, never a fault of its own, but for a stop that came while
     /// it waited its turn.

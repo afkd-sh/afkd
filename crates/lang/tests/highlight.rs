@@ -66,9 +66,10 @@ nightly :: service(kanban.board) {
   every 30m~45m
   queue heavy
   on_run proc(run: core.Run) {
-    reply := builder <- `
+    reply := builder(`
       Build #{run.id} — 日本語 ✓ and say "#{fs.read_file("notes.md") ?? "none"}"
       `
+    )
     $ cargo build --release #{run.id} ##{literal} \
       && echo done
     if reply.error != nil { fail("build failed: #{reply.error.message}") }
@@ -130,7 +131,6 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("core", 0, Identity),
         ("Run", 0, Identity),
         (":=", 0, Operator),
-        ("<-", 0, Operator),
         ("Build ", 0, String),
         ("日本語 ✓", 0, String),
         ("#{run.id}", 0, Deferred),
@@ -220,15 +220,14 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 }
 
 #[test]
-fn only_binding_sending_and_the_shell_mark_are_the_operator() {
-    // The three marks where a value moves take the operator role; every other operator
+fn only_binding_and_the_shell_mark_are_the_operator() {
+    // The two marks where a value moves take the operator role; every other operator
     // stays structure, on one line each so a multi-token mark cannot hide in a neighbour.
-    let src = "x :: service(manual) {\n  on_run proc(run: core.Run) {\n    n := 1 ?? 2 // 日本 ✓\n    a <- `\n      ship it\n    `\n    pick := sel? -> b\n    m ~ \"x\"\n    $ echo \"#{n}\"\n  }\n}\n";
+    let src = "x :: service(manual) {\n  on_run proc(run: core.Run) {\n    n := 1 ?? 2 // 日本 ✓\n    a(`\n      ship it\n    `\n    )\n    pick := sel? -> b\n    m ~ \"x\"\n    $ echo \"#{n}\"\n  }\n}\n";
     for (needle, nth, role) in [
         ("::", 0, Role::Structure),
         (":=", 0, Role::Operator),
         ("??", 0, Role::Structure),
-        ("<-", 0, Role::Operator),
         (":=", 1, Role::Operator),
         ("?", 2, Role::Structure),
         ("->", 0, Role::Structure),

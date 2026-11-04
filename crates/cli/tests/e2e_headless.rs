@@ -267,7 +267,7 @@ demo :: service(interval) {
   keep_runs always
 
   on_run proc(run: core.Run) {
-    fixer <- "fix the bug"
+    fixer("fix the bug")
     $ touch ran.marker
   }
 }

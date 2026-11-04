@@ -16,7 +16,7 @@ e :: proc(x: list[repo]) { } // error: unknown type "repo" // hint: did you mean
 
 F :: Rpo{ path: "/srv" } // error: unknown type "Rpo" // hint: did you mean "Repo"?
 G :: int{ x: 1 } // error: int is not a struct // hint: a literal Name{ field: value } builds a struct, declared with Name :: struct { … }
-H :: core.Run{ id: "r-1" } // error: a core.Run cannot be built from a literal // hint: built-in values come from slot parameters, calls and sends
+H :: core.Run{ id: "r-1" } // error: a core.Run cannot be built from a literal // hint: built-in values come from slot parameters and calls
 
 site :: service(daily) {
   at [ "09:00" ]

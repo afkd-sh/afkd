@@ -24,7 +24,7 @@ pub enum Role {
     /// Resolved at run time or handed on: an interpolation, a `$` line's text and its
     /// `$VAR`s.
     Deferred,
-    /// Where a value moves: a binding's `:=`, a send's `<-`, a command line's `$`.
+    /// Where a value moves: a binding's `:=`, a command line's `$`.
     Operator,
     /// Painted in the theme's ink: blanks, punctuation, plain names.
     Plain,
@@ -166,7 +166,7 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
         | TokenKind::Tilde
         | TokenKind::Arrow
         | TokenKind::DotDotLt => Paint::Role(Role::Structure),
-        TokenKind::ColonEq | TokenKind::LArrow => Paint::Role(Role::Operator),
+        TokenKind::ColonEq => Paint::Role(Role::Operator),
         // The plain operators and the punctuation are the ink by design; a `.` that opens
         // an enum value is painted over by the enum pass.
         TokenKind::PlusEq
@@ -196,6 +196,7 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
         | TokenKind::Star
         | TokenKind::Slash
         | TokenKind::Pipe
+        | TokenKind::LArrow
         | TokenKind::Newline
         | TokenKind::Invalid
         | TokenKind::Eof => Paint::Ink,

@@ -601,7 +601,7 @@ pub enum StmtKind {
     Break,
     /// A bare `{ }`.
     Block(Block),
-    /// An expression statement: a call or a send, which the checker enforces.
+    /// An expression statement: a call, which the checker enforces.
     Expr(Expr),
     /// A `$` line run as a statement (lang-v2 §7.11).
     Shell(StrLit),
@@ -835,19 +835,13 @@ pub enum ExprKind {
         /// The index.
         index: Box<Expr>,
     },
-    /// `callee(args)`.
+    /// `callee(args)`: a proc's or a function's call, or an agent's or a session's with
+    /// its prompt (lang-v2 §9.3), which only the checker tells apart.
     Call {
         /// What is called.
         callee: Box<Expr>,
         /// The arguments, in order.
         args: Vec<Arg>,
-    },
-    /// `agent <- prompt` (lang-v2 §9.3).
-    Send {
-        /// The agent.
-        agent: Box<Expr>,
-        /// The prompt.
-        prompt: Box<Expr>,
     },
     /// A `$` command as a value (lang-v2 §7.11): the whole right side of a `:=`, `=`
     /// or `return`; a `core.Process_Result`.

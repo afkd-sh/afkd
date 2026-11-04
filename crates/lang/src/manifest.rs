@@ -545,7 +545,7 @@ fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool
         }
         if field.name == "ok" {
             return Err(format!(
-                "declares reply field `ok`{owner}, which no reply has: a failed send is its \
+                "declares reply field `ok`{owner}, which no reply has: a failed call is its \
                  error, nil when it worked"
             ));
         }

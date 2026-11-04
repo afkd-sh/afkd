@@ -1,6 +1,6 @@
 # Language overview
 
-afkd is one language for work you run now, services the daemon runs on a schedule, agents you send prompts to, and the shell lines in between.
+afkd is one language for work you run now, services the daemon runs on a schedule, agents you call with a prompt, and the shell lines in between.
 
 This page tours the language by example, a feature per section. Every example is a complete config file that `afkd validate` accepts as it stands, so any of them can be copied into `~/.config/afkd/daemon.afkd` and run. Each section ends by naming the sections of the [language spec](../lang-v2.md) that hold its full rules.
 
@@ -19,7 +19,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Failures](#failures): [`fail`](#fail), [checking a failure](#checking-a-failure), [reading a file](#reading-a-file)
 3. **Shell, agents and scopes**
    - [Shell](#shell): [shell lines](#shell-lines), [quoted interpolation](#quoted-interpolation), [`sh`](#sh), [command results](#command-results)
-   - [Agents](#agents): [declaring an agent](#declaring-an-agent), [sending a prompt](#sending-a-prompt), [replies](#replies), [sessions](#sessions)
+   - [Agents](#agents): [declaring an agent](#declaring-an-agent), [calling an agent](#calling-an-agent), [replies](#replies), [sessions](#sessions)
    - [Sandboxes and scopes](#sandboxes-and-scopes): [sandboxes](#sandboxes), [`with`](#with), [worktrees](#worktrees), [env overlays](#env-overlays), [teardown](#teardown)
    - [Parallel](#parallel): [branches](#branches), [`max`](#max), [fail-fast](#fail-fast)
 4. **Services and the daemon**
@@ -84,7 +84,7 @@ nightly :: service(daily) {
   on_run proc(run: core.Run) {
     r := sh("cargo test", timeout=30m)
     if r.error != nil {
-      fix := fixer <- "Fix the tests:\n#{r.stderr}"
+      fix := fixer("Fix the tests:\n#{r.stderr}")
       if fix.error != nil { fail(fix.error.message) }
       $ git commit -am "fix tests"
       $ git push
@@ -226,9 +226,9 @@ coder :: agent(claude) {
 
 develop :: service(manual) {
   on_run proc(run: core.Run) {
-    built := coder <- TASK
+    built := coder(TASK)
     if built.error != nil { fail("coder: #{built.error.message}") }
-    reviewed := coder <- REVIEW
+    reviewed := coder(REVIEW)
     if reviewed.error != nil { fail("coder: #{reviewed.error.message}") }
   }
 }
@@ -343,7 +343,7 @@ Full rules: [constants](../lang-v2.md#41-constants), [locals](../lang-v2.md#72-d
 
 ### Inference and annotation
 
-Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: claude.Reply = coder <- task`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: string`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[string] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
+Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: claude.Reply = coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: string`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[string] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
 ```afkd
 import "core"
@@ -646,8 +646,8 @@ What the runtime itself hands you has a type in `import "core"`, a webhook's req
 | --- | --- | --- |
 | `core.Run` | `id`, `scratch_dir` | the first parameter of every run slot; a script's `main` takes none |
 | `core.Outcome` | `duration`, `error` | the finishing slots of tracker kinds |
-| `claude.Reply` | `value`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent |
-| `codex.Reply` | `value`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
+| `claude.Reply` | `value`, `duration`, `error`, `cost`, `turns`, `session` | a call to a claude agent |
+| `codex.Reply` | `value`, `duration`, `error`, `turns`, `session` | a call to a codex agent |
 | `core.Scope` | none | the calls `with` enters |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook's `on_run` |
 | `core.Service` | `name` | `self`, and a service's name |
@@ -689,7 +689,7 @@ reviewer :: agent(claude) {
 }
 
 ask :: proc(who: claude.Agent, question: string) -> string {
-  reply := who <- question
+  reply := who(question)
   return reply.value ?? ""
 }
 
@@ -1061,7 +1061,7 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, the `git` writes, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file`, `daemon.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, the `strconv` parses, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls return their value and then their error. Wherever the call stands, the run carries on, and the failure is yours to handle: a result's or a reply's `.error` is not `nil` and its `.message` says why, and so is an error and its `.message`. To stop the run on one, check it with `if` and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, an agent call a reply, and the `fs` calls that change the disk, the `git` writes, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file`, `daemon.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, the `strconv` parses, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls return their value and then their error. Wherever the call stands, the run carries on, and the failure is yours to handle: a result's or a reply's `.error` is not `nil` and its `.message` says why, and so is an error and its `.message`. To stop the run on one, check it with `if` and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
 A call whose value is never used, standing alone as a statement, is a load warning whose hint writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
@@ -1256,7 +1256,7 @@ Full rules: [results and errors](../lang-v2.md#54-results-and-errors), [prelude]
 
 ## Agents
 
-An agent is a named, pre-tuned worker with a deadline: a coding agent you send prompts to and that works in the run's current directory.
+An agent is a named, pre-tuned worker with a deadline: a coding agent you call with a prompt and that works in the run's current directory.
 
 ### Declaring an agent
 
@@ -1287,9 +1287,9 @@ develop :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: core.Run) {
-    built := builder <- "Implement the task in TODO.md and run the tests."
+    built := builder("Implement the task in TODO.md and run the tests.")
     if built.error != nil { fail("builder: #{built.error.message}") }
-    reviewed := reviewer <- "Review the last commit and list anything unsafe."
+    reviewed := reviewer("Review the last commit and list anything unsafe.")
     if reviewed.error != nil { fail("reviewer: #{reviewed.error.message}") }
   }
 }
@@ -1297,9 +1297,9 @@ develop :: service(manual) {
 
 Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settings).
 
-### Sending a prompt
+### Calling an agent
 
-`agent <- prompt` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. `<-` binds loosest, so the whole right side is the prompt. A send never fails the run by itself: a failed or timed-out send is a reply whose `.error` is not `nil`, so check it with `if reply.error != nil { fail(reply.error.message) }`, or drop it with `_ =`. A send takes no options: a different timeout or model means a second agent.
+`agent(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call never fails the run by itself: a failed or timed-out call is a reply whose `.error` is not `nil`, so check it with `if reply.error != nil { fail(reply.error.message) }`, or drop it with `_ =`. A call takes no options: a different timeout or model means a second agent.
 
 ```afkd
 import "core"
@@ -1321,12 +1321,13 @@ develop :: service(manual) {
       if sh("cargo test", timeout=20m).error == nil {
         break
       }
-      _ = coder <- "The tests fail. Implement task.md, try #{attempt} of 3."
+      _ = coder("The tests fail. Implement task.md, try #{attempt} of 3.")
     }
-    message := coder <- `
+    message := coder(`
       Write a commit message for the staged diff.
       Keep the subject under 72 characters.
       `
+    )
     if message.error != nil {
       fail("coder: #{message.error.message}")
     }
@@ -1334,7 +1335,7 @@ develop :: service(manual) {
     if err != nil {
       fail("cannot read #{err.path}: #{err.message}")
     }
-    reviewed := coder <- review
+    reviewed := coder(review)
     if reviewed.error != nil {
       fail("coder: #{reviewed.error.message}")
     }
@@ -1342,11 +1343,11 @@ develop :: service(manual) {
 }
 ```
 
-Full rules: [sending a prompt](../lang-v2.md#93-sending-a-prompt--).
+Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 
 ### Replies
 
-An assigned send is a reply. Every kind has `value`, `duration` and `error`, the error `nil` when the agent finished and the value the agent's final message, `nil` when it did not; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A send through a parameter has its kind's reply too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the core types](#the-core-types).
+An assigned call is a reply. Every kind has `value`, `duration` and `error`, the error `nil` when the agent finished and the value the agent's final message, `nil` when it did not; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A call through a parameter has its kind's reply too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the core types](#the-core-types).
 
 ```afkd
 import "core"
@@ -1362,10 +1363,11 @@ review :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: core.Run) {
-    reply := critic <- `
+    reply := critic(`
       Is the diff in #{run.scratch_dir}/change.diff safe to ship?
       Answer with exactly yes or no.
       `
+    )
     if reply.error != nil {
       fail("the critic did not answer: #{reply.error.message}")
     }
@@ -1379,7 +1381,7 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer after its kind, `agent(claude) -> T`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum or a field as its description, and `reply.value` is a `T?`. It narrows on its own check, `if reply.value != nil`, not on one of `reply.error`, and `reply.value ?? []` gives a fallback. A reply that is not JSON or does not fit `T` is a failed send whose `error.message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+An agent may declare the type of its answer after its kind, `agent(claude) -> T`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum or a field as its description, and `reply.value` is a `T?`. It narrows on its own check, `if reply.value != nil`, not on one of `reply.error`, and `reply.value ?? []` gives a fallback. A reply that is not JSON or does not fit `T` is a failed call whose `error.message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afkd
 import "core"
@@ -1409,7 +1411,7 @@ audit :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: core.Run) {
-    reply := auditor <- "List every unchecked unwrap in src/, one finding each."
+    reply := auditor("List every unchecked unwrap in src/, one finding each.")
     if reply.error != nil {
       fail("the auditor did not answer: #{reply.error.message}")
     }
@@ -1422,11 +1424,11 @@ audit :: service(manual) {
 }
 ```
 
-Full rules: [sending a prompt](../lang-v2.md#93-sending-a-prompt--).
+Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 
 ### Sessions
 
-`session fresh`, the default, starts every send cold. `session shared` keeps one conversation for the agent in each service that uses it. `session per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work. `reply.session` is the conversation's id, empty on a cold start.
+`session fresh`, the default, starts every call cold. `session shared` keeps one conversation for the agent in each service that uses it. `session per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work. `reply.session` is the conversation's id, empty on a cold start.
 
 ```afkd
 import "core"
@@ -1451,20 +1453,20 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
 
   on_run proc(run: core.Run, card: kanban.Card) {
-    reply := worker <- "Work on the card \"#{card.title}\". Pick up where you left off."
+    reply := worker("Work on the card \"#{card.title}\". Pick up where you left off.")
     if reply.error != nil { fail("worker: #{reply.error.message}") }
   }
 }
 
 chat :: service(manual) {
   on_run proc(run: core.Run) {
-    reply := pairing <- "What did we decide about the cache last time?"
+    reply := pairing("What did we decide about the cache last time?")
     $ echo session #{reply.session}: #{reply.value ?? ""}
   }
 }
 ```
 
-The setting governs every plain send. Code that picks which sends share a conversation opens one as a value: `claude.session_open(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session_open(agent, key)` resumes the one kept under `key` for this service and agent, across runs. Sending to it continues the conversation, with the same reply as a plain send. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Sends on one conversation take turns, even from two `parallel` branches.
+The setting governs every call to the agent. Code that picks which calls share a conversation opens one as a value: `claude.session_open(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session_open(agent, key)` resumes the one kept under `key` for this service and agent, across runs. Calling it, `chat(prompt)`, continues the conversation, with the same reply as a call to the agent. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Calls on one conversation take turns, even from two `parallel` branches.
 
 ```afkd
 import "core"
@@ -1476,7 +1478,7 @@ pairing :: agent(claude) {
 }
 
 review :: proc(chat: claude.Session) {
-  r := chat <- "List the risks in what you just wrote."
+  r := chat("List the risks in what you just wrote.")
   if r.error != nil {
     fail(r.error.message)
   }
@@ -1485,14 +1487,14 @@ review :: proc(chat: claude.Session) {
 change :: service(manual) {
   on_run proc(run: core.Run) {
     chat := claude.session_open(pairing)
-    planned := chat <- "Read task.md and plan the change."
+    planned := chat("Read task.md and plan the change.")
     if planned.error != nil { fail(planned.error.message) }
-    built := chat <- "Now implement the plan."
+    built := chat("Now implement the plan.")
     if built.error != nil { fail(built.error.message) }
     review(chat)
 
     notes := claude.session_open(pairing, "release-notes")
-    _ = notes <- "Add today's change to the notes — 変更点."
+    _ = notes("Add today's change to the notes — 変更点.")
   }
 }
 ```
@@ -1505,7 +1507,7 @@ A sandbox confines what commands and agents can reach. `with` runs a block insid
 
 ### Sandboxes
 
-`name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. The service setting `sandbox name` confines every slot, agents and `<-` sends included. Keep the service's `work_dir` under a bound path, or validate warns.
+`name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. The service setting `sandbox name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or validate warns.
 
 ```afkd
 import "core"
@@ -1533,7 +1535,7 @@ nightly :: service(daily) {
   on_run proc(run: core.Run) {
     r := sh("cargo test --offline", timeout=30m)
     if r.error != nil {
-      fixed := fixer <- "Fix the failing tests:\n#{r.stderr}"
+      fixed := fixer("Fix the failing tests:\n#{r.stderr}")
       if fixed.error != nil { fail("fixer: #{fixed.error.message}") }
     }
   }
@@ -1597,7 +1599,7 @@ review_master :: service(manual) {
     if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
     with git.worktree("origin/master") {
       $ cargo test
-      reply := reviewer <- "Review the newest commit in this checkout."
+      reply := reviewer("Review the newest commit in this checkout.")
       if reply.error != nil { fail("reviewer: #{reply.error.message}") }
     }
     $ git status --short
@@ -2130,7 +2132,7 @@ work :: proc(run: core.Run, card: kanban.Card) {
   if err != nil {
     fail("cannot read #{err.path}: #{err.message}")
   }
-  reply := coder <- task
+  reply := coder(task)
   if reply.error != nil { fail("coder: #{reply.error.message}") }
   $ cargo test --workspace
   $ echo #{card.id} #{card.key} >> #{run.scratch_dir}/claimed.txt

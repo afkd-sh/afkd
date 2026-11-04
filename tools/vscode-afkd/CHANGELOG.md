@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- `<-` is no operator of the language any more: an agent is called with its prompt,
+  `critic(prompt)`. The `keyword.operator.send.afkd` scope goes, so `:=` and the `$` that
+  opens a command line are the two operators with scopes of their own.
+
 ## 0.2.0
 
 - `:=`, `<-` and the `$` that opens a command line take scopes of their own:

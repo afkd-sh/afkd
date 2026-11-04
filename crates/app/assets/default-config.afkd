@@ -72,7 +72,7 @@ welcome :: service(interval) {
 // ===========================================================================
 
 // ===========================================================================
-// AGENTS - named, pre-tuned workers that code sends a prompt to with `<-`.
+// AGENTS - named, pre-tuned workers that code calls with a prompt: `planner(prompt)`.
 // ===========================================================================
 // The kind (`claude` or `codex`) is fixed in the header, and every setting sits
 // flat in the block. Every key is optional; the defaults are shown in comments.
@@ -132,19 +132,19 @@ welcome :: service(interval) {
 //   // every command and agent inside is confined to `repo_only`.
 //   with sandbox(repo_only) {
 //     // 1) Plan the work. `#{...}` interpolates a value into a string.
-//     planner <- "Read #{task}, explore the repository, and write a concise plan to plan.md. Do not write code yet."
+//     planner("Read #{task}, explore the repository, and write a concise plan to plan.md. Do not write code yet.")
 //
 //     // 2) Implement inside a throwaway git worktree cut from origin/main, up to 3 tries.
 //     with git.worktree("origin/main") {
 //       for _ in 0..<3 {
-//         coder <- "Implement the plan in plan.md. Keep changes minimal and tested."
+//         coder("Implement the plan in plan.md. Keep changes minimal and tested.")
 //         // `sh` returns a `core.Process_Result`; reading its `error` never fails the run.
 //         if sh("cargo test").error == nil {
 //           break
 //         }
 //       }
 //       // 3) A read-only review before handing the work off.
-//       reviewer <- "Review the diff for correctness and clarity. Do not modify anything."
+//       reviewer("Review the diff for correctness and clarity. Do not modify anything.")
 //     }
 //   }
 // }
@@ -193,7 +193,7 @@ welcome :: service(interval) {
 //   work_dir "/REPLACE_ME/project"
 //
 //   on_run proc(run: core.Run) {
-//     reviewer <- "Summarize what changed since the last run and flag anything urgent."
+//     reviewer("Summarize what changed since the last run and flag anything urgent.")
 //   }
 // }
 

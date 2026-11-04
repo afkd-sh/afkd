@@ -187,6 +187,11 @@ daemon.afkd:2:14: error: unexpected `|`
   ready := a | b
              ^
   hint: `||` is logical or
+== parser/send_arrow ==
+daemon.afkd:6:21: error: unexpected `<-`
+  reply := reviewer <- "review the diff — 差分"
+                    ^^
+  hint: an agent is called with its prompt: reviewer("review the diff — 差分")
 == parser/expected ==
 daemon.afkd:1:9: error: expected an expression, found a line break
 X :: 1 +
@@ -1233,7 +1238,7 @@ daemon.afkd:2:3: error: break outside a for
   ^^^^^
   hint: remove it: break ends the innermost for
 == check/expression_statement ==
-daemon.afkd:2:3: error: an expression statement must be a call or a send
+daemon.afkd:2:3: error: an expression statement must be a call
   n + 1
   ^^^^^
   hint: assign it to a local with :=, or remove it
@@ -1289,9 +1294,9 @@ daemon.afkd:6:12: error: split returns 2 values, where one value is expected
            ^^^^^^^^^^^^
   hint: destructure them first, one name per value: a, b := split(…)
 == check/value_and_error_in_single_position ==
-daemon.afkd:5:18: error: fs.read_file returns 2 values, where one value is expected
-  _ = builder <- fs.read_file("プロンプト — 40-commit ✓.md")
-                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+daemon.afkd:5:15: error: fs.read_file returns 2 values, where one value is expected
+  _ = builder(fs.read_file("プロンプト — 40-commit ✓.md"))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: destructure them first, one name per value: text, err := fs.read_file(…)
 == check/is_merged_in_single_position ==
 daemon.afkd:3:7: error: git.is_merged returns 2 values, where one value is expected
@@ -1332,7 +1337,7 @@ daemon.afkd:4:22: error: a kanban.Card cannot be built from a literal
 daemon.afkd:3:8: error: a core.Run cannot be built from a literal
   r := core.Run{ id: "1" }
        ^^^^^^^^^^^^^^^^^^^
-  hint: built-in values come from slot parameters, calls and sends
+  hint: built-in values come from slot parameters and calls
 == check/field_set_twice ==
 daemon.afkd:3:35: error: field "url" is set twice
 MAIN_REPO :: Repo{ url: "/srv/a", url: "/srv/リポ", branch: "main" }
@@ -1587,16 +1592,11 @@ daemon.afkd:9:5: error: proc "keep" takes a core.Run, and on_start has no run
     ^^^^
   note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
   hint: call it from a run slot, such as on_run
-== check/agent_called ==
-daemon.afkd:6:3: error: agent "reviewer" is sent to, not called
-  reviewer("review the diff")
-  ^^^^^^^^
-  hint: send it a prompt: reviewer <- prompt
 == check/not_callable ==
 daemon.afkd:4:8: error: constant "LIMIT" is not callable
   n := LIMIT()
        ^^^^^
-  note: only procs, prelude functions, std functions and plugin actions are called
+  note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called
   hint: remove the ( ) to read it: LIMIT
 == check/positional_after_named ==
 daemon.afkd:2:25: error: a positional argument cannot follow a named one
@@ -1743,11 +1743,6 @@ daemon.afkd:6:42: error: json.encode writes JSON data, not a duration
   return json.encode(rows) + json.encode(wait, indent=true)
                                          ^^^^
   hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
-== check/send_to_a_non_agent ==
-daemon.afkd:2:12: error: only an agent or a session can be sent to, found string
-  reply := name <- "review — 査読"
-           ^^^^
-  hint: send to an agent definition: <agent> <- prompt
 == check/reply_type_not_json_data ==
 daemon.afkd:5:28: error: a reply is JSON data, and Bad_File.when is a duration
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
@@ -1768,7 +1763,7 @@ daemon.afkd:6:11: error: plugin scribe has no sessions
   chat := scribe.session_open(writer, "notes — メモ")
           ^^^^^^^^^^^^^^^^^^^
   note: its worker kinds deep and scribe declare no session support
-  hint: send to the agent itself: <agent> <- prompt, which its session setting governs
+  hint: call the agent itself: <agent>(prompt), which its session setting governs
 == check/plugin_agent_declares_a_reply_type ==
 daemon.afkd:3:28: error: only a claude or codex agent declares its reply type
 writer :: agent(scribe) -> list[string] { model "scribe-2" }

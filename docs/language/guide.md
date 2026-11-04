@@ -11,7 +11,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 1. [A first service](#1-a-first-service): [the config file](#11-the-config-file), [checking it](#12-check-it-with-afkd-validate), [starting the daemon](#13-start-the-daemon-and-run-it), [where it runs, and its slots](#14-where-it-runs-and-its-slots), [the whole config](#15-the-whole-config)
 2. [Triggers](#2-triggers): [`interval`](#21-on-a-timer-interval), [`daily`](#22-at-a-time-of-day-daily), [`fswatch`](#23-when-files-change-fswatch), [`webhook`](#24-when-a-request-arrives-webhook), [`manual`](#25-when-you-ask-manual), [the whole config](#26-the-whole-config)
 3. [Running commands](#3-running-commands): [`$` lines](#31--lines), [values in a command](#32-putting-values-in-a-command), [keeping the result](#33-keeping-the-result), [`sh(…)`](#34-sh-for-options), [reading a result](#35-reading-a-result), [the whole config](#36-the-whole-config)
-4. [A first agent](#4-a-first-agent): [declaring an agent](#41-declaring-an-agent), [sending a prompt](#42-sending-a-prompt), [reading the reply](#43-reading-the-reply), [the whole config](#44-the-whole-config)
+4. [A first agent](#4-a-first-agent): [declaring an agent](#41-declaring-an-agent), [calling an agent](#42-calling-an-agent), [reading the reply](#43-reading-the-reply), [the whole config](#44-the-whole-config)
 
 **Part 2: Structuring the work**
 
@@ -579,7 +579,7 @@ nightly :: service(daily) {
 
 ## 4. A first agent
 
-An agent is a coding agent you send prompts to, such as Claude Code, declared once with its settings and a deadline. This chapter gives the nightly build a `fixer` that repairs failing tests.
+An agent is a coding agent you call with a prompt, such as Claude Code, declared once with its settings and a deadline. This chapter gives the nightly build a `fixer` that repairs failing tests.
 
 ### 4.1 Declaring an agent
 
@@ -593,7 +593,7 @@ fixer :: agent(claude) {
 }
 ```
 
-`name :: agent(kind)` declares one, and the kind comes from an import, `import "vendor:claude"`. `codex` works the same way, from `vendor:codex`. Every setting sits flat in the body: `timeout` is the deadline of one send, an hour unless written, and `model`, `permission_mode` and `tools` are passed to claude. A setting the kind does not take is a load error.
+`name :: agent(kind)` declares one, and the kind comes from an import, `import "vendor:claude"`. `codex` works the same way, from `vendor:codex`. Every setting sits flat in the body: `timeout` is the deadline of one call, an hour unless written, and `model`, `permission_mode` and `tools` are passed to claude. A setting the kind does not take is a load error.
 
 The agent runs the vendor's command-line tool, which has to be installed. `afkd doctor` checks the host for everything a config needs:
 
@@ -609,40 +609,41 @@ afkd doctor
 
 Full rules: [declaring an agent](reference.md#71-declaring-an-agent), [agent settings](reference.md#72-agent-settings), [`afkd doctor`](../cli.md#afkd-doctor-path--check-the-host).
 
-### 4.2 Sending a prompt
+### 4.2 Calling an agent
 
-`agent <- prompt` sends the agent a prompt, runs it once, and gives its reply:
+`agent(prompt)` calls the agent with a prompt, runs it once, and gives its reply:
 
 <!-- validate: steps -->
 ```afkd
-reply := fixer <- "Make cargo test pass, then stop — テストを直して"
+reply := fixer("Make cargo test pass, then stop — テストを直して")
 if reply.error != nil {
   fail("fixer: #{reply.error.message}")
 }
 ```
 
-- **A send never fails the run by itself.** A failed or timed-out send is a reply whose `error` is not `nil`: check it, as above, or drop it on purpose with `_ =`.
+- **A call never fails the run by itself.** A failed or timed-out call is a reply whose `error` is not `nil`: check it, as above, or drop it on purpose with `_ =`.
 - **The agent works where the run is.** It starts in the current directory, the service's `work_dir`, with the same environment as the run's commands.
-- **`<-` binds loosest**, so everything to its right is the prompt.
+- **The prompt is the one argument**, a `string`. A different timeout or model for one call is a second agent.
 
-A longer prompt is a backtick string. It spans lines, its indentation up to the closing backtick is stripped, and `#{…}` interpolates:
+A longer prompt is a backtick string inside the parentheses. It spans lines, its indentation up to the closing backtick is stripped, and `#{…}` interpolates. The closing backtick stands alone on its line, so the `)` goes on the next:
 
 <!-- validate: steps -->
 ```afkd
 tests := sh("cargo test --workspace", timeout=30m)
-reply := fixer <- `
+reply := fixer(`
   The workspace tests fail. Their output:
 
   #{tests.stdout}
 
   Fix the code, not the tests, and run them again before you stop.
   `
+)
 if reply.error != nil {
   fail("fixer: #{reply.error.message}")
 }
 ```
 
-Full rules: [sending](reference.md#73-sending), [strings](reference.md#18-strings).
+Full rules: [calling an agent](reference.md#73-calling-an-agent), [strings](reference.md#18-strings).
 
 ### 4.3 Reading the reply
 
@@ -650,7 +651,7 @@ A reply has `value`, `duration` and `error` for every kind of agent, and a claud
 
 <!-- validate: steps -->
 ```afkd
-reply := fixer <- "Summarise the last commit in one line."
+reply := fixer("Summarise the last commit in one line.")
 if reply.error != nil {
   fail("fixer: #{reply.error.message} after #{reply.duration}")
 }
@@ -658,7 +659,7 @@ $ echo #{reply.value ?? ""} >> #{run.scratch_dir}/summary.txt
 $ echo #{reply.turns} turns, #{reply.cost} USD >> #{run.scratch_dir}/fixer.log
 ```
 
-`value` is the agent's final message, a `string?` that is `nil` when the send failed. Checking `error` does not make it a `string`, so it is read with a fallback, `reply.value ?? ""`, or under its own check, `if reply.value != nil { … }`. Reading a field the kind does not have, such as `cost` on a codex reply, is a load error. Each send starts a fresh conversation unless the agent sets `session`, which the reference covers.
+`value` is the agent's final message, a `string?` that is `nil` when the call failed. Checking `error` does not make it a `string`, so it is read with a fallback, `reply.value ?? ""`, or under its own check, `if reply.value != nil { … }`. Reading a field the kind does not have, such as `cost` on a codex reply, is a load error. Each call starts a fresh conversation unless the agent sets `session`, which the reference covers.
 
 An agent can say what type its answer has, after its kind, with the arrow a proc returns with. afkd hands the agent's CLI a JSON schema of the type, and the reply's `value` is that type:
 
@@ -671,7 +672,7 @@ finder :: agent(claude) -> list[Bad_File] {
 }
 
 audit :: proc(run: core.Run) {
-  reply := finder <- "Find every invalid file in the dir — 無効なファイル."
+  reply := finder("Find every invalid file in the dir — 無効なファイル.")
   if reply.error != nil {
     fail("finder: #{reply.error.message}")
   }
@@ -683,7 +684,7 @@ audit :: proc(run: core.Run) {
 }
 ```
 
-A reply that is not JSON, or does not fit the type, is a failed send: its `value` is `nil`, and its `error.message` says where it falls short, such as `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`.
+A reply that is not JSON, or does not fit the type, is a failed call: its `value` is `nil`, and its `error.message` says where it falls short, such as `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`.
 
 A proc that takes such an agent writes its type the way messages print it, the reply's type after the arrow: `claude.Agent -> list[Bad_File]`. A plain `claude.Agent` is an agent that replies with text, so it does not take `finder`. Its session and its reply are written the same way, `claude.Session -> list[Bad_File]` and `claude.Reply -> list[Bad_File]`:
 
@@ -696,7 +697,7 @@ finder :: agent(claude) -> list[Bad_File] {
 }
 
 count_bad :: proc(a: claude.Agent -> list[Bad_File], dir: string) -> int {
-  files := (a <- "Find every invalid file in #{dir} — 無効なファイル.").value ?? [ ]
+  files := a("Find every invalid file in #{dir} — 無効なファイル.").value ?? [ ]
   return len(files)
 }
 
@@ -735,13 +736,14 @@ nightly :: service(daily) {
     if tests.error == nil {
       return
     }
-    reply := fixer <- `
+    reply := fixer(`
       The workspace tests fail. Their output:
 
       #{tests.stdout}
 
       Fix the code, not the tests, and run them again before you stop.
       `
+    )
     if reply.error != nil {
       fail("fixer: #{reply.error.message}")
     }
@@ -841,7 +843,7 @@ nightly :: service(daily) {
 
 `0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "core:time"`.
 
-A loop can also stop on the clock. This one sends the researcher one row of a catalogue at a time, and stops after half an hour even if rows remain:
+A loop can also stop on the clock. This one calls the researcher with one row of a catalogue at a time, and stops after half an hour even if rows remain:
 
 <!-- validate: steps -->
 ```afkd
@@ -850,7 +852,9 @@ for _ in 0..<50 {
   if time.since(start) > 30m {
     break
   }
-  reply := researcher <- "Research the next row of the catalogue — カタログ, or answer klart when every row is done."
+  reply := researcher(
+    "Research the next row of the catalogue — カタログ, or answer done when every row is done.",
+  )
   if reply.error != nil {
     fail("researcher: #{reply.error.message}")
   }
@@ -937,7 +941,7 @@ nightly :: service(daily) {
 }
 ```
 
-- **A proc runs where its caller is.** `run_tests` names no directory, yet its tests run in `REPO`, the calling service's `work_dir`. The service's environment, and every scope the call stands in (chapters 7 and 8), hold for the proc's commands and agent sends too.
+- **A proc runs where its caller is.** `run_tests` names no directory, yet its tests run in `REPO`, the calling service's `work_dir`. The service's environment, and every scope the call stands in (chapters 7 and 8), hold for the proc's commands and agent calls too.
 - **A proc has no run of its own.** One that needs the run's data takes it as a parameter, `run: core.Run`, and the slot passes its own.
 - **A proc's failure is its caller's.** A proc whose body fails, as at its `fail(…)`, fails its caller, which cannot catch it, and so the run. Chapter 10 covers what fails a run.
 
@@ -979,11 +983,12 @@ run_tests :: proc(run: core.Run) -> bool {
 }
 
 ask_fixer :: proc(run: core.Run) {
-  reply := fixer <- `
+  reply := fixer(`
     The workspace tests fail. Their output is in #{run.scratch_dir}/tests.log.
 
     Fix the code, not the tests, and run them again before you stop.
     `
+  )
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
@@ -1206,11 +1211,12 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
 }
 
 fix :: proc(check: Check, run: core.Run) {
-  reply := fixer <- `
+  reply := fixer(`
     The #{check.name} check fails. Its output is in #{run.scratch_dir}/#{check.name}.log.
 
     #{check.hint ?? ""}
     `
+  )
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
@@ -1313,7 +1319,7 @@ Full rules: [declaring a sandbox](reference.md#81-declaring-a-sandbox), [applyin
 
 ### 7.3 Confining a service
 
-The `sandbox` setting confines every slot of a service, with all its commands and agent sends. `verify` runs the checks and nothing else, so it takes the setting:
+The `sandbox` setting confines every slot of a service, with all its commands and agent calls. `verify` runs the checks and nothing else, so it takes the setting:
 
 <!-- validate: decl -->
 ```afkd
@@ -1355,14 +1361,14 @@ with sandbox(build_jail) {
   }
 }
 if fs.is_file("#{run.scratch_dir}/tests.failed") {
-  reply := fixer <- "The workspace tests fail. Fix the code, not the tests."
+  reply := fixer("The workspace tests fail. Fix the code, not the tests.")
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
 }
 ```
 
-- **Everything called inside the block is confined:** its commands, the procs it calls and the agents it sends to. An agent's command-line tool reaches its vendor over the network, which `network off` takes away, so the send to `fixer` stays outside. That is also why `nightly` does not take the `sandbox` setting.
+- **Everything called inside the block is confined:** its commands, the procs it calls and the agents it calls. An agent's command-line tool reaches its vendor over the network, which `network off` takes away, so the call to `fixer` stays outside. That is also why `nightly` does not take the `sandbox` setting.
 - **A file carries the outcome out.** The run's directory is bound in every sandbox, so a command inside can leave a file there, and `fs.is_file` reads it after the block.
 - **Nesting tightens.** An inner `with sandbox(…)` meets the outer one: the narrower network, and only the paths both bind. It never widens it.
 
@@ -1424,11 +1430,12 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
 }
 
 fix :: proc(check: Check, run: core.Run) {
-  reply := fixer <- `
+  reply := fixer(`
     The #{check.name} check fails. Its output is in #{run.scratch_dir}/#{check.name}.log.
 
     #{check.hint ?? ""}
     `
+  )
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
@@ -1479,7 +1486,7 @@ verify :: service(manual) {
 <!-- validate: steps -->
 ```afkd
 with git.worktree("HEAD") {
-  reply := fixer <- "The workspace tests fail. Fix the code, not the tests, and commit your fix."
+  reply := fixer("The workspace tests fail. Fix the code, not the tests, and commit your fix.")
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
@@ -1518,7 +1525,7 @@ Full rules: [`env`](reference.md#145-env), [the child environment](reference.md#
 <!-- validate: steps -->
 ```afkd
 with git.worktree("HEAD") {
-  reply := fixer <- "The workspace tests fail. Fix the code, not the tests, and commit your fix."
+  reply := fixer("The workspace tests fail. Fix the code, not the tests, and commit your fix.")
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
@@ -1596,12 +1603,13 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
 }
 
 fix :: proc(check: Check, run: core.Run) {
-  reply := fixer <- `
+  reply := fixer(`
     The #{check.name} check fails. Its output is in #{run.scratch_dir}/#{check.name}.log.
 
     #{check.hint ?? ""}
     Commit your fix.
     `
+  )
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
@@ -1831,12 +1839,13 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
 }
 
 fix :: proc(check: Check, run: core.Run) {
-  reply := fixer <- `
+  reply := fixer(`
     The #{check.name} check fails. Its output is in #{run.scratch_dir}/#{check.name}.log.
 
     #{check.hint ?? ""}
     Commit your fix.
     `
+  )
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
@@ -1936,7 +1945,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [`fail`](reference.
 
 ### 10.2 Inspecting a result instead
 
-Any other call hands its failure back as a value, and the run goes on. `sh`, `git.fetch` and a `$` command after `:=` give a `core.Process_Result`, and a send gives a reply:
+Any other call hands its failure back as a value, and the run goes on. `sh`, `git.fetch` and a `$` command after `:=` give a `core.Process_Result`, and an agent call gives a reply:
 
 <!-- validate: steps -->
 ```afkd
@@ -2008,7 +2017,7 @@ if page.error != nil { fail("catalog: #{page.error.message}") }
 ids, err := json.strings(page.stdout, "items[].id")
 if err != nil { fail("catalog: #{err.message}") }
 for id in ids {
-  reply := researcher <- "Fill catalog row #{id} — 日本語の行も."
+  reply := researcher("Fill catalog row #{id} — 日本語の行も.")
   if reply.error != nil { fail("researcher: #{reply.error.message}") }
 }
 ```
@@ -2112,7 +2121,7 @@ fix :: proc(check: Check, run: core.Run) {
   if len(output) > 20000 {
     output = "(too long to quote: read #{log_path})"
   }
-  reply := fixer <- `
+  reply := fixer(`
     The #{check.name} check fails. Its output:
 
     #{output}
@@ -2120,6 +2129,7 @@ fix :: proc(check: Check, run: core.Run) {
     #{check.hint ?? ""}
     Commit your fix.
     `
+  )
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
@@ -2374,7 +2384,7 @@ fix :: proc(check: Check, run: core.Run) {
   if len(output) > 20000 {
     output = "(too long to quote: read #{log_path})"
   }
-  reply := fixer <- `
+  reply := fixer(`
     The #{check.name} check fails. Its output:
 
     #{output}
@@ -2382,6 +2392,7 @@ fix :: proc(check: Check, run: core.Run) {
     #{check.hint ?? ""}
     Commit your fix.
     `
+  )
   if reply.error != nil {
     fail("fixer: #{reply.error.message}")
   }
@@ -2577,11 +2588,15 @@ critic :: agent(claude) {
 build_and_review :: proc(run: core.Run) {
   verdict := "#{run.scratch_dir}/review.ok"
   for round in 0..<3 {
-    built := builder <- "Implement the card in $AFKD_SCRATCH_DIR/task.md, and address review.md there if it exists."
+    built := builder(
+      "Implement the card in $AFKD_SCRATCH_DIR/task.md, and address review.md there if it exists.",
+    )
     if built.error != nil {
       fail("builder, round #{round + 1}: #{built.error.message}")
     }
-    reviewed := critic <- "Review the work. Create $AFKD_SCRATCH_DIR/review.ok if it is sound, or write review.md there."
+    reviewed := critic(
+      "Review the work. Create $AFKD_SCRATCH_DIR/review.ok if it is sound, or write review.md there.",
+    )
     if reviewed.error != nil {
       fail("critic, round #{round + 1}: #{reviewed.error.message}")
     }
@@ -2670,19 +2685,21 @@ BOARD :: "https://trello.com/b/BOARDID/app"
 build_and_review :: proc(run: core.Run, card: trello.Card) {
   verdict := "#{run.scratch_dir}/review.ok"
   for round in 0..<3 {
-    built := builder <- `
+    built := builder(`
       Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.
       If $AFKD_SCRATCH_DIR/review.md exists, address every point in it first.
       Build and test as you go, and leave the tree green.
       `
+    )
     if built.error != nil {
       fail("builder, round #{round + 1}: #{built.error.message}")
     }
-    reviewed := critic <- `
+    reviewed := critic(`
       Review the working tree against the card in $AFKD_SCRATCH_DIR/task.md.
       If it is sound, create $AFKD_SCRATCH_DIR/review.ok.
       If not, write what to fix to $AFKD_SCRATCH_DIR/review.md.
       `
+    )
     if reviewed.error != nil {
       fail("critic, round #{round + 1}: #{reviewed.error.message}")
     }
@@ -2952,7 +2969,7 @@ publish :: service(manual) {
   on_run proc(run: core.Run) {
     status := sh("git status --porcelain")
     if status.stdout != "" { fail("the tree is dirty") }
-    reply := reviewer <- "Review the last commit and post a summary to #{CHANNELS["ops"]}."
+    reply := reviewer("Review the last commit and post a summary to #{CHANNELS["ops"]}.")
     if reply.error != nil { fail(reply.error.message) }
   }
 }
@@ -2980,7 +2997,7 @@ publish :: service(manual) {
   on_run proc(run: core.Run) {
     status := $ git status --porcelain
     if status.stdout != "" { fail("the tree is dirty") }
-    reply := reviewer <- "Review the last commit and post a summary to #{CHANNELS["ops"]}."
+    reply := reviewer("Review the last commit and post a summary to #{CHANNELS["ops"]}.")
     if reply.error != nil { fail(reply.error.message) }
   }
 }
@@ -3141,7 +3158,7 @@ reviewer :: agent(claude) {
 main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
-    r := reviewer <- "Review this branch and summarise the risks."
+    r := reviewer("Review this branch and summarise the risks.")
     if r.error != nil { fail("reviewer: #{r.error.message}") }
     $ echo #{r.value ?? ""} > "$AFKD_SCRATCH_DIR/review.md"
   }

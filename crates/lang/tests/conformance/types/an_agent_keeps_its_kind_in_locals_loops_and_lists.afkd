@@ -9,14 +9,15 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 site :: service(manual) {
   on_run proc(run: core.Run) {
     a := builder
-    r := a <- `
+    r := a(`
       Build the café menu — メニュー.
       `
+    )
     for w in [builder, critic] {
-      s := w <- "check #{run.id}"
+      s := w("check #{run.id}")
       $ echo "#{r.cost} #{s.cost} #{s.session}"
     }
-    q := reviewer <- "review"
+    q := reviewer("review")
     // error-next: codex.Reply has no field "cost" // note: cost is a field of claude.Reply // hint: read it from a claude.Reply
     $ echo "#{q.turns} #{q.cost}"
     team := [builder, reviewer] // error: list items share one type: expected claude.Agent, found codex.Agent // hint: every item has the first item's type, claude.Agent

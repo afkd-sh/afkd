@@ -13,14 +13,15 @@ report :: proc(r: core.Process_Result) {
 
 uses :: proc(p: string, card: kanban.Card) -> core.Process_Result {
   _ = sh("make lint — 日本")
-  _ = critic <- "review ✓"
+  _ = critic("review ✓")
   _ = git.is_merged("HEAD", into="origin/master")
   _ = kanban.comment(card, "done")
   r := sh("cargo test --workspace")
   err := fs.make_dir("#{p}/ünï")
-  reply := critic <- `
+  reply := critic(`
     Review the tree. 日本語でも可。
     `
+  )
   if sh("make check").error == nil {
     $ echo #{r.error == nil} #{err == nil} #{reply.error == nil}
   }

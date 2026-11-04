@@ -10,7 +10,7 @@ develop :: service(manual) {
     $ notify "#{self.name} as #{develop.1.name}"
     r := sh("cargo test")
     code := r.code + r.exit // error: core.Process_Result has no field "exit" // hint: its fields are code, stdout, stderr, error and duration
-    reply := reviewer <- "review the diff"
+    reply := reviewer("review the diff")
     cost := reply.cost // error: codex.Reply has no field "cost" // note: cost is a field of claude.Reply // hint: read it from a claude.Reply
     turns := reply.turns + 1
     dir := fs.scrtch_dir // error: std namespace fs has no member "scrtch_dir" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock
@@ -21,7 +21,7 @@ develop :: service(manual) {
 }
 
 ask :: proc(a: codex.Agent, prompt: string, m: map[string]) -> string {
-  r := a <- prompt
+  r := a(prompt)
   s := r.cost // error: codex.Reply has no field "cost" // note: cost is a field of claude.Reply // hint: read it from a claude.Reply
   x := m.1 // error: .1 selects a service's instance copy // note: this is a map[string] // hint: drop .1
   return r.value ?? ""

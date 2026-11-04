@@ -867,10 +867,10 @@ fn one_run_worker_config() -> String {
             "import \"core:env\"\nimport \"core:fs\"\n",
         )
         .replace(
-            "    review := reviewer <- \"review the デプロイ notes\"",
+            "    review := reviewer(\"review the デプロイ notes\")",
             "    if fs.is_file(\"ran.marker\") { return }\n    \
              $ touch ran.marker\n    \
-             review := reviewer <- \"review the デプロイ notes\"",
+             review := reviewer(\"review the デプロイ notes\")",
         );
     assert!(
         config.contains("every    200ms")

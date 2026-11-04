@@ -7,5 +7,5 @@ p :: proc() {
   r := Repo{ url: "日本" }
   // Only a plain name takes a type: a field path keeps the statement error it had, and
   // the field read before it stands alone.
-  r.url: string = "x" // error: missing `;` between two statements on one line // error: an expression statement must be a call or a send
+  r.url: string = "x" // error: missing `;` between two statements on one line // error: an expression statement must be a call
 }

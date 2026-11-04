@@ -23,6 +23,6 @@ scheduled_scan :: service(daily) {
 
   on_run proc(run: core.Run) {
     $ ./scripts/refresh-rules.sh
-    scanner <- "Run the scan, then review the findings and write up the high-severity ones."
+    scanner("Run the scan, then review the findings and write up the high-severity ones.")
   }
 }

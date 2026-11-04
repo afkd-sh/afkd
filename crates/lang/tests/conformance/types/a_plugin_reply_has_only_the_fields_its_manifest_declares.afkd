@@ -11,10 +11,11 @@ thinker :: agent(scribe.deep) { tier large }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    r := writer <- `
+    r := writer(`
       Draft the release notes for #{run.id} — リリースノート ✓
         - keep it under 40 words
       `
+    )
     count: int = r.score
     tags: list[string] = r.tags
     verdict: string = r.verdict
@@ -25,7 +26,7 @@ site :: service(manual) {
     bad := r.score + "x" // error: cannot apply + to int and string // hint: write "#{r.score}x"
     wrong: string = r.tags // error: expected string, found list[string]
     $ echo #{bad} #{wrong}
-    d := thinker <- "think it over ✓"
+    d := thinker("think it over ✓")
     _ = d.score // error: scribe.Deep_Reply has no field "score" // hint: its fields are value, duration and error
   }
 }

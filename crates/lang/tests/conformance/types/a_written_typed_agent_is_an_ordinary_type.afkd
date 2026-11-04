@@ -3,7 +3,7 @@
 // A type writes a typed agent, session or reply as messages print it, the reply's type
 // after the arrow: `claude.Agent -> list[Bad_File]`, for claude and codex alike. It is a
 // parameter, a return, a local, a struct field, a list's item, and an optional in
-// parentheses, and a send through one replies with its type. `claude.Agent -> string` is
+// parentheses, and a call through one replies with its type. `claude.Agent -> string` is
 // the text agent, and a typed one fits the same type with an optional reply type.
 import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
 
@@ -15,7 +15,7 @@ count :: agent(codex) -> int { model "gpt-5.1-codex" }
 plain :: agent(claude) { model "sonnet" }
 
 review :: proc(a: claude.Agent -> list[Bad_File]) -> int {
-  r := a <- "find the invalid files — 日本 ✓"
+  r := a("find the invalid files — 日本 ✓")
   if r.value != nil {
     return len(r.value)
   }
@@ -23,15 +23,15 @@ review :: proc(a: claude.Agent -> list[Bad_File]) -> int {
 }
 
 tally :: proc(a: codex.Agent -> int) -> int {
-  return (a <- "how many? 日本").value ?? 0
+  return a("how many? 日本").value ?? 0
 }
 
 follow :: proc(s: claude.Session -> list[Bad_File]) -> list[Bad_File] {
-  return (s <- "and now?").value ?? []
+  return s("and now?").value ?? []
 }
 
 follow_count :: proc(s: codex.Session -> int) -> int {
-  return (s <- "and now?").value ?? 0
+  return s("and now?").value ?? 0
 }
 
 found :: proc(r: claude.Reply -> list[Bad_File]) -> int {
@@ -60,19 +60,19 @@ open_count :: proc() -> codex.Session -> int {
 }
 
 ask :: proc() -> claude.Reply -> list[Bad_File] {
-  return finder <- "find them — 日本"
+  return finder("find them — 日本")
 }
 
 ask_count :: proc() -> codex.Reply -> int {
-  return count <- "count them"
+  return count("count them")
 }
 
 loose :: proc(a: claude.Agent -> list[Bad_File]?) -> int {
-  return len((a <- "again").value ?? [])
+  return len(a("again").value ?? [])
 }
 
 text :: proc(a: claude.Agent -> string) -> string {
-  return (a <- "hi ✓").value ?? ""
+  return a("hi ✓").value ?? ""
 }
 
 site :: service(manual) {
@@ -81,13 +81,13 @@ site :: service(manual) {
     b: codex.Agent -> int = count
     s: claude.Session -> list[Bad_File] = claude.session_open(a)
     t: codex.Session -> int = codex.session_open(b)
-    r: claude.Reply -> list[Bad_File] = a <- "find the invalid files — 日本"
-    q: codex.Reply -> int = b <- "how many?"
+    r: claude.Reply -> list[Bad_File] = a("find the invalid files — 日本")
+    q: codex.Reply -> int = b("how many?")
     $ echo "#{review(a)} #{tally(b)} #{len(follow(s))} #{follow_count(t)} #{found(r)} #{counted(q)}"
-    picked: list[Bad_File]? = (pick() <- "go").value
-    n: int = (pick_count() <- "go").value ?? 0
-    more: list[Bad_File] = (open_files() <- "and now?").value ?? []
-    total: int = (open_count() <- "and now?").value ?? 0
+    picked: list[Bad_File]? = pick()("go").value
+    n: int = pick_count()("go").value ?? 0
+    more: list[Bad_File] = open_files()("and now?").value ?? []
+    total: int = open_count()("and now?").value ?? 0
     asked: list[Bad_File] = ask().value ?? []
     k: int = ask_count().value ?? 0
     $ echo "#{picked == nil} #{n} #{len(more)} #{total} #{len(asked)} #{k}"

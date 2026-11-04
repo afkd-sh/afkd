@@ -1458,7 +1458,7 @@ scribe :: agent(claude) {
 }
 
 deep :: proc(run: core.Run) {
-  fast <- "groom the board — 看板を整理して"
+  fast("groom the board — 看板を整理して")
 }
 
 cards :: service(kanban) {
@@ -1471,7 +1471,7 @@ cards :: service(kanban) {
 
 quiet :: service(manual) {
   on_run proc(run: core.Run) {
-    scribe <- "記録: note it"
+    scribe("記録: note it")
   }
 }
 "#;
@@ -1486,7 +1486,7 @@ scribe :: agent(claude) {
 
 quiet :: service(manual) {
   on_run proc(run: core.Run) {
-    scribe <- "記録: note it"
+    scribe("記録: note it")
   }
 }
 "#;

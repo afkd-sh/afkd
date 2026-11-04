@@ -3,7 +3,7 @@
 This file is the manual for running afkd and using its features — agents, sandboxes,
 queues, services, triggers, plugins and the daemon — in the afkd language, afkd's hybrid
 scripting language: one language for scripts you run now, services the daemon runs on a
-schedule, agents you send prompts to, and the shell lines between them. The language
+schedule, agents you call with a prompt, and the shell lines between them. The language
 itself is taught by the language guide, `docs/language/guide.md`
 (`https://afkd.sh/docs/guide`), and specified by the language reference,
 `docs/language/reference.md` (`https://afkd.sh/docs/reference`); §3 says which of their
@@ -32,7 +32,7 @@ sketches or shell transcripts, not configs.
 afkd is a Linux supervisor for a set of named **services**. Each service has exactly
 one **trigger** (a clock, a filesystem watch, an inbound HTTP webhook, a work-tracker
 poll, or only a hand) and code that runs once per **run** the trigger starts. That code
-may run shell commands, or send a prompt to a coding **agent** — afkd launches the
+may run shell commands, or call a coding **agent** with a prompt — afkd launches the
 agent, bounds it with a deadline, and can confine everything it does inside an OS
 **sandbox**. One config declares the services, the agents, the sandboxes and the
 **procs** (named, typed pieces of code) they share; afkd does the scheduling,
@@ -321,7 +321,7 @@ reviewer :: agent(claude) {
 main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
-    r := reviewer <- "Review this branch and summarise the risks."
+    r := reviewer("Review this branch and summarise the risks.")
     if r.error != nil { fail("reviewer: #{r.error.message}") }
     $ echo #{r.value ?? ""} > "$AFKD_SCRATCH_DIR/review.md"
   }
@@ -364,12 +364,14 @@ A key not valid for the kind is an error with a did-you-mean. `model` is free te
 unrecognized claude model earns a warning and is forwarded anyway, so a brand-new model
 works before afkd learns its name, and codex models are never warned about.
 
-**Sends.** `agent <- prompt` runs the agent once with a `string` prompt; it binds loosest,
-so the right side is a whole expression, and `fs.read_file("p.md")` reads a prompt file,
-with its error, at run time. A send never fails the run by itself (reference §4.13): check
-its reply's `.error` against `nil`, or drop it with `_ =`. There are no call-site
-overrides: a different timeout or model for one send is a second agent. Its value is the
-kind's reply: `value` (the final message as a `string?`, `nil` when the send failed),
+**Calls.** `agent(prompt)` runs the agent once with a `string` prompt, its one argument;
+a prompt over several lines is a backtick string inside the parentheses, the `)` on the
+line after its closing backtick, and `fs.read_file("p.md")` reads a prompt file, with its
+error, at run time. `agent <- prompt` is a load error, `` unexpected `<-` ``, whose hint
+writes the call. A call never fails the run by itself (reference §4.13): check its reply's
+`.error` against `nil`, or drop it with `_ =`. There are no call-site overrides: a
+different timeout or model for one call is a second agent. Its value is the kind's reply:
+`value` (the final message as a `string?`, `nil` when the call failed),
 `duration` and `error` (`nil` when the agent finished, else a `claude.Error` or
 `codex.Error` with its `message`) for every kind, plus
 `turns` and `session` (the conversation id) for claude and codex and `cost` (a `float` of
@@ -384,31 +386,31 @@ struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a
 schema of it, and `reply.value` is that type or `nil`. `reply.value` narrows on its own
 check, `if reply.value != nil { for bad in reply.value { … } }`, never on one of
 `reply.error`, and `reply.value ?? []` gives a fallback; a use without either is a load
-error. A reply that is not JSON or does not fit the type is a failed send whose
+error. A reply that is not JSON or does not fit the type is a failed call whose
 `reply.error.message` says where: `the reply does not fit list[Bad_File]: value[1].reason
 is missing, not a string`. A proc takes or returns a typed agent as messages print it,
 `a: claude.Agent -> list[Bad_File]`, and its session and reply as `claude.Session -> T`
 and `claude.Reply -> T`, codex alike; one fits its own `-> T` or `-> T?`, never a plain
 `claude.Agent`, which replies with text. `(claude.Agent -> T)?` is an optional one.
 
-**Sessions.** `session fresh`, the default, makes every send a cold start. `per_claim`
+**Sessions.** `session fresh`, the default, makes every call a cold start. `per_claim`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
 that item comes back — valid only under a claim-bearing trigger, so an agent with it used
 by a service whose trigger claims nothing is an error. `shared` keeps one conversation
 for this agent in this service. Conversations are always scoped by service and agent, and
-a claude session also by working directory, so a service sending from a fresh
+a claude session also by working directory, so a service calling from a fresh
 `git.worktree` every run resumes within a run, never across runs. Codex mints its own
 ids, which afkd remembers in `~/.local/state/afkd/codex-sessions.json`; a conversation
-the CLI has pruned is not an error, that send just starts cold.
+the CLI has pruned is not an error, that call just starts cold.
 
-The setting governs every plain send. Code that picks which sends share a conversation
+The setting governs every call to the agent. Code that picks which calls share a conversation
 opens one as a value: `chat := claude.session_open(coder)`, or
 `claude.session_open(coder, nil)` (`key: string? = nil`), starts a conversation that
 lives as long as the run, and `claude.session_open(coder, card.key)` resumes the one kept
 under that key for this service and agent, across runs, the key space of the setting.
-`chat <- prompt` is a send like `coder <- prompt`, same reply and failure rules, that
+`chat(prompt)` is a call like `coder(prompt)`, same reply and failure rules, that
 continues the conversation. A `claude.Session` (or `codex.Session`) is a handle: pass it
-to a proc, store it, compare it with `==`; it does not interpolate. Sends on one
+to a proc, store it, compare it with `==`; it does not interpolate. Calls on one
 conversation take turns, so two `parallel` branches may share one. No plugin worker kind
 has sessions yet, so `acme.session_open(…)` is a load error.
 
@@ -459,12 +461,13 @@ nightly_review :: service(daily) {
   work_dir "/srv/repo"
 
   on_run proc(run: core.Run) {
-    reply := reviewer <- `
+    reply := reviewer(`
       Review everything that landed today.
       Flag anything that looks unsafe; answer "clean" if nothing does.
       `
+    )
     if reply.value != nil && reply.value != "clean" {
-      fixed := nightly_codex <- "Fix what the review found: #{reply.value}"
+      fixed := nightly_codex("Fix what the review found: #{reply.value}")
       if fixed.error != nil { fail("nightly_codex: #{fixed.error.message}") }
     }
   }
@@ -474,7 +477,7 @@ nightly_review :: service(daily) {
 ### Skills
 
 An agent's `skills` list names reusable capabilities. afkd resolves each name before the
-send and copies the resolved directory under the run's own scratch, which the agent can
+call and copies the resolved directory under the run's own scratch, which the agent can
 already reach, so a skill needs no grant of its own and a skill a run mutates dies with
 that run. A name is a **relative path**, looked up in four tiers, first hit wins:
 
@@ -538,7 +541,7 @@ A sandbox is applied by the service setting `sandbox name`, which wraps every sl
 service — hooks included; a plugin action a hook calls still runs in the plugin's own
 process — or by `with sandbox(name) { … }` around one block. Nested sandboxes compose by
 **meet**: an inner one only tightens (the narrower network, the intersected paths), and
-confinement carries into every proc called and every agent sent to inside.
+confinement carries into every proc called and every agent called inside.
 
 ```conf
 import "core"
@@ -572,7 +575,7 @@ fix_flaky :: service(interval) {
 
   on_run proc(run: core.Run) {
     for _ in 0..<3 {
-      _ = fixer <- "Make `cargo test` pass. Keep changes minimal."
+      _ = fixer("Make `cargo test` pass. Keep changes minimal.")
       if sh("cargo test", timeout=20m).error == nil {
         break
       }
@@ -852,7 +855,7 @@ architect :: agent(claude) {
 Target :: enum { staging, production }
 
 ship :: proc(run: core.Run, target: Target) {
-  reply := architect <- "Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md."
+  reply := architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.")
   if reply.error != nil { fail("architect: #{reply.error.message}") }
   if !fs.is_file("#{run.scratch_dir}/notes.md") {
     fail("no release notes in run #{run.id}")
@@ -1127,7 +1130,7 @@ coder :: agent(claude) {
 }
 
 task :: proc(run: core.Run, card: trello.Card) {
-  reply := coder <- "Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}."
+  reply := coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.")
   if reply.error != nil { fail("coder: #{reply.error.message}") }
   $ cargo test
 }
@@ -1421,7 +1424,7 @@ into one `... and N more in <file>` line:
 
 ```text
 selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
-    buidler <- prompt(build)
+    buidler(prompt(build))
     ^^^^^^^
   hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
 ```
@@ -1446,7 +1449,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   proc value compared or interpolated, a proc with a `~` parameter or a built-in used as
   a value, a `proc(…)?` called unchecked.
 - **procs and calls**: a path missing its `return`, recursion, an expression statement
-  that is not a call or a send, unknown or repeated arguments, a named-only parameter
+  that is not a call, unknown or repeated arguments, a named-only parameter
   passed positionally, `sh` with `detached=true` and a `timeout`, `daemon.start(self)`,
   `wait=true` on the running service, a handle of the wrong type, a run-reading proc
   called from `on_start proc()` or `on_stop proc()`.
@@ -1467,8 +1470,8 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 28 or a `fifth_mon` token, an unresolved skill, `password nil`, a sandboxed service whose
 `work_dir` is not bound, a companion file for a plugin not
 installed, an `sh` command a std function covers, code after `return`, `break` or
-`fail(…)` that never runs (`code after fail(…) never runs`, once per block), a call or
-send whose value is never used, and an `as` that renames nothing.
+`fail(…)` that never runs (`code after fail(…) never runs`, once per block), a call whose
+value is never used, and an `as` that renames nothing.
 
 ---
 
@@ -1619,15 +1622,17 @@ import "service:interval"
 // Builds, then critiques, up to three times.
 task :: proc(run: core.Run) {
   for _ in 0..<3 {
-    built := builder <- `
+    built := builder(`
       Implement the next item in TODO.md, and send a Telegram message when done.
       Build and test as you go.
       `
+    )
     if built.error != nil { fail("builder: #{built.error.message}") }
-    critiqued := critic <- `
+    critiqued := critic(`
       Review the working tree against the task.
       Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
       `
+    )
     if critiqued.error != nil { fail("critic: #{critiqued.error.message}") }
     if fs.is_file("#{run.scratch_dir}/review.ok") { break }
   }

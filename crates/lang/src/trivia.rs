@@ -292,10 +292,6 @@ impl<'t> Tree<'t> {
                     self.expr(&mut arg.value);
                 }
             }
-            ExprKind::Send { agent, prompt } => {
-                self.expr(agent);
-                self.expr(prompt);
-            }
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Duration { .. }

@@ -6,15 +6,15 @@ builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 ask :: proc(a: codex.Agent) -> string {
-  r := a <- "go"
+  r := a("go")
   return r.cost // error: codex.Reply has no field "cost" // note: cost is a field of claude.Reply // hint: read it from a claude.Reply
 }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    b := builder <- "build it"
+    b := builder("build it")
     $ echo "#{b.cost} #{b.turns} #{b.session} #{ask(reviewer)}"
-    c := reviewer <- "review it"
+    c := reviewer("review it")
     // error-next: codex.Reply has no field "cost" // note: cost is a field of claude.Reply // hint: read it from a claude.Reply
     $ echo "#{c.turns} #{c.cost}"
   }

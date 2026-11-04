@@ -19,7 +19,7 @@ thinker :: agent(scribe.deep) -> string { tier large }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    r := thinker <- "think it over ✓"
+    r := thinker("think it over ✓")
     $ echo "#{r.value ?? ""}"
   }
 }

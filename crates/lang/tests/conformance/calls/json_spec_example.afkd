@@ -18,7 +18,7 @@ catalog :: service(manual) {
     ids, err := json.strings(page.stdout, "items[].id")
     if err != nil { fail("catalog: #{err.message}") }
     for id in ids {
-      reply := researcher <- "Fill catalog row #{id}."
+      reply := researcher("Fill catalog row #{id}.")
       if reply.error != nil { fail("researcher: #{reply.error.message}") }
     }
   }

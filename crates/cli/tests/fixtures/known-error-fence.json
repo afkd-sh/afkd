@@ -1,11 +1,11 @@
 {
   "shape": "steps",
-  "source": "reply := reviewer <- `\n  Review the diff — 差分を確認して, then say what to fix.\n  `\nif reply.error != nil {\n  fail(\"révision échouée : #{repyl.error}\")\n}\n",
+  "source": "reply := reviewer(`\n  Review the diff — 差分を確認して, then say what to fix.\n  `\n)\nif reply.error != nil {\n  fail(\"révision échouée : #{repyl.error}\")\n}\n",
   "message": "unknown name \"repyl\"",
-  "line": 5,
+  "line": 6,
   "col": 30,
-  "start": 150,
-  "end": 155,
+  "start": 149,
+  "end": 154,
   "hints": [
     "did you mean \"reply\" (daemon.afkd:1)?"
   ]

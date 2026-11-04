@@ -23,9 +23,9 @@ develop :: service(manual) {
     with sandbox(jail) {
       $ make
     }
-    planned := cold <- "plan the build — 日本語 ✓\nthen list the risks"
+    planned := cold("plan the build — 日本語 ✓\nthen list the risks")
     if planned.error != nil { fail(planned.error.message) }
-    reviewed := dotted <- "review it"
+    reviewed := dotted("review it")
     if reviewed.error != nil { fail(reviewed.error.message) }
   }
 }

@@ -2595,25 +2595,40 @@ impl<'s> Parser<'s> {
 
     fn expr(&mut self) -> PResult<Expr> {
         self.enter()?;
-        let expr = self.send();
+        let expr = self.binary(1).and_then(|expr| self.arrow(expr));
         self.leave();
         expr
     }
 
-    /// `agent <- prompt`, the loosest level; the prompt is a whole expression.
-    fn send(&mut self) -> PResult<Expr> {
-        let agent = self.binary(1)?;
-        if self.eat(&TokenKind::LArrow).is_none() {
+    /// `agent <- prompt` after `agent`: an agent is called with its prompt (§3.7), so the
+    /// arrow is reported with the call it means as its hint, and the whole stands as one
+    /// error. A part that runs over lines shows as `…`; a prompt that does not parse, as
+    /// `prompt`, beside its own error.
+    fn arrow(&mut self, agent: Expr) -> PResult<Expr> {
+        let Some(arrow) = self.eat(&TokenKind::LArrow) else {
             return Ok(agent);
-        }
-        let prompt = self.expr()?;
-        let span = Span::new(agent.span.start, prompt.span.end);
+        };
+        let prompt = self.expr();
+        let shown = |span: Span| {
+            let text = &self.src[span.start..span.end];
+            if text.contains('\n') {
+                "…"
+            } else {
+                text
+            }
+        };
+        let said = prompt
+            .as_ref()
+            .map_or("prompt", |prompt| shown(prompt.span));
+        let diag = Diagnostic::error(arrow, "unexpected `<-`").hint(format!(
+            "an agent is called with its prompt: {}({said})",
+            shown(agent.span)
+        ));
+        self.diags.push(diag);
+        let prompt = prompt?;
         Ok(Expr::new(
-            ExprKind::Send {
-                agent: Box::new(agent),
-                prompt: Box::new(prompt),
-            },
-            span,
+            ExprKind::Error,
+            Span::new(agent.span.start, prompt.span.end),
         ))
     }
 
@@ -3370,7 +3385,8 @@ fn starts_value(kind: &TokenKind) -> bool {
 }
 
 /// Whether `kind`, after `IDENT [ … ]`, continues a statement through that index: a
-/// call, field, further index, send or assignment.
+/// call, field, further index or assignment, or the `<-` written for a call, which is
+/// reported there.
 fn continues_statement(kind: &TokenKind) -> bool {
     matches!(
         kind,

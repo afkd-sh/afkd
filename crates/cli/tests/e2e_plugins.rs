@@ -175,7 +175,7 @@ fn hook_config(hook: &str) -> String {
         "import \"core\"; import \"vendor:claude\"\n\nimport \"@local/linear\"\n\n\
          coder :: agent(claude) {{}}\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
-         on_run proc(run: core.Run, issue: linear.Issue) {{\n    coder <- \"triage #{{issue.key}}\"\n  }}\n\n  \
+         on_run proc(run: core.Run, issue: linear.Issue) {{\n    coder(\"triage #{{issue.key}}\")\n  }}\n\n  \
          on_done proc(run: core.Run, issue: linear.Issue, outcome: core.Outcome) {{\n    {hook}\n  }}\n}}\n"
     )
 }
@@ -378,10 +378,11 @@ cards :: service(interval) {{
   on_run proc(run: core.Run) {{
     if sh("test ! -f ran.marker").error == nil {{
       $ touch ran.marker
-      r := reviewer <- ``
+      r := reviewer(``
         review the デプロイ notes
           - touched `src/{{a,b}}.rs`
         ``
+      )
       $ printf '%s|%s|%s|%s' #{{r.value ?? ""}} #{{r.verdict}} #{{r.score}} #{{len(r.tags)}} > reply.out
     }}
   }}
@@ -403,7 +404,7 @@ cards :: service(interval) {{
     let shown = format!("{out}{err}");
     assert_eq!(code, Some(1), "an undeclared reply field: {shown}");
     assert!(
-        shown.contains("daemon.afkd:23:")
+        shown.contains("daemon.afkd:24:")
             && shown.contains("echoer.Reply has no field \"verdikt\"")
             && shown.contains("did you mean \"verdict\"?"),
         "the read is refused where it is written, with the declared field as its hint:\n{shown}"

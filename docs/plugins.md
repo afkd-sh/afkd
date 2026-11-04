@@ -217,7 +217,7 @@ main = true
 
 A config that imports this plugin declares `reviewer :: agent(echoer)` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
-a parameter that takes such an agent, and `echoer.Reply`, what a send to one returns, whose
+a parameter that takes such an agent, and `echoer.Reply`, what a call to one returns, whose
 `words` field the `[[kind.reply]]` table above adds to `value`, `duration` and `error`. Each worker kind has its own pair: a second, non-main kind `deep` would be
 `agent(echoer.deep)`, with `echoer.Deep_Agent` and `echoer.Deep_Reply`. A proc that takes
 an `echoer.Agent` takes no claude or other kind's agent (lang-v2 §9.3).
@@ -860,8 +860,8 @@ slots make.
 ## The worker protocol
 
 A worker plugin is **one child per task**: afkd writes one request line to its stdin,
-reads one outcome envelope from its stdout, and closes. A send to your kind,
-`reply := reviewer <- prompt`, is one such task, and the envelope becomes `reply`.
+reads one outcome envelope from its stdout, and closes. A call to your kind's agent,
+`reply := reviewer(prompt)`, is one such task, and the envelope becomes `reply`.
 
 <!-- example: worker-transcript -->
 ```text
@@ -908,7 +908,7 @@ A `finished` envelope also carries the reply the config reads:
   `-> T` (lang-v2 §9.3).
 - `fields` is an object holding your [`[[kind.reply]]`](#the-tables) fields, each read as
   its declared type, spelled as `settings` are. A field you leave out reads as its type's
-  zero — `""`, `0`, `false`, `0s`, `[]`, `{}` — exactly as a failed send's fields do; one
+  zero — `""`, `0`, `false`, `0s`, `[]`, `{}` — exactly as a failed call's fields do; one
   of the wrong type is a malformed envelope; a member you did not declare is ignored.
 
 Both are read only beside `"outcome":"finished"`. The reply's other core fields are
@@ -968,7 +968,7 @@ nightly :: service(interval) {
   every    1h
 
   on_run proc(run: core.Run) {
-    review := reviewer <- "review the デプロイ notes"
+    review := reviewer("review the デプロイ notes")
     if review.error != nil {
       fail("the review did not finish: #{review.error.message}")
     }
@@ -1127,7 +1127,7 @@ code: hold a lock on a card while an agent works it, say. You declare it as a
 
 ```text
 with kanban.lock(card) {
-  builder <- "fix the card"
+  builder("fix the card")
 }
 ```
 

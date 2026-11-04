@@ -91,8 +91,8 @@ A **run** is one execution of a service's `on_run`. Each run gets its own scratc
 directory, its own `run.log`, and a `trace.jsonl` you can re-render later with
 `afkd trace`. Each time the trigger goes off, one run starts.
 
-A **step** is one node of the run: a `$` line (a shell command), an agent send
-(`reviewer <- "…"`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
+A **step** is one node of the run: a `$` line (a shell command), an agent call
+(`reviewer("…")`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
 a proc call, and the scopes — `with sandbox(…)`, `with git.worktree(…)` and
 `parallel { }`, each of whose branches is a node too — which wrap a block of other
 steps. Control flow (`if`, `for`, `break`) and `with env.vars(…)` open no node of
@@ -210,7 +210,7 @@ executes **steps** in a tree, some of which invoke an **agent** through a
 narrates every step; a **client** watches.
 
 Here is all of that in one config: a **service**, the **trigger** that runs it, the
-**proc** its **run** calls, and the **agent** that proc sends to:
+**proc** its **run** calls, and the **agent** that proc calls:
 
 ```conf
 import "core"
@@ -224,10 +224,11 @@ upgrader :: agent(claude) {
 
 bump :: proc() {
   with git.worktree("origin/main") {
-    got := upgrader <- `
+    got := upgrader(`
       Bump each dependency: read its
       migration guide, then migrate.
     `
+    )
     if got.error != nil { fail(got.error.message) }
     // no changes: the run ends here
     r := $ git commit -am deps

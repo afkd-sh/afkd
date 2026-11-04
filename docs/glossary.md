@@ -23,13 +23,13 @@ names the words a term replaced: they do not appear in new text or new code.
 | **copy** | One of a service's instances: `develop.0`, `develop.1`. | `develop+1` |
 | **proc** | A named, typed piece of code, called like a function: `lint_and_test()`. | workflow |
 | **package** | A directory of `.afkd` files, named after the directory and loaded by its path from the config root, `import "shared"`. The entry file's directory is package `main`. | namespace, include, fragment |
-| **step** | One node of the run tree: a call, a `$` line, a send, a scope, a branch. | — |
-| **result**, **reply** | The value of a command-like call (`sh`, `fs.*`, `daemon.*`) and of an agent send. A failed one is its `.error`, or the error itself, not `nil`, and never fails the run by itself. | — |
+| **step** | One node of the run tree: a call, an agent call, a `$` line, a scope, a branch. | — |
+| **result**, **reply** | The value of a command-like call (`sh`, `fs.*`, `daemon.*`) and of an agent call. A failed one is its `.error`, or the error itself, not `nil`, and never fails the run by itself. | — |
 | **scope**, **withable** | What `with` enters for one block (a worktree, a sandbox, an env overlay), and a call that returns one: `git.worktree(...)`, `sandbox(...)`, `env.vars(...)`. | the `in_*` steps |
 | **lane**, **capacity** | A queue, and how many runs it admits at once. | parallelism, width, "slots" for a lane's size |
 | **claim** | A tracker trigger taking one card, issue or merge request, handed to the kind's slots as a parameter. Also the verb: afkd *claims* an item. | thread |
 | **agent** | A named, pre-tuned AI worker with a deadline: `builder :: agent(claude) { … }`, its kind in the header (imported, `import "vendor:claude"`) and every setting flat in the block. Its type is its kind's, `claude.Agent`. | — |
-| **send** | Running an agent once with a prompt: `builder <- "…"`. | `run_agent` |
+| **agent call** | Running an agent once with a prompt, its one argument: `builder("…")`. | send, `<-`, `run_agent` |
 | **name** | A definition's identity. **Case-sensitive**: a reference matches the declared spelling exactly, and two names in one scope that differ only in case are an error. Every declared name is written in its case — `Ada_Case` types, `UPPER_SNAKE` constants, `lower_snake` everything else. Its identity is `pkg.name`, or plain `name` in `package main`, and that one spelling is also its run directory and worktree branch segment. | `ns::name` |
 | **seam** | An internal architectural boundary the core defines and vendors or front-ends plug into: the `Worker` trait, `Reporter`, `ServiceControl`, `LogSink`, `WallClock`/`FsWatch`. | — |
 | **daemon** | The headless supervisor process (`afkd [PATH]`) — a server, or a systemd unit. Also the std package code acts on it through, `import "core:daemon"`: `daemon.reload()`. | — |

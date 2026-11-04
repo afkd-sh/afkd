@@ -20,22 +20,22 @@ odd :: agent(claude) {
 }
 
 ask :: proc() {
-  groomer <- "groom the card" // warning: the claude.Reply that groomer <- … returns is never used // hint: check it, as in r := groomer <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = groomer <- …
+  groomer("groom the card") // warning: the claude.Reply that groomer(…) returns is never used // hint: check it, as in r := groomer(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = groomer(…)
 }
 
 nightly :: service(daily) {
   at [ "09:00" ]
   on_run proc(run: core.Run) {
     ask()
-    shared_bot <- "summarise" // warning: the claude.Reply that shared_bot <- … returns is never used // hint: check it, as in r := shared_bot <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = shared_bot <- …
-    quiet <- "summarise" // warning: the claude.Reply that quiet <- … returns is never used // hint: check it, as in r := quiet <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = quiet <- …
+    shared_bot("summarise") // warning: the claude.Reply that shared_bot(…) returns is never used // hint: check it, as in r := shared_bot(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = shared_bot(…)
+    quiet("summarise") // warning: the claude.Reply that quiet(…) returns is never used // hint: check it, as in r := quiet(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = quiet(…)
   }
 }
 
 chime :: service(hourly) {
   at [ ":15" ]
   on_run proc(run: core.Run) {
-    groomer <- "again" // warning: the claude.Reply that groomer <- … returns is never used // hint: check it, as in r := groomer <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = groomer <- …
+    groomer("again") // warning: the claude.Reply that groomer(…) returns is never used // hint: check it, as in r := groomer(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = groomer(…)
   }
 }
 
@@ -43,6 +43,6 @@ cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: core.Run, card: kanban.Card) {
     ask()
-    odd <- "x" // warning: the claude.Reply that odd <- … returns is never used // hint: check it, as in r := odd <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = odd <- …
+    odd("x") // warning: the claude.Reply that odd(…) returns is never used // hint: check it, as in r := odd(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = odd(…)
   }
 }

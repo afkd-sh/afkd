@@ -1062,7 +1062,6 @@ impl<'p> Resolver<'p, '_> {
                 self.env_get(cx, args)
             }
             ExprKind::Call { .. } => self.not_load_time(cx, span, "a call"),
-            ExprKind::Send { .. } => self.not_load_time(cx, span, "an agent send"),
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
             // The checker reports a type where a value goes.
             ExprKind::Type(_) | ExprKind::Error => None,

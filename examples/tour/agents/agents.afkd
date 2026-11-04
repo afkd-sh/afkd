@@ -1,4 +1,4 @@
-// agents/agents.afkd - named, pre-tuned workers that code sends a prompt to with `<-`.
+// agents/agents.afkd - named, pre-tuned workers that code calls with a prompt.
 //
 // This directory is its own package, `agents`, named after it: every `.afkd` file in
 // it belongs to it, and `daemon.afkd` loads it with `import "agents"`. Other files reach
@@ -35,7 +35,7 @@ coder :: agent(claude) {
 }
 
 // The same worker for a strict read-only review. There are no call-site overrides:
-// a different setting for one send is a second agent.
+// a different setting for one call is a second agent.
 reviewer :: agent(claude) {
   timeout 20m
   model   "opus"

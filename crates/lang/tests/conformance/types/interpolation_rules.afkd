@@ -12,13 +12,14 @@ notify :: proc(repos: list[string], ports: map[int], attempt: int, reason: strin
   // error-next: cannot interpolate a list[string] // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
   $ echo #{repos}
   r := sh("cargo test")
-  builder <- "summarise #{r} and #{ports}" // warning: the claude.Reply that builder <- … returns is never used // hint: check it, as in r := builder <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = builder <- … // error: cannot interpolate a core.Process_Result // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value // error: cannot interpolate a map[int] // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
-  // warning-next: the claude.Reply that builder <- … returns is never used // hint: check it, as in r := builder <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = builder <- …
-  builder <- `
+  builder("summarise #{r} and #{ports}") // warning: the claude.Reply that builder(…) returns is never used // hint: check it, as in r := builder(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = builder(…) // error: cannot interpolate a core.Process_Result // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value // error: cannot interpolate a map[int] // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
+  // warning-next: the claude.Reply that builder(…) returns is never used // hint: check it, as in r := builder(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = builder(…)
+  builder(`
     Implement task.md, try #{attempt + 1}.
     // error-next: cannot interpolate a list[string] // hint: takes a string, int, float, duration, bool, time.Time or enum value
     日本語のメモ: #{repos} is not text.
     `
+  )
   label := "#{reason}"
   count := "#{attempt}"
   since := "#{r.duration}"

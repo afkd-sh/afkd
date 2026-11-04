@@ -1,7 +1,7 @@
 // case: fail
 // spec: 8.1
 // An agent is a value of its own type: a list holds one, and a parameter of a proc type
-// does not take one, since a send is not a call.
+// does not take one, since an agent is called with a prompt and returns a reply.
 import "core"; import "service:manual"; import "vendor:claude"
 
 reviewer :: agent(claude) { model "opus" }

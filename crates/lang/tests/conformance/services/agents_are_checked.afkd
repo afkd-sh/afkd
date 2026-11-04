@@ -32,16 +32,16 @@ main_worker :: agent(kanban) { // error: plugin kanban marks no main agent kind 
 }
 
 use_fast :: proc(a: kanban.Fast_Agent) -> string {
-  r := a <- "go"
+  r := a("go")
   return r.value ?? ""
 }
 
 use_slow :: proc(a: kanban.Fast_Agent) {
-  a <- "go" // warning: the kanban.Fast_Reply that a <- … returns is never used // hint: check it, as in r := a <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = a <- …
+  a("go") // warning: the kanban.Fast_Reply that a(…) returns is never used // hint: check it, as in r := a(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = a(…)
 }
 
 ask :: proc() {
-  sessioned <- "summarise the card" // warning: the claude.Reply that sessioned <- … returns is never used // hint: check it, as in r := sessioned <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = sessioned <- …
+  sessioned("summarise the card") // warning: the claude.Reply that sessioned(…) returns is never used // hint: check it, as in r := sessioned(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sessioned(…)
 }
 
 note :: proc(run: core.Run) {

@@ -1,0 +1,17 @@
+// case: fail
+// spec: 3.7, 9.5
+// Only an agent or a session is called with a prompt: not a session that may be nil, not
+// a string.
+import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+
+coder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    maybe: claude.Session? = nil
+    _ = maybe("plan") // error: cannot call maybe, a claude.Session?, which may be nil // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
+    notes := "notes"
+    _ = notes("plan") // error: local "notes" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: notes
+  }
+}

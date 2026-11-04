@@ -849,7 +849,7 @@ name = "lock"
                 kind("fast", "worker", "[[kind.reply]]\nname = \"ok\"\ntype = \"bool\"\n"),
                 kanban,
                 Provider,
-                no("declares reply field `ok` on kind `fast`, which no reply has: a failed send \
+                no("declares reply field `ok` on kind `fast`, which no reply has: a failed call \
                     is its error, nil when it worked"),
             ),
             // Slots start `on_` and run `"pre"` or `"post"` the run, or are `on_run`.

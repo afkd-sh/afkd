@@ -53,13 +53,13 @@ read :: proc(text: string) -> int {
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    reply := auditor <- ASK
+    reply := auditor(ASK)
     if reply.value != nil {
       for f in reply.value {
         $ echo "#{f.file} #{f.severity} #{f.reason}"
       }
     }
-    counted := counter <- ASK
+    counted := counter(ASK)
     $ echo "#{len(counted.value ?? {})} #{read("[]")}"
   }
 }

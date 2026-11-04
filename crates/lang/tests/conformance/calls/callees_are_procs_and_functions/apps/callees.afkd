@@ -7,10 +7,10 @@ heavy :: queue { capacity 1 }
 calls :: proc() {
   text := fs.reed_file("plan.md") // error: std namespace fs has no member "reed_file" // hint: did you mean "read_file"?
   git.fecth("origin", "master") // error: std namespace git has no member "fecth" // hint: did you mean "fetch"?
-  critic("review the plan") // error: agent "critic" is sent to, not called // hint: send it a prompt: critic <- prompt
-  LIMIT() // error: constant "LIMIT" is not callable // note: only procs, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: LIMIT
-  heavy() // error: queue "heavy" is not callable // note: only procs, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: heavy
+  _ = critic("review the plan — 査読")
+  LIMIT() // error: constant "LIMIT" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: LIMIT
+  heavy() // error: queue "heavy" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: heavy
   n := 1
-  n() // error: local "n" is not callable // note: only procs, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: n
+  n() // error: local "n" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: n
   ok := retry("cargo test")
 }

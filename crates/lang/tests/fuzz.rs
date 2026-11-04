@@ -707,7 +707,7 @@ enum Step {
     Shell(Form),
     /// `v := p(…)`, of an earlier proc, its arguments from the forms.
     Call(Index, Vec<Form>),
-    /// `_ = coder <- e`.
+    /// `_ = coder(e)`.
     Ask(Form),
 }
 
@@ -1054,7 +1054,7 @@ impl<'a> Writer<'a> {
             }
             Step::Ask(prompt) if self.program.agent => {
                 let prompt = self.expr(prompt, Ty::Text);
-                self.line(depth, &format!("_ = {AGENT} <- {prompt}"));
+                self.line(depth, &format!("_ = {AGENT}({prompt})"));
             }
             Step::Ask(prompt) => self.step(&Step::Shell(prompt.clone()), depth),
         }

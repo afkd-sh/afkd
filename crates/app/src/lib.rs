@@ -2211,7 +2211,7 @@ mod tests {
               every    1s
               work_dir "/repo"
               on_run proc(run: core.Run) {
-                bot <- "x"
+                bot("x")
               }
             }
             "#,
@@ -2261,7 +2261,7 @@ s :: service(interval) {
   every    1s
   work_dir "/repo"
   on_run proc(run: core.Run) {
-    agents.bot <- "x"
+    agents.bot("x")
   }
 }
 "#,
@@ -2751,7 +2751,7 @@ bosse :: service(interval) {
 s :: service(interval) {
   every 1m
   on_run proc(run: core.Run) {
-    agents.coder <- "x"
+    agents.coder("x")
   }
 }
 "#,
@@ -3308,7 +3308,7 @@ coder :: agent(claude) {
                 "import \"core\"; import \"service:interval\"; import \"vendor:{vendor}\"\n\n\
                  coder :: agent({vendor}) {{ {settings} }}\n\n\
                  tick :: service(interval) {{\n  every 1s\n  on_run proc(run: core.Run) {{\n    \
-                 coder <- \"hi\"\n  }}\n}}\n"
+                 coder(\"hi\")\n  }}\n}}\n"
             )
         };
         let two_on_one = format!(
@@ -3434,7 +3434,7 @@ coder :: agent(claude) {
               every    1s
               work_dir "{}"
               on_run proc(run: core.Run) {{
-                a <- "x"
+                a("x")
               }}
             }}
             "#,
@@ -3467,7 +3467,7 @@ coder :: agent(claude) {
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
              \x20 on_run proc(run: core.Run) {{\n\
-             \x20   bot <- \"x\"\n\
+             \x20   bot(\"x\")\n\
              \x20 }}\n\
              }}\n",
             work_dir.display()
@@ -3595,7 +3595,7 @@ coder :: agent(claude) {
               every    1s
               work_dir "{}"
               on_run proc(run: core.Run) {{
-                a <- "x"
+                a("x")
               }}
             }}
             "#,
@@ -4699,9 +4699,9 @@ role = "worker"
              nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
              on_run proc(run: core.Run) {{\n    \
              chat := claude.session_open(groomer)\n    \
-             _ = chat <- \"groom the board — 日本\"\n    \
+             _ = chat(\"groom the board — 日本\")\n    \
              keyed := claude.session_open((groomer), \"nightly «board»\")\n    \
-             _ = keyed <- \"again\\nover two lines\"\n  }}\n}}\n",
+             _ = keyed(\"again\\nover two lines\")\n  }}\n}}\n",
             testconfig::kind_imports("daily")
         );
         let (_dir, entry) = write_tree(&[("daemon.afkd", src)]);

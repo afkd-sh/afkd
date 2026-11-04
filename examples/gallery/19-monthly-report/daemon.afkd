@@ -15,7 +15,7 @@ import "core"
 import "service:monthly"
 import "vendor:claude"
 
-// The agent the services below send to. Minimal, so this file validates on its own.
+// The agent the services below call. Minimal, so this file validates on its own.
 reporter :: agent(claude) {
   model  "opus"
   effort high
@@ -30,7 +30,7 @@ monthly_report :: service(monthly) {
   work_dir "/path/to/repo"
 
   on_run proc(run: core.Run) {
-    reply := reporter <- "Summarize last month's activity into a report."
+    reply := reporter("Summarize last month's activity into a report.")
     if reply.error != nil { fail("reporter: #{reply.error.message}") }
   }
 }
@@ -44,7 +44,7 @@ month_end_reconcile :: service(monthly) {
   work_dir "/path/to/repo"
 
   on_run proc(run: core.Run) {
-    reply := reporter <- "Reconcile the month's ledger and flag anything unbalanced."
+    reply := reporter("Reconcile the month's ledger and flag anything unbalanced.")
     if reply.error != nil { fail("reporter: #{reply.error.message}") }
   }
 }
@@ -60,7 +60,7 @@ business_day_kickoff :: service(monthly) {
   work_dir "/path/to/repo"
 
   on_run proc(run: core.Run) {
-    reply := reporter <- "Draft the month's plan from last month's open items."
+    reply := reporter("Draft the month's plan from last month's open items.")
     if reply.error != nil { fail("reporter: #{reply.error.message}") }
   }
 }

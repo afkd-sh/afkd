@@ -12,6 +12,6 @@ careful :: agent(claude) {
 
 deploy :: service(manual) {
   on_run proc(run: core.Run) {
-    _ = careful <- "デプロイを確認 — check the deploy ✓"
+    _ = careful("デプロイを確認 — check the deploy ✓")
   }
 }

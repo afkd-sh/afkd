@@ -7,14 +7,15 @@ writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier large }
 
 draft :: proc(a: scribe.Agent, task: string) -> scribe.Reply {
-  return a <- `
+  return a(`
     Draft the release notes — リリースノート.
     #{task}
     `
+  )
 }
 
 ponder :: proc(a: scribe.Deep_Agent) -> bool {
-  r: scribe.Deep_Reply = a <- "think it over ✓"
+  r: scribe.Deep_Reply = a("think it over ✓")
   return r.error == nil
 }
 

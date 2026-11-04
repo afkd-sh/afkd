@@ -32,7 +32,7 @@ Three kinds of example live here:
   `skills "@examples/web_ui/board-tour"` once the plugin is installed.
 
 **Every example reads define-before-use:** a name is declared above the first line that
-uses it, so reading a file top to bottom you never meet a `<-` send, a proc call, a
+uses it, so reading a file top to bottom you never meet an agent call, a proc call, a
 `sandbox` or a `queue` naming something you have not been shown yet. The order inside a
 file is `import` first, then constants, then `sandbox`, `queue`, `agent`,
 `proc` and `service` definitions — and where one service drives another by name, the

@@ -19,7 +19,7 @@ catalog :: service(manual) {
     if err != nil { fail("catalog: #{err.path}: #{err.message}") }
     for row in rows ?? [ ] {
       if row.level == .high {
-        reply := researcher <- "Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats."
+        reply := researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.")
         if reply.error != nil { fail("researcher: #{reply.error.message}") }
       }
     }

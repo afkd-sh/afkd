@@ -1,6 +1,6 @@
 // case: check
 // spec: 5.11, 9.4
-// Under a claiming trigger only, an agent a schema slot sends to is clean (§9.4).
+// Under a claiming trigger only, an agent a schema slot calls is clean (§9.4).
 import "core"; import "service:daily"; import "vendor:claude"
 import "@test/kanban"
 
@@ -16,7 +16,7 @@ Target :: schema {
 staging :: Target {
   host "staging.example.com"
   on_done proc() {
-    _ = groomer <- "groom the deploy of #{staging.host} — 日本"
+    _ = groomer("groom the deploy of #{staging.host} — 日本")
   }
 }
 

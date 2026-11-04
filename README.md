@@ -8,8 +8,8 @@
 
 afkd is a daemon that supervises AI agents — systemd for AI agents — and it is
 programmed in the afkd language, a hybrid scripting language: one language for
-scripts you run now, services the daemon runs on a schedule, agents you send
-prompts to, and the shell lines between them. You describe a job once — when it
+scripts you run now, services the daemon runs on a schedule, agents you call
+with a prompt, and the shell lines between them. You describe a job once — when it
 runs, what it does, and which agent does it — and afkd runs it while you are
 away from keyboard: on a clock, on a file change, on an inbound webhook, or on a
 card landing in a tracker's list. Every command it runs on your behalf goes
@@ -24,7 +24,7 @@ Claude Code and Codex.
 ## What afkd is
 
 The unit is a **service**: a trigger, the code it runs and the agents that code
-sends to, in one block. The trigger says when to run, the code says what to do
+calls, in one block. The trigger says when to run, the code says what to do
 step by step, and the agent says who does the thinking. A running daemon holds
 every service the config declares, schedules them, and runs each one on its own
 trigger; a **run** is one execution, from the first step to the last.
@@ -59,7 +59,7 @@ whose `daemon.afkd` is a whole config you can run as it stands.
 
 ## What a config looks like
 
-An agent definition, a proc that sends to it, and a service that calls the proc. Every
+An agent definition, a proc that calls it, and a service that calls the proc. Every
 Monday at 06:00 the service hands a fresh worktree to an agent that bumps each
 dependency — reading its migration guide and migrating the code — then re-runs the
 tests and opens a pull request once they pass; a week with nothing to bump ends quietly:
@@ -76,10 +76,11 @@ upgrader :: agent(claude) {
 
 bump :: proc() {
   with git.worktree("origin/main") {
-    got := upgrader <- `
+    got := upgrader(`
       Bump each dependency: read its
       migration guide, then migrate.
     `
+    )
     if got.error != nil { fail(got.error.message) }
     // no changes: the run ends here
     r := $ git commit -am deps
@@ -108,7 +109,7 @@ weekly_bump :: service(daily) {
 
 You need Linux, a Rust toolchain (`cargo`), and `git`. Everything else is
 per-feature rather than up front: the `claude` CLI only when a service actually
-sends to a Claude agent, Bubblewrap (`bwrap`) only when code runs under a
+calls a Claude agent, Bubblewrap (`bwrap`) only when code runs under a
 `sandbox`. `afkd doctor` reports which of them *your* config wants.
 
 ```sh

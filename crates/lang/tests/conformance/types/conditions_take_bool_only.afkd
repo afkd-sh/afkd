@@ -6,9 +6,10 @@ critic :: agent(claude) { model "opus" }
 
 check :: proc(name: string, xs: list[string]) {
   if sh("cargo test") { return } // error: a condition is a bool, found core.Process_Result // hint: test whether it failed: sh("cargo test").error != nil
-  reply := critic <- `
+  reply := critic(`
     Is this diff safe to ship? Answer yes or no.
     `
+  )
   if reply { return } // error: a condition is a bool, found claude.Reply // hint: test whether it failed: reply.error != nil
   if name { return } // error: a condition is a bool, found string // hint: compare it: name != ""
   if len(xs) { return } // error: a condition is a bool, found int // hint: compare it: len(xs) > 0

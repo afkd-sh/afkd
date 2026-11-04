@@ -2168,10 +2168,6 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_expr(w, &arg.value, pos);
                 }
             }
-            ExprKind::Send { agent, prompt } => {
-                self.walk_expr(w, agent, VALUE);
-                self.walk_expr(w, prompt, VALUE);
-            }
         }
     }
 
@@ -3194,7 +3190,6 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
         | ExprKind::SelfRef
         | ExprKind::EnumValue(_)
         | ExprKind::Call { .. }
-        | ExprKind::Send { .. }
         | ExprKind::Shell(_)
         | ExprKind::Type(_)
         | ExprKind::Error => {}

@@ -1,7 +1,7 @@
 // case: fail
 // spec: 3.7, 9.4
 // A script claims nothing, so an agent its main reaches, through a proc or a local proc,
-// takes no per_claim. An agent nothing sends to, or a shared one, stays clean.
+// takes no per_claim. An agent nothing calls, or a shared one, stays clean.
 import "vendor:claude"; import "vendor:codex"
 
 reviewer :: agent(claude) {
@@ -21,16 +21,16 @@ idle :: agent(claude) {
 }
 
 ask :: proc(diff: string) {
-  _ = reviewer <- "review this diff ✓\n#{diff}"
+  _ = reviewer("review this diff ✓\n#{diff}")
 }
 
 grade :: proc(text: string) {
-  _ = notes <- "note: #{text}"
+  _ = notes("note: #{text}")
 }
 
 main :: proc(args: list[string]) {
   check :: proc(path: string) {
-    _ = checker <- "check «#{path}» for 日本語 typos"
+    _ = checker("check «#{path}» for 日本語 typos")
   }
   for arg in args {
     ask(arg)

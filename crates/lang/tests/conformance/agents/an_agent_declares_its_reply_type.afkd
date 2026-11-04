@@ -3,7 +3,7 @@
 // An agent declares the type of its reply after its kind, with the arrow a proc returns
 // with: text, a number, a bool, an enum, a struct, a list, a map or an optional of them,
 // nested to any depth, recursive structs included. Without the arrow, and with
-// `-> string`, the reply is text. A send through a local or a loop variable, and a send
+// `-> string`, the reply is text. A call through a local or a loop variable, and a call
 // on a session opened on a typed agent, replies with the agent's type.
 import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
 
@@ -29,26 +29,26 @@ deep :: agent(claude) -> map[list[Bad_File?]]
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    label: string = (plain <- "hi ✓").value ?? ""
-    same: string = (writer <- "hi").value ?? ""
-    n: int = (count <- "how many?").value ?? 0
-    x: float = (ratio <- "what share?").value ?? 0.5
-    ok: bool = (yes <- "safe to ship?").value ?? false
-    l: Level = (grader <- "how bad?").value ?? .low
-    first := (one <- "the worst one").value
-    found := finder <- "find all invalid files in the dir — 日本"
+    label: string = plain("hi ✓").value ?? ""
+    same: string = writer("hi").value ?? ""
+    n: int = count("how many?").value ?? 0
+    x: float = ratio("what share?").value ?? 0.5
+    ok: bool = yes("safe to ship?").value ?? false
+    l: Level = grader("how bad?").value ?? .low
+    first := one("the worst one").value
+    found := finder("find all invalid files in the dir — 日本")
     files: list[Bad_File] = found.value ?? []
-    m: map[int] = (counts <- "count them").value ?? {}
-    t := (mapper <- "the tree").value
-    d := (deep <- "group them").value ?? {}
+    m: map[int] = counts("count them").value ?? {}
+    t := mapper("the tree").value
+    d := deep("group them").value ?? {}
     $ echo "#{label} #{same} #{n} #{x} #{ok} #{l} #{len(files)} #{len(m)} #{len(d)} #{first == nil} #{t == nil}"
-    rep := reporter <- "report"
+    rep := reporter("report")
     if rep.value != nil {
       $ echo "#{rep.value.note ?? ""} #{len(rep.value.files)}"
     }
     a := finder
     for each in [ finder, a ] {
-      r := each <- "again"
+      r := each("again")
       if r.value != nil {
         for bad in r.value {
           $ echo "#{bad.path} #{bad.reason} #{bad.level} #{bad.lines["日本"] ?? 0}"
@@ -56,10 +56,10 @@ site :: service(manual) {
       }
     }
     chat := claude.session_open(finder, "files")
-    turn := chat <- "and now?"
+    turn := chat("and now?")
     more: list[Bad_File] = turn.value ?? []
     tally := codex.session_open(count)
-    total: int = (tally <- "and now?").value ?? 0
+    total: int = tally("and now?").value ?? 0
     $ echo "#{len(more)} #{total}"
   }
 }

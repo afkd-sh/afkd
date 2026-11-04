@@ -33,13 +33,13 @@ fetched_too :: proc() -> bool {
 }
 
 asked :: proc(fast: kanban.Fast_Agent) {
-  w := writer <- "summarise the diff ✓"
+  w := writer("summarise the diff ✓")
   if w.ok { return } // error: claude.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test w.error != nil, or w.error == nil for a success
-  c := reviewer <- "review it"
+  c := reviewer("review it")
   if c.ok { return } // error: codex.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test c.error != nil, or c.error == nil for a success
-  k := fast <- "triage — トリアージ"
+  k := fast("triage — トリアージ")
   if k.ok { return } // error: kanban.Fast_Reply has no field "ok" // hint: a failure is its error, nil when it worked: test k.error != nil, or k.error == nil for a success
-  if (writer <- "again").ok { return } // error: claude.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test (writer <- "again").error != nil, or (writer <- "again").error == nil for a success
+  if writer("again").ok { return } // error: claude.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test writer("again").error != nil, or writer("again").error == nil for a success
   if k.error != nil { fail(k.error.message) }
 }
 

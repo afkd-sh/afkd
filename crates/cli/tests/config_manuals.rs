@@ -1924,7 +1924,7 @@ fn found_in_repo(kept: fn(&afkd_lang::Diagnostic) -> bool) -> Vec<String> {
     found
 }
 
-/// Whether `line` reads a field `text` off a value, `r.text` or `(a <- p).text`, and not
+/// Whether `line` reads a field `text` off a value, `r.text` or `a(p).text`, and not
 /// a method's call, `out.text()`, or a longer name, `r.texts`.
 fn reads_text(line: &str) -> bool {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -1979,7 +1979,7 @@ fn no_manual_reads_a_reply_s_text() {
     // The scan itself: a field read is one, a method's call and a longer name are not.
     for (line, reads) in [
         ("$ echo #{r.text} > review.md", true),
-        ("return (critic <- \"go\").text", true),
+        ("return critic(\"go\").text", true),
         ("if reply.text == \"yes\" {", true),
         ("let text = out.text();", false),
         ("x := r.texts", false),
@@ -2515,11 +2515,12 @@ heavy :: queue { capacity 2 }
 
 ship_task :: proc(run: core.Run) {
   with sandbox(repo_only) {
-    scribe <- `
+    scribe(`
       Prose, never config: do not send to nightwatch or enter
       sandbox(scratch_only) here, though both are declared below.
       Wide, and unicode: 世界 ✓. Write to #{run.scratch_dir}/plan.md.
       `
+    )
   }
   // The shell's words spell a later name; the interpolation is a use.
   $ cp nightwatch.log #{REPO}/媒体/
@@ -2575,11 +2576,11 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
 
     assert_eq!(
         found.violations,
-        [(51, "api_server".to_owned(), 58)],
+        [(52, "api_server".to_owned(), 59)],
         "exactly one violation, named with both line numbers: `daemon.restart(api_server)` \
-         at :51 against `api_server ::` at :58. Anything else means the comment on :1-2, the \
-         prompt on :31-33, the `$` line on :37, the map key on :10, the struct field on :13 or \
-         the named argument on :54 leaked into the scan."
+         at :52 against `api_server ::` at :59. Anything else means the comment on :1-2, the \
+         prompt on :31-34, the `$` line on :38, the map key on :10, the struct field on :13 or \
+         the named argument on :55 leaked into the scan."
     );
     // REPO ×3 (the sandbox list, the `$` line's `#{REPO}`, the struct literal), Target,
     // scribe, repo_only ×2, heavy, ship_task and api_server: ten uses, and none of the
@@ -2649,15 +2650,15 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // use of each framed kind, a backtick prompt and a comment and a `$` line that name
     // other things (which the scanner must not read as code), unicode in the text, a
     // qualified name (defined by its own package), and a repeat of a name already framed.
-    let partial = "reviewer <- `\n  Review the diff — 差分を確認して.\n  Then enter \
-                   sandbox(nothing): this is prose.\n  `\n\
+    let partial = "reviewer(`\n  Review the diff — 差分を確認して.\n  Then enter \
+                   sandbox(nothing): this is prose.\n  `\n)\n\
                    // daemon.run(ghost) in a comment frames nothing\n\
                    with sandbox(repo_only) {\n  $ cargo test -- sandbox(nothing)\n}\n\
                    daemon.set_capacity(heavy, 1)\n\
                    daemon.run(cleanup_pass)\n\
                    daemon.stop(self)\n\
                    daemon.run(shared.nightly)\n\
-                   reply := reviewer <- \"again, #{run.id}\"\n\
+                   reply := reviewer(\"again, #{run.id}\")\n\
                    if reply.error != nil { fail(\"no review\") }\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
@@ -2678,10 +2679,10 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
         ],
         "{text}"
     );
-    // A send to a parameter, a local or a loop variable frames nothing: the fence already
+    // A call of a parameter, a local or a loop variable frames nothing: the fence already
     // has that agent, and a second one of the same name would clash with it.
-    let bound = "ask :: proc(a: claude.Agent, prompt: string) -> string {\n  r := a <- prompt\n  \
-                 for b in [ a ] {\n    b <- r.value ?? \"\"\n  }\n  return r.value ?? \"\"\n}\n";
+    let bound = "ask :: proc(a: claude.Agent, prompt: string) -> string {\n  r := a(prompt)\n  \
+                 for b in [ a ] {\n    b(r.value ?? \"\")\n  }\n  return r.value ?? \"\"\n}\n";
     assert_eq!(frame_definitions(bound), "");
 
     // The qualified name is not framed, so this half validates without it.
@@ -2695,8 +2696,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
 
     // The same kind of reference inside a complete fence gets nothing — the fence stands
     // alone.
-    let complete =
-        "doc :: service(manual) {\n  on_run proc(run: core.Run) {\n    ghost <- \"p\"\n  \
+    let complete = "doc :: service(manual) {\n  on_run proc(run: core.Run) {\n    ghost(\"p\")\n  \
                     }\n}\n";
     let text = wrapped(Shape::Complete, complete);
     assert_eq!(
@@ -2869,7 +2869,7 @@ fn the_fence_scanner_refuses_every_malformed_page() {
         "\n<FENCE>",
         "```text\nname :: queue { capacity <n> }\n```\n<FENCE>",
         "<!-- validate: steps -->\n<FENCE>",
-        "```afkd fragment\ncoder <- TASK\n```\n<FENCE>",
+        "```afkd fragment\ncoder(TASK)\n```\n<FENCE>",
         "",
     ] {
         let page = format!(
@@ -3008,7 +3008,7 @@ fn an_afkd_fence_is_extracted_like_a_conf_fence() {
     );
 }
 
-/// A page with an `afkd fragment` between two validated fences: the fragment is a send
+/// A page with an `afkd fragment` between two validated fences: the fragment is a call
 /// with no agent or service around it, which `afkd validate` would reject on its own.
 const FRAGMENT_PAGE: &str = r#"# Agents
 
@@ -3018,12 +3018,13 @@ coder :: agent(claude) {
 }
 ```
 
-A send is a statement in a slot:
+A call is a statement in a slot:
 
 ```afkd fragment
-coder <- `
+coder(`
   Implement task.md — keep it small, ünïcode and all.
   `
+)
 ```
 
 ```afkd
@@ -3044,12 +3045,14 @@ fn an_afkd_fragment_fence_is_not_validated() {
             .collect::<Vec<_>>(),
         [
             (3, "coder :: agent(claude) {"),
-            (17, "TASK :: \"Implement task.md\"")
+            (18, "TASK :: \"Implement task.md\"")
         ]
     );
     assert!(
-        snippets.iter().all(|(_, body, ..)| !body.contains("<-")),
-        "the fragment's send was extracted: {snippets:?}"
+        snippets
+            .iter()
+            .all(|(_, body, ..)| !body.contains("ünïcode")),
+        "the fragment's call was extracted: {snippets:?}"
     );
 }
 
@@ -3194,16 +3197,18 @@ fn an_each_fence_is_checked_one_alternative_at_a_time() {
 const FRAGMENTS_PAGE: &str = r#"# Fragments
 
 ```afkd fragment
-reply := reviewer <- `
+reply := reviewer(`
   差分を確認して ✓
   `
+)
 if reply.error != nil{ fail("échec") }
 ```
 
 ```afkd fragment
-coder <- `
+coder(`
   Implement task.md — keep it small, ünïcode and all.
   `
+)
 ```
 
 ```afkd fragment
@@ -3224,18 +3229,18 @@ fn a_fragment_fence_is_formatted_in_the_first_frame_that_parses() {
     };
     assert!(
         statements.message.starts_with("fragments.md:3: ")
-            && statements.message.contains("reply := reviewer <- `"),
+            && statements.message.contains("reply := reviewer(`"),
         "{}",
         statements.message
     );
     let rewrite = statements.rewrite.as_ref().expect("a rewrite fixes it");
-    assert_eq!((rewrite.first, rewrite.lines), (4, 4));
+    assert_eq!((rewrite.first, rewrite.lines), (4, 5));
     assert_eq!(
         rewrite.text,
-        "reply := reviewer <- `\n  差分を確認して ✓\n  `\nif reply.error != nil { fail(\"échec\") }\n"
+        "reply := reviewer(`\n  差分を確認して ✓\n  `\n)\nif reply.error != nil { fail(\"échec\") }\n"
     );
     assert!(
-        unparsed.message.starts_with("fragments.md:20: ")
+        unparsed.message.starts_with("fragments.md:22: ")
             && unparsed.message.contains("not in `UNFORMATTED_FRAGMENTS`"),
         "{}",
         unparsed.message
@@ -3252,7 +3257,7 @@ fn a_fragment_fence_is_formatted_in_the_first_frame_that_parses() {
     assert_eq!(messages.len(), 2, "{messages:#?}");
     assert!(messages[0].starts_with("fragments.md:3: "), "{messages:#?}");
     assert!(
-        messages[1].starts_with("fragments.md:16: ")
+        messages[1].starts_with("fragments.md:18: ")
             && messages[1].contains("in the `complete` frame — drop it from the list"),
         "{messages:#?}"
     );
@@ -3646,7 +3651,7 @@ fn shrinking_phrases(doc: &str) -> Vec<(usize, &'static str)> {
 
 #[test]
 fn no_page_calls_the_language_a_config_language() {
-    // The language runs one-off scripts, scheduled services, agent sends and shell lines,
+    // The language runs one-off scripts, scheduled services, agent calls and shell lines,
     // with types, procs and packages: it is a hybrid scripting language, and every page a
     // reader (or a model) is handed says so rather than selling it as a small config format.
     let mut offenders = Vec::new();
@@ -4913,7 +4918,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
         "import \"core\"\nimport \"service:interval\"\nimport \"vendor:claude\"\n\n\
          reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run proc(run: core.Run) {\n    reviewer <- \"review\"\n  }\n}\n",
+         on_run proc(run: core.Run) {\n    reviewer(\"review\")\n  }\n}\n",
     );
     let empty_path = tempfile::TempDir::new().expect("tempdir");
     let out = run_subcommand_with_env(

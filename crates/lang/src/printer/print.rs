@@ -920,9 +920,6 @@ impl<'s> Printer<'s> {
                     comma_group("(", ")", "()", args, false),
                 ])
             }
-            ExprKind::Send { agent, prompt } => {
-                Doc::Concat(vec![self.expr(agent), Doc::text(" <- "), self.expr(prompt)])
-            }
             ExprKind::Type(ty) => Doc::text(self.ty(ty)),
         }
     }

@@ -15,14 +15,14 @@ count :: proc(files: list[Bad_File]) -> int {
 }
 
 first_path :: proc() -> string {
-  reply := finder <- "find all invalid files in the dir"
+  reply := finder("find all invalid files in the dir")
   if reply.value == nil { return "" }
   return reply.value[0].path
 }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    reply := finder <- "find all invalid files in the dir — 日本"
+    reply := finder("find all invalid files in the dir — 日本")
     if reply.error != nil { fail("finder: #{reply.error.message}") }
     if reply.value != nil {
       for bad in reply.value {
@@ -38,7 +38,7 @@ site :: service(manual) {
       $ echo "#{reply.value[1].path}"
     }
     files := reply.value ?? []
-    one := worst <- "the worst one"
+    one := worst("the worst one")
     if one.value != nil {
       $ echo "#{one.value.path} #{one.value.reason}"
     }

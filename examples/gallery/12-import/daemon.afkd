@@ -7,7 +7,7 @@
 // `shared.<name>`. Reach for it to define an agent (or a proc, or a sandbox) once and
 // use it from every file that needs it.
 //
-// Here the `reviewer` agent lives in `shared/agents.afkd` and is sent to below as
+// Here the `reviewer` agent lives in `shared/agents.afkd` and is called below as
 // `shared.reviewer`. A deeper directory is imported by its whole path,
 // `import "clients/acme"`, and named by its last segment, `acme`.
 
@@ -21,7 +21,7 @@ nightly_review :: service(daily) {
   work_dir "/path/to/repo"
 
   on_run proc(run: core.Run) {
-    reply := shared.reviewer <- "Review yesterday's merged commits and flag anything risky."
+    reply := shared.reviewer("Review yesterday's merged commits and flag anything risky.")
     if reply.error != nil { fail("reviewer: #{reply.error.message}") }
   }
 }

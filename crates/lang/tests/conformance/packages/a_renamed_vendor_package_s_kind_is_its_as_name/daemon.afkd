@@ -9,7 +9,7 @@ reviewer :: agent(claude) { // error: unknown agent kind "claude" // hint: this 
 }
 
 ask :: proc(a: claude_agent.Agent) -> claude_agent.Reply {
-  reply: claude_agent.Reply = a <- claude.PROMPT
+  reply: claude_agent.Reply = a(claude.PROMPT)
   return reply
 }
 

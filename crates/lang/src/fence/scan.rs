@@ -10,6 +10,8 @@ use std::fmt::Write as _;
 use crate::collection::PACKAGES;
 use crate::diag::SourceFile;
 use crate::lexer::{self, lex, Segment, TokenKind};
+use crate::resolve::is_reserved_word;
+use crate::stdlib;
 
 /// One code token of a fence, as the two scanners below read it: an identifier or a
 /// punctuation mark, with its 1-based line within the body and its 0-based column.
@@ -99,7 +101,7 @@ fn is_use(tokens: &[Token<'_>], index: usize) -> bool {
 }
 
 /// The names `tokens` bind in code rather than declare: a parameter (`a: claude.Agent`), a
-/// local (`r := …`) and a loop variable (`for i, v in …`). A partial block that sends to a
+/// local (`r := …`) and a loop variable (`for i, v in …`). A partial block that calls a
 /// parameter has an agent already, and one the frame declared too would clash with it.
 fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
     let mut bound = BTreeSet::new();
@@ -168,7 +170,7 @@ pub fn frame_imports(block: &str) -> String {
 }
 
 /// The definitions a **partial** block's frame must bring: one minimal definition per name
-/// the block uses as an agent it sends to, a sandbox it enters or sets, a lane it joins or
+/// the block calls as an agent, a sandbox it enters or sets, a lane it joins or
 /// resizes, or a service it starts, stops, restarts or runs — deduplicated in first-seen
 /// order, and never for a name the block declares or `bound_names` binds itself.
 ///
@@ -177,7 +179,9 @@ pub fn frame_imports(block: &str) -> String {
 /// carry come with it. A **complete** fence gets none: it is a file a reader copies, so an
 /// undefined name there is the fence's own bug (pinned by the manuals test's
 /// `a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not`). A proc is never
-/// synthesized, since its signature cannot be guessed: a fence that calls one declares it.
+/// synthesized, since its signature cannot be guessed: a fence that calls one declares it,
+/// so a plain name called that is neither a reserved word nor a prelude function is an
+/// agent.
 ///
 /// Names come from `code_tokens`, so a prompt, a comment or a `$` line that mentions
 /// `sandbox(x)` frames nothing.
@@ -207,7 +211,6 @@ pub fn frame_definitions(block: &str) -> String {
                 && tokens.get(index + 2).is_none_or(|t| t.line > token.line)
         };
         let (name, definition) = match (token.text, text(index + 1)) {
-            (name, "<-") => (name, format!("{name} :: agent(claude) {{ }}\n")),
             ("sandbox", "(") if plain(index + 2) => {
                 let name = text(index + 2);
                 (name, format!("{name} :: sandbox {{ network off }}\n"))
@@ -236,6 +239,13 @@ pub fn frame_definitions(block: &str) -> String {
                     ),
                     _ => continue,
                 }
+            }
+            (name, "(")
+                if !matches!(name, "sandbox" | "queue")
+                    && !is_reserved_word(name)
+                    && stdlib::lookup(None, name).is_none() =>
+            {
+                (name, format!("{name} :: agent(claude) {{ }}\n"))
             }
             _ => continue,
         };

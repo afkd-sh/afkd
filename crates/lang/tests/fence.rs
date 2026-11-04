@@ -65,7 +65,7 @@ const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:
 /// A `steps` block a reader would write: a backtick prompt with wide glyphs, a `$` line, a
 /// comment, and the use of a name the frame brings.
 const STEPS: &str = "// 再確認 — review, then report ✓\n\
-                     reply := reviewer <- `\n  差分を確認して: #{run.id}\n  `\n\
+                     reply := reviewer(`\n  差分を確認して: #{run.id}\n  `\n)\n\
                      $ echo \"résumé\" #{reply.value ?? \"\"}\n\
                      if reply.error != nil {\n  fail(\"échec : #{repyl.error}\")\n}\n";
 
@@ -80,11 +80,11 @@ fn a_steps_error_reads_against_the_block_not_the_frame() {
     let span = error.diagnostic.span;
     assert_eq!(&STEPS[span.start..span.end], "repyl");
     let at = error.file.position(span.start);
-    // Line 7 of the block; `é` before the name makes the column a character count.
-    assert_eq!((at.line, at.col), (7, 19));
+    // Line 8 of the block; `é` before the name makes the column a character count.
+    assert_eq!((at.line, at.col), (8, 19));
     assert_eq!(
         error.diagnostic.render(&error.file),
-        "daemon.afkd:7:19: error: unknown name \"repyl\"\n  \
+        "daemon.afkd:8:19: error: unknown name \"repyl\"\n  \
          fail(\"échec : #{repyl.error}\")\n                  ^^^^^\n  \
          hint: did you mean \"reply\" (daemon.afkd:2)?\n"
     );
@@ -183,7 +183,7 @@ fn an_error_in_the_frame_tail_clamps_to_the_block_s_end() {
 
 #[test]
 fn a_label_outside_the_block_loses_its_location_and_one_inside_moves() {
-    let source = "reviewer <- \"go — 行け\"\n";
+    let source = "reviewer(\"go — 行け\")\n";
     let frame = Frame::new(Shape::Steps, source);
     let offset = frame
         .text
@@ -195,11 +195,11 @@ fn a_label_outside_the_block_loses_its_location_and_one_inside_moves() {
         .expect("the frame defines the agent");
     let diagnostic = Diagnostic::error(Span::new(offset, offset + 8), "probe")
         .note_at("declared here", Span::new(defined, defined + 8))
-        .hint_at("used here", Span::new(offset + 12, offset + 20));
+        .hint_at("used here", Span::new(offset + 9, offset + 17));
     let mapped = frame.diagnostic(&diagnostic);
     assert_eq!(mapped.span, Span::new(0, 8));
     assert_eq!(mapped.labels[0].at, None);
-    assert_eq!(mapped.labels[1].at, Some(Span::new(12, 20)));
+    assert_eq!(mapped.labels[1].at, Some(Span::new(9, 17)));
     assert_eq!(frame.to_block(Span::new(0, 1)), Span::new(0, 0));
     let end = source.trim_end().len();
     assert_eq!(
@@ -655,7 +655,7 @@ fn the_shape_words_round_trip() {
 /// with wide glyphs and an emoji, a `$` line continued onto an indented line, a nested
 /// block, and a trailing comment.
 const CANONICAL_STEPS: &str = "// 再確認 — review, then report ✓\n\
-                               reply := reviewer <- `\n  差分を確認して: #{run.id} 🚀\n  `\n\
+                               reply := reviewer(`\n  差分を確認して: #{run.id} 🚀\n  `\n)\n\
                                $ cargo test --workspace \\\n    --no-fail-fast\n\
                                if reply.error != nil {\n  fail(\"échec : #{reply.error.message}\") // 失敗 ✗\n}\n";
 
@@ -690,13 +690,13 @@ fn a_steps_block_out_of_style_comes_back_canonical_without_its_frame() {
 fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
     // `coder` is a name the check's frame brings; the formatted block holds none of it,
     // and its imports are sorted above its own service only.
-    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: core.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n";
+    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: core.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n";
     assert!(Frame::new(Shape::Decl, block)
         .text
         .contains("coder :: agent"));
     assert_eq!(
         format_block(Shape::Decl, block).unwrap(),
-        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: core.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n"
+        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: core.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n"
     );
 }
 
@@ -727,7 +727,7 @@ fn a_settings_block_goes_through_the_settings_printer() {
 #[test]
 fn a_steps_block_that_does_not_parse_is_a_syntax_error_and_a_blank_one_is_empty() {
     assert!(matches!(
-        format_block(Shape::Steps, "reply := reviewer <-\nif {\n"),
+        format_block(Shape::Steps, "reply := reviewer(\nif {\n"),
         Err(FormatError::Syntax(_))
     ));
     assert_eq!(format_block(Shape::Steps, "").unwrap(), "");
@@ -766,14 +766,35 @@ fn a_queue_block_frames_its_lane_once() {
 fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
     // The raw rest of the line after `:=`, `=` or `return`, and the line a `\` continues,
     // name nothing, as on a `$` line; a `#{…}` inside the command is still read as code.
-    let raw = "out := $ echo sandbox(box) && reviewer <- x \\\n  queue lane // 日本\n\
+    let raw = "out := $ echo sandbox(box) && reviewer(x) \\\n  queue lane // 日本\n\
                _ = $ echo daemon.run(ghost)\nreturn $ echo heavy\n";
     assert_eq!(frame_definitions(raw), "");
     assert_eq!(
-        frame_definitions("out := $ echo #{reviewer <- \"p\"} → 本番\n"),
+        frame_definitions("out := $ echo #{reviewer(\"p\")} → 本番\n"),
         "reviewer :: agent(claude) { }\n"
     );
     // A `$` anywhere takes the rest of its line raw, as the lexer reads it, so nothing
     // after it is framed.
-    assert_eq!(frame_definitions("ok := x == $ || reviewer <- \"p\"\n"), "");
+    assert_eq!(frame_definitions("ok := x == $ || reviewer(\"p\")\n"), "");
+}
+
+#[test]
+fn a_called_name_nothing_declares_is_framed_as_an_agent() {
+    // A fence that calls a proc declares it, so a plain name called that is neither a
+    // reserved word nor a prelude function is an agent: once, however often it is called.
+    // A member, a sandbox or a lane entered, a declared proc, and a parameter, a local and
+    // a loop variable called frame nothing.
+    let steps = "plan := planner(\"Plan it — 計画 ✓\")\n\
+                 with sandbox(box) {\n  _ = sh(\"cargo test\")\n}\n\
+                 with queue(gpu) {\n  _ = planner(\"again\")\n}\n\
+                 tidy()\nif plan.error != nil { fail(\"no plan\") }\n\
+                 x := len([1]) + str.len(\"a\") + agents.critic(\"p\").cost\n\
+                 tidy :: proc() {\n  $ echo done\n}\n";
+    assert_eq!(
+        frame_definitions(steps),
+        "planner :: agent(claude) { }\nbox :: sandbox { network off }\ngpu :: queue\n"
+    );
+    let bound = "ask :: proc(a: claude.Agent) {\n  r := a(\"p\")\n  for b in [a] {\n    \
+                 _ = b(r.value ?? \"\")\n  }\n  c := a\n  _ = c(\"again\")\n}\n";
+    assert_eq!(frame_definitions(bound), "");
 }

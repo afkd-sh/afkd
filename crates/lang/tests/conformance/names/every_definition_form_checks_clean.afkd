@@ -42,7 +42,7 @@ publish :: service(manual) {
   queue   heavy
   sandbox jail
   on_run proc(run: core.Run) {
-    r := writer <- describe(staging, Note{ title: "日本 ✓", tries: 2 })
+    r := writer(describe(staging, Note{ title: "日本 ✓", tries: 2 }))
     if r.error != nil { fail(r.error.message) }
   }
 }

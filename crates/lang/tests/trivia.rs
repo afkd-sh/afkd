@@ -688,10 +688,6 @@ fn lits_in_expr(e: &Expr, out: &mut Vec<StrLit>) {
         | ExprKind::Index {
             base: lhs,
             index: rhs,
-        }
-        | ExprKind::Send {
-            agent: lhs,
-            prompt: rhs,
         } => {
             lits_in_expr(lhs, out);
             lits_in_expr(rhs, out);

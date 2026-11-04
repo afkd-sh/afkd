@@ -402,6 +402,11 @@ fn cases() -> Vec<Case> {
             "unexpected `|`",
             "go :: proc(a: bool, b: bool) {\n  ready := a | b\n}\n",
         ),
+        main_case(
+            "parser/send_arrow",
+            "unexpected `<-`",
+            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n}\n\ngo :: proc() {\n  reply := reviewer <- \"review the diff — 差分\"\n}\n",
+        ),
         main_case("parser/expected", "expected an expression", "X :: 1 +\n")
             .bare("expected X, found Y names both; nothing more specific applies"),
         main_case(
@@ -1364,7 +1369,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/default_names_a_definition",
             "a default is a load-time value",
-            "import \"vendor:claude\"\nbuilder :: agent(claude) { model \"opus\" }\n\nask :: proc(a: claude.Agent = builder) {\n  _ = a <- \"日本 — レビュー\"\n}\n",
+            "import \"vendor:claude\"\nbuilder :: agent(claude) { model \"opus\" }\n\nask :: proc(a: claude.Agent = builder) {\n  _ = a(\"日本 — レビュー\")\n}\n",
         ),
         main_case(
             "check/every_slot_in_one_scope",
@@ -1468,7 +1473,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/expression_statement",
-            "must be a call or a send",
+            "must be a call",
             "go :: proc(n: int) {\n  n + 1\n}\n",
         ),
         main_case(
@@ -1524,7 +1529,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/value_and_error_in_single_position",
             "fs.read_file returns 2 values, where one value is expected",
-            "import \"core:fs\"; import \"vendor:claude\"\nbuilder :: agent(claude)\n\ngo :: proc() {\n  _ = builder <- fs.read_file(\"プロンプト — 40-commit ✓.md\")\n}\n",
+            "import \"core:fs\"; import \"vendor:claude\"\nbuilder :: agent(claude)\n\ngo :: proc() {\n  _ = builder(fs.read_file(\"プロンプト — 40-commit ✓.md\"))\n}\n",
         ),
         main_case(
             "check/is_merged_in_single_position",
@@ -1590,7 +1595,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/reply_field_of_another_kind",
             "codex.Reply has no field \"cost\"",
-            "import \"vendor:codex\"\nreviewer :: agent(codex) {\n}\n\ngo :: proc() {\n  reply := reviewer <- \"review the diff — 差分\"\n  $ echo #{reply.cost}\n}\n",
+            "import \"vendor:codex\"\nreviewer :: agent(codex) {\n}\n\ngo :: proc() {\n  reply := reviewer(\"review the diff — 差分\")\n  $ echo #{reply.cost}\n}\n",
         ),
         main_case(
             "check/unknown_bare_word",
@@ -1816,11 +1821,6 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"service:manual\"\nLABEL :: \"日本\"\n\nkeep :: proc(run: core.Run, label: string) {\n}\n\nsite :: service(manual) {\n  on_start proc() {\n    keep(LABEL, LABEL)\n  }\n  on_run proc(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "check/agent_called",
-            "is sent to, not called",
-            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n}\n\ngo :: proc() {\n  reviewer(\"review the diff\")\n}\n",
-        ),
-        main_case(
             "check/not_callable",
             "constant \"LIMIT\" is not callable",
             "LIMIT :: 3\n\ngo :: proc() {\n  n := LIMIT()\n}\n",
@@ -1963,11 +1963,6 @@ fn cases() -> Vec<Case> {
             "import \"core:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(rows: list[Row], wait: duration) -> string {\n  return json.encode(rows) + json.encode(wait, indent=true)\n}\n",
         ),
         main_case(
-            "check/send_to_a_non_agent",
-            "only an agent or a session can be sent to",
-            "go :: proc(name: string) {\n  reply := name <- \"review — 査読\"\n}\n",
-        ),
-        main_case(
             "check/reply_type_not_json_data",
             "a reply is JSON data, and Bad_File.when is a duration",
             "import \"vendor:claude\"\n\nBad_File :: struct { path: string, when: duration }\n\nfinder :: agent(claude) -> list[Bad_File] { model \"sonnet\" }\n",
@@ -1987,7 +1982,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_has_no_sessions",
             "plugin scribe has no sessions",
-            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> string {\n  chat := scribe.session_open(writer, \"notes — メモ\")\n  return (chat <- \"draft\").value ?? \"\"\n}\n",
+            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> string {\n  chat := scribe.session_open(writer, \"notes — メモ\")\n  return chat(\"draft\").value ?? \"\"\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
@@ -2361,12 +2356,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/session_per_claim",
             "session per_claim needs a trigger that claims work",
-            "import \"core\"; import \"service:daily\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: core.Run) {\n    _ = groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
+            "import \"core\"; import \"service:daily\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: core.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
         ),
         main_case(
             "settings/session_per_claim_in_a_script",
             "session per_claim needs a trigger that claims work",
-            "import \"vendor:claude\"\ncoder :: agent(claude) {\n  session per_claim\n}\n\nmain :: proc(args: list[string]) {\n  _ = coder <- \"remember the word «kiwi» — 覚えて\"\n}\n",
+            "import \"vendor:claude\"\ncoder :: agent(claude) {\n  session per_claim\n}\n\nmain :: proc(args: list[string]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
         ),
         main_case(
             "settings/plugin_setting_without_a_file",
@@ -2604,7 +2599,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 342;
+const SITES: usize = 341;
 
 #[test]
 fn the_catalogue_covers_every_site() {

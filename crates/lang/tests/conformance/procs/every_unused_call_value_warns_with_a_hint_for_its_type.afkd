@@ -1,10 +1,10 @@
 // case: fail
 // spec: 8, 7.9
-// §7.9: no call fails the run by itself, so a call or send whose value is never used
-// is one warning, whatever it returns, with a hint for its type: a result or reply is
+// §7.9: no call fails the run by itself, so a call whose value is never used is one
+// warning, whatever it returns, with a hint for its type: a result or reply is
 // checked through its `.error`, an error against `nil`, several values are destructured,
 // anything else is used. A call of no value, of an unknown one, and a withable (the
-// scope error's) do not warn; an expression that is not a call or a send is an error.
+// scope error's) do not warn; an expression that is not a call is an error.
 import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:time"; import "vendor:claude"
 import "@test/kanban"
 
@@ -20,17 +20,18 @@ wrapped :: proc(path: string) -> fs.Error? { return fs.make_dir(path) }
 checks :: proc(xs: list[string], path: string, card: kanban.Card, web: core.Service, m: map[int]) {
   len(xs) // warning: the int that len returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = len(…)
   n := 1
-  n + 1 // error: an expression statement must be a call or a send // hint: assign it to a local with :=, or remove it
+  n + 1 // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
   fs.is_file(path) // warning: the bool that fs.is_file returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = fs.is_file(…)
   is_ready() // warning: the bool that is_ready returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = is_ready(…)
   (git.is_merged("HEAD", into="origin/master")) // warning: the 2 values that git.is_merged returns are never used // hint: use them: merged, err := git.is_merged(…), or drop them with _ = git.is_merged(…)
-  "literal" // error: an expression statement must be a call or a send // hint: assign it to a local with :=, or remove it
+  "literal" // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
   sh("cargo test") // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
   git.fetch("origin", "master") // warning: the core.Process_Result that git.fetch returns is never used // hint: check it, as in r := git.fetch(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = git.fetch(…)
-  // warning-next: the claude.Reply that critic <- … returns is never used // hint: check it, as in r := critic <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = critic <- …
-  critic <- `
+  // warning-next: the claude.Reply that critic(…) returns is never used // hint: check it, as in r := critic(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = critic(…)
+  critic(`
     Review the tree. 日本語でも可。
     `
+  )
   notify("x")
   kanban.comment(card, "done — 完了 ✓") // warning: the kanban.Error? that kanban.comment returns is never used // hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
   (time.sleep(1s))

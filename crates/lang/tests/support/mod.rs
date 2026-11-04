@@ -553,7 +553,6 @@ fn expr(e: &Expr) -> String {
             let args: Vec<String> = args.iter().map(arg).collect();
             format!("{}({})", expr(callee), args.join(", "))
         }
-        ExprKind::Send { agent, prompt } => format!("({} <- {})", expr(agent), expr(prompt)),
         ExprKind::Type(t) => format!("<type {}>", ty(t)),
         ExprKind::Error => "<error>".into(),
     }
@@ -974,10 +973,6 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         | ExprKind::Index {
             base: lhs,
             index: rhs,
-        }
-        | ExprKind::Send {
-            agent: lhs,
-            prompt: rhs,
         } => {
             hold_expr(lhs, out);
             hold_expr(rhs, out);

@@ -118,30 +118,30 @@ fn a_local_definition_is_visible_in_its_whole_block_and_nested_blocks() {
         r#"import "vendor:claude"
 
 review :: proc(diff: string) {
-  early := critic <- "before the declaration"
+  early := critic("before the declaration")
   critic :: agent(claude) { model "opus" }
   if diff != "" {
-    critic <- "nested if: #{diff}"
+    critic("nested if: #{diff}")
     for _ in 0..<2 {
-      critic <- "nested for"
+      critic("nested for")
     }
     parallel {
-      critic <- "branch"
+      critic("branch")
     }
   }
   helper :: proc() {
-    critic <- "from a local proc"
+    critic("from a local proc")
     inner :: agent(claude) { model "haiku" }
-    inner <- "deep"
+    inner("deep")
   }
   helper()
   {
     twin :: agent(claude) { model "a" }
-    twin <- "one"
+    twin("one")
   }
   {
     twin :: agent(claude) { model "b" }
-    twin <- "two"
+    twin("two")
   }
 }
 "#,

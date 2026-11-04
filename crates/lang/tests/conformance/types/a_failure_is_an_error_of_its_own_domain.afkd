@@ -15,9 +15,9 @@ Ran :: struct { result: core.Process_Result }
 
 typed :: proc(fast: kanban.Fast_Agent, outcome: core.Outcome) {
   r := sh("cargo test — 日本")
-  reply := writer <- "summarise ✓"
-  codex_reply := reviewer <- "review"
-  k := fast <- "triage"
+  reply := writer("summarise ✓")
+  codex_reply := reviewer("review")
+  k := fast("triage")
   e: core.Process_Error? = r.error
   c: claude.Error? = reply.error
   x: codex.Error? = codex_reply.error
@@ -43,7 +43,7 @@ checked :: proc() {
   if r.error != nil {
     $ echo "#{r.error.message} #{r.error.code}"
   }
-  reply := writer <- "go"
+  reply := writer("go")
   if reply.error != nil { fail(reply.error.message) }
   if r.error == nil {
     $ echo worked
@@ -84,7 +84,7 @@ assigned :: proc() {
 }
 
 codex_fields :: proc() {
-  reply := reviewer <- "review"
+  reply := reviewer("review")
   if reply.error != nil {
     // error-next: codex.Error has no field "code" // hint: its fields are message
     $ echo #{reply.error.code}

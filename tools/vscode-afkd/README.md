@@ -14,7 +14,7 @@ the kind in `service(kind)` / `agent(kind)`
 `"..."` strings and N-backtick multi-line strings with `#{...}` interpolation (`##{` stays
 literal), `$` command lines and their `\` continuations as shell (command words, flags,
 quotes, `$VAR`s, operators and `# comment`s, with `#{...}` still afkd's), the operators `::`
-`:=` `<-` `??` `->` `..<`, plugin imports `"@scope/name"`, and an import's `as`. Setting keys and slot names are not painted: a
+`:=` `??` `->` `..<`, plugin imports `"@scope/name"`, and an import's `as`. Setting keys and slot names are not painted: a
 key is a bare lower-case word like any call or local.
 
 ## Files

@@ -206,7 +206,7 @@ coder :: agent(claude) {
 }
 
 helper :: proc() {
-  reply := coder <- "go — 日本語で"
+  reply := coder("go — 日本語で")
   if reply.error != nil { fail("coder: #{reply.error.message}") }
 }
 

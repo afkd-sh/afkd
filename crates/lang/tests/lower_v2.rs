@@ -516,7 +516,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
   MAX_TRIES :: 3
 
   for _ in 0..<MAX_TRIES {
-    r := critic <- "is this diff safe to ship? #{diff}"
+    r := critic("is this diff safe to ship? #{diff}")
     if r.value == "yes" { return true }
   }
   helper(diff)

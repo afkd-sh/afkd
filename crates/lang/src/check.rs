@@ -59,6 +59,9 @@ pub struct Checked {
     /// The callee of each call through a value of a proc type (§8.1), by file and span:
     /// what tells the IR builder, which has no types, `c.run()` from a schema slot's call.
     pub(crate) value_calls: HashSet<(FileId, Span)>,
+    /// The callee of each call of an agent or a session with its prompt (§9.3), by file and
+    /// span: what tells the IR builder, which has no types, `critic(p)` from a proc's call.
+    pub(crate) agent_calls: HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]` (§14.15), by file and span: an
     /// empty list sums to `0.0` there, not `0`.
     pub(crate) float_sums: HashSet<(FileId, Span)>,
@@ -276,6 +279,8 @@ struct Checker<'a> {
     proc_values: Vec<(DeclKey, Arc<ProcSig>)>,
     /// The callee of each call through a value of a proc type, by file and span.
     value_calls: HashSet<(FileId, Span)>,
+    /// The callee of each call of an agent or a session, by file and span.
+    agent_calls: HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]`, by file and span.
     float_sums: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
@@ -605,6 +610,8 @@ enum Callee<'a> {
     /// A value of a proc type (§8.1): every argument positional, as the type has no names
     /// that count.
     Value(Arc<ProcSig>),
+    /// An agent or a session (§9.3), and the signature its prompt binds against.
+    Agent(Rc<Signature>),
     /// A member of a plugin with no schema, or a callee already reported: its arguments
     /// are only typed.
     Open,
@@ -665,6 +672,7 @@ impl<'a> Checker<'a> {
             field_typing: HashSet::new(),
             proc_values: Vec::new(),
             value_calls: HashSet::new(),
+            agent_calls: HashSet::new(),
             float_sums: HashSet::new(),
             agent_replies: HashMap::new(),
             decode_shapes: HashMap::new(),
@@ -883,7 +891,7 @@ impl<'a> Checker<'a> {
         Some(origin.did_you_mean(near))
     }
 
-    /// A call, a send or a definition in a parameter's default (§8.1), with `hint`.
+    /// A call or a definition in a parameter's default (§8.1), with `hint`.
     fn not_default(&mut self, sc: &Scope<'a>, span: Span, hint: impl Into<String>) {
         self.push(
             sc.file,
@@ -2384,35 +2392,31 @@ impl<'a> Checker<'a> {
         sc.frames.bind(local);
     }
 
-    /// §7.9: an expression statement is a call or a send, and a value it never uses is a
-    /// warning (§18.3).
+    /// §7.9: an expression statement is a call, and a value it never uses is a warning
+    /// (§18.3).
     fn expr_stmt(&mut self, sc: &mut Scope<'a>, value: &'a Expr) {
         let inner = strip_parens(value);
         let (rets, who, form, callee) = match &inner.kind {
             ExprKind::Call { callee, args } => {
                 let rets = self.call(sc, inner, callee, args, VALUE);
                 let shown = self.text(sc.file, callee.span);
-                (
-                    rets,
-                    shown.to_owned(),
-                    format!("{shown}(…)"),
-                    Some(&**callee),
-                )
+                let form = format!("{shown}(…)");
+                // An agent's reply is what its call gives, so the call names it.
+                let who = if self.agent_calls.contains(&(sc.file, callee.span)) {
+                    form.clone()
+                } else {
+                    shown.to_owned()
+                };
+                (rets, who, form, Some(&**callee))
             }
-            ExprKind::Send { agent, .. } => {
-                let reply = self.expr(sc, inner, None, VALUE);
-                let form = format!("{} <- …", self.text(sc.file, agent.span));
-                (vec![reply], form.clone(), form, None)
-            }
+            // Already reported.
+            ExprKind::Error => return,
             _ => {
                 self.expr(sc, value, None, VALUE);
                 self.push(
                     sc.file,
-                    Diagnostic::error(
-                        value.span,
-                        "an expression statement must be a call or a send",
-                    )
-                    .hint("assign it to a local with :=, or remove it"),
+                    Diagnostic::error(value.span, "an expression statement must be a call")
+                        .hint("assign it to a local with :=, or remove it"),
                 );
                 return;
             }
@@ -3038,7 +3042,6 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            ExprKind::Send { agent, prompt } => self.send(sc, expr, agent, prompt),
             ExprKind::Type(ty) => {
                 let hint = match ty.kind {
                     ast::TypeKind::Optional(_) => {
@@ -3203,7 +3206,7 @@ impl<'a> Checker<'a> {
                 Type::Enum(_) => {
                     Some("an enum value is Name.member, or .member where its type is known")
                 }
-                _ => Some("built-in values come from slot parameters, calls and sends"),
+                _ => Some("built-in values come from slot parameters and calls"),
             };
             if let Some(hint) = hint {
                 self.push(
@@ -4804,6 +4807,10 @@ impl<'a> Checker<'a> {
                     return sig.rets.clone();
                 }
             }
+            Callee::Agent(sig) => {
+                self.agent_calls.insert((sc.file, callee.span));
+                (sig, None, Words::Resolver)
+            }
             Callee::Open => {
                 for arg in args {
                     // An open call's `.word` is its plugin's to judge.
@@ -5021,12 +5028,16 @@ impl<'a> Checker<'a> {
         let shown = self.text(sc.file, callee.span);
         match ty {
             Type::Unknown | Type::Never => Callee::Open,
-            Type::Agent(..) => self.agent_called(sc, callee.span, shown),
+            Type::Agent(kind, reply) | Type::Session(kind, reply) => {
+                Callee::Agent(Rc::new(agent_sig(Type::Reply(kind, reply))))
+            }
             Type::Proc(sig) => {
                 self.value_calls.insert((sc.file, callee.span));
                 Callee::Value(sig)
             }
-            Type::Optional(ref inner) if matches!(**inner, Type::Proc(_)) => {
+            Type::Optional(ref inner)
+                if matches!(**inner, Type::Proc(_) | Type::Agent(..) | Type::Session(..)) =>
+            {
                 self.push(
                     sc.file,
                     Diagnostic::error(
@@ -5134,7 +5145,7 @@ impl<'a> Checker<'a> {
                 format!("plugin {name} has no sessions"),
             )
             .note(format!("{declared} no session support"))
-            .hint("send to the agent itself: <agent> <- prompt, which its session setting governs"),
+            .hint("call the agent itself: <agent>(prompt), which its session setting governs"),
         );
     }
 
@@ -5388,12 +5399,23 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
-    fn decl_callee(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, callee: &'a Expr) -> Callee<'a> {
+    fn decl_callee(
+        &mut self,
+        sc: &mut Scope<'a>,
+        decl: &'a ast::Decl,
+        callee: &'a Expr,
+    ) -> Callee<'a> {
         let shown = self.text(sc.file, callee.span);
         match &decl.value {
             DeclValue::Proc(_) => Callee::Proc(decl),
+            // Typed as the value it is, so the call counts as a use of the agent (§9.6).
             DeclValue::Def(def) if def.kind == DefKind::Agent => {
-                self.agent_called(sc, callee.span, shown)
+                match self.expr(sc, callee, None, VALUE) {
+                    Type::Agent(kind, reply) => {
+                        Callee::Agent(Rc::new(agent_sig(Type::Reply(kind, reply))))
+                    }
+                    _ => Callee::Open,
+                }
             }
             DeclValue::Def(def) => self.not_callable(
                 sc,
@@ -5447,20 +5469,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn agent_called(&mut self, sc: &Scope<'a>, span: Span, shown: &str) -> Callee<'a> {
-        self.push(
-            sc.file,
-            Diagnostic::error(span, format!("agent \"{shown}\" is sent to, not called"))
-                .hint(format!("send it a prompt: {shown} <- prompt")),
-        );
-        Callee::Open
-    }
-
     fn not_callable(&mut self, sc: &Scope<'a>, span: Span, what: &str, hint: String) -> Callee<'a> {
         self.push(
             sc.file,
             Diagnostic::error(span, format!("{what} is not callable"))
-                .note("only procs, prelude functions, std functions and plugin actions are called")
+                .note(
+                    "only procs, agents, sessions, prelude functions, std functions and plugin \
+                     actions are called",
+                )
                 .hint(hint),
         );
         Callee::Open
@@ -5921,7 +5937,7 @@ impl<'a> Checker<'a> {
                 }
             }
             (Some(_), stdlib::SESSION_OPEN) => {
-                // A send to the opened session continues that session, which the agent's
+                // A call of the opened session continues that session, which the agent's
                 // `session` setting does not govern (§7.5): opening it is no use of the agent.
                 if let (Some(agent), Some(owner)) = (arg("agent"), Self::owner(sc)) {
                     let span = strip_parens(&agent.value).span;
@@ -6126,50 +6142,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn send(
-        &mut self,
-        sc: &mut Scope<'a>,
-        expr: &'a Expr,
-        agent: &'a Expr,
-        prompt: &'a Expr,
-    ) -> Type {
-        match sc.site {
-            // Not known at load, which the evaluator reports.
-            Site::LoadTime => return Type::Unknown,
-            Site::Default => {
-                self.not_default(sc, expr.span, DEFAULT_HINT);
-                return Type::Unknown;
-            }
-            Site::Code | Site::Setting => {}
-        }
-        let ty = self.expr(sc, agent, None, VALUE);
-        self.expect(sc, prompt, &Type::String, VALUE, Why::Plain);
-        match ty {
-            Type::Agent(kind, value) | Type::Session(kind, value) => Type::Reply(kind, value),
-            Type::Unknown | Type::Never => Type::Unknown,
-            other => {
-                let hint = match other {
-                    Type::Optional(_) => self.nil_use_hint(sc, agent),
-                    _ => "send to an agent definition: <agent> <- prompt".to_owned(),
-                };
-                self.push(
-                    sc.file,
-                    Diagnostic::error(
-                        agent.span,
-                        format!("only an agent or a session can be sent to, found {other}"),
-                    )
-                    .hint(hint),
-                );
-                Type::Unknown
-            }
-        }
-    }
-
     fn finish(mut self) -> Checked {
         settle(&mut self.diags);
         Checked {
             diagnostics: self.diags,
             value_calls: self.value_calls,
+            agent_calls: self.agent_calls,
             float_sums: self.float_sums,
             agent_replies: self.agent_replies,
             decode_shapes: self.decode_shapes,
@@ -6461,6 +6439,22 @@ fn is_literal(expr: &Expr) -> bool {
     )
 }
 
+/// The signature a call of an agent or a session that replies with `reply` binds against
+/// (§9.3): its one prompt, a positional and required string, declared nowhere.
+fn agent_sig(reply: Type) -> Signature {
+    Signature {
+        params: vec![SigParam {
+            name: "prompt".to_owned(),
+            ty: ParamTy::Is(Type::String),
+            named_only: false,
+            presence: Presence::Required,
+            at: None,
+        }],
+        rets: vec![reply],
+        at: None,
+    }
+}
+
 /// The signature a call through a value of proc type `sig` binds against (§8.1): every
 /// parameter positional and required, declared nowhere.
 fn value_sig(sig: &ProcSig) -> Signature {
@@ -6713,7 +6707,7 @@ fn literal_bool(expr: &Expr) -> Option<bool> {
     }
 }
 
-/// The hint for a call or send, written back as `form`, whose `ty` value is never used
+/// The hint for a call, written back as `form`, whose `ty` value is never used
 /// (§7.9): a result's or reply's error, and an error, are checked against `nil`.
 fn unused_hint(ty: &Type, form: &str) -> String {
     let error = match ty {
@@ -6912,16 +6906,6 @@ fn same_expr(a: &Expr, b: &Expr) -> bool {
         (K::Call { callee: a, args: c }, K::Call { callee: b, args: d }) => {
             same_expr(a, b) && same_args(c, d)
         }
-        (
-            K::Send {
-                agent: a,
-                prompt: c,
-            },
-            K::Send {
-                agent: b,
-                prompt: d,
-            },
-        ) => same_expr(a, b) && same_expr(c, d),
         _ => false,
     }
 }

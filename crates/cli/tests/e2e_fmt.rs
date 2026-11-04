@@ -41,10 +41,11 @@ build :: service(interval) {
 
   on_run proc(run: core.Run) {
     $ ./scripts/build.sh #{BRANCH}
-    nightly <- `
+    nightly(`
       Fix the build on #{BRANCH} 🚀.
       Keep the change minimal.
     `
+    )
   }
 }
 "#;

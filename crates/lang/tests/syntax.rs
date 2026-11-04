@@ -347,13 +347,13 @@ t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card]
 
 #[test]
 fn code_slot_or_body_after_an_index() {
-    // `key { IDENT [ … ] … }` looks past the `]`: a call, send, field or assignment
-    // through the index is a code block, as in slots written without their proc,
+    // `key { IDENT [ … ] … }` looks past the `]`: a call, field or assignment through
+    // the index is a code block, as in slots written without their proc,
     // which the checker reports ...
     let src = r#"ci :: service(interval) {
   every 1h
   on_run { builds[REPO]() }
-  on_done { reviewers[REPO] <- "review #{DIRS["日本"]}" }
+  on_done { reviewers[REPO]("review #{DIRS["日本"]}") }
   on_start { hooks[REPO].run() }
   on_stop { counts[REPO] += 1 }
 }
@@ -365,7 +365,7 @@ fn code_slot_or_body_after_an_index() {
   on_run {code}
     builds[REPO]()
   on_done {code}
-    (reviewers[REPO] <- "review #{DIRS["日本"]}")
+    reviewers[REPO]("review #{DIRS["日本"]}")
   on_start {code}
     hooks[REPO].run()
   on_stop {code}
@@ -415,10 +415,11 @@ fn every_statement_form() {
       sh("./deploy.sh", timeout=15m)
     }
   }
-  reply := critic <- `
+  reply := critic(`
     Is this diff safe to ship? Answer yes or no.
     `
-  coder <- "implement task.md, try #{attempt + 1} of #{tries}"
+  )
+  coder("implement task.md, try #{attempt + 1} of #{tries}")
   $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
   return reply.value == "yes""#;
     assert_body(
@@ -451,8 +452,8 @@ parallel(max=2) for check in CHECKS
 with sandbox(repo_jail)
   with env.vars({DEPLOY_ENV: target})
     sh("./deploy.sh", timeout=15m)
-reply := (critic <- `Is this diff safe to ship? Answer yes or no.`)
-(coder <- "implement task.md, try #{(attempt + 1)} of #{tries}")
+reply := critic(`Is this diff safe to ship? Answer yes or no.`)
+coder("implement task.md, try #{(attempt + 1)} of #{tries}")
 $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
 return (reply.value == "yes")"#,
     );
@@ -586,9 +587,54 @@ fn precedence_follows_the_table() {
         "TRUST + [ \"/etc/resolv.conf\" ]",
         "(TRUST + [\"/etc/resolv.conf\"])",
     );
-    // `<-` binds loosest: the whole right side is the prompt.
-    assert_body("x := a <- b ?? c", "x := (a <- (b ?? c))");
-    assert_body("a <- \"x\" + y", "(a <- (\"x\" + y))");
+}
+
+#[test]
+fn an_arrow_to_an_agent_is_one_error_whose_hint_writes_the_call() {
+    // An agent is called with its prompt (§3.7): `<-` is reported at the arrow with the
+    // call it means, copied from the source, and the whole stands as one error node, so
+    // nothing more is reported. An agent through an index reaches it as a statement, a
+    // part over several lines shows as `…`, and a prompt that does not parse as `prompt`.
+    for (body, tree, hint) in [
+        ("x := a <- b ?? c", "x := <error>", "a(b ?? c)"),
+        (
+            "reviewers[REPO] <- \"review — 査読 ✓\"",
+            "<error>",
+            "reviewers[REPO](\"review — 査読 ✓\")",
+        ),
+        (
+            "r := (critic <- \"go\").value",
+            "r := (<error>).value",
+            "critic(\"go\")",
+        ),
+        (
+            "r := critic <- `\n  Ship it? — 出荷?\n  `",
+            "r := <error>",
+            "critic(…)",
+        ),
+    ] {
+        let src = format!("p :: proc() {{\n{body}\n}}\n");
+        let found = support::parse_diagnostics(&src);
+        assert_eq!(found.matches("error:").count(), 1, "{body:?}: {found}");
+        assert!(
+            found.starts_with(&format!("{}:2:", support::PATH))
+                && found.contains(": error: unexpected `<-`\n"),
+            "{body:?}: {found}"
+        );
+        assert!(
+            found.contains(&format!(
+                "hint: an agent is called with its prompt: {hint}\n"
+            )),
+            "{body:?}: {found}"
+        );
+        assert_eq!(support::tree(&src), format!("p :: proc()\n  {tree}\n"));
+    }
+    let found = support::parse_diagnostics("p :: proc() {\n  r := critic <- )\n}\n");
+    assert!(
+        found.contains("hint: an agent is called with its prompt: critic(prompt)\n"),
+        "{found}"
+    );
+    assert!(found.contains("error: expected an expression"), "{found}");
 }
 
 #[test]
@@ -787,12 +833,13 @@ proptest! {
 fn a_typed_local_names_its_type_and_its_braces_are_a_block() {
     // `IDENT :` reaching a bare `=` on its line is a typed local, so the braces around it
     // are a block; a struct literal and a map keep their meaning.
-    let body = r#"reply: claude.Reply = coder <- `
+    let body = r#"reply: claude.Reply = coder(`
     Review the café diff — 差分を確認.
     `
+)
 home: string? = nil
 status: core.Process_Result = $ git status --short
-if ok { r: claude.Reply = a <- "go #{n}" }
+if ok { r: claude.Reply = a("go #{n}") }
 for x in xs { n: list[int] = [ len(x) ] }
 if r == Repo{ path: p } {
   use(r)
@@ -803,11 +850,11 @@ m := Repo{
 }"#;
     assert_body(
         body,
-        r#"reply: claude.Reply = (coder <- `Review the café diff — 差分を確認.`)
+        r#"reply: claude.Reply = coder(`Review the café diff — 差分を確認.`)
 home: string? = nil
 status: core.Process_Result = $ git status --short
 if ok
-  r: claude.Reply = (a <- "go #{n}")
+  r: claude.Reply = a("go #{n}")
 for x in xs
   n: list[int] = [len(x)]
 if (r == Repo{path: p})

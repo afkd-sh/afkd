@@ -1,7 +1,7 @@
 # Configuration / DSL reference
 
 afkd is programmed in the afkd language, a hybrid scripting language: one language for
-scripts you run now, services the daemon runs on a schedule, agents you send prompts to,
+scripts you run now, services the daemon runs on a schedule, agents you call with a prompt,
 and the shell lines between them. This page is the reference for afkd's own features —
 every key, kind, trigger, sandbox axis and skill, and the daemon — and the language itself
 is taught by the [language guide](language/guide.md) and specified by the
@@ -63,7 +63,7 @@ This page documents afkd's features. The language they are written in has pages 
 ## Agents
 
 An **agent** is a named, pre-tuned worker with a deadline. Its kind is fixed in the header
-and every setting sits flat in its block. Code sends it a prompt with `<-`.
+and every setting sits flat in its block. Code calls it with a prompt, `critic(prompt)`.
 
 <!-- validate: decl -->
 ```conf
@@ -129,7 +129,7 @@ once it writes its final result, and claude kills whatever it left running in th
 background at that moment, so a run that backgrounds its build and ends its turn would
 otherwise read as finished with the work undone. A service `env` naming
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` or `BASH_MAX_TIMEOUT_MS` overrides afkd's value.
-Whatever the setting, a send that still ends with background work pending fails.
+Whatever the setting, a call that still ends with background work pending fails.
 
 <!-- validate: decl -->
 ```conf
@@ -161,29 +161,30 @@ symlinked in. The symlink puts a credential inside a directory the agent can rea
 prefer the environment key for a confined service. A service `env` naming `CODEX_HOME`
 overrides afkd's choice.
 
-### Sends and replies
+### Calls and replies
 
-`agent <- prompt` runs the agent once with the prompt, a `string`, and binds loosest of all,
-so the right side is a whole expression. `fs.read_file(path)` reads a prompt file at run time,
-handing back its text and an error; checking the error and calling `fail` stops the run on a
+`agent(prompt)` runs the agent once with the prompt, a `string`, its one argument. A prompt
+over several lines is a backtick string inside the parentheses, with the `)` on the line
+after its closing backtick. `fs.read_file(path)` reads a prompt file at run time, handing
+back its text and an error; checking the error and calling `fail` stops the run on a
 missing file.
-A send never fails the run by itself: a failed or timed-out agent is a reply whose `.error`
+A call never fails the run by itself: a failed or timed-out agent is a reply whose `.error`
 is not `nil`, so check it, `if reply.error != nil { fail(reply.error.message) }`, or drop it
-with `_ =`. There are
-no call-site overrides — a
-different timeout or model for one send means declaring a second agent.
+with `_ =`. There are no call-site overrides — a different timeout or model for one call
+means declaring a second agent.
 
 <!-- validate: steps -->
 ```conf
-built := coder <- "Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}."
+built := coder("Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}.")
 if built.error != nil { fail("coder: #{built.error.message}") }
 prompt, err := fs.read_file("docs/agents/40-commit.md")
 if err != nil { fail("cannot read #{err.path}: #{err.message}") }
-_ = builder <- prompt // a failed reply ignored on purpose
-reply := critic <- `
+_ = builder(prompt) // a failed reply ignored on purpose
+reply := critic(`
   Is this diff safe to ship? Answer yes or no, then one line why.
   Quote nothing longer than a line — 引用は一行まで.
   `
+)
 if reply.value == "yes" {
   $ git push origin HEAD
 }
@@ -194,29 +195,29 @@ The value is the kind's reply type:
 | Field      | Kinds          | Type       | Meaning                                         |
 |------------|----------------|------------|-------------------------------------------------|
 | `value`    | all            | `T?`       | the reply as the agent's type; `nil` if it failed |
-| `duration` | all            | `duration` | the wall time of the send                       |
+| `duration` | all            | `duration` | the wall time of the call                       |
 | `error`    | all            | `E?`       | `nil` when it finished; else why, in `message`  |
 | `cost`     | claude         | `float`    | the US dollars claude reported; `0.0` if none   |
 | `turns`    | claude, codex  | `int`      | the agent's turns                               |
 | `session`  | claude, codex  | `string`   | the conversation id, empty on a cold start      |
 
-A send returns its agent's kind's reply: `claude.Reply` to a claude agent, `codex.Reply`
+A call returns its agent's kind's reply: `claude.Reply` to a claude agent, `codex.Reply`
 to a codex one, and a plugin worker kind's own `<leaf>.Reply`. The type is known at load,
 and reading a field it does not have is an error. A parameter that takes an agent names
-its kind, so a send through it has that kind's reply, and passing an agent of another kind
+its kind, so a call through it has that kind's reply, and passing an agent of another kind
 is an error naming both; there is no type for any agent:
 
 <!-- validate: decl -->
 ```conf
 ask :: proc(a: claude.Agent, prompt: string) -> string {
-  reply: claude.Reply = a <- prompt
+  reply: claude.Reply = a(prompt)
   return "#{reply.value ?? ""} (#{reply.cost})"
 }
 ```
 
 `value` is the agent's final message, a `string?`, unless the agent declares the type of
 its reply after its kind. afkd then hands the agent's CLI a JSON schema of the type, and
-`value` is that type, `nil` when the send failed or the reply does not fit, which `error`
+`value` is that type, `nil` when the call failed or the reply does not fit, which `error`
 then says: `the reply does not fit list[Bad_File]: value[1].path is a number, not a
 string`. It narrows on its own check, never on one of `error`:
 
@@ -229,7 +230,7 @@ finder :: agent(claude) -> list[Bad_File] {
 }
 
 audit :: proc() -> int {
-  reply := finder <- "Find every invalid file in the dir."
+  reply := finder("Find every invalid file in the dir.")
   if reply.value == nil { return 0 }
   for bad in reply.value {
     $ echo #{bad.path}: #{bad.reason}
@@ -240,37 +241,37 @@ audit :: proc() -> int {
 
 ### Sessions
 
-`session fresh`, the default, makes every send a cold start. `session per_claim` gives each
+`session fresh`, the default, makes every call a cold start. `session per_claim` gives each
 claimed card, issue or merge request its own conversation, resumed whenever that item comes
 back — valid only under a claim-bearing trigger, so an agent with it used by a service
 whose trigger claims nothing is an error. `session shared` keeps one conversation for this
 agent in this service. Conversations are always scoped by service and agent. A claude
-session is scoped to its working directory too, so a service that sends from a fresh
+session is scoped to its working directory too, so a service that calls from a fresh
 `git.worktree` every run resumes within a run, never across runs.
 
 Underneath, claude is told an id afkd derives, while codex mints its own, so afkd remembers
 each codex conversation id in `~/.local/state/afkd/codex-sessions.json`. A conversation the
-CLI has since pruned is not a fault: that send starts cold and the new id replaces it.
+CLI has since pruned is not a fault: that call starts cold and the new id replaces it.
 
-The setting governs every plain send. Code that picks which sends share a conversation
+The setting governs every call to the agent. Code that picks which calls share a conversation
 opens one as a value, with the proc of the agent kind's package:
 
 <!-- validate: decl -->
 ```conf
 plan_and_build :: proc(coder: claude.Agent, key: string) {
-  chat := claude.session_open(coder)        // a new conversation, for this run
-  planned := chat <- "read task.md and plan the change"
+  chat := claude.session_open(coder)      // a new conversation, for this run
+  planned := chat("read task.md and plan the change")
   if planned.error != nil { fail(planned.error.message) }
-  built := chat <- "now implement the plan" // the same conversation
+  built := chat("now implement the plan") // the same conversation
   if built.error != nil { fail(built.error.message) }
   review(chat)
 
   notes := claude.session_open(coder, key) // resumed across runs under this key
-  _ = notes <- "record what changed — 変更点"
+  _ = notes("record what changed — 変更点")
 }
 
 review :: proc(chat: claude.Session) {
-  r := chat <- "list the risks in what you just wrote"
+  r := chat("list the risks in what you just wrote")
   if r.error != nil { fail(r.error.message) }
 }
 ```
@@ -279,11 +280,11 @@ review :: proc(chat: claude.Session) {
 service and agent, or starts it: the same key space as the setting, so a key of `shared`
 is the conversation `session shared` keeps, and an empty key fails the run. Its signature is
 `claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session`: without a
-key, or with `nil`, the conversation is the run's own. A send on a session is a send to its agent — same
+key, or with `nil`, the conversation is the run's own. A call on a session, `chat(prompt)`, is a call to its agent — same
 reply type, timeout and failure rules — that continues the conversation, whatever the
 agent's setting. A `claude.Session` (or `codex.Session`) is a handle: copies are one
 conversation, it can be passed, returned and stored, `==` is true for the same agent and
-key, and it does not interpolate. Sends on one conversation take turns, so two `parallel`
+key, and it does not interpolate. Calls on one conversation take turns, so two `parallel`
 branches may share a session. No plugin worker kind has sessions yet, so
 `acme.session_open(…)` is a load error.
 
@@ -332,7 +333,7 @@ hook calls still runs in the plugin's own process: the sandbox confines the slot
 and agents, not the plugin). `with sandbox(name) { … }` confines one block. Nested
 sandboxes compose by **meet**: an inner scope can only tighten — the network takes the
 narrower value and the paths intersect — and the confinement carries into every proc called
-and every agent sent to inside.
+and every agent called inside.
 
 ```conf
 import "core"
@@ -360,7 +361,7 @@ fix_flaky :: service(interval) {
   on_run proc(run: core.Run) {
     $ git fetch origin main
     with sandbox(repo_only) {
-      reply := fixer <- "Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md."
+      reply := fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.")
       if reply.error != nil { fail("fixer: #{reply.error.message}") }
     }
   }
@@ -859,7 +860,7 @@ design :: service(manual) {
   work_dir "/path/to/repo"
 
   on_run proc(run: core.Run) {
-    reply := architect <- "Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語."
+    reply := architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.")
     if reply.error != nil { fail("architect: #{reply.error.message}") }
     if !fs.is_file("#{run.scratch_dir}/design.md") {
       fail("the architect wrote no design in run #{run.id}")
@@ -1297,7 +1298,7 @@ coder :: agent(claude) {
 }
 
 task :: proc(run: core.Run, card: trello.Card) {
-  reply := coder <- "Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}."
+  reply := coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.")
   if reply.error != nil { fail("coder: #{reply.error.message}") }
   $ cargo test
 }
@@ -1340,7 +1341,7 @@ The item a claiming kind passes is its handle. `on_done`, `on_park` and `on_fail
 finished run's directory, so their `run` is that run, and they are passed its `core.Outcome`
 last: `duration`, and `error` (`nil` in `on_done` and `on_park`, the fault in `on_fail`). `on_claim` runs before
 the run exists, so it is passed only the card; calling a proc that takes a `core.Run` from it
-is an error, as from `on_start`. Cost and turns belong to each agent send's reply, not to the
+is an error, as from `on_start`. Cost and turns belong to each agent call's reply, not to the
 outcome.
 
 A board or forge poller claims nothing while the filesystem holding its runs tree has less
@@ -1350,8 +1351,8 @@ attempts. Clock, watch and webhook triggers are never held back.
 
 **A tracker's text is untrusted input.** A compiled-in trigger carries no content — a clock
 ticks, a file changes, a doorbell rings. A tracker fetches an item somebody else wrote and
-writes it into the run's scratch directory as `task.md`, which a send normally hands an agent
-as its prompt, so anyone who can file or comment on an item afkd polls is writing into that
+writes it into the run's scratch directory as `task.md`, which an agent call normally hands
+the agent as its prompt, so anyone who can file or comment on an item afkd polls is writing into that
 prompt. afkd writes `task.md` under a header naming the item's source and marking everything
 below its `---` rule as data rather than instruction. **That is legibility, not a defence**:
 a model can still be talked around it, and afkd neither filters nor refuses hostile text.
@@ -1496,7 +1497,7 @@ the `import` is yours to add. Packaging one of your own is
 
 ## Skills
 
-An agent's `skills` list names reusable capabilities. Each name is resolved before the send
+An agent's `skills` list names reusable capabilities. Each name is resolved before the call
 and the resolved directory is **copied** under the run's own scratch, which the agent can
 already reach — so a skill needs no grant of its own, and a skill a run mutates dies with
 that run rather than poisoning its source.
@@ -1788,7 +1789,7 @@ never does.
 
 ```text
 selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
-    buidler <- prompt(build)
+    buidler(prompt(build))
     ^^^^^^^
   hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
 ```
@@ -1800,7 +1801,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable |
 | types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
-| procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call or a send |
+| procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
 | agents | a key invalid for the kind, `session per_claim` under a trigger that claims nothing, a reply field the kind lacks |
@@ -1813,7 +1814,7 @@ Warnings never change the exit code: a paused lane, a short webhook `secret`,
 above 28 or a `fifth_<weekday>`, an unresolved skill, `password nil`, a sandboxed service whose
 `work_dir` is not bound, a config file for a plugin that is not
 installed or takes no config, an `sh` command a std function covers, code after
-`return`, `break` or `fail(…)` that never runs, a call or send whose value is never used, and
+`return`, `break` or `fail(…)` that never runs, a call whose value is never used, and
 an `as` that renames nothing.
 
 ---

@@ -40,11 +40,11 @@ builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 draft :: proc(task: string) -> core.Claude_Reply {
-  return builder <- task
+  return builder(task)
 }
 
 again :: proc(task: string) -> core.Claude_Reply {
-  return builder <- "again: #{task}"
+  return builder("again: #{task}")
 }
 "#;
     let dir = config_dir(&[("daemon.afkd", body)]);

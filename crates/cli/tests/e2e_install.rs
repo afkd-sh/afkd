@@ -811,7 +811,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
             Some(
                 "import \"core\"; import \"service:manual\"\n\nimport \"@local/notes\"\n\n\
                  standup :: service(manual) {\n  on_run proc(run: core.Run) {\n    \
-                 notes.scribe <- \"write up the standup\"\n  }\n}\n",
+                 notes.scribe(\"write up the standup\")\n  }\n}\n",
             ),
             package.as_path(),
             3,

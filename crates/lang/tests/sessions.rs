@@ -1,10 +1,10 @@
 //! A conversation is a value (lang-v2 §9.5): `claude.session_open(agent)` opens a new
 //! one and `claude.session_open(agent, key)` resumes the one stored under `key`, each a
-//! `claude.Session` that `<-` sends to as it sends to an agent, with the agent's reply
+//! `claude.Session` that is called with a prompt as an agent is, with the agent's reply
 //! type. A session is a handle: it is passed, returned and stored, compares with `==`,
 //! and does not interpolate. No plugin worker kind has sessions. What loads and what
 //! each mistake reports are the cases in `conformance/agents/`; these tests pin the IR a
-//! send to a session and `session_open` lower to, and what a file run by hand reports
+//! call of a session and `session_open` lower to, and what a file run by hand reports
 //! for a `session per_claim` agent, which a script, claiming nothing, cannot use.
 
 use afkd_lang::ast::DefKind;
@@ -133,13 +133,13 @@ notes :: agent(claude) {
 }
 
 main :: proc(args: list[string]) {
-  _ = notes <- "summarise «#{args[0]}» 日本"
+  _ = notes("summarise «#{args[0]}» 日本")
 }
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: core.Run, card: kanban.Card) {
-    _ = coder <- "groom «#{card.title}» 日本"
+    _ = coder("groom «#{card.title}» 日本")
   }
 }
 "#,
@@ -163,7 +163,7 @@ coder :: agent(claude) {
 }
 
 ask :: proc(what: string) {
-  _ = coder <- "remember «#{what}» ✓"
+  _ = coder("remember «#{what}» ✓")
 }
 
 main :: proc(args: list[string]) {
@@ -202,7 +202,7 @@ writer :: agent(scribe) {
 }
 
 main :: proc(args: list[string]) {
-  _ = writer <- "write «#{args[0]}» in 日本語"
+  _ = writer("write «#{args[0]}» in 日本語")
 }
 "#,
     );

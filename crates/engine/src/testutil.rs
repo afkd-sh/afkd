@@ -2612,7 +2612,7 @@ pub fn call_stmt(ns: &'static str, name: &'static str, args: Vec<ir::Arg>) -> ir
     }))
 }
 
-/// The send `agent <- prompt` as a statement, its reply dropped.
+/// The send `agent(prompt)` as a statement, its reply dropped.
 #[must_use]
 pub fn send_stmt(agent: &str, prompt: &str) -> ir::Stmt {
     stmt(ir::StmtKind::Expr(ir::Expr::Send {

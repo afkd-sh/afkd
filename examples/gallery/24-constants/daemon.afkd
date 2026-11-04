@@ -40,7 +40,7 @@ docs_audit :: service(interval) {
   sandbox  repo_only
 
   on_run proc(run: core.Run) {
-    reply := reviewer <- "Scan the docs for anything stale and list the fixes."
+    reply := reviewer("Scan the docs for anything stale and list the fixes.")
     if reply.error != nil { fail("reviewer: #{reply.error.message}") }
   }
 }

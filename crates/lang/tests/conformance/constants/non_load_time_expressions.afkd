@@ -6,7 +6,7 @@ import "@test/kanban"
 builder :: agent(claude) { }
 gate :: proc() { }
 CALL  :: len([ 1 ]) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-SEND  :: builder <- "x" // error: a constant must be known at load: an agent send is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+SEND  :: builder("x") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 SELF  :: self // error: self is valid only in a service's own slots // hint: name the service instead
 DEF   :: builder // error: a constant must be known at load: agent "builder" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 PROC  :: gate

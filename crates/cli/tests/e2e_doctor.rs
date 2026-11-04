@@ -49,7 +49,7 @@ develop :: service(interval) {
   every 1h
 
   on_run proc(run: core.Run) {
-    poster <- "post it"
+    poster("post it")
   }
 }
 "#;

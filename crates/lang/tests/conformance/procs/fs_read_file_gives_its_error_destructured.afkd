@@ -12,7 +12,7 @@ go :: proc(p: string) {
     $ echo "#{err.message} — #{err.path}"
   }
   prompt, _ := fs.read_file("#{NOTES}/prompt.md")
-  _ = builder <- prompt
+  _ = builder(prompt)
   text, _ := (fs.read_file(p))
   a, e := fs.read_file(p)
   a, e = fs.read_file("#{NOTES}/日本.md")

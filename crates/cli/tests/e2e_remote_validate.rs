@@ -82,7 +82,7 @@ deploy :: service(interval) {
   description "München — 部署"
 
   on_run proc(run: core.Run) {
-    nonexistent_agent_name <- "x"
+    nonexistent_agent_name("x")
   }
 }
 "#;

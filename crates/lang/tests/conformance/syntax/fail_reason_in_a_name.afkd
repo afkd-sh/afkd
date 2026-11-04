@@ -4,4 +4,4 @@
 // a name is not taken for one.
 REASON :: "no"
 // The checker then reads `fail` as a bare name.
-p :: proc() { fail REASON } // error: missing `;` between two statements on one line // error: prelude function "fail" is not a value // error: an expression statement must be a call or a send
+p :: proc() { fail REASON } // error: missing `;` between two statements on one line // error: prelude function "fail" is not a value // error: an expression statement must be a call

@@ -1,0 +1,55 @@
+// case: check
+// spec: 9.3, 9.5
+// An agent is called with its prompt, and gives its reply: a claude, a codex and a plugin
+// worker kind's agent, named by its definition, a local definition or a package's, or
+// held in a parameter, a local, a loop variable or a struct's field. A session is called
+// the same way, and continues its conversation. A typed agent's reply keeps its type.
+import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "@test/scribe"; import "review"
+
+coder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) -> int { model "gpt-5.1-codex" }
+writer :: agent(scribe) { model "scribe-2" }
+
+Crew :: struct {
+  critic: claude.Agent,
+  chat: claude.Session,
+}
+
+ask :: proc(a: claude.Agent, chat: claude.Session, prompt: string) -> string {
+  first := a(prompt)
+  again := chat("and now? — 次は")
+  return "#{first.value ?? ""} #{again.value ?? ""}"
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    plan := coder("Plan #{run.id} — 計画")
+    if plan.error != nil {
+      fail("coder: #{plan.error.message}")
+    }
+    n: int = reviewer("count the files").value ?? 0
+    verdict := writer("judge it ✓")
+    scored: int = review.critic("score it").value ?? 0
+    local :: agent(claude) { model "haiku" }
+    l := local(``
+      Read the plan.
+      Say what is missing.
+      ``
+    )
+    held := coder
+    h := held("again")
+    for each in [coder, held] {
+      r := each("once more")
+      $ echo "#{r.value ?? ""}"
+    }
+    chat := claude.session_open(coder)
+    crew := Crew{ critic: coder, chat: chat }
+    c := crew.critic("from a field")
+    turn := crew.chat("from a field's session")
+    more := chat("and now?")
+    said := ask(coder, chat, "from a parameter")
+    $ echo "#{n} #{verdict.value ?? ""} #{scored} #{l.value ?? ""} #{h.value ?? ""} #{c.value ?? ""}"
+    $ echo "#{turn.value ?? ""} #{more.value ?? ""} #{said}"
+  }
+}

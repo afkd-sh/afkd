@@ -12,6 +12,6 @@ acme :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: core.Run) {
-    coder <- "Review the diff on this branch and fix what you find."
+    coder("Review the diff on this branch and fix what you find.")
   }
 }

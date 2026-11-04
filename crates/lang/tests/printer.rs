@@ -619,7 +619,7 @@ Crew :: struct { finder: claude.Agent->list[Bad_File], counts: list[codex.Reply-
 finder :: agent(claude) -> list[Bad_File]
 
 review :: proc(a:claude.Agent->list[Bad_File], b: claude.Agent->(list[Bad_File])?, s: ((codex.Session->int))?) -> claude.Agent   ->   list[Bad_File] {
-  r: claude.Reply  ->  list[Bad_File] = a <- "find the invalid files — 日本 ✓"
+  r: claude.Reply  ->  list[Bad_File] = a("find the invalid files — 日本 ✓")
   return finder
 }
 "#,
@@ -636,7 +636,7 @@ review :: proc(
   b: claude.Agent -> list[Bad_File]?,
   s: (codex.Session -> int)?,
 ) -> claude.Agent -> list[Bad_File] {
-  r: claude.Reply -> list[Bad_File] = a <- "find the invalid files — 日本 ✓"
+  r: claude.Reply -> list[Bad_File] = a("find the invalid files — 日本 ✓")
   return finder
 }
 "#,
@@ -785,7 +785,7 @@ review :: proc(diff: string) -> bool {
   }
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
-    r := critic <- "is this safe? #{diff}" // asked each time
+    r := critic("is this safe? #{diff}") // asked each time
     if r.error == nil { return true }
   }
   return false
@@ -810,7 +810,7 @@ review :: proc(diff: string) -> bool {
   }
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
-    r := critic <- "is this safe? #{diff}" // asked each time
+    r := critic("is this safe? #{diff}") // asked each time
     if r.error == nil { return true }
   }
   return false
@@ -887,8 +887,8 @@ fn misaligned_sends_are_unaligned() {
 }
 
 review :: proc() {
-  builder  <- "Build the card."
-  critic   <- "Review the tree."
+  builder("Build the card.")
+  critic("Review the tree.")
   env      :=   { HOME:    "/home/user", LANG: "C" }
 }
 "#;
@@ -898,8 +898,8 @@ review :: proc() {
 }
 
 review :: proc() {
-  builder <- "Build the card."
-  critic <- "Review the tree."
+  builder("Build the card.")
+  critic("Review the tree.")
   env := { HOME: "/home/user", LANG: "C" }
 }
 "#;
@@ -915,8 +915,8 @@ add :: proc(a:int,b:int)->int {
   x:=a+b*2
   x=x-1
   x+=1
-  y := reviewer<-"Look again."
-  reviewer<-"Done?"
+  y := reviewer("Look again.")
+  reviewer("Done?")
   if a==b&&!ok||(d??e)!=f { break }
   for i in 0..<n { x-=i }
   return add(a,b)
@@ -928,8 +928,8 @@ add :: proc(a: int, b: int) -> int {
   x := a + b * 2
   x = x - 1
   x += 1
-  y := reviewer <- "Look again."
-  reviewer <- "Done?"
+  y := reviewer("Look again.")
+  reviewer("Done?")
   if a == b && !ok || (d ?? e) != f { break }
   for i in 0..<n { x -= i }
   return add(a, b)
@@ -2048,6 +2048,41 @@ fn backtick_strings_reindent_with_their_block() {
 }
 
 #[test]
+fn an_agent_call_keeps_its_backtick_prompt_inside_the_parentheses() {
+    // A backtick string's closing fence ends its line, so the call's `)` goes on the line
+    // after it, at the statement's indent, as for `sh(```…```)`.
+    let before = r#"import "vendor:claude"
+
+critic :: agent(claude) { model "opus" }
+
+review :: proc(diff: string) -> string {
+      reply := critic(``
+          Is this plan safe to ship? — 出荷できる?
+            `#{diff}` is the diff.
+          ``
+            )
+  if reply.error != nil { fail("critic: #{reply.error.message}") }
+  return reply.value ?? ""
+}
+"#;
+    let after = r#"import "vendor:claude"
+
+critic :: agent(claude) { model "opus" }
+
+review :: proc(diff: string) -> string {
+  reply := critic(``
+      Is this plan safe to ship? — 出荷できる?
+        `#{diff}` is the diff.
+      ``
+  )
+  if reply.error != nil { fail("critic: #{reply.error.message}") }
+  return reply.value ?? ""
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn quoted_strings_and_numbers_keep_their_spelling() {
     let before = r#"LIMITS :: [1_000, 1_250.50, 500ms, -0.0, 007]
 TAB :: "a\tb ##{x} \"q\" #{  LIMITS[0]  }"
@@ -2518,7 +2553,7 @@ fn a_typed_local_keeps_its_annotation() {
         r#"import "vendor:claude"
 
 implement :: proc(a: claude.Agent, task: string) -> bool {
-  reply:claude.Reply=a <- task
+  reply:claude.Reply=a(task)
   notes :   list[string]  = [ "café",   "日本" ]
   prompt: string = `
     Review the diff — 差分を確認.
@@ -2531,7 +2566,7 @@ implement :: proc(a: claude.Agent, task: string) -> bool {
         r#"import "vendor:claude"
 
 implement :: proc(a: claude.Agent, task: string) -> bool {
-  reply: claude.Reply = a <- task
+  reply: claude.Reply = a(task)
   notes: list[string] = [ "café", "日本" ]
   prompt: string = `
     Review the diff — 差分を確認.
