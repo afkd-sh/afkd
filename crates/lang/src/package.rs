@@ -19,6 +19,7 @@ use crate::lexer::is_identifier;
 use crate::naming::{is_package_name, Case};
 use crate::parser::{parse, parse_settings, Parsed};
 use crate::resolve::is_reserved_word;
+use crate::schema::AGENT_KINDS;
 use crate::suggest::nearest;
 
 /// What an installed plugin is, by its manifest's `shape` (§16).
@@ -245,6 +246,38 @@ impl FileImports {
             }
         }
         imports
+    }
+
+    /// Whether an import of this file binds `name` to an agent kind (§9.1): `Some(false)` for
+    /// a package, a conf pack or a std package that provides none, `Some(true)` for an agent
+    /// package or any other plugin, installed or not, and `None` when no import binds it.
+    /// Packages are looked up first, then plugins, then std packages, as the resolver does.
+    fn binds_agent_kind(&self, name: &str, installed: &[InstalledPlugin]) -> Option<bool> {
+        let binds = |alias: &Option<ast::Ident>, own: &str| {
+            alias.as_ref().map_or(own, |alias| alias.name.as_str()) == name
+        };
+        if self
+            .packages
+            .iter()
+            .any(|import| !import.name.is_empty() && binds(&import.alias, &import.name))
+        {
+            return Some(false);
+        }
+        if let Some(import) = self
+            .plugins
+            .iter()
+            .find(|import| binds(&import.alias, leaf(&import.name)))
+        {
+            let shape = installed
+                .iter()
+                .find(|plugin| plugin.name == import.name)
+                .map(|plugin| plugin.shape);
+            return Some(shape != Some(PluginShape::ConfPack));
+        }
+        self.std.iter().find_map(|import| {
+            let package = import.package?;
+            binds(&import.alias, package.binds).then_some(package.agent.is_some())
+        })
     }
 }
 
@@ -1071,11 +1104,14 @@ impl<'a> Loader<'a> {
                 for diagnostic in parsed.diagnostics {
                     self.push(id, diagnostic);
                 }
+                let imports = FileImports::of(id, &parsed.file, &self.refused);
+                let mut ast = parsed.file;
+                settle_agent_decls(&mut ast, &imports, self.opts.installed);
                 files.push(LoadedFile {
                     id,
                     path,
-                    imports: FileImports::of(id, &parsed.file, &self.refused),
-                    ast: parsed.file,
+                    ast,
+                    imports,
                 });
             }
             let package = LoadedPackage {
@@ -1222,6 +1258,155 @@ fn has_ext(path: &Path, ext: &str) -> bool {
 /// install name (§16.2).
 pub(crate) fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Settles each declaration of `file` the parser read as an agent by its call's shape
+/// (§9.1): one whose call's leaf is a parameter or a local, or which an import of the file
+/// binds to no agent kind, declares a constant, and is checked as one (§4.1).
+fn settle_agent_decls(file: &mut ast::File, imports: &FileImports, installed: &[InstalledPlugin]) {
+    let mut walk = AgentDecls {
+        imports,
+        installed,
+        locals: Vec::new(),
+    };
+    for item in &mut file.items {
+        match item {
+            Item::Decl(decl) => walk.decl(decl),
+            Item::Daemon(daemon) => walk.body(&mut daemon.body),
+        }
+    }
+}
+
+/// The walk [`settle_agent_decls`] makes over one file.
+struct AgentDecls<'a> {
+    /// The file's imports.
+    imports: &'a FileImports,
+    /// The installed plugins, which tell a conf pack from the rest.
+    installed: &'a [InstalledPlugin],
+    /// The parameters, locals and loop variables in scope where the walk stands.
+    locals: Vec<String>,
+}
+
+impl AgentDecls<'_> {
+    /// A declaration, top-level or local (§4.4).
+    fn decl(&mut self, decl: &mut ast::Decl) {
+        if let Some(call) = self.constant_call(&mut decl.value) {
+            decl.value = ast::DeclValue::Const(call);
+        }
+        match &mut decl.value {
+            ast::DeclValue::Def(def) => {
+                if let Some(body) = &mut def.body {
+                    self.body(body);
+                }
+            }
+            ast::DeclValue::Proc(proc) => {
+                let params = proc.params.iter().map(|param| param.name.name.clone());
+                self.scoped(params, &mut proc.body);
+            }
+            ast::DeclValue::Instance(instance) => self.body(&mut instance.body),
+            ast::DeclValue::Const(_)
+            | ast::DeclValue::Struct(_)
+            | ast::DeclValue::Enum(_)
+            | ast::DeclValue::Schema(_) => {}
+        }
+    }
+
+    /// Takes the call out of `value` when it is an agent's and makes none.
+    fn constant_call(&self, value: &mut ast::DeclValue) -> Option<ast::Expr> {
+        let ast::DeclValue::Def(def) = value else {
+            return None;
+        };
+        if def.kind != ast::DefKind::Agent || self.makes_agent(def.call.as_deref()?) {
+            return None;
+        }
+        def.call.take().map(|call| *call)
+    }
+
+    /// Whether `call`, shaped like a call that makes an agent, makes one (§9.1):
+    /// `claude.agent(…)` and `codex.agent(…)` do, and so does a call whose leaf an import
+    /// binds to an agent package or a plugin, or which no import binds, whose kind the
+    /// resolver then reports unknown. A leaf that is a parameter or a local makes none.
+    fn makes_agent(&self, call: &ast::Expr) -> bool {
+        let Some(made) = ast::agent_callee(call) else {
+            return true;
+        };
+        if self.locals.iter().any(|local| local == made.leaf) {
+            return false;
+        }
+        if made.kind.is_none() && AGENT_KINDS.contains(&made.leaf) {
+            return true;
+        }
+        self.imports
+            .binds_agent_kind(made.leaf, self.installed)
+            .unwrap_or(true)
+    }
+
+    fn body(&mut self, body: &mut ast::Body) {
+        for setting in &mut body.settings {
+            match &mut setting.value {
+                ast::SettingValue::Block(block) => self.block(block),
+                ast::SettingValue::Slot(slot) => {
+                    let params = slot.params.iter().map(|param| param.name.name.clone());
+                    self.scoped(params, &mut slot.body);
+                }
+                ast::SettingValue::Body(body) => self.body(body),
+                ast::SettingValue::Expr(_) | ast::SettingValue::Jitter { .. } => {}
+            }
+        }
+    }
+
+    /// Walks `block` with `names` in scope, and only there.
+    fn scoped(&mut self, names: impl Iterator<Item = String>, block: &mut ast::Block) {
+        let outer = self.locals.len();
+        self.locals.extend(names);
+        self.block(block);
+        self.locals.drain(outer..);
+    }
+
+    /// A block, whose locals are in scope from their statement to its end.
+    fn block(&mut self, block: &mut ast::Block) {
+        let outer = self.locals.len();
+        for stmt in &mut block.stmts {
+            match &mut stmt.kind {
+                ast::StmtKind::Let { name, .. } => self.locals.push(name.name.clone()),
+                ast::StmtKind::LetMany { names, .. } => {
+                    self.locals
+                        .extend(names.iter().map(|name| name.name.clone()));
+                }
+                ast::StmtKind::If(stmt) => {
+                    let mut at = stmt;
+                    loop {
+                        self.block(&mut at.then);
+                        match &mut at.else_ {
+                            Some(ast::Else::If(next)) => at = next,
+                            Some(ast::Else::Block(block)) => break self.block(block),
+                            None => break,
+                        }
+                    }
+                }
+                ast::StmtKind::For(stmt) => self.for_stmt(stmt),
+                ast::StmtKind::Parallel { body, .. } => match body {
+                    ast::ParallelBody::Block(block) => self.block(block),
+                    ast::ParallelBody::For(stmt) => self.for_stmt(stmt),
+                },
+                ast::StmtKind::With { body, .. } | ast::StmtKind::Block(body) => self.block(body),
+                ast::StmtKind::Decl(decl) => self.decl(decl),
+                ast::StmtKind::Assign { .. }
+                | ast::StmtKind::AssignMany { .. }
+                | ast::StmtKind::Return(_)
+                | ast::StmtKind::Break
+                | ast::StmtKind::Expr(_)
+                | ast::StmtKind::Shell(_) => {}
+            }
+        }
+        self.locals.drain(outer..);
+    }
+
+    /// A loop, whose variables are in scope in its body.
+    fn for_stmt(&mut self, stmt: &mut ast::ForStmt) {
+        let binds = stmt.head.binds.iter().map(|bind| bind.name.clone());
+        self.scoped(binds, &mut stmt.body);
+    }
 }
 
 /// Why `path`, a non-empty package import path, cannot name a directory under the

@@ -1,0 +1,23 @@
+// case: fail
+// spec: 9, 4.1, 4.4
+// A call shaped like one that makes an agent, `<leaf>.agent(…)` or `<leaf>.<kind>_agent(…)`,
+// declares an agent only where its leaf can be an agent kind. Where the leaf is a package, a
+// conf pack, a std package that provides no agent kind, a parameter or a local, the call is a
+// call like any other, so the declaration is a constant, and a call is not known at load.
+import "core"; import "core:fs"; import "service:manual"
+import "team"
+import "@local/notes"
+
+K :: team.new_agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+k :: team.agent() // error: constant "k" is not UPPER_SNAKE // hint: rename it to "K" // error: "k" and "K" differ only in case // note: "K" is declared here (daemon.afkd:11) // hint: names are case-sensitive but must not differ only in case; rename one // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+FILES :: fs.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+NOTES :: notes.fast_agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    RUN :: run.agent() // error: parameter "run" cannot be read in a local definition // note: "RUN" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+    n := 1
+    N :: n.agent() // error: local "n" cannot be read in a local definition // note: "N" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+    $ echo #{K} #{N}
+  }
+}
