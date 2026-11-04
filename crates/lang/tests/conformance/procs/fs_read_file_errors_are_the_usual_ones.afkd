@@ -3,10 +3,10 @@
 // `fs.read_file` has no one-value form (§7.9): a `:=`, a prompt, an argument, an
 // interpolation and a one-value `return` are each the multi-value error every call
 // gets, and a bare statement the multi-value statement error.
-import "core:fs"; import "vendor:claude"
+import "core:fs"; import "agent:claude"
 NOTES :: "/srv/notes ünï"
 
-builder :: agent(claude)
+builder :: claude.agent()
 
 both :: proc(p: string) -> (string, fs.Error?) {
   return fs.read_file(p) // error: return gives 1 value, but proc "both" returns 2 // hint: give one value per return type, comma-separated: (string, fs.Error?)

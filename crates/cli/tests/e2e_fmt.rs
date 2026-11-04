@@ -25,10 +25,10 @@ const MESSY: &str = r#"// 夜間ビルド — the nightly build for 媒体 ✓
 BRANCH :: "main" // the branch 🚀 to build
 RETRIES :: 3    // tries before giving up
 
-nightly :: agent(claude) {
-  timeout 30m
-  model   "sonnet"; permission_mode accept_edits
-}
+nightly :: claude.agent(
+  timeout=30m,
+  model="sonnet", permission_mode=.accept_edits,
+)
 
 build :: service(interval) {
   every 1h

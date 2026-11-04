@@ -35,6 +35,7 @@ impl Evaluator<'_, '_> {
             Expr::SelfRef => self_ref(ctx)
                 .ok_or_else(|| frame.fault("self is not available outside a service run"))?,
             Expr::Def(def) => Val::Def(def.clone()),
+            Expr::Agent(made) => self.make_agent(frame, made, ctx)?,
             Expr::List(items) => {
                 let mut values = Vec::with_capacity(items.len());
                 for item in items {
@@ -135,6 +136,7 @@ impl Evaluator<'_, '_> {
                     },
                 },
                 Val::Def(def) if name == "name" => Val::Str(def.identity),
+                Val::Made(agent) if name == "name" => Val::Str(agent.name.clone()),
                 Val::Instance(instance) => match instance.fields.get(name) {
                     Some(value) => Val::from_value(value),
                     None => return Err(frame.fault(missing_key(name))),

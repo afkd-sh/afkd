@@ -227,6 +227,10 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
     let name = &decl.name.name;
     match &decl.value {
         DeclValue::Const(value) => line(out, depth, &format!("{name} :: {}", expr(value))),
+        DeclValue::Def(def) if def.call.is_some() => {
+            let call = def.call.as_deref().expect("matched above");
+            line(out, depth, &format!("{name} :: {}", expr(call)));
+        }
         DeclValue::Def(def) => {
             let arg = def
                 .arg
@@ -479,11 +483,10 @@ fn ty(ty: &Type) -> String {
         // As `afkd fmt` prints it: `?` binds to the nearest type.
         TypeKind::Optional(item) => match &item.kind {
             TypeKind::Proc(slot) if !slot.rets.is_empty() => format!("({})?", self::ty(item)),
-            TypeKind::Replying { .. } => format!("({})?", self::ty(item)),
             _ => format!("{}?", self::ty(item)),
         },
         TypeKind::Named(name) => qname(name),
-        TypeKind::Replying { name, reply } => format!("{} -> {}", qname(name), self::ty(reply)),
+        TypeKind::Replying { name, reply } => format!("{}[{}]", qname(name), self::ty(reply)),
         TypeKind::Proc(slot) => {
             let params: Vec<String> = slot.params.iter().map(slot_param).collect();
             let rets: Vec<String> = slot.rets.iter().map(self::ty).collect();
@@ -818,6 +821,9 @@ fn hold_decl<'a>(decl: &'a Decl, out: &mut Vec<Holder<'a>>) {
     match &decl.value {
         DeclValue::Const(value) => hold_expr(value, out),
         DeclValue::Def(def) => {
+            if let Some(call) = &def.call {
+                hold_expr(call, out);
+            }
             if let Some(body) = &def.body {
                 hold_body(body, out);
             }
@@ -1102,9 +1108,9 @@ pub(crate) fn assert_check(
 ///   `comment(card, text)`;
 /// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
 /// - `@test/scribe`, a provider of workers only: its main kind `scribe` (a `model`
-///   string), written `agent(scribe)`, whose reply declares `verdict`, `score` (an int)
-///   and `tags` (a `list[string]`), and `deep` (a `tier`, `small` or `large`), written
-///   `agent(scribe.deep)`, whose reply declares none;
+///   string), made by `scribe.agent(…)`, whose reply declares `verdict`, `score` (an int)
+///   and `tags` (a `list[string]`), and `deep` (a `tier`, `small` or `large`), made by
+///   `scribe.deep_agent(…)`, whose reply declares none;
 /// - `@acme/kanban`, a provider that declares nothing, whose leaf clashes with
 ///   `@test/kanban`'s;
 /// - `@examples/web_ui`, a companion with a config schema (two lists among its keys,

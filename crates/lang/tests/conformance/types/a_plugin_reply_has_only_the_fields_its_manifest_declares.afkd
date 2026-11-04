@@ -6,8 +6,8 @@
 // none has only the four.
 import "core"; import "service:manual"; import "@test/scribe"
 
-writer :: agent(scribe) { model "scribe-2" }
-thinker :: agent(scribe.deep) { tier large }
+writer :: scribe.agent(model="scribe-2")
+thinker :: scribe.deep_agent(tier=.large)
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

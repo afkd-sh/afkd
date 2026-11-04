@@ -455,9 +455,9 @@ fn a_run_case_that_cannot_run_is_reported() {
           none"
         ]
     );
-    let agent = site("$ true", "\nbuilder :: agent(claude) {\n  timeout 20m\n}\n").replace(
+    let agent = site("$ true", "\nbuilder :: claude.agent(timeout=20m)\n").replace(
         "import \"service:manual\"",
-        "import \"service:manual\"; import \"vendor:claude\"",
+        "import \"service:manual\"; import \"agent:claude\"",
     );
     assert_eq!(
         failures(&agent),

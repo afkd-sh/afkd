@@ -30,7 +30,7 @@ fn the_specs_example_renders_byte_for_byte() {
     let mut text = String::new();
     for line in 1..=120 {
         text.push_str(match line {
-            41 => "builder :: agent(claude) { model \"opus\" }\n",
+            41 => "builder :: claude.agent(model=\"opus\")\n",
             112 => "    buidler(prompt(build))\n",
             _ => "// filler\n",
         });

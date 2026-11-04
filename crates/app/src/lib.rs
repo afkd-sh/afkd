@@ -620,7 +620,7 @@ fn collect_claim_refs(
                 line: entry.line,
                 problem: format!(
                     "a `per_claim` session keys the conversation by the claimed unit, \
-                     but the `{kind}` trigger claims none — drop `session per_claim`, or \
+                     but the `{kind}` trigger claims none — drop `session=.per_claim`, or \
                      use the agent only under a claiming trigger"
                 ),
             });
@@ -2203,9 +2203,9 @@ mod tests {
         // config path (the vendor crate left it empty) so it renders a usable location.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "service:interval"; import "vendor:claude"
+            r#"import "core"; import "service:interval"; import "agent:claude"
 
-            bot :: agent(claude) { model "opus-4-8" }
+            bot :: claude.agent(model="opus-4-8")
 
             s :: service(interval) {
               every    1s
@@ -2268,13 +2268,13 @@ s :: service(interval) {
             ),
             (
                 "agents/agents.afkd",
-                r#"import "vendor:claude"
+                r#"import "agent:claude"
 
 // The reviewer: a model afkd's list does not carry yet.
-bot :: agent(claude) {
-  timeout 20m
-  model   "opus-4-8"
-}
+bot :: claude.agent(
+  timeout=20m,
+  model="opus-4-8",
+)
 "#,
             ),
         ]);
@@ -2758,14 +2758,14 @@ s :: service(interval) {
             ),
             (
                 "agents/agents.afkd",
-                r#"import "vendor:claude"
+                r#"import "agent:claude"
 
 // The coder, with a skill only the target's own skill root could supply.
 
-coder :: agent(claude) {
-  timeout 30m
-  skills  "no-such-skill-漢"
-}
+coder :: claude.agent(
+  timeout=30m,
+  skills=[ "no-such-skill-漢" ],
+)
 "#,
             ),
         ]);
@@ -2986,7 +2986,7 @@ coder :: agent(claude) {
         // The authoritative vocabulary, derived from the language's own tables: every
         // reserved word, each of which the checker's own predicate must agree is one
         // (so the list cannot drift from what `is_reserved_word` refuses), the
-        // compiled-in kinds a `service(kind)` / `agent(kind)` names, the names the std
+        // compiled-in kinds a `service(kind)` / `claude.agent(…)` names, the names the std
         // imports bind (`core`, `fs`, `daemon`, …), which are not reserved, and the type
         // words and the import's `as`, which are not reserved either.
         let reserved = afkd_lang::reserved_words();
@@ -3303,10 +3303,10 @@ coder :: agent(claude) {
                  on_run proc(run: core.Run) {{\n    {body}\n  }}\n}}\n"
             )
         };
-        let agent = |vendor: &str, settings: &str| {
+        let agent = |kind: &str, settings: &str| {
             format!(
-                "import \"core\"; import \"service:interval\"; import \"vendor:{vendor}\"\n\n\
-                 coder :: agent({vendor}) {{ {settings} }}\n\n\
+                "import \"core\"; import \"service:interval\"; import \"agent:{kind}\"\n\n\
+                 coder :: {kind}.agent({settings})\n\n\
                  tick :: service(interval) {{\n  every 1s\n  on_run proc(run: core.Run) {{\n    \
                  coder(\"hi\")\n  }}\n}}\n"
             )
@@ -3320,7 +3320,7 @@ coder :: agent(claude) {
             ("a claude agent", agent("claude", ""), &["claude"], &[], &[]),
             (
                 "a codex agent",
-                agent("codex", "model \"gpt-5.1-codex\"; effort high"),
+                agent("codex", "model=\"gpt-5.1-codex\", effort=.high"),
                 &["codex"],
                 &["claude"],
                 &[],
@@ -3426,9 +3426,9 @@ coder :: agent(claude) {
             .expect("write SKILL.md");
         }
         let src = format!(
-            r#"import "core"; import "service:interval"; import "vendor:claude"
+            r#"import "core"; import "service:interval"; import "agent:claude"
 
-            a :: agent(claude) {{ skills [ "forge", "other" ] }}
+            a :: claude.agent(skills=[ "forge", "other" ])
 
             s :: service(interval) {{
               every    1s
@@ -3461,8 +3461,8 @@ coder :: agent(claude) {
     /// `telegram/commenting` of the bundled `telegram`, with the given `work_dir`.
     fn unbundled_skill_src(work_dir: &Path) -> String {
         format!(
-            "import \"core\"; import \"service:interval\"; import \"vendor:claude\"\n\n\
-             bot :: agent(claude) {{ skills [ \"telegram/commenting\" ] }}\n\n\
+            "import \"core\"; import \"service:interval\"; import \"agent:claude\"\n\n\
+             bot :: claude.agent(skills=[ \"telegram/commenting\" ])\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
@@ -3513,8 +3513,8 @@ coder :: agent(claude) {
         let claude = gather_for(&unbundled_skill_src(elsewhere.path()));
         let codex = gather_for(
             &unbundled_skill_src(elsewhere.path())
-                .replace("agent(claude)", "agent(codex)")
-                .replace("vendor:claude", "vendor:codex"),
+                .replace("claude.agent(", "codex.agent(")
+                .replace("agent:claude", "agent:codex"),
         );
         let coincident = gather_for(&unbundled_skill_src(work.path()));
         restore_home(prior);
@@ -3587,9 +3587,9 @@ coder :: agent(claude) {
         )
         .expect("write SKILL.md");
         let src = format!(
-            r#"import "core"; import "service:interval"; import "vendor:claude"
+            r#"import "core"; import "service:interval"; import "agent:claude"
 
-            a :: agent(claude) {{ skills [ "broken" ] }}
+            a :: claude.agent(skills=[ "broken" ])
 
             s :: service(interval) {{
               every    1s
@@ -4648,7 +4648,7 @@ role = "worker"
     }
 
     /// The keyless-gate refusal speaks v2: the only source of a `@{run:thread}` in a
-    /// setting is `session per_claim`, so the message names that session, never the
+    /// setting is `session=.per_claim`, so the message names that session, never the
     /// internal session-key template it lowers to.
     #[test]
     fn a_per_claim_session_under_a_keyless_trigger_names_the_v2_session() {
@@ -4684,7 +4684,7 @@ role = "worker"
         let text = error.to_string();
         assert!(text.contains("a `per_claim` session"), "{text}");
         assert!(text.contains("the `daily` trigger claims none"), "{text}");
-        assert!(text.contains("drop `session per_claim`"), "{text}");
+        assert!(text.contains("drop `session=.per_claim`"), "{text}");
         assert!(!text.contains("run:thread"), "{text}");
     }
 
@@ -4694,13 +4694,13 @@ role = "worker"
     #[test]
     fn a_claimless_service_that_only_opens_a_per_claim_agents_session_validates() {
         let src = format!(
-            "{}; import \"vendor:claude\"\n\n\
-             groomer :: agent(claude) {{\n  session per_claim\n}}\n\n\
+            "{}; import \"agent:claude\"\n\n\
+             groomer :: claude.agent(session=.per_claim)\n\n\
              nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
              on_run proc(run: core.Run) {{\n    \
-             chat := claude.session_open(groomer)\n    \
+             chat := claude.session(groomer)\n    \
              _ = chat(\"groom the board — 日本\")\n    \
-             keyed := claude.session_open((groomer), \"nightly «board»\")\n    \
+             keyed := claude.session((groomer), key=\"nightly «board»\")\n    \
              _ = keyed(\"again\\nover two lines\")\n  }}\n}}\n",
             testconfig::kind_imports("daily")
         );

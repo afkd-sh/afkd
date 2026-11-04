@@ -1,9 +1,9 @@
 // case: fail
 // spec: 5.7
-import "vendor:claude"; import "core:fs"
-coder :: agent(claude) {
-  model "opus"
-}
+import "agent:claude"; import "core:fs"
+coder :: claude.agent(
+  model="opus",
+)
 
 uses :: proc(s: string?, flag: bool?, n: int?, xs: list[string]?, prompt: string?) {
   // error-next: cannot interpolate a string? // hint: s may be nil: #{s ?? "…"}, or check it first: if s != nil { … }

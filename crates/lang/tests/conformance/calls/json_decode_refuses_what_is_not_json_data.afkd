@@ -4,7 +4,7 @@
 // that is not data, a schema, a core type and an agent type are each refused at the type.
 import "core"
 import "core:json"
-import "vendor:claude"
+import "agent:claude"
 
 Row :: struct { name: string, when: duration }
 Repo :: schema { url: string }

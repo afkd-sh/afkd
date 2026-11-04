@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
-use afkd_lang::ir::{DefRef, Expr};
-use afkd_lang::{ReplyShape, Value};
+use afkd_lang::ir::{DefRef, Expr, MadeAgent};
+use afkd_lang::{Agent, ReplyShape, Value};
 
 use super::frame::Frame;
 use super::json;
@@ -37,27 +37,29 @@ impl Evaluator<'_, '_> {
         prompt: &Expr,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let (identity, session) = match self.eval(frame, agent, ctx)? {
+        let (identity, made, session) = match self.eval(frame, agent, ctx)? {
             Val::Def(DefRef {
                 kind: DefKind::Agent,
                 identity,
-            }) => (identity, None),
-            Val::Session(session) => (session.agent.clone(), Some(*session)),
+            }) => (identity, None, None),
+            Val::Made(made) => (made.name.clone(), Some(made), None),
+            Val::Session(session) => (session.agent.clone(), session.made.clone(), Some(*session)),
             other => {
                 let wanted = "an agent or a session";
                 return Err(frame.fault(expected("a send's target", wanted, &other)));
             }
         };
         let prompt = self.text(frame, prompt, ctx)?;
+        let made = made.as_ref();
         let sent = match session {
-            None => self.seams.send(&identity, prompt, None, ctx),
+            None => self.seams.send(&identity, prompt, None, made, ctx),
             Some(Session { key, .. }) => {
                 let gate = self.gate(&identity, &key);
                 let _turn = lock(&gate);
                 if ctx.stop.is_cancelled() {
                     return Err(frame.fault("stopped"));
                 }
-                self.seams.send(&identity, prompt, Some(key), ctx)
+                self.seams.send(&identity, prompt, Some(key), made, ctx)
             }
         };
         self.fold_usage(sent.usage);
@@ -129,6 +131,34 @@ impl Evaluator<'_, '_> {
             session: String::new(),
             fields: vals(&sent.blank_fields),
         })))
+    }
+
+    /// The call that makes a local agent (§9.1): each argument known only now evaluated
+    /// and set over the agent's base, then lowered as a declared agent is. A `timeout`
+    /// not above `0s`, or a value the agent cannot hold, fails the run.
+    pub(super) fn make_agent(
+        &self,
+        frame: &mut Frame,
+        made: &MadeAgent,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let mut values = Vec::with_capacity(made.args.len());
+        for arg in &made.args {
+            let val = self.eval(frame, &arg.value, ctx)?;
+            let Some(value) = val.to_data() else {
+                let what = format!("setting {}", arg.key);
+                return Err(frame.fault(expected(&what, "a value", &val)));
+            };
+            if let ("timeout", Value::Duration(ms)) = (arg.key.as_str(), &value) {
+                if *ms <= 0 {
+                    return Err(frame.fault("timeout must be longer than 0s"));
+                }
+            }
+            values.push(value);
+        }
+        let agent = afkd_lang::lower_agent(&made.with_values(values))
+            .map_err(|message| frame.fault(message))?;
+        Ok(Val::Made(Arc::new(agent)))
     }
 
     /// The gate of the conversation `key` with agent `agent`, made on its first send.
@@ -239,12 +269,15 @@ pub(crate) struct Sent {
 impl Interpreter<'_> {
     /// Sends `prompt` to the agent named `agent` (lang-v2 §9.3) as an `Agent` node, so
     /// the task carries the agent's facts, skills and deadline. `session` is the
-    /// conversation key of a send on a session value (§9.5), `None` for a plain send.
+    /// conversation key of a send on a session value (§9.5), `None` for a plain send;
+    /// `made` the agent when a local's call made it as its code ran (§9.1), `None` for a
+    /// declared one.
     pub(crate) fn send(
         &self,
         agent: &str,
         prompt: String,
         session: Option<String>,
+        made: Option<&Arc<Agent>>,
         ctx: &RunContext,
     ) -> Sent {
         let node = (
@@ -254,7 +287,7 @@ impl Interpreter<'_> {
         );
         let mut end = AgentEnd::NotRun(String::new());
         let (flow, elapsed) = self.traced(Some(node), ctx, |ctx| {
-            let (flow, ended) = self.run_agent(agent, prompt, session, ctx);
+            let (flow, ended) = self.run_agent(agent, prompt, session, made, ctx);
             end = ended;
             flow
         });
@@ -274,17 +307,20 @@ impl Interpreter<'_> {
 
     /// Runs the agent named `name` on `prompt`, continuing the conversation keyed
     /// `session` when a send on a session value names one: the send's [`Flow`], and how
-    /// the agent ended, for the send to read its reply from.
+    /// the agent ended, for the send to read its reply from. An agent a local's call
+    /// `made` runs as it was made, its settings on the task.
     fn run_agent(
         &self,
         name: &str,
         prompt: String,
         session: Option<String>,
+        made: Option<&Arc<Agent>>,
         ctx: &RunContext,
     ) -> (Flow, AgentEnd) {
         // Breadcrumb for an attached observer.
         ctx.report.step_entered(&format!("▶ {name}"));
-        let Some(agent) = self.agents.iter().find(|a| a.name == name) else {
+        let declared = || self.agents.iter().find(|a| a.name == name);
+        let Some(agent) = made.map(|made| &**made).or_else(declared) else {
             let flow = Flow::of(Signal::Fault(format!(
                 "agent '{name}' did not finish its run: unknown agent"
             )));
@@ -336,6 +372,7 @@ impl Interpreter<'_> {
             // A session value's key, which the provider prefers over the agent's setting.
             session,
             reply: agent.reply.clone(),
+            made: made.cloned(),
             ..WorkerTask::new(
                 &agent.name,
                 &agent.worker_kind,
@@ -598,7 +635,7 @@ mod tests {
         }));
         let sent = p
             .interp_with(&SlowWorker)
-            .send("slow", "fix it".into(), None, &c);
+            .send("slow", "fix it".into(), None, None, &c);
         assert!(
             matches!(
                 sent.end,
@@ -644,7 +681,7 @@ mod tests {
         // The checker resolves the name at load, so this backstop is unreachable from a
         // loaded config but still pinned: the worker is never handed a task.
         let p = Parts::new();
-        let sent = p.interp().send("ghost", "hi".into(), None, &ctx());
+        let sent = p.interp().send("ghost", "hi".into(), None, None, &ctx());
         assert!(matches!(&sent.end, AgentEnd::NotRun(why) if why == "unknown agent"));
         assert!(sent.blank_fields.is_empty());
     }
@@ -670,7 +707,7 @@ mod tests {
         let worker = CapturingWorker::new();
         let sent = p
             .interp_with(&worker)
-            .send("reviewer", "review".into(), None, &ctx());
+            .send("reviewer", "review".into(), None, None, &ctx());
         assert!(matches!(sent.end, AgentEnd::Ran { outcome: Ok(_), .. }));
 
         // Staged FLAT under <scratch>/<subdir>/skills/<flat>, NOT under the working dir.
@@ -729,7 +766,7 @@ mod tests {
             node: None,
         });
         p.interp_with(&worker)
-            .send("planner", "plan".into(), None, &c.with_node(7));
+            .send("planner", "plan".into(), None, None, &c.with_node(7));
         let agent_node = lock(&rec.0)
             .iter()
             .find_map(|e| match e {
@@ -850,7 +887,7 @@ mod tests {
             p.agents.push(agent("coder"));
             p.worker.push(outcome);
             let lines = p.narrated(|interp, c| {
-                interp.send("coder", prompt.into(), None, c);
+                interp.send("coder", prompt.into(), None, None, c);
             });
             assert_eq!(
                 lines,

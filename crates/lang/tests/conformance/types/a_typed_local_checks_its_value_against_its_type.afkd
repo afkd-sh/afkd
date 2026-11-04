@@ -1,8 +1,8 @@
 // case: fail
 // spec: 9.2
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
-builder :: agent(claude) { model "opus" }
+builder :: claude.agent(model="opus")
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

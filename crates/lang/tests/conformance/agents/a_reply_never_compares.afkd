@@ -1,9 +1,9 @@
 // case: fail
 // spec: 9.3
 // A reply is a value that never compares, whatever its kind: compare its fields.
-import "vendor:claude"
+import "agent:claude"
 
-critic :: agent(claude)
+critic :: claude.agent()
 
 same :: proc(diff: string) -> bool {
   a := critic("Review #{diff}")

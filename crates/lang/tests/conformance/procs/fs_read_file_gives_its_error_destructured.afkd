@@ -1,9 +1,9 @@
 // case: check
 // spec: 8.1
-import "core:fs"; import "vendor:claude"
+import "core:fs"; import "agent:claude"
 NOTES :: "/srv/notes ünï"
 
-builder :: agent(claude)
+builder :: claude.agent()
 
 go :: proc(p: string) {
   notes, err := fs.read_file("#{NOTES}/40 commit ✓.md")

@@ -6,11 +6,12 @@
 //! pinned by its tests.
 
 use crate::ast::{
-    Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue, DefKind, Definition, Else,
-    EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead, ForIter, ForStmt,
-    Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, MapEntry, MapKey, Member, ParallelBody,
-    Param, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting, SettingValue, Slot, SlotParam,
-    Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia, Type, TypeKind, UnaryOp,
+    self, agent_callee, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue, DefKind,
+    Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead,
+    ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, MapEntry, MapKey,
+    Member, ParallelBody, Param, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting,
+    SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia,
+    Type, TypeKind, UnaryOp,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -55,6 +56,16 @@ pub fn type_words() -> Vec<&'static str> {
         .map(|(word, _)| *word)
         .chain(ITEM_TYPES.iter().map(|(word, _)| *word))
         .collect()
+}
+
+/// The error for the brackets of the call written `shown` that makes an agent, at
+/// `span`, when they hold no type (lang-v2 §9.3).
+pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!("the brackets after {shown} hold its reply type"),
+    )
+    .hint(format!("write a type, as in {shown}[list[Bad_File]](…)"))
 }
 
 /// The type expression `expr` spells, when it spells one (§3.7): a type argument's own
@@ -128,6 +139,10 @@ const SLOT_WITHOUT_PROC: &str = "needs proc before its parameters";
 
 /// How the error for a slot's `proc` with no parameter list ends.
 const SLOT_WITHOUT_PARENS: &str = "needs parentheses after proc";
+
+/// The error for a reply type written after `->` in a type, which
+/// [`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling) reads.
+pub(crate) const REPLY_ARROW: &str = "a reply type is written in brackets";
 
 /// Whether `diagnostic` is the error for a slot written without its `proc`,
 /// `on_run(run: core.Run) { … }` (§10.3). The repo's own files and examples must give
@@ -1019,9 +1034,9 @@ impl<'s> Parser<'s> {
             TokenKind::Ident(word) => match self.def_kind(word) {
                 Some(kind) => DeclValue::Def(self.definition(&name.name, kind)?),
                 None if self.at_instance() => DeclValue::Instance(self.instance()?),
-                None => DeclValue::Const(self.expr()?),
+                None => self.const_or_agent()?,
             },
-            _ => DeclValue::Const(self.expr()?),
+            _ => self.const_or_agent()?,
         };
         Ok(Decl {
             span: self.since(name.span.start),
@@ -1031,9 +1046,38 @@ impl<'s> Parser<'s> {
         })
     }
 
+    /// A constant's value, or the call that makes an agent, `claude.agent[T](…)` (§9.1),
+    /// which declares one: its kind and reply type are read off the call. Brackets that
+    /// hold no type are reported and the agent kept, replying with text.
+    fn const_or_agent(&mut self) -> PResult<DeclValue> {
+        let expr = self.expr()?;
+        let Some(callee) = agent_callee(&expr) else {
+            return Ok(DeclValue::Const(expr));
+        };
+        let ret = callee.reply.and_then(|reply| {
+            let ty = expr_type(reply);
+            // Brackets that hold nothing to read are reported as they are parsed.
+            if ty.is_none() && !matches!(reply.kind, ExprKind::Error) {
+                let shown = &self.src[callee.callee.start..callee.callee.end];
+                self.diags.push(reply_not_a_type(reply.span, shown));
+            }
+            ty
+        });
+        Ok(DeclValue::Def(Definition {
+            kind: DefKind::Agent,
+            kind_span: callee.member,
+            arg: Some(callee.kind_name()),
+            ret,
+            body: None,
+            span: expr.span,
+            call: Some(Box::new(expr)),
+        }))
+    }
+
     /// The definition kind `word`, the next token, starts. `queue` and `sandbox` are
     /// also a namespace and a prelude call, so only a bare one or one with a body is
-    /// a definition; `agent` and `service` always are.
+    /// a definition; `service` always is, and `agent` before `(`, the retired agent form
+    /// the checker refuses.
     fn def_kind(&self, word: &str) -> Option<DefKind> {
         let bare = matches!(
             self.nth(1),
@@ -1046,24 +1090,20 @@ impl<'s> Parser<'s> {
         match word {
             "queue" if bare => Some(DefKind::Queue),
             "sandbox" if bare => Some(DefKind::Sandbox),
-            "agent" => Some(DefKind::Agent),
+            "agent" if self.nth(1) == &TokenKind::LParen => Some(DefKind::Agent),
             "service" => Some(DefKind::Service),
             _ => None,
         }
     }
 
-    /// `queue`, `sandbox`, `agent(kind)` or `service(kind)`, at the kind word, then an
-    /// agent's optional `-> T` and an optional body, declared as `name`.
+    /// `queue`, `sandbox`, `service(kind)` or the retired `agent(kind)`, at the kind word,
+    /// then a retired agent's optional `-> T` and an optional body, declared as `name`.
     fn definition(&mut self, name: &str, kind: DefKind) -> PResult<Definition> {
         let kind_span = self.bump();
         let arg = if matches!(kind, DefKind::Agent | DefKind::Service) {
+            // `def_kind` gives `Agent` only before its `(`.
             if !self.at(&TokenKind::LParen) {
-                let example = match kind {
-                    DefKind::Agent => "agent(claude)",
-                    _ => "service(interval)",
-                };
-                let what = format!("`(` and the {} kind, as in `{example}`", kind.as_str());
-                return Err(self.expected(&what));
+                return Err(self.expected("`(` and the service kind, as in `service(interval)`"));
             }
             self.bump();
             let arg = self.qname("the kind")?;
@@ -1099,23 +1139,15 @@ impl<'s> Parser<'s> {
             arg,
             ret,
             body,
+            call: None,
             span: self.since(kind_span.start),
         })
     }
 
-    /// The `-> T` of an agent's declaration or of a written agent, session or reply type
-    /// (§9.3), of the one named `owner`, or none. An agent replies with one value, so
-    /// `-> (A, B)` is reported and its first type kept.
+    /// The `-> T` of an agent's retired declaration or of a written type (§9.3), of the one
+    /// named `owner`, or none; of several, `-> (A, B)`, the first.
     fn reply_type(&mut self, owner: Option<&str>) -> PResult<Option<Type>> {
-        let start = self.peek().span.start;
-        let mut rets = self.rets(owner, RetsAt::Decl)?;
-        if rets.len() > 1 {
-            self.diags.push(
-                Diagnostic::error(self.since(start), "an agent replies with one type")
-                    .hint("declare a struct with a field for each value and reply with it"),
-            );
-        }
-        Ok((!rets.is_empty()).then(|| rets.swap_remove(0)))
+        Ok(self.rets(owner, RetsAt::Decl)?.into_iter().next())
     }
 
     /// `a` or `a.b`.
@@ -1155,6 +1187,11 @@ impl<'s> Parser<'s> {
         if self.eat(&TokenKind::Arrow).is_none() {
             return Ok(Vec::new());
         }
+        self.ret_list(owner, at)
+    }
+
+    /// The types [`rets`](Self::rets) reads after the `->`: `T`, or `(A, B)`.
+    fn ret_list(&mut self, owner: Option<&str>, at: RetsAt) -> PResult<Vec<Type>> {
         let start = self.peek().span.start;
         let Some(open) = self.eat(&TokenKind::LParen) else {
             return Ok(vec![self.ty(owner)?]);
@@ -1616,11 +1653,32 @@ impl<'s> Parser<'s> {
         Ok(self.optional_suffix(start, ty))
     }
 
-    /// The type `name`, with the `-> T` after it if there is one: `claude.Agent ->
-    /// list[Bad_File]` (§9.3). The reply type takes a `?` after it, so an optional one is
-    /// written in parentheses. The checker judges whether the name has a reply.
+    /// The type `name`, with the reply type in brackets after it if there is one:
+    /// `claude.Agent[list[Bad_File]]` (§9.3). A reply type after `->` is reported and read
+    /// as the brackets would be, so nothing cascades. The checker judges whether the name
+    /// has a reply.
     fn named_type(&mut self, owner: Option<&str>, name: QName) -> PResult<TypeKind> {
-        Ok(match self.reply_type(owner)? {
+        let reply = if self.eat(&TokenKind::LBracket).is_some() {
+            let reply = self.ty(owner)?;
+            self.expect(&TokenKind::RBracket, "`]`")?;
+            Some(reply)
+        } else if self.at(&TokenKind::Arrow) {
+            let start = self.peek().span.start;
+            let reply = self.reply_type(owner)?;
+            if let Some(reply) = &reply {
+                let hint = format!(
+                    "write {}[{}]",
+                    &self.src[name.span.start..name.span.end],
+                    &self.src[reply.span.start..reply.span.end]
+                );
+                self.diags
+                    .push(Diagnostic::error(self.since(start), REPLY_ARROW).hint(hint));
+            }
+            reply
+        } else {
+            None
+        };
+        Ok(match reply {
             Some(reply) => TypeKind::Replying {
                 name,
                 reply: Box::new(reply),
@@ -2746,6 +2804,10 @@ impl<'s> Parser<'s> {
                         member,
                     }
                 }
+                TokenKind::LBracket if agent_member(&expr) => ExprKind::Index {
+                    base: Box::new(expr),
+                    index: Box::new(self.reply_index(token.span)),
+                },
                 TokenKind::LBracket => ExprKind::Index {
                     base: Box::new(expr),
                     index: Box::new(self.bracketed(token.span, &TokenKind::RBracket, "[", "]")),
@@ -3132,6 +3194,24 @@ impl<'s> Parser<'s> {
         Ok(Expr::new(ExprKind::Error, self.since(start)))
     }
 
+    /// The reply type in the brackets after the member that makes an agent, `[` at `open`
+    /// consumed, and the `]`: `claude.agent[Report?](…)` (§9.3), as an [`ExprKind::Type`].
+    /// What reads as no type is read as an index's expression, which the declaration
+    /// reports.
+    fn reply_index(&mut self, open: Span) -> Expr {
+        let start = self.peek().span.start;
+        let before = self.mark();
+        if let Ok(ty) = self.ty(None) {
+            if ty.kind != TypeKind::Error && self.at(&TokenKind::RBracket) {
+                let expr = Expr::new(ExprKind::Type(Box::new(ty)), self.since(start));
+                self.bump();
+                return expr;
+            }
+        }
+        self.rewind(&before);
+        self.bracketed(open, &TokenKind::RBracket, "[", "]")
+    }
+
     /// Whether the next token ends a call's argument: its `,`, the `)` that closes the
     /// call, or a line break.
     fn at_arg_end(&self) -> bool {
@@ -3466,6 +3546,19 @@ fn qname_len(expr: &Expr) -> Option<usize> {
             _ => return None,
         }
     }
+}
+
+/// Whether `expr` is the member that makes an agent, `claude.agent` or `kanban.fast_agent`
+/// (§9.1), whose brackets hold a reply type.
+fn agent_member(expr: &Expr) -> bool {
+    let ExprKind::Field {
+        base,
+        member: Member::Name(member),
+    } = &expr.kind
+    else {
+        return false;
+    };
+    matches!(base.kind, ExprKind::Name(_)) && ast::makes_agent(&member.name)
 }
 
 /// `expr` as a struct's name, when it is a name or a dotted name: `Repo`, `shared.Repo`.

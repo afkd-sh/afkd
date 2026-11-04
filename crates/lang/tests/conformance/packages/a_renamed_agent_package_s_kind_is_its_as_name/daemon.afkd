@@ -1,0 +1,18 @@
+// case: fail
+// spec: 3.4, 3.5
+import "agent:claude" as claude_agent
+import "claude"
+
+reviewer :: claude.agent( // error: unknown agent kind "claude.agent" // hint: this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)
+  model="opus",
+  tools=[ "Read" ],
+)
+
+ask :: proc(a: claude_agent.Agent) -> claude_agent.Reply {
+  reply: claude_agent.Reply = a(claude.PROMPT)
+  return reply
+}
+
+again :: proc() -> float {
+  return ask(reviewer).cost
+}

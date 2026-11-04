@@ -260,7 +260,7 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     let dir = dir_with_config(&main_package(
         &[],
         r#"import "core"; import "service:interval"
-fixer :: agent(claude) {}
+fixer :: claude.agent()
 
 demo :: service(interval) {
   every     150ms

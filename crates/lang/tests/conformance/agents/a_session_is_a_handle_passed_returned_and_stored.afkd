@@ -2,10 +2,10 @@
 // spec: 9.5
 // A session is a handle: passed, returned, and stored in a list, a map, a struct and a
 // `T?`, called through each, and compared with `==`.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: agent(claude) { model "opus" }
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
+coder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Pair :: struct {
   chat: claude.Session,
@@ -13,7 +13,7 @@ Pair :: struct {
 }
 
 open :: proc(a: claude.Agent, key: string) -> claude.Session {
-  return claude.session_open(a, key)
+  return claude.session(a, key=key)
 }
 
 critique :: proc(s: codex.Session) -> codex.Reply {
@@ -26,7 +26,7 @@ critique :: proc(s: codex.Session) -> codex.Reply {
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    chat := claude.session_open(coder)
+    chat := claude.session(coder)
     keyed := open(coder, "card-#{run.id}")
     both := [chat, keyed]
     by_name := { first: chat, second: keyed }
@@ -36,7 +36,7 @@ site :: service(manual) {
     r := pair.chat("plan")
     s := by_name["first"] ?? chat
     t := both[1]("again")
-    u := critique(codex.session_open(reviewer, "review"))
+    u := critique(codex.session(reviewer, key="review"))
     same := chat == keyed && both[0] != chat
     $ echo "#{r.cost} #{r.session} #{t.turns} #{u.session} #{same} #{pair.label}"
     _ = s("and once more")

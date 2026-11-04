@@ -2,9 +2,9 @@
 // spec: 9.2
 // Parity: a call straight to the definition and one through a `claude.Agent`
 // parameter read the same type, as the checker reports each.
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
-builder :: agent(claude) { model "opus" }
+builder :: claude.agent(model="opus")
 
 count :: proc(n: int) -> int {
   return n

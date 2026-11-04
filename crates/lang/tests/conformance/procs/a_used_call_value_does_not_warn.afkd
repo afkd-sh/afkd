@@ -2,10 +2,10 @@
 // spec: 8, 7.9
 // Assigned, to a name or to `_`, read in a condition, passed, returned or stored: each
 // is a use, so none warns (§7.9).
-import "core"; import "core:fs"; import "core:git"; import "vendor:claude"
+import "core"; import "core:fs"; import "core:git"; import "agent:claude"
 import "@test/kanban"
 
-critic :: agent(claude) { model "opus" }
+critic :: claude.agent(model="opus")
 
 report :: proc(r: core.Process_Result) {
   $ echo #{r.code}

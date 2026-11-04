@@ -1,9 +1,9 @@
 // case: fail
 // spec: 8.1, 5.2
 // A default that names an agent is reported in the same pass as a constant that names one.
-import "vendor:claude"
+import "agent:claude"
 
-builder :: agent(claude) { model "opus — 作家" }
+builder :: claude.agent(model="opus — 作家")
 
 X :: builder // error: a constant must be known at load: agent "builder" is not
 

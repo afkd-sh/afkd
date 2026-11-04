@@ -115,11 +115,11 @@ fn the_local_definitions_example_hoists() {
 #[test]
 fn a_local_definition_is_visible_in_its_whole_block_and_nested_blocks() {
     let program = ir_of(
-        r#"import "vendor:claude"
+        r#"import "agent:claude"
 
 review :: proc(diff: string) {
   early := critic("before the declaration")
-  critic :: agent(claude) { model "opus" }
+  critic :: claude.agent(model="opus")
   if diff != "" {
     critic("nested if: #{diff}")
     for _ in 0..<2 {
@@ -131,16 +131,16 @@ review :: proc(diff: string) {
   }
   helper :: proc() {
     critic("from a local proc")
-    inner :: agent(claude) { model "haiku" }
+    inner :: claude.agent(model="haiku")
     inner("deep")
   }
   helper()
   {
-    twin :: agent(claude) { model "a" }
+    twin :: claude.agent(model="a")
     twin("one")
   }
   {
-    twin :: agent(claude) { model "b" }
+    twin :: claude.agent(model="b")
     twin("two")
   }
 }

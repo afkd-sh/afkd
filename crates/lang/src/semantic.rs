@@ -182,7 +182,7 @@ mod tests {
 import "service:daily"
 import "service:fswatch"
 import "service:interval"
-import "vendor:claude"
+import "agent:claude"
 import "workers"
 
 daemon {
@@ -198,12 +198,12 @@ strict :: sandbox {
 
 heavy :: queue { capacity 2 }
 
-coder :: agent(claude) {
-  timeout 30m
-  model   MODEL
-  effort  high
-  skills  "telegram", "kanban"
-}
+coder :: claude.agent(
+  timeout=30m,
+  model=MODEL,
+  effort=.high,
+  skills=[ "telegram", "kanban" ],
+)
 
 helper :: proc() {
   reply := coder("go — 日本語で")
@@ -396,7 +396,7 @@ watch :: service(fswatch) {
     fn a_reordered_definition_skill_list_is_semantically_equal() {
         let agent = |skills: &str| {
             load_src(&format!(
-                "import \"vendor:claude\"\n\ncoder :: agent(claude) {{\n  skills {skills}\n}}\n"
+                "import \"agent:claude\"\n\ncoder :: claude.agent(skills=[ {skills} ])\n"
             ))
         };
         let one_two = agent("\"one\", \"二\"");

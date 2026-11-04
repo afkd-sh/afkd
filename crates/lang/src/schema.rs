@@ -500,7 +500,8 @@ pub fn worker_common() -> Schema {
 /// The compiled-in agent kinds (§9.2).
 pub const AGENT_KINDS: [&str; 2] = ["claude", "codex"];
 
-/// `agent(kind) { … }` for compiled-in `kind` (§9.1), afkd's common keys included.
+/// The settings of an agent of compiled-in `kind`, its call's arguments (§9.1), afkd's
+/// common keys included.
 #[must_use]
 pub fn agent(kind: &str) -> Option<Schema> {
     let strings = || ValueType::list(ValueType::string());
@@ -775,23 +776,20 @@ pub(crate) trait SettingsCx<'a> {
 }
 
 /// Where a body is, for the messages [`check_body`] writes.
-pub(crate) struct BodySite<'s> {
-    /// How a message names the body: `service(daily)`, `agent(codex)`, `sandbox`,
-    /// `daemon`, `top.afkd`.
+pub(crate) struct BodySite {
+    /// How a message names the body: `service(daily)`, `sandbox`, `daemon`, `top.afkd`.
     pub(crate) what: String,
     /// Where a missing required key is reported.
     pub(crate) span: Span,
-    /// Another kind's name and schema, to note a key valid there but not here.
-    pub(crate) other: Option<(&'s str, &'s Schema)>,
 }
 
 /// Checks `body` against `schema`: every rule of a setting that holds wherever the body
 /// lives. Returns each set key's first setting, by name.
-pub(crate) fn check_body<'a, 'b, C: SettingsCx<'a>>(
+pub(crate) fn check_body<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     body: &'a Body,
     schema: &Schema,
-    site: &BodySite<'b>,
+    site: &BodySite,
 ) -> HashMap<&'a str, &'a Setting> {
     let mut seen: HashMap<&'a str, &'a Setting> = HashMap::new();
     let names = schema.names();
@@ -856,26 +854,19 @@ fn unknown_key<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     setting: &'a Setting,
     schema: &Schema,
-    site: &BodySite<'_>,
+    site: &BodySite,
 ) {
     let name = setting.key.name.as_str();
     let mut diag = Diagnostic::error(
         setting.key.span,
         format!("unknown setting \"{name}\" for {}", site.what),
     );
-    diag = match site.other {
-        Some((kind, other)) if other.key(name).is_some() => diag
-            .note(format!("{name} is a setting of {kind}"))
-            .hint(format!("remove it, or declare agent({kind})")),
-        _ => {
-            let names = schema.names();
-            if let Some(near) = stands_for(name, &names) {
-                diag.hint(format!("did you mean \"{near}\"?"))
-            } else {
-                let names: Vec<String> = names.iter().map(ToString::to_string).collect();
-                diag.hint(format!("its settings are {}", or_list(&names)))
-            }
-        }
+    let names = schema.names();
+    diag = if let Some(near) = stands_for(name, &names) {
+        diag.hint(format!("did you mean \"{near}\"?"))
+    } else {
+        let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+        diag.hint(format!("its settings are {}", or_list(&names)))
     };
     cx.push(diag);
 }
@@ -1316,7 +1307,7 @@ fn env_cause<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) -> Option<String
 }
 
 /// What a known value must be beyond its type: in range, or a path of the right form.
-fn value_rules<'a, C: SettingsCx<'a>>(
+pub(crate) fn value_rules<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     key: &Key,
     span: Span,
@@ -1627,7 +1618,6 @@ pub fn check_top(file: &SettingsFile, env: &dyn Fn(&str) -> Option<String>) -> V
     let site = BodySite {
         what: "top.afkd".into(),
         span: Span::default(),
-        other: None,
     };
     check_file(file, &top(), &site, env)
 }
@@ -1717,7 +1707,7 @@ pub(crate) fn file_settings(
 pub(crate) fn check_file(
     file: &SettingsFile,
     schema: &Schema,
-    site: &BodySite<'_>,
+    site: &BodySite,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<Diagnostic> {
     let mut cx = FileCx {

@@ -11,7 +11,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 1. [A first service](#1-a-first-service): [the config file](#11-the-config-file), [checking it](#12-check-it-with-afkd-validate), [starting the daemon](#13-start-the-daemon-and-run-it), [where it runs, and its slots](#14-where-it-runs-and-its-slots), [the whole config](#15-the-whole-config)
 2. [Triggers](#2-triggers): [`interval`](#21-on-a-timer-interval), [`daily`](#22-at-a-time-of-day-daily), [`fswatch`](#23-when-files-change-fswatch), [`webhook`](#24-when-a-request-arrives-webhook), [`manual`](#25-when-you-ask-manual), [the whole config](#26-the-whole-config)
 3. [Running commands](#3-running-commands): [`$` lines](#31--lines), [values in a command](#32-putting-values-in-a-command), [keeping the result](#33-keeping-the-result), [`sh(…)`](#34-sh-for-options), [reading a result](#35-reading-a-result), [the whole config](#36-the-whole-config)
-4. [A first agent](#4-a-first-agent): [declaring an agent](#41-declaring-an-agent), [calling an agent](#42-calling-an-agent), [reading the reply](#43-reading-the-reply), [the whole config](#44-the-whole-config)
+4. [A first agent](#4-a-first-agent): [making an agent](#41-making-an-agent), [calling an agent](#42-calling-an-agent), [reading the reply](#43-reading-the-reply), [the whole config](#44-the-whole-config)
 
 **Part 2: Structuring the work**
 
@@ -579,21 +579,32 @@ nightly :: service(daily) {
 
 ## 4. A first agent
 
-An agent is a coding agent you call with a prompt, such as Claude Code, declared once with its settings and a deadline. This chapter gives the nightly build a `fixer` that repairs failing tests.
+An agent is a coding agent you call with a prompt, such as Claude Code, made once by a call with its settings and a deadline. This chapter gives the nightly build a `fixer` that repairs failing tests.
 
-### 4.1 Declaring an agent
+### 4.1 Making an agent
 
 <!-- validate: decl -->
 ```afkd
-fixer :: agent(claude) {
-  timeout         1h
-  model           "sonnet"
-  permission_mode accept_edits
-  tools           "Bash", "Edit", "Read"
-}
+fixer :: claude.agent(
+  timeout=1h,
+  model="sonnet",
+  permission_mode=.accept_edits,
+  tools=[ "Bash", "Edit", "Read" ],
+)
 ```
 
-`name :: agent(kind)` declares one, and the kind comes from an import, `import "vendor:claude"`. `codex` works the same way, from `vendor:codex`. Every setting sits flat in the body: `timeout` is the deadline of one call, an hour unless written, and `model`, `permission_mode` and `tools` are passed to claude. A setting the kind does not take is a load error.
+`name :: claude.agent(…)` makes one, and the kind comes from an import, `import "agent:claude"`. `codex` works the same way, `codex.agent(…)` from `agent:codex`. Every setting is a named argument: `timeout` is the deadline of one call, an hour unless written, and `model`, `permission_mode` and `tools` are passed to claude. A word is written as an enum's member, `.accept_edits`, and a list as a list. An argument the kind does not take is a load error.
+
+Made with `:=` inside code instead, an agent is a local, made each time that code runs, so its settings can be values the run picked:
+
+<!-- validate: decl -->
+```afkd
+pick :: proc(model: string) -> string {
+  writer := claude.agent(model=model)
+
+  return writer("write one line about #{model}").value ?? fail("no line")
+}
+```
 
 The agent runs the vendor's command-line tool, which has to be installed. `afkd doctor` checks the host for everything a config needs:
 
@@ -607,11 +618,11 @@ afkd doctor
 ✓ ready — 1 of 1 checks passed
 ```
 
-Full rules: [declaring an agent](reference.md#71-declaring-an-agent), [agent settings](reference.md#72-agent-settings), [`afkd doctor`](../cli.md#afkd-doctor-path--check-the-host).
+Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings](reference.md#72-agent-settings), [`afkd doctor`](../cli.md#afkd-doctor-path--check-the-host).
 
 ### 4.2 Calling an agent
 
-`agent(prompt)` calls the agent with a prompt, runs it once, and gives its reply:
+`fixer(prompt)` calls the agent with a prompt, runs it once, and gives its reply:
 
 <!-- validate: steps -->
 ```afkd
@@ -661,15 +672,13 @@ $ echo #{reply.turns} turns, #{reply.cost} USD >> #{run.scratch_dir}/fixer.log
 
 `value` is the agent's final message, a `string?` that is `nil` when the call failed. Checking `error` does not make it a `string`, so it is read with a fallback, `reply.value ?? ""`, or under its own check, `if reply.value != nil { … }`. Reading a field the kind does not have, such as `cost` on a codex reply, is a load error. Each call starts a fresh conversation unless the agent sets `session`, which the reference covers.
 
-An agent can say what type its answer has, after its kind, with the arrow a proc returns with. afkd hands the agent's CLI a JSON schema of the type, and the reply's `value` is that type:
+An agent can say what type its answer has, in brackets after the call's name, as a list says its item's. afkd hands the agent's CLI a JSON schema of the type, and the reply's `value` is that type:
 
 <!-- validate: decl -->
 ```afkd
 Bad_File :: struct { path: string, reason: string }
 
-finder :: agent(claude) -> list[Bad_File] {
-  model "sonnet"
-}
+finder :: claude.agent[list[Bad_File]](model="sonnet")
 
 audit :: proc(run: core.Run) {
   reply := finder("Find every invalid file in the dir — 無効なファイル.")
@@ -686,17 +695,15 @@ audit :: proc(run: core.Run) {
 
 A reply that is not JSON, or does not fit the type, is a failed call: its `value` is `nil`, and its `error.message` says where it falls short, such as `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`.
 
-A proc that takes such an agent writes its type the way messages print it, the reply's type after the arrow: `claude.Agent -> list[Bad_File]`. A plain `claude.Agent` is an agent that replies with text, so it does not take `finder`. Its session and its reply are written the same way, `claude.Session -> list[Bad_File]` and `claude.Reply -> list[Bad_File]`:
+A proc that takes such an agent writes its type the way messages print it, the reply's type in brackets: `claude.Agent[list[Bad_File]]`, as a list writes its item's. A plain `claude.Agent` is an agent that replies with text, so it does not take `finder`. Its session and its reply are written the same way, `claude.Session[list[Bad_File]]` and `claude.Reply[list[Bad_File]]`:
 
 <!-- validate: decl -->
 ```afkd
 Bad_File :: struct { path: string, reason: string }
 
-finder :: agent(claude) -> list[Bad_File] {
-  model "sonnet"
-}
+finder :: claude.agent[list[Bad_File]](model="sonnet")
 
-count_bad :: proc(a: claude.Agent -> list[Bad_File], dir: string) -> int {
+count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: string) -> int {
   files := a("Find every invalid file in #{dir} — 無効なファイル.").value ?? [ ]
   return len(files)
 }
@@ -713,18 +720,18 @@ Full rules: [replies](reference.md#74-replies), [sessions](reference.md#75-sessi
 The nightly build from chapter 3, cut down to its tests. When they fail, `fixer` gets their output, and the run checks its reply, logs what it cost, and runs the tests again, failing the run if they still fail.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:daily"
-import "vendor:claude"
 
 REPO :: "/home/you/src/app"
 
-fixer :: agent(claude) {
-  timeout         1h
-  model           "sonnet"
-  permission_mode accept_edits
-  tools           "Bash", "Edit", "Read"
-}
+fixer :: claude.agent(
+  timeout=1h,
+  model="sonnet",
+  permission_mode=.accept_edits,
+  tools=[ "Bash", "Edit", "Read" ],
+)
 
 nightly :: service(daily) {
   at "02:00"
@@ -956,20 +963,20 @@ Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](r
 Chapter 4's config with its steps in procs. A second service, `verify`, runs the same tests when you ask, and both services call `run_tests`.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:fs"
 import "service:daily"
 import "service:manual"
-import "vendor:claude"
 
 REPO :: "/home/you/src/app"
 
-fixer :: agent(claude) {
-  timeout         1h
-  model           "sonnet"
-  permission_mode accept_edits
-  tools           "Bash", "Edit", "Read"
-}
+fixer :: claude.agent(
+  timeout=1h,
+  model="sonnet",
+  permission_mode=.accept_edits,
+  tools=[ "Bash", "Edit", "Read" ],
+)
 
 run_tests :: proc(run: core.Run) -> bool {
   tests := sh("cargo test --workspace", timeout=30m)
@@ -1166,11 +1173,11 @@ Full rules: [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.
 `run_check` runs one check and keeps its output in the run's directory. `fix` hands a failing check to the fixer with its hint, and both services walk `CHECKS`.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:fs"
 import "service:daily"
 import "service:manual"
-import "vendor:claude"
 
 REPO :: "/home/you/src/app"
 
@@ -1192,12 +1199,12 @@ CHECKS :: [
   Check{ name: "web", cmd: "pnpm --dir web test", timeout: 15m, hint: nil },
 ]
 
-fixer :: agent(claude) {
-  timeout         1h
-  model           "sonnet"
-  permission_mode accept_edits
-  tools           "Bash", "Edit", "Read"
-}
+fixer :: claude.agent(
+  timeout=1h,
+  model="sonnet",
+  permission_mode=.accept_edits,
+  tools=[ "Bash", "Edit", "Read" ],
+)
 
 run_check :: proc(check: Check, run: core.Run) -> bool {
   r := sh(check.cmd, timeout=check.timeout)
@@ -1379,11 +1386,11 @@ Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [`with`](r
 `git pull` runs first, unconfined. The checks run inside `build_jail`, and each failure leaves a `.failed` file. Then, outside the sandbox, the fixer gets each check that failed. `verify` takes the setting.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:fs"
 import "service:daily"
 import "service:manual"
-import "vendor:claude"
 
 REPO :: "/home/you/src/app"
 
@@ -1411,12 +1418,12 @@ build_jail :: sandbox {
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
 
-fixer :: agent(claude) {
-  timeout         1h
-  model           "sonnet"
-  permission_mode accept_edits
-  tools           "Bash", "Edit", "Read"
-}
+fixer :: claude.agent(
+  timeout=1h,
+  model="sonnet",
+  permission_mode=.accept_edits,
+  tools=[ "Bash", "Edit", "Read" ],
+)
 
 run_check :: proc(check: Check, run: core.Run) -> bool {
   r := sh(check.cmd, timeout=check.timeout)
@@ -1550,13 +1557,13 @@ Full rules: [`with`](reference.md#412-with), [stops, timeouts and teardown](refe
 For each check that failed, the fixer now works in a worktree. The check runs again there, inside the sandbox, and the fix leaves as a `fix/<name>-<run id>` branch, one per run, so a branch left unmerged from an earlier night does not reject the push. A check that still fails fails the run.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:env"
 import "core:fs"
 import "core:git"
 import "service:daily"
 import "service:manual"
-import "vendor:claude"
 
 REPO :: "/home/you/src/app"
 
@@ -1584,12 +1591,12 @@ build_jail :: sandbox {
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
 
-fixer :: agent(claude) {
-  timeout         1h
-  model           "sonnet"
-  permission_mode accept_edits
-  tools           "Bash", "Edit", "Read"
-}
+fixer :: claude.agent(
+  timeout=1h,
+  model="sonnet",
+  permission_mode=.accept_edits,
+  tools=[ "Bash", "Edit", "Read" ],
+)
 
 run_check :: proc(check: Check, run: core.Run) -> bool {
   r := sh(check.cmd, timeout=check.timeout)
@@ -1786,13 +1793,13 @@ Full rules: [`parallel`](reference.md#411-parallel), [failure rules](reference.m
 The checks run two at a time inside `build_jail`, each with colour codes off. The fixer's loop after them is unchanged.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:env"
 import "core:fs"
 import "core:git"
 import "service:daily"
 import "service:manual"
-import "vendor:claude"
 
 REPO :: "/home/you/src/app"
 
@@ -1820,12 +1827,12 @@ build_jail :: sandbox {
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
 
-fixer :: agent(claude) {
-  timeout         1h
-  model           "sonnet"
-  permission_mode accept_edits
-  tools           "Bash", "Edit", "Read"
-}
+fixer :: claude.agent(
+  timeout=1h,
+  model="sonnet",
+  permission_mode=.accept_edits,
+  tools=[ "Bash", "Edit", "Read" ],
+)
 
 run_check :: proc(check: Check, run: core.Run) -> bool {
   r := sh(check.cmd, timeout=check.timeout)
@@ -2060,13 +2067,13 @@ Full rules: [optional types and nil](reference.md#26-optional-types-and-nil), [f
 The finished nightly build. `fix` now quotes the failing check's output to the fixer, read back with `fs.read_file`. It puts the error's message in its place when no output was kept, and the log's path when the output runs past 20 000 characters, since a whole workspace's log is too big for a prompt.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:env"
 import "core:fs"
 import "core:git"
 import "service:daily"
 import "service:manual"
-import "vendor:claude"
 
 REPO :: "/home/you/src/app"
 
@@ -2094,12 +2101,12 @@ build_jail :: sandbox {
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
 
-fixer :: agent(claude) {
-  timeout         1h
-  model           "sonnet"
-  permission_mode accept_edits
-  tools           "Bash", "Edit", "Read"
-}
+fixer :: claude.agent(
+  timeout=1h,
+  model="sonnet",
+  permission_mode=.accept_edits,
+  tools=[ "Bash", "Edit", "Read" ],
+)
 
 run_check :: proc(check: Check, run: core.Run) -> bool {
   r := sh(check.cmd, timeout=check.timeout)
@@ -2358,6 +2365,7 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
 
 <!-- validate: file build/services.afkd -->
 ```afkd
+import "agent:claude"
 // build/services.afkd: the fixer, nightly and verify
 import "core"
 import "core:env"
@@ -2365,15 +2373,14 @@ import "core:fs"
 import "core:git"
 import "service:daily"
 import "service:manual"
-import "vendor:claude"
 import "shared"
 
-fixer :: agent(claude) {
-  timeout         1h
-  model           "sonnet"
-  permission_mode accept_edits
-  tools           "Bash", "Edit", "Read"
-}
+fixer :: claude.agent(
+  timeout=1h,
+  model="sonnet",
+  permission_mode=.accept_edits,
+  tools=[ "Bash", "Edit", "Read" ],
+)
 
 fix :: proc(check: Check, run: core.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
@@ -2571,19 +2578,19 @@ Each card gets a builder and a critic. The builder implements the card, the crit
 
 <!-- validate: decl -->
 ```afkd
-builder :: agent(claude) {
-  timeout         45m
-  model           "opus"
-  permission_mode bypass_permissions
-  session         per_claim
-}
+builder :: claude.agent(
+  timeout=45m,
+  model="opus",
+  permission_mode=.bypass_permissions,
+  session=.per_claim,
+)
 
-critic :: agent(claude) {
-  timeout         20m
-  model           "opus"
-  permission_mode bypass_permissions
-  deny            "Edit", "Write", "Bash(git commit *)", "Bash(git push *)"
-}
+critic :: claude.agent(
+  timeout=20m,
+  model="opus",
+  permission_mode=.bypass_permissions,
+  deny=[ "Edit", "Write", "Bash(git commit *)", "Bash(git push *)" ],
+)
 
 build_and_review :: proc(run: core.Run) {
   verdict := "#{run.scratch_dir}/review.ok"
@@ -2610,7 +2617,7 @@ build_and_review :: proc(run: core.Run) {
 }
 ```
 
-- `session per_claim` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
+- `session=.per_claim` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
 - The critic may read and run what it likes, but `deny` takes away editing and committing, so it can only judge.
 - `break` leaves the loop as soon as the verdict file exists. The run's directory is new for each attempt, so a verdict from an earlier attempt never counts.
 - The agents run inside a sandbox, through the service's `sandbox` setting. An agent's command-line tool needs the network and its own files, so this sandbox gives it the host's network and binds its configuration, unlike chapter 7's `build_jail`. The plugin's actions run in the plugin's own process, outside it.
@@ -2638,7 +2645,7 @@ import "pipeline"
 <!-- validate: file pipeline/agents.afkd -->
 ```afkd
 // pipeline/agents.afkd: the sandbox and the two agents
-import "vendor:claude"
+import "agent:claude"
 
 REPO :: "/home/you/src/app"
 
@@ -2656,19 +2663,19 @@ agent_jail :: sandbox {
             "/home/you/.local/share/claude/"
 }
 
-builder :: agent(claude) {
-  timeout         45m
-  model           "opus"
-  permission_mode bypass_permissions
-  session         per_claim
-}
+builder :: claude.agent(
+  timeout=45m,
+  model="opus",
+  permission_mode=.bypass_permissions,
+  session=.per_claim,
+)
 
-critic :: agent(claude) {
-  timeout         20m
-  model           "opus"
-  permission_mode bypass_permissions
-  deny            [ "Edit", "Write" ] + GIT_WRITES
-}
+critic :: claude.agent(
+  timeout=20m,
+  model="opus",
+  permission_mode=.bypass_permissions,
+  deny=[ "Edit", "Write" ] + GIT_WRITES,
+)
 ```
 
 <!-- validate: file pipeline/develop.afkd -->
@@ -2811,14 +2818,15 @@ Full rules: [naming conventions](reference.md#15-naming-conventions), [reserved 
 
 ### 13.2 Naming procs and actions (style)
 
-A proc's name says what it does, as `verb_object` or as `type_verb`, as Odin names its procedures. This is style, not a rule: a name of either shape loads.
+A proc's name says what it does, as `verb_object` or as `type_verb`, as Odin names its procedures, or names the type it makes. This is style, not a rule: a name of any shape loads.
 
 | Form | When | Right | Wrong |
 | --- | --- | --- | --- |
 | `verb_object` | the proc acts on the package's main thing | `fs.remove_dir`, `fs.read_file`, `daemon.set_capacity`, `trello.add_label(card, "x")` | `fs.dir_remove`, `daemon.capacity_set`, `trello.label_add(card, "x")` |
-| `type_verb` | the package holds several types, and the proc belongs to one that is not its main one | `claude.session_open(coder)`, `gitea.pr_add_label(pr, "x")` | `claude.open_session(coder)`, `gitea.add_pr_label(pr, "x")` |
+| `type_verb` | the package holds several types, and the proc belongs to one that is not its main one | `gitea.pr_add_label(pr, "x")` | `gitea.add_pr_label(pr, "x")` |
+| `type` | the proc makes a value of one of the package's types | `claude.session(coder)` | `claude.open_session(coder)`, `claude.session_open(coder)` |
 
-Odin writes `strings.builder_make` and `sync.mutex_lock` the same way: `strings` is about strings, so a builder's procedures start with `builder`. The std packages read alike: `fs` is about files, so `fs.read_file` and `fs.remove_dir` are `verb_object`, and so is `daemon.set_capacity`, since `daemon` is about the daemon. `claude` holds an agent kind and its sessions, so a session's proc starts with `session`. A forge plugin's main thing is an issue, so an issue's action is `add_label`, and a pull request's, a second type, is `pr_add_label`, which keeps a pull request's actions together when they are sorted. A plugin's actions are named by its author, so not every installed plugin follows this yet.
+Odin writes `strings.builder_make` and `sync.mutex_lock` the same way: `strings` is about strings, so a builder's procedures start with `builder`. The std packages read alike: `fs` is about files, so `fs.read_file` and `fs.remove_dir` are `verb_object`, and so is `daemon.set_capacity`, since `daemon` is about the daemon. `claude` holds an agent kind and its sessions, and the call that makes a `claude.Session` is the type's name in lower case, `claude.session`. A forge plugin's main thing is an issue, so an issue's action is `add_label`, and a pull request's, a second type, is `pr_add_label`, which keeps a pull request's actions together when they are sorted. A plugin's actions are named by its author, so not every installed plugin follows this yet.
 
 The same goes for your own procs. In a package about checks that also writes reports, a check's procs are `verb_object`, and a report's start with `report`:
 
@@ -2957,12 +2965,12 @@ Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23
 ```text
 import "core"
 import "service:manual"
-import "vendor:claude"
-reviewer :: agent(claude) {
-  timeout 20m; model "opus"
-  allow [ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ]
-  deny [ "Edit", "Write" ]
-}
+import "agent:claude"
+reviewer :: claude.agent(
+  timeout=20m, model="opus",
+  allow=[ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ],
+  deny=[ "Edit", "Write" ],
+)
 CHANNELS :: { "ops": "#ops", "web-ui": "#web — ウェブ" }
 publish :: service(manual) {
   work_dir "/home/you/src/app"
@@ -2978,16 +2986,16 @@ publish :: service(manual) {
 it writes:
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:manual"
-import "vendor:claude"
 
-reviewer :: agent(claude) {
-  timeout 20m
-  model   "opus"
-  allow   "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)"
-  deny    "Edit", "Write"
-}
+reviewer :: claude.agent(
+  timeout=20m,
+  model="opus",
+  allow=[ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ],
+  deny=[ "Edit", "Write" ],
+)
 
 CHANNELS :: { ops: "#ops", "web-ui": "#web — ウェブ" }
 
@@ -3147,13 +3155,11 @@ A script that takes arguments names them as `main`'s one parameter. Save this as
 
 ```afkd
 #!/usr/bin/env afkd
+import "agent:claude"
 import "core:git"
-import "vendor:claude"
 import "@afkd/trello"
 
-reviewer :: agent(claude) {
-  model "opus"
-}
+reviewer :: claude.agent(model="opus")
 
 main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }

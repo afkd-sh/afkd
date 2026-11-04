@@ -1,7 +1,7 @@
 // case: check
 // spec: 14.9
 import "core:strconv"
-import "vendor:claude"
+import "agent:claude"
 
 budget :: proc(input: string, reply: claude.Reply) -> (int, float) {
   ratio, err := strconv.parse_float(reply.value ?? "")

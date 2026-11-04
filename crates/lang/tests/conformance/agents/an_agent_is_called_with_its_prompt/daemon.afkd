@@ -4,12 +4,12 @@
 // worker kind's agent, named by its definition, a local definition or a package's, or
 // held in a parameter, a local, a loop variable or a struct's field. A session is called
 // the same way, and continues its conversation. A typed agent's reply keeps its type.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 import "@test/scribe"; import "review"
 
-coder :: agent(claude) { model "opus" }
-reviewer :: agent(codex) -> int { model "gpt-5.1-codex" }
-writer :: agent(scribe) { model "scribe-2" }
+coder :: claude.agent(model="opus")
+reviewer :: codex.agent[int](model="gpt-5.1-codex")
+writer :: scribe.agent(model="scribe-2")
 
 Crew :: struct {
   critic: claude.Agent,
@@ -31,7 +31,7 @@ site :: service(manual) {
     n: int = reviewer("count the files").value ?? 0
     verdict := writer("judge it ✓")
     scored: int = review.critic("score it").value ?? 0
-    local :: agent(claude) { model "haiku" }
+    local :: claude.agent(model="haiku")
     l := local(``
       Read the plan.
       Say what is missing.
@@ -43,7 +43,7 @@ site :: service(manual) {
       r := each("once more")
       $ echo "#{r.value ?? ""}"
     }
-    chat := claude.session_open(coder)
+    chat := claude.session(coder)
     crew := Crew{ critic: coder, chat: chat }
     c := crew.critic("from a field")
     turn := crew.chat("from a field's session")

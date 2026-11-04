@@ -1,0 +1,16 @@
+// case: check
+// spec: 2.5
+// `agent` is no reserved word: a call makes an agent, so a parameter, a local or a field
+// may take the name.
+import "agent:claude"
+
+Job :: struct { agent: string, prompt: string }
+
+ask :: proc(agent: claude.Agent, job: Job) -> string {
+  return agent("#{job.agent}: #{job.prompt}").value ?? ""
+}
+
+tally :: proc() -> int {
+  agent := 3
+  return agent + 1
+}

@@ -1,10 +1,10 @@
-import "core"; import "core:env"; import "vendor:claude"
+import "core"; import "core:env"; import "agent:claude"
 
 ship :: proc(model: string, paths: list[string]) {
   tag := "v1 — ünï"
-  writer :: agent(claude) {
-    model model // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
-  }
+  writer :: claude.agent(
+    model=model, // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
+  )
   LABEL :: "release #{tag}" // error: local "tag" cannot be read in a local definition // note: "LABEL" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
   for p in paths {
     jail :: sandbox {

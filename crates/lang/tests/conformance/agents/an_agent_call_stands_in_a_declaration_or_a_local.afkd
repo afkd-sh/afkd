@@ -1,0 +1,24 @@
+// case: fail
+// spec: 9.1
+// An agent is known by its name, so the call that makes one stands only as the value of a
+// declaration or a local: passed, returned, assigned or listed it is an error, and nothing
+// more is reported of it.
+import "agent:claude"
+
+count :: proc(a: claude.Agent) -> int {
+  return len(a("count the files").value ?? "")
+}
+
+make :: proc() -> claude.Agent {
+  return claude.agent() // error: claude.agent(…) makes an agent only as the value of a declaration or a local // hint: make it on a line of its own: a := claude.agent(…)
+}
+
+use :: proc(model: string) {
+  n := count(claude.agent(model=model)) // error: claude.agent(…) makes an agent only as the value of a declaration or a local // hint: make it on a line of its own: a := claude.agent(…)
+  writer := claude.agent()
+  writer = claude.agent(model=model) // error: claude.agent(…) makes an agent only as the value of a declaration or a local // hint: make it on a line of its own: a := claude.agent(…)
+  all := [ claude.agent() ] // error: claude.agent(…) makes an agent only as the value of a declaration or a local // hint: make it on a line of its own: a := claude.agent(…)
+  _ = n
+  _ = all
+  _ = writer("go")
+}

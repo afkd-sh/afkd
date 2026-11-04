@@ -5,15 +5,11 @@
 //@ triggers: interval
 //@ agents: reporter
 
+import "agent:claude"
 import "core"
 import "service:interval"
-import "vendor:claude"
 
-reporter :: agent(claude) {
-  timeout 20m
-  model   "sonnet"
-  effort  medium
-}
+reporter :: claude.agent(timeout=20m, model="sonnet", effort=.medium)
 
 nightly_report :: service(interval) {
   every 6h

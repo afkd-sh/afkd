@@ -1,4 +1,4 @@
-import "vendor:claude"
+import "agent:claude"
 
-builder :: agent(claude) { model "opus" }
+builder :: claude.agent(model="opus")
 REPO    :: "/srv/afkd"

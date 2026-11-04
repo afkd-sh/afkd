@@ -47,9 +47,9 @@ board over `GET /state` rather than attaching to the control socket itself. A pl
 skills are named by the plugin, then the skill, so a config reaches this one as:
 
 ```conf
-watcher :: agent(claude) {
-  skills "@examples/web_ui/board-tour"
-}
+watcher :: claude.agent(
+  skills=[ "@examples/web_ui/board-tour" ],
+)
 ```
 
 Nothing auto-attaches: installing the plugin does not hand the skill to any agent — the

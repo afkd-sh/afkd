@@ -27,6 +27,7 @@ use crate::resolve::{
 };
 use crate::stdlib;
 use crate::suggest::nearest;
+use crate::types::Type;
 
 pub use entries::Entries;
 
@@ -1270,6 +1271,70 @@ impl<'p> Resolver<'p, '_> {
         Some((self.opts.env)(&var).map_or(Value::Nil, Value::Str))
     }
 
+    /// Reports each part of `expr` that is not known at load: a call other than
+    /// `env.get(…)`, or a `$` command. `expr` is an argument of the call that makes an agent
+    /// declared with `::` in `file`, a constant (§4.1, §9.1), in a block when `local`; its
+    /// names are the code walk's, and its value the checker's.
+    pub(crate) fn agent_arg(&mut self, file: FileId, local: bool, expr: &'p Expr) {
+        let cx = Cx { file, local };
+        match &expr.kind {
+            ExprKind::Call { callee, args } if self.is_env_get(cx, callee) => {
+                for arg in args {
+                    self.agent_arg(file, local, &arg.value);
+                }
+            }
+            ExprKind::Call { .. } => {
+                self.not_load_time(cx, expr.span, "a call");
+            }
+            ExprKind::Shell(_) => {
+                self.not_load_time(cx, expr.span, "a `$` command");
+            }
+            ExprKind::Paren(inner)
+            | ExprKind::Unary { operand: inner, .. }
+            | ExprKind::Field { base: inner, .. } => self.agent_arg(file, local, inner),
+            ExprKind::Binary { lhs, rhs, .. }
+            | ExprKind::Index {
+                base: lhs,
+                index: rhs,
+            } => {
+                self.agent_arg(file, local, lhs);
+                self.agent_arg(file, local, rhs);
+            }
+            ExprKind::List(items) => {
+                for item in items {
+                    self.agent_arg(file, local, item);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for entry in entries {
+                    self.agent_arg(file, local, &entry.value);
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.agent_arg(file, local, &field.value);
+                }
+            }
+            ExprKind::Str(lit) => {
+                for part in &lit.parts {
+                    if let StrPart::Interp(inner) = part {
+                        self.agent_arg(file, local, inner);
+                    }
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Duration { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Nil
+            | ExprKind::SelfRef
+            | ExprKind::Name(_)
+            | ExprKind::EnumValue(_)
+            | ExprKind::Type(_)
+            | ExprKind::Error => {}
+        }
+    }
+
     /// Reports `what`, at `span`, as not known at load.
     fn not_load_time(&mut self, cx: Cx, span: Span, what: &str) -> Option<Value> {
         self.push(
@@ -1395,6 +1460,14 @@ impl<'p> Resolver<'p, '_> {
                 {
                     // `env.NAME` is the checker's to report (§14.6).
                     return None;
+                }
+                Some(Target::Std(ns))
+                    if members.len() > 1
+                        && collection::std_enum(ns, &member_key(member)).is_some() =>
+                {
+                    // A member of an enum the package declares, `claude.Effort.high`, whose
+                    // value is its name (§5.2); one it has not is the checker's.
+                    (std_enum_member(ns, member, members[1].0)?, 2)
                 }
                 Some(Target::Std(ns)) => {
                     let key = member_key(member);
@@ -1877,6 +1950,17 @@ fn nests_deeper(value: &Value, levels: usize) -> bool {
         Value::Instance(instance) => instance.fields.values().any(deeper),
         _ => false,
     }
+}
+
+/// The value of `member` of the enum `ty` that the std package bound as `ns` declares,
+/// `claude.Effort.high`: its name; `None` when there is no such enum or member, which the
+/// checker reports.
+pub(crate) fn std_enum_member(ns: &str, ty: &Member, member: &Member) -> Option<Value> {
+    let Some(Type::Enum(e)) = collection::std_enum(ns, &member_key(ty)) else {
+        return None;
+    };
+    let name = member_key(member);
+    e.has(&name).then_some(Value::Str(name))
 }
 
 /// The value of `member` of enum `decl`, its name; `None` when the enum lacks it, which

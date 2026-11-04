@@ -1,7 +1,7 @@
-//! Agent kinds are vendor packages (lang-v2 §3.4, §5.10, §9.3, §16.3): the repo gate's
-//! predicate over a missing vendor import. Every agent kind's own agent and reply types
+//! Agent kinds are agent packages (lang-v2 §3.4, §5.10, §9.3, §16.3): the repo gate's
+//! predicate over a missing agent import. Every agent kind's own agent and reply types
 //! are the conformance cases in `tests/conformance/types/`, and whether a kind reaches
-//! its vendor package (missing imports, clashes, `as`, unknown vendors) those in
+//! its agent package (missing imports, clashes, `as`, unknown agent packages) those in
 //! `tests/conformance/packages/`.
 
 use afkd_lang::{needs_std_import, resolve, CheckOptions, Diagnostic, InstalledPlugin};
@@ -33,11 +33,11 @@ fn diagnostics(dir: &std::path::Path, installed: &[InstalledPlugin]) -> Vec<Diag
 
 #[test]
 fn an_agent_kind_without_its_import_is_what_the_repo_gate_reads() {
-    // Each missing vendor import is an error the repo gate's predicate picks out. The
+    // Each missing agent import is an error the repo gate's predicate picks out. The
     // errors are `packages/an_agent_kind_or_old_reply_spelling_without_its_import_is_one_error`.
     let body = r#"
-builder :: agent(claude) { model "opus" }
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
+builder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 draft :: proc(task: string) -> core.Claude_Reply {
   return builder(task)

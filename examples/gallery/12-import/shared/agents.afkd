@@ -4,10 +4,6 @@
 // "shared" can call as `shared.reviewer`. More files in this directory would join
 // the same package, and all their names would be visible to every importer.
 
-import "vendor:claude"
+import "agent:claude"
 
-reviewer :: agent(claude) {
-  timeout 20m
-  model   "opus"
-  effort  high
-}
+reviewer :: claude.agent(timeout=20m, model="opus", effort=.high)

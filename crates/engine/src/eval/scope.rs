@@ -815,7 +815,7 @@ mod tests {
         let interp = p.interp();
         let signal = interp.in_worktree("main", &c, |c| {
             interp.in_sandbox("repo-only", c, |c| {
-                interp.send("coder", "review — 日本".into(), None, c);
+                interp.send("coder", "review — 日本".into(), None, None, c);
                 Signal::Proceed
             })
         });

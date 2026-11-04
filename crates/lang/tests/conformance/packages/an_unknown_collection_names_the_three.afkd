@@ -1,4 +1,4 @@
 // case: fail
 // spec: 3.4
 // A std path's collection is core, service or vendor; any other is an unknown collection.
-import "acme:tools" // error: unknown collection "acme" // hint: std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from vendor, as in import "vendor:claude"
+import "acme:tools" // error: unknown collection "acme" // hint: std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"

@@ -128,23 +128,19 @@ two lines in place:
 ## Agent and worker — who does the thinking
 
 An **agent** is a configured AI persona: which model, how much effort, what it is
-allowed to touch, how long it may take. You declare one by name and call it from a
+allowed to touch, how long it may take. You make one by name and call it from a
 step.
 
 A **worker** is the mechanism that turns that persona plus a prompt into a real
 subprocess — today `claude` or `codex`. The split matters because the config layer
 is **vendor-blind**: it stores a worker's settings as plain values and never
-interprets them, so the vocabulary of a vendor lives entirely in the settings of an
-`agent(<kind>) { … }` block. Swapping the vendor does not change the language.
+interprets them, so the vocabulary of a vendor lives entirely in the arguments of a
+`<kind>.agent(…)` call. Swapping the vendor does not change the language.
 
 ```conf
-import "vendor:claude"
+import "agent:claude"
 
-reviewer :: agent(claude) {
-  timeout 15m
-  model   "opus"
-  effort  high
-}
+reviewer :: claude.agent(timeout=15m, model="opus", effort=.high)
 ```
 
 An agent can be given **skills** — small, named bundles of instructions and helper
@@ -213,14 +209,12 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 **proc** its **run** calls, and the **agent** that proc calls:
 
 ```conf
+import "agent:claude"
 import "core"
 import "core:git"
 import "service:daily"
-import "vendor:claude"
 
-upgrader :: agent(claude) {
-  permission_mode auto
-}
+upgrader :: claude.agent(permission_mode=.auto)
 
 bump :: proc() {
   with git.worktree("origin/main") {

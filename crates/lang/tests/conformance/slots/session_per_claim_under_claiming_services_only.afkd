@@ -1,11 +1,11 @@
 // case: check
 // spec: 9.4, 12.6
-import "core"; import "vendor:claude"
+import "core"; import "agent:claude"
 import "@test/kanban"
 
-groomer :: agent(claude) {
-  session per_claim
-}
+groomer :: claude.agent(
+  session=.per_claim,
+)
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"

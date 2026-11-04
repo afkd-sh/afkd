@@ -1,0 +1,22 @@
+// case: check
+// spec: 16.3, 9.2
+// A plugin's main worker kind is made by `<leaf>.agent(…)` and its other kinds by
+// `<leaf>.<kind>_agent(…)`, typed `<leaf>.Agent` and `<leaf>.<Kind>_Agent`, each taking its
+// manifest's settings and afkd's own as named arguments: an enum's member with a dot.
+import "core"; import "service:manual"
+
+import "@test/scribe"
+
+writer :: scribe.agent(model="scribe-2", timeout=10m)
+thinker :: scribe.deep_agent(tier=.large, session=.shared)
+
+draft :: proc(a: scribe.Agent, b: scribe.Deep_Agent) -> string {
+  return (a("draft the notes — メモ ✓").value ?? "") + (b("think it over").value ?? "")
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    quick :: scribe.deep_agent(tier=.small)
+    $ echo "#{draft(writer, thinker)} #{quick("go").value ?? ""}"
+  }
+}

@@ -66,8 +66,8 @@ fn a_call_argument_that_is_only_a_type_parses_as_one() {
         "json.decode(t, <type map[list[shared.Repo?]]?>)",
     );
     assert_expr(
-        "f(claude.Agent -> Row, 1)",
-        "f(<type claude.Agent -> Row>, 1)",
+        "f(claude.Agent[Row]?, 1)",
+        "f(<type claude.Agent[Row]?>, 1)",
     );
     assert_expr(
         "json.decode(t, T=list[Row?])",
@@ -78,6 +78,7 @@ fn a_call_argument_that_is_only_a_type_parses_as_one() {
     // reads what it names.
     assert_expr("json.decode(t, list[Row])", "json.decode(t, list[Row])");
     assert_expr("json.decode(t, Row)", "json.decode(t, Row)");
+    assert_expr("f(claude.Agent[Row], 1)", "f(claude.Agent[Row], 1)");
     assert_expr("json.decode(t, shared.Repo)", "json.decode(t, shared.Repo)");
     assert_expr("f(x + 1, (y))", "f((x + 1), (y))");
     // A `T??` is a type whose extra mark is reported once.
@@ -113,7 +114,7 @@ jail   :: sandbox {
   network off
 }
 open   :: sandbox
-coder  :: agent(claude) { model "opus"; effort high }
+coder  :: claude.agent(model="opus", effort=.high)
 board  :: service(kanban.pr) {
   on_run proc(run: core.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
@@ -147,9 +148,7 @@ light :: queue
 jail :: sandbox
   network off
 open :: sandbox
-coder :: agent(claude)
-  model "opus"
-  effort high
+coder :: claude.agent(model="opus", effort=.high)
 board :: service(kanban.pr)
   on_run(run: core.Run, pr: kanban.Pull_Request)
     task(run, pr)
@@ -1007,16 +1006,16 @@ p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> boo
 }
 
 #[test]
-fn a_written_agent_type_takes_its_reply_type_after_the_arrow() {
-    // The arrow after a named type is its reply type (§5.1, §9.3), which takes a `?` of
-    // its own, so an optional typed agent is written in parentheses. The arrow binds to
-    // the right, so a proc type returns a typed agent.
-    let src = "p :: proc(a: claude.Agent -> list[Bad_File]?, b: (claude.Agent -> list[Bad_File])?, c: proc() -> codex.Session -> int) -> claude.Reply -> Bad_File {
+fn a_written_agent_type_takes_its_reply_type_in_brackets() {
+    // The brackets after a named type hold its reply type (§5.1, §9.3), which takes a `?`
+    // of its own, and a `?` after them makes the typed agent optional. A proc type returns
+    // a typed agent.
+    let src = "p :: proc(a: claude.Agent[list[Bad_File]?], b: claude.Agent[list[Bad_File]]?, c: proc() -> codex.Session[int]) -> claude.Reply[Bad_File] {
 }
 ";
     assert_tree(
         src,
-        "p :: proc(a: claude.Agent -> list[Bad_File]?, b: (claude.Agent -> list[Bad_File])?, c: proc() -> codex.Session -> int) -> claude.Reply -> Bad_File\n",
+        "p :: proc(a: claude.Agent[list[Bad_File]?], b: claude.Agent[list[Bad_File]]?, c: proc() -> codex.Session[int]) -> claude.Reply[Bad_File]\n",
     );
     let parsed = parse(src);
     let Item::Decl(decl) = &parsed.file.items[0] else {
@@ -1036,25 +1035,45 @@ fn a_written_agent_type_takes_its_reply_type_after_the_arrow() {
     assert_eq!(&src[name.span.start..name.span.end], "claude.Agent");
     assert!(
         matches!(reply.kind, TypeKind::Optional(_)),
-        "claude.Agent -> list[Bad_File]? replies with a list[Bad_File]?"
+        "claude.Agent[list[Bad_File]?] replies with a list[Bad_File]?"
     );
     assert_eq!(
         &src[types[0].span.start..types[0].span.end],
-        "claude.Agent -> list[Bad_File]?"
+        "claude.Agent[list[Bad_File]?]"
     );
     assert!(
         matches!(&types[1].kind, TypeKind::Optional(inner) if matches!(inner.kind, TypeKind::Replying { .. })),
-        "(claude.Agent -> list[Bad_File])? is an optional typed agent"
+        "claude.Agent[list[Bad_File]]? is an optional typed agent"
     );
     assert!(
         matches!(&types[2].kind, TypeKind::Proc(sig)
             if matches!(sig.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Replying { .. }))),
-        "proc() -> codex.Session -> int returns a typed session"
+        "proc() -> codex.Session[int] returns a typed session"
     );
     assert!(
         matches!(proc.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Replying { .. })),
         "the proc returns a typed reply"
     );
+}
+
+#[test]
+fn brackets_that_hold_no_type_after_an_agent_call_are_one_error() {
+    // Brackets holding something other than a type are the reply-type error, and brackets
+    // holding nothing that parses are only the parse error at that spot.
+    for (value, error) in [
+        (
+            "claude.agent[1 + 2](model=\"sonnet — 日本 ✓\")",
+            "error: the brackets after claude.agent hold its reply type",
+        ),
+        (
+            "claude.agent[](model=\"sonnet\")",
+            "error: expected an expression, found `]`",
+        ),
+    ] {
+        let found = support::parse_diagnostics(&format!("finder :: {value}\n"));
+        assert_eq!(found.matches("error:").count(), 1, "{value:?}: {found}");
+        assert!(found.contains(error), "{value:?}: {found}");
+    }
 }
 
 #[test]

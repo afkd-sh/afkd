@@ -3,6 +3,6 @@
 // The old `afkd.` spelling of the kind-neutral types is the same error.
 
 
-ask :: proc(a: afkd.Agent, q: string) -> afkd.Reply { // error: unknown type "afkd.Agent" // hint: an agent's type names its kind: claude.Agent from import "vendor:claude", codex.Agent from import "vendor:codex", or a plugin worker kind's <leaf>.Agent // error: unknown type "afkd.Reply" // hint: a reply's type names its kind: claude.Reply from import "vendor:claude", codex.Reply from import "vendor:codex", or a plugin worker kind's <leaf>.Reply
+ask :: proc(a: afkd.Agent, q: string) -> afkd.Reply { // error: unknown type "afkd.Agent" // hint: an agent's type names its kind: claude.Agent from import "agent:claude", codex.Agent from import "agent:codex", or a plugin worker kind's <leaf>.Agent // error: unknown type "afkd.Reply" // hint: a reply's type names its kind: claude.Reply from import "agent:claude", codex.Reply from import "agent:codex", or a plugin worker kind's <leaf>.Reply
   return a(q)
 }

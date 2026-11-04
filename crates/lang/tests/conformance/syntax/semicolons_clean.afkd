@@ -1,8 +1,8 @@
 // case: check
 // spec: 2.3
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
-reviewer :: agent(claude) { model "opus"; effort high }
+reviewer :: claude.agent(model="opus", effort=.high)
 
 go :: proc() { }
 stop :: proc() { }

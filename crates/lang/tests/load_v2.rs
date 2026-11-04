@@ -295,7 +295,7 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
 fn a_lowering_error_names_a_renamed_key_as_written() {
     const FSWATCH: &str = "import \"core\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: core.Run, changes: list[string]) {\n    $ true\n  }\n}\n";
     const WEBHOOK: &str = "import \"core\"; import \"service:webhook\"\n\ndeploy :: service(webhook) {\n  secret \"@{run:x}-0123456789abcdef0123456789abcdef\"\n  on_run proc(run: core.Run, request: webhook.Request) {\n    $ true\n  }\n}\n";
-    const ALLOW: &str = "import \"vendor:claude\"\n\nreview :: agent(claude) {\n  allow [\"Bash(git log:*)\", \"Read(@{run:x}/**)\"]\n}\n";
+    const ALLOW: &str = "import \"agent:claude\"\n\nreview :: claude.agent(\n  allow=[\"Bash(git log:*)\", \"Read(@{run:x}/**)\"],\n)\n";
     let deny = ALLOW.replace("allow", "deny");
     for (text, written, lowered) in [
         (FSWATCH, "match", "glob"),

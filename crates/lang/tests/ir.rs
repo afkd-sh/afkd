@@ -85,7 +85,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         panic!("one proc: {:?}", program.procs);
     };
     assert_eq!(task.origin.identity, "task");
-    assert_eq!(task.origin.line, 27);
+    assert_eq!(task.origin.line, 23);
     assert_eq!(
         task.code.params,
         [Param {
@@ -158,7 +158,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         stmts[2].kind,
         StmtKind::Shell(vec![Part::Text("git commit -am 'automated change'".into())])
     );
-    assert_eq!(stmts[2].line, 38);
+    assert_eq!(stmts[2].line, 34);
 
     // The service's slot passes its run to the proc, called by identity; its settings
     // are as written.
@@ -205,13 +205,13 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
 fn a_lone_interpolation_in_a_setting_is_its_constants_text() {
     // `model "#{MODEL}"` folds at load to the constant's text, as `model MODEL` does.
     let program = ir_of(
-        r##"import "vendor:claude"
+        r##"import "agent:claude"
 
 MODEL :: "opus — 日本 ✓"
 
-b :: agent(claude) {
-  model "#{MODEL}"
-}
+b :: claude.agent(
+  model="#{MODEL}",
+)
 "##,
         &[],
     );
@@ -226,16 +226,16 @@ fn enum_words_stay_words_and_strings_stay_strings() {
     // A queue named `high` does not turn `effort high` into a reference to it, and a
     // constant is read where it is named.
     let program = ir_of(
-        r#"import "vendor:claude"
+        r#"import "agent:claude"
 
 high :: queue
 WORD :: "not the word"
 
-b :: agent(claude) {
-  effort          high
-  permission_mode accept_edits
-  model           WORD
-}
+b :: claude.agent(
+  effort=.high,
+  permission_mode=.accept_edits,
+  model=WORD,
+)
 "#,
         &[],
     );
@@ -1157,13 +1157,13 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"import "core"; import "core:env"; import "service:manual"; import "vendor:claude"
+        r#"import "core"; import "core:env"; import "service:manual"; import "agent:claude"
 
 big :: queue { capacity 9223372036854775807 + 1 }
 
-b :: agent(claude) {
-  timeout 2562047788015h + 2562047788015h
-}
+b :: claude.agent(
+  timeout=2562047788015h + 2562047788015h,
+)
 
 site :: service(manual) {
   work_dir env.get("SITE_DIR") ?? fail("SITE_DIR is unset — 日本")
@@ -1288,7 +1288,7 @@ site :: service(manual) {
 fn compound_durations_build_in_settings_calls_and_jitter() {
     // Wherever a duration goes, a compound builds to the milliseconds its parts add up to.
     let program = ir_of(
-        r#"import "core"; import "service:interval"; import "vendor:claude"
+        r#"import "core"; import "service:interval"; import "agent:claude"
 
 brownout :: service(interval) {
   every 4m30s~7m
@@ -1297,9 +1297,9 @@ brownout :: service(interval) {
   }
 }
 
-b :: agent(claude) {
-  timeout 1h30m
-}
+b :: claude.agent(
+  timeout=1h30m,
+)
 "#,
         &[],
     );

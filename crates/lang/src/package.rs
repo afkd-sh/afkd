@@ -239,6 +239,7 @@ impl FileImports {
                     span: import.span,
                     package: collection::package(&import.path)
                         .or_else(|| collection::moved_kind(&import.path))
+                        .or_else(|| collection::moved_agent(&import.path))
                         .filter(|_| !refused.contains(&(id, import.span))),
                 }),
             }
@@ -889,16 +890,21 @@ impl<'a> Loader<'a> {
     }
 
     /// Checks that a std import names a package of the collections (§3.4), and reports a
-    /// service kind imported from `core`; it reads nothing.
+    /// service kind imported from `core` and an agent kind from `vendor`; it reads nothing.
     fn import_std(&mut self, id: FileId, import: &ast::Import) {
         // The resolver reports it, once it knows the file's services.
         if import.path == collection::SCHEDULE {
             return;
         }
-        // The import still binds the kind's package, so its uses report nothing more.
+        // Either import still binds the kind's package, so its uses report nothing more.
         if let Some(package) = collection::moved_kind(&import.path) {
             let alias = import.alias.as_ref().map(|a| a.name.as_str());
             self.push(id, collection::kind_moved(import.span, package, alias));
+            return;
+        }
+        if let Some(package) = collection::moved_agent(&import.path) {
+            let alias = import.alias.as_ref().map(|a| a.name.as_str());
+            self.push(id, collection::agent_moved(import.span, package, alias));
             return;
         }
         if let Err(diagnostic) = collection::find(&import.path, import.path_span) {

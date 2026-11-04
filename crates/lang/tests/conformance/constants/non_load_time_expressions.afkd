@@ -1,9 +1,9 @@
 // case: fail
 // spec: 4.1, 5.7, 19.2, 19.1
-import "core:env"; import "core:fs"; import "vendor:claude"
+import "core:env"; import "core:fs"; import "agent:claude"
 import "@test/kanban"
 
-builder :: agent(claude) { }
+builder :: claude.agent()
 gate :: proc() { }
 CALL  :: len([ 1 ]) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 SEND  :: builder("x") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals

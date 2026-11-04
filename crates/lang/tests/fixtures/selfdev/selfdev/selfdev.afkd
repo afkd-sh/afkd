@@ -1,11 +1,11 @@
 // selfdev/selfdev.afkd - Kanban-driven pipeline: afkd develops itself. Markers live in
 // the run's scratch dir.
 
+import "agent:claude"
 import "core"
 import "core:env"
 import "core:fs"
 import "core:git"
-import "vendor:claude"
 import "shared"
 import "@test/kanban"
 
@@ -32,25 +32,25 @@ GIT_WRITES :: [
 ]
 
 // Plans, implements, commits. Unattended, so bypass_permissions.
-builder :: agent(claude) {
-  timeout         4h
-  model           "opus"
-  effort          high
-  permission_mode bypass_permissions
-  skills          "@test/kanban/kanban"
-  tools           "Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"
-}
+builder :: claude.agent(
+  timeout=4h,
+  model="opus",
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  skills=[ "@test/kanban/kanban" ],
+  tools=[ "Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ],
+)
 
 // Gates each phase, review-only. Commits stay denied even under bypass_permissions.
-critic :: agent(claude) {
-  timeout         1h
-  model           "opus"
-  effort          high
-  permission_mode bypass_permissions
-  skills          "@test/kanban/kanban"
-  tools           "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"
-  deny            GIT_WRITES
-}
+critic :: claude.agent(
+  timeout=1h,
+  model="opus",
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  skills=[ "@test/kanban/kanban" ],
+  tools=[ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ],
+  deny=GIT_WRITES,
+)
 
 // Confines the pipeline to the repo plus its Rust/claude toolchain.
 // The run's scratch dir is bound automatically.
@@ -208,16 +208,16 @@ You are refining a card on the Kanban board with the person who asked for it.
 ``
 
 // Discusses a card until it is a buildable spec. One conversation per card.
-discusser :: agent(claude) {
-  timeout         1h
-  model           "opus"
-  effort          high
-  permission_mode bypass_permissions
-  skills          "@test/kanban/kanban"
-  tools           "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch"
-  deny            GIT_WRITES
-  session         per_claim
-}
+discusser :: claude.agent(
+  timeout=1h,
+  model="opus",
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  skills=[ "@test/kanban/kanban" ],
+  tools=[ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch" ],
+  deny=GIT_WRITES,
+  session=.per_claim,
+)
 
 // Fetches refs in the shared checkout, read inside a throwaway worktree.
 discuss_task :: proc() {

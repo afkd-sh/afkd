@@ -35,6 +35,23 @@ use crate::plugins::PluginKind;
 use crate::plugintrigger::exit_sentence;
 use crate::proto::MAX_LINE;
 
+/// The keys a plugin worker kind's agent sends: the manifest's own, less afkd's common
+/// `timeout`, `skills` and `session`, which never cross.
+pub(crate) fn v2_agent_schema(decl: &PluginKind) -> afkd_lang::schema::Schema {
+    let afkd = afkd_lang::schema::worker_common();
+    afkd_lang::schema::Schema::new(decl.schema.workers.get(&decl.kind).map_or_else(
+        Vec::new,
+        |kind| {
+            kind.settings
+                .keys
+                .iter()
+                .filter(|key| afkd.key(&key.name).is_none())
+                .cloned()
+                .collect()
+        },
+    ))
+}
+
 /// The one call this protocol makes. A task-scoped child has no `hello`, so the settings ride
 /// beside the task.
 const CALL: &str = "run";
@@ -54,6 +71,8 @@ pub(crate) struct PluginWorker {
     exec: PathBuf,
     /// Each agent's settings block, lowered to JSON once; an absent agent sends `{}`.
     settings: BTreeMap<String, serde_json::Value>,
+    /// The keys the kind's agent sends, which a made agent's settings are lowered by.
+    own: afkd_lang::schema::Schema,
     process_groups: Arc<ChildProcessGroups>,
 }
 
@@ -77,6 +96,7 @@ impl PluginWorker {
             reply,
             exec: decl.exec.clone(),
             settings,
+            own: v2_agent_schema(decl),
             process_groups,
         }
     }
@@ -205,12 +225,21 @@ impl Worker for PluginWorker {
             // The control wire's own `to_line`: compact JSON, so a multi-line prompt is one
             // line.
             let empty = serde_json::Value::Object(serde_json::Map::new());
+            // An agent a local's call made as its code ran sends the settings it was made
+            // with (lang-v2 §9.1).
+            let made = task.made.as_ref().map(|made| {
+                crate::factories::typed_settings(Some(&self.own), &made.plugin_settings)
+            });
             let request = crate::proto::to_line(&RunRequest {
                 call: CALL,
                 proto: self.proto,
                 task: TaskEnvelope::of(task, &self.kind),
-                // `{}`, never `null`, so a plugin's lookup misses rather than type-errors.
-                settings: self.settings.get(&task.agent_name).unwrap_or(&empty),
+                // A made agent's own, else `{}`, never `null`, so a plugin's lookup misses
+                // rather than type-errors.
+                settings: made
+                    .as_ref()
+                    .or_else(|| self.settings.get(&task.agent_name))
+                    .unwrap_or(&empty),
             });
             let _ = stdin.write_all(request.as_bytes());
             let _ = stdin.write_all(b"\n");
@@ -547,6 +576,55 @@ role = "worker"
                 "{tag}"
             );
         }
+    }
+
+    #[test]
+    fn a_made_agent_sends_the_settings_it_was_made_with() {
+        // An agent a local's call made as its code ran (lang-v2 §9.1) rides on its task:
+        // its settings, typed as the wiring types a declared agent's, are the request's in
+        // place of the ones built for its name.
+        use afkd_lang::ir::SettingValue;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("request.json");
+        let decl = plugin_dir(
+            tmp.path(),
+            &format!(
+                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
+                seen.display()
+            ),
+        );
+        let built = serde_json::json!({"model": "fast"});
+        let worker = PluginWorker::new(
+            &decl,
+            BTreeMap::from([("bot".to_owned(), built)]),
+            ChildProcessGroups::new(),
+        );
+        let text = |t: &str| Value::Str(t.into());
+        let made = afkd_lang::Agent {
+            worker_kind: ROUTED.into(),
+            plugin_settings: vec![
+                ("model".into(), SettingValue::Value(text("deep — 深い"))),
+                (
+                    "label".into(),
+                    SettingValue::Value(Value::List(vec![text("ünï")])),
+                ),
+            ],
+            ..afkd_engine::testutil::agent("bot")
+        };
+        let task = WorkerTask {
+            made: Some(Arc::new(made)),
+            ..adversarial_task(tmp.path())
+        };
+        assert_eq!(
+            worker.run(&task).expect("the plugin answers"),
+            RunOutcome::finished()
+        );
+        let line = std::fs::read_to_string(&seen).expect("the plugin captured its request");
+        let request: serde_json::Value = serde_json::from_str(&line).expect("valid JSON");
+        assert_eq!(
+            request["settings"],
+            serde_json::json!({"model": "deep — 深い", "label": ["ünï"]})
+        );
     }
 
     #[test]

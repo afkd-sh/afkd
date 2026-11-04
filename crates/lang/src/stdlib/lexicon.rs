@@ -136,13 +136,18 @@ fn section<'a>(
 /// A function's signature as the reference writes it:
 /// `fs.read_file(path: string) -> (string, fs.Error?)`. A function that returns nothing, or
 /// never returns, writes no arrow; one whose type is taken from its collection writes
-/// `list[T]`, one that returns the number it was given writes `int or float`, and one that
-/// returns a value of the type it was given writes `T?`.
+/// `list[T]`, one that returns the number it was given writes `int or float`, one that
+/// returns a value of the type it was given writes `T?`, and an agent's session, which
+/// replies as the agent it was given does, writes `[T]` on both.
 fn written(f: &StdFn) -> String {
     let params: Vec<String> = f.params.iter().map(written_param).collect();
     let mut text = format!("{}({})", qualified(f), params.join(", "));
     if matches!(f.ret, Some(StdTy::Same | StdTy::Values)) {
         text.push_str(" -> list[T]");
+        return text;
+    }
+    if let Some(session @ StdTy::Session(_)) = &f.ret {
+        let _ = write!(text, " -> {}[T]", session.ty());
         return text;
     }
     match f.signature().rets.as_slice() {
@@ -171,6 +176,7 @@ fn written_param(p: &StdParam) -> String {
         };
     };
     match p.default {
+        None if matches!(p.ty, StdTy::Agent(_)) => format!("{mark}{name}: {ty}[T]"),
         None => format!("{mark}{name}: {ty}"),
         Some(value) if matches!(ty, Type::Optional(_) | Type::Map(_)) => {
             format!("{mark}{name}: {ty} = {value}")
@@ -182,7 +188,7 @@ fn written_param(p: &StdParam) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stdlib::{fun, lookup, SESSION_OPEN};
+    use crate::stdlib::{fun, lookup, SESSION};
 
     /// The reference's §14, from its heading to §15's.
     fn reference_14() -> &'static str {
@@ -252,9 +258,9 @@ mod tests {
         );
         assert!(
             page.contains(
-                "## `vendor:claude`\n\n`import \"vendor:claude\"` binds `claude`. Provides \
+                "## `agent:claude`\n\n`import \"agent:claude\"` binds `claude`. Provides \
                  the agent kind `claude`. Types: `claude.Agent`, `claude.Reply`, \
-                 `claude.Session`, `claude.Error`.\n\n| Signature | Does |\n"
+                 `claude.Session`, `claude.Error`, `claude.Effort`.\n\n| Signature | Does |\n"
             ),
             "{page}"
         );
@@ -308,8 +314,8 @@ mod tests {
             "json.encode(value, ~indent := false) -> string"
         );
         assert_eq!(
-            written_as(Some("claude"), SESSION_OPEN),
-            "claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session"
+            written_as(Some("claude"), SESSION),
+            "claude.session(agent: claude.Agent[T], ~key: string? = nil) -> claude.Session[T]"
         );
         assert_eq!(
             written_as(Some("io"), "println"),

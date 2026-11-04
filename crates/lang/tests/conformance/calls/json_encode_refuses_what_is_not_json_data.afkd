@@ -6,7 +6,7 @@
 import "core"
 import "core:json"
 import "core:time"
-import "vendor:claude"
+import "agent:claude"
 import "@test/kanban"
 
 Row :: struct { name: string, when: duration }
@@ -16,7 +16,7 @@ upstream :: Repo {
   url "https://git.example.com/日本.git"
 }
 
-researcher :: agent(claude) { }
+researcher :: claude.agent()
 
 helper :: proc(x: int) -> int {
   return x

@@ -100,11 +100,11 @@ fn the_complete_example_parses_clean() {
     assert_eq!(
         imports,
         [
+            ("agent:claude", ImportKind::Std, false),
             ("core", ImportKind::Std, false),
             ("core:env", ImportKind::Std, false),
             ("core:fs", ImportKind::Std, false),
             ("core:git", ImportKind::Std, false),
-            ("vendor:claude", ImportKind::Std, false),
             ("shared", ImportKind::Package, false),
             ("@test/kanban", ImportKind::Plugin, false),
         ]

@@ -1,22 +1,22 @@
 // case: fail
 // spec: 9.1, 9.4, 10.1
-// No setting takes none: a sandbox's no network is off, an agent's cold start is fresh,
-// and the hint names that word.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+// No setting takes none: a sandbox's no network is off, an agent's cold start is .fresh,
+// and the hint names that word or member.
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 jail :: sandbox {
   network    none // error: network has no value "none" // hint: write network off // note: network takes off, loopback or host
   read_write "/srv/リポジトリ"
 }
 
-cold :: agent(claude) {
-  model   "opus"
-  session none // error: session has no value "none" // hint: write session fresh // note: session takes fresh, per_claim or shared
-}
+cold :: claude.agent(
+  model="opus",
+  session=.none, // error: enum { fresh, per_claim, shared } has no member "none" // hint: its members are .fresh, .per_claim and .shared
+)
 
-dotted :: agent(codex) {
-  session .none // error: session has no value "none" // hint: write session fresh // note: session takes fresh, per_claim or shared // note: a setting's word is written bare, without the leading dot
-}
+dotted :: codex.agent(
+  session=none, // error: unknown name "none" // note: an enum value is written with a leading dot // hint: write one of .fresh, .per_claim or .shared
+)
 
 develop :: service(manual) {
   on_run proc(run: core.Run) {

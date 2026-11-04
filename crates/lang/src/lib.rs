@@ -28,12 +28,12 @@
 //! assert!(parsed.diagnostics.is_empty());
 //! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.name == "heavy"));
 //!
-//! let src = "b :: agent(claude) { model \"opus\" effort high }\n";
+//! let src = "jail :: sandbox { network off read_only [ \"/srv\" ] }\n";
 //! let file = SourceFile::new("kanban/kanban.afkd", src);
 //! let parsed = parse(file.text());
 //! assert_eq!(
 //!     parsed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/kanban.afkd:1:35: error: missing `;` between two settings on one line"),
+//!     Some("kanban/kanban.afkd:1:31: error: missing `;` between two settings on one line"),
 //! );
 //! ```
 
@@ -43,7 +43,10 @@ pub use ast::{
 };
 pub use canon::{canonicalize_durations, SettingsSchema};
 pub use check::{check, is_code_that_never_runs, CheckOptions, Checked};
-pub use collection::{imports_a_service_kind_from_core, needs_std_import, std_names, StdBindings};
+pub use collection::{
+    imports_a_service_kind_from_core, needs_std_import, std_names, writes_a_retired_agent_spelling,
+    StdBindings,
+};
 pub use consts::{Entries, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use duration::DurationSpec;
@@ -58,7 +61,7 @@ pub use lexer::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub use loader::{load_top, load_v2, TopConf, V2Options};
-pub use lower::{lower, v2_trigger_key, LowerError};
+pub use lower::{lower, lower_agent, v2_trigger_key, LowerError};
 pub use model::{
     instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
     EnvBinding, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,

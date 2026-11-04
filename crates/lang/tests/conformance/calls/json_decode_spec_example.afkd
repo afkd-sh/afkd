@@ -3,13 +3,13 @@
 import "core"
 import "core:json"
 import "service:manual"
-import "vendor:claude"
+import "agent:claude"
 
 Level :: enum { low, high }
 
 Row :: struct { id: string, title: string, level: Level, seats: int?, labels: map[string] }
 
-researcher :: agent(claude) { }
+researcher :: claude.agent()
 
 catalog :: service(manual) {
   on_run proc(run: core.Run) {

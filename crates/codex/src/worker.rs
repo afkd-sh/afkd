@@ -4,6 +4,7 @@
 //! and stops this worker's tracked group on expiry. A live `codex` run is checked
 //! by hand, never in CI.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::sync::Arc;
@@ -190,10 +191,30 @@ impl DeclaresHostNeeds for CodexWorker {
     }
 }
 
+impl CodexWorker {
+    /// The configuration `task` runs with: its made agent's, validated now, when a local's
+    /// call made it as its code ran (lang-v2 §9.1), else the one validated for its agent
+    /// at construction, or none.
+    fn config_for(&self, task: &WorkerTask) -> Result<Cow<'_, CodexAgentConfig>, WorkerError> {
+        if let Some(made) = &task.made {
+            return crate::settings::validate(made)
+                .map(Cow::Owned)
+                .map_err(|err| {
+                    let name = &made.name;
+                    WorkerError::Prepare(format!("agent '{name}': {}: {}", err.key, err.problem))
+                });
+        }
+        Ok(self
+            .configs
+            .get(&task.agent_name)
+            .map_or_else(|| Cow::Owned(CodexAgentConfig::default()), Cow::Borrowed))
+    }
+}
+
 impl Worker for CodexWorker {
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
-        let default = CodexAgentConfig::default();
-        let cfg = self.configs.get(&task.agent_name).unwrap_or(&default);
+        let cfg = self.config_for(task)?;
+        let cfg = cfg.as_ref();
 
         // The engine staged the skills under `<scratch>/codex-home/skills`, exactly where
         // codex discovers them, so the home is materialized here and named on the spawn.
@@ -410,6 +431,70 @@ mod tests {
     use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
     use std::sync::Mutex;
     use std::sync::PoisonError;
+
+    /// Agent `pick::writer`, as a local's call made it when its code ran with `entries`.
+    fn made(entries: Vec<SettingsEntry>) -> Arc<afkd_lang::Agent> {
+        Arc::new(afkd_lang::Agent {
+            worker_kind: crate::WORKER_KIND.into(),
+            settings: SettingsTree::from_entries(entries),
+            ..afkd_engine::testutil::agent("pick::writer")
+        })
+    }
+
+    fn model(value: &str) -> SettingsEntry {
+        SettingsEntry {
+            key: "model".into(),
+            line: 4,
+            value: Some(SettingsValue::Scalar(value.into())),
+            block: None,
+        }
+    }
+
+    #[test]
+    fn a_made_codex_agents_settings_win_over_the_ones_built_for_its_name() {
+        let opus = CodexAgentConfig {
+            model: Some("gpt-5.1-codex".into()),
+            ..CodexAgentConfig::default()
+        };
+        let configs = BTreeMap::from([("pick::writer".to_owned(), opus.clone())]);
+        let worker = CodexWorker::with_program(
+            "true",
+            ChildProcessGroups::new(),
+            configs,
+            SessionStore::at(None),
+        );
+        let task = WorkerTask::new("pick::writer", crate::WORKER_KIND, "go", "/work");
+        // A declared agent reads the map; one it has not, no flags.
+        assert_eq!(*worker.config_for(&task).expect("a config"), opus);
+        let unknown = WorkerTask::new("ghost", crate::WORKER_KIND, "go", "/work");
+        assert_eq!(
+            *worker.config_for(&unknown).expect("a config"),
+            CodexAgentConfig::default()
+        );
+        // A made agent's model wins over the map's entry for the same name.
+        let made_task = WorkerTask {
+            made: Some(made(vec![model("gpt-5.1-codex-mini — 日本 ✓")])),
+            ..task.clone()
+        };
+        let cfg = worker.config_for(&made_task).expect("a config");
+        assert_eq!(cfg.model.as_deref(), Some("gpt-5.1-codex-mini — 日本 ✓"));
+        // A made agent its provider refuses is the task's fault, naming the agent.
+        let effort = SettingsEntry {
+            key: "effort".into(),
+            ..model("loud")
+        };
+        let bad = WorkerTask {
+            made: Some(made(vec![effort])),
+            ..task
+        };
+        let Err(WorkerError::Prepare(message)) = worker.config_for(&bad) else {
+            panic!("a made agent with a bad effort is refused");
+        };
+        assert!(
+            message.starts_with("agent 'pick::writer': effort: "),
+            "{message}"
+        );
+    }
 
     /// The four documented `codex exec --json` event lines, copied
     /// character-for-character from the vendor's sample (the same literals

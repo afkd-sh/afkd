@@ -855,7 +855,7 @@ impl<'a> Writer<'a> {
             slip: program.slip,
             locals: 0,
             out: String::from(
-                "import \"core\"; import \"service:interval\"; import \"service:manual\"; import \"vendor:claude\"\n\n",
+                "import \"core\"; import \"service:interval\"; import \"service:manual\"; import \"agent:claude\"\n\n",
             ),
         };
         writer.write();
@@ -890,7 +890,7 @@ impl<'a> Writer<'a> {
         self.in_constant = false;
         self.out.push('\n');
         if program.agent {
-            let _ = writeln!(self.out, "{AGENT} :: agent(claude) {{\n  timeout 10m\n}}\n");
+            let _ = writeln!(self.out, "{AGENT} :: claude.agent(timeout=10m)\n");
         }
         for (k, def) in program.procs.iter().enumerate() {
             self.proc_def(k, def);
@@ -1274,7 +1274,7 @@ const PIECES: &[&str] = &[
     "\t",
     "import \"core\"",
     "\"service:manual\"",
-    "\"vendor:claude\"",
+    "\"agent:claude\"",
 ];
 
 /// Random keywords and pieces, each followed by nothing, a space or a line break.

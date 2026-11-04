@@ -1443,19 +1443,19 @@ role = "worker"
     /// A v2 config that holds `@acme/kanban` twice over: `cards` runs on its main trigger
     /// kind, and reaches an agent on its worker kind only through a proc its slot calls.
     /// Beside it, `quiet` sends to a `claude` agent and holds nothing — the control.
-    const KANBAN_HOLDING_CONFIG: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
+    const KANBAN_HOLDING_CONFIG: &str = r#"import "core"; import "service:manual"; import "agent:claude"
 
 import "@acme/kanban"
 
-fast :: agent(kanban.fast) {
-  timeout 30m
-  tier    large
-}
+fast :: kanban.fast_agent(
+  timeout=30m,
+  tier=.large,
+)
 
-scribe :: agent(claude) {
-  timeout 5m
-  model   "haiku"
-}
+scribe :: claude.agent(
+  timeout=5m,
+  model="haiku",
+)
 
 deep :: proc(run: core.Run) {
   fast("groom the board — 看板を整理して")
@@ -1477,12 +1477,12 @@ quiet :: service(manual) {
 "#;
 
     /// [`KANBAN_HOLDING_CONFIG`]'s control alone: nothing on the plugin's kinds.
-    const QUIET_CONFIG: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
+    const QUIET_CONFIG: &str = r#"import "core"; import "service:manual"; import "agent:claude"
 
-scribe :: agent(claude) {
-  timeout 5m
-  model   "haiku"
-}
+scribe :: claude.agent(
+  timeout=5m,
+  model="haiku",
+)
 
 quiet :: service(manual) {
   on_run proc(run: core.Run) {
@@ -1542,8 +1542,7 @@ quiet :: service(manual) {
         ),
         (
             "plugins/@local/notes/agents.afkd",
-            "import \"vendor:claude\"\n\nscribe :: agent(claude) {\n  timeout 5m\n  \
-             model   \"haiku\"\n}\n",
+            "import \"agent:claude\"\n\nscribe :: claude.agent(timeout=5m, model=\"haiku\")\n",
         ),
     ];
 
@@ -1870,7 +1869,7 @@ quiet :: service(manual) {
             (
                 "kind gone",
                 &|m| without_table(&m, "[[kind]]\nname = \"fast\"\n"),
-                ["daemon.afkd:5:15: error: ", "\"kanban.fast\""],
+                ["daemon.afkd:5:9: error: ", "\"kanban.fast_agent\""],
             ),
             (
                 "setting gone",

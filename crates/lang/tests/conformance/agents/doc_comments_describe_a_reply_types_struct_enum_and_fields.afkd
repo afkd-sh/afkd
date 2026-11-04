@@ -4,7 +4,7 @@
 // schema a typed agent is handed carries the text, for claude and codex alike. A local
 // struct or enum is described as a top-level one is. A `//` comment describes nothing,
 // and `///` above a proc, a constant or an enum member is a plain comment.
-import "core"; import "core:json"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "core:json"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 /// How bad a finding is.
 Severity :: enum {
@@ -33,8 +33,8 @@ Owner :: struct { name: string }
 /// The prompt the auditor is sent.
 ASK :: "audit the dir"
 
-auditor :: agent(claude) -> list[Finding] { model "sonnet" }
-counter :: agent(codex) -> map[Finding]
+auditor :: claude.agent[list[Finding]](model="sonnet")
+counter :: codex.agent[map[Finding]]()
 
 /// Reads the findings a file holds.
 read :: proc(text: string) -> int {

@@ -106,9 +106,7 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
         paint.declaration(tokens, index);
         paint.instance_header(tokens, index);
         if let TokenKind::Ident(name) = &token.kind {
-            if matches!(name.as_str(), "service" | "agent")
-                && paint.next_on_line(tokens, index, &TokenKind::LParen)
-            {
+            if name == "service" && paint.next_on_line(tokens, index, &TokenKind::LParen) {
                 paint.kind_argument(tokens, index);
             }
         }
@@ -227,7 +225,7 @@ fn word_role(
         | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
         | "fail" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
-        "agent" | "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
+        "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         name if is_constant_name(name) || is_type_name(name) => Role::Identity,
         _ => Role::Plain,
     }
@@ -743,9 +741,8 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The grammar's `kind-argument`: `service(…)` and `agent(…)` paint the word as
-    /// structure and every dotted name up to the first `)` as a name; nothing else in
-    /// the parentheses is scoped.
+    /// The grammar's `kind-argument`: `service(…)` paints the word as structure and every
+    /// dotted name up to the first `)` as a name; nothing else in the parentheses is scoped.
     fn kind_argument(&mut self, tokens: &[Token], index: usize) {
         self.span(tokens[index].span, Role::Structure);
         let open = tokens[index + 1].span.end;

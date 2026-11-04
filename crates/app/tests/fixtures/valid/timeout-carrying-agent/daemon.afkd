@@ -5,15 +5,11 @@
 //@ triggers: interval
 //@ agents: slow_worker
 
+import "agent:claude"
 import "core"
 import "service:interval"
-import "vendor:claude"
 
-slow_worker :: agent(claude) {
-  timeout 45m
-  model   "opus"
-  effort  high
-}
+slow_worker :: claude.agent(timeout=45m, model="opus", effort=.high)
 
 deadline_job :: service(interval) {
   every 8h

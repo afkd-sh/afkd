@@ -4,8 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use afkd_lang::{ReplyShape, Value};
+use afkd_lang::{Agent, ReplyShape, Value};
 use thiserror::Error;
 
 use crate::inbox::Inbox;
@@ -15,8 +16,9 @@ use crate::trace::TraceHandle;
 
 /// One unit of work handed to a [`Worker`]: the agent, the resolved prompt and the
 /// per-run facts a launcher needs, never a vendor flag. The vendor settings reached the
-/// provider at construction, not through the task. `Debug` is hand-written because an
-/// `extra_env` value may carry a credential.
+/// provider at construction, not through the task, but for an agent a local's call made
+/// as its code ran, which only the task carries ([`made`](Self::made)). `Debug` is
+/// hand-written because an `extra_env` value may carry a credential.
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkerTask {
     /// The name of the agent this unit of work runs, which the provider keys its
@@ -74,9 +76,15 @@ pub struct WorkerTask {
     /// The conversation key a session value names, which wins over the agent's `session`
     /// setting; `None` for a plain send.
     pub session: Option<String>,
-    /// The shape the agent's reply is decoded into, declared with `-> T` (lang-v2 §9.3),
-    /// which a provider whose CLI takes a JSON schema hands on; `None` for text.
+    /// The shape the agent's reply is decoded into, declared in brackets, `claude.agent[T](…)`
+    /// (lang-v2 §9.3), which a provider whose CLI takes a JSON schema hands on; `None` for
+    /// text.
     pub reply: Option<ReplyShape>,
+    /// The whole agent when a local's call made it as its code ran,
+    /// `writer := claude.agent(model=m)` (lang-v2 §9.1): its settings, which the provider
+    /// reads in place of the ones it was built with for [`agent_name`](Self::agent_name).
+    /// `None` for a declared agent.
+    pub made: Option<Arc<Agent>>,
 }
 
 impl std::fmt::Debug for WorkerTask {
@@ -103,6 +111,7 @@ impl std::fmt::Debug for WorkerTask {
             .field("service_name", &self.service_name)
             .field("session", &self.session)
             .field("reply", &self.reply)
+            .field("made", &self.made)
             .finish()
     }
 }
@@ -137,6 +146,7 @@ impl WorkerTask {
             service_name: None,
             session: None,
             reply: None,
+            made: None,
         }
     }
 

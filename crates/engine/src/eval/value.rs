@@ -4,12 +4,13 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Instant;
 
 use afkd_lang::ast::{BinaryOp, UnaryOp};
 use afkd_lang::consts::{apply_binary, apply_unary, Instance, OpFault, ProcRef};
 use afkd_lang::ir::DefRef;
-use afkd_lang::{Entries, Float, Value};
+use afkd_lang::{Agent, Entries, Float, Value};
 
 /// A value at run time. `Clone` is the deep copy §5.6 asks for: reading a local
 /// yields its own copy, so nothing is shared between names.
@@ -35,6 +36,9 @@ pub(crate) enum Val {
     Handle(Box<Handle>),
     /// A definition, by identity: `self`, a service, an agent.
     Def(DefRef),
+    /// An agent a local's call made when its code ran (§9.1), with the settings it was
+    /// made with: two are `==` when they are one agent made alike.
+    Made(Arc<Agent>),
     /// An instance of a schema (§5.11), fixed at load: copies are copies of one value.
     Instance(Box<Instance>),
     /// A conversation with an agent (§9.5): copies name the same one.
@@ -114,7 +118,7 @@ pub(super) fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
 /// A reply of any kind (§9.3).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Reply {
-    /// The answer, as the agent's type: the text for an agent without `-> T`; `None`
+    /// The answer, as the agent's type: the text for an agent without a reply type; `None`
     /// when the send failed.
     pub(crate) value: Option<Val>,
     pub(crate) duration_ms: i64,
@@ -131,15 +135,24 @@ pub(crate) struct Reply {
     pub(crate) fields: BTreeMap<String, Val>,
 }
 
-/// A conversation with an agent (§9.5), what `claude.session_open` returns. Two are
+/// A conversation with an agent (§9.5), what `claude.session` returns. Two are
 /// `==` when they name one conversation: the same agent and key.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct Session {
     /// The agent's identity.
     pub(crate) agent: String,
-    /// The conversation's key: the one `session_open` was given, or the run-scoped
+    /// The conversation's key: the one `session` was given, or the run-scoped
     /// `<run>/session-<n>`.
     pub(crate) key: String,
+    /// The agent, when a local's call made it as its code ran (§9.1); `None` for a
+    /// declared one.
+    pub(crate) made: Option<Arc<Agent>>,
+}
+
+impl PartialEq for Session {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.agent, &self.key) == (&other.agent, &other.key)
+    }
 }
 
 /// A `time.Time` (§14.8): a wall reading, and a monotonic one when the time was read off
@@ -264,6 +277,7 @@ impl Val {
             | Self::Error(_)
             | Self::Reply(_)
             | Self::Def(_)
+            | Self::Made(_)
             | Self::Session(_)
             | Self::Time(_)
             | Self::Proc(_)
@@ -305,6 +319,7 @@ impl Val {
             Self::Reply(_) => "an agent's reply",
             Self::Handle(_) => "a handle",
             Self::Def(_) => "a definition",
+            Self::Made(_) => "an agent",
             Self::Instance(_) => "an instance",
             Self::Session(_) => "a session",
             Self::Time(_) => "a time",

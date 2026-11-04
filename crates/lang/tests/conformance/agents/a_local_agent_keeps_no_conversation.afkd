@@ -1,0 +1,20 @@
+// case: fail
+// spec: 9.1, 9.5
+// A conversation is kept under a declared agent's name, so a local made by a call keeps
+// none: a `session` other than `.fresh` and a session key on it are each an error whose
+// hint declares it with `::`. A fresh one, and a session with no key, are not.
+import "agent:claude"
+
+talk :: proc(model: string) {
+  shared := claude.agent(model=model, session=.shared) // error: a local agent cannot keep a conversation // hint: declare it with ::, as in shared :: claude.agent(model=model, session=.shared)
+  claimed := claude.agent(session=.per_claim) // error: a local agent cannot keep a conversation // hint: declare it with ::, as in claimed :: claude.agent(session=.per_claim)
+  fresh := claude.agent(model=model, session=.fresh)
+  writer := claude.agent(model=model)
+  kept := claude.session(writer, key="notes") // error: a local agent cannot keep a conversation // hint: declare it with ::, as in writer :: claude.agent(model=model)
+  run_long := claude.session(writer)
+  _ = shared("a")
+  _ = claimed("b")
+  _ = fresh("c")
+  _ = kept("d")
+  _ = run_long("e")
+}

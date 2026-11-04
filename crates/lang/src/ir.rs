@@ -92,7 +92,7 @@ pub struct Sandbox {
     pub settings: Settings,
 }
 
-/// `name :: agent(kind) { … }` (§9).
+/// `name :: kind.agent(…)` (§9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
     /// Its name and place.
@@ -101,8 +101,54 @@ pub struct Agent {
     pub kind: Kind,
     /// Its settings, afkd's common keys and the kind's together.
     pub settings: Settings,
-    /// The shape of its reply, declared with `-> T` (§9.3); `None` for text.
+    /// The shape of its reply, declared in brackets, `claude.agent[T](…)` (§9.3); `None` for
+    /// text.
     pub reply: Option<ReplyShape>,
+}
+
+/// An agent a local's call makes when its code runs, `writer := claude.agent(model=m)`
+/// (§9.1): what was known at load in its base, and each argument that was not, set over
+/// it each time the call runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeAgent {
+    /// The agent with the arguments known at load, under the local's identity.
+    pub base: Agent,
+    /// The arguments known only when the call runs, in source order.
+    pub args: Vec<MadeArg>,
+}
+
+impl MadeAgent {
+    /// The agent the call makes when its arguments' values are `values`, in
+    /// [`args`](Self::args) order: each set over the base, a word's text as its word.
+    #[must_use]
+    pub fn with_values(&self, values: Vec<Value>) -> Agent {
+        let mut agent = self.base.clone();
+        for (arg, value) in self.args.iter().zip(values) {
+            let value = match value {
+                Value::Str(word) if arg.word => SettingValue::Word(word),
+                value => SettingValue::Value(value),
+            };
+            agent.settings.entries.push(Setting {
+                key: arg.key.clone(),
+                value,
+                line: arg.line,
+            });
+        }
+        agent
+    }
+}
+
+/// An argument of a [`MadeAgent`] known only when its call runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeArg {
+    /// The setting it gives.
+    pub key: String,
+    /// The line its name is on.
+    pub line: usize,
+    /// Its value.
+    pub value: Expr,
+    /// Whether the setting takes a word, as an `effort` does: the value's text is it.
+    pub word: bool,
 }
 
 /// `name :: service(kind) { … }` (§12).
@@ -427,6 +473,8 @@ pub enum Expr {
     SelfRef,
     /// A definition, by identity: a service's instance copy `develop.1` included.
     Def(DefRef),
+    /// The call that makes a local agent, with arguments known only when it runs (§9.1).
+    Agent(Box<MadeAgent>),
     /// `env.get(name)`, read when evaluated (§14.6): `nil` when the variable is unset.
     EnvGet(Box<Self>),
     /// `json.decode(text, T)` (§14.10): the whole text decoded into `T`'s shape, which the

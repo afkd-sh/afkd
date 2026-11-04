@@ -37,7 +37,7 @@ pub enum Type {
     Enum(Arc<EnumType>),
     /// A reference to an agent of the kind: `claude.Agent`, `codex.Agent`, a plugin
     /// worker kind's `<leaf>.Agent` or `<leaf>.<Kind>_Agent` (§9.3), and the type of its
-    /// reply's value, `string` for one declared without `-> T`.
+    /// reply's value, `string` for one declared without `[T]`.
     Agent(AgentKind, Box<Self>),
     /// `core.Sandbox`
     Sandbox,
@@ -162,6 +162,22 @@ impl Type {
     #[must_use]
     pub fn session(kind: AgentKind) -> Self {
         Self::Session(kind, Box::new(Self::String))
+    }
+
+    /// The enum of the `effort` words compiled-in agent kind `kind` takes (§9.2): what
+    /// `claude.Effort` names. Its members are the agent schema's, so the two cannot drift;
+    /// `None` for a kind with no `effort` setting.
+    #[must_use]
+    pub fn effort(kind: &str) -> Option<Self> {
+        let schema = crate::schema::agent(kind)?;
+        let crate::schema::ValueType::Enum(members) = &schema.key(EFFORT)?.ty else {
+            return None;
+        };
+        Some(Self::Enum(Arc::new(EnumType {
+            name: Some((kind.to_owned(), format!("{kind}.{EFFORT_TYPE}"))),
+            local: None,
+            members: members.clone(),
+        })))
     }
 
     /// `T?`: `ty` or `nil`. An optional or `Unknown` is returned as it is.
@@ -340,21 +356,14 @@ impl Type {
     }
 
     /// Whether `?` after this type needs it in parentheses: a proc type that returns
-    /// something, or an agent, session or reply type that shows its reply type, whose
-    /// `?` would bind to that last type.
+    /// something, whose `?` would bind to that last type.
     fn parenthesized(&self) -> bool {
-        match self {
-            Self::Proc(sig) => !sig.rets.is_empty(),
-            Self::Agent(_, reply) | Self::Session(_, reply) | Self::Reply(_, reply) => {
-                shows_reply(reply)
-            }
-            _ => false,
-        }
+        matches!(self, Self::Proc(sig) if !sig.rets.is_empty())
     }
 
     /// This claude or codex agent, session or reply type with its reply's value of type
-    /// `reply`, as `claude.Agent -> T` writes it (§9.3). Any other type has no reply
-    /// type to write, so it is `Unknown`, whose arrow the checker reports.
+    /// `reply`, as `claude.Agent[T]` writes it (§9.3). Any other type has no reply
+    /// type to write, so it is `Unknown`, whose brackets the checker reports.
     fn replying(self, reply: Self) -> Self {
         match self {
             Self::Agent(kind @ AgentKind::Vendor(_), _) => Self::Agent(kind, Box::new(reply)),
@@ -432,7 +441,7 @@ impl fmt::Display for ProcSig {
 /// The kind an agent or reply type names (§9.2, §9.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentKind {
-    /// A compiled-in kind, of the vendor collection: `claude`, `codex`.
+    /// A compiled-in kind, of the agent collection: `claude`, `codex`.
     Vendor(&'static str),
     /// A worker kind of a provider plugin.
     Plugin {
@@ -446,7 +455,7 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
-    /// The kind's type `suffix` (`Agent`, `Reply` or a vendor kind's `Session`) as a
+    /// The kind's type `suffix` (`Agent`, `Reply` or a compiled-in kind's `Session`) as a
     /// file writes it under the package's own name: `claude.Reply`, `acme.Reply`,
     /// `acme.Fast_Reply`.
     #[must_use]
@@ -489,10 +498,17 @@ pub(crate) fn worker_type(kind: &str, main: bool, suffix: &str) -> String {
 /// a call of one returns.
 pub(crate) const AGENT_TYPES: [&str; 2] = ["Agent", "Reply"];
 
-/// The types a vendor package gives its kind: [`AGENT_TYPES`], a conversation with an
-/// agent of it (§9.5), which no plugin worker kind has, and the error a failed call's
-/// reply carries.
-pub(crate) const VENDOR_TYPES: [&str; 4] = ["Agent", "Reply", "Session", "Error"];
+/// The types an agent package gives its kind: [`AGENT_TYPES`], a conversation with an
+/// agent of it (§9.5), which no plugin worker kind has, the error a failed call's
+/// reply carries, and the enum of its `effort` words (§9.2).
+pub(crate) const AGENT_PACKAGE_TYPES: [&str; 5] =
+    ["Agent", "Reply", "Session", "Error", EFFORT_TYPE];
+
+/// The setting of a compiled-in agent kind that takes its [`EFFORT_TYPE`] (§9.2).
+pub(crate) const EFFORT: &str = "effort";
+
+/// The enum type an agent package declares for its kind's `effort` words: `claude.Effort`.
+pub(crate) const EFFORT_TYPE: &str = "Effort";
 
 /// Whose error type a [`Type::Error`] is (§5.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -589,17 +605,17 @@ impl fmt::Display for Type {
 }
 
 /// An agent, session or reply type `name` whose reply is of type `reply`: the name alone
-/// for text or any reply type, `claude.Agent -> list[Bad_File]` for another.
+/// for text or any reply type, `claude.Agent[list[Bad_File]]` for another.
 fn typed(f: &mut fmt::Formatter<'_>, name: &str, reply: &Type) -> fmt::Result {
     if shows_reply(reply) {
-        write!(f, "{name} -> {reply}")
+        write!(f, "{name}[{reply}]")
     } else {
         f.write_str(name)
     }
 }
 
-/// Whether an agent, session or reply type whose reply is of type `reply` writes it
-/// after an arrow: every reply type but text, and any.
+/// Whether an agent, session or reply type whose reply is of type `reply` writes it in
+/// brackets: every reply type but text, and any.
 fn shows_reply(reply: &Type) -> bool {
     !matches!(reply, Type::String | Type::Unknown)
 }
@@ -819,6 +835,18 @@ pub(crate) struct Signature {
     pub(crate) rets: Vec<Type>,
     /// Where a proc is declared: its name.
     pub(crate) at: Option<(FileId, Span)>,
+    /// The other compiled-in agent kind's call, for the call that makes an agent of one
+    /// (§9.2): a parameter it has and this one has not is noted as its.
+    pub(crate) other: Option<OtherKind>,
+}
+
+/// The call that makes an agent of the other compiled-in kind, and its parameters.
+#[derive(Debug, Clone)]
+pub(crate) struct OtherKind {
+    /// The call, as `claude.agent`.
+    pub(crate) callee: String,
+    /// Its parameters' names.
+    pub(crate) params: Vec<String>,
 }
 
 /// `types` as a message shows them: `T` for one, `(A, B)` for several.
@@ -1080,15 +1108,24 @@ mod tests {
         // function's parameter takes it, shows none.
         let files = list(user_enum("main", "Level", &["low", "high"]));
         let typed = Type::Agent(CLAUDE, Box::new(files.clone()));
-        assert_eq!(typed.to_string(), "claude.Agent -> list[Level]");
-        assert_eq!(with_article(&typed), "a claude.Agent -> list[Level]");
+        assert_eq!(typed.to_string(), "claude.Agent[list[Level]]");
+        assert_eq!(with_article(&typed), "a claude.Agent[list[Level]]");
+        assert_eq!(
+            Type::optional(typed).to_string(),
+            "claude.Agent[list[Level]]?",
+            "the brackets close the reply type, so a ? after them needs no parentheses"
+        );
+        assert_eq!(
+            Type::optional(Type::Agent(CLAUDE, Box::new(Type::Int))).to_string(),
+            "claude.Agent[int]?"
+        );
         assert_eq!(
             Type::Reply(CODEX, Box::new(files.clone())).to_string(),
-            "codex.Reply -> list[Level]"
+            "codex.Reply[list[Level]]"
         );
         assert_eq!(
             Type::Session(CLAUDE, Box::new(files)).to_string(),
-            "claude.Session -> list[Level]"
+            "claude.Session[list[Level]]"
         );
         assert_eq!(
             Type::Agent(CODEX, Box::new(Type::Unknown)).to_string(),
@@ -1483,14 +1520,16 @@ mod tests {
     #[test]
     fn a_written_reply_type_reads_as_messages_print_it() {
         // One spelling of each shape, which `afkd fmt` keeps and the checker's messages
-        // write the same: the reply type after the arrow takes a `?` of its own.
+        // write the same: the reply type in brackets takes a `?` of its own, and so does
+        // the type the brackets close.
         for written in [
-            "claude.Agent -> list[int]",
-            "codex.Session -> int?",
-            "(claude.Reply -> bool)?",
-            "list[(codex.Agent -> map[int])?]",
-            "proc() -> claude.Agent -> int",
-            "map[claude.Session -> list[map[bool?]]]",
+            "claude.Agent[list[int]]",
+            "codex.Session[int?]",
+            "claude.Reply[bool]?",
+            "claude.Session[list[bool]]?",
+            "list[codex.Agent[map[int]]?]",
+            "proc() -> claude.Agent[int]",
+            "map[claude.Session[list[map[bool?]]]]",
         ] {
             let (src, checked) = written_param(written);
             assert_eq!(
@@ -1500,16 +1539,13 @@ mod tests {
             );
             assert_eq!(checked.to_string(), written);
         }
-        // `-> string` is the text agent, which the bare name writes.
-        assert_eq!(
-            written_param("claude.Agent -> string").1,
-            Type::agent(CLAUDE)
-        );
-        assert_eq!(written_param("codex.Reply -> string").1, Type::reply(CODEX));
+        // `[string]` is the text agent, which the bare name writes.
+        assert_eq!(written_param("claude.Agent[string]").1, Type::agent(CLAUDE));
+        assert_eq!(written_param("codex.Reply[string]").1, Type::reply(CODEX));
         // A plugin kind's agent and any other type have no reply type to write.
-        assert_eq!(written_param("kanban.Fast_Agent -> int").1, Type::Unknown);
-        assert_eq!(written_param("Repo -> int").1, Type::Unknown);
-        assert_eq!(written_param("list[Repo -> int]").1, list(Type::Unknown));
+        assert_eq!(written_param("kanban.Fast_Agent[int]").1, Type::Unknown);
+        assert_eq!(written_param("Repo[int]").1, Type::Unknown);
+        assert_eq!(written_param("list[Repo[int]]").1, list(Type::Unknown));
     }
 
     #[test]

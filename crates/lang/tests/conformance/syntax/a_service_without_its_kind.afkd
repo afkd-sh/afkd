@@ -1,0 +1,3 @@
+// case: fail
+// spec: 4.2
+S :: service { } // error: expected `(` and the service kind, as in `service(interval)`, found `{`

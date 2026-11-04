@@ -1,6 +1,6 @@
 //! End-to-end tests for a typed agent's reply (lang-v2 §9.3), through the real binary.
 //!
-//! One leg per compiled-in kind. A service sends one `-> list[Bad_File]` agent a prompt
+//! One leg per compiled-in kind. A service sends one `[list[Bad_File]]` agent a prompt
 //! per answer a fake CLI on the child's `PATH` gives: one that fits, one in prose instead
 //! of the type, one of the wrong shape, for claude one that ran out of its retries to fit,
 //! and for codex one that opens as JSON and breaks off.
@@ -8,8 +8,8 @@
 //! codex's `--output-schema` file, and the service writes each `reply.value` item and each
 //! `reply.error.message` to a file. The test reads all three back. `Bad_File` and its fields
 //! are described by `///` lines, so the schema carries the descriptions. One more claude leg
-//! sends through a proc that takes the agent by its written type, `claude.Agent ->
-//! list[Bad_File]`.
+//! sends through a proc that takes the agent by its written type,
+//! `claude.Agent[list[Bad_File]]`.
 //!
 //! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
 //! sentinel guard makes only the first run do work.
@@ -67,13 +67,11 @@ const BAD_FILE_DESCRIPTION: &str =
 fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
     let prompts: Vec<String> = prompts.iter().map(|p| format!("\"{p}\"")).collect();
     format!(
-        r#"import "core"; import "service:interval"; import "vendor:{kind}"
+        r#"import "core"; import "service:interval"; import "agent:{kind}"
 
 {BAD_FILE}
 
-finder :: agent({kind}) -> list[Bad_File] {{
-  timeout 5m
-}}
+finder :: {kind}.agent[list[Bad_File]](timeout=5m)
 
 worker :: service(interval) {{
   every     100ms
@@ -267,21 +265,19 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
 
 #[test]
 fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
-    // The send is in a proc that takes the agent as a `claude.Agent -> list[Bad_File]`
-    // and returns its `claude.Reply -> list[Bad_File]`: the agent's own schema is handed
+    // The send is in a proc that takes the agent as a `claude.Agent[list[Bad_File]]`
+    // and returns its `claude.Reply[list[Bad_File]]`: the agent's own schema is handed
     // to the CLI and its reply decodes, as a send where the agent is declared does.
     let dir = dir_with_config("");
     let stub = claude_stub(dir.path());
     let config = format!(
-        r#"import "core"; import "service:interval"; import "vendor:claude"
+        r#"import "core"; import "service:interval"; import "agent:claude"
 
 {BAD_FILE}
 
-finder :: agent(claude) -> list[Bad_File] {{
-  timeout 5m
-}}
+finder :: claude.agent[list[Bad_File]](timeout=5m)
 
-relay :: proc(a: claude.Agent -> list[Bad_File], ask: string) -> claude.Reply -> list[Bad_File] {{
+relay :: proc(a: claude.Agent[list[Bad_File]], ask: string) -> claude.Reply[list[Bad_File]] {{
   return a(ask)
 }}
 

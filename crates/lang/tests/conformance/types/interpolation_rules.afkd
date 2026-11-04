@@ -1,12 +1,12 @@
 // case: fail
 // spec: 5.1
-import "vendor:claude"
+import "agent:claude"
 
 MODEL :: "opus"
 
-builder :: agent(claude) {
-  model   "#{MODEL}"
-}
+builder :: claude.agent(
+  model="#{MODEL}",
+)
 
 notify :: proc(repos: list[string], ports: map[int], attempt: int, reason: string) {
   // error-next: cannot interpolate a list[string] // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value

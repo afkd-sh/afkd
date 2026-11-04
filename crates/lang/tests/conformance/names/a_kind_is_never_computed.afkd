@@ -1,15 +1,15 @@
 // case: fail
 // spec: 4.2, 9.2
-// The kind in a definition's parentheses is fixed at its declaration: a constant
-// holding a kind's name is no kind.
-import "core"; import "service:manual"; import "vendor:claude"
+// The kind of a definition is fixed at its declaration: a constant holding a kind's name
+// is no kind, before an agent's call or in a service's parentheses.
+import "core"; import "service:manual"; import "agent:claude"
 
 KIND :: "claude"
 TRIGGER :: "manual"
 
-writer :: agent(KIND) { // error: unknown agent kind "KIND"
-  timeout 20m
-}
+writer :: KIND.agent( // error: unknown agent kind "KIND.agent"
+  timeout=20m,
+)
 
 tidy :: service(TRIGGER) { // error: unknown service kind "TRIGGER" // hint: compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual
   on_run proc(run: core.Run) {

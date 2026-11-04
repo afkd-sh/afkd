@@ -1,10 +1,10 @@
 // case: fail
 // spec: 9.2
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-builder :: agent(claude) { model "opus" }
-critic :: agent(claude) { model "sonnet" }
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
+builder :: claude.agent(model="opus")
+critic :: claude.agent(model="sonnet")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

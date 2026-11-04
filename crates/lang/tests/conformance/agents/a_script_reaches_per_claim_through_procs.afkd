@@ -2,23 +2,23 @@
 // spec: 3.7, 9.4
 // A script claims nothing, so an agent its main reaches, through a proc or a local proc,
 // takes no per_claim. An agent nothing calls, or a shared one, stays clean.
-import "vendor:claude"; import "vendor:codex"
+import "agent:claude"; import "agent:codex"
 
-reviewer :: agent(claude) {
-  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "reviewer" is used by the script's main (daemon.afkd:31), and a script claims nothing // hint: write session shared, or open a session with claude.session_open
-}
+reviewer :: claude.agent(
+  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "reviewer" is used by the script's main (daemon.afkd:31), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)
+)
 
-checker :: agent(codex) {
-  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "checker" is used by the script's main (daemon.afkd:31), and a script claims nothing // hint: write session shared, or open a session with codex.session_open
-}
+checker :: codex.agent(
+  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "checker" is used by the script's main (daemon.afkd:31), and a script claims nothing // hint: write session=.shared, or make a session with codex.session(…)
+)
 
-notes :: agent(claude) {
-  session shared
-}
+notes :: claude.agent(
+  session=.shared,
+)
 
-idle :: agent(claude) {
-  session per_claim
-}
+idle :: claude.agent(
+  session=.per_claim,
+)
 
 ask :: proc(diff: string) {
   _ = reviewer("review this diff ✓\n#{diff}")

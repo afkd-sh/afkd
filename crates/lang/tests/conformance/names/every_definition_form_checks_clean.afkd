@@ -3,7 +3,7 @@
 // Every definition form of §4.2's table, each used, with a struct type beside them:
 // a queue bare and with a body, a sandbox, an agent, a proc, a service, a schema and
 // an instance of it.
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
 light :: queue
 heavy :: queue {
@@ -15,10 +15,10 @@ jail :: sandbox {
   read_only "/usr/", "/etc/ssl/"
 }
 
-writer :: agent(claude) {
-  timeout 20m
-  model   "opus"
-}
+writer :: claude.agent(
+  timeout=20m,
+  model="opus",
+)
 
 Note :: struct {
   title: string,

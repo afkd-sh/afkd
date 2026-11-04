@@ -1,0 +1,20 @@
+// case: fail
+// spec: 5.2, 9.1
+// `claude.Effort` is the enum of claude's `effort` words: `.high` alone names no enum, so a
+// local of it is written with its type, and a member it has not is an error. A plugin's worker
+// kind has no `Effort`.
+import "agent:claude"
+import "@test/scribe"
+
+pick :: proc() -> claude.Effort {
+  effort := .high // error: cannot tell which enum .high belongs to // hint: write effort: claude.Effort = .high
+  return effort
+}
+
+typo :: proc() -> claude.Effort {
+  return claude.Effort.hgih // error: claude.Effort has no member "hgih" // hint: did you mean claude.Effort.high?
+}
+
+deep :: proc(effort: scribe.Effort) -> int { // error: plugin scribe has no handle type "Effort" // hint: its worker kinds' types are scribe.Deep_Agent, scribe.Deep_Reply, scribe.Agent or scribe.Reply
+  return 1
+}

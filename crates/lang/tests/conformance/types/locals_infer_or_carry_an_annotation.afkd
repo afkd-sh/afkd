@@ -3,15 +3,15 @@
 // Constants infer their type; a local infers its or carries an annotation its value
 // fits; a parameter has a type, a default or both, an enum or optional one annotated;
 // a proc that returns declares it. Conditions are bools, written out.
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
 TRIES :: 3
 
 Target :: enum { staging, production }
 
-coder :: agent(claude) {
-  model "opus"
-}
+coder :: claude.agent(
+  model="opus",
+)
 
 pick :: proc(name: string, tries := TRIES, target: Target = .staging, hint: string? = nil, ~pause: duration = 5s) -> string {
   label := "#{name} ×#{tries} 日本"

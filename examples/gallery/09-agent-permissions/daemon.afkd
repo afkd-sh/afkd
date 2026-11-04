@@ -1,8 +1,8 @@
 // 09 — Agent tool permissions
 //
-// An `agent` is a pre-tuned worker that code calls with a prompt, as in
-// `reviewer(prompt)`. Its kind is fixed in the header and every setting sits flat in
-// the block. Three tool-permission lists scope what a claude agent may do, each
+// An agent is a pre-tuned worker that code calls with a prompt, as in
+// `reviewer(prompt)`. A call makes it, `claude.agent(…)`, and every setting is a named
+// argument. Three tool-permission lists scope what a claude agent may do, each
 // forwarded to a `claude` flag verbatim:
 //   tools   the loaded universe
 //   allow   auto-approved without a prompt
@@ -13,28 +13,28 @@
 // timeout) for one job is a second agent with those settings, so each agent's
 // permissions read in one place.
 
+import "agent:claude"
 import "core"
 import "core:fs"
 import "service:interval"
-import "vendor:claude"
 
-coder :: agent(claude) {
-  timeout         30m
-  model           "sonnet"
-  effort          medium
-  permission_mode accept_edits
-  tools           "Read", "Edit", "Bash", "Grep", "Glob" // the loaded universe
-  allow           "Bash(git *)", "Bash(cargo *)"         // auto-approved
-  deny            "Bash(rm *)"                           // blocked
-}
+coder :: claude.agent(
+  timeout=30m,
+  model="sonnet",
+  effort=.medium,
+  permission_mode=.accept_edits,
+  tools=[ "Read", "Edit", "Bash", "Grep", "Glob" ], // the loaded universe
+  allow=[ "Bash(git *)", "Bash(cargo *)" ], // auto-approved
+  deny=[ "Bash(rm *)" ], // blocked
+)
 
 // The same worker, pinned to a read-only review by blocking the mutating tools.
-reviewer :: agent(claude) {
-  timeout 30m
-  model   "sonnet"
-  tools   "Read", "Bash", "Grep", "Glob"
-  deny    "Write", "Edit", "Bash(rm *)", "Bash(git commit *)"
-}
+reviewer :: claude.agent(
+  timeout=30m,
+  model="sonnet",
+  tools=[ "Read", "Bash", "Grep", "Glob" ],
+  deny=[ "Write", "Edit", "Bash(rm *)", "Bash(git commit *)" ],
+)
 
 implement_and_review :: service(interval) {
   every 4h

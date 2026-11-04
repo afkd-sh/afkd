@@ -2,18 +2,18 @@
 // spec: 9.4, 9.5, 12.6
 // A slot whose trigger claims nothing may open a session with a per_claim agent: a call
 // on the session continues it, and the agent's session setting governs only calls to the agent.
-import "core"; import "service:daily"; import "vendor:claude"
+import "core"; import "service:daily"; import "agent:claude"
 
-groomer :: agent(claude) {
-  session per_claim
-}
+groomer :: claude.agent(
+  session=.per_claim,
+)
 
 nightly :: service(daily) {
   at [ "09:00" ]
   on_run proc(run: core.Run) {
-    chat := claude.session_open(groomer)
+    chat := claude.session(groomer)
     _ = chat("groom the board — 日本")
-    keyed := claude.session_open((groomer), "nightly")
+    keyed := claude.session((groomer), key="nightly")
     _ = keyed("again")
   }
 }

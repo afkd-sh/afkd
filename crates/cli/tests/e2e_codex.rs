@@ -6,7 +6,7 @@
 //! documented `--json` event stream verbatim, so `classify` → `Finished` and the
 //! sequence proceeds.
 //!
-//! One leg: an interval trigger sends to an `agent(codex)` that reaches a staged skill,
+//! One leg: an interval trigger sends to a `codex.agent(…)` that reaches a staged skill,
 //! whose message lands on the loopback bot — and the run's `run.log` / `trace.jsonl` carry
 //! the decoded agent message, the token-only `[OK]` line, and a tool node.
 //!
@@ -69,14 +69,14 @@ fn bot() -> Loopback {
 fn dir_for_pipeline() -> tempfile::TempDir {
     let dir = dir_with_config("");
     let config = format!(
-        r#"import "core"; import "service:interval"; import "vendor:codex"
+        r#"import "core"; import "service:interval"; import "agent:codex"
 
-codexer :: agent(codex) {{
-  timeout 5m
-  model   "gpt-5.1-codex"
-  effort  high
-  skills  [ "telegram" ]
-}}
+codexer :: codex.agent(
+  timeout=5m,
+  model="gpt-5.1-codex",
+  effort=.high,
+  skills=[ "telegram" ],
+)
 
 worker :: service(interval) {{
   every     100ms
@@ -99,8 +99,8 @@ worker :: service(interval) {{
 
 #[test]
 fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
-    // The whole chain through the real binary: the interval runs, the body sends to an
-    // `agent(codex)`, the provider stages the agent's `telegram` skill into THIS
+    // The whole chain through the real binary: the interval runs, the body sends to a
+    // `codex.agent(…)`, the provider stages the agent's `telegram` skill into THIS
     // run's codex home and names it on the spawn, and the stub — which refuses to run
     // unless `$CODEX_HOME/skills/telegram/SKILL.md` is really there — invokes the staged
     // `send_message.py`, which POSTs to the loopback bot. Then it

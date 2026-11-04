@@ -1,4 +1,4 @@
-//! The shape of an agent's typed reply (lang-v2 §9.3): what `agent(kind) -> T` declares,
+//! The shape of an agent's typed reply (lang-v2 §9.3): what `claude.agent[T](…)` declares,
 //! as the JSON a reply of it is, and the JSON schemas the agent's CLI is handed so it
 //! answers in that shape. Vendor-blind: a provider picks the [`SchemaForm`] its CLI
 //! takes, and the engine decodes every reply against the one shape.
@@ -371,7 +371,7 @@ mod tests {
         // `///` lines describe a struct, an enum and a field, in both forms; a `//`
         // comment describes nothing. A field of a described enum's type carries both
         // texts, a field's beside a `$ref` or around an optional, list or map its own.
-        let src = "import \"vendor:claude\"
+        let src = "import \"agent:claude\"
 
 /// A file the review found wrong — パス, ünï and all.
 ///   Each one is reported once.
@@ -398,9 +398,9 @@ Level :: enum { low, high }
 // A person.
 Owner :: struct { name: string }
 
-finder :: agent(claude) -> list[Bad_File] {
-  timeout 5m
-}
+finder :: claude.agent[list[Bad_File]](
+  timeout=5m,
+)
 ";
         let config = crate::testload::v2(&[("daemon.afkd", src)]);
         let finder = config.agents.iter().find(|a| a.name == "finder");

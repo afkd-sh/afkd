@@ -4,12 +4,12 @@
 // check or a `??`, and the hint shows both. A check of the reply's error does not
 // narrow its value, an assignment to the reply ends the narrowing, and a value read off
 // anything but a local reply is copied into one first.
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
 Bad_File :: struct { path: string, reason: string }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
-worst :: agent(claude) -> Bad_File { model "sonnet" }
+finder :: claude.agent[list[Bad_File]](model="sonnet")
+worst :: claude.agent[Bad_File](model="sonnet")
 
 takes :: proc(files: list[Bad_File]) -> int {
   return len(files)

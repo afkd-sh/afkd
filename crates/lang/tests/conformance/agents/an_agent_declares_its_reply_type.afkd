@@ -1,31 +1,31 @@
 // case: check
 // spec: 9.3, 9.5
-// An agent declares the type of its reply after its kind, with the arrow a proc returns
-// with: text, a number, a bool, an enum, a struct, a list, a map or an optional of them,
-// nested to any depth, recursive structs included. Without the arrow, and with
-// `-> string`, the reply is text. A call through a local or a loop variable, and a call
+// An agent declares the type of its reply in brackets after the call that makes it: text,
+// a number, a bool, an enum, a struct, a list, a map or an optional of them, nested to any
+// depth, recursive structs included. Without the brackets, and with `[string]`, the reply
+// is text. A call through a local or a loop variable, and a call
 // on a session opened on a typed agent, replies with the agent's type.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 Level :: enum { low, high }
 Bad_File :: struct { path: string, reason: string, level: Level, lines: map[int] }
 Report :: struct { files: list[Bad_File], note: string? }
 Tree :: struct { name: string, kids: list[Tree] }
 
-plain :: agent(claude) { model "sonnet" }
-writer :: agent(claude) -> string { model "sonnet" }
-count :: agent(codex) -> int { model "gpt-5.1-codex" }
-ratio :: agent(claude) -> float
-yes :: agent(codex) -> bool
-grader :: agent(claude) -> Level
-one :: agent(claude) -> (Bad_File)
-finder :: agent(claude) -> list[Bad_File] {
-  model "sonnet"
-}
-counts :: agent(codex) -> map[int]
-reporter :: agent(claude) -> Report?
-mapper :: agent(codex) -> Tree
-deep :: agent(claude) -> map[list[Bad_File?]]
+plain :: claude.agent(model="sonnet")
+writer :: claude.agent[string](model="sonnet")
+count :: codex.agent[int](model="gpt-5.1-codex")
+ratio :: claude.agent[float]()
+yes :: codex.agent[bool]()
+grader :: claude.agent[Level]()
+one :: claude.agent[(Bad_File)]()
+finder :: claude.agent[list[Bad_File]](
+  model="sonnet",
+)
+counts :: codex.agent[map[int]]()
+reporter :: claude.agent[Report?]()
+mapper :: codex.agent[Tree]()
+deep :: claude.agent[map[list[Bad_File?]]]()
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
@@ -55,10 +55,10 @@ site :: service(manual) {
         }
       }
     }
-    chat := claude.session_open(finder, "files")
+    chat := claude.session(finder, key="files")
     turn := chat("and now?")
     more: list[Bad_File] = turn.value ?? []
-    tally := codex.session_open(count)
+    tally := codex.session(count)
     total: int = tally("and now?").value ?? 0
     $ echo "#{len(more)} #{total}"
   }

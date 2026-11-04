@@ -1,14 +1,14 @@
 // The declarative surface lang-v2 §20.2 maps: `tests/lower_v2.rs` lowers this and checks
 // each construct landed in the model under the names §20.2 gives it.
 
+import "agent:claude"
+import "agent:codex"
 import "core"
 import "service:fswatch"
 import "service:interval"
 import "service:manual"
 import "service:monthly"
 import "service:webhook"
-import "vendor:claude"
-import "vendor:codex"
 
 NIGHTLY_LABEL :: "nightly · 夜"
 
@@ -20,43 +20,31 @@ jail :: sandbox {
   read_only "/usr", "/etc/ssl"
 }
 
-planner :: agent(claude) {
-  timeout         2h
-  model           "opus"
-  effort          xhigh
-  permission_mode accept_edits
-  allow           "Read"
-  tools           "Bash", "Edit", "Grep"
-  skills          "code/review", "git/commit"
-}
+planner :: claude.agent(
+  timeout=2h,
+  model="opus",
+  effort=.xhigh,
+  permission_mode=.accept_edits,
+  allow=[ "Read" ],
+  tools=[ "Bash", "Edit", "Grep" ],
+  skills=[ "code/review", "git/commit" ],
+)
 
-auditor :: agent(claude) {
-  model           "claude-sonnet-5"
-  permission_mode bypass_permissions
-  deny            "Edit", "Write", "Bash(git push *)"
-}
+auditor :: claude.agent(
+  model="claude-sonnet-5",
+  permission_mode=.bypass_permissions,
+  deny=[ "Edit", "Write", "Bash(git push *)" ],
+)
 
-asker :: agent(claude) {
-  permission_mode dont_ask
-}
+asker :: claude.agent(permission_mode=.dont_ask)
 
-free :: agent(claude) {
-  permission_mode auto
-}
+free :: claude.agent(permission_mode=.auto)
 
-careful :: agent(claude) {
-  permission_mode manual
-}
+careful :: claude.agent(permission_mode=.manual)
 
-thinker :: agent(claude) {
-  permission_mode plan
-}
+thinker :: claude.agent(permission_mode=.plan)
 
-coder :: agent(codex) {
-  timeout 30m
-  model   "gpt-5-codex"
-  effort  minimal
-}
+coder :: codex.agent(timeout=30m, model="gpt-5-codex", effort=.minimal)
 
 nightly :: service(monthly) {
   day      1, first_mon, last

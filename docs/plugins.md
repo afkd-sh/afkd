@@ -215,11 +215,11 @@ main = true
   type = "int"
 ```
 
-A config that imports this plugin declares `reviewer :: agent(echoer)` and names the
+A config that imports this plugin declares `reviewer :: echoer.agent()` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
 a parameter that takes such an agent, and `echoer.Reply`, what a call to one returns, whose
 `words` field the `[[kind.reply]]` table above adds to `value`, `duration` and `error`. Each worker kind has its own pair: a second, non-main kind `deep` would be
-`agent(echoer.deep)`, with `echoer.Deep_Agent` and `echoer.Deep_Reply`. A proc that takes
+made by `echoer.deep_agent(…)`, with `echoer.Deep_Agent` and `echoer.Deep_Reply`. A proc that takes
 an `echoer.Agent` takes no claude or other kind's agent (lang-v2 §9.3).
 
 A conf pack — no `exec`, no kinds; its `.afkd` files are the
@@ -395,7 +395,7 @@ import "@acme/kanban"
 
 develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
-fast    :: agent(kanban.fast) { … }
+fast    :: kanban.fast_agent(…)          a worker kind, made by a call
 kanban.move_to(card, "Review", at=.top)   an action, returning nil or an error
 with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
@@ -414,8 +414,8 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
 | `[[kind.reply]]` | a worker's reply field beyond `value`, `duration` and `error`, and never `ok` or `text`: `name` and `type` |
-| `[[action]]` | `name`, and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
-| `[[withable]]` | `name`, and its `[[withable.param]]`s, as an action's |
+| `[[action]]` | `name`, which install refuses when it is a call afkd makes under the leaf: `session`, which makes a session, or `agent` or `<kind>_agent` for a worker kind, which make agents; and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
+| `[[withable]]` | `name`, refused as an action's is, and its `[[withable.param]]`s, as an action's |
 | `[config]` | a companion's or a provider's config file: its `[[config.setting]]`s, a kind setting's keys |
 
 A `type` is one of:
@@ -532,12 +532,9 @@ nothing nested under `skills/<name>/` is a second skill.
 An operator names it with **your plugin's install name, then the skill's**:
 
 ```conf
-import "vendor:claude"
+import "agent:claude"
 
-sorter :: agent(claude) {
-  model  "sonnet"
-  skills "@local/inbox/triage"
-}
+sorter :: claude.agent(model="sonnet", skills=[ "@local/inbox/triage" ])
 ```
 
 A scoped plugin's install name is its own, so `@examples/web_ui` supplying `board-tour` is
@@ -957,9 +954,7 @@ import "core:env"
 import "service:interval"
 import "@local/echoer"
 
-reviewer :: agent(echoer) {
-  model "fast"
-}
+reviewer :: echoer.agent(model="fast")
 
 HOME :: env.get("HOME") ?? "/root"
 

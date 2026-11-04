@@ -1,14 +1,12 @@
-// A call of an agent that no `agent` defines. The call sits in package `ops`, which
-// defines *another* agent, and `main` defines one of the very name it calls, so it
+// A call of an agent that nothing declares. The call sits in package `ops`, which
+// declares *another* agent, and `main` declares one of the very name it calls, so it
 // is the name that is unknown in `ops`: a package never sees `main`'s definitions.
 //@ expect: err
 //@ message: unknown name "coder"
-//@ span: 15:5-15:10
+//@ span: 13:5-13:10
 //@ file: ops/ops.afkd
 
-import "vendor:claude"
+import "agent:claude"
 import "ops"
 
-coder :: agent(claude) {
-  model "sonnet"
-}
+coder :: claude.agent(model="sonnet")

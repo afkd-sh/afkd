@@ -1,9 +1,9 @@
 // case: fail
 // spec: 2.3
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
 // §2.3's own example.
-reviewer :: agent(claude) { model "opus" effort high } // error: missing `;` between two settings on one line // hint: separate them with `;`, or put each on its own line
+jail :: sandbox { network off read_only [ "/srv" ] } // error: missing `;` between two settings on one line // hint: separate them with `;`, or put each on its own line
 
 go :: proc() { }
 stop :: proc() { }

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::ast::{AGENT_CALL, AGENT_CALL_SUFFIX};
 use crate::consts::Value;
 use crate::float::Float;
 use crate::lexer::{duration_ms, is_identifier, Keyword};
@@ -259,6 +260,7 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
     }
     for decl in &manifest.action {
         declared("action", &decl.name, "")?;
+        afkd_call(&schema, "action", &decl.name)?;
         claim(&mut names, &decl.name, "action")?;
         let call = read_call(decl, "action", &handles)?;
         schema.actions.insert(decl.name.clone(), call);
@@ -266,6 +268,7 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
     }
     for decl in &manifest.withable {
         declared("withable", &decl.name, "")?;
+        afkd_call(&schema, "withable", &decl.name)?;
         claim(&mut names, &decl.name, "withable")?;
         let call = read_call(decl, "withable", &handles)?;
         schema.withables.insert(decl.name.clone(), call);
@@ -293,6 +296,28 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
     }
 
     Ok(Manifest { schema, listing })
+}
+
+/// Refuses `name` for a manifest's `what` (an action or a withable) when afkd gives the
+/// plugin a call of that name: `<leaf>.session(…)` makes a session (§9.5), and
+/// `<leaf>.agent(…)` and `<leaf>.<kind>_agent(…)` make agents of `schema`'s worker kinds (§9.1).
+fn afkd_call(schema: &PluginSchema, what: &str, name: &str) -> Result<(), String> {
+    let makes = if name == crate::stdlib::SESSION {
+        "a session".to_owned()
+    } else if name == AGENT_CALL {
+        "an agent".to_owned()
+    } else if let Some(kind) = name
+        .strip_suffix(AGENT_CALL_SUFFIX)
+        .filter(|kind| schema.workers.contains_key(*kind))
+    {
+        format!("an agent of worker kind `{kind}`")
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "declares {what} `{name}`, which afkd provides as the call that makes {makes}; name \
+         the {what} otherwise"
+    ))
 }
 
 /// Why a manifest that declares the `[[value]]`s `names` is refused: a plugin exposes no

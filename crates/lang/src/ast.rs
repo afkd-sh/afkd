@@ -65,7 +65,7 @@ pub enum ImportKind {
     Package,
     /// An installed plugin: `import "@scope/name"`.
     Plugin,
-    /// A std package: `import "core"`, `import "core:fs"`, `import "vendor:claude"`.
+    /// A std package: `import "core"`, `import "core:fs"`, `import "agent:claude"`.
     Std,
 }
 
@@ -118,7 +118,8 @@ pub struct Decl {
 pub enum DeclValue {
     /// A constant: any expression.
     Const(Expr),
-    /// A `queue`, `sandbox`, `agent(kind)` or `service(kind)`.
+    /// A `queue`, `sandbox`, `service(kind)`, or an agent made by a call,
+    /// `claude.agent(…)`.
     Def(Definition),
     /// A `proc`.
     Proc(Proc),
@@ -148,21 +149,41 @@ impl DeclValue {
     }
 }
 
-/// A definition: its kind, the kind argument in parentheses, and its settings.
+/// A definition: its kind, the kind argument in parentheses, and its settings. An agent is
+/// made by a call, `claude.agent[T](…)` (lang-v2 §9.1), and its kind, reply type and span
+/// are read off the call, which it keeps. An agent written in the retired form, `agent(kind)
+/// -> T { … }`, is read the same way but for its call, so it is refused once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Definition {
     /// `queue`, `sandbox`, `agent` or `service`.
     pub kind: DefKind,
-    /// The kind word's span.
+    /// The kind word's span; an agent's call's member, `agent` in `claude.agent`.
     pub kind_span: Span,
-    /// `claude` in `agent(claude)`, `interval` in `service(interval)`.
+    /// `interval` in `service(interval)`; an agent's kind, `claude` in `claude.agent(…)` and
+    /// `kanban.fast` in `kanban.fast_agent(…)`, spanning the callee.
     pub arg: Option<QName>,
-    /// The `-> T` after an agent's kind, the type of its reply; none is `-> string`.
+    /// The `[T]` of an agent's call, the type of its reply; none is `[string]`.
     pub ret: Option<Type>,
-    /// The settings; a bare `queue` has none.
+    /// The settings; a bare `queue` and an agent have none.
     pub body: Option<Body>,
-    /// From the kind word to the body's `}`, or to the `)` or kind word without one.
+    /// The call that makes an agent, as written: `claude.agent[T](model="opus")`. Boxed, so
+    /// no definition grows.
+    pub call: Option<Box<Expr>>,
+    /// From the kind word to the body's `}`, or to the `)` or kind word without one; an
+    /// agent's call.
     pub span: Span,
+}
+
+impl Definition {
+    /// The arguments of the call that makes an agent: its settings (lang-v2 §9.2); none for
+    /// any other definition.
+    #[must_use]
+    pub fn args(&self) -> &[Arg] {
+        self.call
+            .as_deref()
+            .and_then(agent_callee)
+            .map_or(&[], |callee| callee.args)
+    }
 }
 
 /// The four definition kinds (lang-v2 §4.2).
@@ -172,10 +193,133 @@ pub enum DefKind {
     Queue,
     /// `sandbox`
     Sandbox,
-    /// `agent(kind)`
+    /// An agent, made by `claude.agent(…)` (lang-v2 §9.1).
     Agent,
     /// `service(kind)`
     Service,
+}
+
+/// The member of an agent package or plugin that makes an agent of its main kind:
+/// `claude.agent(…)`, `kanban.agent(…)` (lang-v2 §9.1).
+pub const AGENT_CALL: &str = "agent";
+
+/// What a member makes an agent of another worker kind ends with: `kanban.fast_agent(…)`.
+pub const AGENT_CALL_SUFFIX: &str = "_agent";
+
+/// How kind `kind` of plugin or package `first` is named in role `role`, its main kind
+/// with no `kind`: an agent's by the call that makes it, `kanban.fast_agent` and
+/// `kanban.agent` (§9.1), a service's as its kind, `kanban.pr` and `kanban`.
+pub(crate) fn kind_spelled(role: DefKind, first: &str, kind: Option<&str>) -> String {
+    match (role, kind) {
+        (DefKind::Agent, None) => format!("{first}.{AGENT_CALL}"),
+        (DefKind::Agent, Some(kind)) => format!("{first}.{kind}{AGENT_CALL_SUFFIX}"),
+        (_, None) => first.to_owned(),
+        (_, Some(kind)) => format!("{first}.{kind}"),
+    }
+}
+
+/// What makes kind `kind` of `first` in role `role`, as a hint writes it: the call that
+/// makes an agent, `kanban.fast_agent(…)`, or the head of a service, `service(kanban.pr)`.
+pub(crate) fn kind_written(role: DefKind, first: &str, kind: Option<&str>) -> String {
+    let spelled = kind_spelled(role, first, kind);
+    match role {
+        DefKind::Agent => format!("{spelled}(…)"),
+        _ => format!("{}({spelled})", role.as_str()),
+    }
+}
+
+/// The parts of a call that makes an agent, as written: `claude.agent[T](…)`,
+/// `kanban.fast_agent(…)` (lang-v2 §9.1).
+#[derive(Debug, Clone, Copy)]
+pub struct AgentCallee<'a> {
+    /// The package or plugin before the `.`: `claude`, `kanban`.
+    pub leaf: &'a str,
+    /// The leaf's span.
+    pub leaf_span: Span,
+    /// The worker kind the member names before [`AGENT_CALL_SUFFIX`], and its span: `fast`
+    /// in `kanban.fast_agent`; none for `.agent`.
+    pub kind: Option<(&'a str, Span)>,
+    /// The member's span: `agent`, `fast_agent`.
+    pub member: Span,
+    /// From the leaf to the member's end: `claude.agent`.
+    pub callee: Span,
+    /// The reply type in brackets, as written; none without them.
+    pub reply: Option<&'a Expr>,
+    /// The call's arguments.
+    pub args: &'a [Arg],
+}
+
+impl AgentCallee<'_> {
+    /// The kind the call names, as a definition's kind argument reads it: `claude` for
+    /// `claude.agent`, `kanban.fast` for `kanban.fast_agent`, spanning the callee.
+    #[must_use]
+    pub fn kind_name(&self) -> QName {
+        let leaf = Ident {
+            name: self.leaf.to_owned(),
+            span: self.leaf_span,
+        };
+        let mut segments = vec![leaf];
+        segments.extend(self.kind.map(|(name, span)| Ident {
+            name: name.to_owned(),
+            span,
+        }));
+        QName {
+            segments,
+            span: self.callee,
+        }
+    }
+}
+
+/// Whether a member named `member` makes an agent, by its name: `agent`, or a worker
+/// kind's word before [`AGENT_CALL_SUFFIX`], `fast_agent` (lang-v2 §9.1).
+#[must_use]
+pub fn makes_agent(member: &str) -> bool {
+    member == AGENT_CALL
+        || member
+            .strip_suffix(AGENT_CALL_SUFFIX)
+            .is_some_and(|kind| !kind.is_empty() && !kind.ends_with('_'))
+}
+
+/// The parts of `expr` when it is a call that makes an agent by its shape: `<leaf>.agent(…)`
+/// or `<leaf>.<kind>_agent(…)`, with or without a reply type in brackets. Whether the leaf
+/// is an agent package or a plugin is the resolver's to judge.
+#[must_use]
+pub fn agent_callee(expr: &Expr) -> Option<AgentCallee<'_>> {
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    let (field, reply) = match &callee.kind {
+        ExprKind::Index { base, index } => (&**base, Some(&**index)),
+        _ => (&**callee, None),
+    };
+    let ExprKind::Field {
+        base,
+        member: Member::Name(member),
+    } = &field.kind
+    else {
+        return None;
+    };
+    let ExprKind::Name(leaf) = &base.kind else {
+        return None;
+    };
+    if !makes_agent(&member.name) {
+        return None;
+    }
+    let kind = member.name.strip_suffix(AGENT_CALL_SUFFIX).map(|word| {
+        (
+            word,
+            Span::new(member.span.start, member.span.start + word.len()),
+        )
+    });
+    Some(AgentCallee {
+        leaf,
+        leaf_span: base.span,
+        kind,
+        member: member.span,
+        callee: Span::new(base.span.start, member.span.end),
+        reply,
+        args,
+    })
 }
 
 impl DefKind {
@@ -353,7 +497,7 @@ pub enum TypeKind {
     /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
     /// another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
-    /// `claude.Agent -> list[Bad_File]`: a named agent, session or reply type and the type
+    /// `claude.Agent[list[Bad_File]]`: a named agent, session or reply type and the type
     /// of its reply's value (lang-v2 §9.3). The checker judges whether the name has one.
     Replying {
         /// The named type.

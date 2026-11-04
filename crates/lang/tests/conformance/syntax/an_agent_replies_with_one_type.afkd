@@ -1,7 +1,0 @@
-// case: fail
-// spec: 9.3
-// An agent replies with one value, so its arrow names one type; several are the fields
-// of a struct it replies with.
-import "vendor:claude"
-
-finder :: agent(claude) -> (string, list[int]) { model "sonnet" } // error: an agent replies with one type // hint: declare a struct with a field for each value and reply with it

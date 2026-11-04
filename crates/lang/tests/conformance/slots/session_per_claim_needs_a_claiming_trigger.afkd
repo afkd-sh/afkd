@@ -1,23 +1,23 @@
 // case: fail
 // spec: 9.4, 12.6
-import "core"; import "service:daily"; import "service:hourly"; import "vendor:claude"
+import "core"; import "service:daily"; import "service:hourly"; import "agent:claude"
 import "@test/kanban"
 
-groomer :: agent(claude) {
-  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afkd:26), and service(daily) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
-}
+groomer :: claude.agent(
+  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afkd:26), and service(daily) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
+)
 
-shared_bot :: agent(claude) {
-  session shared
-}
+shared_bot :: claude.agent(
+  session=.shared,
+)
 
-quiet :: agent(claude) {
-  session fresh
-}
+quiet :: claude.agent(
+  session=.fresh,
+)
 
-odd :: agent(claude) {
-  session "per_claim" // error: per_claim is a bare word here // hint: write per_claim, without quotes
-}
+odd :: claude.agent(
+  session="per_claim", // error: expected enum { fresh, per_claim, shared }, found string // note: parameter session of claude.agent takes an enum { fresh, per_claim, shared } // hint: write .per_claim
+)
 
 ask :: proc() {
   groomer("groom the card") // warning: the claude.Reply that groomer(…) returns is never used // hint: check it, as in r := groomer(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = groomer(…)

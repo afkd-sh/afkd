@@ -55,15 +55,13 @@ fn bot() -> Loopback {
 }
 
 /// The config for an interval-triggered service rooted at `dir` whose `on_run` body is
-/// `body` (already indented for the slot), beside a `poster :: agent(claude)` the PATH stub
+/// `body` (already indented for the slot), beside a `poster :: claude.agent()` the PATH stub
 /// stands in for.
 fn pipeline_config(dir: &Path, body: &str) -> String {
     format!(
-        r#"import "core"; import "service:interval"; import "vendor:claude"
+        r#"import "core"; import "service:interval"; import "agent:claude"
 
-poster :: agent(claude) {{
-  timeout 5m
-}}
+poster :: claude.agent(timeout=5m)
 
 worker :: service(interval) {{
   every    100ms

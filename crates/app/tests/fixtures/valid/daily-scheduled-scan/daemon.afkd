@@ -5,15 +5,11 @@
 //@ triggers: daily
 //@ agents: scanner
 
+import "agent:claude"
 import "core"
 import "service:daily"
-import "vendor:claude"
 
-scanner :: agent(claude) {
-  timeout 30m
-  model   "sonnet"
-  effort  high
-}
+scanner :: claude.agent(timeout=30m, model="sonnet", effort=.high)
 
 scheduled_scan :: service(daily) {
   at       "02:00", "14:00"

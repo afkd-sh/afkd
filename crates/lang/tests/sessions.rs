@@ -1,10 +1,10 @@
-//! A conversation is a value (lang-v2 §9.5): `claude.session_open(agent)` opens a new
-//! one and `claude.session_open(agent, key)` resumes the one stored under `key`, each a
+//! A conversation is a value (lang-v2 §9.5): `claude.session(agent)` makes a new
+//! one and `claude.session(agent, key=key)` resumes the one stored under `key`, each a
 //! `claude.Session` that is called with a prompt as an agent is, with the agent's reply
 //! type. A session is a handle: it is passed, returned and stored, compares with `==`,
 //! and does not interpolate. No plugin worker kind has sessions. What loads and what
 //! each mistake reports are the cases in `conformance/agents/`; these tests pin the IR a
-//! call of a session and `session_open` lower to, and what a file run by hand reports
+//! call of a session and `claude.session` lower to, and what a file run by hand reports
 //! for a `session per_claim` agent, which a script, claiming nothing, cannot use.
 
 use afkd_lang::ast::DefKind;
@@ -76,19 +76,19 @@ fn a_send_on_a_session_lowers_to_a_send() {
 }
 
 #[test]
-fn session_open_lowers_to_the_vendor_packages_proc_under_any_import_name() {
+fn session_lowers_to_the_agent_packages_proc_under_any_import_name() {
     for (import, name) in [("", "claude"), (" as claude_agent", "claude_agent")] {
         let src = format!(
-            r#"import "vendor:claude"{import}
+            r#"import "agent:claude"{import}
 
-coder :: agent(claude_agent) {{ model "opus" }}
+coder :: claude_agent.agent(model="opus")
 
 notes :: proc() -> {name}.Session {{
-  return {name}.session_open(coder, "notes — メモ ✓")
+  return {name}.session(coder, key="notes — メモ ✓")
 }}
 "#
         )
-        .replace("agent(claude_agent)", &format!("agent({name})"));
+        .replace("claude_agent.agent", &format!("{name}.agent"));
         let (dir, installed) = tree(&src);
         assert_typecheck(dir.path(), &installed, &[], "");
         let program = build_ir(dir.path(), &installed, &[]).expect("it lowers");
@@ -100,7 +100,7 @@ notes :: proc() -> {name}.Session {{
             [Expr::Call {
                 callee: Callee::Std {
                     ns: Some("claude"),
-                    name: "session_open",
+                    name: "session",
                 },
                 args: vec![
                     Arg {
@@ -108,7 +108,7 @@ notes :: proc() -> {name}.Session {{
                         value: coder(),
                     },
                     Arg {
-                        name: None,
+                        name: Some("key".into()),
                         value: Expr::Value(Value::Str("notes — メモ ✓".into())),
                     },
                 ],
@@ -121,16 +121,16 @@ notes :: proc() -> {name}.Session {{
 #[test]
 fn a_script_run_by_hand_takes_a_per_claim_agent_only_its_services_use() {
     let (dir, installed) = tree(
-        r#"import "core"; import "vendor:claude"
+        r#"import "core"; import "agent:claude"
 import "@test/kanban"
 
-coder :: agent(claude) {
-  session per_claim
-}
+coder :: claude.agent(
+  session=.per_claim,
+)
 
-notes :: agent(claude) {
-  session shared
-}
+notes :: claude.agent(
+  session=.shared,
+)
 
 main :: proc(args: list[string]) {
   _ = notes("summarise «#{args[0]}» 日本")
@@ -156,11 +156,11 @@ cards :: service(kanban) {
 #[test]
 fn a_per_claim_agent_main_and_a_claimless_service_reach_is_reported_once_for_main() {
     let (dir, installed) = tree(
-        r#"import "core"; import "service:daily"; import "vendor:claude"
+        r#"import "core"; import "service:daily"; import "agent:claude"
 
-coder :: agent(claude) {
-  session per_claim
-}
+coder :: claude.agent(
+  session=.per_claim,
+)
 
 ask :: proc(what: string) {
   _ = coder("remember «#{what}» ✓")
@@ -180,11 +180,11 @@ nightly :: service(daily) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afkd:4:11: error: session per_claim needs a trigger that claims work
-  session per_claim
-          ^^^^^^^^^
+        r#"daemon.afkd:4:11: error: session=.per_claim needs a trigger that claims work
+  session=.per_claim,
+          ^^^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afkd:11), and a script claims nothing
-  hint: write session shared, or open a session with claude.session_open
+  hint: write session=.shared, or make a session with claude.session(…)
 daemon.afkd:15:1: warning: nightly is a service and is skipped when the file runs as a script
 nightly :: service(daily) {
 ^^^^^^^
@@ -197,9 +197,9 @@ fn a_plugin_kinds_per_claim_agent_in_a_script_is_told_to_share_its_session() {
     let (dir, installed) = tree(
         r#"import "@test/scribe"
 
-writer :: agent(scribe) {
-  session per_claim
-}
+writer :: scribe.agent(
+  session=.per_claim,
+)
 
 main :: proc(args: list[string]) {
   _ = writer("write «#{args[0]}» in 日本語")
@@ -208,11 +208,11 @@ main :: proc(args: list[string]) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afkd:4:11: error: session per_claim needs a trigger that claims work
-  session per_claim
-          ^^^^^^^^^
+        r#"daemon.afkd:4:11: error: session=.per_claim needs a trigger that claims work
+  session=.per_claim,
+          ^^^^^^^^^^
   note: agent "writer" is used by the script's main (daemon.afkd:7), and a script claims nothing
-  hint: write session shared
+  hint: write session=.shared
 "#,
     );
 }

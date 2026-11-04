@@ -405,7 +405,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/send_arrow",
             "unexpected `<-`",
-            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n}\n\ngo :: proc() {\n  reply := reviewer <- \"review the diff — 差分\"\n}\n",
+            "import \"agent:claude\"\nreviewer :: claude.agent()\n\ngo :: proc() {\n  reply := reviewer <- \"review the diff — 差分\"\n}\n",
         ),
         main_case("parser/expected", "expected an expression", "X :: 1 +\n")
             .bare("expected X, found Y names both; nothing more specific applies"),
@@ -428,7 +428,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/missing_semicolon",
             "missing `;`",
-            "import \"vendor:claude\"\nsite :: agent(claude) { model \"opus\" effort high }\n",
+            "jail :: sandbox { network off read_only [ \"/srv/リポジトリ\" ] }\n",
         ),
         main_case("parser/unclosed", "unclosed `[`", "X :: [1, 2\n"),
         main_case("parser/nesting_too_deep", "nesting deeper than", &deep),
@@ -498,9 +498,14 @@ fn cases() -> Vec<Case> {
             "ship :: proc(pick: proc(repo: string) -> (int, string)?) {\n}\n",
         ),
         main_case(
-            "parser/agent_with_several_reply_types",
-            "an agent replies with one type",
-            "import \"vendor:claude\"\n\nfinder :: agent(claude) -> (string, list[int]) { model \"sonnet\" }\n",
+            "parser/agent_reply_brackets_hold_no_type",
+            "the brackets after claude.agent hold its reply type",
+            "import \"agent:claude\"\n\nfinder :: claude.agent[1 + 2](model=\"sonnet\")\n",
+        ),
+        main_case(
+            "parser/reply_type_after_an_arrow",
+            "a reply type is written in brackets",
+            "import \"agent:claude\"\n\nBad_File :: struct { path: string, reason: string }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(a(\"find every invalid file — 日本 ✓\").value ?? [])\n}\n",
         ),
         main_case(
             "parser/set_of_strings_as_a_type",
@@ -535,7 +540,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/setting_without_value",
             "has no value",
-            "import \"vendor:claude\"\nsite :: agent(claude) {\n  model\n}\n",
+            "jail :: sandbox {\n  network\n  read_only [ \"/srv/リポジトリ\" ]\n}\n",
         ),
         main_case(
             "parser/dangling_list_comma",
@@ -545,7 +550,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/typed_local_without_value",
             "expected `=` and the local's value",
-            "import \"vendor:claude\"\n\ngo :: proc() {\n  reply: claude.Reply\n}\n",
+            "import \"agent:claude\"\n\ngo :: proc() {\n  reply: claude.Reply\n}\n",
         ),
         main_case(
             "parser/fail_written_as_a_keyword",
@@ -671,9 +676,9 @@ fn cases() -> Vec<Case> {
             "import \"core:filesystem\"\n",
         ),
         main_case(
-            "package/unknown_vendor_package",
-            "unknown vendor package",
-            "import \"vendor:gemini\"\n",
+            "package/unknown_agent_package",
+            "unknown agent package",
+            "import \"agent:gemini\"\n",
         ),
         main_case(
             "package/unknown_service_package",
@@ -684,6 +689,11 @@ fn cases() -> Vec<Case> {
             "package/std_service_kind_from_core",
             "is not a core package",
             "import \"core\"\nimport \"core:daily\" as clock\n\nnightly :: service(clock) {\n  at \"03:00\"\n\n  on_run proc(run: core.Run) {\n    $ echo ok\n  }\n}\n",
+        ),
+        main_case(
+            "package/agent_kind_from_vendor",
+            "is \"agent:claude\" now",
+            "import \"vendor:claude\" as cl\n\nfinder :: cl.agent()\n",
         ),
         main_case("package/not_utf8", "not UTF-8", "import \"apps\"\n")
             .raw("apps/bad.afkd", b"X :: 1\n// caf\xe9\n"),
@@ -940,12 +950,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/agent_kind_not_imported",
             "agent kind claude is not imported",
-            "reviewer :: agent(claude) {\n  model \"opus\"\n}\n",
+            "reviewer :: claude.agent(\n  model=\"opus\",\n)\n",
         ),
         main_case(
             "resolve/agent_kind_imported_as",
-            "unknown agent kind \"claude\"",
-            "import \"vendor:claude\" as claude_agent\n\nreviewer :: agent(claude) { }\n",
+            "unknown agent kind \"claude.agent\"",
+            "import \"agent:claude\" as claude_agent\n\nreviewer :: claude.agent()\n",
         ),
         main_case(
             "resolve/kind_neutral_agent_type",
@@ -1369,7 +1379,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/default_names_a_definition",
             "a default is a load-time value",
-            "import \"vendor:claude\"\nbuilder :: agent(claude) { model \"opus\" }\n\nask :: proc(a: claude.Agent = builder) {\n  _ = a(\"日本 — レビュー\")\n}\n",
+            "import \"agent:claude\"\nbuilder :: claude.agent(model=\"opus\")\n\nask :: proc(a: claude.Agent = builder) {\n  _ = a(\"日本 — レビュー\")\n}\n",
         ),
         main_case(
             "check/every_slot_in_one_scope",
@@ -1529,7 +1539,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/value_and_error_in_single_position",
             "fs.read_file returns 2 values, where one value is expected",
-            "import \"core:fs\"; import \"vendor:claude\"\nbuilder :: agent(claude)\n\ngo :: proc() {\n  _ = builder(fs.read_file(\"プロンプト — 40-commit ✓.md\"))\n}\n",
+            "import \"core:fs\"; import \"agent:claude\"\nbuilder :: claude.agent()\n\ngo :: proc() {\n  _ = builder(fs.read_file(\"プロンプト — 40-commit ✓.md\"))\n}\n",
         ),
         main_case(
             "check/is_merged_in_single_position",
@@ -1595,7 +1605,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/reply_field_of_another_kind",
             "codex.Reply has no field \"cost\"",
-            "import \"vendor:codex\"\nreviewer :: agent(codex) {\n}\n\ngo :: proc() {\n  reply := reviewer(\"review the diff — 差分\")\n  $ echo #{reply.cost}\n}\n",
+            "import \"agent:codex\"\nreviewer :: codex.agent()\n\ngo :: proc() {\n  reply := reviewer(\"review the diff — 差分\")\n  $ echo #{reply.cost}\n}\n",
         ),
         main_case(
             "check/unknown_bare_word",
@@ -1965,12 +1975,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/reply_type_not_json_data",
             "a reply is JSON data, and Bad_File.when is a duration",
-            "import \"vendor:claude\"\n\nBad_File :: struct { path: string, when: duration }\n\nfinder :: agent(claude) -> list[Bad_File] { model \"sonnet\" }\n",
+            "import \"agent:claude\"\n\nBad_File :: struct { path: string, when: duration }\n\nfinder :: claude.agent[list[Bad_File]](model=\"sonnet\")\n",
         ),
         main_case(
             "check/reply_type_on_a_type_without_replies",
             "only a claude or codex agent, session or reply type has a reply type",
-            "import \"core\"\n\ncount :: proc(run: core.Run -> int) -> int {\n  return 0\n}\n",
+            "import \"core\"\n\ncount :: proc(run: core.Run[int]) -> int {\n  return 0\n}\n",
         ),
         // --- Daemon and plugins -------------------------------------------------------
         main_case(
@@ -1982,13 +1992,38 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_has_no_sessions",
             "plugin scribe has no sessions",
-            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> string {\n  chat := scribe.session_open(writer, \"notes — メモ\")\n  return chat(\"draft\").value ?? \"\"\n}\n",
+            "import \"@test/scribe\"\n\nwriter :: scribe.agent(model=\"scribe-2\")\n\ngo :: proc() -> string {\n  chat := scribe.session(writer, key=\"notes — メモ\")\n  return chat(\"draft\").value ?? \"\"\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
+            "check/session_open_is_now_session",
+            "claude.session_open is now claude.session",
+            "import \"agent:claude\"\n\ncoder :: claude.agent(model=\"opus\")\n\ngo :: proc(card: string) -> string {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return notes(\"draft\").value ?? \"\"\n}\n",
+        ),
+        main_case(
+            "check/retired_agent_form",
+            "an agent is made by a call: claude.agent(…)",
+            "import \"agent:claude\"\n\nBad_File :: struct { path: string, reason: string }\n\nfinder :: agent(claude) -> list[Bad_File] {\n  model \"sonnet\"\n  effort high\n  tools \"Read\", \"Grep\"\n  skills \"review — 日本\"\n}\n",
+        ),
+        main_case(
+            "check/agent_call_outside_a_declaration",
+            "claude.agent(…) makes an agent only as the value of a declaration or a local",
+            "import \"agent:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(a(\"count — 数える\").value ?? \"\")\n}\n\ngo :: proc(model: string) -> int {\n  return count(claude.agent(model=model))\n}\n",
+        ),
+        main_case(
+            "check/local_agent_keeps_no_conversation",
+            "a local agent cannot keep a conversation",
+            "import \"agent:claude\"\n\ngo :: proc(model: string, card: string) -> string {\n  writer := claude.agent(model=model)\n  notes := claude.session(writer, key=\"#{card}/notes — メモ\")\n  return notes(\"draft\").value ?? \"\"\n}\n",
+        ),
+        main_case(
+            "check/local_enum_member_names_its_enum",
+            "cannot tell which enum .high belongs to",
+            "import \"agent:claude\"\n\ngo :: proc() -> claude.Effort {\n  effort := .high\n  return effort\n}\n",
+        ),
+        main_case(
             "check/plugin_agent_declares_a_reply_type",
             "only a claude or codex agent declares its reply type",
-            "import \"@test/scribe\"\n\nwriter :: agent(scribe) -> list[string] { model \"scribe-2\" }\n",
+            "import \"@test/scribe\"\n\nwriter :: scribe.agent[list[string]](model=\"scribe-2\")\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
@@ -2064,8 +2099,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "settings/setting_of_the_other_kind",
-            "unknown setting \"tools\" for agent(codex)",
-            "import \"vendor:codex\"\nfixer :: agent(codex) {\n  tools \"Read\"\n}\n",
+            "codex.agent has no parameter \"tools\"",
+            "import \"agent:codex\"\n\nreviewer :: codex.agent(model=\"gpt-5.1-codex\", tools=[ \"Bash\" ])\n",
         ),
         main_case(
             "settings/slot_needs_proc",
@@ -2198,7 +2233,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/agent_timeout",
             "timeout must be longer than 0s",
-            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n  timeout 0s\n}\n",
+            "import \"agent:claude\"\nreviewer :: claude.agent(\n  timeout=0s,\n)\n",
         ),
         main_case(
             "settings/interval_every",
@@ -2300,7 +2335,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/no_main_kind",
             "marks no main agent kind",
-            "import \"@test/kanban\"\n\nfixer :: agent(kanban) {\n}\n",
+            "import \"@test/kanban\"\n\nfixer :: kanban.agent()\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -2355,13 +2390,13 @@ fn cases() -> Vec<Case> {
         .installed(&[("@test/kanban", Provider)]),
         main_case(
             "settings/session_per_claim",
-            "session per_claim needs a trigger that claims work",
-            "import \"core\"; import \"service:daily\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: core.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
+            "session=.per_claim needs a trigger that claims work",
+            "import \"core\"; import \"service:daily\"; import \"agent:claude\"\ngroomer :: claude.agent(\n  session=.per_claim,\n)\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: core.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
         ),
         main_case(
             "settings/session_per_claim_in_a_script",
-            "session per_claim needs a trigger that claims work",
-            "import \"vendor:claude\"\ncoder :: agent(claude) {\n  session per_claim\n}\n\nmain :: proc(args: list[string]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
+            "session=.per_claim needs a trigger that claims work",
+            "import \"agent:claude\"\ncoder :: claude.agent(\n  session=.per_claim,\n)\n\nmain :: proc(args: list[string]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
         ),
         main_case(
             "settings/plugin_setting_without_a_file",
@@ -2441,7 +2476,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/unresolved_skill",
             "is not bundled or provided",
-            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n  skills \"review-日本\"\n}\n",
+            "import \"agent:claude\"\nreviewer :: claude.agent(\n  skills=[ \"review-日本\" ],\n)\n",
         ),
         main_case(
             "warn/weak_webhook_secret",
@@ -2599,7 +2634,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 341;
+const SITES: usize = 348;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -1,0 +1,55 @@
+// case: check
+// spec: 9, 9.1, 9.2, 9.3, 4.1, 4.4
+// A call makes an agent: `claude.agent(…)` and `codex.agent(…)`, its settings named
+// arguments and its reply type in brackets. An enum setting takes its member, `.high`, or a
+// `claude.Effort` a constant or a parameter holds; a list setting takes a list. Declared
+// with `::` it is a constant, at the top level or in a block, and is passed, called and
+// given to `claude.session` as any agent is.
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+
+Level :: enum { low, high }
+Bad_File :: struct { path: string, reason: string, level: Level }
+Report :: struct { files: list[Bad_File], note: string? }
+
+GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
+THOROUGH :: claude.Effort.high
+
+plain :: claude.agent()
+finder :: claude.agent[list[Bad_File]](
+  model="sonnet",
+  timeout=20m,
+  effort=THOROUGH,
+  session=.shared,
+  permission_mode=.bypass_permissions,
+  tools=[ "Bash", "Read" ],
+  deny=GIT_WRITES,
+  skills=[ ],
+)
+text :: claude.agent[string](model="opus — 日本")
+maybe :: claude.agent[Report?](effort=.xhigh)
+deep :: codex.agent[map[list[Bad_File?]]](model="gpt-5.1-codex", effort=.minimal)
+counter :: codex.agent[int](timeout=90s)
+
+count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = .high) -> int {
+  return len(a("find every invalid file in the dir — 日本 ✓").value ?? [])
+}
+
+audit :: proc(card: string) -> claude.Session[list[Bad_File]] {
+  return claude.session(finder, key="#{card}/files")
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    critic :: claude.agent[Level](effort=.low, model="haiku")
+    level: Level = critic("how bad is it?").value ?? .low
+    said: string = plain("hi ✓").value ?? ""
+    same: string = text("hi").value ?? ""
+    report := maybe("report").value
+    nested := deep("nest").value ?? { }
+    n: int = counter("how many?").value ?? 0
+    total := count(finder) + n
+    chat := claude.session(finder)
+    kept := audit("card — カード ✓")
+    $ echo "#{level} #{said} #{same} #{report == nil} #{len(nested)} #{total} #{chat == kept}"
+  }
+}

@@ -1,0 +1,26 @@
+// case: check
+// spec: 9.5
+// `claude.session(agent, key=…)` makes a conversation with an agent of the package's kind,
+// a new one without a key and the one kept under the key with it, for codex alike. A
+// session of a typed agent is a `claude.Session[T]` and replies with a `T`.
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+
+Bad_File :: struct { path: string, reason: string }
+
+finder :: claude.agent[list[Bad_File]](model="sonnet")
+reviewer :: codex.agent(model="gpt-5.1-codex")
+
+notes :: proc(card: string) -> claude.Session[list[Bad_File]] {
+  return claude.session(finder, key="#{card}/files")
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    fresh: claude.Session[list[Bad_File]] = claude.session(finder)
+    kept := notes("card — カード ✓")
+    review: codex.Session = codex.session(reviewer, key="review")
+    found: list[Bad_File] = fresh("find every invalid file").value ?? []
+    again := kept("and again").value ?? []
+    $ echo "#{len(found)} #{len(again)} #{review("go").value ?? ""} #{fresh == kept}"
+  }
+}

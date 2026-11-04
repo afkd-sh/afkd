@@ -4,12 +4,12 @@ import "core"
 import "core:env"
 import "core:json"
 import "service:manual"
-import "vendor:claude"
+import "agent:claude"
 
 BASE :: "https://catalog.example.com/api/rows"
 KEY :: env.get("CATALOG_KEY") ?? ""
 
-researcher :: agent(claude) { }
+researcher :: claude.agent()
 
 catalog :: service(manual) {
   on_run proc(run: core.Run) {

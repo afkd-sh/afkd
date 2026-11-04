@@ -173,6 +173,21 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     }
 }
 
+/// Lowers `agent`, one a local's call made when its code ran (§9.1), onto the runtime
+/// model, as [`lower`] lowers a declared one.
+///
+/// # Errors
+///
+/// `Err` is the first thing in it the model cannot hold, in words.
+pub fn lower_agent(agent: &ir::Agent) -> Result<Agent, String> {
+    let mut lowering = Lowering::default();
+    let lowered = lowering.agent(agent);
+    match lowering.errors.into_iter().next() {
+        Some(error) => Err(error.message),
+        None => Ok(lowered),
+    }
+}
+
 /// Materializes each lowered service into its `instances` copies, after all validation ran
 /// over the single authored block.
 ///
@@ -980,6 +995,127 @@ mod tests {
         entry.and_then(|e| e.value)
     }
 
+    /// Setting `key` to `value`, on line 4.
+    fn set(key: &str, value: ir::SettingValue) -> ir::Setting {
+        ir::Setting {
+            key: key.into(),
+            value,
+            line: 4,
+        }
+    }
+
+    /// The argument of a made agent for `key`, read off local `key` when its call runs.
+    fn made_arg(key: &str, word: bool) -> ir::MadeArg {
+        ir::MadeArg {
+            key: key.into(),
+            line: 4,
+            value: ir::Expr::Local(key.into()),
+            word,
+        }
+    }
+
+    /// An agent `pick::writer` of `kind` with `entries`.
+    fn agent_of(kind: &Kind, entries: Vec<ir::Setting>) -> ir::Agent {
+        ir::Agent {
+            origin: ir::Origin {
+                identity: "pick::writer".into(),
+                package: "main".into(),
+                file: "daemon.afkd".into(),
+                line: 4,
+            },
+            kind: kind.clone(),
+            settings: ir::Settings { entries },
+            reply: None,
+        }
+    }
+
+    #[test]
+    fn an_agent_made_at_run_time_lowers_as_one_written_at_load() {
+        // `writer := claude.agent(model=m, effort=e, allow=a, timeout=5m,
+        // permission_mode=.bypass_permissions)` with `m`, `e` and `a` known when it runs,
+        // and a plugin kind's alike: each lowers to the agent written with those values.
+        use ir::SettingValue::{Value as Val, Word};
+        let text = |t: &str| Value::Str(t.into());
+        let claude = Kind::Builtin("claude".into());
+        let known = vec![
+            set("timeout", Val(Value::Duration(300_000))),
+            set("permission_mode", Word("bypass_permissions".into())),
+        ];
+        let made = ir::MadeAgent {
+            base: agent_of(&claude, known.clone()),
+            args: vec![
+                made_arg("model", false),
+                made_arg("effort", true),
+                made_arg("allow", false),
+            ],
+        };
+        let allowed = Value::List(vec![text("Bash(git status:*)")]);
+        let values = vec![
+            text("claude-sonnet-5 — 日本 ✓"),
+            text("high"),
+            allowed.clone(),
+        ];
+        let lowered = lower_agent(&made.with_values(values)).expect("the made agent lowers");
+        let mut written = known;
+        written.extend([
+            set("model", Val(text("claude-sonnet-5 — 日本 ✓"))),
+            set("effort", Word("high".into())),
+            set("allow", Val(allowed)),
+        ]);
+        assert_eq!(
+            lowered,
+            Lowering::default().agent(&agent_of(&claude, written))
+        );
+        assert_eq!(lowered.name, "pick::writer");
+        assert_eq!(lowered.timeout, Duration::from_secs(300));
+        let read = |key: &str| lowered.settings.opt_scalar(key);
+        assert_eq!(read("model"), Some("claude-sonnet-5 — 日本 ✓"));
+        assert_eq!(read("effort"), Some("high"));
+        assert_eq!(read("allowed_tools"), Some("Bash(git status:*)"));
+        assert_eq!(read("permission_mode"), Some("bypassPermissions"));
+
+        let scribe = Kind::Plugin {
+            install: "@test/scribe".into(),
+            kind: "deep".into(),
+        };
+        let made = ir::MadeAgent {
+            base: agent_of(&scribe, vec![set("label", Val(text("ünï")))]),
+            args: vec![made_arg("tier", true), made_arg("model", false)],
+        };
+        let lowered = lower_agent(&made.with_values(vec![text("large"), text("scribe-2")]))
+            .expect("the made agent lowers");
+        let written = vec![
+            set("label", Val(text("ünï"))),
+            set("tier", Word("large".into())),
+            set("model", Val(text("scribe-2"))),
+        ];
+        assert_eq!(
+            lowered,
+            Lowering::default().agent(&agent_of(&scribe, written))
+        );
+        assert_eq!(
+            lowered.plugin_settings,
+            [
+                ("label".to_owned(), Val(text("ünï"))),
+                ("tier".to_owned(), Word("large".into())),
+                ("model".to_owned(), Val(text("scribe-2"))),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agent_made_with_a_negative_timeout_is_refused_in_words() {
+        let claude = Kind::Builtin("claude".into());
+        let agent = agent_of(
+            &claude,
+            vec![set("timeout", ir::SettingValue::Value(Value::Duration(-1)))],
+        );
+        assert_eq!(
+            lower_agent(&agent),
+            Err("timeout: a deadline cannot be negative".to_owned())
+        );
+    }
+
     #[test]
     fn v2_trigger_key_inverts_the_lowering_rename() {
         assert_eq!(v2_trigger_key("fswatch", "glob"), "match");
@@ -1117,13 +1253,13 @@ mod tests {
             )
         };
         let root = format!(
-            "import \"core\"; import \"service:interval\"; import \"vendor:claude\"; import \"workers\"\n\n\
-             lead :: agent(claude) {{ model \"opus\" }}\n\n{}",
+            "import \"core\"; import \"service:interval\"; import \"agent:claude\"; import \"workers\"\n\n\
+             lead :: claude.agent(model=\"opus\")\n\n{}",
             service_src("watch")
         );
         let package = format!(
-            "import \"core\"; import \"service:interval\"; import \"vendor:claude\"\n\n\
-             helper :: agent(claude) {{ model \"sonnet\" }}\n\n{}",
+            "import \"core\"; import \"service:interval\"; import \"agent:claude\"\n\n\
+             helper :: claude.agent(model=\"sonnet\")\n\n{}",
             service_src("batch")
         );
         let config = crate::testload::v2(&[

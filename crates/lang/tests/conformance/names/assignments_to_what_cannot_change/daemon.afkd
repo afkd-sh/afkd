@@ -1,13 +1,13 @@
 // case: fail
 // spec: 2.4, 2.5, 7.2, 7.3
-import "core:fs"; import "vendor:claude"
+import "core:fs"; import "agent:claude"
 import "shared"
 import "@test/kanban"
 
 REPO  :: "/srv"
 SITES :: { blog: "/srv/blog" }
 GIT_WRITES :: [ "Bash(git push *)" ]
-builder :: agent(claude) { }
+builder :: claude.agent()
 gate :: proc() { }
 deploy :: proc(target: string) {
   for repo in [ "blog" ] {

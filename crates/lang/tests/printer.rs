@@ -167,7 +167,7 @@ fn fmt_keeps_a_type_argument_as_written() {
 
 #[test]
 fn indent_is_two_spaces() {
-    let before = "builder :: agent(claude) {\n\tmodel \"opus\"\n\tskills \"review\"\n}
+    let before = "builder :: claude.agent(\n\tmodel=\"opus\",\n\tskills=[ \"review\" ],\n)
 
 sync :: proc(run: core.Run) {
     if run.ok {
@@ -178,10 +178,7 @@ sync :: proc(run: core.Run) {
     }
 }
 ";
-    let after = r#"builder :: agent(claude) {
-  model  "opus"
-  skills "review"
-}
+    let after = r#"builder :: claude.agent(model="opus", skills=[ "review" ])
 
 sync :: proc(run: core.Run) {
   if run.ok {
@@ -384,20 +381,20 @@ fn a_block_or_body_value_keeps_the_authors_spacing() {
 #[test]
 fn different_kinds_get_one_blank_line_same_kind_keeps_the_authors() {
     let before = r#"MODEL :: "opus"
-builder :: agent(claude) { model MODEL }
-critic :: agent(claude) { model MODEL }
+builder :: claude.agent(model=MODEL)
+critic :: claude.agent(model=MODEL)
 
-fixer :: agent(codex) { model MODEL }
+fixer :: codex.agent(model=MODEL)
 HOOKS :: "/srv/日本/hooks"
 // one build an hour
 build :: service(interval) { every 1h }
 "#;
     let after = r#"MODEL :: "opus"
 
-builder :: agent(claude) { model MODEL }
-critic :: agent(claude) { model MODEL }
+builder :: claude.agent(model=MODEL)
+critic  :: claude.agent(model=MODEL)
 
-fixer :: agent(codex) { model MODEL }
+fixer :: codex.agent(model=MODEL)
 
 HOOKS :: "/srv/日本/hooks"
 
@@ -458,16 +455,16 @@ RELEASE :: "v1.2.0"
 
 #[test]
 fn settings_values_align_in_a_run() {
-    let before = "builder :: agent(claude) {
-  timeout 4h
-  model \"opus\"
-  permission_mode bypass_permissions
+    let before = "jail :: sandbox {
+  network off
+  read_only \"/srv/リポジトリ\"
+  memory \"8G\"
 }
 ";
-    let after = "builder :: agent(claude) {
-  timeout         4h
-  model           \"opus\"
-  permission_mode bypass_permissions
+    let after = "jail :: sandbox {
+  network   off
+  read_only \"/srv/リポジトリ\"
+  memory    \"8G\"
 }
 ";
     assert_format_keeps_values(before, after);
@@ -579,64 +576,100 @@ maybe :: proc(
 }
 
 #[test]
-fn an_agents_reply_type_prints_after_its_kind() {
-    // The arrow sits between the kind and the body as a proc's return type does, with a
-    // redundant pair of parentheses dropped; an agent without a body keeps none.
+fn an_agents_reply_type_prints_in_its_calls_brackets() {
+    // The brackets hug the member and the reply type, as a list's do, with a redundant pair
+    // of parentheses dropped; a call short enough for one line joins it.
     assert_format_keeps_values(
-        r#"import "vendor:claude"
+        r#"import "agent:claude"
 
 Bad_File :: struct { path: string, reason: string, lines: map[int] }
 
-finder :: agent(claude)->list[Bad_File]{
-  model "sonnet"
-}
-worst :: agent(claude)   ->   (Bad_File?)
-plain :: agent(claude) { model "opus — 日本" }
+finder :: claude.agent[list[Bad_File]](
+  model="sonnet",
+)
+worst :: claude.agent[ (Bad_File?) ]()
+plain :: claude.agent(model="opus — 日本")
 "#,
-        r#"import "vendor:claude"
+        r#"import "agent:claude"
 
 Bad_File :: struct { path: string, reason: string, lines: map[int] }
 
-finder :: agent(claude) -> list[Bad_File] {
-  model "sonnet"
-}
-worst :: agent(claude) -> Bad_File?
-plain :: agent(claude) { model "opus — 日本" }
+finder :: claude.agent[list[Bad_File]](model="sonnet")
+worst  :: claude.agent[Bad_File?]()
+plain  :: claude.agent(model="opus — 日本")
 "#,
     );
 }
 
 #[test]
-fn a_written_agent_types_reply_type_prints_after_the_arrow() {
-    // The arrow is spaced as a proc's return type is, and a redundant pair of parentheses
-    // is dropped; an optional typed agent keeps the pair its `?` needs.
+fn an_agents_call_prints_as_any_call_does() {
+    // A call that makes an agent prints as a call: on one line while it fits, else one
+    // argument a line with a trailing comma, a comment above an argument kept above it.
     assert_format_keeps_values(
-        r#"import "vendor:claude"; import "vendor:codex"
+        r#"import "agent:claude"
+
+quick :: claude.agent(
+  model="haiku",
+)
+reviewer :: claude.agent(model="opus — 日本", timeout=20m, effort=.high, permission_mode=.bypass_permissions, tools=[ "Read", "Grep", "Bash(cargo test:*)" ])
+critic :: claude.agent(
+  model="opus",
+  // reads the diff, never writes it
+  tools=[ "Read" ], effort=.max,
+)
+"#,
+        r#"import "agent:claude"
+
+quick :: claude.agent(model="haiku")
+reviewer :: claude.agent(
+  model="opus — 日本",
+  timeout=20m,
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  tools=[ "Read", "Grep", "Bash(cargo test:*)" ],
+)
+critic :: claude.agent(
+  model="opus",
+  // reads the diff, never writes it
+  tools=[ "Read" ],
+  effort=.max,
+)
+"#,
+    );
+}
+
+#[test]
+fn a_written_agent_types_reply_type_prints_in_brackets() {
+    // The brackets hug the name and the reply type, as a list's do, and a redundant pair
+    // of parentheses is dropped; a `?` after the brackets needs none.
+    assert_format_keeps_values(
+        r#"import "agent:claude"; import "agent:codex"
 
 Bad_File :: struct { path: string, reason: string, lines: map[int] }
-Crew :: struct { finder: claude.Agent->list[Bad_File], counts: list[codex.Reply->map[int]] }
+Crew :: struct { finder: claude.Agent[ list[Bad_File] ], counts: list[codex.Reply[map[int]]] }
 
-finder :: agent(claude) -> list[Bad_File]
+finder :: claude.agent[list[Bad_File]]()
 
-review :: proc(a:claude.Agent->list[Bad_File], b: claude.Agent->(list[Bad_File])?, s: ((codex.Session->int))?) -> claude.Agent   ->   list[Bad_File] {
-  r: claude.Reply  ->  list[Bad_File] = a("find the invalid files — 日本 ✓")
+review :: proc(a:claude.Agent [list[Bad_File]], b: claude.Agent[(list[Bad_File])?], s: ((codex.Session[int]))?, t: claude.Session[list[Bad_File]]?) -> claude.Agent[  list[Bad_File]] {
+  r: claude.Reply[list[Bad_File] ] = a("find the invalid files — 日本 ✓")
   return finder
 }
 "#,
-        r#"import "vendor:claude"
-import "vendor:codex"
+        r#"import "agent:claude"
+import "agent:codex"
 
 Bad_File :: struct { path: string, reason: string, lines: map[int] }
-Crew :: struct { finder: claude.Agent -> list[Bad_File], counts: list[codex.Reply -> map[int]] }
+Crew :: struct { finder: claude.Agent[list[Bad_File]], counts: list[codex.Reply[map[int]]] }
 
-finder :: agent(claude) -> list[Bad_File]
+finder :: claude.agent[list[Bad_File]]()
 
 review :: proc(
-  a: claude.Agent -> list[Bad_File],
-  b: claude.Agent -> list[Bad_File]?,
-  s: (codex.Session -> int)?,
-) -> claude.Agent -> list[Bad_File] {
-  r: claude.Reply -> list[Bad_File] = a("find the invalid files — 日本 ✓")
+  a: claude.Agent[list[Bad_File]],
+  b: claude.Agent[list[Bad_File]?],
+  s: codex.Session[int]?,
+  t: claude.Session[list[Bad_File]]?,
+) -> claude.Agent[list[Bad_File]] {
+  r: claude.Reply[list[Bad_File]] = a("find the invalid files — 日本 ✓")
   return finder
 }
 "#,
@@ -768,15 +801,15 @@ fn local_definitions_print_as_top_level_ones() {
     // Comments before, after and inside a local agent's body stay put; consecutive local
     // constants align their `::`; a local proc's `_ = sh(…)` is a `$` value and its block
     // breaks; a block holding only a constant may stay on one line (§4.4).
-    let before = r#"import "vendor:claude"
+    let before = r#"import "agent:claude"
 
 review :: proc(diff: string) -> bool {
   // the critic, local to review
-  critic :: agent(claude) {
-    model  "opus" // the strongest
-    effort   high
+  critic :: claude.agent(
+    model="opus", // the strongest
+    effort=.high,
     // more settings to come
-  }
+  )
   MAX_TRIES :: 3
   BACKOFF_SECONDS     ::     30
   helper :: proc(text: string) { _ = sh("echo ünï — 日本") }
@@ -791,15 +824,15 @@ review :: proc(diff: string) -> bool {
   return false
 }
 "#;
-    let after = r#"import "vendor:claude"
+    let after = r#"import "agent:claude"
 
 review :: proc(diff: string) -> bool {
   // the critic, local to review
-  critic :: agent(claude) {
-    model  "opus" // the strongest
-    effort high
+  critic :: claude.agent(
+    model="opus", // the strongest
+    effort=.high,
     // more settings to come
-  }
+  )
   MAX_TRIES       :: 3
   BACKOFF_SECONDS :: 30
   helper :: proc(text: string) {
@@ -1239,17 +1272,14 @@ fn a_multiline_one_statement_block_stays_multiline() {
 #[test]
 fn two_statements_on_one_line_split() {
     let before = r#"f :: proc() { fetch(); build() }
-b :: agent(claude) { model "opus"; effort high }
+b :: claude.agent(model="opus", effort=.high)
 "#;
     let after = r#"f :: proc() {
   fetch()
   build()
 }
 
-b :: agent(claude) {
-  model  "opus"
-  effort high
-}
+b :: claude.agent(model="opus", effort=.high)
 "#;
     assert_format_keeps_values(before, after);
 }
@@ -2051,9 +2081,9 @@ fn backtick_strings_reindent_with_their_block() {
 fn an_agent_call_keeps_its_backtick_prompt_inside_the_parentheses() {
     // A backtick string's closing fence ends its line, so the call's `)` goes on the line
     // after it, at the statement's indent, as for `sh(```…```)`.
-    let before = r#"import "vendor:claude"
+    let before = r#"import "agent:claude"
 
-critic :: agent(claude) { model "opus" }
+critic :: claude.agent(model="opus")
 
 review :: proc(diff: string) -> string {
       reply := critic(``
@@ -2065,9 +2095,9 @@ review :: proc(diff: string) -> string {
   return reply.value ?? ""
 }
 "#;
-    let after = r#"import "vendor:claude"
+    let after = r#"import "agent:claude"
 
-critic :: agent(claude) { model "opus" }
+critic :: claude.agent(model="opus")
 
 review :: proc(diff: string) -> string {
   reply := critic(``
@@ -2511,15 +2541,13 @@ fn a_lone_interpolation_stays_as_written() {
     // fmt never rewrites `"#{s}"` to `s`: it cannot tell a string from an int in
     // general, and the spelling means `x`'s text whatever the type (§2.6).
     assert_format_keeps_values(
-        r##"import "vendor:claude"
+        r##"import "agent:claude"
 
 MODEL :: "opus"
 
 Target :: enum { staging, production }
 
-builder :: agent(claude) {
-  model    "#{MODEL}"
-}
+builder :: claude.agent(model="#{MODEL}")
 
 go :: proc(name: string, t: Target) {
   label :=  "#{name}"
@@ -2527,15 +2555,13 @@ go :: proc(name: string, t: Target) {
   $ echo #{label} #{member}
 }
 "##,
-        r##"import "vendor:claude"
+        r##"import "agent:claude"
 
 MODEL :: "opus"
 
 Target :: enum { staging, production }
 
-builder :: agent(claude) {
-  model "#{MODEL}"
-}
+builder :: claude.agent(model="#{MODEL}")
 
 go :: proc(name: string, t: Target) {
   label := "#{name}"
@@ -2550,7 +2576,7 @@ go :: proc(name: string, t: Target) {
 fn a_typed_local_keeps_its_annotation() {
     // Unlike a parameter's default, a local's type is the author's: fmt never drops it.
     assert_format_keeps_values(
-        r#"import "vendor:claude"
+        r#"import "agent:claude"
 
 implement :: proc(a: claude.Agent, task: string) -> bool {
   reply:claude.Reply=a(task)
@@ -2563,7 +2589,7 @@ implement :: proc(a: claude.Agent, task: string) -> bool {
   return reply.error == nil && len(notes) > 0 && prompt != ""
 }
 "#,
-        r#"import "vendor:claude"
+        r#"import "agent:claude"
 
 implement :: proc(a: claude.Agent, task: string) -> bool {
   reply: claude.Reply = a(task)

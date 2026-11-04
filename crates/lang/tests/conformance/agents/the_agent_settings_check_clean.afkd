@@ -2,26 +2,26 @@
 // spec: 9, 9.1, 9.6
 // §9's builder and reviewer, each kind imported, with every claude setting of §9.1's
 // table and a skill an installed plugin provides, resolved through its install name.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-builder :: agent(claude) {
-  timeout         4h
-  model           "opus"
-  effort          high
-  permission_mode bypass_permissions
-  skills          "@test/kanban/kanban"
-  tools           "Bash", "Edit", "Read", "Write"
-  allow           "Bash(cargo test *)", "Bash(git diff *)"
-  deny            "Bash(git push *)"
-  session         shared
-}
+builder :: claude.agent(
+  timeout=4h,
+  model="opus",
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  skills=[ "@test/kanban/kanban" ],
+  tools=[ "Bash", "Edit", "Read", "Write" ],
+  allow=[ "Bash(cargo test *)", "Bash(git diff *)" ],
+  deny=[ "Bash(git push *)" ],
+  session=.shared,
+)
 
-reviewer :: agent(codex) {
-  timeout 20m
-  model   "gpt-5.1-codex"
-  effort  minimal
-  session fresh
-}
+reviewer :: codex.agent(
+  timeout=20m,
+  model="gpt-5.1-codex",
+  effort=.minimal,
+  session=.fresh,
+)
 
 develop :: service(manual) {
   on_run proc(run: core.Run) {

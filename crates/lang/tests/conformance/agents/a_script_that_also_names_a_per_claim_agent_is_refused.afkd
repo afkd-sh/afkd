@@ -2,19 +2,19 @@
 // spec: 3.7, 9.4, 9.5
 // Opening a session is no use of the agent, but a call to the agent beside it is, and so is the
 // agent passed to a proc, beside the open or inside its argument.
-import "vendor:claude"
+import "agent:claude"
 
-talker :: agent(claude) {
-  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "talker" is used by the script's main (daemon.afkd:27), and a script claims nothing // hint: write session shared, or open a session with claude.session_open
-}
+talker :: claude.agent(
+  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "talker" is used by the script's main (daemon.afkd:27), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)
+)
 
-relayed :: agent(claude) {
-  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "relayed" is used by the script's main (daemon.afkd:27), and a script claims nothing // hint: write session shared, or open a session with claude.session_open
-}
+relayed :: claude.agent(
+  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "relayed" is used by the script's main (daemon.afkd:27), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)
+)
 
-picked :: agent(claude) {
-  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "picked" is used by the script's main (daemon.afkd:27), and a script claims nothing // hint: write session shared, or open a session with claude.session_open
-}
+picked :: claude.agent(
+  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "picked" is used by the script's main (daemon.afkd:27), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)
+)
 
 relay :: proc(a: claude.Agent) {
   _ = a("relay «this» — 日本")
@@ -25,12 +25,12 @@ pick :: proc(a: claude.Agent) -> claude.Agent {
 }
 
 main :: proc(args: list[string]) {
-  t := claude.session_open(talker)
+  t := claude.session(talker)
   _ = t("first, in the session")
   _ = talker("then plainly ✓")
-  r := claude.session_open(relayed, "relay")
+  r := claude.session(relayed, key="relay")
   _ = r("hi")
   relay(relayed)
-  p := claude.session_open(pick(picked))
+  p := claude.session(pick(picked))
   _ = p("picked\nover two lines")
 }

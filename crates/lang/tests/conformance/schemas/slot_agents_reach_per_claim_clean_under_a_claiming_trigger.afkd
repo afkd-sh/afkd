@@ -1,12 +1,12 @@
 // case: check
 // spec: 5.11, 9.4
 // Under a claiming trigger only, an agent a schema slot calls is clean (§9.4).
-import "core"; import "service:daily"; import "vendor:claude"
+import "core"; import "service:daily"; import "agent:claude"
 import "@test/kanban"
 
-groomer :: agent(claude) {
-  session per_claim
-}
+groomer :: claude.agent(
+  session=.per_claim,
+)
 
 Target :: schema {
   host:    string,

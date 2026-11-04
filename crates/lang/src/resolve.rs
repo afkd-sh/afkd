@@ -10,9 +10,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use crate::ast::{
-    self, AssignOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind, ForIter,
-    ForStmt, Ident, Item, Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit,
-    StrPart, TypeKind,
+    self, kind_spelled, kind_written, AgentCallee, AssignOp, Block, Body, DeclValue, DefKind,
+    Definition, Else, Expr, ExprKind, ForIter, ForStmt, Ident, Item, Member, ParallelBody, QName,
+    SettingValue, Stmt, StmtKind, StrLit, StrPart, TypeKind,
 };
 use crate::collection::{self, StdBindings, StdFix, StdFixKey, StdPackage, StdType};
 use crate::consts::{Memo, ReadBudget, Size, Value};
@@ -54,7 +54,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 36] = [
+const RESERVED: [&str; 35] = [
     "package",
     "import",
     "proc",
@@ -73,7 +73,6 @@ const RESERVED: [&str; 36] = [
     "false",
     "nil",
     "self",
-    "agent",
     "sandbox",
     "queue",
     "service",
@@ -1401,6 +1400,16 @@ impl<'p> Resolver<'p, '_> {
                 if let Some(ty) = &def.ret {
                     self.walk_type(w.file, ty, TypeUse::Signature);
                 }
+                // An agent's settings are its call's arguments, read at load, whose bare
+                // words the checker judges against their settings; its callee names the
+                // kind, checked above.
+                let at = std::mem::replace(&mut w.at, In::Load);
+                let local = !self.hidden.is_empty();
+                for arg in def.args() {
+                    self.walk_expr(w, &arg.value, ENUM);
+                    self.agent_arg(w.file, local, &arg.value);
+                }
+                w.at = at;
                 if let Some(body) = &def.body {
                     self.walk_body(w, body, Some(def.kind), In::Slot);
                 }
@@ -2140,7 +2149,12 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Call { callee, args } => {
                 let enums = self.takes_enums(w, callee);
-                if self.calls_retired_sleep(w, callee) {
+                if let Some(made) = self.makes_agent(w, expr) {
+                    self.walk_made_agent(w, callee, made);
+                } else if let Some((made, fix)) = self.unimported_agent(w, expr) {
+                    self.std_fix(w.file, made.callee, fix);
+                    self.walk_made_reply(w, made);
+                } else if self.calls_retired_sleep(w, callee) {
                     let args = Span {
                         start: callee.span.end,
                         end: expr.span.end,
@@ -2277,6 +2291,57 @@ impl<'p> Resolver<'p, '_> {
                 self.lookup(w.file, name),
                 Some(Target::Std(_) | Target::Plugin)
             )
+    }
+
+    /// The parts of `call` when it makes an agent in code (lang-v2 §9.1): its leaf binds
+    /// an agent package or a plugin, which the checker tells apart.
+    fn makes_agent(&self, w: &Walk<'p>, call: &'p Expr) -> Option<AgentCallee<'p>> {
+        let made = ast::agent_callee(call)?;
+        let binds = w.local(made.leaf).is_none()
+            && matches!(
+                self.lookup(w.file, made.leaf),
+                Some(Target::Std(_) | Target::Plugin)
+            );
+        binds.then_some(made)
+    }
+
+    /// The parts of `call` when it makes an agent of a compiled-in kind whose package the
+    /// file does not import, `claude.agent(…)` with no `import "agent:claude"`, and the
+    /// import it needs: the error a declared agent's call gets, in place of an unknown
+    /// leaf (§9.1).
+    fn unimported_agent(&self, w: &Walk<'p>, call: &'p Expr) -> Option<(AgentCallee<'p>, StdFix)> {
+        let made = ast::agent_callee(call)?;
+        if made.kind.is_some() || w.local(made.leaf).is_some() {
+            return None;
+        }
+        if self.lookup(w.file, made.leaf).is_some() {
+            return None;
+        }
+        let (_, fix) = self.names[&w.file].std.agent_kind(made.leaf, false)?;
+        Some((made, fix?))
+    }
+
+    /// The callee of `made`, a call that makes an agent, walked without its brackets,
+    /// whose reply type (§9.3) is read as a type, as a type argument is. Brackets that
+    /// spell no type are the checker's to report.
+    fn walk_made_agent(&mut self, w: &mut Walk<'p>, callee: &'p Expr, made: AgentCallee<'p>) {
+        match &callee.kind {
+            ExprKind::Index { base, .. } => self.walk_expr(w, base, VALUE),
+            _ => self.walk_expr(w, callee, VALUE),
+        }
+        self.walk_made_reply(w, made);
+    }
+
+    /// The reply type of `made`, a call that makes an agent, read as a type.
+    fn walk_made_reply(&mut self, w: &Walk<'p>, made: AgentCallee<'p>) {
+        let Some(reply) = made.reply else {
+            return;
+        };
+        if let Some(ty) = parser::expr_type(reply) {
+            self.walk_type(w.file, &ty, TypeUse::Signature);
+            self.type_args
+                .insert((w.file, reply.span), TypeArg::Type(ty));
+        }
     }
 
     /// The type parameter of the std function `callee` names (§3.7), as its place among the
@@ -2698,10 +2763,10 @@ impl<'p> Resolver<'p, '_> {
         None
     }
 
-    /// Checks the kind of an `agent(K)` or `service(K)` (§4.2, §13, §16.3): an agent
-    /// kind of a `vendor` package or a service kind of a `core` one (an error when the file
-    /// does not import it), or a provider plugin this file imports, whose kinds the
-    /// checker looks up in the plugin's schema.
+    /// Checks the kind of an agent's call, `K.agent(…)`, or a `service(K)` (§4.2, §9.1, §13,
+    /// §16.3): an agent kind of an `agent` package or a service kind of a `service` one (an
+    /// error when the file does not import it), or a provider plugin this file imports,
+    /// whose kinds the checker looks up in the plugin's schema.
     fn check_kind(&mut self, file: FileId, def: DefKind, kind: &QName) {
         let first = kind.segments[0].name.as_str();
         let names = &self.names[&file];
@@ -2775,10 +2840,14 @@ impl<'p> Resolver<'p, '_> {
             diag = diag.hint(import_hint(first, &installs));
         } else if let Some((path, bound)) = renamed {
             diag = diag.hint(format!(
-                "this file imports \"{path}\" as {bound}: write {what}({bound})"
+                "this file imports \"{path}\" as {bound}: write {}",
+                kind_written(def, bound, None)
             ));
         } else if let Some(near) = nearest(first, &candidates).filter(|_| !is_compiled) {
-            diag = diag.hint(format!("did you mean \"{near}\"?"));
+            diag = diag.hint(format!(
+                "did you mean \"{}\"?",
+                kind_spelled(def, near, None)
+            ));
         } else {
             diag = diag.hint(format!(
                 "compiled-in {what} kinds are {}; a plugin adds its kinds where it is imported",

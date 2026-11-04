@@ -43,10 +43,10 @@ use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
     article, builtin_field, failure_field, kind_text, reply_field, show_types, with_article as a,
     worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcSig, ReplyField, SigParam,
-    Signature, Type, AGENT_TYPES, CORE_REPLY, INTERPOLATES_HINT, REPLY_FIELDS,
+    Signature, Type, AGENT_TYPES, CORE_REPLY, EFFORT_TYPE, INTERPOLATES_HINT, REPLY_FIELDS,
 };
 
-pub(crate) use settings::{find_kind, FoundKind};
+pub(crate) use settings::{find_kind, FoundKind, RETIRED_AGENT_FORM};
 
 mod reply;
 mod settings;
@@ -68,6 +68,10 @@ pub struct Checked {
     /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
     /// name: what the IR builder hands the engine to decode a reply with.
     pub(crate) agent_replies: HashMap<(FileId, Span), ReplyShape>,
+    /// Each local that a call makes an agent for, `writer := claude.agent(…)` (§9.1), by
+    /// its file and name, with the call's span: what tells the IR builder, which has no
+    /// types, the call from a proc's.
+    pub(crate) made_agents: HashMap<(FileId, Span), Span>,
     /// The shape of the type each `json.decode` call names (§14.10), by the callee's file
     /// and span: what the IR builder hands the engine to decode the text with.
     pub(crate) decode_shapes: HashMap<(FileId, Span), ReplyShape>,
@@ -247,11 +251,11 @@ struct Edge {
 }
 
 /// An agent's `session per_claim` (§7.5, §9.4): the file and span of the word, and the
-/// `<package>.session_open` a hint can name, which only a compiled-in kind has.
+/// `<package>.session` a hint can name, which only a compiled-in kind has.
 struct PerClaim {
     file: FileId,
     span: Span,
-    session_open: Option<String>,
+    session: Option<String>,
 }
 
 struct Checker<'a> {
@@ -285,6 +289,8 @@ struct Checker<'a> {
     float_sums: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
+    /// Each local a call makes an agent for, by its file and name, with the call's span.
+    made_agents: HashMap<(FileId, Span), Span>,
     /// The shape of the type each `json.decode` call names, by the callee's file and span.
     decode_shapes: HashMap<(FileId, Span), ReplyShape>,
     /// The shape of the value each `json.encode` call writes, by the callee's file and span.
@@ -307,7 +313,7 @@ struct Checker<'a> {
     /// Each agent a slot or proc names, and where the name is read.
     agent_refs: Vec<(Owner, DeclKey, Span)>,
     /// Each agent whose `session` is `per_claim`: where that word is, and the
-    /// `session_open` its kind's package has.
+    /// `session` call its kind's package has.
     agent_per_claim: HashMap<DeclKey, PerClaim>,
     /// The constants, locals and parameters already reported as the wrong type for a
     /// use, by declaration file and start and the type the use expected.
@@ -510,11 +516,15 @@ struct Pos {
     /// For a whole argument of a call whose unresolved bare words the resolver left to
     /// this check, the note reporting one; `None` where a bare word is not reported.
     bare_word: Option<&'static str>,
+    /// Whether that argument's parameter takes a string, so a bare word is first a string
+    /// missing its quotes, never a std namespace to import.
+    string: bool,
 }
 
 const VALUE: Pos = Pos {
     with_operand: false,
     bare_word: None,
+    string: false,
 };
 
 /// Whose rules an unresolved bare word passed as a whole argument falls under.
@@ -526,6 +536,8 @@ enum Words {
     Std,
     /// A plugin action's or withable's, whose enum parameters take their words.
     Action,
+    /// The call that makes an agent, whose enum settings take their words (§9.2).
+    Agent,
 }
 
 impl Words {
@@ -537,10 +549,12 @@ impl Words {
             // The resolver reports a proc's or prelude function's word. A plugin's is bound
             // to no parameter, which is reported already, or is an enum's word, which `bind`
             // reports with its `.word` spelling.
-            (Self::Resolver, _) | (Self::Action, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
+            (Self::Resolver, _)
+            | (Self::Action | Self::Agent, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
             (Self::Action, Some(_)) => {
                 Some("only an enum parameter of a plugin action or withable takes a bare word")
             }
+            (Self::Agent, Some(_)) => Some("only an agent's enum setting takes a word, as .word"),
         }
     }
 }
@@ -657,6 +671,11 @@ const EMPTY_HINT: &str =
 
 const DEFAULT_HINT: &str = "use a literal or a constant; compute anything else in the body";
 
+/// The hint for a `.member` no enum the file sees has, which names its enum only by where
+/// it stands (§5.2).
+const MEMBER_IN_CONTEXT: &str = "write .member where an enum is expected: an argument, a return, \
+                                 an assignment or a comparison";
+
 impl<'a> Checker<'a> {
     fn new(program: &'a Program, resolved: &'a Resolved<'a>, opts: &'a CheckOptions<'a>) -> Self {
         let mut checker = Self {
@@ -675,6 +694,7 @@ impl<'a> Checker<'a> {
             agent_calls: HashSet::new(),
             float_sums: HashSet::new(),
             agent_replies: HashMap::new(),
+            made_agents: HashMap::new(),
             decode_shapes: HashMap::new(),
             encode_shapes: HashMap::new(),
             edges: Vec::new(),
@@ -852,8 +872,9 @@ impl<'a> Checker<'a> {
 
     /// The nearest name visible in `sc` to `name`, which names nothing, as a hint: the
     /// literal `true` or `false`, a local, a name of the file's package, an import, a std
-    /// namespace, with the import an unimported one needs, or a prelude function (§18.1).
-    fn near_name(&self, sc: &Scope<'a>, name: &str) -> Option<String> {
+    /// namespace, with the import an unimported one needs when `unimported` offers those, or
+    /// a prelude function (§18.1).
+    fn near_name(&self, sc: &Scope<'a>, name: &str, unimported: bool) -> Option<String> {
         let mut candidates: Vec<(&str, Origin<'_>)> = LITERALS
             .into_iter()
             .map(|literal| (literal, Origin::Visible))
@@ -881,6 +902,7 @@ impl<'a> Checker<'a> {
                     .std
                     .value_names()
                     .into_iter()
+                    .filter(|(_, import)| unimported || import.is_none())
                     .map(|(n, import)| (n, Origin::of_std(import))),
             );
         }
@@ -1000,7 +1022,8 @@ impl<'a> Checker<'a> {
             }
             DeclValue::Def(def) => {
                 self.def_settings(sc, decl, def);
-                if def.kind == DefKind::Agent {
+                // The retired form is refused with its reply type in the call to write.
+                if def.kind == DefKind::Agent && def.call.is_some() {
                     self.agent_reply(sc.file, decl, def);
                 }
                 if let (DefKind::Service, Some(body)) = (def.kind, &def.body) {
@@ -1601,7 +1624,12 @@ impl<'a> Checker<'a> {
             written,
         )
         .ok()?;
-        Some(match found.kind {
+        self.found_agent_kind(found.kind)
+    }
+
+    /// The agent kind worker kind `kind` is, a plugin's marked as its main or not.
+    fn found_agent_kind(&self, kind: ir::Kind) -> Option<AgentKind> {
+        Some(match kind {
             ir::Kind::Builtin(kind) => {
                 AgentKind::Vendor(AGENT_KINDS.into_iter().find(|k| *k == kind)?)
             }
@@ -1791,6 +1819,7 @@ impl<'a> Checker<'a> {
                 .map(|ty| self.written_type(sc.file, ty))
                 .collect(),
             at: Some((sc.file, decl.name.span)),
+            other: None,
         });
         self.sig_building.remove(&key(decl));
         self.sigs.insert(key(decl), Rc::clone(&sig));
@@ -2061,6 +2090,7 @@ impl<'a> Checker<'a> {
                 .map(|ty| self.written_type(file, ty))
                 .collect(),
             at: Some((file, field.name.span)),
+            other: None,
         }
     }
 
@@ -2250,15 +2280,34 @@ impl<'a> Checker<'a> {
                     what: format!("local {}", name.name),
                     at: (sc.file, ty.span),
                 };
-                self.expect(sc, value, &declared, VALUE, why);
+                match self.made_agent(sc, value) {
+                    Some(made) => {
+                        let got = self.agent_local(sc, name, strip_parens(value), made);
+                        if !got.fits(&declared) {
+                            self.mismatch(sc, value, &declared, &got, &why);
+                        }
+                    }
+                    None => {
+                        self.expect(sc, value, &declared, VALUE, why);
+                    }
+                }
                 Self::declare(sc, name, declared);
             }
             StmtKind::Let { name, value, .. } if is_nil(value) => {
                 self.untyped_nil(sc, name, strip_parens(value).span);
                 Self::declare(sc, name, Type::Unknown);
             }
+            StmtKind::Let { name, value, .. }
+                if matches!(strip_parens(value).kind, ExprKind::EnumValue(_)) =>
+            {
+                self.local_enum_value(sc, name, strip_parens(value));
+                Self::declare(sc, name, Type::Unknown);
+            }
             StmtKind::Let { name, value, .. } => {
-                let mut ty = self.expr(sc, value, None, VALUE);
+                let mut ty = match self.made_agent(sc, value) {
+                    Some(made) => self.agent_local(sc, name, strip_parens(value), made),
+                    None => self.expr(sc, value, None, VALUE),
+                };
                 if ty == Type::Never {
                     self.never_bound(sc, value);
                     ty = Type::Unknown;
@@ -3304,7 +3353,7 @@ impl<'a> Checker<'a> {
                 // does not take one from.
                 if let Some(note) = pos.bare_word.filter(|_| !sc.no_parens()) {
                     let hint = habit_hint(name)
-                        .or_else(|| self.near_name(sc, name))
+                        .or_else(|| self.near_name(sc, name, !pos.string))
                         .unwrap_or_else(|| format!("a string is quoted: \"{name}\""));
                     self.push(
                         sc.file,
@@ -3376,9 +3425,7 @@ impl<'a> Checker<'a> {
                 }
                 let full = self.enums_with(sc.file, name);
                 diag = diag.hint(match full.as_slice() {
-                    [] => "write .member where an enum is expected: an argument, a return, an \
-                           assignment or a comparison"
-                        .to_owned(),
+                    [] => MEMBER_IN_CONTEXT.to_owned(),
                     [one] => format!("write it in full: {one}"),
                     _ => format!("write it in full, as in {}", or_list(&full)),
                 });
@@ -3388,8 +3435,39 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `name := .member` (§5.2): a member alone names no enum, so it is reported with the
+    /// local written with its type, for each enum the file sees that has the member.
+    fn local_enum_value(&mut self, sc: &Scope<'a>, name: &Ident, value: &Expr) {
+        let ExprKind::EnumValue(member) = &value.kind else {
+            return;
+        };
+        let m = member.name.as_str();
+        let typed: Vec<String> = self
+            .enums_with(sc.file, m)
+            .iter()
+            .map(|full| {
+                let ty = full.strip_suffix(&format!(".{m}")).unwrap_or(full);
+                format!("{}: {ty} = .{m}", name.name)
+            })
+            .collect();
+        let hint = match typed.as_slice() {
+            [] => MEMBER_IN_CONTEXT.to_owned(),
+            [one] => format!("write {one}"),
+            _ => format!("write it with its enum, as in {}", or_list(&typed)),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                value.span,
+                format!("cannot tell which enum .{m} belongs to"),
+            )
+            .hint(hint),
+        );
+    }
+
     /// `Name.member` for each enum with `member` that `file` sees: its package's, bare,
-    /// and those of the packages it imports, qualified.
+    /// those of the packages it imports, qualified, and an imported agent package's
+    /// `Effort` under the name the file binds it (§9.2).
     fn enums_with(&self, file: FileId, member: &str) -> Vec<String> {
         let resolved = self.resolved;
         let mut packages: Vec<(&str, String)> = Vec::new();
@@ -3414,6 +3492,18 @@ impl<'a> Checker<'a> {
                     if decl.members.iter().any(|m| m.name.name == member) {
                         found.push(format!("{prefix}{name}.{member}"));
                     }
+                }
+            }
+        }
+        if let Some(scope) = resolved.files.get(&file) {
+            for bound in scope.std.names() {
+                let Some(package) = scope.std.bound(bound) else {
+                    continue;
+                };
+                let has = collection::std_enum(package.binds, EFFORT_TYPE)
+                    .is_some_and(|ty| matches!(ty, Type::Enum(e) if e.has(member)));
+                if has {
+                    found.push(format!("{bound}.{EFFORT_TYPE}.{member}"));
                 }
             }
         }
@@ -4380,11 +4470,27 @@ impl<'a> Checker<'a> {
                 }
             }
             Target::Std(ns) => {
+                let key = member_key(member);
+                // A member of an enum the package declares, `claude.Effort.high` (§5.2).
+                if let (Some(ty), Some(&(next, _))) =
+                    (collection::std_enum(ns, &key), members.get(1))
+                {
+                    let Type::Enum(e) = &ty else {
+                        unreachable!("a std enum's type is an enum");
+                    };
+                    let value = member_key(next);
+                    if e.has(&value) {
+                        return Head::value(ty, 2);
+                    }
+                    let prefix = format!("{name}.{key}.");
+                    let diag = no_member_of(member_span(next), &ty, e, &value, &prefix);
+                    self.push(sc.file, diag);
+                    return Head::value(Type::Unknown, 2);
+                }
                 // Not known at load, which the evaluator reports.
                 if sc.site == Site::LoadTime {
                     return Head::done(all);
                 }
-                let key = member_key(member);
                 if stdlib::lookup(Some(ns), &key).is_some() {
                     self.push(
                         sc.file,
@@ -4744,6 +4850,10 @@ impl<'a> Checker<'a> {
             }
             Site::Code | Site::Setting => {}
         }
+        if let Some(made) = self.made_agent(sc, expr) {
+            return self.misplaced_agent(sc, expr, made);
+        }
+        let retired = self.session_open(sc, callee, args);
         let (sig, std, words) = match self.callee(sc, callee) {
             Callee::Proc(decl) => {
                 self.called(sc, expr.span, To::Node(Node::Proc(key(decl))));
@@ -4773,7 +4883,20 @@ impl<'a> Checker<'a> {
                     Some(_) => Words::Std,
                     None => Words::Resolver,
                 };
-                (Rc::new(f.signature()), Some(f), words)
+                let mut sig = f.signature();
+                // The retired `session_open` took its key by position, which its error's
+                // hint writes by name, so its arguments report nothing more, by position
+                // or by name.
+                if retired {
+                    let named = |name: &str| {
+                        args.iter()
+                            .any(|a| a.name.as_ref().is_some_and(|n| n.name == name))
+                    };
+                    for param in sig.params.iter_mut().filter(|p| !named(&p.name)) {
+                        param.named_only = false;
+                    }
+                }
+                (Rc::new(sig), Some(f), words)
             }
             Callee::Action(sig, schema) => {
                 self.defaulted_reads(sc, schema, args);
@@ -4880,6 +5003,61 @@ impl<'a> Checker<'a> {
     fn is_env_get(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
         self.std_callee(sc, callee)
             .is_some_and(|f| f.ns == Some("env") && f.name == "get")
+    }
+
+    /// Reports `callee`, called with `args`, when it is a compiled-in kind's retired
+    /// `session_open` (§9.5), and says whether it is: its hint writes the call with
+    /// `session` and `key=`, and [`callee`](Self::callee) types it as `session`.
+    fn session_open(&mut self, sc: &Scope<'a>, callee: &Expr, args: &[Arg]) -> bool {
+        let ExprKind::Field {
+            base,
+            member: Member::Name(member),
+        } = &callee.kind
+        else {
+            return false;
+        };
+        let ExprKind::Name(name) = &base.kind else {
+            return false;
+        };
+        if name == "_" || sc.local(name).is_some() {
+            return false;
+        }
+        let Some(Target::Std(ns)) = self.lookup(sc.file, name, base.span) else {
+            return false;
+        };
+        if stdlib::session_of(ns, &member.name).is_none() {
+            return false;
+        }
+        // A value over several lines is too long to write back in a hint.
+        let text = |expr: &Expr| {
+            let text = self.text(sc.file, expr.span);
+            if text.contains('\n') {
+                "…"
+            } else {
+                text
+            }
+        };
+        let written: Vec<String> = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| match (&arg.name, i) {
+                (Some(named), _) => format!("{}={}", named.name, text(&arg.value)),
+                (None, 0) => text(&arg.value).to_owned(),
+                (None, _) => format!("key={}", text(&arg.value)),
+            })
+            .collect();
+        let bound = self.text(sc.file, base.span);
+        let diagnostic = Diagnostic::error(
+            callee.span,
+            format!("{bound}.{} is now {bound}.{}", member.name, stdlib::SESSION),
+        )
+        .hint(format!(
+            "write {bound}.{}({})",
+            stdlib::SESSION,
+            written.join(", ")
+        ));
+        self.push(sc.file, diagnostic);
+        true
     }
 
     /// The std function `callee` names through whatever name the file binds its package
@@ -5000,7 +5178,12 @@ impl<'a> Checker<'a> {
                 (Some(Target::Std(ns)), [(Member::Name(member), _)])
                     if ns != "env" || stdlib::lookup(Some(ns), &member.name).is_some() =>
                 {
-                    return if let Some(f) = stdlib::lookup(Some(ns), &member.name) {
+                    // The retired `session_open`, which `call` reports, is typed as `session`.
+                    let name = match stdlib::session_of(ns, &member.name) {
+                        Some(session) => session.name,
+                        None => &member.name,
+                    };
+                    return if let Some(f) = stdlib::lookup(Some(ns), name) {
                         Callee::Std(f)
                     } else {
                         let name = self.text(sc.file, root.span);
@@ -5121,7 +5304,7 @@ impl<'a> Checker<'a> {
         if let Some(call) = plugin.schema.withables.get(&member.name) {
             return Callee::Action(Rc::new(plugin_sig(call, Type::Scope)), call);
         }
-        if member.name == stdlib::SESSION_OPEN && !plugin.schema.workers.is_empty() {
+        if member.name == stdlib::SESSION && !plugin.schema.workers.is_empty() {
             self.no_sessions(sc, root, plugin, member);
         } else {
             self.no_plugin_member(sc, root, plugin, member, Use::Call);
@@ -5129,7 +5312,7 @@ impl<'a> Checker<'a> {
         Callee::Open
     }
 
-    /// Reports `<leaf>.session_open(…)` on `plugin`, which declares worker kinds: no
+    /// Reports `<leaf>.session(…)` on `plugin`, which declares worker kinds: no
     /// plugin worker kind supports sessions yet (§9.5).
     fn no_sessions(&mut self, sc: &Scope<'a>, root: &Expr, plugin: PluginOf<'a>, member: &Ident) {
         let name = plugin.name;
@@ -5242,21 +5425,20 @@ impl<'a> Checker<'a> {
             Use::Value => "a value",
         };
         let main = schema.main.as_deref() == Some(m);
-        let kind = |role: &str| {
-            if main {
-                format!("write {role}({name})")
-            } else {
-                format!("write {role}({name}.{m})")
-            }
+        let kind = |role: DefKind| {
+            format!(
+                "write {}",
+                ast::kind_written(role, name, (!main).then_some(m))
+            )
         };
         let role = if schema.actions.contains_key(m) {
             Some(("an action", format!("call it: {name}.{m}(…)")))
         } else if schema.withables.contains_key(m) {
             Some(("a withable", format!("call it: {name}.{m}(…)")))
         } else if schema.triggers.contains_key(m) {
-            Some(("a trigger kind", kind("service")))
+            Some(("a trigger kind", kind(DefKind::Service)))
         } else if schema.workers.contains_key(m) {
-            Some(("a worker kind", kind("agent")))
+            Some(("a worker kind", kind(DefKind::Agent)))
         } else if schema.handles.contains_key(m) {
             Some(("a handle type", format!("use it as a type: {name}.{m}")))
         } else {
@@ -5556,19 +5738,22 @@ impl<'a> Checker<'a> {
                         named = true;
                         let near = nearest(&name.name, &spellings);
                         misspelt.extend(near.and_then(|n| spellings.iter().position(|s| *s == n)));
-                        let hint = match near {
-                            Some(near) => format!("did you mean \"{near}\"?"),
-                            None if spellings.is_empty() => format!("{shown} takes no arguments"),
-                            None => format!("its parameters are {}", and_list(&spellings)),
-                        };
-                        self.push(
-                            sc.file,
-                            Diagnostic::error(
-                                name.span,
-                                format!("{shown} has no parameter \"{}\"", name.name),
-                            )
-                            .hint(hint),
+                        let mut diag = Diagnostic::error(
+                            name.span,
+                            format!("{shown} has no parameter \"{}\"", name.name),
                         );
+                        diag = match (&sig.other, near) {
+                            // A setting of the other compiled-in agent kind (§9.2).
+                            (Some(other), _) if other.params.contains(&name.name) => diag
+                                .note(format!("{} is a parameter of {}", name.name, other.callee))
+                                .hint(format!("remove it, or call {}(…)", other.callee)),
+                            (_, Some(near)) => diag.hint(format!("did you mean \"{near}\"?")),
+                            _ if spellings.is_empty() => {
+                                diag.hint(format!("{shown} takes no arguments"))
+                            }
+                            _ => diag.hint(format!("its parameters are {}", and_list(&spellings))),
+                        };
+                        self.push(sc.file, diag);
                         None
                     }
                     Some(i) => match bound[i] {
@@ -5623,11 +5808,13 @@ impl<'a> Checker<'a> {
             let param = &params[i];
             let pos = Pos {
                 bare_word: words.note(Some(param)),
+                string: matches!(param.ty, ParamTy::Is(Type::String)),
                 ..VALUE
             };
             match &param.ty {
                 ParamTy::Is(Type::Enum(e))
-                    if words == Words::Action && self.is_bare_word(sc, &arg.value) =>
+                    if matches!(words, Words::Action | Words::Agent)
+                        && self.is_bare_word(sc, &arg.value) =>
                 {
                     self.bare_enum_word(sc, &arg.value, e);
                 }
@@ -5812,14 +5999,15 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether `value` is a bare word no name binds, which the resolver left to this
-    /// check as a whole argument of a plugin action or withable.
+    /// check as a whole argument of a plugin action or withable, or of the call that makes
+    /// an agent.
     fn is_bare_word(&self, sc: &Scope<'a>, value: &Expr) -> bool {
         matches!(&value.kind, ExprKind::Name(word)
             if word != "_" && sc.local(word).is_none() && self.lookup(sc.file, word, value.span).is_none())
     }
 
-    /// Bare word `value` passed for a plugin action's or withable's enum parameter of enum
-    /// `e`, which is written `.word` in code (§5.2).
+    /// Bare word `value` passed for a plugin action's or withable's, or an agent's, enum
+    /// parameter of enum `e`, which is written `.word` in code (§5.2).
     fn bare_enum_word(&mut self, sc: &Scope<'a>, value: &Expr, e: &EnumType) {
         let ExprKind::Name(word) = &value.kind else {
             return;
@@ -5936,12 +6124,23 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            (Some(_), stdlib::SESSION_OPEN) => {
+            (Some("claude" | "codex"), stdlib::SESSION) => {
                 // A call of the opened session continues that session, which the agent's
                 // `session` setting does not govern (§7.5): opening it is no use of the agent.
                 if let (Some(agent), Some(owner)) = (arg("agent"), Self::owner(sc)) {
                     let span = strip_parens(&agent.value).span;
                     self.agent_refs.retain(|&(o, _, s)| (o, s) != (owner, span));
+                }
+                // A key keeps the conversation across runs, under a declared agent's name.
+                if let (Some(agent), Some(key)) = (arg("agent"), arg("key")) {
+                    if let ExprKind::Name(name) = &strip_parens(&agent.value).kind {
+                        let made = sc
+                            .local(name)
+                            .and_then(|local| self.made_agents.get(&(sc.file, local.span)));
+                        if let (Some(&call), false) = (made, is_nil(&key.value)) {
+                            self.keeps_no_conversation(sc.file, name, call, key.span);
+                        }
+                    }
                 }
             }
             (Some("re"), _) => {
@@ -6150,6 +6349,7 @@ impl<'a> Checker<'a> {
             agent_calls: self.agent_calls,
             float_sums: self.float_sums,
             agent_replies: self.agent_replies,
+            made_agents: self.made_agents,
             decode_shapes: self.decode_shapes,
             encode_shapes: self.encode_shapes,
         }
@@ -6452,6 +6652,7 @@ fn agent_sig(reply: Type) -> Signature {
         }],
         rets: vec![reply],
         at: None,
+        other: None,
     }
 }
 
@@ -6472,6 +6673,7 @@ fn value_sig(sig: &ProcSig) -> Signature {
             .collect(),
         rets: sig.rets.clone(),
         at: None,
+        other: None,
     }
 }
 
@@ -6527,6 +6729,7 @@ fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
         params,
         rets: vec![ret],
         at: None,
+        other: None,
     }
 }
 

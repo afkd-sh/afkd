@@ -485,7 +485,8 @@ pub struct Agent {
     /// A plugin agent's settings as the checker typed them, in source order, with no line:
     /// what its worker sends the plugin as JSON. Empty for a compiled-in kind.
     pub plugin_settings: Vec<(String, crate::ir::SettingValue)>,
-    /// The shape its reply is decoded into, declared with `-> T`; `None` for text.
+    /// The shape its reply is decoded into, declared in brackets, `claude.agent[T](…)`;
+    /// `None` for text.
     pub reply: Option<crate::reply::ReplyShape>,
 }
 

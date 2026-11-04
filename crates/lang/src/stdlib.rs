@@ -51,9 +51,9 @@ enum StdTy {
     OptFsStat,
     ProcessResult,
     Scope,
-    /// An agent of the vendor kind, whatever its reply type.
+    /// An agent of the package's kind, whatever its reply type.
     Agent(&'static str),
-    /// A session with an agent of the vendor kind, which replies with the type the
+    /// A session with an agent of the package's kind, which replies with the type the
     /// call's `Agent` argument does.
     Session(&'static str),
     /// A list, map or string.
@@ -220,6 +220,7 @@ impl StdFn {
             params,
             rets: self.ret.map(StdTy::ty).into_iter().chain(error).collect(),
             at: None,
+            other: None,
         }
     }
 
@@ -434,7 +435,10 @@ const HTTP_RESPONSE: ErrorValue = ErrorValue {
     name: "resp",
 };
 
-/// The proc a vendor package opens a conversation with (§9.5).
+/// The proc an agent package makes a conversation with (§9.5).
+pub(crate) const SESSION: &str = "session";
+
+/// The retired name of [`SESSION`], which is an error naming it.
 pub(crate) const SESSION_OPEN: &str = "session_open";
 
 /// Every prelude and std function.
@@ -1491,23 +1495,23 @@ static FUNCTIONS: &[StdFn] = &[
     // §9.5
     fun(
         Some("claude"),
-        SESSION_OPEN,
+        SESSION,
         &[
             pos("agent", StdTy::Agent("claude")),
-            default("key", StdTy::OptStr, "nil"),
+            named_default("key", StdTy::OptStr, "nil"),
         ],
         Some(StdTy::Session("claude")),
-        "opens or resumes a conversation with an agent of the package's kind (§7.5)",
+        "makes or resumes a conversation with an agent of the package's kind (§7.5)",
     ),
     fun(
         Some("codex"),
-        SESSION_OPEN,
+        SESSION,
         &[
             pos("agent", StdTy::Agent("codex")),
-            default("key", StdTy::OptStr, "nil"),
+            named_default("key", StdTy::OptStr, "nil"),
         ],
         Some(StdTy::Session("codex")),
-        "opens or resumes a conversation with an agent of the package's kind (§7.5)",
+        "makes or resumes a conversation with an agent of the package's kind (§7.5)",
     ),
 ];
 
@@ -1522,6 +1526,16 @@ const RENAMED: &[(&str, &str, &str)] = &[
 /// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`.
 pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
     FUNCTIONS.iter().find(|f| f.ns == ns && f.name == name)
+}
+
+/// The `session` function of std namespace `ns` when `name` is its retired `session_open`
+/// (§9.5).
+pub(crate) fn session_of(ns: &str, name: &str) -> Option<&'static StdFn> {
+    if name == SESSION_OPEN {
+        lookup(Some(ns), SESSION)
+    } else {
+        None
+    }
 }
 
 /// The name member `name` of std namespace `ns` was renamed to, when it is an old spelling.
@@ -1588,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn service_actions_and_session_open_write_their_defaults() {
+    fn service_actions_and_session_write_their_defaults() {
         for verb in ["start", "stop", "restart", "run"] {
             let sig = lookup(Some("daemon"), verb).unwrap().signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
@@ -1607,17 +1621,25 @@ mod tests {
             );
         }
         for kind in ["claude", "codex"] {
-            let sig = lookup(Some(kind), SESSION_OPEN).unwrap().signature();
+            let sig = lookup(Some(kind), SESSION).unwrap().signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(
                 shapes[1..],
                 [(
                     "key",
                     Some(&Type::optional(Type::String)),
-                    false,
+                    true,
                     Presence::Default
                 )],
-                "{kind}.session_open"
+                "{kind}.session's key is named-only"
+            );
+            assert_eq!(
+                session_of(kind, SESSION_OPEN).map(|f| (f.ns, f.name)),
+                Some((Some(kind), SESSION))
+            );
+            assert!(
+                lookup(Some(kind), SESSION_OPEN).is_none(),
+                "session_open is retired"
             );
         }
     }
@@ -1812,8 +1834,12 @@ mod tests {
         assert_eq!(namespaces_of("reload"), ["daemon"]);
         assert_eq!(namespaces_of("run"), ["daemon"]);
         assert_eq!(namespaces_of("set_capacity"), ["daemon"]);
-        assert_eq!(namespaces_of("session_open"), ["claude", "codex"]);
-        assert_eq!(members("claude"), ["session_open"]);
+        assert_eq!(namespaces_of("session"), ["claude", "codex"]);
+        assert_eq!(members("claude"), ["session"]);
+        assert!(
+            session_of("fs", SESSION_OPEN).is_none(),
+            "fs has no session"
+        );
         assert_eq!(namespaces_of("sh"), Vec::<&str>::new());
         assert!(lookup(Some("fs"), "sh").is_none());
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();

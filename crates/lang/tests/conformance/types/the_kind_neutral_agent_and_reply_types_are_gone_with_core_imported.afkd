@@ -4,6 +4,6 @@
 // its kind.
 import "core"
 
-ask :: proc(a: core.Agent, q: string) -> core.Reply { // error: unknown type "core.Agent" // hint: an agent's type names its kind: claude.Agent from import "vendor:claude", codex.Agent from import "vendor:codex", or a plugin worker kind's <leaf>.Agent // error: unknown type "core.Reply" // hint: a reply's type names its kind: claude.Reply from import "vendor:claude", codex.Reply from import "vendor:codex", or a plugin worker kind's <leaf>.Reply
+ask :: proc(a: core.Agent, q: string) -> core.Reply { // error: unknown type "core.Agent" // hint: an agent's type names its kind: claude.Agent from import "agent:claude", codex.Agent from import "agent:codex", or a plugin worker kind's <leaf>.Agent // error: unknown type "core.Reply" // hint: a reply's type names its kind: claude.Reply from import "agent:claude", codex.Reply from import "agent:codex", or a plugin worker kind's <leaf>.Reply
   return a(q)
 }

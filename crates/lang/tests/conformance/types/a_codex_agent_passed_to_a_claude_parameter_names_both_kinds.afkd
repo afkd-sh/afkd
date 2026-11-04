@@ -1,15 +1,15 @@
 // case: fail
 // spec: 9.2
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: agent(claude) { model "opus"; effort high }
+coder :: claude.agent(model="opus", effort=.high)
 
 implement :: proc(a: claude.Agent, task: string) -> bool {
   reply: claude.Reply = a(task)
   return reply.error == nil
 }
 
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 nightly :: service(manual) {
   on_run proc(run: core.Run) {

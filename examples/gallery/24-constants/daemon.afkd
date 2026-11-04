@@ -14,9 +14,9 @@
 // a constant may be used above the line that declares it. They are evaluated once,
 // when the config loads; `env.get("NAME")` reads the daemon's environment there.
 
+import "agent:claude"
 import "core"
 import "service:interval"
-import "vendor:claude"
 
 ROOT  :: "/home/user/Projects/acme"
 POLL  :: 30m
@@ -29,9 +29,9 @@ repo_only :: sandbox {
   read_only  TRUST + [ "/etc/resolv.conf" ] // TRUST plus one more path
 }
 
-reviewer :: agent(claude) {
-  model MODEL // MODEL stays a string
-}
+reviewer :: claude.agent(
+  model=MODEL, // MODEL stays a string
+)
 
 docs_audit :: service(interval) {
   every POLL // POLL stays a duration

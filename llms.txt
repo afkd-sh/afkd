@@ -310,13 +310,11 @@ over its socket.
 
 ```conf
 #!/usr/bin/env afkd
+import "agent:claude"
 import "core:git"
-import "vendor:claude"
 import "@afkd/trello"
 
-reviewer :: agent(claude) {
-  model "opus"
-}
+reviewer :: claude.agent(model="opus")
 
 main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
@@ -339,35 +337,46 @@ queues, services, triggers, plugins, the daemon and validation, each with comple
 
 ## 4. Agents
 
-An **agent** is a named, pre-tuned worker with a deadline. Its kind is fixed in the header
-— `claude` and `codex` are compiled in, each imported from its vendor package,
-`import "vendor:claude"`, and a plugin can add more (§9) — and every setting sits flat in
-its block.
+An **agent** is a named, pre-tuned worker with a deadline, made by a call that names its
+kind — `claude` and `codex` are compiled in, each imported from its agent package,
+`import "agent:claude"`, and a plugin can add more (§9) — whose named arguments are its
+settings: `reviewer :: claude.agent(model="opus", effort=.high)`. A word is written as an
+enum's member, `.high`, and a list as a list, `tools=[ "Bash", "Read" ]`.
 
-| Key               | Kinds         | Value                                       | Default      |
-|-------------------|---------------|---------------------------------------------|--------------|
-| `timeout`         | all           | `duration`                                  | `1h`         |
-| `skills`          | all           | `list[string]` (Skills, below)              | `[ ]`        |
-| `session`         | all           | `fresh`, `per_claim` or `shared`            | `fresh`      |
-| `model`           | claude, codex | `string`, forwarded verbatim                | the vendor's |
-| `effort`          | claude        | `low`, `medium`, `high`, `xhigh`, `max`     | the vendor's |
-| `effort`          | codex         | `minimal`, `low`, `medium`, `high`, `xhigh` | the vendor's |
-| `permission_mode` | claude        | one of six modes (below)                    | none         |
-| `tools`           | claude        | `list[string]`: the tool universe           | none         |
-| `allow`           | claude        | `list[string]`: rules enabling a tool       | none         |
-| `deny`            | claude        | `list[string]`: rules blocking one; wins    | none         |
+| Argument          | Kinds         | Value                                     | Default      |
+|-------------------|---------------|-------------------------------------------|--------------|
+| `timeout`         | all           | `duration`                                | `1h`         |
+| `skills`          | all           | `list[string]` (Skills, below)            | `[ ]`        |
+| `session`         | all           | `.fresh`, `.per_claim`, `.shared`         | `.fresh`     |
+| `model`           | claude, codex | `string`, forwarded verbatim              | the vendor's |
+| `effort`          | claude        | `.low` to `.max` (a `claude.Effort`)      | the vendor's |
+| `effort`          | codex         | `.minimal` to `.xhigh` (a `codex.Effort`) | the vendor's |
+| `permission_mode` | claude        | one of six modes (below)                  | none         |
+| `tools`           | claude        | `list[string]`: the tool universe         | none         |
+| `allow`           | claude        | `list[string]`: rules enabling a tool     | none         |
+| `deny`            | claude        | `list[string]`: rules blocking one; wins  | none         |
 
-`permission_mode` is `accept_edits`, `auto`, `bypass_permissions`, `dont_ask`, `manual` or
-`plan`, written in snake case; afkd passes claude its own spelling.
+`claude.Effort` is `.low`, `.medium`, `.high`, `.xhigh` or `.max`, and `codex.Effort`
+`.minimal`, `.low`, `.medium`, `.high` or `.xhigh`: enums a local, a field or a parameter can
+hold, `effort: claude.Effort = .high`. `permission_mode` is `.accept_edits`, `.auto`,
+`.bypass_permissions`, `.dont_ask`, `.manual` or `.plan`, written in snake case; afkd passes
+claude its own spelling.
 
-A key not valid for the kind is an error with a did-you-mean. `model` is free text: an
-unrecognized claude model earns a warning and is forwarded anyway, so a brand-new model
-works before afkd learns its name, and codex models are never warned about.
+An argument not valid for the kind is an error with a did-you-mean, and every argument is
+passed by name. The old `name :: agent(claude) { … }` form is a load error whose hint
+writes the call. `model` is free text: an unrecognized claude model earns a warning and is
+forwarded anyway, so a brand-new model works before afkd learns its name, and codex models
+are never warned about.
 
-**Calls.** `agent(prompt)` runs the agent once with a `string` prompt, its one argument;
+A local, `writer := claude.agent(model=model)`, makes the agent each time its code runs, so
+a setting can be a value the code picked, and one afkd refuses, such as a `timeout` of `0s`,
+fails the run there. A local agent keeps no conversation: a `session` other than `.fresh`,
+or a session key on it, is a load error whose hint declares it with `::`.
+
+**Calls.** `reviewer(prompt)` runs the agent once with a `string` prompt, its one argument;
 a prompt over several lines is a backtick string inside the parentheses, the `)` on the
 line after its closing backtick, and `fs.read_file("p.md")` reads a prompt file, with its
-error, at run time. `agent <- prompt` is a load error, `` unexpected `<-` ``, whose hint
+error, at run time. `reviewer <- prompt` is a load error, `` unexpected `<-` ``, whose hint
 writes the call. A call never fails the run by itself (reference §4.13): check its reply's
 `.error` against `nil`, or drop it with `_ =`. There are no call-site overrides: a
 different timeout or model for one call is a second agent. Its value is the kind's reply:
@@ -380,8 +389,8 @@ US dollars, `0.0` when unreported) for claude — `claude.Reply` or `codex.Reply
 lacks is a load error, and passing a codex agent where a `claude.Agent` is wanted is one
 naming both kinds.
 
-**Typed replies.** A claude or codex agent may declare the type of its answer after its
-kind, `finder :: agent(claude) -> list[Bad_File] { … }`, where the type is JSON data: a
+**Typed replies.** A claude or codex agent may declare the type of its answer in brackets
+after the call's name, `finder :: claude.agent[list[Bad_File]](…)`, where the type is JSON data: a
 struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a JSON
 schema of it, and `reply.value` is that type or `nil`. `reply.value` narrows on its own
 check, `if reply.value != nil { for bad in reply.value { … } }`, never on one of
@@ -389,14 +398,14 @@ check, `if reply.value != nil { for bad in reply.value { … } }`, never on one 
 error. A reply that is not JSON or does not fit the type is a failed call whose
 `reply.error.message` says where: `the reply does not fit list[Bad_File]: value[1].reason
 is missing, not a string`. A proc takes or returns a typed agent as messages print it,
-`a: claude.Agent -> list[Bad_File]`, and its session and reply as `claude.Session -> T`
-and `claude.Reply -> T`, codex alike; one fits its own `-> T` or `-> T?`, never a plain
-`claude.Agent`, which replies with text. `(claude.Agent -> T)?` is an optional one.
+`a: claude.Agent[list[Bad_File]]`, and its session and reply as `claude.Session[T]`
+and `claude.Reply[T]`, codex alike; one fits its own `[T]` or `[T?]`, never a plain
+`claude.Agent`, which replies with text. `claude.Agent[T]?` is an optional one.
 
-**Sessions.** `session fresh`, the default, makes every call a cold start. `per_claim`
+**Sessions.** `session=.fresh`, the default, makes every call a cold start. `.per_claim`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
 that item comes back — valid only under a claim-bearing trigger, so an agent with it used
-by a service whose trigger claims nothing is an error. `shared` keeps one conversation
+by a service whose trigger claims nothing is an error. `.shared` keeps one conversation
 for this agent in this service. Conversations are always scoped by service and agent, and
 a claude session also by working directory, so a service calling from a fresh
 `git.worktree` every run resumes within a run, never across runs. Codex mints its own
@@ -404,20 +413,20 @@ ids, which afkd remembers in `~/.local/state/afkd/codex-sessions.json`; a conver
 the CLI has pruned is not an error, that call just starts cold.
 
 The setting governs every call to the agent. Code that picks which calls share a conversation
-opens one as a value: `chat := claude.session_open(coder)`, or
-`claude.session_open(coder, nil)` (`key: string? = nil`), starts a conversation that
-lives as long as the run, and `claude.session_open(coder, card.key)` resumes the one kept
+makes one as a value: `chat := claude.session(coder)`, or
+`claude.session(coder, key=nil)` (`~key: string? = nil`, named-only), starts a conversation
+that lives as long as the run, and `claude.session(coder, key=card.key)` resumes the one kept
 under that key for this service and agent, across runs, the key space of the setting.
 `chat(prompt)` is a call like `coder(prompt)`, same reply and failure rules, that
 continues the conversation. A `claude.Session` (or `codex.Session`) is a handle: pass it
 to a proc, store it, compare it with `==`; it does not interpolate. Calls on one
 conversation take turns, so two `parallel` branches may share one. No plugin worker kind
-has sessions yet, so `acme.session_open(…)` is a load error.
+has sessions yet, so `acme.session(…)` is a load error.
 
 **Permissions are not the boundary.** `tools`, `allow` and `deny` carry Claude permission
 rules such as `"Bash(git *)"`; afkd forwards them verbatim and never parses the grammar.
 They shape what the agent *intends*; the sandbox (§5) bounds what it can *reach*, and
-`permission_mode bypass_permissions` widens nothing about a sandbox. Unset, afkd emits no
+`permission_mode=.bypass_permissions` widens nothing about a sandbox. Unset, afkd emits no
 permission flag at all and the vendor CLI's own default stands — afkd sets no floor of
 its own. A codex agent has no permission keys (codex has no per-tool rule grammar), and
 its own sandbox and approval switches are fixed open so that OS confinement is the one
@@ -433,27 +442,22 @@ so your own `~/.codex` configuration does not apply; an `OPENAI_API_KEY` (or
 symlinked in — prefer the key for a confined service.
 
 ```conf
+import "agent:claude"
+import "agent:codex"
 import "core"
 import "service:daily"
-import "vendor:claude"
-import "vendor:codex"
 
-reviewer :: agent(claude) {
-  timeout         15m
-  model           "opus"
-  effort          high
-  permission_mode dont_ask
-  skills          "code/review"
-  allow           "Read", "Bash(git diff *)"
-  deny            "Bash(git push *)", "Bash(git commit *)"
-}
+reviewer :: claude.agent(
+  timeout=15m,
+  model="opus",
+  effort=.high,
+  permission_mode=.dont_ask,
+  skills=[ "code/review" ],
+  allow=[ "Read", "Bash(git diff *)" ],
+  deny=[ "Bash(git push *)", "Bash(git commit *)" ],
+)
 
-nightly_codex :: agent(codex) {
-  timeout 20m
-  model   "gpt-5.1-codex"
-  effort  high
-  session shared
-}
+nightly_codex :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high, session=.shared)
 
 nightly_review :: service(daily) {
   at "02:00"
@@ -544,9 +548,9 @@ process — or by `with sandbox(name) { … }` around one block. Nested sandboxe
 confinement carries into every proc called and every agent called inside.
 
 ```conf
+import "agent:claude"
 import "core"
 import "service:interval"
-import "vendor:claude"
 
 REPO  :: "/srv/widgets"
 TRUST :: [ "/usr/", "/etc/ssl/" ]
@@ -562,10 +566,7 @@ offline :: sandbox {
   read_only REPO
 }
 
-fixer :: agent(claude) {
-  model  "opus"
-  effort high
-}
+fixer :: claude.agent(model="opus", effort=.high)
 
 fix_flaky :: service(interval) {
   every 2h
@@ -832,11 +833,11 @@ environment variable the shell or the agent expands, never afkd — so write `ru
 in code and `$AFKD_SCRATCH_DIR` in a command or a prompt.
 
 ```conf
+import "agent:claude"
 import "core"
 import "core:env"
 import "core:fs"
 import "service:daily"
-import "vendor:claude"
 
 REPO :: "/home/user/Projects/widgets"
 
@@ -848,9 +849,7 @@ repo_jail :: sandbox {
 
 heavy :: queue { capacity 2 }
 
-architect :: agent(claude) {
-  model "opus"
-}
+architect :: claude.agent(model="opus")
 
 Target :: enum { staging, production }
 
@@ -1117,17 +1116,13 @@ it and the permissions you give it. A poller claims nothing while the filesystem
 its runs tree has less than 2 GiB free.
 
 ```conf
+import "agent:claude"
 import "core"
-import "vendor:claude"
 import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 
-coder :: agent(claude) {
-  timeout 2h
-  model   "opus"
-  session per_claim
-}
+coder :: claude.agent(timeout=2h, model="opus", session=.per_claim)
 
 task :: proc(run: core.Run, card: trello.Card) {
   reply := coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.")
@@ -1186,15 +1181,15 @@ or not: beside `import "@afkd/trello" as board`, the file writes `service(board)
 under that name; either import may be renamed with `as`: `import "core:git" as std_git`
 or `import "@acme/git" as acme_git`.
 
-| Provides              | Written as                     | Example                      |
-|-----------------------|--------------------------------|------------------------------|
-| its main kind, if any | `service(leaf)`, `agent(leaf)` | `service(gitea)`             |
-| any other kind        | `service(leaf.kind)`           | `service(gitea.pr)`          |
-| actions               | `leaf.action(args)`            | `trello.comment(card, "hi")` |
-| withables             | `with leaf.name(args) { … }`   |                              |
-| handle types          | `leaf.Type`                    | `trello.Card`                |
-| hooks                 | slots of a service of its kind | `on_claim`, `on_done`        |
-| skills                | a name under its install name  | `@afkd/trello/trello`        |
+| Provides              | Written as                                 | Example                     |
+|-----------------------|--------------------------------------------|-----------------------------|
+| its main kind, if any | `service(leaf)`, `leaf.agent(…)`           | `service(gitea)`            |
+| any other kind        | `service(leaf.kind)`, `leaf.kind_agent(…)` | `service(gitea.pr)`         |
+| actions               | `leaf.action(args)`                        | `trello.comment(card, "x")` |
+| withables             | `with leaf.name(args) { … }`               |                             |
+| handle types          | `leaf.Type`                                | `trello.Card`               |
+| hooks                 | slots of a service of its kind             | `on_claim`, `on_done`       |
+| skills                | a name under its install name              | `@afkd/trello/trello`       |
 
 Every action returns the plugin's `<leaf>.Error?`, `nil` when it was done, and one that
 acts on an item takes its handle first: `trello.move_to(card, "Review", at=.top)`. afkd
@@ -1458,9 +1453,10 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   missing kind or `on_run`, `priority` without `queue`, a slot without `proc` or
   short of its typed signature or with too many parameters, `self` outside a service's
   slots.
-- **agents, scopes, daemon and plugins**: a key invalid for the kind, `session per_claim`
-  under a trigger that claims nothing, a non-scope after `with`, every slot wrapped in
-  one sandbox, a `daemon` block outside `main`, `listen` without `password`,
+- **agents, scopes, daemon and plugins**: the old `agent(kind) { … }` form, an argument
+  invalid for the kind, `session=.per_claim` under a trigger that claims nothing, a
+  non-scope after `with`, every slot wrapped in one sandbox, a `daemon` block outside
+  `main`, `listen` without `password`,
   `password none`, an empty password, a password that is `nil` at load or falls back to
   `nil`, a `nil`, `none` or empty password in `top.afkd`, a plugin not installed or not
   imported.
@@ -1582,7 +1578,7 @@ daemon {
 
 <!-- validate: file selfdev/agents.afkd -->
 ```conf
-import "vendor:claude"
+import "agent:claude"
 
 REPO :: "/srv/widgets"
 
@@ -1596,21 +1592,21 @@ repo_only :: sandbox {
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
-builder :: agent(claude) {
-  timeout         45m
-  model           "opus"
-  effort          high
-  permission_mode bypass_permissions
-  skills          "telegram"
-}
+builder :: claude.agent(
+  timeout=45m,
+  model="opus",
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  skills=[ "telegram" ],
+)
 
-critic :: agent(claude) {
-  timeout         20m
-  model           "opus"
-  effort          max
-  permission_mode bypass_permissions
-  deny            [ "Edit", "Write" ] + GIT_WRITES
-}
+critic :: claude.agent(
+  timeout=20m,
+  model="opus",
+  effort=.max,
+  permission_mode=.bypass_permissions,
+  deny=[ "Edit", "Write" ] + GIT_WRITES,
+)
 ```
 
 <!-- validate: file selfdev/pipeline.afkd -->
@@ -1672,8 +1668,8 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
    `"."` is an error — and under a sandbox it must also be bound, or the commands start
    somewhere that does not exist in the box (a validate warning).
-4. **`session per_claim` under a trigger that claims nothing.** It needs a tracker; on a
-   clock, watch or webhook service it is an error. Use `session shared` for one
+4. **`session=.per_claim` under a trigger that claims nothing.** It needs a tracker; on a
+   clock, watch or webhook service it is an error. Use `session=.shared` for one
    conversation per service.
 5. **Blocking in `on_run`.** A foreground command that never returns holds its run, and
    the graceful drain, until its 10m timeout. Long-running processes start in

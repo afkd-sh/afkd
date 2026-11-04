@@ -385,7 +385,7 @@ pub(crate) fn provider_settings(
 /// with neither, or one the schema lacks, is omitted. For a companion's `hello`, a provider's
 /// calls and a plugin agent's `run`. A value that does not fit its key is omitted rather than
 /// a panic, though the checker makes that unreachable.
-fn typed_settings(
+pub(crate) fn typed_settings(
     schema: Option<&afkd_lang::schema::Schema>,
     written: &[(String, afkd_lang::ir::SettingValue)],
 ) -> serde_json::Value {
@@ -826,23 +826,6 @@ fn invalid_setting(kind: &str, err: SettingsError) -> ConfigError {
     }
 }
 
-/// The keys a plugin worker kind's agent sends: the manifest's own, less afkd's common
-/// `timeout`, `skills` and `session`, which never cross.
-fn v2_agent_schema(decl: &PluginKind) -> afkd_lang::schema::Schema {
-    let afkd = afkd_lang::schema::worker_common();
-    afkd_lang::schema::Schema::new(decl.schema.workers.get(&decl.kind).map_or_else(
-        Vec::new,
-        |kind| {
-            kind.settings
-                .keys
-                .iter()
-                .filter(|key| afkd.key(&key.name).is_none())
-                .cloned()
-                .collect()
-        },
-    ))
-}
-
 /// Builds the worker router: groups the agents by kind, builds each kind's provider, and routes
 /// by kind. Also returns the de-duplicated host requirements, in sorted-kind order, and the
 /// providers' warnings.
@@ -877,7 +860,7 @@ pub(crate) fn build_worker_router(
             // A plugin kind's blocks were typed by the checker, so they are lowered from those
             // typed values; a manifest declares no host requirement and raises no warnings.
             WorkerProvision::Plugin(decl) => {
-                let own = v2_agent_schema(decl);
+                let own = crate::pluginworker::v2_agent_schema(decl);
                 let settings = group
                     .iter()
                     .map(|agent| {

@@ -1,7 +1,7 @@
 //! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.19) and `float`, `int`, `has_key`,
 //! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
 //! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
-//! package's error, or a `core.Process_Result`; and the vendor packages' `session_open`
+//! package's error, or a `core.Process_Result`; and the agent packages' `session`
 //! (§9.5), which only makes a value. `time.now` reads both clocks, and it, the other `time`
 //! calls but `time.sleep`, the json getters, `json.decode` and `json.encode`,
 //! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
@@ -872,20 +872,23 @@ impl Evaluator<'_, '_> {
                 })
             }
             (Some("git"), name) if name != "worktree" => self.git(frame, name, args, ctx),
-            (Some(kind @ ("claude" | "codex")), "session_open") => {
+            (Some(kind @ ("claude" | "codex")), "session") => {
                 let [agent, key] = self.bind(frame, args, ["agent", "key"], ctx)?;
-                let agent = def(frame, agent, DefKind::Agent)?;
+                let (agent, made) = match agent {
+                    Some(Val::Made(made)) => (made.name.clone(), Some(made)),
+                    agent => (def(frame, agent, DefKind::Agent)?, None),
+                };
                 let key = match key {
                     None | Some(Val::Nil) => {
                         format!("{}/session-{}", ctx.run_token.as_str(), ctx.next_session())
                     }
                     Some(Val::Str(key)) if key.is_empty() => {
-                        return Err(frame.fault(format!("{kind}.session_open: the key is empty")))
+                        return Err(frame.fault(format!("{kind}.session: the key is empty")))
                     }
                     Some(Val::Str(key)) => key,
                     Some(other) => return Err(frame.fault(expected("the key", "a string", &other))),
                 };
-                Ok(Val::Session(Box::new(Session { agent, key })))
+                Ok(Val::Session(Box::new(Session { agent, key, made })))
             }
             // The withables are values only `with` takes, which reads them itself.
             (None, "sandbox" | "queue") | (Some("git"), "worktree") | (Some("env"), "vars") => {

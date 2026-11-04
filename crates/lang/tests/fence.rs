@@ -59,8 +59,8 @@ const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:
                              import \"service:interval\"\nimport \"service:daily\"\n\
                              import \"service:hourly\"\nimport \"service:monthly\"\n\
                              import \"service:manual\"\nimport \"service:fswatch\"\n\
-                             import \"service:webhook\"\nimport \"vendor:claude\"\n\
-                             import \"vendor:codex\"\n";
+                             import \"service:webhook\"\nimport \"agent:claude\"\n\
+                             import \"agent:codex\"\n";
 
 /// A `steps` block a reader would write: a backtick prompt with wide glyphs, a `$` line, a
 /// comment, and the use of a name the frame brings.
@@ -243,7 +243,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
         "\"core\"",
         "\"core:daemon\"",
         "\"service:daily\"",
-        "\"vendor:claude\"",
+        "\"agent:claude\"",
     ] {
         assert!(imports.contains(kept), "{kept} in {imports}");
     }
@@ -254,7 +254,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
         "service:webhook",
         "core:time",
         "service:hourly",
-        "vendor:codex",
+        "agent:codex",
     ] {
         assert!(!imports.contains(dropped), "{dropped} in {imports}");
     }
@@ -693,7 +693,7 @@ fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
     let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: core.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n";
     assert!(Frame::new(Shape::Decl, block)
         .text
-        .contains("coder :: agent"));
+        .contains("coder :: claude.agent()"));
     assert_eq!(
         format_block(Shape::Decl, block).unwrap(),
         "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: core.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n"
@@ -713,7 +713,7 @@ fn a_settings_block_goes_through_the_settings_printer() {
         "port 8080        // the dashboard\nbind \"127.0.0.1\" // loopback ✓\n"
     );
     for shape in [Shape::Top, Shape::Companion] {
-        let package_only = "coder :: agent(claude) { timeout 1h }\n";
+        let package_only = "coder :: claude.agent(timeout=1h)\n";
         assert!(
             matches!(
                 format_block(shape, package_only),
@@ -771,7 +771,7 @@ fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
     assert_eq!(frame_definitions(raw), "");
     assert_eq!(
         frame_definitions("out := $ echo #{reviewer(\"p\")} → 本番\n"),
-        "reviewer :: agent(claude) { }\n"
+        "reviewer :: claude.agent()\n"
     );
     // A `$` anywhere takes the rest of its line raw, as the lexer reads it, so nothing
     // after it is framed.
@@ -792,7 +792,7 @@ fn a_called_name_nothing_declares_is_framed_as_an_agent() {
                  tidy :: proc() {\n  $ echo done\n}\n";
     assert_eq!(
         frame_definitions(steps),
-        "planner :: agent(claude) { }\nbox :: sandbox { network off }\ngpu :: queue\n"
+        "planner :: claude.agent()\nbox :: sandbox { network off }\ngpu :: queue\n"
     );
     let bound = "ask :: proc(a: claude.Agent) {\n  r := a(\"p\")\n  for b in [a] {\n    \
                  _ = b(r.value ?? \"\")\n  }\n  c := a\n  _ = c(\"again\")\n}\n";

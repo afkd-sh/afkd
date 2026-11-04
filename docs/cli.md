@@ -129,13 +129,11 @@ lock and no config tree: the folder around the script is never read.
 
 ```afkd
 #!/usr/bin/env afkd
+import "agent:claude"
 import "core:git"
-import "vendor:claude"
 import "@afkd/trello"
 
-reviewer :: agent(claude) {
-  model "opus"
-}
+reviewer :: claude.agent(model="opus")
 
 main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }

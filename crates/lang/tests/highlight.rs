@@ -57,10 +57,10 @@ RETRIES :: 3
 Build_Report :: struct { ok: bool, took: int }
 hooks :: [ "lint" ]
 
-builder :: agent(claude) {
-  model "opus"
-  sandbox repo_only
-}
+builder :: claude.agent(
+  model="opus",
+  sandbox=.repo_only,
+)
 
 nightly :: service(kanban.board) {
   every 30m~45m
@@ -115,7 +115,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("hooks", 0, Identity),
         ("\"lint\"", 0, String),
         ("builder", 0, Identity),
-        ("agent", 1, Structure),
+        ("agent", 1, Plain),
         ("claude", 0, Identity),
         ("model", 0, Plain),
         ("\"opus\"", 0, String),
@@ -542,10 +542,10 @@ fn as_after_an_import_path_is_structure() {
 
 #[test]
 fn claude_codex_webhook_are_namespaces_before_a_dot() {
-    // The std packages that are also kinds name the package before a `.`, a kind inside
-    // `service(…)` and `agent(…)`, and a plain local anywhere else.
+    // The std packages that are also kinds name the package before a `.`, as in the call
+    // that makes an agent, a kind inside `service(…)`, and a plain local anywhere else.
     use Role::*;
-    let src = "coder :: agent(claude) {\n  model \"opus\"\n}\n\nhook :: service(webhook) {\n  on_request proc(req: webhook.Request) -> claude.Reply {\n    s := claude.session_open(coder)\n    r := codex.session_open(x)\n    claude := 1 // ✓\n  }\n}\n";
+    let src = "coder :: claude.agent(model=\"opus\")\n\nhook :: service(webhook) {\n  on_request proc(req: webhook.Request) -> claude.Reply {\n    s := claude.session(coder)\n    r := codex.session(x)\n    claude := 1 // ✓\n  }\n}\n";
     assert_roles(
         src,
         &[
@@ -555,7 +555,7 @@ fn claude_codex_webhook_are_namespaces_before_a_dot() {
             ("Request", 0, Identity),
             ("claude", 1, Identity),
             ("claude", 2, Identity),
-            ("session_open", 0, Plain),
+            ("session", 0, Plain),
             ("codex", 0, Identity),
             ("claude", 3, Plain),
         ],

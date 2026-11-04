@@ -1,6 +1,6 @@
 // case: fail
 // spec: 4.3, 10.1, 11.1, 12.1, 13.1, 13.2, 13.3, 13.5
-import "core"; import "service:fswatch"; import "service:interval"; import "service:daily"; import "service:hourly"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:fswatch"; import "service:interval"; import "service:daily"; import "service:hourly"; import "service:manual"; import "agent:claude"
 
 REPO    :: "/srv/afkd"
 SCRATCH :: "/srv/afkd/cache"
@@ -61,11 +61,11 @@ poller :: service(interval) {
   on_run "make" // error: on_run is a code slot // hint: write on_run proc(run: core.Run) { statements }
 }
 
-tuned :: agent(claude) {
-  model  opus // error: unknown name "opus" // hint: a string is quoted: "opus"
-  tools  [ Bash, "Read" ] // error: unknown name "Bash" // hint: a string is quoted: "Bash"
-  effort "high" // error: high is a bare word here // hint: write high, without quotes
-}
+tuned :: claude.agent(
+  model=opus, // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: did you mean "open" (daemon.afkd:17)?
+  tools=[ Bash, "Read" ], // error: unknown name "Bash" // hint: did you mean "hash"? add import "core:hash"
+  effort="high", // error: expected claude.Effort, found string // note: parameter effort of claude.agent takes a claude.Effort // hint: write .high
+)
 
 envs :: service(manual) {
   env {

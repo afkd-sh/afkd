@@ -278,8 +278,8 @@ fn service(body: &str, rest: &str) -> String {
         ("core:http", &["http."]),
         ("core:path", &["path."]),
         ("core:str", &["str."]),
-        ("vendor:claude", &["claude.", "agent(claude)"]),
-        ("vendor:codex", &["codex.", "agent(codex)"]),
+        ("agent:claude", &["claude."]),
+        ("agent:codex", &["codex."]),
     ] {
         if uses.iter().any(|u| body.contains(u) || rest.contains(u)) {
             imports.push(path);
@@ -2978,7 +2978,8 @@ fn self_outside_a_service_run_faults() {
 // --- §9.3 agent sends and their replies ----------------------------------------------
 
 /// A claude agent and a codex one, beside `site`.
-const AGENTS: &str = "\nbuilder :: agent(claude) {\n  timeout 20m\n}\n\nreviewer :: agent(codex) {\n  timeout 5m\n}\n";
+const AGENTS: &str =
+    "\nbuilder :: claude.agent(\n  timeout=20m,\n)\n\nreviewer :: codex.agent(\n  timeout=5m,\n)\n";
 
 /// A finished run reporting `turns`, `cost`, its final `text` and `session`.
 fn finished(
@@ -3022,10 +3023,10 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
 /// The lang-v2 §4.4 example: `review` declares its agent and its bound locally.
 const REVIEW: &str = r#"
 review :: proc(run: core.Run, diff: string) -> bool {
-  critic :: agent(claude) {
-    model  "opus"
-    effort high
-  }
+  critic :: claude.agent(
+    model="opus",
+    effort=.high,
+  )
   MAX_TRIES :: 3
 
   for _ in 0..<MAX_TRIES {
@@ -3070,7 +3071,7 @@ fn a_local_agent_and_constant_run_inside_their_proc() {
 
 #[test]
 fn reply_value_and_duration_read_the_send() {
-    // A finished send of an agent without `-> T` reads its final message verbatim as its
+    // A finished send of an agent without a reply type reads its final message verbatim as its
     // value, multi-line and all, and its span (each read of the stepping clock is 2 s
     // on); its node closes at that span. A failed send has no value.
     let mut h = Harness::new(
@@ -3095,7 +3096,7 @@ fn reply_value_and_duration_read_the_send() {
 
 /// A typed agent (§9.3): a struct of each JSON type there is, a map keyed by wide text,
 /// an optional field, and a list of the struct as the reply.
-const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: string, level: Level, lines: map[int], note: string? }\n\nfinder :: agent(claude) -> list[Bad_File] {\n  timeout 20m\n}\n";
+const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: string, level: Level, lines: map[int], note: string? }\n\nfinder :: claude.agent[list[Bad_File]](\n  timeout=20m,\n)\n";
 
 #[test]
 fn a_typed_reply_reads_as_the_agents_type() {
@@ -3130,7 +3131,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
 fn a_local_typed_agent_replies_with_its_type() {
     // A typed agent declared inside the slot is hoisted with its reply's shape.
     let h = Harness::new(
-        "counter :: agent(codex) -> map[int] {\n  timeout 5m\n}\nr := counter(\"count the files — 日本\")\nm := r.value ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "counter :: codex.agent[map[int]](\n  timeout=5m,\n)\nr := counter(\"count the files — 日本\")\nm := r.value ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
         "",
     );
     h.worker.push(finished(
@@ -3374,7 +3375,7 @@ fn a_failed_send_never_fails_the_run() {
             check: |_| {},
         },
         Row {
-            body: "chat := codex.session_open(reviewer, \"review ✓\")\nr := chat(\"assigned\")\nif r.error != nil {\n  $ echo failed #{r.error.message}\n}\nchat(\"unused\")\n$ echo after",
+            body: "chat := codex.session(reviewer, key=\"review ✓\")\nr := chat(\"assigned\")\nif r.error != nil {\n  $ echo failed #{r.error.message}\n}\nchat(\"unused\")\n$ echo after",
             rest: CODERS,
             replies: &[|| RunOutcome::Unfinished, RunOutcome::no_reply],
             seen: &["echo failed 'stopped at its turn limit'", "echo after"],
@@ -3409,7 +3410,7 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
     )
     .replacen(
         '\n',
-        "\n\nimport \"@test/kanban\"\nimport \"vendor:claude\"\nimport \"vendor:codex\"\n",
+        "\n\nimport \"@test/kanban\"\nimport \"agent:claude\"\nimport \"agent:codex\"\n",
         1,
     )
     .replacen("service(manual)", "service(kanban)", 1)
@@ -3418,7 +3419,7 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
         "on_run proc(run: core.Run, card: kanban.Card)",
         1,
     )
-        + "\ncold :: agent(claude) {\n  session fresh\n}\n\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nkeeper :: agent(codex) {\n  session shared\n}\n";
+        + "\ncold :: claude.agent(\n  session=.fresh,\n)\n\ngroomer :: claude.agent(\n  session=.per_claim,\n)\n\nkeeper :: codex.agent(\n  session=.shared,\n)\n";
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let session = |name: &str| {
         let agent = h.config.agents.iter().find(|a| a.name == name).unwrap();
@@ -3461,7 +3462,7 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
 
 /// The claude agent `coder` and the codex agent `reviewer`, beside `site`.
 const CODERS: &str =
-    "\ncoder :: agent(claude) {\n  timeout 20m\n}\n\nreviewer :: agent(codex) {\n  timeout 5m\n}\n";
+    "\ncoder :: claude.agent(timeout=20m)\n\nreviewer :: codex.agent(timeout=5m)\n";
 
 /// The session key each task the worker was handed carried, in order.
 fn session_keys(h: &Harness) -> Vec<Option<String>> {
@@ -3483,16 +3484,16 @@ fn run_ctx(run: &str) -> RunContext {
 #[test]
 fn a_session_continues_its_conversation_and_a_plain_send_is_unaffected() {
     let src = r#"import "core"
-import "vendor:claude"
+import "agent:claude"
 import "@test/kanban"
 
-coder :: agent(claude) {
-  model "opus"
-}
+coder :: claude.agent(
+  model="opus",
+)
 
 site :: service(kanban) {
   on_claim proc(card: kanban.Card) {
-    chat := claude.session_open(coder)                 // a new conversation
+    chat := claude.session(coder)                 // a new conversation
     chat("read task.md and plan the change")
     chat(`
       now implement the plan — 計画を実装する
@@ -3501,7 +3502,7 @@ site :: service(kanban) {
     )
     review(chat)
 
-    memory := claude.session_open(coder, card.key)     // resume the card's conversation across runs
+    memory := claude.session(coder, key=card.key)     // resume the card's conversation across runs
     memory("the reviewer asked for changes, apply them")
 
     coder("summarise the repo")                      // a call to the agent is unchanged
@@ -3555,8 +3556,8 @@ review :: proc(chat: claude.Session) {
 #[test]
 fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
     let h = Harness::new(
-        "chat := claude.session_open(coder)\nagain := claude.session_open(coder)\nmemory := claude.session_open(coder, \"notes — メモ ✓\")\nnone := claude.session_open(coder, nil)\npassed := open_with()\nchat(\"one\")\nagain(\"two\")\nmemory(\"three\")\nnone(\"four\")\npassed(\"five\")",
-        &format!("{CODERS}\nopen_with :: proc(key: string? = nil) -> claude.Session {{\n  return claude.session_open(coder, key)\n}}\n"),
+        "chat := claude.session(coder)\nagain := claude.session(coder)\nmemory := claude.session(coder, key=\"notes — メモ ✓\")\nnone := claude.session(coder, key=nil)\npassed := open_with()\nchat(\"one\")\nagain(\"two\")\nmemory(\"three\")\nnone(\"four\")\npassed(\"five\")",
+        &format!("{CODERS}\nopen_with :: proc(key: string? = nil) -> claude.Session {{\n  return claude.session(coder, key=key)\n}}\n"),
     );
     for run in ["run1", "run2"] {
         for _ in 0..5 {
@@ -3589,8 +3590,8 @@ fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
 #[test]
 fn session_keys_are_unique_across_slots_procs_and_branches() {
     let h = Harness::new(
-        "a := claude.session_open(coder)\nparallel {\n  open()(\"in a branch\")\n  open()(\"in another\")\n}\na(\"after\")\nopen()(\"from a proc\")",
-        &format!("{CODERS}\nopen :: proc() -> claude.Session {{\n  return claude.session_open(coder)\n}}\n"),
+        "a := claude.session(coder)\nparallel {\n  open()(\"in a branch\")\n  open()(\"in another\")\n}\na(\"after\")\nopen()(\"from a proc\")",
+        &format!("{CODERS}\nopen :: proc() -> claude.Session {{\n  return claude.session(coder)\n}}\n"),
     );
     h.worker.set_dwell(Duration::from_millis(1));
     for _ in 0..8 {
@@ -3616,14 +3617,14 @@ fn session_keys_are_unique_across_slots_procs_and_branches() {
 #[test]
 fn an_empty_session_key_fails_the_run() {
     let h = Harness::new(
-        "key := \"\"\nnotes := claude.session_open(coder, key)\nnotes(\"never sent\")",
+        "key := \"\"\nnotes := claude.session(coder, key=key)\nnotes(\"never sent\")",
         CODERS,
     );
     assert_eq!(
         h.run(),
         h.fault(
-            "session_open(coder, key)",
-            "claude.session_open: the key is empty"
+            "session(coder, key=key)",
+            "claude.session: the key is empty"
         )
     );
     assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
@@ -3636,8 +3637,8 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
     // two agents. Held in a map or a struct field, a session sends on the same
     // conversation.
     let h = Harness::new(
-        "a := claude.session_open(coder)\ncopy := a\nb := claude.session_open(coder)\nk1 := claude.session_open(coder, \"notes\")\nk2 := claude.session_open(coder, \"notes\")\nother := claude.session_open(critic, \"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\na(\"one\")\n(by_name[\"first\"] ?? a)(\"two\")\npair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
-        &format!("{CODERS}\ncritic :: agent(claude) {{\n  timeout 5m\n}}\n\nPair :: struct {{\n  chat: claude.Session,\n  label: string,\n}}\n"),
+        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\na(\"one\")\n(by_name[\"first\"] ?? a)(\"two\")\npair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
+        &format!("{CODERS}\ncritic :: claude.agent(timeout=5m)\n\nPair :: struct {{\n  chat: claude.Session,\n  label: string,\n}}\n"),
     );
     for _ in 0..3 {
         h.worker.push(RunOutcome::finished());
@@ -3655,14 +3656,95 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
 }
 
 #[test]
+fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
+    // `writer := claude.agent(model=model, effort=effort)` in a proc: each call makes it
+    // with the values it was passed, which ride on the task under the local's identity,
+    // through a parameter and a session as well. A local of values known at load is the
+    // agent the load declared, as a `::` one is.
+    let h = Harness::new(
+        "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(model=\"haiku\")\nplain(\"hi\")",
+        "\npick :: proc(model: string) -> string {\n  effort := claude.Effort.high\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  ask(writer)\n  chat := claude.session(writer)\n  chat(\"again\")\n  return writer(\"write one line about #{model}\").value ?? fail(\"no line\")\n}\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\")\n}\n",
+    );
+    for _ in 0..7 {
+        h.worker.push(RunOutcome::finished());
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    let tasks = h.worker.tasks();
+    let made: Vec<(&str, Option<&str>, Option<&str>)> = tasks
+        .iter()
+        .map(|task| {
+            let made = task.made.as_deref();
+            (
+                task.agent_name.as_str(),
+                made.and_then(|agent| agent.settings.opt_scalar("model")),
+                made.and_then(|agent| agent.settings.opt_scalar("effort")),
+            )
+        })
+        .collect();
+    let sonnet = (
+        "pick::writer",
+        Some("claude-sonnet-5 — 日本 ✓"),
+        Some("high"),
+    );
+    let opus = ("pick::writer", Some("opus"), Some("high"));
+    assert_eq!(
+        made,
+        [
+            sonnet,
+            sonnet,
+            sonnet,
+            opus,
+            opus,
+            opus,
+            ("site::plain", None, None)
+        ]
+    );
+    // The deadline known at load is the made agent's too.
+    assert!(tasks[..6].iter().all(|task| task
+        .made
+        .as_ref()
+        .is_some_and(|agent| agent.timeout == Duration::from_secs(300))));
+    let chat = |n: u32| Some(format!("run1/session-{n}"));
+    assert_eq!(
+        session_keys(&h),
+        [None, chat(1), None, None, chat(2), None, None]
+    );
+    // Each send is an `Agent` node named by the local's identity.
+    let agents: Vec<String> = h
+        .opened()
+        .into_iter()
+        .filter(|(_, _, kind, _)| *kind == NodeKind::Agent)
+        .map(|(_, _, _, label)| label)
+        .collect();
+    assert_eq!(agents.len(), 7);
+    assert!(
+        agents[..6].iter().all(|label| label == "pick::writer"),
+        "{agents:?}"
+    );
+}
+
+#[test]
+fn a_local_agent_whose_timeout_is_no_time_fails_the_run_when_it_is_made() {
+    let h = Harness::new(
+        "t := 0s\nwriter := claude.agent(model=\"opus\", timeout=t)\nwriter(\"never sent\")",
+        "",
+    );
+    assert_eq!(
+        h.run(),
+        h.fault("writer := claude.agent", "timeout must be longer than 0s")
+    );
+    assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
+}
+
+#[test]
 fn sends_on_one_conversation_run_one_at_a_time() {
     // Two sends on one conversation take turns, even from `parallel` branches: on one session
     // value, and on two handles opened on one key. (A third handle, the same key for
     // another agent, is another conversation.)
-    let critic = format!("{CODERS}\ncritic :: agent(claude) {{\n  timeout 5m\n}}\n");
+    let critic = format!("{CODERS}\ncritic :: claude.agent(timeout=5m)\n");
     let rows = [
-        "chat := claude.session_open(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
-        "x := claude.session_open(coder, \"notes\")\ny := claude.session_open(coder, \"notes\")\nz := claude.session_open(critic, \"notes\")\nparallel {\n  x(\"a\")\n  y(\"b\")\n}",
+        "chat := claude.session(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
+        "x := claude.session(coder, key=\"notes\")\ny := claude.session(coder, key=\"notes\")\nz := claude.session(critic, key=\"notes\")\nparallel {\n  x(\"a\")\n  y(\"b\")\n}",
     ];
     for body in rows {
         let h = Harness::new(body, &critic);
@@ -3683,7 +3765,7 @@ fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
     // waits its turn; the run is stopped then. The waiting send ends `stopped` and the
     // worker never sees it, though it got the conversation once the first was done.
     let h = Harness::new(
-        "chat := claude.session_open(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
+        "chat := claude.session(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
         CODERS,
     );
     h.worker.set_dwell(Duration::from_millis(300));
@@ -3809,11 +3891,11 @@ fn reply_cost_and_turns_read_as_the_runs_cost_and_turns() {
 
 /// `site` running `body` beside a `@test/kanban` scorer agent.
 fn scorer_program(body: &str) -> String {
-    service(
-        body,
-        "\nscorer :: agent(kanban.scorer) {\n  timeout 5m\n}\n",
+    service(body, "\nscorer :: kanban.scorer_agent(\n  timeout=5m,\n)\n").replacen(
+        '\n',
+        "\n\nimport \"@test/kanban\"\n",
+        1,
     )
-    .replacen('\n', "\n\nimport \"@test/kanban\"\n", 1)
 }
 
 /// `@test/kanban`'s scorer fields as a send that did not finish reads them.

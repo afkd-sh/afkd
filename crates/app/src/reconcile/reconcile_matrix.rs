@@ -130,16 +130,16 @@ fn names(v: &[&str]) -> Vec<String> {
 /// the proc `wa`, `al` through a local and `ap` as an argument to `ask`; `bystander`
 /// reaches `sb` by its `sandbox` key, `ab` by a send and `wb` by a call; nothing reaches
 /// `au`.
-const A3_V2: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
+const A3_V2: &str = r#"import "core"; import "service:manual"; import "agent:claude"
 
 sa :: sandbox { network off }
 sb :: sandbox { network host }
 
-aa :: agent(claude) { timeout 1h; model "opus" }
-ab :: agent(claude) { model "sonnet" }
-al :: agent(claude) { model "sonnet" }
-ap :: agent(claude) { model "sonnet" }
-au :: agent(claude) { model "sonnet" }
+aa :: claude.agent(timeout=1h, model="opus")
+ab :: claude.agent(model="sonnet")
+al :: claude.agent(model="sonnet")
+ap :: claude.agent(model="sonnet")
+au :: claude.agent(model="sonnet")
 
 wa :: proc() {
   with sandbox(sa) {
@@ -191,10 +191,10 @@ fn drifts(src: &str, edit: &str, replacement: &str, expected: &[&str]) {
 }
 
 /// A proc held in a constant, called through a loop variable — a reach edge of its own.
-const PROC_VALUE: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
+const PROC_VALUE: &str = r#"import "core"; import "service:manual"; import "agent:claude"
 
-g :: agent(claude) { model "opus" }
-o :: agent(claude) { model "opus" }
+g :: claude.agent(model="opus")
+o :: claude.agent(model="opus")
 
 groom :: proc() {
   _ = g("groom")
@@ -218,10 +218,10 @@ other :: service(manual) {
 "#;
 
 /// A schema instance's slot, called through the instance.
-const INSTANCE_SLOT: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
+const INSTANCE_SLOT: &str = r#"import "core"; import "service:manual"; import "agent:claude"
 
-s :: agent(claude) { model "opus" }
-o :: agent(claude) { model "opus" }
+s :: claude.agent(model="opus")
+o :: claude.agent(model="opus")
 
 Target :: schema {
   host:    string,
@@ -258,16 +258,16 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
     // slot called through the instance. An agent nothing reaches drifts nothing.
     let model = |agent: &str, from: &str, to: &str| {
         (
-            format!("{agent} :: agent(claude) {{ model \"{from}\" }}"),
-            format!("{agent} :: agent(claude) {{ model \"{to}\" }}"),
+            format!("{agent} :: claude.agent(model=\"{from}\")"),
+            format!("{agent} :: claude.agent(model=\"{to}\")"),
         )
     };
     let rows: Vec<(&str, (String, String), &[&str])> = vec![
         (
             A3_V2,
             (
-                "aa :: agent(claude) { timeout 1h; model \"opus\" }".into(),
-                "aa :: agent(claude) { timeout 2h; model \"opus\" }".into(),
+                "aa :: claude.agent(timeout=1h, model=\"opus\")".into(),
+                "aa :: claude.agent(timeout=2h, model=\"opus\")".into(),
             ),
             &["reacher"],
         ),
@@ -325,9 +325,9 @@ fn a_v2_proc_cycle_terminates_and_still_drifts() {
     // The checker refuses every recursive call, through a proc value too, so no loaded
     // program holds a cycle: splice `q → p` and `q → q` into the IR by hand, as a guard
     // against the walk ever recursing forever.
-    let src = r#"import "core"; import "service:manual"; import "vendor:claude"
+    let src = r#"import "core"; import "service:manual"; import "agent:claude"
 
-c :: agent(claude) { model "opus" }
+c :: claude.agent(model="opus")
 
 p :: proc() {
   _ = c("x")
@@ -360,7 +360,7 @@ reacher :: service(manual) {
             });
         }
     };
-    let edited = src.replace("model \"opus\"", "model \"haiku\"");
+    let edited = src.replace("model=\"opus\"", "model=\"haiku\"");
     let (mut old, mut new) = reload_src(src, &edited);
     splice(&mut old);
     splice(&mut new);
@@ -381,8 +381,8 @@ fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
             "  // confine the review to the repo\n\n  with sandbox(sa) {\n",
         )
         .replace(
-            "aa :: agent(claude) { timeout 1h; model \"opus\" }",
-            "// the reviewer, at most an hour a turn\naa :: agent(claude) {\n  timeout 1h\n\n  model   \"opus\"\n}\n",
+            "aa :: claude.agent(timeout=1h, model=\"opus\")",
+            "// the reviewer, at most an hour a turn\naa :: claude.agent(\n  timeout=1h,\n\n  model=\"opus\",\n)\n",
         );
     assert_ne!(A3_V2, edited, "the fixture does not actually differ");
     let (old, new) = reload_src(A3_V2, &edited);
@@ -398,8 +398,8 @@ fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
     // The control: a real edit to the same agent drifts its service.
     drifts(
         A3_V2,
-        "aa :: agent(claude) { timeout 1h; model \"opus\" }",
-        "aa :: agent(claude) { timeout 2h; model \"opus\" }",
+        "aa :: claude.agent(timeout=1h, model=\"opus\")",
+        "aa :: claude.agent(timeout=2h, model=\"opus\")",
         &["reacher"],
     );
 }

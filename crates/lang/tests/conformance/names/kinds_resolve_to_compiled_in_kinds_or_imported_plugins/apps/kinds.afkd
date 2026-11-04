@@ -2,9 +2,9 @@ import "core"
 import "@test/kanban"
 
 a :: service(intervall) { } // error: unknown service kind "intervall" // hint: did you mean "interval"?
-b :: agent(clade) { } // error: unknown agent kind "clade" // hint: did you mean "claude"?
+b :: clade.agent() // error: unknown agent kind "clade.agent" // hint: did you mean "claude.agent"?
 c :: service(interval.x) { } // error: unknown service kind "interval.x" // hint: compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual; a plugin adds its kinds where it is imported
 d :: service(kanban.pr) { repo "afkd-sh/afkd"; on_run proc(run: core.Run, pr: kanban.Pull_Request) { } }
-e :: agent(kanban) { } // error: plugin kanban marks no main agent kind // hint: name one of its kinds: agent(kanban.fast)
+e :: kanban.agent() // error: plugin kanban marks no main agent kind // hint: name one of its kinds: kanban.fast_agent(…)
 f :: proc(worker: kanban.Fast_Agent) { }
 g :: service(zzzzzz) { } // error: unknown service kind "zzzzzz" // hint: compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual; a plugin adds its kinds where it is imported

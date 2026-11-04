@@ -19,7 +19,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Failures](#failures): [`fail`](#fail), [checking a failure](#checking-a-failure), [reading a file](#reading-a-file)
 3. **Shell, agents and scopes**
    - [Shell](#shell): [shell lines](#shell-lines), [quoted interpolation](#quoted-interpolation), [`sh`](#sh), [command results](#command-results)
-   - [Agents](#agents): [declaring an agent](#declaring-an-agent), [calling an agent](#calling-an-agent), [replies](#replies), [sessions](#sessions)
+   - [Agents](#agents): [making an agent](#making-an-agent), [calling an agent](#calling-an-agent), [replies](#replies), [sessions](#sessions)
    - [Sandboxes and scopes](#sandboxes-and-scopes): [sandboxes](#sandboxes), [`with`](#with), [worktrees](#worktrees), [env overlays](#env-overlays), [teardown](#teardown)
    - [Parallel](#parallel): [branches](#branches), [`max`](#max), [fail-fast](#fail-fast)
 4. **Services and the daemon**
@@ -69,13 +69,11 @@ heartbeat :: service(interval) {
 Most services mix shell lines, agents and code. This one runs the tests at 02:30 every night, hands a failure to an agent, and commits and pushes the agent's fix:
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:daily"
-import "vendor:claude"
 
-fixer :: agent(claude) {
-  timeout 1h
-}
+fixer :: claude.agent(timeout=1h)
 
 nightly :: service(daily) {
   at       "02:30"
@@ -204,9 +202,9 @@ Full rules: [literals](../lang-v2.md#26-literals).
 A run of backticks on its own line opens a multi-line string, and the same run on its own line closes it. The closer's indentation is stripped from every line, so the text can sit indented in the code. Interpolation works as in `"..."`. Text that holds single backticks uses a double fence.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:manual"
-import "vendor:claude"
 
 TRIES :: 3
 
@@ -220,9 +218,7 @@ REVIEW :: ``
   Start the reply with `## Verdict`, then one line on why.
   ``
 
-coder :: agent(claude) {
-  timeout 1h
-}
+coder :: claude.agent(timeout=1h)
 
 develop :: service(manual) {
   on_run proc(run: core.Run) {
@@ -483,7 +479,7 @@ release :: service(manual) {
 }
 ```
 
-afkd's and plugins' own sets are written the same way in code, `at=.top`, and as bare words in a setting: `effort high`.
+afkd's and plugins' own sets are written the same way in code, `at=.top`, and in the call that makes an agent, `effort=.high`, and as bare words in a setting: `keep_runs on_fail`.
 
 Full rules: [enums](../lang-v2.md#52-enums).
 
@@ -640,7 +636,7 @@ Full rules: [handle types](../lang-v2.md#59-handle-types).
 
 ### The core types
 
-What the runtime itself hands you has a type in `import "core"`, a webhook's request in `import "service:webhook"`, and each agent kind's types in its `vendor` package, `import "vendor:claude"` and `import "vendor:codex"`:
+What the runtime itself hands you has a type in `import "core"`, a webhook's request in `import "service:webhook"`, and each agent kind's types in its `agent` package, `import "agent:claude"` and `import "agent:codex"`:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -652,7 +648,7 @@ What the runtime itself hands you has a type in `import "core"`, a webhook's req
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook's `on_run` |
 | `core.Service` | `name` | `self`, and a service's name |
 | `claude.Agent`, `codex.Agent` | none | an agent's name, of that kind |
-| `claude.Session`, `codex.Session` | none | `claude.session_open`, `codex.session_open` |
+| `claude.Session`, `codex.Session` | none | `claude.session`, `codex.session` |
 | `core.Sandbox` | none | a sandbox's name |
 | `core.Queue` | none | a queue's name |
 
@@ -679,14 +675,11 @@ What a call returns is a type of its own: `sh` returns a `core.Process_Result`, 
 `core.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results, errors and replies included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `ask` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:manual"
-import "vendor:claude"
 
-reviewer :: agent(claude) {
-  timeout 20m
-  model   "opus"
-}
+reviewer :: claude.agent(timeout=20m, model="opus")
 
 ask :: proc(who: claude.Agent, question: string) -> string {
   reply := who(question)
@@ -1258,30 +1251,26 @@ Full rules: [results and errors](../lang-v2.md#54-results-and-errors), [prelude]
 
 An agent is a named, pre-tuned worker with a deadline: a coding agent you call with a prompt and that works in the run's current directory.
 
-### Declaring an agent
+### Making an agent
 
-`name :: agent(kind) { ... }` declares one. `claude` and `codex` are built in, each imported from its vendor package like any other name: `import "vendor:claude"` gives `agent(claude)`, its types `claude.Agent`, `claude.Reply` and `claude.Session`, and `claude.session_open`. Every setting sits flat in the block: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `tools`, `allow` and `deny` for claude. A setting the kind does not take is a load error.
+`name :: claude.agent(...)` makes one. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "agent:claude"` gives `claude.agent(...)`, its types `claude.Agent`, `claude.Reply`, `claude.Session` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `tools`, `allow` and `deny` for claude. A word is an enum's member, `effort=.high`, and a list is a list, `tools=[ "Bash", "Read" ]`. An argument the kind does not take is a load error.
 
 ```afkd
+import "agent:claude"
+import "agent:codex"
 import "core"
 import "service:manual"
-import "vendor:claude"
-import "vendor:codex"
 
-builder :: agent(claude) {
-  timeout         4h
-  model           "opus"
-  effort          high
-  permission_mode bypass_permissions
-  tools           "Bash", "Edit", "Read", "Write"
-  allow           "Bash(cargo:*)"
-}
+builder :: claude.agent(
+  timeout=4h,
+  model="opus",
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  tools=[ "Bash", "Edit", "Read", "Write" ],
+  allow=[ "Bash(cargo:*)" ],
+)
 
-reviewer :: agent(codex) {
-  timeout 20m
-  model   "gpt-5.1-codex"
-  effort  high
-}
+reviewer :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high)
 
 develop :: service(manual) {
   work_dir "/srv/app"
@@ -1295,23 +1284,33 @@ develop :: service(manual) {
 }
 ```
 
+Declared with `:=` instead, an agent is a local, made each time its code runs with the values it is given, so its model can be one the code picked. A local keeps no conversation of its own: its `session` stays `.fresh`, and a session made on it takes no key.
+
+```afkd
+import "agent:claude"
+
+pick :: proc(model: string) -> string {
+  writer := claude.agent(model=model)
+
+  return writer("write one line about #{model}").value ?? fail("no line")
+}
+```
+
 Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settings).
 
 ### Calling an agent
 
-`agent(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call never fails the run by itself: a failed or timed-out call is a reply whose `.error` is not `nil`, so check it with `if reply.error != nil { fail(reply.error.message) }`, or drop it with `_ =`. A call takes no options: a different timeout or model means a second agent.
+`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call never fails the run by itself: a failed or timed-out call is a reply whose `.error` is not `nil`, so check it with `if reply.error != nil { fail(reply.error.message) }`, or drop it with `_ =`. A call takes no options: a different timeout or model means a second agent, which a local can make with a value the code picked.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:fs"
 import "service:manual"
-import "vendor:claude"
 
 PROMPTS :: "/srv/prompts"
 
-coder :: agent(claude) {
-  timeout 2h
-}
+coder :: claude.agent(timeout=2h)
 
 develop :: service(manual) {
   work_dir "/srv/app"
@@ -1350,14 +1349,11 @@ Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 An assigned call is a reply. Every kind has `value`, `duration` and `error`, the error `nil` when the agent finished and the value the agent's final message, `nil` when it did not; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A call through a parameter has its kind's reply too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the core types](#the-core-types).
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:manual"
-import "vendor:claude"
 
-critic :: agent(claude) {
-  timeout 15m
-  model   "sonnet"
-}
+critic :: claude.agent(timeout=15m, model="sonnet")
 
 review :: service(manual) {
   work_dir "/srv/app"
@@ -1381,12 +1377,12 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer after its kind, `agent(claude) -> T`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum or a field as its description, and `reply.value` is a `T?`. It narrows on its own check, `if reply.value != nil`, not on one of `reply.error`, and `reply.value ?? []` gives a fallback. A reply that is not JSON or does not fit `T` is a failed call whose `error.message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum or a field as its description, and `reply.value` is a `T?`. It narrows on its own check, `if reply.value != nil`, not on one of `reply.error`, and `reply.value ?? []` gives a fallback. A reply that is not JSON or does not fit `T` is a failed call whose `error.message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:manual"
-import "vendor:claude"
 
 /// How much the finding matters: high for a crash waiting to happen.
 Severity :: enum { low, high }
@@ -1402,10 +1398,7 @@ Finding :: struct {
   why: string,
 }
 
-auditor :: agent(claude) -> list[Finding] {
-  timeout 15m
-  model   "sonnet"
-}
+auditor :: claude.agent[list[Finding]](timeout=15m, model="sonnet")
 
 audit :: service(manual) {
   work_dir "/srv/app"
@@ -1428,23 +1421,17 @@ Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 
 ### Sessions
 
-`session fresh`, the default, starts every call cold. `session shared` keeps one conversation for the agent in each service that uses it. `session per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work. `reply.session` is the conversation's id, empty on a cold start.
+`session=.fresh`, the default, starts every call cold. `session=.shared` keeps one conversation for the agent in each service that uses it. `session=.per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work. `reply.session` is the conversation's id, empty on a cold start.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:manual"
-import "vendor:claude"
 import "@acme/kanban"
 
-worker :: agent(claude) {
-  timeout 2h
-  session per_claim
-}
+worker :: claude.agent(timeout=2h, session=.per_claim)
 
-pairing :: agent(claude) {
-  timeout 30m
-  session shared
-}
+pairing :: claude.agent(timeout=30m, session=.shared)
 
 develop :: service(kanban) {
   board     "Engineering"
@@ -1466,16 +1453,14 @@ chat :: service(manual) {
 }
 ```
 
-The setting governs every call to the agent. Code that picks which calls share a conversation opens one as a value: `claude.session_open(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session_open(agent, key)` resumes the one kept under `key` for this service and agent, across runs. Calling it, `chat(prompt)`, continues the conversation, with the same reply as a call to the agent. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Calls on one conversation take turns, even from two `parallel` branches.
+The setting governs every call to the agent. Code that picks which calls share a conversation makes one as a value: `claude.session(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session(agent, key=key)` resumes the one kept under `key` for this service and agent, across runs. Calling it, `chat(prompt)`, continues the conversation, with the same reply as a call to the agent. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Calls on one conversation take turns, even from two `parallel` branches.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:manual"
-import "vendor:claude"
 
-pairing :: agent(claude) {
-  timeout 30m
-}
+pairing :: claude.agent(timeout=30m)
 
 review :: proc(chat: claude.Session) {
   r := chat("List the risks in what you just wrote.")
@@ -1486,14 +1471,14 @@ review :: proc(chat: claude.Session) {
 
 change :: service(manual) {
   on_run proc(run: core.Run) {
-    chat := claude.session_open(pairing)
+    chat := claude.session(pairing)
     planned := chat("Read task.md and plan the change.")
     if planned.error != nil { fail(planned.error.message) }
     built := chat("Now implement the plan.")
     if built.error != nil { fail(built.error.message) }
     review(chat)
 
-    notes := claude.session_open(pairing, "release-notes")
+    notes := claude.session(pairing, key="release-notes")
     _ = notes("Add today's change to the notes — 変更点.")
   }
 }
@@ -1510,9 +1495,9 @@ A sandbox confines what commands and agents can reach. `with` runs a block insid
 `name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. The service setting `sandbox name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or validate warns.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:daily"
-import "vendor:claude"
 
 REPO :: "/srv/app"
 
@@ -1522,9 +1507,7 @@ repo_jail :: sandbox {
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
-fixer :: agent(claude) {
-  timeout 1h
-}
+fixer :: claude.agent(timeout=1h)
 
 nightly :: service(daily) {
   at "02:30"
@@ -1580,16 +1563,14 @@ Full rules: [`with`](../lang-v2.md#78-with), [`with` and withables](../lang-v2.m
 `with git.worktree(rev)` cuts a throwaway git worktree from `rev` and moves the current directory into it for the block, for `$` lines, `sh`, `fs`, `git` and agents alike. When the block ends, the worktree and its branch are removed.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:git"
 import "service:manual"
-import "vendor:claude"
 
 REPO :: "/srv/app"
 
-reviewer :: agent(claude) {
-  timeout 30m
-}
+reviewer :: claude.agent(timeout=30m)
 
 review_master :: service(manual) {
   work_dir REPO
@@ -2117,15 +2098,12 @@ Full rules: [importing](../lang-v2.md#161-importing), [what a plugin provides](.
 The plugin checks the tracker when the service starts and then once per `every`, which takes a jitter range. It claims one item, writes its text to `task.md` in the run's scratch directory and starts the run. The claim belongs to the plugin and is not configurable. `max_attempts` is how many attempts one item gets. The item's new comments are always read back into its run, every 25-35 s while it lasts, with no setting for it. The item's handle reads `card.id`, the plugin's own id for it, and `card.key`, the key afkd holds the claim under.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:fs"
-import "vendor:claude"
 import "@acme/kanban"
 
-coder :: agent(claude) {
-  timeout 2h
-  session per_claim
-}
+coder :: claude.agent(timeout=2h, session=.per_claim)
 
 work :: proc(run: core.Run, card: kanban.Card) {
   task, err := fs.read_file("#{run.scratch_dir}/task.md")

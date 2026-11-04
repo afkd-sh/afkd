@@ -5,8 +5,8 @@
 // for `deep`.
 import "core"; import "service:manual"; import "@test/scribe"
 
-writer :: agent(scribe) { model "scribe-2" }
-thinker :: agent(scribe.deep) { tier large }
+writer :: scribe.agent(model="scribe-2")
+thinker :: scribe.deep_agent(tier=.large)
 
 draft :: proc(a: scribe.Agent, task: string) -> scribe.Reply {
   return a(`

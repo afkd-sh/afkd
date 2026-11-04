@@ -1,4 +1,0 @@
-// case: fail
-// spec: 3.4
-import "vendor:claud" // error: unknown vendor package "vendor:claud" // hint: did you mean import "vendor:claude"? // note: the vendor packages are vendor:claude, vendor:codex
-import "vendor:gemini" // error: unknown vendor package "vendor:gemini" // hint: import one of the packages the note lists // note: the vendor packages are vendor:claude, vendor:codex

@@ -1,9 +1,9 @@
 // case: check
 // spec: 5.10
-import "core"; import "core:fs"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "core:fs"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-builder :: agent(claude) { model "opus" }
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
+builder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Ran :: struct {
   result: core.Process_Result,

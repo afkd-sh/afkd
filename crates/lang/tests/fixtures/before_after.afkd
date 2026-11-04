@@ -1,7 +1,7 @@
+import "agent:claude"
 import "core"
 import "core:fs"
 import "service:interval"
-import "vendor:claude"
 
 REPO :: "/srv/widgets"
 
@@ -11,18 +11,14 @@ repo_only :: sandbox {
   read_only  "/usr", "/etc/ssl", "/etc/resolv.conf"
 }
 
-builder :: agent(claude) {
-  timeout 45m
-  model   "opus"
-  effort  high
-}
+builder :: claude.agent(timeout=45m, model="opus", effort=.high)
 
-critic :: agent(claude) {
-  timeout 20m
-  model   "opus"
-  effort  max
-  deny    "Edit", "Write", "Bash(git push *)"
-}
+critic :: claude.agent(
+  timeout=20m,
+  model="opus",
+  effort=.max,
+  deny=[ "Edit", "Write", "Bash(git push *)" ],
+)
 
 task :: proc(run: core.Run) {
   for _ in 0..<3 {

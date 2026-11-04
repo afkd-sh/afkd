@@ -69,6 +69,9 @@ impl Canon {
         match &mut decl.value {
             DeclValue::Const(value) => Self::expr(value),
             DeclValue::Def(def) => {
+                if let Some(call) = &mut def.call {
+                    Self::expr(call);
+                }
                 if let Some(body) = &mut def.body {
                     self.body(body);
                 }

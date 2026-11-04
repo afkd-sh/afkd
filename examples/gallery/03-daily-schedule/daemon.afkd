@@ -8,15 +8,12 @@
 // here for clarity. `catch_up` is off by default: with it on, a 09:00 instant the
 // host slept through is made up **once** the next time afkd starts.
 
+import "agent:claude"
 import "core"
 import "service:daily"
-import "vendor:claude"
 
 // The agent the service below calls. Minimal, so this file validates on its own.
-reviewer :: agent(claude) {
-  model  "opus"
-  effort high
-}
+reviewer :: claude.agent(model="opus", effort=.high)
 
 standup_digest :: service(daily) {
   at       "09:00"                 // one or more wall-clock times (24h)

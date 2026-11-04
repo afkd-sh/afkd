@@ -350,17 +350,24 @@ impl<'s> Printer<'s> {
         }
     }
 
+    /// `name :: value`, a constant or the call that makes an agent.
+    fn constant(&mut self, name: Doc, value: &Expr) -> Code {
+        let key = render(&name, self.indent);
+        let doc = Doc::Concat(vec![name, Doc::text(" :: "), self.expr(value)]);
+        Code {
+            doc,
+            key: (!key.contains('\n')).then_some(key),
+            joins: true,
+        }
+    }
+
     fn decl(&mut self, decl: &Decl) -> Code {
         let name = Doc::text(&decl.name.name);
         match &decl.value {
-            DeclValue::Const(value) => {
-                let key = render(&name, self.indent);
-                let doc = Doc::Concat(vec![name, Doc::text(" :: "), self.expr(value)]);
-                Code {
-                    doc,
-                    key: (!key.contains('\n')).then_some(key),
-                    joins: true,
-                }
+            DeclValue::Const(value) => self.constant(name, value),
+            // An agent prints as the call that makes it (§9.1).
+            DeclValue::Def(def) if def.call.is_some() => {
+                self.constant(name, def.call.as_deref().expect("matched above"))
             }
             DeclValue::Def(def) => {
                 let mut docs = vec![name, Doc::text(" :: "), Doc::text(def.kind.as_str())];
@@ -827,15 +834,13 @@ impl<'s> Printer<'s> {
             TypeKind::List(item) => format!("list[{}]", self.ty(item)),
             TypeKind::Map(item) => format!("map[{}]", self.ty(item)),
             // `?` binds to the nearest type, so an optional proc that returns something
-            // and an optional agent type with a reply type keep their parentheses; every
-            // other pair is dropped.
+            // keeps its parentheses; every other pair is dropped.
             TypeKind::Optional(inner) => match &inner.kind {
                 TypeKind::Proc(sig) if !sig.rets.is_empty() => format!("({})?", self.ty(inner)),
-                TypeKind::Replying { .. } => format!("({})?", self.ty(inner)),
                 _ => format!("{}?", self.ty(inner)),
             },
             TypeKind::Named(name) => qname(name),
-            TypeKind::Replying { name, reply } => format!("{} -> {}", qname(name), self.ty(reply)),
+            TypeKind::Replying { name, reply } => format!("{}[{}]", qname(name), self.ty(reply)),
             TypeKind::Proc(slot) => {
                 let params: Vec<String> = slot
                     .params

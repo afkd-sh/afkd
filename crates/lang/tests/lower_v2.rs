@@ -17,7 +17,8 @@ use afkd_lang::schema::{
 use afkd_lang::types::Type;
 use afkd_lang::{
     lower, semantically_eq, CheckOptions, Config, InstalledPlugin, LoadOptions, PluginConfig,
-    PluginShape, QueuePriority, ResolveOptions, SettingsValue, StripSpans,
+    PluginShape, QueuePriority, ReplyShape, ResolveOptions, SettingsEntry, SettingsTree,
+    SettingsValue, Shape, StripSpans,
 };
 
 /// §20.5's v2 half, the fixture `tests/fixtures.rs` type-checks: one copy of it.
@@ -497,13 +498,13 @@ fn local_definitions_lower_under_their_hidden_identities() {
     write("daemon.afkd", "\n\nimport \"apps\"\n");
     write(
         "apps/review.afkd",
-        r#"import "core"; import "service:interval"; import "vendor:claude"
+        r#"import "core"; import "service:interval"; import "agent:claude"
 
 review :: proc(run: core.Run, diff: string) -> bool {
-  critic :: agent(claude) {
-    model  "opus"
-    effort high
-  }
+  critic :: claude.agent(
+    model="opus",
+    effort=.high,
+  )
   jail :: sandbox {
     network off
     read_only "/srv/日本"
@@ -566,10 +567,10 @@ fn a_plugin_kind_lowers_to_its_install_and_manifest_name() {
 
 import "@test/kanban"
 
-groomer :: agent(kanban.fast) {
-  timeout 5m
-  tier    large
-}
+groomer :: kanban.fast_agent(
+  timeout=5m,
+  tier=.large,
+)
 
 groom :: service(kanban) {
   board     "https://kanban.example/b/42/看板"
@@ -599,6 +600,86 @@ groom :: service(kanban) {
         Some("https://kanban.example/b/42/看板")
     );
     assert_eq!(trigger.settings.opt_scalar("every"), Some("1m..3m"));
+}
+
+#[test]
+fn an_agent_a_call_makes_lowers_to_the_model_its_arguments_write() {
+    // §9.1, §9.2: each argument is the setting its name is, a member the word it names and a
+    // list its items, a constant's value read at load; the bracketed reply type is the
+    // shape the reply decodes into. The model is written out by hand.
+    let config = v2(
+        r#"import "agent:claude"
+
+GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
+
+counter :: claude.agent[int](
+  model="opus — 日本",
+  timeout=20m,
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  session=.shared,
+  allow=[ "Read", "Grep" ],
+  deny=GIT_WRITES,
+  skills=[ "review" ],
+)
+"#,
+        &[],
+    );
+    let [counter] = config.agents.as_slice() else {
+        panic!("one agent: {:?}", config.agents);
+    };
+    let scalar = |key: &str, line: usize, value: &str| SettingsEntry {
+        key: key.to_owned(),
+        line,
+        value: Some(SettingsValue::Scalar(value.to_owned())),
+        block: None,
+    };
+    let list = |key: &str, line: usize, items: &[&str]| SettingsEntry {
+        key: key.to_owned(),
+        line,
+        value: Some(SettingsValue::List(
+            items.iter().map(ToString::to_string).collect(),
+        )),
+        block: None,
+    };
+    assert_eq!(
+        (
+            counter.name.as_str(),
+            counter.line,
+            counter.worker_kind.as_str()
+        ),
+        ("counter", 5, "claude")
+    );
+    assert_eq!(counter.timeout, Duration::from_mins(20));
+    assert_eq!(counter.skills, ["review"]);
+    assert_eq!(
+        counter.settings,
+        SettingsTree::from_entries(vec![
+            scalar("model", 6, "opus — 日本"),
+            scalar("effort", 8, "high"),
+            scalar("permission_mode", 9, "bypassPermissions"),
+            scalar("session", 10, "shared"),
+            list("allowed_tools", 11, &["Read", "Grep"]),
+            list(
+                "disallowed_tools",
+                12,
+                &["Bash(git push:*)", "Bash(git commit:*)"]
+            ),
+        ])
+    );
+    assert_eq!(
+        counter.plugin_settings,
+        Vec::new(),
+        "a compiled-in kind sends the plugin none"
+    );
+    assert_eq!(
+        counter.reply,
+        Some(ReplyShape {
+            shown: "int".to_owned(),
+            root: Shape::Int,
+            structs: Vec::new(),
+        })
+    );
 }
 
 #[test]

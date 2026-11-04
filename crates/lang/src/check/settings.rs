@@ -5,14 +5,15 @@
 //! plugins' config files. Value checks judge only values known at load and skip the rest.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::{
     and_list, key, param_local, terminates, Checker, Code, FieldKind, Local, Node, Owner, PerClaim,
-    SchemaFieldOf, Scope, Site, Slot, Why, VALUE,
+    SchemaFieldOf, Scope, Site, Slot, Why, Words, VALUE,
 };
 use crate::ast::{
-    self, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting, SettingValue,
-    Trivia,
+    self, kind_spelled, kind_written, AgentCallee, Block, Body, DefKind, Definition, Expr,
+    ExprKind, Member, QName, Setting, SettingValue, Trivia, AGENT_CALL, AGENT_CALL_SUFFIX,
 };
 use crate::collection;
 use crate::consts::{self, Size, Value};
@@ -24,13 +25,20 @@ use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target};
 use crate::schema::{
     self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, MapKeys, Schema,
-    Schemas, SettingsCx, SlotParam, SlotSig, Timing, ValueType, MAX_DESCRIPTION_LEN,
+    Schemas, SettingsCx, SlotParam, SlotSig, Timing, ValueType, AGENT_KINDS, MAX_DESCRIPTION_LEN,
     MAX_ICON_WIDTH, MIN_SECRET_LEN,
 };
 use crate::settings::{SettingsEntry, SettingsTree};
 use crate::suggest::nearest;
 use crate::triggers::{self, WEEKDAY_TOKENS};
-use crate::types::{article, kind_text, show_types, ParamTy, Type};
+use crate::types::{
+    article, kind_text, show_types, EnumType, OtherKind, ParamTy, Presence, SigParam, Signature,
+    Type, EFFORT,
+};
+
+/// How the error for an agent in the retired form, `agent(kind) { … }`, opens, which
+/// [`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling) reads.
+pub(crate) const RETIRED_AGENT_FORM: &str = "an agent is made by a call";
 
 /// The body of a definition written without one: `name :: queue`.
 static EMPTY: Body = Body {
@@ -129,7 +137,7 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         let kind = match ty {
             ValueType::Sandbox => DefKind::Sandbox,
             ValueType::Queue => DefKind::Queue,
-            _ => return self.checker.near_name(self.sc, name),
+            _ => return self.checker.near_name(self.sc, name, true),
         };
         let checker = &*self.checker;
         let pkg = checker.file_pkg(self.sc.file)?;
@@ -362,6 +370,84 @@ fn is_word(expr: &Expr, word: &str) -> bool {
     matches!(&expr.kind, ExprKind::Name(name) if name == word)
 }
 
+/// Whether `expr` is the enum member `.member` (§5.2), parentheses stripped.
+fn is_member(expr: &Expr, member: &str) -> bool {
+    matches!(&expr.unparen().kind, ExprKind::EnumValue(m) if m.name == member)
+}
+
+/// The parameters of the call that makes an agent of `found` (§9.2): each of the kind's
+/// settings, named-only, in its schema's order, with the type its key takes, required
+/// when the key is. A compiled-in kind's `effort` takes the kind's `Effort`, any other
+/// enum key an enum of its words. The one place an agent's arguments are built, so a
+/// call to one that overrides a setting takes the same names and types.
+pub(super) fn agent_params(found: &FoundKind) -> Signature {
+    let builtin = match &found.kind {
+        ir::Kind::Builtin(kind) => Some(kind.as_str()),
+        ir::Kind::Plugin { .. } => None,
+    };
+    let params = found
+        .schema
+        .settings
+        .keys
+        .iter()
+        .map(|key| {
+            let ty = match (builtin, key.name.as_str()) {
+                (Some(kind), EFFORT) => Type::effort(kind),
+                _ => None,
+            }
+            .unwrap_or_else(|| param_type(&key.ty));
+            let presence = if key.required {
+                Presence::Required
+            } else if key.default.is_some() {
+                Presence::Default
+            } else {
+                Presence::Optional
+            };
+            SigParam {
+                name: key.name.clone(),
+                ty: ParamTy::Is(ty),
+                named_only: true,
+                presence,
+                at: None,
+            }
+        })
+        .collect();
+    // A compiled-in kind notes the parameters the other one has.
+    let other = builtin
+        .and_then(|kind| AGENT_KINDS.into_iter().find(|k| *k != kind))
+        .and_then(|other| {
+            Some(OtherKind {
+                callee: format!("{other}.{AGENT_CALL}"),
+                params: schema::agent(other)?
+                    .names()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            })
+        });
+    Signature {
+        params,
+        rets: Vec::new(),
+        at: None,
+        other,
+    }
+}
+
+/// The type an argument for a setting of type `ty` has: an enum of its words for bare
+/// words, each item's for a list or a map.
+fn param_type(ty: &ValueType) -> Type {
+    match ty {
+        ValueType::Enum(words) => Type::Enum(Arc::new(EnumType {
+            name: None,
+            local: None,
+            members: words.clone(),
+        })),
+        ValueType::List(item) => Type::List(Box::new(param_type(item))),
+        ValueType::Map(item, _) => Type::Map(Box::new(param_type(item))),
+        ty => ty.ty().unwrap_or(Type::Unknown),
+    }
+}
+
 impl<'a> Checker<'a> {
     /// Checks `body` against `schema` through [`CheckerCx`].
     fn body(
@@ -369,7 +455,7 @@ impl<'a> Checker<'a> {
         sc: &mut Scope<'a>,
         body: &'a Body,
         schema: &Schema,
-        site: &BodySite<'_>,
+        site: &BodySite,
         service: Option<Service<'a>>,
     ) -> HashMap<&'a str, &'a Setting> {
         let mut cx = CheckerCx {
@@ -402,7 +488,6 @@ impl<'a> Checker<'a> {
         let site = BodySite {
             what: format!("instance of {}", kind_text(&instance.schema)),
             span: decl.name.span,
-            other: None,
         };
         let mut cx = CheckerCx {
             checker: self,
@@ -432,7 +517,7 @@ impl<'a> Checker<'a> {
         match def.kind {
             DefKind::Queue => self.queue(sc, decl, body),
             DefKind::Sandbox => self.sandbox(sc, decl, body),
-            DefKind::Agent => self.agent(sc, decl, def, body),
+            DefKind::Agent => self.agent(sc, decl, def),
             DefKind::Service => self.service(sc, decl, def, body),
         }
     }
@@ -441,7 +526,6 @@ impl<'a> Checker<'a> {
         let site = BodySite {
             what: "queue".into(),
             span: decl.name.span,
-            other: None,
         };
         let set = self.body(sc, body, &schema::queue(), &site, None);
         let Some(capacity) = expr_of(&set, "capacity") else {
@@ -466,7 +550,6 @@ impl<'a> Checker<'a> {
         let site = BodySite {
             what: "sandbox".into(),
             span: name.span,
-            other: None,
         };
         let set = self.body(sc, body, &schema::sandbox(), &site, None);
         let binds = ["read_only", "read_write"].map(|k| set.contains_key(k));
@@ -485,58 +568,293 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn agent(
-        &mut self,
-        sc: &mut Scope<'a>,
-        decl: &'a ast::Decl,
-        def: &'a Definition,
-        body: &'a Body,
-    ) {
+    /// The call that makes agent `decl` (§9.1, §9.2): its arguments, the agent's settings,
+    /// bound against its kind's parameters, then the rules of each value known at load.
+    /// An agent in the retired form is refused with the call to write in its place, and
+    /// nothing in it is checked more.
+    fn agent(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, def: &'a Definition) {
         let Some(kind) = &def.arg else {
-            return self.untyped_body(sc, body, None);
+            return;
         };
-        let Some(FoundKind {
-            kind: found_kind,
-            schema: found,
-        }) = self.kind_schema(sc.file, DefKind::Agent, kind)
-        else {
-            return self.untyped_body(sc, body, None);
-        };
-        let written = kind_text(kind);
-        // A compiled-in kind, under whatever name the file imports it as, notes a key the
-        // other compiled-in kind has.
-        let other = match &found_kind {
-            ir::Kind::Builtin(k) if k == "claude" => Some("codex"),
-            ir::Kind::Builtin(k) if k == "codex" => Some("claude"),
-            _ => None,
+        if def.call.is_none() {
+            return self.retired_agent(sc, decl, def, kind);
         }
-        .and_then(|k| Some((k, schema::agent(k)?)));
-        let site = BodySite {
-            what: format!("agent({written})"),
-            span: decl.name.span,
-            other: other.as_ref().map(|(k, s)| (*k, s)),
+        let Some(found) = self.kind_schema(sc.file, DefKind::Agent, kind) else {
+            // Typed for their own consistency only: no setting's type is known, which is
+            // reported, so a `.member` is not reported again.
+            for arg in def.args() {
+                self.in_code(sc, Site::Setting, Code::None, |this, sc| {
+                    this.expr(sc, &arg.value, Some(&Type::Unknown), VALUE)
+                });
+            }
+            return;
         };
-        let set = self.body(sc, body, &found.settings, &site, None);
-        if let Some(timeout) = expr_of(&set, "timeout") {
-            if let Some(Value::Duration(ms)) = self.load_value(sc, timeout) {
-                self.positive(sc, "timeout", timeout.span, ms);
+        let shown = self.text(sc.file, kind.span);
+        let sig = agent_params(&found);
+        let bound = self.in_code(sc, Site::Setting, Code::None, |this, sc| {
+            this.bind(sc, def.span, &sig, def.args(), shown, Words::Agent)
+        });
+        for (param, arg) in sig.params.iter().zip(bound.args) {
+            let Some(arg) = arg else {
+                continue;
+            };
+            let value = &arg.value;
+            self.agent_arg_rules(sc, &found, &param.name, value);
+            match param.name.as_str() {
+                "session" if is_member(value, "per_claim") => {
+                    // A plugin worker kind has no sessions to open (§7.5).
+                    let call = matches!(found.kind, ir::Kind::Builtin(_))
+                        .then(|| format!("{}.{}", kind.segments[0].name, crate::stdlib::SESSION));
+                    self.agent_per_claim.insert(
+                        key(decl),
+                        PerClaim {
+                            file: sc.file,
+                            span: value.span,
+                            session: call,
+                        },
+                    );
+                }
+                _ => {}
             }
         }
-        if let Some(skills) = expr_of(&set, "skills") {
-            self.skills(sc, skills);
+    }
+
+    /// The rules of argument `value` for setting `name` of an agent of `found` (§9.2): one
+    /// known at load as its key's rules take it, and a skill no plugin has.
+    fn agent_arg_rules(
+        &mut self,
+        sc: &mut Scope<'a>,
+        found: &FoundKind,
+        name: &str,
+        value: &'a Expr,
+    ) {
+        if let (Some(key), Some(known)) =
+            (found.schema.settings.key(name), self.load_value(sc, value))
+        {
+            let mut cx = CheckerCx {
+                checker: self,
+                sc,
+                service: None,
+                instance: None,
+            };
+            schema::value_rules(&mut cx, key, value.span, &known, &key.ty, &[]);
+            if let ("timeout", Value::Duration(ms)) = (name, known) {
+                self.positive(sc, "timeout", value.span, ms);
+            }
         }
-        if let Some(session) = expr_of(&set, "session").filter(|e| is_word(e, "per_claim")) {
-            // A plugin worker kind has no sessions to open (§7.5).
-            let session_open = matches!(found_kind, ir::Kind::Builtin(_))
-                .then(|| format!("{written}.session_open"));
-            self.agent_per_claim.insert(
-                key(decl),
-                PerClaim {
-                    file: sc.file,
-                    span: session.span,
-                    session_open,
-                },
-            );
+        if name == "skills" {
+            self.skills(sc, value);
+        }
+    }
+
+    /// The parts of `value`, through parentheses, when it is a call that makes an agent
+    /// (§9.1): its leaf, not a local, binds an agent package, or a provider plugin that
+    /// declares no action of the member's name, or names an agent package the file does not
+    /// import, which the resolver reports.
+    pub(super) fn made_agent(&self, sc: &Scope<'a>, value: &'a Expr) -> Option<AgentCallee<'a>> {
+        let made = ast::agent_callee(super::strip_parens(value))?;
+        if made.leaf == "_" || sc.local(made.leaf).is_some() {
+            return None;
+        }
+        let binds = match self.lookup(sc.file, made.leaf, made.leaf_span) {
+            Some(Target::Std(ns)) => AGENT_KINDS.contains(&ns),
+            Some(Target::Plugin) => self.plugin_of(sc.file, made.leaf).is_some_and(|plugin| {
+                let member = self.text(sc.file, made.member);
+                !plugin.schema.actions.contains_key(member)
+                    && !plugin.schema.withables.contains_key(member)
+            }),
+            None => {
+                made.kind.is_none()
+                    && self
+                        .resolved
+                        .files
+                        .get(&sc.file)
+                        .is_some_and(|scope| scope.std.agent_kind(made.leaf, false).is_some())
+            }
+            _ => false,
+        };
+        binds.then_some(made)
+    }
+
+    /// The call `call` that makes local agent `name`, `writer := claude.agent(…)` (§9.1):
+    /// its arguments bound against its kind's parameters as code's are, so any value of a
+    /// parameter's type is taken, then the rules of each value known at load. A local
+    /// keeps no conversation, so a `session` other than `.fresh` is refused. Its type is
+    /// the agent's; `Unknown` when its kind is not known, which is reported.
+    pub(super) fn agent_local(
+        &mut self,
+        sc: &mut Scope<'a>,
+        name: &'a ast::Ident,
+        call: &'a Expr,
+        made: AgentCallee<'a>,
+    ) -> Type {
+        let Some(found) = self.kind_schema(sc.file, DefKind::Agent, &made.kind_name()) else {
+            // Typed for their own consistency only, as a definition's are.
+            for arg in made.args {
+                self.expr(sc, &arg.value, Some(&Type::Unknown), VALUE);
+            }
+            return Type::Unknown;
+        };
+        let kind = self.found_agent_kind(found.kind.clone());
+        let reply = self.made_reply(sc.file, name.span, &made, kind.as_ref());
+        let shown = self.text(sc.file, made.callee);
+        let sig = agent_params(&found);
+        let bound = self.bind(sc, call.span, &sig, made.args, shown, Words::Agent);
+        for (param, arg) in sig.params.iter().zip(bound.args) {
+            let Some(arg) = arg else {
+                continue;
+            };
+            self.agent_arg_rules(sc, &found, &param.name, &arg.value);
+            if param.name == "session" && !is_member(&arg.value, "fresh") {
+                self.keeps_no_conversation(sc.file, &name.name, call.span, arg.value.span);
+            }
+        }
+        self.made_agents.insert((sc.file, name.span), call.span);
+        kind.map_or(Type::Unknown, |kind| Type::Agent(kind, Box::new(reply)))
+    }
+
+    /// Reports `call`, a call that makes an agent where no declaration or local takes it
+    /// (§9.1): an agent is known by its name. Its arguments are typed for their own
+    /// consistency only, and it is `Unknown`, so nothing more is reported.
+    pub(super) fn misplaced_agent(
+        &mut self,
+        sc: &mut Scope<'a>,
+        call: &'a Expr,
+        made: AgentCallee<'a>,
+    ) -> Vec<Type> {
+        let shown = self.text(sc.file, made.callee);
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                call.span,
+                format!("{shown}(…) makes an agent only as the value of a declaration or a local"),
+            )
+            .hint(format!("make it on a line of its own: a := {shown}(…)")),
+        );
+        for arg in made.args {
+            self.expr(sc, &arg.value, Some(&Type::Unknown), VALUE);
+        }
+        vec![Type::Unknown]
+    }
+
+    /// Reports the conversation local agent `name`, made by the call at `call` in `file`,
+    /// is asked to keep at `at`: a `session` other than `.fresh`, or a session key (§9.5).
+    /// A conversation is kept under a declared agent's name.
+    pub(super) fn keeps_no_conversation(&mut self, file: FileId, name: &str, call: Span, at: Span) {
+        let text = self.text(file, call);
+        let written = if text.contains('\n') {
+            let callee = text.split('(').next().unwrap_or(text);
+            format!("{callee}(…)")
+        } else {
+            text.to_owned()
+        };
+        self.push(
+            file,
+            Diagnostic::error(at, "a local agent cannot keep a conversation")
+                .hint(format!("declare it with ::, as in {name} :: {written}")),
+        );
+    }
+
+    /// Refuses agent `decl` written in the retired form, `agent(kind) -> T { … }`, with the
+    /// call that makes it in its place: its kind's callee, its reply type in brackets and
+    /// each setting as a named argument (§9.1). Its settings are not checked: the agent
+    /// still declares its kind and reply type, so nothing that uses it is reported.
+    fn retired_agent(
+        &mut self,
+        sc: &Scope<'a>,
+        decl: &'a ast::Decl,
+        def: &'a Definition,
+        kind: &'a QName,
+    ) {
+        let file = sc.file;
+        let found = find_kind(self.resolved, self.opts.schemas, file, DefKind::Agent, kind).ok();
+        let main = found.as_ref().and_then(|found| match &found.kind {
+            ir::Kind::Plugin { install, kind } => self
+                .opts
+                .schemas
+                .plugin(install)
+                .filter(|schema| schema.main.as_deref() == Some(kind.as_str()))
+                .map(|_| ()),
+            ir::Kind::Builtin(_) => Some(()),
+        });
+        let callee = match kind.segments.as_slice() {
+            [leaf, other] if main.is_none() => {
+                format!("{}.{}{AGENT_CALL_SUFFIX}", leaf.name, other.name)
+            }
+            [leaf, ..] => format!("{}.{AGENT_CALL}", leaf.name),
+            [] => return,
+        };
+        // The form ends at its kind's `)`, or at its reply type.
+        let src = self.program.source(file).text();
+        let close = src[kind.span.end..]
+            .find(')')
+            .map_or(kind.span.end, |at| kind.span.end + at + 1);
+        let end = def.ret.as_ref().map_or(close, |ret| ret.span.end);
+        let reply = def
+            .ret
+            .as_ref()
+            .map(|ret| format!("[{}]", self.text(file, ret.span)))
+            .unwrap_or_default();
+        let settings = found.as_ref().map(|found| &found.schema.settings);
+        let args: Vec<String> = def
+            .body
+            .iter()
+            .flat_map(|body| &body.settings)
+            .map(|setting| {
+                let ty = settings
+                    .and_then(|schema| schema.key(&setting.key.name))
+                    .map(|key| &key.ty);
+                let value = self.setting_as_arg(file, &setting.value, ty);
+                format!("{}={value}", setting.key.name)
+            })
+            .collect();
+        self.push(
+            file,
+            Diagnostic::error(
+                Span::new(def.kind_span.start, end),
+                format!("{RETIRED_AGENT_FORM}: {callee}(…)"),
+            )
+            .hint(format!(
+                "write {} :: {callee}{reply}({})",
+                decl.name.name,
+                args.join(", ")
+            )),
+        );
+    }
+
+    /// The argument a retired agent body's setting `value` is written as, for a key of type
+    /// `ty` (§9.2): a bare enum word as `.word`, a bare comma list or a lone item of a list
+    /// as a list literal, anything over more than one line or not a value as `…`, and the
+    /// rest as written.
+    fn setting_as_arg(&self, file: FileId, value: &SettingValue, ty: Option<&ValueType>) -> String {
+        let SettingValue::Expr(expr) = value else {
+            return "…".to_owned();
+        };
+        let text = self.text(file, expr.span);
+        if text.contains('\n') {
+            return "…".to_owned();
+        }
+        let item = |expr: &Expr, ty: Option<&ValueType>| -> String {
+            match (ty, &expr.kind) {
+                (Some(ValueType::Enum(_)), ExprKind::Name(word)) => format!(".{word}"),
+                _ => self.text(file, expr.span).to_owned(),
+            }
+        };
+        match (ty, &expr.kind) {
+            (Some(ValueType::List(of)), ExprKind::List(items)) if !text.starts_with('[') => {
+                let items: Vec<String> = items.iter().map(|i| item(i, Some(of))).collect();
+                format!("[ {} ]", items.join(", "))
+            }
+            // A constant that holds the list is the list.
+            (Some(ValueType::List(_)), ExprKind::Name(name))
+                if crate::naming::Case::Upper.fits(name) =>
+            {
+                text.to_owned()
+            }
+            (Some(ValueType::List(of)), kind) if !matches!(kind, ExprKind::List(_)) => {
+                format!("[ {} ]", item(expr, Some(of)))
+            }
+            _ => item(expr, ty),
         }
     }
 
@@ -600,7 +918,6 @@ impl<'a> Checker<'a> {
         let site = BodySite {
             what: format!("service({written})"),
             span: decl.name.span,
-            other: None,
         };
         let service = Service {
             decl,
@@ -1082,7 +1399,6 @@ impl<'a> Checker<'a> {
         let site = BodySite {
             what: "daemon".into(),
             span: Span::new(daemon.span.start, daemon.span.start + "daemon".len()),
-            other: None,
         };
         let set = self.body(sc, &daemon.body, &schema::daemon(), &site, None);
         if let (Some(listen), false) = (set.get("listen"), set.contains_key("password")) {
@@ -1120,7 +1436,11 @@ impl<'a> Checker<'a> {
         };
         let first = kind.segments[0].name.as_str();
         let what = role.as_str();
-        let written = kind_text(kind);
+        // An agent's kind is written as its call's callee (§9.1).
+        let written = match role {
+            DefKind::Agent => self.text(file, kind.span).to_owned(),
+            _ => kind_text(kind),
+        };
         let diag = match fault {
             KindFault::Reported => return None,
             KindFault::NoMain { install, kinds } => {
@@ -1137,7 +1457,7 @@ impl<'a> Checker<'a> {
                 } else {
                     let named: Vec<String> = kinds
                         .iter()
-                        .map(|k| format!("{what}({first}.{k})"))
+                        .map(|k| kind_written(role, first, Some(k)))
                         .collect();
                     diag.hint(format!("name one of its kinds: {}", named.join(", ")))
                 }
@@ -1146,24 +1466,26 @@ impl<'a> Checker<'a> {
                 kind.span,
                 format!("{written} is the main kind of plugin {first}"),
             )
-            .hint(format!("write {what}({first})")),
+            .hint(format!("write {}", kind_written(role, first, None))),
             KindFault::OtherRole => {
-                let other_what = if role == DefKind::Agent {
-                    "service"
+                let (other, verb) = if role == DefKind::Agent {
+                    (DefKind::Service, "declare")
                 } else {
-                    "agent"
+                    (DefKind::Agent, "make")
                 };
+                let other_kind = kind.segments.get(1).map(|k| k.name.as_str());
                 Diagnostic::error(
                     kind.span,
                     format!(
                         "{written} is {} kind, not {} kind",
-                        article(other_what),
+                        article(other.as_str()),
                         article(what)
                     ),
                 )
                 .hint(format!(
-                    "declare {} of it: {other_what}({written})",
-                    article(other_what)
+                    "{verb} {} of it: {}",
+                    article(other.as_str()),
+                    kind_written(other, first, other_kind)
                 ))
             }
             KindFault::Unknown { install, names } => {
@@ -1365,7 +1687,7 @@ impl<'a> Checker<'a> {
     /// §9.4, §13.8, §18.1: an agent whose `session` is `per_claim`, used by code a
     /// script's `main` or a slot of a service whose trigger claims nothing reaches,
     /// directly or through other procs. A name passed as a compiled-in kind's
-    /// `session_open` agent is no use (§7.5). Each is reported once, noting the script's
+    /// `session` agent is no use (§7.5). Each is reported once, noting the script's
     /// `main` first, then the first such service.
     pub(super) fn reach(&mut self) {
         let mut graph: HashMap<Owner, Vec<Node>> = HashMap::new();
@@ -1421,11 +1743,11 @@ impl<'a> Checker<'a> {
                             "agent \"{agent_name}\" is used by the script's main {}, and a script claims nothing",
                             self.at(file, decl.name.span)
                         ),
-                        match &per_claim.session_open {
-                            Some(open) => {
-                                format!("write session shared, or open a session with {open}")
+                        match &per_claim.session {
+                            Some(session) => {
+                                format!("write session=.shared, or make a session with {session}(…)")
                             }
-                            None => "write session shared".to_owned(),
+                            None => "write session=.shared".to_owned(),
                         },
                     ),
                     Claimless::Slot(slot) => (
@@ -1435,13 +1757,13 @@ impl<'a> Checker<'a> {
                             self.at(slot.file, slot.service.name.span),
                             slot.kind
                         ),
-                        "drop session per_claim, or use the agent only under a claiming trigger"
+                        "drop session=.per_claim, or use the agent only under a claiming trigger"
                             .to_owned(),
                     ),
                 };
                 let diag = Diagnostic::error(
                     per_claim.span,
-                    "session per_claim needs a trigger that claims work",
+                    "session=.per_claim needs a trigger that claims work",
                 )
                 .note(note)
                 .hint(hint);
@@ -1503,7 +1825,6 @@ impl<'a> Checker<'a> {
                     let site = BodySite {
                         what: format!("plugin {name}"),
                         span: Span::default(),
-                        other: None,
                     };
                     for diagnostic in check_file(file, schema, &site, self.opts.env) {
                         self.diags.push(FileDiagnostic {
@@ -1564,11 +1885,11 @@ pub(crate) enum KindFault {
     Unknown { install: String, names: Vec<String> },
 }
 
-/// Kind `kind` of an `agent(…)` (`role` [`DefKind::Agent`]) or `service(…)` in `file`: an
-/// agent kind of a `vendor` package or a service kind of a `core` one (§9.2, §13), by its
-/// canonical name whatever the file imports the package as, or a kind of a provider
-/// plugin the file imports (§16.3), with its schema. The checker reports a fault; the IR
-/// builder only runs on a program with none.
+/// Kind `kind` of a call that makes an agent (`role` [`DefKind::Agent`]) or a `service(…)` in
+/// `file`: an agent kind of an `agent` package or a service kind of a `service` one (§9.2,
+/// §13), by its canonical name whatever the file imports the package as, or a kind of a
+/// provider plugin the file imports (§16.3), with its schema. The checker reports a fault; the
+/// IR builder only runs on a program with none.
 pub(crate) fn find_kind(
     resolved: &Resolved<'_>,
     schemas: &dyn Schemas,
@@ -1630,11 +1951,11 @@ pub(crate) fn find_kind(
         kinds
             .keys()
             .map(|k| {
-                if Some(k.as_str()) == main {
-                    first.to_owned()
-                } else {
-                    format!("{first}.{k}")
-                }
+                kind_spelled(
+                    role,
+                    first,
+                    (Some(k.as_str()) != main).then_some(k.as_str()),
+                )
             })
             .collect()
     };
@@ -1690,5 +2011,121 @@ fn unknown_plugin_kind(
     match nearest(written, &spellings) {
         Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
         None => diag.hint(format!("write one of {}", schema::or_list(names))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each parameter of `sig` as `(name, type, named only, presence)`.
+    fn shown(sig: &Signature) -> Vec<(String, String, bool, Presence)> {
+        sig.params
+            .iter()
+            .map(|p| {
+                (
+                    p.name.clone(),
+                    p.ty.ty().to_string(),
+                    p.named_only,
+                    p.presence,
+                )
+            })
+            .collect()
+    }
+
+    fn builtin(kind: &str) -> FoundKind {
+        FoundKind {
+            kind: ir::Kind::Builtin(kind.to_owned()),
+            schema: KindSchema {
+                settings: schema::agent(kind).expect("a compiled-in agent kind"),
+                ..KindSchema::default()
+            },
+        }
+    }
+
+    #[test]
+    fn an_agents_arguments_are_its_kinds_settings_by_name() {
+        use Presence::{Default, Optional, Required};
+        let strings = "list[string]".to_owned();
+        let claude = agent_params(&builtin("claude"));
+        assert_eq!(
+            shown(&claude),
+            [
+                ("timeout", "duration".to_owned(), true, Default),
+                ("skills", strings.clone(), true, Default),
+                (
+                    "session",
+                    "enum { fresh, per_claim, shared }".to_owned(),
+                    true,
+                    Default
+                ),
+                ("model", "string".to_owned(), true, Optional),
+                ("effort", "claude.Effort".to_owned(), true, Optional),
+                (
+                    "permission_mode",
+                    "enum { accept_edits, auto, bypass_permissions, dont_ask, manual, plan }"
+                        .to_owned(),
+                    true,
+                    Optional
+                ),
+                ("tools", strings.clone(), true, Optional),
+                ("allow", strings.clone(), true, Optional),
+                ("deny", strings.clone(), true, Optional),
+            ]
+            .map(|(name, ty, named, presence)| (name.to_owned(), ty, named, presence)),
+            "claude.agent's arguments, in its schema's order"
+        );
+        let other = claude.other.expect("claude notes codex's parameters");
+        assert_eq!(other.callee, "codex.agent");
+        assert_eq!(
+            other.params,
+            ["timeout", "skills", "session", "model", "effort"]
+        );
+
+        let codex = agent_params(&builtin("codex"));
+        let effort = codex.params.iter().find(|p| p.name == "effort");
+        assert_eq!(
+            effort.map(|p| p.ty.ty().to_string()).as_deref(),
+            Some("codex.Effort"),
+            "codex's effort is its own enum"
+        );
+        assert_eq!(
+            codex.other.map(|o| o.callee).as_deref(),
+            Some("claude.agent")
+        );
+
+        // A plugin's worker kind: afkd's three settings, then its manifest's, a required one
+        // required; no effort enum of a compiled-in kind and no other kind to note.
+        let manifest = KindSchema {
+            settings: Schema::new(vec![
+                Key::new("tier", ValueType::words(&["small", "large"])),
+                Key::new("budget", ValueType::Int { min: 1, max: 100 }).required(),
+                Key::new("effort", ValueType::words(&["quick", "deep"])),
+            ]),
+            ..KindSchema::default()
+        };
+        let plugin = agent_params(&FoundKind {
+            kind: ir::Kind::Plugin {
+                install: "@test/scribe".to_owned(),
+                kind: "deep".to_owned(),
+            },
+            schema: schema::plugin_kind(&manifest, true),
+        });
+        assert_eq!(
+            shown(&plugin)[3..],
+            [
+                ("tier", "enum { small, large }", true, Optional),
+                ("budget", "int", true, Required),
+                ("effort", "enum { quick, deep }", true, Optional),
+            ]
+            .map(|(name, ty, named, presence)| (
+                name.to_owned(),
+                ty.to_owned(),
+                named,
+                presence
+            )),
+            "a plugin kind's arguments follow afkd's three"
+        );
+        assert!(plugin.other.is_none(), "a plugin kind has no other kind");
     }
 }

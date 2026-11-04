@@ -108,11 +108,11 @@ fn every_comment_in_every_v2_file_is_in_the_tree_once() {
         total += lexed.comments.len();
     }
 
-    // Not vacuous: the seeded config's walkthrough is 242 comment lines, all in the tree.
+    // Not vacuous: the seeded config's walkthrough is 240 comment lines, all in the tree.
     let seeded = fs::read_to_string(root.join("crates/app/assets/default-config.afkd")).unwrap();
-    assert_eq!(lex(&seeded).comments.len(), 242);
-    assert_eq!(comments(&holders(&parse(&seeded).file)).len(), 242);
-    assert!(total > 242, "{total} comments over {found:?}");
+    assert_eq!(lex(&seeded).comments.len(), 240);
+    assert_eq!(comments(&holders(&parse(&seeded).file)).len(), 240);
+    assert!(total > 240, "{total} comments over {found:?}");
 }
 
 #[test]
@@ -705,7 +705,10 @@ fn lits_in_item(item: &Item, out: &mut Vec<StrLit>) {
 fn lits_in_decl(decl: &Decl, out: &mut Vec<StrLit>) {
     match &decl.value {
         DeclValue::Const(value) => lits_in_expr(value, out),
-        DeclValue::Def(def) => def.body.iter().for_each(|b| lits_in_body(b, out)),
+        DeclValue::Def(def) => {
+            def.call.iter().for_each(|c| lits_in_expr(c, out));
+            def.body.iter().for_each(|b| lits_in_body(b, out));
+        }
         DeclValue::Proc(proc) => lits_in_block(&proc.body, out),
         DeclValue::Schema(decl) => decl
             .fields

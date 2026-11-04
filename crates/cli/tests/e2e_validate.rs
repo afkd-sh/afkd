@@ -239,14 +239,13 @@ fn validate_never_reads_top_afkd() {
 fn none_is_no_settings_word_and_password_nil_stays() {
     // lang-v2 §9.4, §10.1, §17.1: `nil` is the one spelling of an absent value, so a sandbox
     // with no network is `network off`, an agent that starts a new conversation every send
-    // is `session fresh`, and a written `none` for either is an error whose hint names the
-    // word to write. `password nil` stays valid.
+    // is `session=.fresh`, and a written `none` for either is an error whose hint names the
+    // word or member to write. `password nil` stays valid.
     let config = |network: &str, session: &str| {
         let jail = format!(
             "jail :: sandbox {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n"
         );
-        let cold =
-            format!("cold :: agent(claude) {{\n  model   \"opus\"\n  session {session}\n}}\n");
+        let cold = format!("cold :: claude.agent(model=\"opus\", session=.{session})\n");
         let notes = service(
             "notes",
             "manual",
@@ -266,9 +265,8 @@ fn none_is_no_settings_word_and_password_nil_stays() {
         "error: network has no value \"none\"",
         "hint: write network off",
         "note: network takes off, loopback or host",
-        "error: session has no value \"none\"",
-        "hint: write session fresh",
-        "note: session takes fresh, per_claim or shared",
+        "error: enum { fresh, per_claim, shared } has no member \"none\"",
+        "hint: its members are .fresh, .per_claim and .shared",
     ] {
         assert!(stderr.contains(line), "{line}:\n{stderr}");
     }
@@ -760,12 +758,12 @@ fn a_package_agents_unknown_model_warns_at_its_own_file() {
     let agents = read("agents/agents.afkd");
     let coder = agents
         .lines()
-        .position(|l| l.starts_with("coder :: agent("))
+        .position(|l| l.starts_with("coder :: claude.agent("))
         .expect("the tour declares `coder`");
     let offset = agents
         .lines()
         .skip(coder)
-        .position(|l| l.trim_start().starts_with("model "))
+        .position(|l| l.trim_start().starts_with("model="))
         .expect("`coder` sets a model");
     let line = coder + offset + 1;
     let mut lines: Vec<String> = agents.lines().map(str::to_owned).collect();

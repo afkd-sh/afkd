@@ -2,14 +2,14 @@
 // spec: 6.1, 9.3
 // An agent is called with its prompt: an arrow from a prompt to an agent or a session is
 // an error whose hint writes the call, one error a line.
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
-critic :: agent(claude) { model "opus" }
+critic :: claude.agent(model="opus")
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
     r := critic <- "Review it — 査読" // error: unexpected `<-` // hint: an agent is called with its prompt: critic("Review it — 査読")
-    chat := claude.session_open(critic)
+    chat := claude.session(critic)
     chat <- "x" // error: unexpected `<-` // hint: an agent is called with its prompt: chat("x")
     // error-next: unexpected `<-` // hint: an agent is called with its prompt: critic(…)
     long := critic <- ``

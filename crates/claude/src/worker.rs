@@ -3,6 +3,7 @@
 //! the terminal result envelope. The engine owns the deadline and kills this worker's
 //! tracked group on expiry. A live `claude` run is checked by hand, never in CI.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::sync::Arc;
@@ -268,10 +269,30 @@ impl DeclaresHostNeeds for ClaudeWorker {
     }
 }
 
+impl ClaudeWorker {
+    /// The configuration `task` runs with: its made agent's, validated now, when a local's
+    /// call made it as its code ran (lang-v2 §9.1), else the one validated for its agent
+    /// at construction, or none. A made agent's warnings were the load's to give.
+    fn config_for(&self, task: &WorkerTask) -> Result<Cow<'_, ClaudeAgentConfig>, WorkerError> {
+        if let Some(made) = &task.made {
+            return crate::settings::validate(made)
+                .map(|(config, _)| Cow::Owned(config))
+                .map_err(|err| {
+                    let name = &made.name;
+                    WorkerError::Prepare(format!("agent '{name}': {}: {}", err.key, err.problem))
+                });
+        }
+        Ok(self
+            .configs
+            .get(&task.agent_name)
+            .map_or_else(|| Cow::Owned(ClaudeAgentConfig::default()), Cow::Borrowed))
+    }
+}
+
 impl Worker for ClaudeWorker {
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
-        let default = ClaudeAgentConfig::default();
-        let cfg = self.configs.get(&task.agent_name).unwrap_or(&default);
+        let cfg = self.config_for(task)?;
+        let cfg = cfg.as_ref();
 
         // A `--plugin-dir` plugin loads nothing without its manifest, so write it into the
         // staged skills dir before the spawn, in afkd's own scratch. Best-effort: the agent
@@ -494,6 +515,65 @@ mod tests {
     use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
     use std::sync::Mutex;
     use std::sync::PoisonError;
+
+    /// Agent `pick::writer`, as a local's call made it when its code ran with `entries`.
+    fn made(entries: Vec<SettingsEntry>) -> Arc<afkd_lang::Agent> {
+        Arc::new(afkd_lang::Agent {
+            worker_kind: crate::WORKER_KIND.into(),
+            settings: SettingsTree::from_entries(entries),
+            ..afkd_engine::testutil::agent("pick::writer")
+        })
+    }
+
+    fn model(value: &str) -> SettingsEntry {
+        SettingsEntry {
+            key: "model".into(),
+            line: 4,
+            value: Some(SettingsValue::Scalar(value.into())),
+            block: None,
+        }
+    }
+
+    #[test]
+    fn a_made_agents_settings_win_over_the_ones_built_for_its_name() {
+        let opus = ClaudeAgentConfig {
+            model: Some("opus".into()),
+            ..ClaudeAgentConfig::default()
+        };
+        let configs = BTreeMap::from([("pick::writer".to_owned(), opus.clone())]);
+        let worker = ClaudeWorker::with_program("true", ChildProcessGroups::new(), configs);
+        let task = WorkerTask::new("pick::writer", crate::WORKER_KIND, "go", "/work");
+        // A declared agent reads the map; one it has not, no flags.
+        assert_eq!(*worker.config_for(&task).expect("a config"), opus);
+        let unknown = WorkerTask::new("ghost", crate::WORKER_KIND, "go", "/work");
+        assert_eq!(
+            *worker.config_for(&unknown).expect("a config"),
+            ClaudeAgentConfig::default()
+        );
+        // A made agent's model wins over the map's entry for the same name.
+        let made_task = WorkerTask {
+            made: Some(made(vec![model("claude-sonnet-5 — 日本 ✓")])),
+            ..task.clone()
+        };
+        let cfg = worker.config_for(&made_task).expect("a config");
+        assert_eq!(cfg.model.as_deref(), Some("claude-sonnet-5 — 日本 ✓"));
+        // A made agent its provider refuses is the task's fault, naming the agent.
+        let effort = SettingsEntry {
+            key: "effort".into(),
+            ..model("loud")
+        };
+        let bad = WorkerTask {
+            made: Some(made(vec![effort])),
+            ..task
+        };
+        let Err(WorkerError::Prepare(message)) = worker.config_for(&bad) else {
+            panic!("a made agent with a bad effort is refused");
+        };
+        assert!(
+            message.starts_with("agent 'pick::writer': effort: "),
+            "{message}"
+        );
+    }
 
     /// A confiner recording the **composed** policy it saw **and** returning a
     /// non-empty launch plan whose launcher script `touch`es a marker, then execs

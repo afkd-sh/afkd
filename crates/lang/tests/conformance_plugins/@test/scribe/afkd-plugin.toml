@@ -1,6 +1,6 @@
 # The made-up provider of workers only the conformance cases import as `@test/scribe`:
-# its main kind `scribe`, written `agent(scribe)`, whose reply declares `verdict`,
-# `score` and `tags`, and `deep`, written `agent(scribe.deep)`, whose reply declares
+# its main kind `scribe`, made by `scribe.agent(…)`, whose reply declares `verdict`,
+# `score` and `tags`, and `deep`, made by `scribe.deep_agent(…)`, whose reply declares
 # none, each with the agent and reply types of its own. It transcribes the Rust tests'
 # `support::TestSchemas`.
 name = "@test/scribe"

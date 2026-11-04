@@ -15,15 +15,18 @@
 //!    the flags.
 //! 3. **cold runs** — no setting, or a claimless `@{run:thread}` key, names no
 //!    conversation.
+//! 4. **made agents** — a task carrying an agent a local's call made as its code ran
+//!    (lang-v2 §9.1) launches with that agent's model, not the one built for its name.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use afkd_claude::session::session_id;
 use afkd_claude::{ClaudeAgentConfig, ClaudeWorker, WORKER_KIND};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerTask};
+use afkd_lang::{Agent, SettingsEntry, SettingsTree, SettingsValue};
 use afkd_system::ChildProcessGroups;
 
 /// The terminal `result` envelope a stub prints on a successful spawn — the same
@@ -272,4 +275,71 @@ exit 0"#,
     );
     // The mint is labelled with the key.
     assert_eq!(value_after(&lines[1], "-n"), Some("run1/session-1"));
+}
+
+#[test]
+fn a_made_agent_launches_with_its_own_model() {
+    // The worker was built with `pick::writer` at model `opus`, the agent the load knew;
+    // the code made it with `claude-sonnet-5` when it ran, which the task carries.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let body = format!(
+        r#"echo "$@" >> '{log}'
+printf '%s\n' '{SUCCESS_ENVELOPE}'"#,
+        log = log.display(),
+    );
+    let (_stub_dir, stub) = shell_stub(&body);
+    let configs = BTreeMap::from([(
+        "pick::writer".to_owned(),
+        ClaudeAgentConfig {
+            model: Some("opus".into()),
+            ..Default::default()
+        },
+    )]);
+    let worker = ClaudeWorker::with_program(
+        stub.to_string_lossy().into_owned(),
+        ChildProcessGroups::new(),
+        configs,
+    );
+    let made = Agent {
+        name: "pick::writer".into(),
+        namespace: "pick".into(),
+        line: 4,
+        file: dir.path().join("daemon.afkd"),
+        worker_kind: WORKER_KIND.into(),
+        timeout: Duration::from_secs(300),
+        skills: Vec::new(),
+        settings: SettingsTree::from_entries(vec![SettingsEntry {
+            key: "model".into(),
+            line: 4,
+            value: Some(SettingsValue::Scalar("claude-sonnet-5".into())),
+            block: None,
+        }]),
+        plugin_settings: Vec::new(),
+        reply: None,
+    };
+    let task = WorkerTask {
+        run_token: "run-made".into(),
+        ..WorkerTask::new(
+            "pick::writer",
+            WORKER_KIND,
+            "write one line — 一行 ✓",
+            dir.path(),
+        )
+    };
+    let made_task = WorkerTask {
+        made: Some(Arc::new(made)),
+        ..task.clone()
+    };
+    for task in [&made_task, &task] {
+        let outcome = run_until_finished(&worker, task);
+        assert!(
+            matches!(outcome, RunOutcome::Finished { .. }),
+            "{outcome:?}"
+        );
+    }
+    let lines = argv_lines(&log);
+    assert_eq!(lines.len(), 2, "one launch per task: {lines:?}");
+    assert_eq!(value_after(&lines[0], "--model"), Some("claude-sonnet-5"));
+    assert_eq!(value_after(&lines[1], "--model"), Some("opus"));
 }

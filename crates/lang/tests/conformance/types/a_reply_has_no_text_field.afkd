@@ -2,14 +2,14 @@
 // spec: 9.3
 // A reply's answer is its value; no reply of any kind has a `text`. The value of a typed
 // agent's reply is its type or nil, so it does not stand where the type is wanted.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 import "@test/scribe"
 
 Bad_File :: struct { path: string, reason: string }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
-writer :: agent(scribe) { model "scribe-2" }
+finder :: claude.agent[list[Bad_File]](model="sonnet")
+reviewer :: codex.agent(model="gpt-5.1-codex")
+writer :: scribe.agent(model="scribe-2")
 
 keep :: proc(files: list[Bad_File]) -> int {
   return len(files)
@@ -20,7 +20,7 @@ site :: service(manual) {
     r := finder("find them")
     s := reviewer("review it")
     w := writer("draft it")
-    // error-next: claude.Reply -> list[Bad_File] has no field "text" // hint: its fields are value, duration, error, cost, turns and session
+    // error-next: claude.Reply[list[Bad_File]] has no field "text" // hint: its fields are value, duration, error, cost, turns and session
     $ echo "#{r.text}"
     // error-next: codex.Reply has no field "text" // hint: its fields are value, duration, error, cost, turns and session
     $ echo "#{s.text}"

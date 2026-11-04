@@ -40,10 +40,10 @@ const PASSWORD: &str = "s3cret";
 /// the compared bytes carry the renderer's aligned label/target/detail columns — rows of
 /// unequal label width, one with a `→` target and two without — rather than one trivial line.
 const LUNCHBOX: &str = r#"import "core"; import "service:interval"
-poster :: agent(claude) {
-  model  "opus"
-  skills [ "telegram" ]
-}
+poster :: claude.agent(
+  model="opus",
+  skills=[ "telegram" ],
+)
 
 develop :: service(interval) {
   every 1h

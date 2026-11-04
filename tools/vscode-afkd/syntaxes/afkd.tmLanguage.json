@@ -233,12 +233,12 @@
 
     "kind-argument": {
       "comment": "The compiled-in kinds are listed so the app crate's vocabulary test holds them to the schema; any other dotted word in the parentheses is a plugin kind.",
-      "begin": "\\b(service|agent)\\s*(\\()",
+      "begin": "\\b(service)\\s*(\\()",
       "end": "\\)",
       "beginCaptures": { "1": { "name": "storage.type.afkd" } },
       "patterns": [
         {
-          "match": "\\b(interval|daily|hourly|monthly|fswatch|webhook|manual|claude|codex)\\b",
+          "match": "\\b(interval|daily|hourly|monthly|fswatch|webhook|manual)\\b",
           "name": "support.class.kind.afkd"
         },
         {
@@ -276,7 +276,7 @@
 
     "definition-kind": {
       "comment": "Painted by the word only, so a settings key or struct field spelled like a definition kind paints as one.",
-      "match": "\\b(agent|sandbox|queue|service|daemon)\\b",
+      "match": "\\b(sandbox|queue|service|daemon)\\b",
       "name": "storage.type.afkd"
     },
 

@@ -3,12 +3,12 @@
 // The §9.5 example over the tracker `@test/kanban`, with the settings and `on_run` its service
 // needs, and `fail` given a string, as §7.3 has it.
 import "core"
-import "vendor:claude"
+import "agent:claude"
 import "@test/kanban"
 
-coder :: agent(claude) {
-  model "opus"
-}
+coder :: claude.agent(
+  model="opus",
+)
 
 develop :: service(kanban) {
   board     "b"
@@ -16,12 +16,12 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
-    chat := claude.session_open(coder)                 // a new conversation
+    chat := claude.session(coder)                 // a new conversation
     _ = chat("read task.md and plan the change")
     _ = chat("now implement the plan")               // same conversation
     review(chat)
 
-    memory := claude.session_open(coder, card.key)     // resume the card's conversation across runs
+    memory := claude.session(coder, key=card.key)     // resume the card's conversation across runs
     _ = memory("the reviewer asked for changes, apply them")
 
     _ = coder("summarise the repo")                  // a call to the agent is unchanged

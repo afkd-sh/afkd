@@ -1,14 +1,15 @@
-//! The checker's half of an agent's reply type (lang-v2 §9.3): the `-> T` of
-//! `agent(kind) -> T` names JSON data, on a kind whose CLI takes a schema, and its shape
-//! is what the IR hands the engine to decode a reply with. The `-> T` of a written agent,
-//! session or reply type, `claude.Agent -> T`, is judged here too, and so are the type
+//! The checker's half of an agent's reply type (lang-v2 §9.3): the `[T]` of
+//! `claude.agent[T](…)` names JSON data, on a kind whose CLI takes a schema, and its shape
+//! is what the IR hands the engine to decode a reply with. The `[T]` of a written agent,
+//! session or reply type, `claude.Agent[T]`, is judged here too, and so are the type
 //! `json.decode(text, T)` reads its text as and the type of the value `json.encode(value)`
 //! writes (§14.10), whose shapes are a reply's.
 
 use super::{key, worker_types, Checker, PluginOf, Scope, VALUE};
-use crate::ast::{self, Arg, Definition, Expr, QName};
+use crate::ast::{self, AgentCallee, Arg, Definition, Expr, QName};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
+use crate::parser::reply_not_a_type;
 use crate::reply::{ReplyShape, ReplyStruct, Shape, ShapeField};
 use crate::resolve::TypeArg;
 use crate::types::{with_article as a, AgentKind, Type};
@@ -26,7 +27,7 @@ enum Misfit {
 }
 
 impl<'a> Checker<'a> {
-    /// The type the replies of agent definition `def` of `decl` have: its `-> T`, or
+    /// The type the replies of agent definition `def` of `decl` have: its `[T]`, or
     /// `string` without one (§9.3).
     pub(super) fn agent_reply_type(&self, decl: &'a ast::Decl, def: &Definition) -> Type {
         let Some(ret) = &def.ret else {
@@ -37,7 +38,7 @@ impl<'a> Checker<'a> {
             .map_or(Type::Unknown, |site| self.written_type(site.file, ret))
     }
 
-    /// Checks the `-> T` of agent definition `def` of `decl`, in `file` (§9.3), and keeps
+    /// Checks the `[T]` of agent definition `def` of `decl`, in `file` (§9.3), and keeps
     /// the shape of a reply that is not text for the IR, by the agent's name.
     pub(super) fn agent_reply(&mut self, file: FileId, decl: &'a ast::Decl, def: &Definition) {
         let Some(ret) = &def.ret else {
@@ -54,34 +55,82 @@ impl<'a> Checker<'a> {
         let Some(kind) = self.agent_kind(decl, def) else {
             return;
         };
-        if ty == Type::String || ty == Type::Unknown {
+        let callee = def.arg.as_ref().map_or(ret.span, |kind| kind.span);
+        self.reply_shape(file, ret.span, &ty, &kind, callee, decl.name.span);
+    }
+
+    /// The type local agent `name` replies with, made by `made` of kind `kind` in `file`
+    /// (§9.1, §9.3): its `[T]`, as the resolver read it, or `string` without one; checked
+    /// as a definition's, and its shape kept for the IR by the local's name. Brackets that
+    /// hold no type are reported, and the agent replies with a type already explained.
+    pub(super) fn made_reply(
+        &mut self,
+        file: FileId,
+        name: Span,
+        made: &AgentCallee<'_>,
+        kind: Option<&AgentKind>,
+    ) -> Type {
+        let Some(reply) = made.reply else {
+            return Type::String;
+        };
+        let resolved = self.resolved;
+        let Some(TypeArg::Type(ret)) = resolved.type_args.get(&(file, reply.span)) else {
+            if !matches!(reply.kind, ast::ExprKind::Error) {
+                let shown = self.text(file, made.callee);
+                self.push(file, reply_not_a_type(reply.span, shown));
+            }
+            return Type::Unknown;
+        };
+        let before = self.diags.len();
+        self.written_type_faults(file, ret);
+        self.reply_types(file, ret);
+        if self.diags.len() > before {
+            return Type::Unknown;
+        }
+        let ty = self.written_type(file, ret);
+        if let Some(kind) = kind {
+            self.reply_shape(file, ret.span, &ty, kind, made.callee, name);
+        }
+        ty
+    }
+
+    /// Judges `ty`, the reply type an agent of kind `kind` writes at `at` in `file` with
+    /// the callee at `callee` (§9.3): only a claude or codex agent declares one, and it is
+    /// JSON data, whose shape is kept for the IR under `name`, the agent's name.
+    fn reply_shape(
+        &mut self,
+        file: FileId,
+        at: Span,
+        ty: &Type,
+        kind: &AgentKind,
+        callee: Span,
+        name: Span,
+    ) {
+        if *ty == Type::String || *ty == Type::Unknown {
             return;
         }
         if matches!(kind, AgentKind::Plugin { .. }) {
             self.push(
                 file,
-                Diagnostic::error(
-                    ret.span,
-                    "only a claude or codex agent declares its reply type",
-                )
-                .note(
-                    "an agent of a plugin's worker kind replies with text, which reply.value holds",
-                )
-                .hint("drop the -> and its type"),
+                Diagnostic::error(at, "only a claude or codex agent declares its reply type")
+                    .note(
+                        "an agent of a plugin's worker kind replies with text, which reply.value holds",
+                    )
+                    .hint(format!("drop the brackets: {}(…)", self.text(file, callee))),
             );
             return;
         }
         let mut structs = Vec::new();
-        match self.shape(&ty, &mut structs) {
+        match self.shape(ty, &mut structs) {
             Ok(root) => {
                 let shape = ReplyShape {
                     shown: ty.to_string(),
                     root,
                     structs: structs.into_iter().map(|(_, s)| s).collect(),
                 };
-                self.agent_replies.insert((file, decl.name.span), shape);
+                self.agent_replies.insert((file, name), shape);
             }
-            Err(Misfit::Data(at)) => self.push(file, not_data(REPLY_LEAD, ret.span, at, &ty)),
+            Err(Misfit::Data(misfit)) => self.push(file, not_data(REPLY_LEAD, at, misfit, ty)),
             Err(Misfit::Unknown) => {}
         }
     }
@@ -214,7 +263,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Checks each `-> T` written in type `ty`, in `file` (§9.3): only a claude or codex
+    /// Checks each `[T]` written in type `ty`, in `file` (§9.3): only a claude or codex
     /// agent, session or reply type has a reply type, and it is JSON data.
     pub(super) fn reply_types(&mut self, file: FileId, ty: &ast::Type) {
         match &ty.kind {
@@ -271,7 +320,7 @@ impl<'a> Checker<'a> {
                 "an agent of a plugin's worker kind replies with text, which reply.value holds",
             );
         }
-        self.push(file, diag.hint("drop the -> and its type"));
+        self.push(file, diag.hint("drop the brackets and their type"));
     }
 
     /// The shape of reply type `ty`, each struct it names added to `structs` once, a

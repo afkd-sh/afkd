@@ -10,17 +10,13 @@
 // on exit 0 without failing the run when the command fails. It stops at 10m unless it
 // writes a `timeout`, as the suite here does.
 
+import "agent:claude"
 import "core"
 import "core:git"
 import "service:interval"
-import "vendor:claude"
 
 // The agent the service below calls. Minimal, so this file validates on its own.
-fixer :: agent(claude) {
-  timeout         30m
-  model           "sonnet"
-  permission_mode accept_edits
-}
+fixer :: claude.agent(timeout=30m, model="sonnet", permission_mode=.accept_edits)
 
 fix_flaky :: service(interval) {
   every 2h

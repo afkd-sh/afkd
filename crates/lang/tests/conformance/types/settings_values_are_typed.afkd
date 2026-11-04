@@ -1,15 +1,15 @@
 // case: fail
 // spec: 5.1
-import "core"; import "service:monthly"; import "vendor:claude"
+import "core"; import "service:monthly"; import "agent:claude"
 
 REPOS :: [ "blog", "api" ]
 
-reviewer :: agent(claude) {
-  effort high
-  skills [ ]
-  tools  [ "Bash", "Read" ]
-  deny   REPOS
-}
+reviewer :: claude.agent(
+  effort=.high,
+  skills=[ ],
+  tools=[ "Bash", "Read" ],
+  deny=REPOS,
+)
 
 nightly :: service(monthly) {
   day      [ 1, 15, last ]; at [ "02:30" ]

@@ -3,9 +3,9 @@
 // An agent or a session is called with one prompt, a string, passed by position: no
 // prompt, a second one, a named one or one of another type is an argument error naming
 // the callee as written.
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
-critic :: agent(claude) { model "opus" }
+critic :: claude.agent(model="opus")
 
 check :: proc(a: claude.Agent) {
   _ = a() // error: missing argument prompt of a
@@ -18,7 +18,7 @@ site :: service(manual) {
     _ = critic(prompt="x") // error: prompt is positional // hint: pass it without the name: "x"
     _ = critic(timeout=5m) // error: critic has no parameter "timeout" // hint: its parameters are prompt // error: missing argument prompt of critic
     _ = critic(3) // error: expected string, found int // note: parameter prompt of critic takes a string // hint: write "3"
-    chat := claude.session_open(critic)
+    chat := claude.session(critic)
     _ = chat(1, 2) // error: expected string, found int // note: parameter prompt of chat takes a string // hint: write "1" // error: chat takes 1 positional argument // hint: remove the extra argument
   }
 }

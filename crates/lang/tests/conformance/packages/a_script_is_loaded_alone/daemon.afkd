@@ -6,12 +6,12 @@
 // installed, nor the `shared/` package, touches it. It imports std packages, a vendor
 // kind and an installed plugin as usual.
 import "core:git"
-import "vendor:claude"
+import "agent:claude"
 import "@test/kanban"
 
-reviewer :: agent(claude) {
-  model "opus"
-}
+reviewer :: claude.agent(
+  model="opus",
+)
 
 main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }

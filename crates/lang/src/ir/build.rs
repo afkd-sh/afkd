@@ -11,9 +11,9 @@ use std::path::Path;
 use std::ptr;
 
 use super::{
-    Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, Origin,
-    ParallelBody, Param, Part, PluginConfig, Proc, Program, Queue, Sandbox, Service, Setting,
-    SettingValue, Settings, Stmt, StmtKind,
+    Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, MadeAgent, MadeArg,
+    Origin, ParallelBody, Param, Part, PluginConfig, Proc, Program, Queue, Sandbox, Service,
+    Setting, SettingValue, Settings, Stmt, StmtKind,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
@@ -70,6 +70,7 @@ pub fn build<'p>(
         agent_calls: &checked.agent_calls,
         float_sums: &checked.float_sums,
         agent_replies: &checked.agent_replies,
+        made_agents: &checked.made_agents,
         decode_shapes: &checked.decode_shapes,
         encode_shapes: &checked.encode_shapes,
         diags: Vec::new(),
@@ -110,6 +111,8 @@ struct Builder<'a> {
     float_sums: &'a HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
+    /// Each local a call makes an agent for, by its file and name, with the call's span.
+    made_agents: &'a HashMap<(FileId, Span), Span>,
     /// The shape of the type each `json.decode` call names, by the callee's file and span.
     decode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
     /// The shape of the value each `json.encode` call writes, by the callee's file and span.
@@ -248,6 +251,18 @@ const VALUE: Pos = Pos { nil_ok: false };
 /// errors, so this never reaches a program.
 fn poisoned() -> Value {
     Value::List(Vec::new())
+}
+
+/// `value`, an agent's setting folded at load, as a key of type `ty` takes it (§9.2): an
+/// enum member is its word, and a list of them a list of words.
+fn shaped(ty: &ValueType, value: Value) -> SettingValue {
+    match (ty, value) {
+        (ValueType::Enum(_), Value::Str(word)) => SettingValue::Word(word),
+        (ValueType::List(item), Value::List(items)) if matches!(**item, ValueType::Enum(_)) => {
+            SettingValue::List(items.into_iter().map(|v| shaped(item, v)).collect())
+        }
+        (_, value) => SettingValue::Value(value),
+    }
 }
 
 /// `value`, a local constant's (§4.4), with each local proc it holds by place named by
@@ -479,7 +494,10 @@ impl<'a> Builder<'a> {
                 let Some(FoundKind { kind, schema }) = self.kind(file, decl, def) else {
                     return;
                 };
-                let settings = self.settings(cx, body, &schema.settings);
+                let settings = match &def.call {
+                    Some(_) => self.agent_args(cx, def.args(), &schema.settings),
+                    None => self.settings(cx, body, &schema.settings),
+                };
                 let reply = self.agent_replies.get(&(file, decl.name.span)).cloned();
                 self.out.agents.push(Agent {
                     origin,
@@ -549,6 +567,32 @@ impl<'a> Builder<'a> {
             .flat_map(|body| &body.settings)
             .filter_map(|setting| self.setting(cx, setting, schema))
             .collect();
+        Settings { entries }
+    }
+
+    /// The settings the arguments `args` of the call that makes an agent give it (§9.2),
+    /// each folded at load and shaped by its key in `schema` as a body's value is: an enum
+    /// member is its word, and a list of them a list of words.
+    fn agent_args(&mut self, cx: &mut Cx<'_>, args: &[ast::Arg], schema: &Schema) -> Settings {
+        let mut entries = Vec::new();
+        for arg in args {
+            let Some(name) = &arg.name else {
+                self.fault(cx.file, arg.span, "an agent's settings are passed by name");
+                continue;
+            };
+            let line = self.line(cx.file, name.span);
+            let Some(key) = schema.key(&name.name) else {
+                let shown = &name.name;
+                self.fault(cx.file, name.span, format!("unknown setting \"{shown}\""));
+                continue;
+            };
+            let value = self.fold(cx, &arg.value);
+            entries.push(Setting {
+                key: name.name.clone(),
+                value: shaped(&key.ty, value),
+                line,
+            });
+        }
         Settings { entries }
     }
 
@@ -1025,6 +1069,85 @@ impl<'a> Builder<'a> {
         decls.iter().map(|decl| decl.name.span.start).collect()
     }
 
+    /// The call `value` that makes local agent `name` (§9.1): its agent, under a hidden
+    /// identity numbered as a local definition's is (§4.4), with the arguments known at
+    /// load as its settings, kept for the router to build its kind's worker by. A
+    /// definition when every argument is known at load; else the call, which sets the
+    /// others over that agent each time it runs.
+    fn made_agent(&mut self, cx: &mut Cx<'_>, name: &ast::Ident, value: &ast::Expr) -> Expr {
+        let file = cx.file;
+        let made = ast::agent_callee(value.unparen());
+        let found = made.as_ref().and_then(|made| {
+            find_kind(
+                self.resolved,
+                self.opts.schemas,
+                file,
+                DefKind::Agent,
+                &made.kind_name(),
+            )
+            .ok()
+        });
+        let (Some(made), Some(FoundKind { kind, schema })) = (made, found) else {
+            self.fault(file, name.span, "agent has no kind afkd knows");
+            return Expr::Value(Value::Nil);
+        };
+        let base = format!("{}::{}", cx.parent, name.name);
+        let mut identity = base.clone();
+        let mut n = 1;
+        while self.taken.contains(&identity) {
+            n += 1;
+            identity = format!("{base}#{n}");
+        }
+        self.taken.insert(identity.clone());
+        let mut entries = Vec::new();
+        let mut args = Vec::new();
+        for arg in made.args {
+            let Some(key_name) = &arg.name else {
+                self.fault(file, arg.span, "an agent's settings are passed by name");
+                continue;
+            };
+            let line = self.line(file, key_name.span);
+            let Some(key) = schema.settings.key(&key_name.name) else {
+                let shown = &key_name.name;
+                self.fault(file, key_name.span, format!("unknown setting \"{shown}\""));
+                continue;
+            };
+            match self.expr(cx, &arg.value, VALUE) {
+                Expr::Value(value) => entries.push(Setting {
+                    key: key_name.name.clone(),
+                    value: shaped(&key.ty, value),
+                    line,
+                }),
+                value => args.push(MadeArg {
+                    key: key_name.name.clone(),
+                    line,
+                    value,
+                    word: matches!(key.ty, ValueType::Enum(_)),
+                }),
+            }
+        }
+        let agent = Agent {
+            origin: Origin {
+                identity: identity.clone(),
+                package: cx.pkg.to_owned(),
+                file: cx.path.to_path_buf(),
+                line: self.line(file, name.span),
+            },
+            kind,
+            settings: Settings { entries },
+            reply: self.agent_replies.get(&(file, name.span)).cloned(),
+        };
+        self.out.agents.push(agent.clone());
+        if args.is_empty() {
+            Expr::Def(DefRef {
+                kind: DefKind::Agent,
+                identity,
+            })
+        } else {
+            Expr::Agent(Box::new(MadeAgent { base: agent, args }))
+        }
+    }
+
     /// The hidden identity of local definition `decl`, when it is hoisted where `cx` is.
     fn hoisted(&self, cx: &Cx<'_>, decl: &ast::Decl) -> Option<&str> {
         self.hoisted.get(cx.file, decl.name.span.start)
@@ -1034,7 +1157,11 @@ impl<'a> Builder<'a> {
     fn stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::Stmt) -> Option<Stmt> {
         let kind = match &stmt.kind {
             ast::StmtKind::Let { name, value, .. } => {
-                let value = self.expr(cx, value, VALUE);
+                let value = if self.made_agents.contains_key(&(cx.file, name.span)) {
+                    self.made_agent(cx, name, value)
+                } else {
+                    self.expr(cx, value, VALUE)
+                };
                 cx.locals.push(name.name.clone());
                 StmtKind::Let {
                     name: name.name.clone(),
@@ -1343,6 +1470,12 @@ impl<'a> Builder<'a> {
                     }
                 }
                 Some(Target::Decl { .. } | Target::Prelude(_)) => (self.expr(cx, root, VALUE), 0),
+                Some(Target::Std(ns)) if members.len() > 1 => {
+                    match consts::std_enum_member(ns, first, members[1].0).map(Expr::Value) {
+                        Some(member) => (member, 2),
+                        None => (self.not_a_value(file, span), members.len()),
+                    }
+                }
                 _ => (self.not_a_value(file, span), members.len()),
             },
             _ => (self.expr(cx, root, VALUE), 0),
@@ -1671,10 +1804,10 @@ mod tests {
         // The checker marks each call of an agent or a session; the builder lowers exactly
         // those to a send, and a proc's call or a call through a proc value beside them
         // stays a call.
-        let src = r##"import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+        let src = r##"import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: agent(claude) { model "opus" }
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
+coder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Crew :: struct { critic: claude.Agent }
 
@@ -1691,7 +1824,7 @@ label :: proc(n: string) -> string {
 site :: service(manual) {
   on_run proc(run: core.Run) {
     n := coder("count ✓").value ?? ""
-    local :: agent(claude) { model "haiku" }
+    local :: claude.agent(model="haiku")
     l := local(`
       Read the plan.
       `
@@ -1703,7 +1836,7 @@ site :: service(manual) {
     }
     crew := Crew{ critic: coder }
     c := crew.critic("from a field")
-    chat := claude.session_open(coder)
+    chat := claude.session(coder)
     said := ask(coder, chat)
     show := label
     $ echo "#{show(n)} #{l.value ?? ""} #{h.value ?? ""} #{c.value ?? ""} #{said}"

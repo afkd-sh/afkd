@@ -612,11 +612,11 @@ fn doctor_prints_config_warnings_before_the_host_section() {
     // so this spawns `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the
     // child inherits the empty PATH (the shell is found by its absolute path, not PATH).
     let home = home_with_config(
-        r#"import "core"; import "service:interval"; import "vendor:claude"
+        r#"import "core"; import "service:interval"; import "agent:claude"
 
-bot :: agent(claude) {
-  model "gpt-5"
-}
+bot :: claude.agent(
+  model="gpt-5",
+)
 
 s :: service(interval) {
   every 1s
@@ -933,11 +933,9 @@ fn skills_config(root: &Path, skills: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        r#"import "core"; import "service:interval"; import "vendor:claude"
+        r#"import "core"; import "service:interval"; import "agent:claude"
 
-bot :: agent(claude) {{
-  skills [ {skills} ]
-}}
+bot :: claude.agent(skills=[ {skills} ])
 
 discuss :: service(interval) {{
   every    1s
@@ -1019,7 +1017,7 @@ fn validate_warns_only_on_a_skill_nothing_supplies() {
     let warning = |name: &str| {
         format!("warning: skill \"{name}\" is not bundled or provided by an installed plugin")
     };
-    let typo = format!("daemon.afkd:4:12: {}", warning("telegram/commenting"));
+    let typo = format!("daemon.afkd:3:30: {}", warning("telegram/commenting"));
     for (skills, plugin, expected) in [
         (&["telegram/commenting"][..], false, Some(typo.clone())),
         (&["telegram", "@local/inbox/triage"], true, None),

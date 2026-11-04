@@ -74,7 +74,7 @@ qualified :: service(kanban.card) { // error: kanban.card is the main kind of pl
   }
 }
 
-worker :: service(kanban.fast) { // error: kanban.fast is an agent kind, not a service kind // hint: declare an agent of it: agent(kanban.fast)
+worker :: service(kanban.fast) { // error: kanban.fast is an agent kind, not a service kind // hint: make an agent of it: kanban.fast_agent(…)
   on_run proc(run: core.Run) {
     $ make
   }

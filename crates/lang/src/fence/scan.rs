@@ -245,7 +245,7 @@ pub fn frame_definitions(block: &str) -> String {
                     && !is_reserved_word(name)
                     && stdlib::lookup(None, name).is_none() =>
             {
-                (name, format!("{name} :: agent(claude) {{ }}\n"))
+                (name, format!("{name} :: claude.agent()\n"))
             }
             _ => continue,
         };

@@ -1,0 +1,27 @@
+// case: fail
+// spec: 5.1, 9.3
+// A reply type after an arrow is an error from the arrow to the type's end, whose hint
+// writes the brackets: the name and the reply type as written, an optional one included.
+// It still reads as the brackets would, so the uses report nothing more.
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+
+Bad_File :: struct { path: string, reason: string }
+
+finder :: claude.agent[list[Bad_File]](model="sonnet")
+count :: codex.agent[int](model="gpt-5.1-codex")
+
+files :: proc(a: claude.Agent -> list[Bad_File]) -> int { // error: a reply type is written in brackets // hint: write claude.Agent[list[Bad_File]]
+  return len(a("find every invalid file — 日本 ✓").value ?? [])
+}
+
+tally :: proc() -> codex.Session -> int? { // error: a reply type is written in brackets // hint: write codex.Session[int?]
+  return codex.session(count)
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    first := files(finder)
+    again := tally()
+    $ echo "#{first} #{again("count" ).value ?? 0}"
+  }
+}

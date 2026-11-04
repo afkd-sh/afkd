@@ -1,8 +1,8 @@
-import "core"; import "service:daily"; import "vendor:claude"
+import "core"; import "service:daily"; import "agent:claude"
 
 likes :: proc() {
   max_tries :: 3 // error: constant "max_tries" is not UPPER_SNAKE // hint: rename it to "MAX_TRIES"
-  Critic :: agent(claude) { modle "opus" } // error: unknown setting "modle" for agent(claude) // hint: did you mean "model"? // error: agent "Critic" is not lower_snake // hint: rename it to "critic"
+  Critic :: claude.agent(modle="opus") // error: claude.agent has no parameter "modle" // hint: did you mean "model"? // error: agent "Critic" is not lower_snake // hint: rename it to "critic"
   A :: B // error: constant cycle: A -> B -> A // hint: a constant cannot depend on itself
   B :: A
   CALLED :: len("x") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
@@ -26,9 +26,9 @@ likes :: proc() {
 nightly :: service(daily) {
   at [ "09:00" ]
   on_run proc(run: core.Run) {
-    groomer :: agent(claude) {
-      session per_claim // error: session per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (apps/likes.afkd:26), and service(daily) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
-    }
+    groomer :: claude.agent(
+      session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (apps/likes.afkd:26), and service(daily) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
+    )
     groomer("groom") // warning: the claude.Reply that groomer(…) returns is never used // hint: check it, as in r := groomer(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = groomer(…)
   }
 }

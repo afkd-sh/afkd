@@ -111,6 +111,9 @@ impl<'t> Tree<'t> {
         match value {
             DeclValue::Const(value) => self.expr(value),
             DeclValue::Def(def) => {
+                if let Some(call) = &mut def.call {
+                    self.expr(call);
+                }
                 if let Some(body) = &mut def.body {
                     self.body(body);
                 }

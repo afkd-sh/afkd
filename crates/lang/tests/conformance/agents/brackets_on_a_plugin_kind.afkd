@@ -1,0 +1,8 @@
+// case: fail
+// spec: 9.3, 16.3
+// Only a claude or codex agent declares its reply type: brackets on a plugin's kind are an
+// error whose hint writes the call without them.
+import "@test/scribe"
+
+writer :: scribe.agent[list[string]](model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text, which reply.value holds // hint: drop the brackets: scribe.agent(…)
+thinker :: scribe.deep_agent[int](tier=.large) // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text, which reply.value holds // hint: drop the brackets: scribe.deep_agent(…)

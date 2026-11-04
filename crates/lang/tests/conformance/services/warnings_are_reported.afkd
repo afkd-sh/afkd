@@ -1,6 +1,6 @@
 // case: fail
 // spec: 18.3, 9.6, 10.1, 12.5, 13.4
-import "core"; import "core:env"; import "service:interval"; import "service:monthly"; import "service:manual"; import "service:webhook"; import "vendor:claude"
+import "core"; import "core:env"; import "service:interval"; import "service:monthly"; import "service:manual"; import "service:webhook"; import "agent:claude"
 
 import "@test/kanban"
 
@@ -90,9 +90,9 @@ inside :: service(manual) {
   }
 }
 
-reviewer :: agent(claude) {
-  skills [ "@test/kanban/kanban", "house-style" ] // warning: skill "house-style" is not bundled or provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
-}
+reviewer :: claude.agent(
+  skills=[ "@test/kanban/kanban", "house-style" ], // warning: skill "house-style" is not bundled or provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+)
 
 tidy :: proc(run: core.Run) {
   sh("git fetch origin master") // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.fetch // hint: call git.fetch(…), which needs no shell

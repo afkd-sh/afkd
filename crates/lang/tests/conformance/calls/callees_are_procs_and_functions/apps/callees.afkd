@@ -1,7 +1,7 @@
-import "core:fs"; import "core:git"; import "vendor:claude"
+import "core:fs"; import "core:git"; import "agent:claude"
 
 LIMIT :: 3
-critic :: agent(claude) { model "opus" }
+critic :: claude.agent(model="opus")
 heavy :: queue { capacity 1 }
 
 calls :: proc() {

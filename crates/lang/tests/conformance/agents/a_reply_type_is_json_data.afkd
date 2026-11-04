@@ -3,19 +3,19 @@
 // A reply's type is JSON data. A duration, a std value, an agent, or a struct with a
 // field of none of the JSON types is refused at the type, naming where it sits. A plugin
 // worker kind's agent replies with text and declares no other type.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 import "@test/scribe"
 
 Bad_File :: struct { path: string, when: duration }
 Tree :: struct { name: string, kids: list[Tree], run: core.Run? }
 
-waits :: agent(claude) -> duration // error: a reply is JSON data, not a duration // hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
-boxed :: agent(codex) -> core.Sandbox // error: a reply is JSON data, not a core.Sandbox
-nested :: agent(claude) -> list[claude.Agent] // error: a reply is JSON data, not a list[claude.Agent]
-files :: agent(claude) -> list[Bad_File] // error: a reply is JSON data, and Bad_File.when is a duration
-forest :: agent(codex) -> map[Tree?] // error: a reply is JSON data, and Tree.run is a core.Run?
-writer :: agent(scribe) -> list[string] { model "scribe-2" } // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text, which reply.value holds // hint: drop the -> and its type
-thinker :: agent(scribe.deep) -> string { tier large }
+waits :: claude.agent[duration]() // error: a reply is JSON data, not a duration // hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+boxed :: codex.agent[core.Sandbox]() // error: a reply is JSON data, not a core.Sandbox
+nested :: claude.agent[list[claude.Agent]]() // error: a reply is JSON data, not a list[claude.Agent]
+files :: claude.agent[list[Bad_File]]() // error: a reply is JSON data, and Bad_File.when is a duration
+forest :: codex.agent[map[Tree?]]() // error: a reply is JSON data, and Tree.run is a core.Run?
+writer :: scribe.agent[list[string]](model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text, which reply.value holds // hint: drop the brackets: scribe.agent(…)
+thinker :: scribe.deep_agent[string](tier=.large)
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

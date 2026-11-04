@@ -81,6 +81,9 @@ fn decl(decl: &mut Decl) {
             if let Some(b) = &mut def.body {
                 body(b);
             }
+            if let Some(call) = &mut def.call {
+                expr(call);
+            }
         }
         DeclValue::Proc(proc) => {
             clear(&mut proc.span);

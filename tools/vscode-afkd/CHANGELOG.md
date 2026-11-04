@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- `agent` is no word of the language any more: a call makes an agent, `claude.agent(…)`, so
+  `agent` paints as any name and only `service(…)` holds a kind in its parentheses.
+
 ## 0.3.0
 
 - `<-` is no operator of the language any more: an agent is called with its prompt,

@@ -1,8 +1,8 @@
 // case: fail
 // spec: 5.10
-import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "service:manual"; import "vendor:claude"
+import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "service:manual"; import "agent:claude"
 
-builder :: agent(claude) { model "opus" }
+builder :: claude.agent(model="opus")
 
 code :: proc() -> int {
   return sh("make") // error: expected int, found core.Process_Result // note: code returns int (daemon.afkd:7)

@@ -3,12 +3,12 @@
 // A reply's value narrows on its own nil check, as a local does: inside
 // `if r.value != nil`, in the `else` of `== nil`, after `if r.value == nil { return }`,
 // and along `&&`. A `??` gives a fallback, and a copy into a local narrows as any local.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 Bad_File :: struct { path: string, reason: string, lines: map[int] }
 
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
-worst :: agent(codex) -> Bad_File { model "gpt-5.1-codex" }
+finder :: claude.agent[list[Bad_File]](model="sonnet")
+worst :: codex.agent[Bad_File](model="gpt-5.1-codex")
 
 count :: proc(files: list[Bad_File]) -> int {
   return len(files)

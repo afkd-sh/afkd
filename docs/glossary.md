@@ -28,7 +28,7 @@ names the words a term replaced: they do not appear in new text or new code.
 | **scope**, **withable** | What `with` enters for one block (a worktree, a sandbox, an env overlay), and a call that returns one: `git.worktree(...)`, `sandbox(...)`, `env.vars(...)`. | the `in_*` steps |
 | **lane**, **capacity** | A queue, and how many runs it admits at once. | parallelism, width, "slots" for a lane's size |
 | **claim** | A tracker trigger taking one card, issue or merge request, handed to the kind's slots as a parameter. Also the verb: afkd *claims* an item. | thread |
-| **agent** | A named, pre-tuned AI worker with a deadline: `builder :: agent(claude) { … }`, its kind in the header (imported, `import "vendor:claude"`) and every setting flat in the block. Its type is its kind's, `claude.Agent`. | — |
+| **agent** | A named, pre-tuned AI worker with a deadline, made by a call: `builder :: claude.agent(…)`, its kind the call's package (imported, `import "agent:claude"`) and every setting a named argument. Its type is its kind's, `claude.Agent`. | — |
 | **agent call** | Running an agent once with a prompt, its one argument: `builder("…")`. | send, `<-`, `run_agent` |
 | **name** | A definition's identity. **Case-sensitive**: a reference matches the declared spelling exactly, and two names in one scope that differ only in case are an error. Every declared name is written in its case — `Ada_Case` types, `UPPER_SNAKE` constants, `lower_snake` everything else. Its identity is `pkg.name`, or plain `name` in `package main`, and that one spelling is also its run directory and worktree branch segment. | `ns::name` |
 | **seam** | An internal architectural boundary the core defines and vendors or front-ends plug into: the `Worker` trait, `Reporter`, `ServiceControl`, `LogSink`, `WallClock`/`FsWatch`. | — |
@@ -52,5 +52,5 @@ drift, and are kept:
   task, or "this task's scope" in prose about a change.
 - **worker** — the code seam that turns an agent and a prompt into a real
   subprocess: the `Worker` trait, `WorkerTask`, `worker_kind`. The config spells the
-  kind in the agent's header instead, `agent(claude)`, so a reader of a config never
-  meets the word.
+  kind in the call that makes the agent instead, `claude.agent(…)`, so a reader of a config
+  never meets the word.

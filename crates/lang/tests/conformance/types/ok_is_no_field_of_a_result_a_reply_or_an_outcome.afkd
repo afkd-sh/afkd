@@ -3,12 +3,12 @@
 // A process result, a reply and an outcome have no `ok`: a failure is the value's
 // `error`, nil when it worked. Reading `ok` is an error whose hint writes the test, the
 // value's own text in it, and a manifest can never give a reply one.
-import "core"; import "core:git"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "core:git"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
 
-writer :: agent(claude) { }
-reviewer :: agent(codex) { }
+writer :: claude.agent()
+reviewer :: codex.agent()
 
 built :: proc() -> bool {
   r := sh("cargo build — 日本")

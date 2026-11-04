@@ -1,0 +1,20 @@
+// case: fail
+// spec: 9.2, 16.3, 3.4
+// The call names the agent's kind: one its file does not import, a plugin that marks no
+// main kind, a kind the plugin has not, a kind that is a service's and a main kind spelt
+// out are each an error whose hint writes what to write, whether the call makes a constant or
+// a local.
+import "@test/kanban"
+import "@test/plain"
+import "@test/scribe"
+
+unimported :: claude.agent(model="opus") // error: agent kind claude is not imported in this file // hint: add import "agent:claude" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+nomain :: plain.agent() // error: plugin plain marks no main agent kind // note: @test/plain provides no agent kinds // hint: import a plugin that provides an agent kind
+misspelt :: kanban.fsat_agent() // error: unknown agent kind "kanban.fsat_agent" // hint: did you mean "kanban.fast_agent"?
+trigger :: kanban.pr_agent() // error: kanban.pr_agent is a service kind, not an agent kind // hint: declare a service of it: service(kanban.pr)
+spelt :: scribe.scribe_agent() // error: scribe.scribe_agent is the main kind of plugin scribe // hint: write scribe.agent(…)
+
+pick :: proc(model: string) -> string {
+  writer := codex.agent(model=model) // error: agent kind codex is not imported in this file // hint: add import "agent:codex" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  return writer("write one line").value ?? ""
+}

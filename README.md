@@ -29,9 +29,9 @@ step by step, and the agent says who does the thinking. A running daemon holds
 every service the config declares, schedules them, and runs each one on its own
 trigger; a **run** is one execution, from the first step to the last.
 
-The language names no vendor. `service`, `agent`, `sandbox`, `queue` and the `$`
-line are the vocabulary — a model, a forge and a secret are all settings, not
-keywords, so the same proc reads the same whichever worker executes it.
+The language names no vendor. `service`, `sandbox`, `queue`, an agent made by a
+call and the `$` line are the vocabulary — a model, a forge and a secret are all
+settings, not keywords, so the same proc reads the same whichever worker executes it.
 [`docs/concepts.md`](docs/concepts.md) explains the pieces; the
 [language guide](docs/language/guide.md) teaches the language and the
 [language reference](docs/language/reference.md) specifies it;
@@ -59,20 +59,18 @@ whose `daemon.afkd` is a whole config you can run as it stands.
 
 ## What a config looks like
 
-An agent definition, a proc that calls it, and a service that calls the proc. Every
+An agent made by a call, a proc that calls it, and a service that calls the proc. Every
 Monday at 06:00 the service hands a fresh worktree to an agent that bumps each
 dependency — reading its migration guide and migrating the code — then re-runs the
 tests and opens a pull request once they pass; a week with nothing to bump ends quietly:
 
 ```conf
+import "agent:claude"
 import "core"
 import "core:git"
 import "service:daily"
-import "vendor:claude"
 
-upgrader :: agent(claude) {
-  permission_mode auto
-}
+upgrader :: claude.agent(permission_mode=.auto)
 
 bump :: proc() {
   with git.worktree("origin/main") {

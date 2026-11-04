@@ -1,8 +1,8 @@
 // case: check
 // spec: 3.4, 9.3
-import "vendor:claude"; import "vendor:codex"
-builder :: agent(claude) { model "opus" }
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
+import "agent:claude"; import "agent:codex"
+builder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 draft :: proc(task: string) -> claude.Reply {
   return builder(task)

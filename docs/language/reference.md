@@ -44,7 +44,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 5. [Declarations and constants](#5-declarations-and-constants): [declarations](#51-declarations), [constants](#52-constants), [settings bodies](#53-settings-bodies), [schemas](#54-schemas), [schema instances](#55-schema-instances), [local definitions](#56-local-definitions)
 6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing)
-7. [Agents and replies](#7-agents-and-replies): [declaring an agent](#71-declaring-an-agent), [agent settings](#72-agent-settings), [calling an agent](#73-calling-an-agent), [replies](#74-replies), [sessions](#75-sessions)
+7. [Agents and replies](#7-agents-and-replies): [making an agent](#71-making-an-agent), [agent settings](#72-agent-settings), [calling an agent](#73-calling-an-agent), [replies](#74-replies), [sessions](#75-sessions)
 8. [Sandboxes](#8-sandboxes): [declaring a sandbox](#81-declaring-a-sandbox), [applying a sandbox](#82-applying-a-sandbox)
 9. [Queues](#9-queues): [declaring a queue](#91-declaring-a-queue), [joining a queue](#92-joining-a-queue), [capacity at run time](#93-capacity-at-run-time), [a block on a lane](#94-a-block-on-a-lane)
 10. [Services](#10-services): [declaring a service](#101-declaring-a-service), [service settings](#102-service-settings), [slots](#103-slots), [lifecycle](#104-lifecycle), [kept runs](#105-kept-runs), [instances](#106-instances), [`self` and service values](#107-self-and-service-values)
@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [trigger packages](#1420-trigger-packages), [vendor packages](#1421-vendor-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [trigger packages](#1420-trigger-packages), [agent packages](#1421-agent-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -150,7 +150,7 @@ nightly :: service(daily) {
 - A setting whose list value ends in `,` continues on the next line. Blank lines and comment lines in between are skipped, and the next item either ends the value or carries it on with another `,`.
 - `\` continues a line only on a `$` line, where it belongs to the shell (§4.10).
 
-`agent(claude) { model "opus"; effort high }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
+`jail :: sandbox { network off; read_only [ "/srv" ] }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
 
 ```afkd
 import "core"
@@ -258,14 +258,14 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | Group | Words |
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
-| Definition kinds | `agent` `sandbox` `queue` `service` |
+| Definition kinds | `sandbox` `queue` `service` |
 | Prelude | `sh` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
 
 `sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12).
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
-- Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` and `str`, the vendor packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` and `str`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -465,7 +465,7 @@ The language is statically typed: every expression's type is known at load, befo
 | `T?` | a `T` or `nil` | `string?`, `nil` | §2.6 |
 | proc types | a proc of the signature | `proc(dir: string) -> bool` | §2.7 |
 | `core` types | the runtime's values | `core.Run`, `core.Process_Result` | §2.8 |
-| agent types | an agent of one kind, and its reply | `claude.Agent`, `claude.Reply`, `claude.Agent -> list[Bad_File]` | §2.8 |
+| agent types | an agent of one kind, and its reply | `claude.Agent`, `claude.Reply`, `claude.Agent[list[Bad_File]]` | §2.8 |
 | error types | why a call failed | `fs.Error`, `kanban.Error` | §2.9 |
 | handle types | items a plugin hands over | `kanban.Card` | §2.10 |
 | schema types | settings types a config declares | `Target`, and its instances | §5.4 |
@@ -474,16 +474,16 @@ The language is statically typed: every expression's type is known at load, befo
 type           = base [ '?' ]
 base           = 'int' | 'float' | 'bool' | 'string' | 'duration'
                | 'list' '[' type ']' | 'map' '[' type ']'
-               | qualified_name [ '->' type ]        (§2.8)
+               | qualified_name [ '[' type ']' ]     (§2.8)
                | proc_type                          (§2.7)
                | '(' type ')'
 qualified_name = identifier [ '.' identifier ]
 ```
 
-- Only the primitives, `list` and `map` are global. Every other type lives in a namespace: the runtime's in `core`, an agent kind's in its `vendor` package (`claude.Reply`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums and schemas in the package that declares them, read from another package as `shared.Repo`.
-- A std or vendor type is written under the name the file imports its package as, so a file that writes `core.Run` imports `"core"`.
+- Only the primitives, `list` and `map` are global. Every other type lives in a namespace: the runtime's in `core`, an agent kind's in its `agent` package (`claude.Reply`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums and schemas in the package that declares them, read from another package as `shared.Repo`.
+- A std type is written under the name the file imports its package as, so a file that writes `core.Run` imports `"core"`.
 - There is no subtyping between any two types, and nothing converts implicitly.
-- A claude or codex agent, session or reply type names its reply's type after an arrow, `claude.Agent -> list[Bad_File]` (§2.8). A `?` after it is the reply type's, so an optional one is written `(claude.Agent -> list[Bad_File])?`.
+- A claude or codex agent, session or reply type names its reply's type in brackets, `claude.Agent[list[Bad_File]]` (§2.8), as a list names its item's. A `?` inside the brackets is the reply type's, `claude.Agent[Report?]`, and one after them makes the agent optional, `claude.Agent[list[Bad_File]]?`.
 - A type is written as a parameter's, a return's, a field's or a local's type, and as the one argument that takes a type, `json.decode`'s second: `json.decode(text, list[Row])` (§3.7, §14.10).
 
 **Errors**
@@ -568,7 +568,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `string` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
-- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`. A setting writes the bare word, `effort high`, because a setting's value is never a variable; a member of a config's own enum is a bare word in a schema instance's settings too (§5.5).
+- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.high` (§7.2). A setting in a body writes the bare word, `keep_runs on_fail`, because a setting's value is never a variable; a member of a config's own enum is a bare word in a schema instance's settings too (§5.5).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
 ```afkd
@@ -611,7 +611,7 @@ release :: service(kanban) {
 
 - `an enum declares at least one member`. Hint: ``write its members: `Name :: enum { a, b }` ``.
 - `member "<member>" is declared twice`, with a note at the first. Hint: `delete one`.
-- `cannot tell which enum .<member> belongs to`. Hint: `write it in full: Target.staging`, or, when several enums have the member, `write it in full, as in Http.get or Method.get`.
+- `cannot tell which enum .<member> belongs to`. Hint: `write it in full: Target.staging`, or, when several enums have the member, `write it in full, as in Http.get or Method.get`. For a local, `t := .staging`, the hint writes the local with its type: `write t: Target = .staging`, or `write it with its enum, as in y: Http = .get or y: Method = .get`. An agent package's `Effort` counts among the enums, so `effort := .high` is `write effort: claude.Effort = .high`.
 - `<Enum> has no member "<member>"`. Hint: `did you mean Target.staging?`, or `its members are Target.staging and Target.production`, for a member written in full; for a bare `.member` they are `did you mean .staging?` and `its members are .staging and .production`.
 - `expected Target, found string`, for a string where the enum goes. Hint: `write .staging`.
 - `expected string, found Target`. Hint: `interpolate it: "#{t}"`.
@@ -619,7 +619,7 @@ release :: service(kanban) {
 - `cannot order Target`. Hint: `enum values are not ordered: compare them with == or !=`.
 - `enum "Target" is a type, not a value`. Hint: `write one of its members: Target.staging`.
 - `a Target cannot be built from a literal`. Hint: `an enum value is Name.member, or .member where its type is known`.
-- `.high is written bare in a setting`. Hint: `write effort high`.
+- `.high is written bare in a setting`, for a member in a settings body. Hint: `write priority high`.
 - `unknown name "<word>"`, for a bare word as a plugin action's enum argument, with the note `an enum value is written with a leading dot`. Hint: `write .top`, or `did you mean .top?`.
 - `expected enum { top, bottom }, found string`. Hint: `write .bottom`.
 - `a type is not a set of strings`. Hint: ``declare an enum and name it here: `Target :: enum { staging, production }` ``, named after the parameter, field or proc.
@@ -794,7 +794,7 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
 
 ### 2.8 Core and agent types
 
-The runtime's own values have types in `import "core"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "core:time"`, an answer to a request in `import "core:http"`, and each compiled-in agent kind's in its vendor package, `import "vendor:claude"` and `import "vendor:codex"`.
+The runtime's own values have types in `import "core"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "core:time"`, an answer to a request in `import "core:http"`, and each compiled-in agent kind's in its agent package, `import "agent:claude"` and `import "agent:codex"`.
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -812,27 +812,26 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | `claude.Agent`, `codex.Agent` | none | a reference to an agent of the kind |
 | `claude.Reply` | `value`, `duration`, `error`, `cost`, `turns`, `session` | a call to a claude agent (§7.4) |
 | `codex.Reply` | `value`, `duration`, `error`, `turns`, `session` | a call to a codex agent |
-| `claude.Session`, `codex.Session` | none | `claude.session_open`, `codex.session_open` |
+| `claude.Session`, `codex.Session` | none | `claude.session`, `codex.session` (§7.5) |
+| `claude.Effort`, `codex.Effort` | none | the enum of the kind's `effort` words (§7.2): `claude.Effort.high`, or `.high` where the type is known |
 | `<leaf>.Agent`, `<leaf>.Reply` | the reply: `value`, `duration`, `error`, and the fields the plugin declares | an agent of a plugin's main worker kind; `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for its other kinds |
 
-A written `claude.Agent`, `claude.Session` or `claude.Reply` replies with text, as `-> string` does. An agent declared with a reply type `T` (§7.1) is a `claude.Agent -> T`, a session opened on it a `claude.Session -> T` and its reply a `claude.Reply -> T`, and a type writes them as messages print them, for `codex` alike. A `-> T` one fits a written `-> T` and a written `-> T?` of its own kind, as a `list[T]` fits a `list[T?]`, and never a text one, another `-> T` or another kind. A call to one replies with its type. `(claude.Agent -> T)?` is an optional one.
+A written `claude.Agent`, `claude.Session` or `claude.Reply` replies with text, as `claude.Agent[string]` does. An agent made with a reply type `T`, `claude.agent[T](…)` (§7.1), is a `claude.Agent[T]`, a session made on it a `claude.Session[T]` and its reply a `claude.Reply[T]`, and a type writes them as messages print them, for `codex` alike. A `[T]` one fits a written `[T]` and a written `[T?]` of its own kind, as a `list[T]` fits a `list[T?]`, and never a text one, another `[T]` or another kind. A call to one replies with its type. `claude.Agent[T]?` is an optional one.
 
 <!-- validate: decl -->
 ```afkd
 Bad_File :: struct { path: string, reason: string }
 
-finder :: agent(claude) -> list[Bad_File] {
-  model "sonnet"
-}
+finder :: claude.agent[list[Bad_File]](model="sonnet")
 
-review :: proc(a: claude.Agent -> list[Bad_File]) -> int {
+review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
   reply := a("Find every invalid file in the dir — 無効なファイル")
   if reply.value == nil { return 0 }
   return len(reply.value)
 }
 
-follow_up :: proc() -> claude.Session -> list[Bad_File] {
-  return claude.session_open(finder, "files")
+follow_up :: proc() -> claude.Session[list[Bad_File]] {
+  return claude.session(finder, key="files")
 }
 ```
 
@@ -848,7 +847,8 @@ The other rules:
 - Every type in the table but `core.Scope` is an ordinary type: a parameter, a return value, a struct field, a list or map item, a `T?` and a local may each be one, and it is copied like every value. `core.Scope` is never any of them.
 - No literal builds one: these values come from slot parameters and calls. Their fields are read-only.
 - A result, a reply and an outcome have no `ok`: a failure is the value's `error`, `nil` when it worked, so `r.error != nil` tests a failure and `r.error == nil` a success.
-- There is no subtyping: a `codex.Reply` does not fit a `claude.Reply`, nor a `codex.Agent` a `claude.Agent`. There is no kind-neutral agent or reply type, so a parameter that takes an agent names its kind.
+- There is no subtyping: a `codex.Reply` does not fit a `claude.Reply`, nor a `codex.Agent` a `claude.Agent`, nor a `codex.Effort` a `claude.Effort`. There is no kind-neutral agent or reply type, so a parameter that takes an agent names its kind.
+- `claude.Effort` and `codex.Effort` are enums (§2.4) whose members are their kind's `effort` words, so a local, a field or a parameter may hold one, `effort: claude.Effort = .high`, and pass it to the call that makes an agent (§7.2). A plugin worker kind has no `Effort`.
 - `afkd` names nothing: it is free as a name, and `afkd.Run` is the retired spelling of `core.Run`, an error whose hint writes `core.Run` (§12.5).
 
 <!-- validate: decl -->
@@ -883,12 +883,13 @@ spent :: proc(ran: Ran) -> float {
 - `core.Process_Result has no field "ok"`, and so for a reply and a `core.Outcome`. Hint, with the value as written: `a failure is its error, nil when it worked: test r.error != nil, or r.error == nil for a success`.
 - `core.Process_Result has no field "<field>"`. Hint: `its fields are code, stdout, stderr, error and duration`.
 - `codex.Reply has no field "cost"`, with the note `cost is a field of claude.Reply`. Hint: `read it from a claude.Reply`.
-- `expected claude.Agent, found codex.Agent`.
-- `expected claude.Agent -> list[Bad_File], found claude.Agent`, for a text agent passed where a typed one is wanted, and `expected claude.Agent -> list[Bad_File], found claude.Agent -> int` for another reply type; the same for a session and a reply.
-- `only a claude or codex agent, session or reply type has a reply type`, for an arrow after any other type, such as `core.Run -> int`; for a plugin worker kind's agent or reply type with the note `an agent of a plugin's worker kind replies with text, which reply.value holds`. Hint: `drop the -> and its type`.
-- `a reply is JSON data, not a duration`, for `claude.Agent -> duration`, as for an agent's own reply type (§7.4).
-- `unknown type "core.Agent"`. Hint: `an agent's type names its kind: claude.Agent from import "vendor:claude", codex.Agent from import "vendor:codex", or a plugin worker kind's <leaf>.Agent`.
-- `unknown type "core.Reply"`. Hint: `a reply's type names its kind: claude.Reply from import "vendor:claude", codex.Reply from import "vendor:codex", or a plugin worker kind's <leaf>.Reply`.
+- `expected claude.Agent, found codex.Agent`, and `expected claude.Effort, found codex.Effort`.
+- `expected claude.Agent[list[Bad_File]], found claude.Agent`, for a text agent passed where a typed one is wanted, and `expected claude.Agent[list[Bad_File]], found claude.Agent[int]` for another reply type; the same for a session and a reply.
+- `a reply type is written in brackets`, from the `->` to the type's end, for a reply type after an arrow, such as `claude.Agent -> list[Bad_File]`. Hint, with the name and the type as written: `write claude.Agent[list[Bad_File]]`.
+- `only a claude or codex agent, session or reply type has a reply type`, for brackets after any other type, such as `core.Run[int]`; for a plugin worker kind's agent or reply type with the note `an agent of a plugin's worker kind replies with text, which reply.value holds`. Hint: `drop the brackets and their type`.
+- `a reply is JSON data, not a duration`, for `claude.Agent[duration]`, as for an agent's own reply type (§7.4).
+- `unknown type "core.Agent"`. Hint: `an agent's type names its kind: claude.Agent from import "agent:claude", codex.Agent from import "agent:codex", or a plugin worker kind's <leaf>.Agent`.
+- `unknown type "core.Reply"`. Hint: `a reply's type names its kind: claude.Reply from import "agent:claude", codex.Reply from import "agent:codex", or a plugin worker kind's <leaf>.Reply`.
 - `core.Process_Result values cannot be compared`. Hint: `compare their fields one by one`.
 
 ### 2.9 Error types
@@ -1388,7 +1389,7 @@ name   = identifier | '_'
 value  = expr | shell_value                                (§4.10)
 ```
 
-- `name := value` declares a local, typed by its value (§2.11). `name: T = value` declares one of type `T`, which the value must fit; `T` may be a `T?`, so `hint: string? = nil` is a local where `hint := nil` is an error. Either may take a `$` command as its value (§4.10).
+- `name := value` declares a local, typed by its value (§2.11). A local may hold an agent its value's call makes, `writer := claude.agent(model=model)` (§7.1). `name: T = value` declares one of type `T`, which the value must fit; `T` may be a `T?`, so `hint: string? = nil` is a local where `hint := nil` is an error. Either may take a `$` command as its value (§4.10).
 - `name: T` with no value is an error: a local needs a value. Only a plain name takes a type, so there is no typed destructuring.
 - Inside braces, `name :` on a line that reaches an `=` outside brackets is a typed local, so the braces are a block: `if ok { r: claude.Reply = critic(task) }`.
 - A local's name is new in its proc or slot: not declared earlier in the same block or an enclosing one, not a parameter, a loop variable, a declaration in scope or a top-level name of the package, and not a name the file imports.
@@ -1822,7 +1823,7 @@ deploy :: service(manual) {
 - a `$` line on its own (§4.10) that exits non-zero, is killed by a signal, or times out;
 - `fail(…)` (§4.9);
 - a proc whose body failed: a proc's failure reaches its caller, which cannot catch it;
-- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, and a `parallel` `max` below 1; and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `daemon`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `http`'s (§14.17), `session_open`'s (§14.21), and a plugin's (§2.10, §13.5, §13.8).
+- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, and a `parallel` `max` below 1; and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `daemon`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `http`'s (§14.17), `claude.session`'s (§14.21), and a plugin's (§2.10, §13.5, §13.8).
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
@@ -1861,7 +1862,7 @@ definition = expr                                         (a constant, §5.2)
            | schema_decl | instance                       (§5.4, §5.5)
            | 'queue' [ body ]                             (§9.1)
            | 'sandbox' [ body ]                           (§8.1)
-           | 'agent' '(' qualified_name ')' [ body ]      (§7.1)
+           | agent_call                                   (§7.1)
            | 'service' '(' qualified_name ')' [ body ]    (§10.1)
 ```
 
@@ -1874,7 +1875,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 | `Name :: struct { … }`, `Name :: enum { … }` | a struct or an enum type | §2.5, §2.4 |
 | `Name :: schema { … }` | a schema: a settings type of the config's own | §5.4 |
 | `name :: Schema { … }` | an instance of a schema | §5.5 |
-| `name :: agent(kind) { … }` | an agent of a worker kind | §7.1 |
+| `name :: claude.agent(…)` | an agent of a worker kind, made by a call | §7.1 |
 | `name :: sandbox { … }` | a sandbox policy | §8.1 |
 | `name :: queue` or `name :: queue { … }` | a queue lane | §9.1 |
 | `name :: service(kind) { … }` | a service and its trigger kind | §10.1 |
@@ -1882,24 +1883,22 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 - **Immutable.** A top-level name is never assigned (§4.4).
 - **Order-independent.** A declaration may use a name declared later in the file, or in another file of the package.
 - **Unique per package.** A name is declared once across all the files of its package, except that each file of package main may declare a `main` proc of its own (§12.1), and two names that differ only in case are an error (§1.4). The same name in two packages is two declarations, `shared.develop` and `apps.develop`.
-- **The kind is fixed.** The kind in parentheses after `agent` and `service` is a name written in the source, never computed: a compiled-in kind, under the name its import binds, or a plugin's.
+- **The kind is fixed.** The kind before an agent's call, `claude` in `claude.agent(…)`, and in parentheses after `service` is a name written in the source, never computed: a compiled-in kind, under the name its import binds, or a plugin's.
 - **Named in its case** (§1.5): `UPPER_SNAKE` constants, `Ada_Case` types and schemas, `lower_snake` for the rest.
 - **The `daemon { … }` block** is the daemon's own settings, not a declaration: one per config, in package main (§15.1).
 - **No top-level code.** Statements stand only in procs and slots (§4). A `for` at the top level is an error: there is no templated declaration, so each definition is written out, and the code they share goes in a proc they call.
 - A constant, struct, enum, agent, sandbox or proc may also be declared inside a block of code (§5.6).
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:daily"
-import "vendor:claude"
 
 REPO :: "/srv/afkd"
 
 Verdict :: enum { approved, rejected }
 
-reviewer :: agent(claude) {
-  model "opus"
-}
+reviewer :: claude.agent(model="opus")
 
 nightly :: service(daily) {
   at       "02:30"
@@ -1925,7 +1924,7 @@ review :: proc(run: core.Run) -> Verdict {
 - `"<name>" and "<name>" differ only in case` (§1.4).
 - ``a `for` runs only inside a proc or a slot``. Hint: `write each definition out, and put the part they repeat in a proc they call`.
 - `` expected `::` after `<name>`, found `:=` `` (§1.6).
-- `` expected `(` and the agent kind, as in `agent(claude)`, found `{` ``, and `` expected `(` and the service kind, as in `service(interval)`, found `{` ``, for a definition with no kind.
+- `` expected `(` and the service kind, as in `service(interval)`, found `{` ``, for a service with no kind.
 - `"<name>" is both a top-level name of package <package> and a name imported in this file` (§12.6).
 
 ### 5.2 Constants
@@ -1936,7 +1935,7 @@ constant = identifier '::' expr
 
 A constant names a value that is known at load.
 
-- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Nothing else is called: `env.get` is the one call, and it reads the variable as the constant is evaluated.
+- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Two calls make a constant: `env.get(…)`, which reads the variable as the constant is evaluated, and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `string?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `string`.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
 - **No cycles.** A constant that depends on itself, directly or through other constants, is an error that names the chain.
@@ -1994,13 +1993,13 @@ slot       = 'proc' '(' [ slot_param { ',' slot_param } [ ',' ] ] ')' block
 slot_param = name ':' type
 ```
 
-The bodies of a queue, a sandbox, an agent, a service and a schema instance are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3).
+The bodies of a queue, a sandbox, a service and a schema instance are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3). An agent has none: its settings are the arguments of the call that makes it (§7.2).
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
-- **Typed keys.** Every key has a type its body's schema gives it: §7.2's for an agent, §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
+- **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
 - **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `string`, an interpolated string, a list or map literal, or the name of a definition where the key takes one, such as `sandbox repo_jail`.
-- **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `effort high`, `network off`, `keep_runs on_fail`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
-- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `tools "Bash", "Edit", "Read"`, `day mon, wed, fri`.
+- **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `network off`, `keep_runs on_fail`, `priority high`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
+- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
   - A line that ends in `,` carries the list onto the next line (§1.3), so a long list is one item per line.
@@ -2041,7 +2040,7 @@ docs :: service(fswatch) {
 
 **Errors**
 
-- `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `agent(codex)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near. A key of the other agent kind gets the note `tools is a setting of claude`, hint `remove it, or declare agent(claude)`.
+- `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near.
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run: core.Run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afkd:2)`.
@@ -2210,19 +2209,19 @@ deploy :: service(manual) {
 
 ### 5.6 Local definitions
 
-A constant, struct, enum, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level. It belongs to that block.
+A constant, struct, enum, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level, an agent with the call that makes it, `critic :: claude.agent(…)`. It belongs to that block. An agent made with `:=` instead is a local, whose arguments are read when its code runs (§7.1).
 
 - **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
-- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
+- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
 - **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
 - **No shadowing.** A local definition whose name is already in scope is an error, as for a local (§4.3): a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports. So is a local declared later in the block with its name, and so are two of one name in a block.
 - **Local procs capture nothing.** A local proc sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4).
-- **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity shows where an agent's or a proc's name does, in a run's tree and in a worker's task, and it keys a local agent's conversations (§7.5). A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them.
+- **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity shows where an agent's or a proc's name does, in a run's tree and in a worker's task, and it keys a local agent's conversations (§7.5). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them.
 
 ```afkd
+import "agent:claude"
 import "core"
 import "service:manual"
-import "vendor:claude"
 
 ship :: service(manual) {
   on_run proc(run: core.Run) {
@@ -2232,10 +2231,7 @@ ship :: service(manual) {
 }
 
 review :: proc(run: core.Run, diff: string) -> bool {
-  critic :: agent(claude) {
-    model  "opus"
-    effort high
-  }
+  critic    :: claude.agent(model="opus", effort=.high)
   MAX_TRIES :: 3
   Verdict :: enum { yes, no }
 
@@ -2495,100 +2491,121 @@ publish :: proc(dir: string) {
 
 ## 7. Agents and replies
 
-### 7.1 Declaring an agent
+### 7.1 Making an agent
 
 ```text
-agent_decl = identifier '::' 'agent' '(' qualified_name ')' [ '->' type ] [ body ]
+agent_decl = identifier '::' agent_call
+agent_local = identifier ':=' agent_call
+agent_call = identifier '.' agent_member [ '[' type ']' ] '(' [ named_args ] ')'
+agent_member = 'agent' | identifier '_agent'
 ```
 
-An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a prompt and reads its reply (§7.3).
+An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a prompt and reads its reply (§7.3). A call makes it.
 
-- `name :: agent(kind) { settings }`. The kind is the worker kind, fixed in the header; every setting sits flat in the body (§7.2). A body that sets nothing may be left out: `reviewer :: agent(claude)`.
-- `name :: agent(kind) -> T { settings }` declares the type of the agent's reply, which its reply's `value` holds (§7.4). Without the arrow the agent replies with text, as `-> string` does.
-- **Compiled-in kinds.** `claude` comes from `import "vendor:claude"` and `codex` from `import "vendor:codex"`. A file writes the kind under the name its import binds, so one that imports `"vendor:claude" as claude_agent` writes `agent(claude_agent)`. Neither name is reserved.
-- **Plugin kinds.** A plugin that provides worker kinds makes them kinds in the files that import it: `agent(echoer)` for the kind its manifest marks main, and `agent(echoer.deep)` for any other. How a manifest declares a kind is §13.4's.
-- An agent's name is `lower_snake`. It may be declared in a block of code as a local definition (§5.6).
+- `name :: claude.agent(model="opus")`. The call names the worker kind, and its named arguments are the agent's settings (§7.2). A call with none makes an agent of every default: `reviewer :: claude.agent()`.
+- `name :: claude.agent[T](…)` declares the type of the agent's reply, which its reply's `value` holds (§7.4). Without the brackets the agent replies with text, as `claude.agent[string](…)` does.
+- **A constant.** Declared with `::`, an agent is a constant (§5.2), at the top level or in a block (§5.6). Its arguments are known at load, and it keeps its identity, such as `review::critic`, that the run tree and its conversations are keyed by (§5.6, §7.5).
+- **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `.fresh`, and a session made on it takes no key (§7.5).
+- **Only as a value it names.** The call stands only as the whole value of a declaration or a local, since an agent is known by its name: passed, returned, assigned or listed, it is an error.
+- **Compiled-in kinds.** `claude.agent(…)` comes from `import "agent:claude"` and `codex.agent(…)` from `import "agent:codex"`. A file writes the call under the name its import binds, so one that imports `"agent:claude" as claude_agent` writes `claude_agent.agent(…)`. Neither name is reserved.
+- **Plugin kinds.** A plugin that provides worker kinds makes agents of them in the files that import it: `echoer.agent(…)` for the kind its manifest marks main, and `echoer.deep_agent(…)` for any other. How a manifest declares a kind is §13.4's.
+- An agent's name is `lower_snake`.
 - An agent is a value of its kind's agent type: `claude.Agent`, `codex.Agent`, `echoer.Agent` for a plugin's main kind and `echoer.Deep_Agent` for its kind `deep` (§2.8). There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
 
 ```afkd
-import "vendor:claude"
-import "vendor:codex"
+import "agent:claude"
+import "agent:codex"
 import "@local/echoer"
 
-builder :: agent(claude) {
-  timeout         4h
-  model           "opus"
-  effort          high
-  permission_mode bypass_permissions
-  tools           "Bash", "Edit", "Read", "Write"
-}
+builder :: claude.agent(
+  timeout=4h,
+  model="opus",
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  tools=[ "Bash", "Edit", "Read", "Write" ],
+)
 
-reviewer :: agent(codex) {
-  timeout 20m
-  model   "gpt-5.1-codex"
-  effort  high
-}
+reviewer :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high)
 
-counter :: agent(echoer) {
-  model "small"
-}
+counter :: echoer.agent(model="small")
 
-quick :: agent(claude)
+quick :: claude.agent()
+
+pick :: proc(model: string) -> string {
+  writer := claude.agent(model=model, timeout=20m)
+
+  return writer("write one line about #{model}").value ?? fail("no line")
+}
 ```
 
 **Errors**
 
-- `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "vendor:claude" at the top of the file`.
-- `unknown agent kind "<kind>"`. Hint: `did you mean "claude"?`. For a kind imported under another name it is `this file imports "vendor:claude" as claude_agent: write agent(claude_agent)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
-- `plugin kanban marks no main agent kind`, for `agent(kanban)`. Hint: `name one of its kinds: agent(kanban.fast)`.
-- `` expected `(` and the agent kind, as in `agent(claude)`, found `{` `` (§5.1).
+- `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "agent:claude" at the top of the file`.
+- `unknown agent kind "<callee>"`, as in `unknown agent kind "clade.agent"`. Hint: `did you mean "claude.agent"?`. For a kind imported under another name it is `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
+- `plugin kanban marks no main agent kind`, for `kanban.agent(…)`. Hint: `name one of its kinds: kanban.fast_agent(…)`.
+- `kanban.pr_agent is a service kind, not an agent kind`. Hint: `declare a service of it: service(kanban.pr)`.
+- `an agent is made by a call: claude.agent(…)`, for the retired form `finder :: agent(claude) -> list[Bad_File] { … }`. Hint: `write finder :: claude.agent[list[Bad_File]](model="sonnet", effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, and a value over several lines as `…`.
+- `the brackets after claude.agent hold its reply type`, for brackets that hold no type. Hint: `write a type, as in claude.agent[list[Bad_File]](…)`.
+- `a constant must be known at load: a call is not`, for an argument such as `sh("cat model.txt").stdout` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.6). A local made with `:=` takes either.
+- `claude.agent(…) makes an agent only as the value of a declaration or a local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
+- `a local agent cannot keep a conversation`, at a local's `session` other than `.fresh`. Hint, the local declared as a constant: `declare it with ::, as in writer :: claude.agent(model="opus", session=.shared)`, with `claude.agent(…)` for a call over several lines.
+- Fails the run, for a local's argument known only when the call runs: `timeout must be longer than 0s`.
 - `agent "<name>" is not lower_snake` (§1.5).
 
 ### 7.2 Agent settings
 
-| Key | Kinds | Type | Default | Notes |
+The call's arguments are the agent's settings, each named-only:
+
+| Argument | Kinds | Type | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `timeout` | every kind | `duration` | `1h` | the deadline of one call; above `0s` |
 | `skills` | every kind | `list[string]` | `[ ]` | skill names, resolved as below |
-| `session` | every kind | `fresh`, `per_claim` or `shared` | `fresh` | which conversation a call to the agent continues (§7.5) |
+| `session` | every kind | `.fresh`, `.per_claim` or `.shared` | `.fresh` | which conversation a call to the agent continues (§7.5) |
 | `model` | `claude`, `codex` | `string` | the vendor's | passed to the vendor as written |
-| `effort` | `claude` | `low`, `medium`, `high`, `xhigh` or `max` | the vendor's | |
-| `effort` | `codex` | `minimal`, `low`, `medium`, `high` or `xhigh` | the vendor's | |
-| `permission_mode` | `claude` | `accept_edits`, `auto`, `bypass_permissions`, `dont_ask`, `manual` or `plan` | none passed | |
+| `effort` | `claude` | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh` or `.max` | the vendor's | |
+| `effort` | `codex` | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high` or `.xhigh` | the vendor's | |
+| `permission_mode` | `claude` | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual` or `.plan` | none passed | |
 | `tools` | `claude` | `list[string]` | none passed | the tools the agent has |
 | `allow` | `claude` | `list[string]` | none passed | permission rules, passed as written |
 | `deny` | `claude` | `list[string]` | none passed | permission rules; a deny wins over an allow |
 
-- **A key is the kind's.** A key not valid for the agent's kind is an error. A plugin kind takes the keys its manifest declares, beside the three every kind has; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
+- **An argument is the kind's.** An argument the agent's kind does not take is an error. A plugin kind takes the settings its manifest declares, beside the three every kind has, and one the manifest marks `required` must be passed; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
+- **By name.** Every argument is named-only, so a positional one is §3.7's argument error.
+- **Enums.** A setting of words takes a member, written as an expression writes one: `effort=.high`, `session=.shared`, `permission_mode=.bypass_permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `effort=THOROUGH`, with `THOROUGH :: claude.Effort.high`. `session`, `permission_mode` and a plugin's word settings take their members only.
+- **Lists** are written as lists, `tools=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
 - **Skills** are relative paths, each resolved first hit wins through four tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, an installed plugin's skills under its install name (`@local/inbox/triage`), and the skills bundled into afkd. `afkd validate` warns on a name that afkd does not bundle and no installed plugin provides, and `afkd doctor` looks in the first two tiers as well.
-- **Permissions are not the boundary.** `tools`, `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `bypass_permissions` widens nothing about a sandbox.
+- **Permissions are not the boundary.** `tools`, `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a sandbox.
 
 ```afkd
-import "vendor:claude"
+import "agent:claude"
 
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 
-critic :: agent(claude) {
-  timeout         30m
-  model           "sonnet"
-  effort          medium
-  permission_mode plan
-  skills          "@local/inbox/triage"
-  tools           "Bash", "Read", "Grep"
-  allow           "Bash(cargo test *)", "Bash(git diff *)"
-  deny            GIT_WRITES
-}
+critic :: claude.agent(
+  timeout=30m,
+  model="sonnet",
+  effort=.medium,
+  permission_mode=.plan,
+  skills=[ "@local/inbox/triage" ],
+  tools=[ "Bash", "Read", "Grep" ],
+  allow=[ "Bash(cargo test *)", "Bash(git diff *)" ],
+  deny=GIT_WRITES,
+)
 ```
 
 **Errors**
 
-- `unknown setting "<key>" for agent(<kind>)`. Hint: `did you mean "model"?`. A key of the other compiled-in kind gets the note `tools is a setting of claude`, hint `remove it, or declare agent(claude)`. For a plugin kind the hint lists its keys, as in `its settings are timeout, skills, session or tier`.
-- `effort has no value "<word>"`, with the note `effort takes minimal, low, medium, high or xhigh` for codex. Hint: `did you mean "high"?`, or `write one of its words, such as effort minimal`.
+- `claude.agent has no parameter "<name>"`. Hint: `did you mean "model"?`, or `its parameters are …` when nothing is near. A parameter of the other compiled-in kind gets the note `tools is a parameter of claude.agent`, hint `remove it, or call claude.agent(…)`. For a plugin kind the hint lists its parameters, as in `its parameters are timeout, skills, session and tier`.
+- `timeout is named-only`, for a positional argument, as in `claude.agent("sonnet")`. Hint: `pass it by name: timeout="sonnet"` (§3.7).
+- `missing argument budget of kanban.fast_agent`, for a setting the manifest marks `required`.
+- `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh`, or `did you mean .high?`. A `session` or `permission_mode` member names its enum by its members: `enum { fresh, per_claim, shared } has no member "none"`.
+- `expected claude.Effort, found codex.Effort`, with the note `parameter effort of claude.agent takes a claude.Effort`.
+- `unknown name "high"`, for a member written without its dot, with the note `an enum value is written with a leading dot`. Hint: `write .high`.
+- `expected list[string], found string`, for `skills="review"`, with the note `parameter skills of claude.agent takes a list[string]`. Hint: `write [ "review" ]`.
 - `timeout must be longer than 0s`. Hint: `write a duration above 0s, such as 30m`.
-- `unknown name "opus"`, for an unquoted model. Hint: `a string is quoted: "opus"`.
+- `unknown name "opus"`, for an unquoted model, with the note `only an agent's enum setting takes a word, as .word`. Hint: `a string is quoted: "opus"`.
 - Warning: `skill "<name>" is not bundled or provided by an installed plugin`, with the note `afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/`.
 - Warning, for `claude`: `` Unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written ``. Hint: `` Did you mean `<model>`? ``. `afkd validate` makes it as it builds the agent, so it is one line without a caret (§16.2).
-- The errors of a key's value are §5.3's.
 
 ### 7.3 Calling an agent
 
@@ -2637,11 +2654,11 @@ _ = builder("Summarise what changed for the changelog")
 
 ### 7.4 Replies
 
-A call gives its agent kind's reply type: `claude.Reply` for a claude agent, `codex.Reply` for codex, `echoer.Reply` for a plugin's main kind and `echoer.Deep_Reply` for its kind `deep`. The type is known at load from the agent's header, so a call through a parameter, a local or a loop variable has it too.
+A call gives its agent kind's reply type: `claude.Reply` for a claude agent, `codex.Reply` for codex, `echoer.Reply` for a plugin's main kind and `echoer.Deep_Reply` for its kind `deep`. The type is known at load from the call that made the agent, so a call through a parameter, a local or a loop variable has it too.
 
 | Field | Kinds | Type | Holds |
 | --- | --- | --- | --- |
-| `value` | every kind | `T?` for an agent declared `-> T`, else `string?` | the reply as the agent's type, the final message for text; `nil` when the call failed |
+| `value` | every kind | `T?` for an agent made `claude.agent[T](…)`, else `string?` | the reply as the agent's type, the final message for text; `nil` when the call failed |
 | `duration` | every kind | `duration` | the call's wall time |
 | `error` | every kind | `claude.Error?`, `codex.Error?`, `<leaf>.Error?` | why the call failed, in its `message`, such as `timed out after 20m`, or `no reply: ` and the reason the agent's CLI gave (`no reply` alone when it gave none); `nil` when the agent finished without an error or a timeout |
 | `cost` | `claude` | `float` | the US dollars claude reported for the call; `0.0` when it reported none |
@@ -2672,7 +2689,7 @@ second_opinion :: proc(a: codex.Agent, diff: string) -> bool {
 
 #### A typed reply
 
-An agent declared `-> T` replies with a `T`. afkd hands its CLI a JSON schema of the type and decodes the reply into it, so code reads the answer's fields instead of picking them out of text. `///` lines above a struct, an enum or a field (§1.2) tell the agent what it means.
+An agent made with a type in brackets, `claude.agent[T](…)`, replies with a `T`. afkd hands its CLI a JSON schema of the type and decodes the reply into it, so code reads the answer's fields instead of picking them out of text. `///` lines above a struct, an enum or a field (§1.2) tell the agent what it means.
 
 <!-- validate: decl -->
 ```afkd
@@ -2690,9 +2707,7 @@ Bad_File :: struct {
   lines: map[int],
 }
 
-finder :: agent(claude) -> list[Bad_File] {
-  model "sonnet"
-}
+finder :: claude.agent[list[Bad_File]](model="sonnet")
 
 audit :: proc() -> int {
   reply := finder("Find every invalid file in the dir — 無効なファイル")
@@ -2713,10 +2728,9 @@ audit :: proc() -> int {
 
 **Errors**
 
-- `an agent replies with one type`, for `-> (A, B)`. Hint: `declare a struct with a field for each value and reply with it`.
 - `a reply is JSON data, not a duration`, or `a reply is JSON data, and Bad_File.when is a duration` for a struct's field. Hint: `declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them`.
-- `only a claude or codex agent declares its reply type`, with the note `an agent of a plugin's worker kind replies with text, which reply.value holds`. Hint: `drop the -> and its type`.
-- `expected claude.Agent, found claude.Agent -> list[Bad_File]`, for a typed agent passed where a written `claude.Agent` is wanted, and the same for its session and its reply. A proc that takes a typed agent writes its type, `claude.Agent -> list[Bad_File]` (§2.8).
+- `only a claude or codex agent declares its reply type`, with the note `an agent of a plugin's worker kind replies with text, which reply.value holds`. Hint: `drop the brackets: echoer.agent(…)`.
+- `expected claude.Agent, found claude.Agent[list[Bad_File]]`, for a typed agent passed where a written `claude.Agent` is wanted, and the same for its session and its reply. A proc that takes a typed agent writes its type, `claude.Agent[list[Bad_File]]` (§2.8).
 - `cannot iterate a list[Bad_File]?, which may be nil`, for `reply.value` used before its check. Hint: `reply.value may be nil: check it first with if reply.value != nil { … }, or give a fallback: reply.value ?? …`.
 
 A reply that does not fit is no load error. Its `reply.error.message` reads:
@@ -2743,32 +2757,30 @@ The `session` setting says which conversation a call to the agent continues:
 
 | `session` | A call to the agent |
 | --- | --- |
-| `fresh` | starts a new conversation, every time |
-| `per_claim` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
-| `shared` | continues one conversation of this agent in this service |
+| `.fresh` | starts a new conversation, every time |
+| `.per_claim` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
+| `.shared` | continues one conversation of this agent in this service |
 
 - Conversations are always scoped by the service and the agent, so two services, or two agents of one service, never share one.
-- `per_claim` is valid only where every service that calls the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `per_claim` (§18.1). Opening a session with the agent, as in `claude.session_open(coder)`, is not a use either rule counts, since a call on the session continues the session's own conversation. A call to the agent, or the agent passed to a proc, still is.
+- `.per_claim` is valid only where every service that calls the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `.per_claim` (§18.1). Making a session with the agent, as in `claude.session(coder)`, is not a use either rule counts, since a call on the session continues the session's own conversation. A call to the agent, or the agent passed to a proc, still is.
 
-**Session values.** Code that picks which calls share a conversation opens one, with its kind's package's `session_open`:
+**Session values.** Code that picks which calls share a conversation makes one with a call, its kind's package's `session`, as `claude.agent` names the call that makes an agent:
 
-- `claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session`, and `codex.session_open(agent: codex.Agent, key: string? = nil) -> codex.Session`.
-- **No key** opens a new conversation that lasts as long as the run. Nothing else can name it.
-- **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `session_open(coder, card.key)` is what `per_claim` does, with the key written. An empty key fails the run.
+- `claude.session(agent: claude.Agent[T], ~key: string? = nil) -> claude.Session[T]`, and `codex.session(agent: codex.Agent[T], ~key: string? = nil) -> codex.Session[T]`. The session replies as its agent does.
+- **No key** makes a new conversation that lasts as long as the run. Nothing else can name it.
+- **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `per_claim` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
+- **A local agent** (§7.1) keeps no conversation across runs, so a session made on one takes no key; with none it is a conversation that lasts the run, as any keyless session is.
 - **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. A call to the agent itself stays governed by the setting.
-- **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). It has no fields and does not interpolate. `==` is true when two name the same conversation, so two `session_open(coder)` are never equal.
+- **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). It has no fields and does not interpolate. `==` is true when two name the same conversation, so two `claude.session(coder)` are never equal.
 - **Turns.** Within a run, calls on one conversation run one at a time, whichever handle each goes through, in the order they start. A `parallel` branch cancelled while it waits its turn ends without calling the agent.
-- **Plugin kinds** have no sessions: `<leaf>.session_open(…)` on a plugin with worker kinds is an error.
+- **Plugin kinds** have no sessions: `<leaf>.session(…)` on a plugin with worker kinds is an error, and a manifest may not name an action `session` (§13.5).
 
 ```afkd
+import "agent:claude"
 import "core"
-import "vendor:claude"
 import "@acme/kanban"
 
-coder :: agent(claude) {
-  model   "opus"
-  session per_claim
-}
+coder :: claude.agent(model="opus", session=.per_claim)
 
 develop :: service(kanban) {
   board     "Engineering — エンジニアリング"
@@ -2780,11 +2792,11 @@ develop :: service(kanban) {
     plan := coder("Plan #{card.title}")
     if plan.error != nil { fail(plan.error.message) }
 
-    chat := claude.session_open(coder)
+    chat := claude.session(coder)
     _ = chat("Read task.md and list the risks")
     review(chat)
 
-    memory := claude.session_open(coder, "#{card.key}/review")
+    memory := claude.session(coder, key="#{card.key}/review")
     _ = memory("The reviewer asked for changes: apply them")
   }
 }
@@ -2799,17 +2811,19 @@ review :: proc(chat: claude.Session) {
 
 **Errors**
 
-- `session per_claim needs a trigger that claims work`, at the setting, with the note `agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing`. Hint: `drop session per_claim, or use the agent only under a claiming trigger`.
-- `session per_claim needs a trigger that claims work`, at the setting, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session shared, or open a session with claude.session_open`, or `write session shared` for a plugin kind.
-- `session has no value "<word>"`, with the note `session takes fresh, per_claim or shared` (§5.3).
-- `session has no value "none"`, with the note `session takes fresh, per_claim or shared`. Hint: `write session fresh`.
-- `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session_open takes a claude.Agent`.
-- `expected string?, found int`, with the note `parameter key of claude.session_open takes a string?`.
+- `session=.per_claim needs a trigger that claims work`, at the argument, with the note `agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing`. Hint: `drop session=.per_claim, or use the agent only under a claiming trigger`.
+- `session=.per_claim needs a trigger that claims work`, at the argument, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
+- `enum { fresh, per_claim, shared } has no member "none"`. Hint: `its members are .fresh, .per_claim and .shared` (§7.2).
+- `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent`.
+- `expected string?, found int`, with the note `parameter key of claude.session takes a string?`.
+- `key is named-only`, for a key passed by position. Hint: `pass it by name: key="notes"` (§3.7).
+- `a local agent cannot keep a conversation`, at the key of a session made on a local agent, as in `claude.session(writer, key="notes")`. Hint: `declare it with ::, as in writer :: claude.agent(model=model)`, the local's call as written (§7.1).
+- `claude.session_open is now claude.session`, at the callee as the file names the package. Hint, the call with its key named: `write claude.session(coder, key="notes")`, with `…` for a value over several lines.
 - `plugin echoer has no sessions`, with the note `its worker kind echoer declares no session support`. Hint: `call the agent itself: <agent>(prompt), which its session setting governs`.
-- `claude.session_open is a function`. Hint: `call it: claude.session_open(…)`.
+- `claude.session is a function`. Hint: `call it: claude.session(…)`.
 - `cannot interpolate a claude.Session`. Hint: `#{…} takes a string, int, float, duration, bool, time.Time or enum value`.
-- Warning: `the claude.Session that claude.session_open returns is never used`. Hint: `use it, as in a condition or an assignment, or drop it with _ = claude.session_open(…)`.
-- Fails the run: `claude.session_open: the key is empty`.
+- Warning: `the claude.Session that claude.session returns is never used`. Hint: `use it, as in a condition or an assignment, or drop it with _ = claude.session(…)`.
+- Fails the run: `claude.session: the key is empty`.
 
 ## 8. Sandboxes
 
@@ -3367,7 +3381,7 @@ The compiled-in kinds' slots:
 | `fswatch` | `on_run` | `run: core.Run, changes: list[string]` |
 | `webhook` | `on_run` | `run: core.Run, request: webhook.Request` |
 
-A compiled-in kind claims nothing, so none of them takes `session per_claim` agents (§7.5) or grows an `instances auto` pool (§10.6).
+A compiled-in kind claims nothing, so none of them takes `session=.per_claim` agents (§7.5) or grows an `instances auto` pool (§10.6).
 
 **Errors**
 
@@ -3719,7 +3733,7 @@ develop :: service(kanban) {
 
 - `kanban.card is the main kind of plugin kanban`, for the main kind spelled out. Hint: `write service(kanban)`.
 - `plugin plain marks no main service kind`, for `service(plain)` of a plugin that marks none. Hint: `name one of its kinds: service(plain.check)`.
-- `kanban.fast is an agent kind, not a service kind`. Hint: `declare an agent of it: agent(kanban.fast)`.
+- `kanban.fast is an agent kind, not a service kind`. Hint: `make an agent of it: kanban.fast_agent(…)`.
 - `unknown service kind "kanban.prs"`. Hint: `did you mean "kanban.pr"?`. For a plugin the file does not import it is `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `max_attempts must be at least 1, not 0`.
 - `unknown setting "poll_interval" for service(kanban)`. Hint: `did you mean "every"?`: a claiming kind waits between checks with `every`, as `interval` does.
@@ -3852,7 +3866,7 @@ An import names a package directory, an installed plugin or a std package:
 | `import "@acme/kanban"` | an installed plugin (chapter 13) | its leaf, `kanban` |
 | `import "core"`, `import "core:fs"` | a std package of afkd's `core` collection (§12.5) | `core`, `fs` |
 | `import "service:daily"` | a std package of its `service` collection | `daily` |
-| `import "vendor:claude"` | a std package of its `vendor` collection | `claude` |
+| `import "agent:claude"` | a std package of its `agent` collection | `claude` |
 
 - **Paths start at the config root.** A package's path is its directory's `/`-separated path from the root, whichever file imports it, so moving a file never changes its imports.
 - **A path is plain.** It is a string with no `#{…}`, it is not empty, and it is relative: no leading `/`, no `..`, no empty or `.` segment, and no trailing `/`. It does not start with `plugins`. A directory that does not exist, or holds no `.afkd` file, is an error whose note lists the importable directories directly under the root.
@@ -3887,7 +3901,7 @@ An import names a package directory, an installed plugin or a std package:
 
 ### 12.5 Std imports
 
-Everything the language provides beyond its keywords and the prelude comes from afkd's three collections, `core`, the runtime's own packages, `service`, the compiled-in service kinds, and `vendor`, the compiled-in agent kinds, imported per file as a package is:
+Everything the language provides beyond its keywords and the prelude comes from afkd's three collections, `core`, the runtime's own packages, `service`, the compiled-in service kinds, and `agent`, the compiled-in agent kinds, imported per file as a package is:
 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
@@ -3915,28 +3929,26 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.21 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.21 |
+| `import "agent:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session` | §7, §14.21 |
+| `import "agent:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session` | §7, §14.21 |
 
-- **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
+- **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "agent:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
 - **Built in.** The keywords and the prelude (§14.2) need no import. A value of a `core` type that arrives without the import, such as a slot's `run` or `sh`'s result, is usable: only writing the type's name, `core.Run`, needs `import "core"`.
 - **Settings files.** `top.afkd` and a plugin's config file take no imports, and read `env.get(…)` without one (§13.9, §15.2).
-- **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "core:fs"`, and `agent(claude)` without `import "vendor:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "core:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
+- **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "core:fs"`, and `claude.agent(…)` without `import "agent:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "core:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
 - **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: `afkd.Run` and its siblings are `core.Run`, the bare `Process_Result` is `core.Process_Result`, `afkd.Webhook_Request` is `webhook.Request`, and `core.Claude_Reply` and `core.Codex_Reply` are `claude.Reply` and `codex.Reply`. The kind-neutral `core.Agent` and `core.Reply` are gone (§2.8).
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
 - **A service kind is not a `core` package.** `import "core:daily"`, or any other of the seven kinds imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `service` import in its place, `as` and all: `write import "service:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afkd
+import "agent:claude" as claude_agent
 import "core" as rt
 import "core:fs" as std_fs
 import "core:strconv"
 import "service:webhook" as hook
-import "vendor:claude" as claude_agent
 
-reviewer :: agent(claude_agent) {
-  model "opus"
-}
+reviewer :: claude_agent.agent(model="opus")
 
 // `fs` is a free name here: this file binds core:fs as std_fs.
 fs :: proc(path: string) -> bool {
@@ -3958,13 +3970,14 @@ triage :: service(hook) {
 
 **Errors**
 
-- `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from vendor, as in import "vendor:claude"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
-- `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
+- `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
-- `unknown name "fs"`, beside `import "core:fs" as std_fs`. Hint: `this file imports "core:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude"`, hint `this file imports "vendor:claude" as claude_agent: write agent(claude_agent)`.
+- `unknown name "fs"`, beside `import "core:fs" as std_fs`. Hint: `this file imports "core:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`.
 - `"core:daily" is not a core package: service kind daily is in the service collection`, for any of the seven kinds imported from `core`. Hint: `write import "service:daily"`, with the import's `as` when it has one.
+- `"vendor:claude" is "agent:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `agent` import. Hint: `write import "agent:claude"`, with the import's `as` when it has one, as in `write import "agent:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
 
 ### 12.6 Name resolution
@@ -3980,7 +3993,7 @@ A name that is not dotted resolves to the first of these that has it:
 - **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
-- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` or `str`, a type such as `core.Run` or `webhook.Request`, and a kind such as `service(daily)` or `agent(claude)`. A file that imports the package under another name gets no such fallback.
+- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` or `str`, a type such as `core.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback.
 - A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
 
 **Errors**
@@ -4054,8 +4067,8 @@ A provider's manifest declares, with types, everything a config can name of it:
 
 | Provides | Referenced as | Example | Section |
 | --- | --- | --- | --- |
-| its main kind, if it marks one | `service(<leaf>)` or `agent(<leaf>)` | `service(kanban)` | §11.9, §7.1 |
-| every other kind | `service(<leaf>.<kind>)` or `agent(<leaf>.<kind>)` | `service(kanban.pr)`, `agent(kanban.fast)` | §13.4 |
+| its main kind, if it marks one | `service(<leaf>)` or `<leaf>.agent(…)` | `service(kanban)`, `echoer.agent(…)` | §11.9, §7.1 |
+| every other kind | `service(<leaf>.<kind>)` or `<leaf>.<kind>_agent(…)` | `service(kanban.pr)`, `kanban.fast_agent(…)` | §13.4 |
 | a worker kind's agent and reply types | `<leaf>.Agent` and `<leaf>.Reply` for the main kind, `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for another | `echoer.Reply`, `kanban.Fast_Reply` | §7.4 |
 | actions | `<leaf>.<action>(args)`, returning `<leaf>.Error?` | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
 | withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
@@ -4077,13 +4090,13 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 | `[[handle]]` | a handle type and its fields |
 | `[config]` | a companion's or provider's config file schema |
 
-- **One namespace.** A plugin's kinds, actions, withables and handle types share its leaf's namespace, and install refuses a manifest where two of them share a name.
+- **One namespace.** A plugin's kinds, actions, withables and handle types share its leaf's namespace, and install refuses a manifest where two of them share a name. An action or a withable may not take a name afkd gives a call: `session`, `agent`, or `<kind>_agent` for a worker kind (§7.1, §7.5).
 - **afkd provides the rest.** `<leaf>.Error` exists for every provider, and each worker kind's agent and reply types, though no manifest declares them. `id` and `key` are fields of every handle.
 - A member the manifest does not declare is a load error that names what it does declare.
 
 ### 13.4 Kinds
 
-- A plugin's **main kind** is written as the bare leaf, `service(kanban)` or `agent(echoer)`, and never spelt out. Every other kind, and every kind of a plugin that marks none main, is `<leaf>.<kind>`: `service(kanban.pr)`, `agent(kanban.fast)`.
+- A plugin's **main kind** is written as the bare leaf, `service(kanban)`, and an agent of its main worker kind is made by `echoer.agent(…)`; neither is spelt out. Every other kind, and every kind of a plugin that marks none main, is `<leaf>.<kind>` for a service, `service(kanban.pr)`, and `<leaf>.<kind>_agent(…)` for an agent, `kanban.fast_agent(…)`.
 - A **trigger kind** is a service's kind (§11.9). Its manifest declares its settings and its run slots, and whether it claims work. A claiming kind also takes `every` and `max_attempts`, which afkd reads itself.
 - A **worker kind** is an agent's kind (§7.1). Its manifest declares its settings, beside `timeout`, `skills` and `session`, which every kind has (§7.2), and its reply's extra fields (§7.4). A plugin worker kind has no sessions (§7.5).
 - A plugin the file imports under a kind's name wins over that compiled-in kind where the file does not import the kind's std package (§11.1).
@@ -4091,10 +4104,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 ```afkd
 import "@local/echoer"
 
-counter :: agent(echoer) {
-  timeout 5m
-  model   "small — 小"
-}
+counter :: echoer.agent(timeout=5m, model="small — 小")
 
 count_words :: proc(text: string) -> int {
   reply: echoer.Reply = counter(text)
@@ -4105,10 +4115,10 @@ count_words :: proc(text: string) -> int {
 
 **Errors**
 
-- `kanban.card is the main kind of plugin kanban`. Hint: `write service(kanban)`.
-- `plugin kanban marks no main agent kind`, and `marks no main service kind`. Hint: `name one of its kinds: agent(kanban.fast)`.
-- `kanban.fast is an agent kind, not a service kind`. Hint: `declare an agent of it: agent(kanban.fast)`.
-- `unknown service kind "kanban.prs"`, and `unknown agent kind …`. Hint: `did you mean "kanban.pr"?`.
+- `kanban.card is the main kind of plugin kanban`. Hint: `write service(kanban)`. For an agent, `echoer.echoer_agent is the main kind of plugin echoer`, hint `write echoer.agent(…)`.
+- `plugin kanban marks no main agent kind`, and `marks no main service kind`. Hint: `name one of its kinds: kanban.fast_agent(…)`, or `service(kanban.pr)`.
+- `kanban.fast is an agent kind, not a service kind`. Hint: `make an agent of it: kanban.fast_agent(…)`. And `kanban.pr_agent is a service kind, not an agent kind`, hint `declare a service of it: service(kanban.pr)`.
+- `unknown service kind "kanban.prs"`, and `unknown agent kind "kanban.fsat_agent"`. Hint: `did you mean "kanban.pr"?`, and `did you mean "kanban.fast_agent"?`.
 - `plugin echoer has no sessions` (§7.5).
 
 ### 13.5 Actions
@@ -4125,6 +4135,7 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 - **Bounded.** afkd waits 60 seconds for a reply; a missed one is the call's error, and a trigger child that misses one is restarted.
 - **Never retried by afkd.** A retry is the plugin's to make.
 - An action is called, never read as a value (§6.4).
+- **`session` is afkd's.** `<leaf>.session(…)` is the call that makes a session (§7.5), so a manifest that names an action `session` is refused, as §13.6 says of a refused manifest: ``declares action `session`, which afkd provides as the call that makes a session; name the action otherwise``.
 
 ```afkd
 import "core"
@@ -4270,7 +4281,7 @@ import "@local/notes"   in a file of the config: notes.triage is the pack's agen
 
 ## 14. Standard library
 
-The prelude is built in. Everything else is a std package of the `core`, `service` or `vendor` collection, imported in each file that uses it under its default or `as` name (§12.5). In every signature here, `~` marks a named-only parameter (§6.2), and a default is written as a parameter's is.
+The prelude is built in. Everything else is a std package of the `core`, `service` or `agent` collection, imported in each file that uses it under its default or `as` name (§12.5). In every signature here, `~` marks a named-only parameter (§6.2), and a default is written as a parameter's is.
 
 ### 14.1 The std packages
 
@@ -4295,7 +4306,7 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `core:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
 | `core:str` | `str` | text: splitting, joining, trimming, replacing, searching and changing case | §14.19 |
 | `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.20 |
-| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.21 |
+| `agent:claude`, `agent:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.21 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -5023,16 +5034,16 @@ $ echo #{note ?? "no note — 日本"}
 A row read whole, its optional seats `nil` where the answer leaves them out:
 
 ```afkd
+import "agent:claude"
 import "core"
 import "core:json"
 import "service:manual"
-import "vendor:claude"
 
 Level :: enum { low, high }
 
 Row :: struct { id: string, title: string, level: Level, seats: int?, labels: map[string] }
 
-researcher :: agent(claude) { }
+researcher :: claude.agent()
 
 catalog :: service(manual) {
   on_run proc(run: core.Run) {
@@ -5604,24 +5615,28 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.21 Vendor packages
+### 14.21 Agent packages
 
-`vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
+`agent:claude` and `agent:codex` are afkd's compiled-in agent kinds, a package each of the `agent` collection.
 
 | Package | Kind | Types | Function |
 | --- | --- | --- | --- |
-| `vendor:claude` | `claude` | `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error` | `claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session` |
-| `vendor:codex` | `codex` | `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error` | `codex.session_open(agent: codex.Agent, key: string? = nil) -> codex.Session` |
+| `agent:claude` | `claude` | `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.Effort` | `claude.session(agent: claude.Agent[T], ~key: string? = nil) -> claude.Session[T]` |
+| `agent:codex` | `codex` | `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.Effort` | `codex.session(agent: codex.Agent[T], ~key: string? = nil) -> codex.Session[T]` |
 
-- An agent of the kind is declared `agent(claude)`, under the name the file binds the package as (§7.1). Its settings are §7.2's, its replies §7.4's.
-- `session_open` opens or resumes a conversation with an agent of the package's kind (§7.5). With no key, or a `nil` one, it opens a conversation that lasts the run, and an empty key fails the run.
+- An agent of the kind is made by the call `claude.agent(…)`, under the name the file binds the package as (§7.1). Its arguments are §7.2's settings, its replies §7.4's.
+- `claude.Effort` is the enum of the kind's `effort` words, `claude.Effort.high` (§2.8).
+- `session` makes or resumes a conversation with an agent of the package's kind (§7.5), which replies as the agent does. With no key, or a `nil` one, it makes a conversation that lasts the run, and an empty key fails the run.
+- `import "vendor:claude"` and `import "vendor:codex"` are a retired spelling of these imports, an error at the import whose hint writes the `agent` one (§12.5).
 
 **Errors**
 
 - `agent kind claude is not imported in this file` (§7.1).
-- `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session_open takes a claude.Agent` (§7.5).
-- `std package claude has no value "<name>"`, with a hint naming what it declares, or `did you mean "claude.session_open"?`.
-- Fails the run: `claude.session_open: the key is empty`.
+- `"vendor:claude" is "agent:claude" now`. Hint: `write import "agent:claude"` (§12.5).
+- `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent` (§7.5).
+- `claude.session_open is now claude.session`. Hint: `write claude.session(coder, key="notes")` (§7.5).
+- `std package claude has no value "<name>"`, with a hint naming what it declares, or `did you mean "claude.session"?`.
+- Fails the run: `claude.session: the key is empty`.
 
 ## 15. Daemon and client configuration
 
@@ -5768,7 +5783,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Procs | a path without `return`; return counts; multi-value calls and destructuring; parameters and defaults; recursion; expression statements | §4.2, §4.3, §4.8, §6 |
 | Statements | assignment; `if`, `for`, `break` and `return`; `fail`; `$` lines; `parallel`; `with` and `core.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
-| Agents | keys of another kind; `timeout`; `session per_claim` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
+| Agents | the retired form; arguments of another kind; `timeout`; `session=.per_claim` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances`, `icon` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `daemon.*` on the running service, `wait` and `timeout`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
@@ -5807,7 +5822,7 @@ Every diagnostic the language's checks raise is in one file, the diagnostics cat
 | Evaluated | What |
 | --- | --- |
 | at load, and again at each reload | constants, settings, parameter defaults, the values of local definitions, the `daemon` block, plugin config files, and every `env.get(…)` among them |
-| when a slot runs | the slot's code and the procs it calls, and every `env.get(…)`, `sh`, `fs`, `git` and `daemon` call in them |
+| when a slot runs | the slot's code and the procs it calls, every `env.get(…)`, `sh`, `fs`, `git` and `daemon` call in them, and the arguments of each call that makes a local agent (§7.1) |
 | never at run time | names, types, imports and signatures: all fixed at load |
 
 - Nothing a constant or a setting holds depends on a run. Run data exists only as a run slot's parameters and what code passes on from them (§17.2).
@@ -5969,13 +5984,11 @@ A script is a `.afkd` file run once in the terminal, with no daemon and no confi
 
 ```afkd
 #!/usr/bin/env afkd
+import "agent:claude"
 import "core:git"
-import "vendor:claude"
 import "@afkd/trello"
 
-reviewer :: agent(claude) {
-  model "opus"
-}
+reviewer :: claude.agent(model="opus")
 
 main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
@@ -6001,7 +6014,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
 - It declares constants, structs, enums, schemas, procs, agents and sandboxes. A queue or a `daemon` block is an error. A service is skipped, as above.
-- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session per_claim` (§7.5). Write `session shared`, or open a session with the kind's `session_open`.
+- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=.per_claim` (§7.5). Write `session=.shared`, or make a session with the kind's `session`, `claude.session(…)`.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
 ### 18.2 `main`
@@ -6048,7 +6061,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - `a script's main takes no run`, at `main`, for a `main` with a `core.Run` parameter, with the note `the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line`. Hint: `write main :: proc(args: list[string])`, or `write main :: proc()` when the run is its only parameter.
 - `a script's main takes () or (args: list[string])`, at `main`, for any other signature. Hint: `write main :: proc()` for a `main` that declares no parameter, else `write main :: proc(args: list[string])`.
 - `a script cannot name the service <name>, which it skips`, at the name, for code outside the services that names one, when a file with `main` and services runs by hand. Hint: `name it from a service's code, or delete main to make this file a daemon config`.
-- `session per_claim needs a trigger that claims work`, at the setting, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session shared, or open a session with claude.session_open`, or `write session shared` for a plugin kind.
+- `session=.per_claim needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
 
 **Warnings**
 

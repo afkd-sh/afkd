@@ -3,15 +3,15 @@
 // A call on a session continues the session it was opened as, which the agent's session
 // setting does not govern, so a script that only opens a session with a per_claim agent
 // does not use it.
-import "vendor:claude"
+import "agent:claude"
 import "core:io"
 
-coder :: agent(claude) {
-  session per_claim
-}
+coder :: claude.agent(
+  session=.per_claim,
+)
 
 main :: proc(args: list[string]) {
-  s := claude.session_open(coder)
+  s := claude.session(coder)
   a := s("hi")
   io.println(a.value ?? "")
 }

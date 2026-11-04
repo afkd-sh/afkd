@@ -1,19 +1,19 @@
 // case: fail
 // spec: 9.5
-// `session_open`'s first argument is an agent of its own package's kind, and its key a
+// `session`'s first argument is an agent of its own package's kind, and its key a
 // `string?`.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: agent(claude) { model "opus" }
-reviewer :: agent(codex) { model "gpt-5.1-codex" }
+coder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    a := claude.session_open(reviewer) // error: expected claude.Agent, found codex.Agent // note: parameter agent of claude.session_open takes a claude.Agent
-    b := codex.session_open(coder, "key") // error: expected codex.Agent, found claude.Agent // note: parameter agent of codex.session_open takes a codex.Agent
-    c := claude.session_open("coder") // error: expected claude.Agent, found string // note: parameter agent of claude.session_open takes a claude.Agent
-    d := claude.session_open(coder, 3) // error: expected string?, found int // note: parameter key of claude.session_open takes a string?
-    e := claude.session_open() // error: missing argument agent of claude.session_open
+    a := claude.session(reviewer) // error: expected claude.Agent, found codex.Agent // note: parameter agent of claude.session takes a claude.Agent
+    b := codex.session(coder, key="key") // error: expected codex.Agent, found claude.Agent // note: parameter agent of codex.session takes a codex.Agent
+    c := claude.session("coder") // error: expected claude.Agent, found string // note: parameter agent of claude.session takes a claude.Agent
+    d := claude.session(coder, key=3) // error: expected string?, found int // note: parameter key of claude.session takes a string?
+    e := claude.session() // error: missing argument agent of claude.session
     $ echo "#{a == a} #{b == b} #{c == c} #{d == d} #{e == e}"
   }
 }

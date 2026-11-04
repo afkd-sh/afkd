@@ -2,12 +2,12 @@
 // spec: 3.7, 9.4
 // A main beside a service is a proc nobody calls in a daemon config, so a per_claim agent
 // it calls is judged by the services alone, here one that claims work.
-import "core"; import "vendor:claude"
+import "core"; import "agent:claude"
 import "@test/kanban"
 
-coder :: agent(claude) {
-  session per_claim
-}
+coder :: claude.agent(
+  session=.per_claim,
+)
 
 main :: proc(args: list[string]) {
   _ = coder("remember the word kiwi and answer only ok")

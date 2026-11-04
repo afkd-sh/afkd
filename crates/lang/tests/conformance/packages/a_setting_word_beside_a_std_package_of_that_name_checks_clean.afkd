@@ -4,11 +4,11 @@
 // the program lowers.
 import "core"
 import "service:manual"
-import "vendor:claude"
+import "agent:claude"
 
-careful :: agent(claude) {
-  permission_mode manual
-}
+careful :: claude.agent(
+  permission_mode=.manual,
+)
 
 deploy :: service(manual) {
   on_run proc(run: core.Run) {

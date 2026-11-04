@@ -3,10 +3,10 @@
 // A failure's error types, `core.Process_Error`, `core.Error`, `claude.Error` and
 // `codex.Error`, are ordinary types: a parameter's, a return's, a struct field's and a
 // list item's, each `T?` where it may be nil.
-import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-writer :: agent(claude) { }
-reviewer :: agent(codex) { }
+writer :: claude.agent()
+reviewer :: codex.agent()
 
 Failures :: struct {
   build: core.Process_Error?,

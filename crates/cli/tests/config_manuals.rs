@@ -506,7 +506,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
     for (source, reserved) in [
         (
             "lang-v2 §2.5: definition kinds",
-            &["agent", "sandbox", "queue", "service"][..],
+            &["sandbox", "queue", "service"][..],
         ),
         (
             "lang-v2 §2.5: prelude",
@@ -2019,6 +2019,21 @@ fn no_repo_afkd_file_or_fence_imports_a_service_kind_from_core() {
 }
 
 #[test]
+fn no_repo_afkd_file_or_fence_writes_a_retired_agent_spelling() {
+    // The agent kinds are the `agent` collection, a reply type is written in brackets and a
+    // conversation is made by `claude.session` (lang-v2 §3.4, §9.3, §9.5): no fence of a
+    // snippet page and no package file the repo ships or tests with writes the old way.
+    let retired = found_in_repo(afkd_lang::writes_a_retired_agent_spelling);
+    assert!(
+        retired.is_empty(),
+        "{} retired agent spelling(s): write import \"agent:<kind>\", claude.Agent[T] and \
+         claude.session(…), as each hint says:\n\n{}",
+        retired.len(),
+        retired.join("\n")
+    );
+}
+
+#[test]
 fn no_repo_afkd_file_or_fence_has_code_that_never_runs() {
     // No fence, example, gallery lesson or fixture holds a statement after a `return`,
     // `break` or `fail(…)` that ends its block (lang-v2 §18.3): what a reader copies runs
@@ -2492,7 +2507,7 @@ import "core"
 import "core:daemon"
 import "core:fs"
 import "service:interval"
-import "vendor:claude"
+import "agent:claude"
 
 REPO     :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
 CAPACITY :: { heavy: 2 }                // a map key spelled like the lane below
@@ -2502,9 +2517,9 @@ Target :: struct {
   path:  string,
 }
 
-scribe :: agent(claude) {
-  model "opus"
-}
+scribe :: claude.agent(
+  model="opus",
+)
 
 repo_only :: sandbox {
   network    off
@@ -2551,9 +2566,9 @@ api_server :: service(interval) {
   }
 }
 
-nightwatch :: agent(claude) {
-  model "sonnet"
-}
+nightwatch :: claude.agent(
+  model="sonnet",
+)
 
 scratch_only :: sandbox {
   network    off
@@ -2670,7 +2685,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     assert_eq!(
         defined,
         [
-            "reviewer :: agent(claude) { }",
+            "reviewer :: claude.agent()",
             "repo_only :: sandbox { network off }",
             "heavy :: queue",
             "cleanup_pass :: service(manual) {",
@@ -3013,9 +3028,9 @@ fn an_afkd_fence_is_extracted_like_a_conf_fence() {
 const FRAGMENT_PAGE: &str = r#"# Agents
 
 ```afkd
-coder :: agent(claude) {
-  timeout 1h
-}
+coder :: claude.agent(
+  timeout=1h,
+)
 ```
 
 A call is a statement in a slot:
@@ -3044,7 +3059,7 @@ fn an_afkd_fragment_fence_is_not_validated() {
             .map(|(line, body, ..)| (*line, body.lines().next().unwrap_or_default()))
             .collect::<Vec<_>>(),
         [
-            (3, "coder :: agent(claude) {"),
+            (3, "coder :: claude.agent("),
             (18, "TASK :: \"Implement task.md\"")
         ]
     );
@@ -4915,8 +4930,8 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
-        "import \"core\"\nimport \"service:interval\"\nimport \"vendor:claude\"\n\n\
-         reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
+        "import \"core\"\nimport \"service:interval\"\nimport \"agent:claude\"\n\n\
+         reviewer :: claude.agent(model=\"opus\")\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run proc(run: core.Run) {\n    reviewer(\"review\")\n  }\n}\n",
     );

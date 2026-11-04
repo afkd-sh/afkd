@@ -188,7 +188,7 @@ daemon.afkd:2:14: error: unexpected `|`
              ^
   hint: `||` is logical or
 == parser/send_arrow ==
-daemon.afkd:6:21: error: unexpected `<-`
+daemon.afkd:5:21: error: unexpected `<-`
   reply := reviewer <- "review the diff — 差分"
                     ^^
   hint: an agent is called with its prompt: reviewer("review the diff — 差分")
@@ -217,9 +217,9 @@ daemon.afkd:1:1: error: unmatched `}`
 ^
   hint: nothing before it opens it: delete it, or add the `{` it closes
 == parser/missing_semicolon ==
-daemon.afkd:2:38: error: missing `;` between two settings on one line
-site :: agent(claude) { model "opus" effort high }
-                                     ^^^^^^
+daemon.afkd:1:31: error: missing `;` between two settings on one line
+jail :: sandbox { network off read_only [ "/srv/リポジトリ" ] }
+                              ^^^^^^^^^
   hint: separate them with `;`, or put each on its own line
 == parser/unclosed ==
 daemon.afkd:1:6: error: unclosed `[`
@@ -296,11 +296,16 @@ daemon.afkd:1:55: error: several return values are not optional together
 ship :: proc(pick: proc(repo: string) -> (int, string)?) {
                                                       ^
   hint: write `(proc(repo: string) -> (int, string))?` for a proc that may be nil, or `-> (int?, string?)` for values that may be nil
-== parser/agent_with_several_reply_types ==
-daemon.afkd:3:25: error: an agent replies with one type
-finder :: agent(claude) -> (string, list[int]) { model "sonnet" }
-                        ^^^^^^^^^^^^^^^^^^^^^^
-  hint: declare a struct with a field for each value and reply with it
+== parser/agent_reply_brackets_hold_no_type ==
+daemon.afkd:3:24: error: the brackets after claude.agent hold its reply type
+finder :: claude.agent[1 + 2](model="sonnet")
+                       ^^^^^
+  hint: write a type, as in claude.agent[list[Bad_File]](…)
+== parser/reply_type_after_an_arrow ==
+daemon.afkd:5:31: error: a reply type is written in brackets
+count :: proc(a: claude.Agent -> list[Bad_File]) -> int {
+                              ^^^^^^^^^^^^^^^^^
+  hint: write claude.Agent[list[Bad_File]]
 == parser/set_of_strings_as_a_type ==
 daemon.afkd:1:22: error: a type is not a set of strings
 ship :: proc(target: "staging" | "Production — 本番") {
@@ -332,10 +337,10 @@ daemon.afkd:2:13: error: a `for` binds one or two names
             ^
   hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
 == parser/setting_without_value ==
-daemon.afkd:3:3: error: setting `model` has no value
-  model
-  ^^^^^
-  hint: write `model value` or `model { ... }`
+daemon.afkd:2:3: error: setting `network` has no value
+  network
+  ^^^^^^^
+  hint: write `network value` or `network { ... }`
 == parser/dangling_list_comma ==
 daemon.afkd:3:21: error: the list after `paths` ends in `,`, but no item follows
   paths    "docs/設計",
@@ -470,19 +475,19 @@ X :: "#{A B}"
 daemon.afkd:1:8: error: unknown collection "acme"
 import "acme:claude"
        ^^^^^^^^^^^^^
-  hint: std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from vendor, as in import "vendor:claude"
+  hint: std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"
 == package/unknown_std_package ==
 daemon.afkd:1:8: error: unknown std package "core:filesystem"
 import "core:filesystem"
        ^^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
   note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str
-== package/unknown_vendor_package ==
-daemon.afkd:1:8: error: unknown vendor package "vendor:gemini"
-import "vendor:gemini"
-       ^^^^^^^^^^^^^^^
+== package/unknown_agent_package ==
+daemon.afkd:1:8: error: unknown agent package "agent:gemini"
+import "agent:gemini"
+       ^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the vendor packages are vendor:claude, vendor:codex
+  note: the agent packages are agent:claude, agent:codex
 == package/unknown_service_package ==
 daemon.afkd:1:8: error: unknown service package "service:dialy"
 import "service:dialy"
@@ -494,6 +499,11 @@ daemon.afkd:2:1: error: "core:daily" is not a core package: service kind daily i
 import "core:daily" as clock
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "service:daily" as clock
+== package/agent_kind_from_vendor ==
+daemon.afkd:1:1: error: "vendor:claude" is "agent:claude" now
+import "vendor:claude" as cl
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write import "agent:claude" as cl
 == package/not_utf8 ==
 apps/bad.afkd:1:1: error: the file is not UTF-8 text
 
@@ -721,21 +731,21 @@ go :: proc(run: afkd.Run) { }
   hint: write core.Run, and add import "core" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/agent_kind_not_imported ==
-daemon.afkd:1:19: error: agent kind claude is not imported in this file
-reviewer :: agent(claude) {
-                  ^^^^^^
-  hint: add import "vendor:claude" at the top of the file
+daemon.afkd:1:13: error: agent kind claude is not imported in this file
+reviewer :: claude.agent(
+            ^^^^^^^^^^^^
+  hint: add import "agent:claude" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/agent_kind_imported_as ==
-daemon.afkd:3:19: error: unknown agent kind "claude"
-reviewer :: agent(claude) { }
-                  ^^^^^^
-  hint: this file imports "vendor:claude" as claude_agent: write agent(claude_agent)
+daemon.afkd:3:13: error: unknown agent kind "claude.agent"
+reviewer :: claude.agent()
+            ^^^^^^^^^^^^
+  hint: this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)
 == resolve/kind_neutral_agent_type ==
 daemon.afkd:3:16: error: unknown type "core.Agent"
 ask :: proc(a: core.Agent) { }
                ^^^^^^^^^^
-  hint: an agent's type names its kind: claude.Agent from import "vendor:claude", codex.Agent from import "vendor:codex", or a plugin worker kind's <leaf>.Agent
+  hint: an agent's type names its kind: claude.Agent from import "agent:claude", codex.Agent from import "agent:codex", or a plugin worker kind's <leaf>.Agent
 == resolve/plugin_named_like_a_package ==
 daemon.afkd:2:8: error: plugin name "tools" is also a package imported in this file
 import "@test/tools"
@@ -1360,7 +1370,7 @@ daemon.afkd:3:16: error: core.Run has no field "cost"
                ^^^^
   hint: its fields are id and scratch_dir
 == check/reply_field_of_another_kind ==
-daemon.afkd:7:18: error: codex.Reply has no field "cost"
+daemon.afkd:6:18: error: codex.Reply has no field "cost"
   $ echo #{reply.cost}
                  ^^^^
   note: cost is a field of claude.Reply
@@ -1386,7 +1396,7 @@ daemon.afkd:7:9: error: Target has no member "stagng"
 daemon.afkd:4:8: error: cannot tell which enum .staging belongs to
   t := .staging
        ^^^^^^^^
-  hint: write it in full: Target.staging
+  hint: write t: Target = .staging
 == check/bare_enum_word ==
 daemon.afkd:4:46: error: unknown name "top"
   _ = kanban.move_to(card, "Review — 査読", at=top)
@@ -1744,15 +1754,15 @@ daemon.afkd:6:42: error: json.encode writes JSON data, not a duration
                                          ^^^^
   hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_not_json_data ==
-daemon.afkd:5:28: error: a reply is JSON data, and Bad_File.when is a duration
-finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
-                           ^^^^^^^^^^^^^^
+daemon.afkd:5:24: error: a reply is JSON data, and Bad_File.when is a duration
+finder :: claude.agent[list[Bad_File]](model="sonnet")
+                       ^^^^^^^^^^^^^^
   hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_on_a_type_without_replies ==
 daemon.afkd:3:20: error: only a claude or codex agent, session or reply type has a reply type
-count :: proc(run: core.Run -> int) -> int {
-                   ^^^^^^^^^^^^^^^
-  hint: drop the -> and its type
+count :: proc(run: core.Run[int]) -> int {
+                   ^^^^^^^^^^^^^
+  hint: drop the brackets and their type
 == check/plugin_has_no_action ==
 daemon.afkd:4:10: error: plugin kanban has no action "archive"
   kanban.archive(card)
@@ -1760,16 +1770,41 @@ daemon.afkd:4:10: error: plugin kanban has no action "archive"
   hint: its actions are add_label, add_member, comment or move_to
 == check/plugin_has_no_sessions ==
 daemon.afkd:6:11: error: plugin scribe has no sessions
-  chat := scribe.session_open(writer, "notes — メモ")
-          ^^^^^^^^^^^^^^^^^^^
+  chat := scribe.session(writer, key="notes — メモ")
+          ^^^^^^^^^^^^^^
   note: its worker kinds deep and scribe declare no session support
   hint: call the agent itself: <agent>(prompt), which its session setting governs
+== check/session_open_is_now_session ==
+daemon.afkd:6:12: error: claude.session_open is now claude.session
+  notes := claude.session_open(coder, "#{card}/notes — メモ")
+           ^^^^^^^^^^^^^^^^^^^
+  hint: write claude.session(coder, key="#{card}/notes — メモ")
+== check/retired_agent_form ==
+daemon.afkd:5:11: error: an agent is made by a call: claude.agent(…)
+finder :: agent(claude) -> list[Bad_File] {
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write finder :: claude.agent[list[Bad_File]](model="sonnet", effort=.high, tools=[ "Read", "Grep" ], skills=[ "review — 日本" ])
+== check/agent_call_outside_a_declaration ==
+daemon.afkd:8:16: error: claude.agent(…) makes an agent only as the value of a declaration or a local
+  return count(claude.agent(model=model))
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: make it on a line of its own: a := claude.agent(…)
+== check/local_agent_keeps_no_conversation ==
+daemon.afkd:5:35: error: a local agent cannot keep a conversation
+  notes := claude.session(writer, key="#{card}/notes — メモ")
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: declare it with ::, as in writer :: claude.agent(model=model)
+== check/local_enum_member_names_its_enum ==
+daemon.afkd:4:13: error: cannot tell which enum .high belongs to
+  effort := .high
+            ^^^^^
+  hint: write effort: claude.Effort = .high
 == check/plugin_agent_declares_a_reply_type ==
-daemon.afkd:3:28: error: only a claude or codex agent declares its reply type
-writer :: agent(scribe) -> list[string] { model "scribe-2" }
-                           ^^^^^^^^^^^^
+daemon.afkd:3:24: error: only a claude or codex agent declares its reply type
+writer :: scribe.agent[list[string]](model="scribe-2")
+                       ^^^^^^^^^^^^
   note: an agent of a plugin's worker kind replies with text, which reply.value holds
-  hint: drop the -> and its type
+  hint: drop the brackets: scribe.agent(…)
 == check/plugin_member_of_another_role ==
 daemon.afkd:4:11: error: kanban.comment is an action of plugin kanban, not a value
   post := kanban.comment
@@ -1841,11 +1876,11 @@ daemon.afkd:2:3: error: unknown setting "lanes" for queue
   ^^^^^
   hint: its settings are capacity
 == settings/setting_of_the_other_kind ==
-daemon.afkd:3:3: error: unknown setting "tools" for agent(codex)
-  tools "Read"
-  ^^^^^
-  note: tools is a setting of claude
-  hint: remove it, or declare agent(claude)
+daemon.afkd:3:48: error: codex.agent has no parameter "tools"
+reviewer :: codex.agent(model="gpt-5.1-codex", tools=[ "Bash" ])
+                                               ^^^^^
+  note: tools is a parameter of claude.agent
+  hint: remove it, or call claude.agent(…)
 == settings/slot_needs_proc ==
 daemon.afkd:3:3: error: slot "on_run" needs proc and its parameters
   on_run {
@@ -1977,7 +2012,7 @@ jail :: sandbox
   hint: set at least one of them
 == settings/agent_timeout ==
 daemon.afkd:3:11: error: timeout must be longer than 0s
-  timeout 0s
+  timeout=0s,
           ^^
   hint: write a duration above 0s, such as 30m
 == settings/interval_every ==
@@ -2070,10 +2105,10 @@ daemon.afkd:3:12: error: password is empty
            ^^
   hint: set a non-empty password, or password nil to bind unauthenticated
 == settings/no_main_kind ==
-daemon.afkd:3:16: error: plugin kanban marks no main agent kind
-fixer :: agent(kanban) {
-               ^^^^^^
-  hint: name one of its kinds: agent(kanban.fast)
+daemon.afkd:3:10: error: plugin kanban marks no main agent kind
+fixer :: kanban.agent()
+         ^^^^^^^^^^^^
+  hint: name one of its kinds: kanban.fast_agent(…)
 == settings/main_kind_spelled_out ==
 daemon.afkd:3:17: error: kanban.card is the main kind of plugin kanban
 site :: service(kanban.card) {
@@ -2083,7 +2118,7 @@ site :: service(kanban.card) {
 daemon.afkd:3:17: error: kanban.fast is an agent kind, not a service kind
 site :: service(kanban.fast) {
                 ^^^^^^^^^^^
-  hint: declare an agent of it: agent(kanban.fast)
+  hint: make an agent of it: kanban.fast_agent(…)
 == settings/unknown_plugin_kind ==
 daemon.afkd:3:17: error: unknown service kind "kanban.prs"
 site :: service(kanban.prs) {
@@ -2121,17 +2156,17 @@ daemon.afkd:8:17: error: on_claim under service(kanban) takes no run: it runs be
                 ^^^^^^^^^^^^^
   hint: write on_claim proc(card: kanban.Card)
 == settings/session_per_claim ==
-daemon.afkd:3:11: error: session per_claim needs a trigger that claims work
-  session per_claim
-          ^^^^^^^^^
+daemon.afkd:3:11: error: session=.per_claim needs a trigger that claims work
+  session=.per_claim,
+          ^^^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing
-  hint: drop session per_claim, or use the agent only under a claiming trigger
+  hint: drop session=.per_claim, or use the agent only under a claiming trigger
 == settings/session_per_claim_in_a_script ==
-daemon.afkd:3:11: error: session per_claim needs a trigger that claims work
-  session per_claim
-          ^^^^^^^^^
+daemon.afkd:3:11: error: session=.per_claim needs a trigger that claims work
+  session=.per_claim,
+          ^^^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afkd:6), and a script claims nothing
-  hint: write session shared, or open a session with claude.session_open
+  hint: write session=.shared, or make a session with claude.session(…)
 == settings/plugin_setting_without_a_file ==
 daemon.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
 LABEL :: "日本"
@@ -2202,9 +2237,9 @@ daemon.afkd:2:12: warning: queue "heavy" is paused at capacity 0
   note: every run on it waits until the lane gets capacity
   hint: give it capacity, or open it at run time with daemon.set_capacity
 == warn/unresolved_skill ==
-daemon.afkd:3:10: warning: skill "review-日本" is not bundled or provided by an installed plugin
-  skills "review-日本"
-         ^^^^^^^^^^^^^
+daemon.afkd:3:12: warning: skill "review-日本" is not bundled or provided by an installed plugin
+  skills=[ "review-日本" ],
+           ^^^^^^^^^^^^^
   note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
 == warn/weak_webhook_secret ==
 daemon.afkd:3:10: warning: webhook secret is shorter than 32 characters

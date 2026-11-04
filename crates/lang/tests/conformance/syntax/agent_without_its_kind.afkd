@@ -1,5 +1,0 @@
-// case: fail
-// spec: 9.2, 4.2
-import "vendor:claude"
-x :: agent { model "opus" } // error: expected `(` and the agent kind, as in `agent(claude)`, found `{`
-S :: service { } // error: expected `(` and the service kind, as in `service(interval)`, found `{`

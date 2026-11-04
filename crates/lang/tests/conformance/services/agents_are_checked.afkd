@@ -1,35 +1,35 @@
 // case: fail
 // spec: 9.1, 9.2, 9
-import "core"; import "service:interval"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:interval"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
 
 CARD :: "card"
 
-coder :: agent(codex) {
-  tools   [ "Bash" ] // error: unknown setting "tools" for agent(codex) // note: tools is a setting of claude // hint: remove it, or declare agent(claude)
-  modle   "gpt-5.1-codex" // error: unknown setting "modle" for agent(codex) // hint: did you mean "model"?
-  effort  max // error: effort has no value "max" // hint: write one of its words, such as effort minimal // note: effort takes minimal, low, medium, high or xhigh
-  timeout "4h" // error: expected duration, found string // note: setting "timeout" takes a duration // hint: write 4h without quotes
-}
+coder :: codex.agent(
+  tools=[ "Bash" ], // error: codex.agent has no parameter "tools" // note: tools is a parameter of claude.agent // hint: remove it, or call claude.agent(…)
+  modle="gpt-5.1-codex", // error: codex.agent has no parameter "modle" // hint: did you mean "model"?
+  effort=.max, // error: codex.Effort has no member "max" // hint: its members are .minimal, .low, .medium, .high and .xhigh
+  timeout="4h", // error: expected duration, found string // note: parameter timeout of codex.agent takes a duration // hint: write 4h without quotes
+)
 
-zero :: agent(claude) {
-  timeout 0s // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
-}
+zero :: claude.agent(
+  timeout=0s, // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
+)
 
-sessioned :: agent(claude) {
-  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afkd:58), and service(interval) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
-}
+sessioned :: claude.agent(
+  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afkd:58), and service(interval) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
+)
 
-fast :: agent(kanban.fast) {
-  tier    large
-  timeout 10m
-  model   "fast-1" // error: unknown setting "model" for agent(kanban.fast) // hint: its settings are timeout, skills, session or tier
-}
+fast :: kanban.fast_agent(
+  tier=.large,
+  timeout=10m,
+  model="fast-1", // error: kanban.fast_agent has no parameter "model" // hint: its parameters are timeout, skills, session and tier
+)
 
-main_worker :: agent(kanban) { // error: plugin kanban marks no main agent kind // hint: name one of its kinds: agent(kanban.fast)
-  timeout 10m
-}
+main_worker :: kanban.agent( // error: plugin kanban marks no main agent kind // hint: name one of its kinds: kanban.fast_agent(…)
+  timeout=10m,
+)
 
 use_fast :: proc(a: kanban.Fast_Agent) -> string {
   r := a("go")

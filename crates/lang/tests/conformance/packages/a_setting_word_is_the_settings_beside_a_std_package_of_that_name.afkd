@@ -1,22 +1,21 @@
 // case: fail
 // spec: 3.4, 5.2
-// A setting's bare word is the schema's before a std package of that name, as before
-// the schedule kinds bound names: `permission_mode manual` beside `import
-// "service:manual"` is the word. Where the key takes no such word, the name is the std
-// package, which is no value.
+// An agent's enum setting takes its member with a dot, which no std package of that name
+// shadows: `permission_mode=.manual` beside `import "service:manual"` is the member. A bare
+// `manual` is the std package, which is no value, wherever it stands.
 import "core"
 import "service:manual"
-import "vendor:claude"
+import "agent:claude"
 
-careful :: agent(claude) {
-  permission_mode manual
-}
+careful :: claude.agent(
+  permission_mode=.manual,
+)
 
-confused :: agent(claude) {
-  model           manual // error: std package manual is not a value // hint: manual declares only service kind manual
-  effort          manual // error: effort takes a bare word // hint: write one of low, medium, high, xhigh or max
-  tools           "Bash", manual // error: std package manual is not a value // hint: manual declares only service kind manual
-}
+confused :: claude.agent(
+  model=manual, // error: std package manual is not a value // hint: manual declares only service kind manual
+  effort=manual, // error: std package manual is not a value // hint: manual declares only service kind manual
+  tools=[ "Bash", manual ], // error: std package manual is not a value // hint: manual declares only service kind manual
+)
 
 deploy :: service(manual) {
   on_run proc(run: core.Run) {

@@ -3,11 +3,11 @@
 import "core"
 import "core:time"
 import "service:manual"
-import "vendor:claude"
+import "agent:claude"
 
 NEXT_ROW_PROMPT :: "Research the next row of the catalogue, or answer done when every row is done."
 
-researcher :: agent(claude) { }
+researcher :: claude.agent()
 
 catalogue :: service(manual) {
   on_run proc(run: core.Run) {

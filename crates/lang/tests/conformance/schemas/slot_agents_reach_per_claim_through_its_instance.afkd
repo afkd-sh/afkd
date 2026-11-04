@@ -2,12 +2,12 @@
 // spec: 5.11, 9.4
 // An agent a schema slot calls is used by every service that reaches the slot
 // (§9.4): here through its instance.
-import "core"; import "service:daily"; import "vendor:claude"
+import "core"; import "service:daily"; import "agent:claude"
 import "@test/kanban"
 
-groomer :: agent(claude) {
-  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afkd:28), and service(daily) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
-}
+groomer :: claude.agent(
+  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afkd:28), and service(daily) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
+)
 
 Target :: schema {
   host:    string,

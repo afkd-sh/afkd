@@ -2,9 +2,9 @@
 // spec: 8.1
 // A parameter's default never names an agent, a sandbox, a service or a queue, written with
 // its type or with `:=`, since none of them is known at load.
-import "core"; import "service:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "agent:claude"
 
-builder :: agent(claude) { model "opus" }
+builder :: claude.agent(model="opus")
 
 jail :: sandbox { network off }
 

@@ -934,6 +934,78 @@ name = "lock"
                 afkd_provides("Deep_Think_Agent", "deep_think", "agent"),
             ),
             (handle("Reply", &[]) + &deep, kanban, Provider, ok.clone()),
+            // `<leaf>.session(…)` is the call afkd makes a session with (§9.5), so no
+            // action may take its name, on a plugin with worker kinds or without.
+            (
+                action("session", &param("card", "type = \"Card\"")) + &handle("Card", &[]),
+                kanban,
+                Provider,
+                no(
+                    "declares action `session`, which afkd provides as the call that makes a \
+                     session; name the action otherwise",
+                ),
+            ),
+            (
+                action("session", "") + &main_worker,
+                kanban,
+                Provider,
+                no(
+                    "declares action `session`, which afkd provides as the call that makes a \
+                     session; name the action otherwise",
+                ),
+            ),
+            (action("sessions", ""), kanban, Provider, ok.clone()),
+            // `<leaf>.agent(…)` and `<leaf>.<kind>_agent(…)` make agents (§9.1), so no action
+            // may take the name of one, but an `_agent` name no worker kind makes is free.
+            (
+                action("agent", ""),
+                kanban,
+                Provider,
+                no(
+                    "declares action `agent`, which afkd provides as the call that makes an \
+                     agent; name the action otherwise",
+                ),
+            ),
+            (
+                action("deep_think_agent", "") + &deep,
+                kanban,
+                Provider,
+                no(
+                    "declares action `deep_think_agent`, which afkd provides as the call that \
+                     makes an agent of worker kind `deep_think`; name the action otherwise",
+                ),
+            ),
+            (action("card_agent", "") + &deep, kanban, Provider, ok.clone()),
+            (action("agents", "") + &main_worker, kanban, Provider, ok.clone()),
+            // A withable is called as an action is, so it may take none of those names either.
+            (
+                withable("session"),
+                kanban,
+                Provider,
+                no(
+                    "declares withable `session`, which afkd provides as the call that makes a \
+                     session; name the withable otherwise",
+                ),
+            ),
+            (
+                withable("agent"),
+                kanban,
+                Provider,
+                no(
+                    "declares withable `agent`, which afkd provides as the call that makes an \
+                     agent; name the withable otherwise",
+                ),
+            ),
+            (
+                withable("deep_think_agent") + &deep,
+                kanban,
+                Provider,
+                no(
+                    "declares withable `deep_think_agent`, which afkd provides as the call that \
+                     makes an agent of worker kind `deep_think`; name the withable otherwise",
+                ),
+            ),
+            (withable("card_agent") + &deep, kanban, Provider, ok.clone()),
             (
                 handle("Reply", &[]) + &handle("Agent", &[]),
                 kanban,

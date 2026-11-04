@@ -5,15 +5,11 @@
 //@ triggers: fswatch
 //@ agents: translator
 
+import "agent:claude"
 import "core"
 import "service:fswatch"
-import "vendor:claude"
 
-translator :: agent(claude) {
-  timeout 20m
-  model   "sonnet"
-  effort  medium
-}
+translator :: claude.agent(timeout=20m, model="sonnet", effort=.medium)
 
 translate_content :: service(fswatch) {
   paths    "content/en"

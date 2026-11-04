@@ -5,10 +5,10 @@
 // checked through its `.error`, an error against `nil`, several values are destructured,
 // anything else is used. A call of no value, of an unknown one, and a withable (the
 // scope error's) do not warn; an expression that is not a call is an error.
-import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:time"; import "vendor:claude"
+import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:time"; import "agent:claude"
 import "@test/kanban"
 
-critic :: agent(claude) { model "opus" }
+critic :: claude.agent(model="opus")
 
 is_ready :: proc() -> bool { return true }
 notify :: proc(msg: string) {
@@ -41,7 +41,7 @@ checks :: proc(xs: list[string], path: string, card: kanban.Card, web: core.Serv
   daemon.stop(web) // warning: the daemon.Error? that daemon.stop returns is never used // hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
   checked() // warning: the core.Process_Result that checked returns is never used // hint: check it, as in r := checked(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = checked(…)
   wrapped(path) // warning: the fs.Error? that wrapped returns is never used // hint: check it, as in err := wrapped(…) then if err != nil { fail(err.message) }, or drop it with _ = wrapped(…)
-  claude.session_open(critic) // warning: the claude.Session that claude.session_open returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = claude.session_open(…)
+  claude.session(critic) // warning: the claude.Session that claude.session returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = claude.session(…)
   delete_key(m, "k")
   git.worktree("main") // error: a core.Scope is valid only directly after with // hint: enter it: with git.worktree("main") { … }
   nope() // error: unknown name "nope" // hint: did you mean "core"?

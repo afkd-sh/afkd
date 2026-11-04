@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.10
-import "core"; import "core:fs"; import "vendor:claude"
+import "core"; import "core:fs"; import "agent:claude"
 
 keep :: proc(r: fs.Error?) { }
 proc_out :: proc(p: core.Process_Result) { }

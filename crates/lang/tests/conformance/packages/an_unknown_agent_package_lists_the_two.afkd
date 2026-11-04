@@ -1,0 +1,4 @@
+// case: fail
+// spec: 3.4
+import "agent:claud" // error: unknown agent package "agent:claud" // hint: did you mean import "agent:claude"? // note: the agent packages are agent:claude, agent:codex
+import "agent:gemini" // error: unknown agent package "agent:gemini" // hint: import one of the packages the note lists // note: the agent packages are agent:claude, agent:codex
