@@ -2032,8 +2032,13 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/a_scripts_main_has_one_of_two_signatures",
-            "a script's main takes (run: core.Run, args: list[string]) or (args: list[string])",
+            "a script's main takes () or (args: list[string])",
             "main :: proc(args: list[int]) {\n}\n",
+        ),
+        main_case(
+            "check/a_scripts_main_takes_no_run",
+            "a script's main takes no run",
+            "import \"core\"\n\nmain :: proc(run: core.Run, args: list[string]) {\n}\n",
         ),
         main_case(
             "check/a_script_names_no_skipped_service",
@@ -2599,7 +2604,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 341;
+const SITES: usize = 342;
 
 #[test]
 fn the_catalogue_covers_every_site() {

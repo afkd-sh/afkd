@@ -131,20 +131,17 @@ const ARGS: [&str; 6] = [
 #[test]
 fn a_script_runs_once_with_its_arguments_verbatim() {
     let place = Place::new();
-    let with_run = place.write(
+    let script = place.write(
         "do_something.afkd",
-        r#"import "core"
-
-main :: proc(run: core.Run, args: list[string]) {
+        r#"main :: proc(args: list[string]) {
   for a in args {
     $ printf '%s\n' #{a}
   }
-  $ echo #{run.scratch_dir}
   $ echo "$AFKD_SCRATCH_DIR"
 }
 "#,
     );
-    let mut argv = vec![with_run.to_str().unwrap()];
+    let mut argv = vec![script.to_str().unwrap()];
     argv.extend(ARGS);
     let out = place.run(&argv);
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
@@ -152,13 +149,11 @@ main :: proc(run: core.Run, args: list[string]) {
 
     // The commands write to stdout bare, every argument one line, exactly as passed.
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), ARGS.len() + 2, "stdout=\n{stdout}");
+    assert_eq!(lines.len(), ARGS.len() + 1, "stdout=\n{stdout}");
     assert_eq!(lines[..ARGS.len()], ARGS);
-    // `run.scratch_dir` and `$AFKD_SCRATCH_DIR` name one fresh dir under the temp dir,
-    // gone once the script returned.
-    let (scratch, env) = (lines[ARGS.len()], lines[ARGS.len() + 1]);
-    assert_eq!(scratch, env);
-    let scratch = Path::new(scratch);
+    // `$AFKD_SCRATCH_DIR` names the run's fresh dir under the temp dir, gone once the
+    // script returned.
+    let scratch = Path::new(lines[ARGS.len()]);
     assert_eq!(
         scratch.parent(),
         Some(place.tmp().join("afkd/scripts/do_something").as_path())
@@ -175,7 +170,7 @@ main :: proc(run: core.Run, args: list[string]) {
     );
     assert!(!stdout.contains("[RUN]"), "stdout=\n{stdout}");
 
-    // `main` may leave the run out.
+    // The parameter name is free.
     let args_only = place.write(
         "words.afkd",
         "main :: proc(words: list[string]) {\n  $ echo #{len(words)} #{words[4]}\n}\n",
@@ -199,10 +194,10 @@ fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
         let script = place.write(
             &format!("{stem}.afkd"),
             &format!(
-                "main :: proc(args: list[string]) {{\n  $ printf '%s' 日本 > \"$AFKD_SCRATCH_DIR/note.txt\"\n  $ echo before\n\n  {last}\n}}\n"
+                "main :: proc() {{\n  $ printf '%s' 日本 > \"$AFKD_SCRATCH_DIR/note.txt\"\n  $ echo before\n\n  {last}\n}}\n"
             ),
         );
-        let out = place.run(&[script.to_str().unwrap(), "x"]);
+        let out = place.run(&[script.to_str().unwrap()]);
         let stderr = text(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
         assert_eq!(text(&out.stdout), "before\n");
@@ -226,6 +221,38 @@ fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
             std::fs::read_to_string(kept[0].join("note.txt")).unwrap(),
             "日本"
         );
+    }
+}
+
+#[test]
+fn a_script_whose_main_takes_nothing_refuses_arguments() {
+    let place = Place::new();
+    let script = place.write(
+        "hello.afkd",
+        "import \"core:io\"\n\nmain :: proc() {\n  io.println(\"hi ✓\")\n}\n",
+    );
+    let path = script.to_str().unwrap();
+    let out = place.run(&[path]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "hi ✓\n");
+    assert_eq!(place.scratch_dirs("hello"), Vec::<PathBuf>::new());
+
+    // A word after the path is a mistyped call: refused before the first statement and
+    // before any scratch dir, an empty word counted as one.
+    for (args, given) in [(&["日本 語"][..], 1), (&["a", ""][..], 2)] {
+        let mut argv = vec![path];
+        argv.extend(args);
+        let out = place.run(&argv);
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: stderr=\n{stderr}");
+        assert_eq!(text(&out.stdout), "", "{args:?}: no statement runs");
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line == format!("afkd: {path} takes no arguments, given {given}")),
+            "{args:?}: stderr=\n{stderr}"
+        );
+        assert_eq!(place.scratch_dirs("hello"), Vec::<PathBuf>::new());
     }
 }
 
@@ -354,7 +381,7 @@ fn a_broken_script_prints_what_validate_prints() {
         (
             "signature.afkd",
             "main :: proc(args: list[int]) -> int {\n  return len(args)\n}\n",
-            "a script's main takes (run: core.Run, args: list[string]) or (args: list[string])",
+            "a script's main takes () or (args: list[string])",
         ),
         (
             "re.afkd",

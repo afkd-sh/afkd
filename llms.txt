@@ -300,16 +300,16 @@ in the foreground, in the current directory, with no daemon. It is loaded alone,
 imports std packages and installed plugins but no package, and declares no queue or `daemon`
 block. A service in it is skipped, with a warning naming it; loaded by the daemon or
 `afkd validate`, the same file is a daemon config whose `main` is never called, and
-`afkd --install FILE` hands it to the daemon. `main` takes `(run: core.Run, args: list[string])`
-or `(args: list[string])`. Each run gets a fresh scratch dir under the temp dir, removed on
-success and kept, its path printed, on failure. The exit code is 0 when `main` returns, 1
+`afkd --install FILE` hands it to the daemon. `main` takes `()` or `(args: list[string])`, never
+the run, and a `main` that takes nothing refuses arguments. Each run gets a fresh scratch dir
+under the temp dir, `$AFKD_SCRATCH_DIR` to its commands and agents, removed on success and
+kept, its path printed, on failure. The exit code is 0 when `main` returns, 1
 when the run fails or the file does not load, and 130 on Ctrl-C, after the running command
 is stopped and every `with` scope has torn down. `daemon.reload()` asks the local daemon
 over its socket.
 
 ```conf
 #!/usr/bin/env afkd
-import "core"
 import "core:git"
 import "vendor:claude"
 import "@afkd/trello"
@@ -318,12 +318,12 @@ reviewer :: agent(claude) {
   model "opus"
 }
 
-main :: proc(run: core.Run, args: list[string]) {
+main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
     if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.value ?? ""} > #{run.scratch_dir}/review.md
+    $ echo #{r.value ?? ""} > "$AFKD_SCRATCH_DIR/review.md"
   }
 }
 ```

@@ -5,7 +5,6 @@
 // `main` and a service, nor a stray `plugins/@x/y.afkd` for a plugin that is not
 // installed, nor the `shared/` package, touches it. It imports std packages, a vendor
 // kind and an installed plugin as usual.
-import "core"
 import "core:git"
 import "vendor:claude"
 import "@test/kanban"
@@ -14,11 +13,11 @@ reviewer :: agent(claude) {
   model "opus"
 }
 
-main :: proc(run: core.Run, args: list[string]) {
+main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
     if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.value ?? ""} > #{run.scratch_dir}/review.md
+    $ echo #{r.value ?? ""} > "$AFKD_SCRATCH_DIR/review.md"
   }
 }

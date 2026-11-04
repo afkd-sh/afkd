@@ -338,8 +338,8 @@ fn lower_proc(proc: &ir::Proc) -> Workflow {
     }
 }
 
-/// A script's `main` as a run slot (§3.7): its parameters become the slot's, so the run
-/// passes the run first when it takes two, then the arguments.
+/// A script's `main` as a run slot (§3.7): its parameter, when it declares one, becomes the
+/// slot's, so the run passes it the arguments and never the run.
 fn lower_main(proc: &ir::Proc) -> Arc<ir::Code> {
     let code = &proc.code;
     Arc::new(ir::Code {
@@ -348,7 +348,7 @@ fn lower_main(proc: &ir::Proc) -> Arc<ir::Code> {
             .iter()
             .map(|param| Some(param.name.clone()))
             .collect(),
-        passed_run: code.params.len() == 2,
+        passed_run: false,
         params: Vec::new(),
         ..code.clone()
     })

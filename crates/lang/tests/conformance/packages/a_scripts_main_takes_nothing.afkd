@@ -1,0 +1,8 @@
+// case: check
+// spec: 3.7
+// A script's `main` that reads no arguments takes nothing.
+import "core:io"
+
+main :: proc() {
+  io.println("こんにちは ✓")
+}

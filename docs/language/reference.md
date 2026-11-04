@@ -5965,7 +5965,6 @@ A script is a `.afkd` file run once in the terminal, with no daemon and no confi
 
 ```afkd
 #!/usr/bin/env afkd
-import "core"
 import "core:git"
 import "vendor:claude"
 import "@afkd/trello"
@@ -5974,12 +5973,12 @@ reviewer :: agent(claude) {
   model "opus"
 }
 
-main :: proc(run: core.Run, args: list[string]) {
+main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
     if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.value ?? ""} > #{run.scratch_dir}/review.md
+    $ echo #{r.value ?? ""} > "$AFKD_SCRATCH_DIR/review.md"
   }
 }
 ```
@@ -6003,17 +6002,19 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 
 ### 18.2 `main`
 
-- `main` takes the run first and then the arguments, or only the arguments when it needs no run. The parameter names are free.
+- `main` takes its arguments, `main :: proc(args: list[string])`, or nothing, `main :: proc()`. The parameter name is free.
+- `main` takes no run. The run's scratch directory is `$AFKD_SCRATCH_DIR` in every command and agent (§18.3).
 - `args` holds every word after the file's path on the command line, verbatim: flags, `@` words and empty words included.
-- `main` returns nothing. Its parameters take no default and no `~`.
+- A script whose `main` takes nothing refuses words after its path, so a mistyped call is not silently ignored. It exits 1 before its first statement with `afkd: <file> takes no arguments, given <n>`.
+- `main` returns nothing. Its parameter takes no default and no `~`.
 
 ### 18.3 The run
 
-- **One run.** Each invocation is one run, with a fresh run id in the same form as an `interval` run's (§17.2). Its scratch directory is `<temp>/afkd/scripts/<file stem>/<run id>`, under the system's temp directory. `run.scratch_dir` names it, and `$AFKD_SCRATCH_DIR` holds it for every command and agent, as in a service run (§17.4).
+- **One run.** Each invocation is one run, with a fresh run id in the same form as an `interval` run's (§17.2). Its scratch directory is `<temp>/afkd/scripts/<file stem>/<run id>`, under the system's temp directory. `$AFKD_SCRATCH_DIR` holds it for every command and agent, as in a service run (§17.4), so a `$` line writes there.
 - **The current directory** is the one afkd was started in. Relative paths, `git.worktree`'s repository and the project's `.afkd/skills` all start there (§17.3).
 - **Output.** `$` lines and `sh` calls write to the terminal untagged, their stdout to stdout and their stderr to stderr, as from a shell. `io.print` and `io.println` write to stdout and `io.eprintln` to stderr (§14.11). Once stdout is closed, as when the script is piped into `head`, the next print ends the script with exit 0. afkd's step narration and an agent's live output go to stderr, in the daemon console's format.
 - **Input.** `io.read_line` reads a line the user types, or one piped in, after showing its prompt on stderr (§14.11). In a service run, which has no user, it is `nil`.
-- **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, and exits 1.
+- **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, and exits 1. So do words after the path of a script whose `main` takes nothing, which print `afkd: <file> takes no arguments, given <n>` (§18.2).
 - **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script.
 - **Confinement.** None, unless the script opens `with sandbox(…)` (§8.2). The sandbox binds the scratch directory, as everywhere.
 
@@ -6021,8 +6022,8 @@ A script run with no argument fails at its first statement:
 
 ```text
 $ afkd do_something.afkd
-261023 11:33:40.555 [do_something] [fail] do_something.afkd:12: usage: do_something.afkd <branch>
-afkd: do_something.afkd:12: usage: do_something.afkd <branch>
+261023 11:33:40.555 [do_something] [fail] do_something.afkd:11: usage: do_something.afkd <branch>
+afkd: do_something.afkd:11: usage: do_something.afkd <branch>
 afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
 
@@ -6040,7 +6041,8 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 - `` a script is a single file: it cannot import the package "<path>" ``, at an `import` of a package in a script, and `` a script is a single file: it cannot import the conf pack "<name>" `` at an import of a conf pack. Its directory is never listed, so neither error suggests one.
 - `a script cannot declare a queue` and `a script cannot declare a daemon block`, at the queue's name or at `daemon`.
-- `a script's main takes (run: core.Run, args: list[string]) or (args: list[string])`, at `main`, for any other signature.
+- `a script's main takes no run`, at `main`, for a `main` with a `core.Run` parameter, with the note `the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line`. Hint: `write main :: proc(args: list[string])`, or `write main :: proc()` when the run is its only parameter.
+- `a script's main takes () or (args: list[string])`, at `main`, for any other signature. Hint: `write main :: proc()` for a `main` that declares no parameter, else `write main :: proc(args: list[string])`.
 - `a script cannot name the service <name>, which it skips`, at the name, for code outside the services that names one, when a file with `main` and services runs by hand. Hint: `name it from a service's code, or delete main to make this file a daemon config`.
 - `session per_claim needs a trigger that claims work`, at the setting, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session shared, or open a session with claude.session_open`, or `write session shared` for a plugin kind.
 

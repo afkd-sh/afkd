@@ -120,22 +120,53 @@ pub fn check<'p>(
     checker.finish()
 }
 
-/// Whether `sig` is one of a script's two `main` signatures (§3.7): `(core.Run,
-/// list[string])` or `(list[string])`, each parameter positional and required, returning
-/// nothing. A parameter type already reported fits.
-fn is_script_main(sig: &Signature) -> bool {
-    let takes = |param: &SigParam, want: &Type| {
-        matches!(&param.ty, ParamTy::Is(ty) if ty == want || *ty == Type::Unknown)
+/// What is wrong with a script's `main` signature (§3.7), with the form its hint writes.
+enum MainFault {
+    /// A parameter is a `core.Run`, which a script's `main` is never passed.
+    TakesRun(&'static str),
+    /// Any other signature than `()` or `(list[string])`.
+    Other(&'static str),
+}
+
+/// A script's `main` that takes no arguments, as a hint writes it.
+const MAIN_NO_ARGS: &str = "main :: proc()";
+/// A script's `main` that takes its arguments, as a hint writes it.
+const MAIN_WITH_ARGS: &str = "main :: proc(args: list[string])";
+
+/// What is wrong with `sig` as a script's `main` (§3.7), or `None` when it is one of the
+/// two signatures: `()` or `(list[string])`, the parameter positional and required,
+/// returning nothing. A parameter type already reported fits, and is not a run.
+fn script_main_fault(sig: &Signature) -> Option<MainFault> {
+    let is_run = |param: &SigParam| matches!(param.ty, ParamTy::Is(Type::Run));
+    if sig.params.iter().any(is_run) {
+        let form = if sig.params.iter().all(is_run) {
+            MAIN_NO_ARGS
+        } else {
+            MAIN_WITH_ARGS
+        };
+        return Some(MainFault::TakesRun(form));
+    }
+    let args = Type::List(Box::new(Type::String));
+    let takes_args = |param: &SigParam| {
+        matches!(&param.ty, ParamTy::Is(ty) if *ty == args || *ty == Type::Unknown)
             && !param.named_only
             && param.presence == Presence::Required
     };
-    let args = Type::List(Box::new(Type::String));
-    sig.rets.is_empty()
+    let fits = sig.rets.is_empty()
         && match sig.params.as_slice() {
-            [list] => takes(list, &args),
-            [run, list] => takes(run, &Type::Run) && takes(list, &args),
+            [] => true,
+            [list] => takes_args(list),
             _ => false,
-        }
+        };
+    if fits {
+        return None;
+    }
+    let form = if sig.params.is_empty() {
+        MAIN_NO_ARGS
+    } else {
+        MAIN_WITH_ARGS
+    };
+    Some(MainFault::Other(form))
 }
 
 /// Whether `decl` is a definition of `kind`.
@@ -892,8 +923,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The entry file's rules as a script (§3.7): it declares no queue and no `daemon`
-    /// block, each service it declares is skipped with a warning, and its `main` takes one
-    /// of two signatures. In a daemon config, `main` is a proc nobody calls.
+    /// block, each service it declares is skipped with a warning, and its `main` takes `()` or
+    /// `(list[string])`, and no run. In a daemon config, `main` is a proc nobody calls.
     fn script_rules(&mut self) {
         let Some((entry, main)) = self.entry_main() else {
             return;
@@ -930,17 +961,20 @@ impl<'a> Checker<'a> {
                 ),
             );
         }
-        let sig = self.proc_sig(main);
-        if !is_script_main(&sig) {
-            self.push(
-                entry.id,
-                Diagnostic::error(
-                    main.name.span,
-                    "a script's main takes (run: core.Run, args: list[string]) or (args: list[string])",
-                )
-                .hint("write main :: proc(run: core.Run, args: list[string]) or main :: proc(args: list[string])"),
-            );
-        }
+        let diagnostic = match script_main_fault(&self.proc_sig(main)) {
+            None => return,
+            Some(MainFault::TakesRun(form)) => {
+                Diagnostic::error(main.name.span, "a script's main takes no run")
+                    .note("the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line")
+                    .hint(format!("write {form}"))
+            }
+            Some(MainFault::Other(form)) => Diagnostic::error(
+                main.name.span,
+                "a script's main takes () or (args: list[string])",
+            )
+            .hint(format!("write {form}")),
+        };
+        self.push(entry.id, diagnostic);
     }
 
     fn walk_item(&mut self, sc: &mut Scope<'a>, item: &'a Item) {

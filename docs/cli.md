@@ -129,7 +129,6 @@ lock and no config tree: the folder around the script is never read.
 
 ```afkd
 #!/usr/bin/env afkd
-import "core"
 import "core:git"
 import "vendor:claude"
 import "@afkd/trello"
@@ -138,12 +137,12 @@ reviewer :: agent(claude) {
   model "opus"
 }
 
-main :: proc(run: core.Run, args: list[string]) {
+main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
     if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.value ?? ""} > #{run.scratch_dir}/review.md
+    $ echo #{r.value ?? ""} > "$AFKD_SCRATCH_DIR/review.md"
   }
 }
 ```
@@ -155,24 +154,28 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 - **Arguments.** Every word after the path reaches `main`'s `args` verbatim, including
   words afkd would otherwise read as its own options or a target. So only the path
   may come first: with an option before it, the line is the supervising mode's, which
-  refuses a script with exit `2` and the line to type instead.
+  refuses a script with exit `2` and the line to type instead. A script whose `main`
+  takes nothing, `main :: proc()`, refuses any word after its path: it exits `1` before
+  its first line with `afkd: <file> takes no arguments, given <n>`.
 - **The `#!` line.** Executing the file runs `afkd FILE ARGS...`, so a script with
   `#!/usr/bin/env afkd` as its first line and its execute bit set runs on its own.
 - **Output.** The commands write to the terminal as from a shell. afkd's narration, and
   an agent's live output, go to stderr in the supervising mode's format.
 - **The scratch directory.** Each run gets a fresh one under the system's temp
-  directory, `afkd/scripts/<script name>/<run id>`. It is removed when the script
-  returns, and kept when it fails, its path printed last.
-- **Exit codes.** `0` when `main` returns; `1` when the run fails, or the file does not
-  load, which prints exactly what `afkd validate` prints for it; `130` on `Ctrl-C`,
+  directory, `afkd/scripts/<script name>/<run id>`, which every command and agent sees
+  as `$AFKD_SCRATCH_DIR`. It is removed when the script returns, and kept when it
+  fails, its path printed last.
+- **Exit codes.** `0` when `main` returns; `1` when the run fails, when it is given
+  arguments its `main` does not take, or when the file does not load, which prints
+  exactly what `afkd validate` prints for it; `130` on `Ctrl-C`,
   after the running command is stopped and every open `with` scope has torn down.
 
 Run with no branch, the script above fails at its first line:
 
 ```text
 $ afkd do_something.afkd
-261023 11:33:40.555 [do_something] [fail] do_something.afkd:12: usage: do_something.afkd <branch>
-afkd: do_something.afkd:12: usage: do_something.afkd <branch>
+261023 11:33:40.555 [do_something] [fail] do_something.afkd:11: usage: do_something.afkd <branch>
+afkd: do_something.afkd:11: usage: do_something.afkd <branch>
 afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
 

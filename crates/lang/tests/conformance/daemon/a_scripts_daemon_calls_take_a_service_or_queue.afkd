@@ -2,11 +2,11 @@
 // spec: 3.7, 14.3, 14.4
 // A script's daemon calls take the declared service or lane, as a daemon config's do, so
 // a string is the ordinary type error.
-import "core"; import "core:daemon"
+import "core:daemon"
 
 LANE :: "ops.heavy"
 
-main :: proc(run: core.Run, args: list[string]) {
+main :: proc(args: list[string]) {
   _ = daemon.start("selfdev.develop") // error: expected core.Service, found string // note: parameter s of daemon.start takes a core.Service
   _ = daemon.stop(args[0]) // error: expected core.Service, found string // note: parameter s of daemon.stop takes a core.Service
   _ = daemon.restart("ウェブ.サービス", wait=true, timeout=5m) // error: expected core.Service, found string // note: parameter s of daemon.restart takes a core.Service

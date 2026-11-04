@@ -1,8 +1,7 @@
 // case: check
 // spec: 3.7
-// A script's `main` takes the run first, or only its arguments when it needs no run;
-// the parameter names are free. Constants, structs, enums, procs and sandboxes are
-// declared as in any file.
+// A script's `main` takes its arguments, under a name of its own choosing. Constants,
+// structs, enums, procs and sandboxes are declared as in any file.
 GREETING :: "hello"
 
 Mode :: enum { quick, full }

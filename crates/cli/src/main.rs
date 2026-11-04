@@ -586,8 +586,8 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
 
 /// The script mode, `afkd FILE [ARGS...]`: load the script alone, as `afkd validate` would,
 /// and run its `main` once in the foreground. No lock and no home: it is not the daemon.
-/// Exit 0 when it returns, 1 when it fails or does not load (a file that also declares a
-/// service included), 130 when interrupted.
+/// Exit 0 when it returns, 1 when it fails, does not load (a file that also declares a
+/// service included) or is given arguments its `main` does not take, 130 when interrupted.
 fn script_mode(path: &str, args: Vec<String>) -> Outcome {
     let path = Path::new(path);
     let (report, providers) = afkd_app::validate_script_installed(path);
@@ -609,6 +609,23 @@ fn script_mode(path: &str, args: Vec<String>) -> Outcome {
     // It was read once to route here; an edit since can have made it a daemon config.
     if config.main.is_none() {
         render::fault("afkd", format!("{} is no longer a script", path.display()));
+        return Outcome::Failure;
+    }
+    // A word given to a script that reads none is a mistyped call, not one to ignore.
+    if !args.is_empty()
+        && config
+            .main
+            .as_ref()
+            .is_some_and(|main| main.slot_params.is_empty())
+    {
+        render::fault(
+            "afkd",
+            format!(
+                "{} takes no arguments, given {}",
+                path.display(),
+                args.len()
+            ),
+        );
         return Outcome::Failure;
     }
     match afkd_app::run_script(&config, path, args, &providers) {

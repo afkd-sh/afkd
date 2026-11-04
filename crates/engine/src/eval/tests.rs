@@ -2707,40 +2707,28 @@ watch :: service(fswatch) {
 #[test]
 fn a_scripts_arguments_reach_its_main() {
     // §3.7: a script's `main` runs as a slot whose payload is its arguments, verbatim: an
-    // empty one, a flag and CJK with spaces among them. It is passed the run first only
-    // when it names two parameters.
-    let args = Payload::Args(
-        ["", "--log-format=json", "日本 語 ✓"]
-            .map(String::from)
-            .to_vec(),
+    // empty one, a flag and CJK with spaces among them, under the name `main` gives them.
+    let h = Harness::case(
+        "main :: proc(words: list[string]) {\n  $ echo #{len(words)}\n  for w in words {\n    $ echo #{w}\n  }\n}\n",
     );
-    let forms = [
-        (
-            "import \"core\"\n\nmain :: proc(run: core.Run, args: list[string]) {\n  $ echo #{run.id} #{len(args)}\n  for a in args {\n    $ echo #{a}\n  }\n}\n",
-            "echo 'run1' '3'",
-        ),
-        (
-            "main :: proc(words: list[string]) {\n  $ echo #{len(words)}\n  for w in words {\n    $ echo #{w}\n  }\n}\n",
+    assert_eq!(
+        run_script(&h, &["", "--log-format=json", "日本 語 ✓"]),
+        Signal::Proceed
+    );
+    assert_eq!(
+        h.commands.seen(),
+        [
             "echo '3'",
-        ),
-    ];
-    for (script, first) in forms {
-        let h = Harness::case(script);
-        let ctx = h.ctx().with_payload(args.clone());
-        assert_eq!(
-            h.run_body(&h.commands, &Harness::slot(h.config.main.as_ref()), &ctx),
-            Signal::Proceed
-        );
-        assert_eq!(
-            h.commands.seen(),
-            [
-                first,
-                "echo ''",
-                "echo '--log-format=json'",
-                "echo '日本 語 ✓'"
-            ]
-        );
-    }
+            "echo ''",
+            "echo '--log-format=json'",
+            "echo '日本 語 ✓'"
+        ]
+    );
+
+    // A `main` that takes nothing binds nothing, and runs.
+    let h = Harness::case("main :: proc() {\n  $ echo none\n}\n");
+    assert_eq!(run_script(&h, &[]), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo none"]);
 }
 
 #[test]
@@ -5283,7 +5271,7 @@ fn a_scripts_read_line_asks_its_reporter() {
     // A script's reporter reads the terminal: each call shows its prompt, `""` when left
     // out, and once the typed lines run out it is end of input. An empty line is `""`.
     let mut h = Harness::case(
-        "import \"core\"; import \"core:io\"\n\nmain :: proc(run: core.Run, args: list[string]) {\n  a := io.read_line(\"branch: \")\n  b := io.read_line()\n  c := io.read_line(\"x\")\n  $ echo [#{a ?? \"nil\"}] [#{b ?? \"nil\"}] #{c == nil}\n}\n",
+        "import \"core:io\"\n\nmain :: proc() {\n  a := io.read_line(\"branch: \")\n  b := io.read_line()\n  c := io.read_line(\"x\")\n  $ echo [#{a ?? \"nil\"}] [#{b ?? \"nil\"}] #{c == nil}\n}\n",
     );
     h.reporter = Arc::new(RecordingReporter::new().typing(&["feature/日本 ✓", ""]));
     assert_eq!(run_script(&h, &[]), Signal::Proceed);

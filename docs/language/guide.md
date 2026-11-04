@@ -3114,11 +3114,22 @@ Not every job needs a daemon. A script is one `.afkd` file run once in the termi
 
 ### 14.1 Writing a script
 
-A file with a `main` proc is a script when you run it. Save this as `do_something.afkd`:
+A file with a `main` proc is a script when you run it. Save this as `hello.afkd`:
+
+```afkd
+import "core:io"
+
+main :: proc() {
+  io.println("hello from a script")
+}
+```
+
+Run it with `afkd hello.afkd`, and it prints its line and exits 0.
+
+A script that takes arguments names them as `main`'s one parameter. Save this as `do_something.afkd`:
 
 ```afkd
 #!/usr/bin/env afkd
-import "core"
 import "core:git"
 import "vendor:claude"
 import "@afkd/trello"
@@ -3127,19 +3138,19 @@ reviewer :: agent(claude) {
   model "opus"
 }
 
-main :: proc(run: core.Run, args: list[string]) {
+main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
     if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.value ?? ""} > #{run.scratch_dir}/review.md
+    $ echo #{r.value ?? ""} > "$AFKD_SCRATCH_DIR/review.md"
   }
 }
 ```
 
-- `main` takes the run and the arguments, or only the arguments: `main :: proc(args: list[string])`.
-- `args` is every word after the file's path, as typed, flags included.
-- `run.scratch_dir` is a fresh directory for this run, as in a service. It is removed when `main` returns, and kept when the script fails.
+- `main` takes nothing, `main :: proc()`, or its arguments, `main :: proc(args: list[string])`. It never takes the run.
+- `args` is every word after the file's path, as typed, flags included. A script whose `main` takes nothing refuses any: `afkd hello.afkd x` exits 1 before its first line, with `afkd: hello.afkd takes no arguments, given 1`.
+- `$AFKD_SCRATCH_DIR` is a fresh directory for this run, as in a service, which every command and agent sees. It is removed when `main` returns, and kept when the script fails.
 - The file may declare services too. Run by hand, it still runs as a script: each service is skipped, with a warning naming it. Loaded by the daemon, by `afkd validate` or by `afkd reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.
 
 ### 14.2 Running it
@@ -3160,8 +3171,8 @@ Run without a branch, it fails at its first line, exits 1, and says where its sc
 
 ```text
 $ afkd do_something.afkd
-261023 11:33:40.555 [do_something] [fail] do_something.afkd:12: usage: do_something.afkd <branch>
-afkd: do_something.afkd:12: usage: do_something.afkd <branch>
+261023 11:33:40.555 [do_something] [fail] do_something.afkd:11: usage: do_something.afkd <branch>
+afkd: do_something.afkd:11: usage: do_something.afkd <branch>
 afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
 
@@ -3179,7 +3190,7 @@ This script asks for the branch instead of taking it as an argument:
 ```afkd
 import "core:io"
 
-main :: proc(args: list[string]) {
+main :: proc() {
   name := io.read_line("branch to review: ") ?? ""
   if name == "" { fail("no branch given") }
   $ git fetch origin #{name}

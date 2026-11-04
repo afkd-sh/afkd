@@ -830,7 +830,7 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
 #[test]
 fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     // §3.7: the entry file's own top-level declarations decide, read from the file alone.
-    let script = "import \"core\"\n\nmain :: proc(run: core.Run, args: list[string]) {\n}\n";
+    let script = "import \"core\"\n\nmain :: proc(args: list[string]) {\n}\n";
     let service = "import \"core\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
     let both = format!("{script}\n{}", service.replace("import \"core\"; ", ""));
     let dir = tree(&[

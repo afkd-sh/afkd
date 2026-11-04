@@ -978,21 +978,21 @@ fn every_installed_companion_lowers_with_its_file_by_value() {
 #[test]
 fn a_scripts_main_lowers_as_a_run_slot() {
     // §3.7: `main` stays a workflow like any proc, and is also the run's slot, whose
-    // parameters the run fills: the run first when it takes two, then the arguments.
-    let with_run = v2(
-        "import \"core\"\n\nmain :: proc(run: core.Run, words: list[string]) {\n  $ echo #{run.id} #{len(words)}\n}\n",
-        &[],
+    // parameter, when it declares one, the run fills with the arguments, and never the run.
+    let no_args = v2("main :: proc() {\n  $ echo 日本\n}\n", &[]);
+    let main = code(no_args.main.as_ref());
+    assert!(
+        main.slot_params.is_empty(),
+        "main without arguments has no slot parameter"
     );
-    let main = code(with_run.main.as_ref());
-    assert_eq!(main.slot_params, [Some("run".into()), Some("words".into())]);
-    assert!(main.passed_run);
+    assert!(!main.passed_run);
     assert!(main.params.is_empty(), "a slot takes no proc parameters");
     assert_eq!(main.body.stmts.len(), 1);
-    assert_eq!(with_run.workflows[0].name, "main");
+    assert_eq!(no_args.workflows[0].name, "main");
 
-    let args_only = v2("main :: proc(args: list[string]) {\n}\n", &[]);
-    let main = code(args_only.main.as_ref());
-    assert_eq!(main.slot_params, [Some("args".into())]);
+    let with_args = v2("main :: proc(words: list[string]) {\n}\n", &[]);
+    let main = code(with_args.main.as_ref());
+    assert_eq!(main.slot_params, [Some("words".into())]);
     assert!(!main.passed_run);
 
     // A daemon config has no `main` slot, even beside a proc of another name.

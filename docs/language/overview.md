@@ -644,7 +644,7 @@ What the runtime itself hands you has a type in `import "core"`, a webhook's req
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
-| `core.Run` | `id`, `scratch_dir` | the first parameter of every run slot |
+| `core.Run` | `id`, `scratch_dir` | the first parameter of every run slot; a script's `main` takes none |
 | `core.Outcome` | `duration`, `error` | the finishing slots of tracker kinds |
 | `claude.Reply` | `value`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent |
 | `codex.Reply` | `value`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
