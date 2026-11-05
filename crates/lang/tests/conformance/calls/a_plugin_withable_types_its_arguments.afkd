@@ -25,7 +25,7 @@ deploy :: service(manual) {
     with locker.lock(stgae) { // error: unknown name "stgae" // note: only an enum parameter of a plugin action or withable takes a bare word // hint: did you mean "stage" (daemon.afkd:24)?
       $ ./deploy.sh
     }
-    with locker.lock("deploy", "b") { // error: wait is named-only // hint: pass it by name: wait="b"
+    with locker.lock("deploy", "b") { // error: locker.lock takes 1 positional argument // hint: its named-only parameters are wait and mode, and none takes a string
       $ ./deploy.sh
     }
   }

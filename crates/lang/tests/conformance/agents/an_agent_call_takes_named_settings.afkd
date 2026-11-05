@@ -6,7 +6,7 @@
 // kind's effort are each an error.
 import "agent:claude"; import "agent:codex"
 
-positional :: claude.agent("sonnet") // error: timeout is named-only // hint: pass it by name: timeout="sonnet"
+positional :: claude.agent("sonnet") // error: model is named-only // hint: pass it by name: model="sonnet"
 misspelt :: claude.agent(modle="sonnet") // error: claude.agent has no parameter "modle" // hint: did you mean "model"?
 other :: codex.agent(tools=[ "Bash" ]) // error: codex.agent has no parameter "tools" // note: tools is a parameter of claude.agent // hint: remove it, or call claude.agent(…)
 unquoted :: claude.agent(model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"

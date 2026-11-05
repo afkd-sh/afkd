@@ -28,6 +28,6 @@ site :: service(manual) {
     _ = critic("p", timeout=0s) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
     _ = critic("p", timeout=NONE) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
     _ = critic("p", timeout=-5m) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
-    _ = critic("p", "opus") // error: timeout is named-only // hint: pass it by name: timeout="opus"
+    _ = critic("p", "opus") // error: model is named-only // hint: pass it by name: model="opus"
   }
 }

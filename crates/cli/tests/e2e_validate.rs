@@ -7,7 +7,9 @@
 //! warns once, in text and in JSON, and a 32-character one not at all; an empty one is one
 //! error, the checker's, with no warning beside it. An unknown model on an agent of a package
 //! file warns at that file's line. A trigger's bad time, minute, window or address is one error
-//! naming the kind, the key and the setting's line.
+//! naming the kind, the key and the setting's line. A positional argument past an agent
+//! call's prompt is hinted by the setting of its type, and one no setting takes by a list of
+//! the settings.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -793,5 +795,45 @@ fn a_package_agents_unknown_model_warns_at_its_own_file() {
     assert!(
         !printed.contains(&format!("daemon.afkd:{line}  Unrecognized")),
         "the row is not stamped with the entry file:\n{printed}"
+    );
+}
+
+#[test]
+fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
+    // lang-v2 §6.6, §9.1, §9.3: a positional argument past an agent call's prompt, or any
+    // positional one to `claude.agent`, is the error of the first setting that takes its
+    // type, so a string names `model` and a duration `timeout`. A list no setting takes
+    // counts the positional parameters, and its hint lists the settings and writes no fix.
+    let reviewer = "reviewer :: claude.agent(model=\"sonnet\")\n\
+                    fast :: claude.agent(\"opus\")\n";
+    let review = service(
+        "review",
+        "manual",
+        "",
+        "    _ = reviewer(\"review the diff — 差分 ✓\", \"opus\")\n    \
+         _ = reviewer(\"review the diff — 差分 ✓\", 5m)\n    \
+         _ = reviewer(\"review the diff — 差分 ✓\", [ 1 ])\n",
+    );
+    let dir = dir_with_config(&main(&format!("{reviewer}\n{review}")));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    for (line, times) in [
+        ("error: model is named-only", 2),
+        ("hint: pass it by name: model=\"opus\"", 2),
+        ("error: timeout is named-only", 1),
+        ("hint: pass it by name: timeout=5m", 1),
+        ("error: reviewer takes 1 positional argument", 1),
+        (
+            "hint: its named-only parameters are timeout, model and effort, and none takes a \
+             list[int]",
+            1,
+        ),
+    ] {
+        assert_eq!(stderr.matches(line).count(), times, "{line}:\n{stderr}");
+    }
+    assert_eq!(stderr.matches("error: ").count(), 4, "{stderr}");
+    assert!(
+        !stderr.contains("timeout=\"opus\"") && !stderr.contains("timeout=["),
+        "no hint writes a wrong-typed fix:\n{stderr}"
     );
 }

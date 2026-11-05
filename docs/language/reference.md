@@ -1347,9 +1347,9 @@ nightly :: proc() {
 - `missing argument <name> of <callee>`, or `missing arguments target and version of deploy`, with a note at the declaration.
 - `<name> is passed twice`, with a note at the first. Hint: `remove one of them`.
 - `<name> is positional`, for a positional parameter passed by name. Hint: `pass it without the name: "cargo test"`.
-- `<name> is named-only`, for a `~` parameter passed by position. Hint: `pass it by name: timeout=5m`.
+- `<name> is named-only`, for a positional argument past the positional parameters, naming the first `~` parameter that takes its type, or for a `.member` the first whose enum has it. Hint: `pass it by name: timeout=5m`.
 - `a positional argument cannot follow a named one`. Hint: `pass positional arguments first`.
-- `<callee> takes 1 positional argument`. Hint: `remove the extra argument`.
+- `<callee> takes 1 positional argument`, for one past them that no `~` parameter takes, or past a callee's with none. Hint: `its named-only parameters are via and retries, and none takes a bool`, `its named-only parameter is at, which does not take a string`, or `remove the extra argument`.
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, agents, sessions, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
 - `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`.
@@ -2742,7 +2742,7 @@ critic :: claude.agent(
 **Errors**
 
 - `claude.agent has no parameter "<name>"`. Hint: `did you mean "model"?`, or `its parameters are …` when nothing is near. A parameter of the other compiled-in kind gets the note `tools is a parameter of claude.agent`, hint `remove it, or call claude.agent(…)`. For a plugin kind the hint lists its parameters, as in `its parameters are timeout, skills, session and tier`.
-- `timeout is named-only`, for a positional argument, as in `claude.agent("sonnet")`. Hint: `pass it by name: timeout="sonnet"` (§3.7).
+- `model is named-only`, for a positional argument a setting takes, as in `claude.agent("sonnet")`. Hint: `pass it by name: model="sonnet"`. One no setting takes, such as `claude.agent([ 1 ])`, is `claude.agent takes 0 positional arguments` (§3.7).
 - `missing argument budget of kanban.fast_agent`, for a setting the manifest marks `required`.
 - `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh`, or `did you mean .high?`. A `session` or `permission_mode` member names its enum by its members: `enum { fresh, per_claim, shared } has no member "none"`.
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of claude.agent takes a claude.Effort`.
@@ -2804,7 +2804,7 @@ _ = builder("Summarise what changed for the changelog")
 - `prompt is positional`, for `critic(prompt="…")`. Hint: `pass it without the name: "…"`.
 - `expected string, found int`, for a prompt of another type, with the note `parameter prompt of critic takes a string`. Hint: `write "3"`.
 - `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model and effort` when nothing is near, as for `tools` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
-- `timeout is named-only`, for a second positional argument, as in `critic("a", "b")`. Hint: `pass it by name: timeout="b"` (§3.7).
+- `model is named-only`, for a second positional argument of a setting's type, as in `critic("a", "b")`. Hint: `pass it by name: model="b"`, or `timeout=5m` for `critic("a", 5m)`. One no setting takes, `critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model and effort, and none takes a list[int]` (§3.7).
 - `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh` (§7.2).
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of critic takes a claude.Effort`.
 - `timeout must be longer than 0s`, for a `timeout` of `0s` or below known at load. Hint: `write a duration above 0s, such as 30m`.

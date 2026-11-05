@@ -6045,24 +6045,28 @@ impl<'a> Checker<'a> {
                         .copied()
                         .filter(|&i| bound[i].is_none());
                     next += 1;
-                    if slot.is_none() && !named {
-                        let named_only =
-                            (0..params.len()).find(|&i| params[i].named_only && bound[i].is_none());
-                        let diag = if let Some(i) = named_only {
-                            let p = &params[i].name;
+                    if slot.is_none() {
+                        // Type the value first, so the report names the parameter it fits.
+                        let ty = self.unbound_arg(sc, arg, words);
+                        if !named {
+                            let named_only: Vec<&SigParam> = params
+                                .iter()
+                                .zip(&bound)
+                                .filter(|(p, b)| p.named_only && b.is_none())
+                                .map(|(p, _)| p)
+                                .collect();
                             let value = self.text(sc.file, arg.value.span);
-                            Diagnostic::error(arg.span, format!("{p} is named-only"))
-                                .hint(format!("pass it by name: {p}={value}"))
-                        } else {
-                            let n = positional.len();
-                            let noun = if n == 1 { "argument" } else { "arguments" };
-                            Diagnostic::error(
-                                arg.span,
-                                format!("{shown} takes {n} positional {noun}"),
-                            )
-                            .hint("remove the extra argument")
-                        };
-                        self.push(sc.file, diag);
+                            let diag = past_positional(
+                                arg,
+                                value,
+                                &ty,
+                                shown,
+                                &named_only,
+                                positional.len(),
+                            );
+                            self.push(sc.file, diag);
+                        }
+                        continue;
                     }
                     slot
                 }
@@ -6133,14 +6137,7 @@ impl<'a> Checker<'a> {
                 },
             };
             let Some(i) = slot else {
-                let pos = Pos {
-                    bare_word: words.note(None),
-                    ..VALUE
-                };
-                // An argument bound to no parameter has no enum to read a `.word` against,
-                // which is already reported.
-                let open = matches!(arg.value.kind, ExprKind::EnumValue(_));
-                self.expr(sc, &arg.value, open.then_some(&Type::Unknown), pos);
+                self.unbound_arg(sc, arg, words);
                 continue;
             };
             bound[i] = Some(arg);
@@ -6330,6 +6327,18 @@ impl<'a> Checker<'a> {
             follows,
             collection,
         }
+    }
+
+    /// Types argument `arg`, which binds no parameter, as `words` reads a bare word.
+    fn unbound_arg(&mut self, sc: &mut Scope<'a>, arg: &'a Arg, words: Words) -> Type {
+        let pos = Pos {
+            bare_word: words.note(None),
+            ..VALUE
+        };
+        // An argument bound to no parameter has no enum to read a `.word` against,
+        // which is already reported.
+        let open = matches!(arg.value.kind, ExprKind::EnumValue(_));
+        self.expr(sc, &arg.value, open.then_some(&Type::Unknown), pos)
     }
 
     /// The hint for `expr`, a `T?` used where a `T` is needed (§5.7).
@@ -7014,6 +7023,50 @@ fn value_sig(sig: &ProcSig) -> Signature {
         rets: sig.rets.clone(),
         at: None,
         other: None,
+    }
+}
+
+/// The error for positional argument `arg`, written `value` and of type `ty`, past the `n`
+/// positional parameters of `shown`, whose unbound named-only ones are `named_only` (§6.6):
+/// the first that takes its type, or for a `.member` the first whose enum has it, is written
+/// by name. With none, the hint lists them and writes no fix.
+fn past_positional(
+    arg: &Arg,
+    value: &str,
+    ty: &Type,
+    shown: &str,
+    named_only: &[&SigParam],
+    n: usize,
+) -> Diagnostic {
+    let member = match &arg.value.unparen().kind {
+        ExprKind::EnumValue(m) => Some(m.name.as_str()),
+        _ => None,
+    };
+    let takes = |p: &SigParam| match member {
+        Some(m) => matches!(p.ty.ty().non_nil(), Type::Enum(e) if e.has(m)),
+        None => ty.fits(&p.ty.ty()),
+    };
+    if let Some(p) = named_only.iter().find(|p| takes(p)) {
+        let p = &p.name;
+        return Diagnostic::error(arg.span, format!("{p} is named-only"))
+            .hint(format!("pass it by name: {p}={value}"));
+    }
+    let noun = if n == 1 { "argument" } else { "arguments" };
+    let diag = Diagnostic::error(arg.span, format!("{shown} takes {n} positional {noun}"));
+    let what = member.map_or_else(|| a(ty), |m| format!(".{m}"));
+    match named_only {
+        [] => diag.hint("remove the extra argument"),
+        [p] => diag.hint(format!(
+            "its named-only parameter is {}, which does not take {what}",
+            p.name
+        )),
+        _ => {
+            let names: Vec<&str> = named_only.iter().map(|p| p.name.as_str()).collect();
+            diag.hint(format!(
+                "its named-only parameters are {}, and none takes {what}",
+                and_list(&names)
+            ))
+        }
     }
 }
 

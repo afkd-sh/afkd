@@ -1,0 +1,28 @@
+// case: fail
+// spec: 6.6, 8.1, 9.3
+// A positional argument past the positional parameters is the error of the first named-only
+// parameter that takes its type, or for a `.member` the first whose enum has it, and the
+// hint writes it by name; when none takes it, the error counts the positional parameters
+// and the hint lists the named-only ones, writing no fix.
+import "core"; import "service:manual"; import "agent:claude"
+
+reviewer :: claude.agent(model="sonnet")
+fast :: claude.agent("opus") // error: model is named-only // hint: pass it by name: model="opus"
+
+notify :: proc(message: string, ~via := "slack", ~retries := 2) { }
+ping :: proc(~at := 0) { }
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    _ = reviewer("x", "opus") // error: model is named-only // hint: pass it by name: model="opus"
+    _ = reviewer("x", 5m) // error: timeout is named-only // hint: pass it by name: timeout=5m
+    _ = reviewer("x", .high) // error: effort is named-only // hint: pass it by name: effort=.high
+    _ = reviewer("x", [ 1 ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model and effort, and none takes a list[int]
+    _ = reviewer("x", .urgent) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model and effort, and none takes .urgent
+    chat := claude.session(reviewer)
+    _ = chat("x", "opus — 作品") // error: model is named-only // hint: pass it by name: model="opus — 作品"
+    notify("deploy — 配備 ✓", 3) // error: retries is named-only // hint: pass it by name: retries=3
+    notify("deploy", true) // error: notify takes 1 positional argument // hint: its named-only parameters are via and retries, and none takes a bool
+    ping("now") // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a string
+  }
+}
