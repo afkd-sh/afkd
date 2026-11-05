@@ -1,13 +1,15 @@
 // case: fail
 // spec: 4.2, 9.2
 // The kind of a definition is fixed at its declaration: a constant holding a kind's name
-// is no kind, before an agent's call or in a service's parentheses.
+// is no kind. Before an agent's call it is a declaration of the package, so the call is a
+// call like any other and declares a constant; in a service's parentheses it is an unknown
+// kind.
 import "core"; import "service:manual"; import "agent:claude"
 
 KIND :: "claude"
 TRIGGER :: "manual"
 
-writer :: KIND.agent( // error: unknown agent kind "KIND.agent"
+writer :: KIND.agent( // error: constant "writer" is not UPPER_SNAKE // hint: rename it to "WRITER" // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
   timeout=20m,
 )
 

@@ -1100,13 +1100,14 @@ impl<'a> Loader<'a> {
         let mut packages = BTreeMap::new();
         for (name, origin, found) in loaded {
             let mut files = Vec::new();
+            let tops = top_level_names(&found.files);
             for Candidate { id, path, parsed } in found.files {
                 for diagnostic in parsed.diagnostics {
                     self.push(id, diagnostic);
                 }
                 let imports = FileImports::of(id, &parsed.file, &self.refused);
                 let mut ast = parsed.file;
-                settle_agent_decls(&mut ast, &imports, self.opts.installed);
+                settle_agent_decls(&mut ast, &imports, &tops, self.opts.installed);
                 files.push(LoadedFile {
                     id,
                     path,
@@ -1260,12 +1261,31 @@ pub(crate) fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The names a package's files declare at top level, which every file of it sees (§3.5).
+fn top_level_names(files: &[Candidate]) -> HashSet<String> {
+    files
+        .iter()
+        .flat_map(|candidate| &candidate.parsed.file.items)
+        .filter_map(|item| match item {
+            Item::Decl(decl) => Some(decl.name.name.clone()),
+            Item::Daemon(_) => None,
+        })
+        .collect()
+}
+
 /// Settles each declaration of `file` the parser read as an agent by its call's shape
-/// (§9.1): one whose call's leaf is a parameter or a local, or which an import of the file
-/// binds to no agent kind, declares a constant, and is checked as one (§4.1).
-fn settle_agent_decls(file: &mut ast::File, imports: &FileImports, installed: &[InstalledPlugin]) {
+/// (§9.1): one whose call's leaf is a parameter, a local or a top-level declaration of its
+/// package (`tops`), or which an import of the file binds to no agent kind, declares a
+/// constant, and is checked as one (§4.1).
+fn settle_agent_decls(
+    file: &mut ast::File,
+    imports: &FileImports,
+    tops: &HashSet<String>,
+    installed: &[InstalledPlugin],
+) {
     let mut walk = AgentDecls {
         imports,
+        tops,
         installed,
         locals: Vec::new(),
     };
@@ -1281,6 +1301,8 @@ fn settle_agent_decls(file: &mut ast::File, imports: &FileImports, installed: &[
 struct AgentDecls<'a> {
     /// The file's imports.
     imports: &'a FileImports,
+    /// The top-level names of the file's package, every file's.
+    tops: &'a HashSet<String>,
     /// The installed plugins, which tell a conf pack from the rest.
     installed: &'a [InstalledPlugin],
     /// The parameters, locals and loop variables in scope where the walk stands.
@@ -1324,13 +1346,14 @@ impl AgentDecls<'_> {
 
     /// Whether `call`, shaped like a call that makes an agent, makes one (§9.1):
     /// `claude.agent(…)` and `codex.agent(…)` do, and so does a call whose leaf an import
-    /// binds to an agent package or a plugin, or which no import binds, whose kind the
-    /// resolver then reports unknown. A leaf that is a parameter or a local makes none.
+    /// binds to an agent package or a plugin, or which nothing binds, whose kind the resolver
+    /// then reports unknown. A leaf that is a parameter, a local or a top-level declaration of
+    /// the package makes none.
     fn makes_agent(&self, call: &ast::Expr) -> bool {
         let Some(made) = ast::agent_callee(call) else {
             return true;
         };
-        if self.locals.iter().any(|local| local == made.leaf) {
+        if self.locals.iter().any(|local| local == made.leaf) || self.tops.contains(made.leaf) {
             return false;
         }
         if made.kind.is_none() && AGENT_KINDS.contains(&made.leaf) {

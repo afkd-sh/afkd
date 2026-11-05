@@ -1,0 +1,16 @@
+// case: fail
+// spec: 9, 4.1, 3.5
+// A call shaped like one that makes an agent declares none where its leaf is a top-level
+// declaration of the file's package, in this file or another of the package: a constant, a proc
+// or any other declaration is no agent kind, so the declaration is a constant, and a call is not
+// known at load. A leaf nothing binds is still an agent whose kind is unknown.
+import "agent:claude"
+
+TEAM :: "t"
+K :: TEAM.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+helper :: proc() -> string {
+  return "h"
+}
+J :: helper.new_agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+C :: crew.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+L :: nothing.agent() // error: agent "L" is not lower_snake // hint: rename it to "l" // error: unknown agent kind "nothing.agent" // hint: compiled-in agent kinds are claude and codex; a plugin adds its kinds where it is imported
