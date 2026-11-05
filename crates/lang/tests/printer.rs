@@ -143,17 +143,17 @@ fn fmt_keeps_a_type_argument_as_written() {
     // A type passed as an argument (§3.7) prints as the type it is, and an expression that
     // spells one prints as the expression, either way a type once more when read again.
     let before = "import \"core:json\" as j\n\nmain :: proc(args: list[string]) {\n  \
-                  a, _ := j.decode(args[0],list[ Row? ])\n  \
-                  b, _ := j.decode(args[0], map[ int ])\n  \
-                  c, _ := j.decode(args[0], shared.Repo)\n  \
-                  d, _ := j.decode(args[0], ( Row )?)\n  \
-                  e, _ := j.decode(args[0], T = map[list[Row]]?)\n}\n";
+                  a := j.decode(args[0],list[ Row? ])\n  \
+                  b := j.decode(args[0], map[ int ])\n  \
+                  c := j.decode(args[0], shared.Repo)\n  \
+                  d := j.decode(args[0], ( Row )?)\n  \
+                  e := j.decode(args[0], T = map[list[Row]]?)\n}\n";
     let after = "import \"core:json\" as j\n\nmain :: proc(args: list[string]) {\n  \
-                 a, _ := j.decode(args[0], list[Row?])\n  \
-                 b, _ := j.decode(args[0], map[int])\n  \
-                 c, _ := j.decode(args[0], shared.Repo)\n  \
-                 d, _ := j.decode(args[0], Row?)\n  \
-                 e, _ := j.decode(args[0], T=map[list[Row]]?)\n}\n";
+                 a := j.decode(args[0], list[Row?])\n  \
+                 b := j.decode(args[0], map[int])\n  \
+                 c := j.decode(args[0], shared.Repo)\n  \
+                 d := j.decode(args[0], Row?)\n  \
+                 e := j.decode(args[0], T=map[list[Row]]?)\n}\n";
     assert_format(before, after);
     let tree = tree(after);
     for ty in [
@@ -1985,6 +1985,66 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
     fail("plan not approved within retries")
   } else {
     return
+  }
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_match_prints_one_arm_per_line_and_keeps_its_comments() {
+    let before = r#"lane_of :: proc(name: string) -> result[  int,string ] {
+  return Err("no lane — 日本")
+}
+
+route :: proc(name: string) -> int {
+  match lane_of(name) {Ok(_)=>fail("known")
+  Err(_)=>{}}
+  match lane_of(name) { Ok(lane)=>return lane;Err( e )=>{ fail("✗ #{e}") } }
+}
+
+watch :: proc(name: string) {
+  // before the match
+  match lane_of(name) {
+      Ok(lane)  =>  $ echo #{lane}
+
+
+      // leading the err arm
+      Err(e)=>{ // after its brace
+        $ echo #{e}
+        return
+      }   // trailing the err arm
+      // before the close
+  }
+}
+"#;
+    let after = r#"lane_of :: proc(name: string) -> result[int, string] {
+  return Err("no lane — 日本")
+}
+
+route :: proc(name: string) -> int {
+  match lane_of(name) {
+    Ok(_) => fail("known")
+    Err(_) => { }
+  }
+  match lane_of(name) {
+    Ok(lane) => return lane
+    Err(e) => { fail("✗ #{e}") }
+  }
+}
+
+watch :: proc(name: string) {
+  // before the match
+  match lane_of(name) {
+    Ok(lane) => $ echo #{lane}
+
+    // leading the err arm
+    Err(e) => {
+      // after its brace
+      $ echo #{e}
+      return
+    } // trailing the err arm
+    // before the close
   }
 }
 "#;

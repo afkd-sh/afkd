@@ -770,6 +770,50 @@ totals :: proc(oere: list[int], kronor: list[float]) {{
     }
 }
 
+#[test]
+fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
+    // `??` on a `result[T, E]` unwraps an `Ok` and falls back on `Err` (§5.4); on a `T?`,
+    // a `result[T, E]?` among them, it falls back on `nil` alone and keeps a result whole.
+    let program = ir_of(
+        r#"lanes :: proc(r: result[int, string], maybe: result[int, string]?, n: int?) {
+  a := r ?? 0
+  b := maybe ?? Err("no lane — 車線なし")
+  c := n ?? 1
+  $ echo #{a} #{b ?? 2} #{c}
+}
+"#,
+        &[],
+    );
+    let values: Vec<&Expr> = program.procs[0].code.body.stmts[..3]
+        .iter()
+        .map(|stmt| match &stmt.kind {
+            StmtKind::Let { value, .. } => value,
+            other => panic!("a local's value: {other:?}"),
+        })
+        .collect();
+    let local = |name: &str| Box::new(Expr::Local(name.into()));
+    let value = |value| Box::new(Expr::Value(value));
+    assert_eq!(
+        values,
+        [
+            &Expr::UnwrapOr {
+                result: local("r"),
+                fallback: value(Value::Int(0)),
+            },
+            &Expr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs: local("maybe"),
+                rhs: Box::new(Expr::Err(value(text("no lane — 車線なし")))),
+            },
+            &Expr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs: local("n"),
+                rhs: value(Value::Int(1)),
+            },
+        ]
+    );
+}
+
 /// A field of a reply shape with no description.
 fn shape_field(name: &str, shape: Shape) -> ShapeField {
     ShapeField {
@@ -800,8 +844,8 @@ Level :: enum {{ low, high }}
 Row :: struct {{ name: string, level: Level, note: string?, tags: map[int] }}
 
 read :: proc(text: string) {{
-  rows, err := {ns}.decode(text, list[Row])
-  maybe, _ := {ns}.decode("null — 日本 ✓", Row?)
+  rows := {ns}.decode(text, list[Row])
+  maybe := {ns}.decode("null — 日本 ✓", Row?)
 }}
 "#
         );
@@ -809,11 +853,11 @@ read :: proc(text: string) {{
         let decoded: Vec<(&Expr, &ReplyShape)> = program.procs[0].code.body.stmts[..2]
             .iter()
             .map(|stmt| match &stmt.kind {
-                StmtKind::LetMany {
+                StmtKind::Let {
                     value: Expr::JsonDecode { text, shape },
                     ..
                 } => (&**text, &**shape),
-                other => panic!("a decode bound to two locals: {other:?}"),
+                other => panic!("a decode bound to a local: {other:?}"),
             })
             .collect();
         let row = ReplyStruct {
@@ -871,7 +915,7 @@ read :: proc(text: string) {
     // A note, if any.
     note: string?,
   }
-  rows, err := json.decode(text, list[Row])
+  rows := json.decode(text, list[Row])
 }
 "#;
     let program = ir_of(src, &[]);
@@ -881,13 +925,13 @@ read :: proc(text: string) {
         .stmts
         .iter()
         .find_map(|stmt| match &stmt.kind {
-            StmtKind::LetMany {
+            StmtKind::Let {
                 value: Expr::JsonDecode { shape, .. },
                 ..
             } => Some(&**shape),
             _ => None,
         })
-        .expect("a decode bound to two locals");
+        .expect("a decode bound to a local");
     let described = |text: &str| Some(text.to_owned());
     let row = ReplyStruct {
         name: "Row".into(),

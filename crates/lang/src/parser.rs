@@ -9,9 +9,9 @@ use crate::ast::{
     self, agent_callee, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue, DefKind,
     Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead,
     ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, MapEntry, MapKey,
-    Member, ParallelBody, Param, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting,
-    SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia,
-    Type, TypeKind, UnaryOp,
+    MatchArm, MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind, Proc, ProcType, QName,
+    SchemaDecl, SchemaField, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind,
+    StrLit, StrPart, StructDecl, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -46,15 +46,32 @@ pub type BuildItemType = fn(Box<Type>) -> TypeKind;
 pub const ITEM_TYPES: [(&str, BuildItemType); 2] =
     [("list", TypeKind::List), ("map", TypeKind::Map)];
 
+/// The type that takes a value type and an error type in brackets (§5.4),
+/// `result[string, fs.Error]`.
+pub const RESULT_TYPE: &str = "result";
+
+/// The word that starts a match statement (§7.12): reserved, but lexed as a name, so it
+/// still keys a setting and names a member after a dot.
+pub const MATCH: &str = "match";
+
+/// The prelude word that builds a result that worked (§5.4), and a match arm's pattern
+/// for one.
+pub const OK: &str = "Ok";
+
+/// The prelude word that builds a result that did not work (§5.4), and a match arm's
+/// pattern for one.
+pub const ERR: &str = "Err";
+
 /// The word after an import's path that names what it binds (§3.4): `import "x" as y`.
 pub const IMPORT_AS: &str = "as";
 
-/// Every word a type is spelled with: the primitives, then the item types.
+/// Every word a type is spelled with: the primitives, the item types, then `result`.
 pub fn type_words() -> Vec<&'static str> {
     PRIMITIVE_TYPES
         .iter()
         .map(|(word, _)| *word)
         .chain(ITEM_TYPES.iter().map(|(word, _)| *word))
+        .chain([RESULT_TYPE])
         .collect()
 }
 
@@ -1627,6 +1644,17 @@ impl<'s> Parser<'s> {
                         self.expect(&TokenKind::RBracket, "`]`")?;
                         build(item)
                     }
+                    (None, None) if word == RESULT_TYPE => {
+                        let what = "`[` and the value and error types, as in \
+                                    `result[string, fs.Error]`";
+                        self.expect(&TokenKind::LBracket, what)?;
+                        let value = Box::new(self.ty(owner)?);
+                        let what = "`,` and the error type, as in `result[string, fs.Error]`";
+                        self.expect(&TokenKind::Comma, what)?;
+                        let error = Box::new(self.ty(owner)?);
+                        self.expect(&TokenKind::RBracket, "`]`")?;
+                        TypeKind::Result(value, error)
+                    }
                     (None, None) => {
                         if let Some(hint) = lowercase_builtin(&word) {
                             self.diags.push(
@@ -2118,6 +2146,9 @@ impl<'s> Parser<'s> {
         let start = self.peek().span.start;
         let kind = match self.peek_kind() {
             TokenKind::Kw(Keyword::If) => StmtKind::If(self.if_stmt()?),
+            TokenKind::Ident(word) if word == MATCH && self.at_match() => {
+                StmtKind::Match(self.match_stmt()?)
+            }
             TokenKind::Kw(Keyword::For) => StmtKind::For(self.for_stmt()?),
             TokenKind::Kw(Keyword::Parallel) => self.parallel()?,
             TokenKind::Kw(Keyword::With) => {
@@ -2432,6 +2463,146 @@ impl<'s> Parser<'s> {
             cond,
             then,
             else_,
+            span: self.since(start),
+        })
+    }
+
+    /// Whether the `match` here starts a match statement (§7.12): no `::`, `:=`, `=`,
+    /// `:`, `,`, `.`, `+=` or `-=` follows it, which would make it a name. `match` is
+    /// reserved, so such a line goes on to the resolver's reserved-word error, and
+    /// the word stays free as a setting's key and a member after a dot.
+    fn at_match(&self) -> bool {
+        !matches!(
+            self.nth(1),
+            TokenKind::ColonColon
+                | TokenKind::ColonEq
+                | TokenKind::Eq
+                | TokenKind::Colon
+                | TokenKind::Comma
+                | TokenKind::Dot
+                | TokenKind::PlusEq
+                | TokenKind::MinusEq
+        )
+    }
+
+    /// `match value { pattern => statement … }`, its arms one per line or separated by
+    /// `;`.
+    fn match_stmt(&mut self) -> PResult<MatchStmt> {
+        let start = self.bump().start;
+        let value = self.expr()?;
+        if !self.at(&TokenKind::LBrace) {
+            return Err(self.expected("`{` and the match's arms"));
+        }
+        self.enter()?;
+        let open = self.bump();
+        let (arms, _) = self.braced(open, "match arms", |p| {
+            let start = p.peek().span.start;
+            Ok(p.arm().unwrap_or_else(|Bail| {
+                // A broken arm keeps its place, so the match is not also missing its case.
+                p.skip_to(|kind| matches!(kind, TokenKind::Newline | TokenKind::Semi));
+                let span = p.since(start);
+                let block = Block {
+                    stmts: Vec::new(),
+                    span,
+                    closed: true,
+                    end: Trivia::NONE,
+                };
+                MatchArm {
+                    pattern: Pattern {
+                        kind: PatternKind::Error,
+                        span,
+                    },
+                    body: Stmt::new(StmtKind::Block(block), span),
+                    span,
+                    trivia: Trivia::NONE,
+                }
+            }))
+        });
+        self.leave();
+        Ok(MatchStmt {
+            value,
+            arms,
+            span: self.since(start),
+            end: Trivia::NONE,
+        })
+    }
+
+    /// `pattern => statement`. A `|` before it, as other languages write an arm, is
+    /// reported, and the arm read on without it, so nothing cascades.
+    fn arm(&mut self) -> PResult<MatchArm> {
+        let bar = self.eat(&TokenKind::Pipe);
+        let start = self.peek().span.start;
+        let pattern = self.pattern()?;
+        if self.eat(&TokenKind::FatArrow).is_none() {
+            let hint = "an arm is <pattern> => <statement>".to_owned();
+            return Err(self.expected_hint("`=>` after the pattern", hint));
+        }
+        let mut body = self.stmt()?;
+        // A declaration is scoped to a block (§4.4), so one standing alone as the arm's
+        // statement reads as one in braces.
+        if matches!(body.kind, StmtKind::Decl(_)) {
+            let span = body.span;
+            let block = Block {
+                stmts: vec![body],
+                span,
+                closed: true,
+                end: Trivia::NONE,
+            };
+            body = Stmt::new(StmtKind::Block(block), span);
+        }
+        let span = self.since(start);
+        if let Some(bar) = bar {
+            let arm = snippet(&self.src[span.start..span.end]);
+            self.diags.push(
+                Diagnostic::error(bar, "unexpected `|` before a match arm")
+                    .hint(format!("write the arm without it: {arm}")),
+            );
+        }
+        Ok(MatchArm {
+            pattern,
+            body,
+            span,
+            trivia: Trivia::NONE,
+        })
+    }
+
+    /// A match arm's pattern: `Ok(name)`, `Err(name)`, either with `_` for the name,
+    /// `.member` or `_`.
+    fn pattern(&mut self) -> PResult<Pattern> {
+        let start = self.peek().span.start;
+        let kind = match self.peek_kind() {
+            TokenKind::Ident(word) if word == "_" => {
+                self.bump();
+                PatternKind::Any
+            }
+            TokenKind::Ident(word)
+                if matches!(word.as_str(), OK | ERR) && self.nth(1) == &TokenKind::LParen =>
+            {
+                let ok = word == OK;
+                self.bump();
+                self.bump();
+                let name = self.ident("a name to bind, or _")?;
+                self.expect(&TokenKind::RParen, "`)`")?;
+                let name = (name.name != "_").then_some(name);
+                if ok {
+                    PatternKind::Ok(name)
+                } else {
+                    PatternKind::Err(name)
+                }
+            }
+            TokenKind::Dot if matches!(self.nth(1), TokenKind::Ident(_)) => {
+                self.bump();
+                PatternKind::Member(self.ident("a member name")?)
+            }
+            _ => {
+                let hint = "an arm is <pattern> => <statement>".to_owned();
+                return Err(
+                    self.expected_hint("a pattern: Ok(name), Err(name), .member or _", hint)
+                );
+            }
+        };
+        Ok(Pattern {
+            kind,
             span: self.since(start),
         })
     }

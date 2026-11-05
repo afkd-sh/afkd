@@ -15,9 +15,12 @@ catalog :: service(manual) {
   on_run proc(run: core.Run) {
     page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
     if page.error != nil { fail("catalog: #{page.error.message}") }
-    rows, err := json.decode(page.stdout, list[Row])
-    if err != nil { fail("catalog: #{err.path}: #{err.message}") }
-    for row in rows ?? [ ] {
+    rows: list[Row] = [ ]
+    match json.decode(page.stdout, list[Row]) {
+      Ok(decoded) => rows = decoded
+      Err(err) => fail("catalog: #{err.path}: #{err.message}")
+    }
+    for row in rows {
       if row.level == .high {
         reply := researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.")
         if reply.error != nil { fail("researcher: #{reply.error.message}") }

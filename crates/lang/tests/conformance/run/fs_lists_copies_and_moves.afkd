@@ -20,19 +20,20 @@ site :: service(manual) {
     ] {
       _ = fs.write_file(file, "# 計画 ✓\n")
     }
-    names, err := fs.list_dir("docs — 日本")
-    $ echo list #{len(names)} #{err == nil}
+    names := fs.list_dir("docs — 日本") ?? fail("cannot list docs — 日本")
+    $ echo list #{len(names)}
     for name in names {
       $ echo "  " #{name}
     }
     for pattern in [ "**/*.md", "docs — 日本/?.md", ".git/*", "none/*", "a**" ] {
-      paths, bad := fs.glob(pattern)
-      $ echo glob #{pattern} #{len(paths)}
-      for p in paths {
-        $ echo "  " #{p}
-      }
-      if bad != nil {
-        $ echo "  " #{bad.path} — #{bad.message}
+      match fs.glob(pattern) {
+        Ok(paths) => {
+          $ echo glob #{pattern} #{len(paths)}
+          for p in paths {
+            $ echo "  " #{p}
+          }
+        }
+        Err(bad) => $ echo glob #{bad.path} — #{bad.message}
       }
     }
     copied := fs.copy("top.md", "copie ✓.md")
@@ -50,28 +51,27 @@ site :: service(manual) {
     }
     _ = fs.append_file("log ✓.txt", "一\n")
     _ = fs.append_file("log ✓.txt", "二 — \"two\"\n")
-    log, _ := fs.read_file("log ✓.txt")
+    log := fs.read_file("log ✓.txt") ?? ""
     $ printf %s #{log}
     _ = fs.symlink("docs — 日本", "current")
     linked := fs.symlink("backup", "current")
     taken := fs.symlink("backup", "top.md")
-    through, _ := fs.list_dir("current")
+    through := fs.list_dir("current") ?? [ ]
     $ echo symlink #{linked == nil} #{len(through)} $(readlink current)
     if taken != nil {
       $ echo "  " #{taken.path} — #{taken.message}
     }
     for path in [ "top.md", "docs — 日本", "current", "gone ✓" ] {
-      stat, serr := fs.stat(path)
-      if stat != nil {
-        // A directory's size is the filesystem's own, so only a file's and a link's show.
-        size := "#{stat.size}"
-        if stat.is_dir {
-          size = "-"
+      match fs.stat(path) {
+        Ok(stat) => {
+          // A directory's size is the filesystem's own, so only a file's and a link's show.
+          size := "#{stat.size}"
+          if stat.is_dir {
+            size = "-"
+          }
+          $ echo stat #{path} #{size} #{stat.is_file} #{stat.is_dir} #{stat.is_link} #{time.since(stat.modified) < 1m}
         }
-        $ echo stat #{path} #{size} #{stat.is_file} #{stat.is_dir} #{stat.is_link} #{time.since(stat.modified) < 1m}
-      }
-      if serr != nil {
-        $ echo stat #{stat == nil} #{serr.path} — #{serr.message}
+        Err(serr) => $ echo stat #{serr.path} — #{serr.message}
       }
     }
   }

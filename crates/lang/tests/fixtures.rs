@@ -440,7 +440,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r#"selfdev/selfdev.afkd:161:1: error: missing required setting "board" for service(kanban)
+        r#"selfdev/selfdev.afkd:165:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"

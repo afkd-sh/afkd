@@ -1,8 +1,8 @@
 // case: fail
 // spec: 14.13, 5.4
 // `hash.sha256` takes one string text and `hash.sha256_file` one string path; the file's
-// digest comes with its `hash.Error?`, so it is destructured, and `??` and `== nil` cannot
-// read past the error. A misspelt member is the std namespace's no-member error, near a
+// digest is a result, which a string cannot stand for and `== nil` cannot compare, and `??`
+// reads the digest. A misspelt member is the std namespace's no-member error, near a
 // member or not, and a function is called, not read.
 import "core"; import "service:manual"; import "core:hash"
 
@@ -11,9 +11,9 @@ fingerprint :: service(manual) {
     a := hash.sha256() // error: missing argument text of hash.sha256
     _ = hash.sha256_file() // error: missing argument path of hash.sha256_file
     b := hash.sha256(42) // error: expected string, found int // note: parameter text of hash.sha256 takes a string // hint: write "42"
-    c := hash.sha256_file("dist/site — 日本.tar") // error: hash.sha256_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: digest, err := hash.sha256_file(…)
-    d := hash.sha256_file("a") ?? "" // error: ?? cannot read the error hash.sha256_file returns // hint: destructure it and check the error: digest, err := hash.sha256_file(…), then if err != nil { digest = "" }
-    if hash.sha256_file("a") == nil { return } // error: == nil cannot read the error hash.sha256_file returns // hint: destructure it and test the error, nil when the call worked: _, err := hash.sha256_file(…), then if err != nil { … }
+    c: string = hash.sha256_file("dist/site — 日本.tar") // error: expected string, found result[string, hash.Error] // note: local c is declared here (daemon.afkd:14)
+    d := hash.sha256_file("a") ?? ""
+    if hash.sha256_file("a") == nil { return } // error: result[string, hash.Error] values cannot be compared // hint: read a result with match or ??
     e := hash.sha265("a") // error: std namespace hash has no member "sha265" // hint: did you mean "sha256"?
     g := hash.sha256file("a") // error: std namespace hash has no member "sha256file" // hint: did you mean "sha256_file"?
     h := hash.md5("a") // error: std namespace hash has no member "md5" // hint: its members are sha256 and sha256_file

@@ -8,7 +8,7 @@ import "core"; import "service:manual"
 
 prices :: service(manual) {
   on_run proc(run: core.Run) {
-    rows, _ := csv.decode("vara;öre\n", sep=";") // error: csv is not imported in this file // hint: add import "core:csv" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    rows := csv.decode("vara;öre\n", sep=";") ?? [ ] // error: csv is not imported in this file // hint: add import "core:csv" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     all, _ := decode_rows("a,b\n") // error: unknown name "decode_rows" // hint: did you mean "csv.decode_rows()"?
     text := encode([ [ "日本", "✓" ] ]) // error: unknown name "encode" // hint: did you mean "json.encode()" or "csv.encode()"?
     maps, _ := decode("a\n") // error: unknown name "decode" // hint: did you mean "json.decode()" or "csv.decode()"?

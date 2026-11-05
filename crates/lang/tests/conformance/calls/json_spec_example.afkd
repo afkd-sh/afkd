@@ -15,11 +15,14 @@ catalog :: service(manual) {
   on_run proc(run: core.Run) {
     page := sh("curl -fsS -H 'Authorization: Bearer #{KEY}' '#{BASE}?missing=true&limit=50'")
     if page.error != nil { fail("catalog: #{page.error.message}") }
-    ids, err := json.strings(page.stdout, "items[].id")
-    if err != nil { fail("catalog: #{err.message}") }
-    for id in ids {
-      reply := researcher("Fill catalog row #{id}.")
-      if reply.error != nil { fail("researcher: #{reply.error.message}") }
+    match json.strings(page.stdout, "items[].id") {
+      Ok(ids) => {
+        for id in ids {
+          reply := researcher("Fill catalog row #{id}.")
+          if reply.error != nil { fail("researcher: #{reply.error.message}") }
+        }
+      }
+      Err(err) => fail("catalog: #{err.message}")
     }
   }
 }

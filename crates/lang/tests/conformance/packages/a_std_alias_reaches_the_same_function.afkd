@@ -7,8 +7,10 @@ import "core:daemon" as std_daemon
 import "core:fs" as std_fs
 
 load :: proc(path: string) -> (string, std_fs.Error?) {
-  text, err := std_fs.read_file(path)
-  return text, err
+  match std_fs.read_file(path) {
+    Ok(text) => return text, nil
+    Err(err) => return "", err
+  }
 }
 
 count :: proc(path: string) -> int {
@@ -20,12 +22,11 @@ count :: proc(path: string) -> int {
 }
 
 made :: proc() -> int {
-  return std_fs.make_dir("キャッシュ") // error: expected int, found fs.Error? // note: made returns int (daemon.afkd:22)
+  return std_fs.make_dir("キャッシュ") // error: expected int, found fs.Error? // note: made returns int (daemon.afkd:24)
 }
 
 notes :: proc() -> string {
-  text, _ := fs.read_file("ノート.md") // error: unknown name "fs" // hint: this file imports "core:fs" as std_fs: write std_fs.read_file
-  return text
+  return fs.read_file("ノート.md") ?? "" // error: unknown name "fs" // hint: this file imports "core:fs" as std_fs: write std_fs.read_file
 }
 
 stopped :: proc() {

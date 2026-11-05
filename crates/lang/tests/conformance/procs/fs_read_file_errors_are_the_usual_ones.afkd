@@ -1,8 +1,10 @@
 // case: fail
 // spec: 8.1, 7.9
-// `fs.read_file` has no one-value form (§7.9): a `:=`, a prompt, an argument, an
-// interpolation and a one-value `return` are each the multi-value error every call
-// gets, and a bare statement the multi-value statement error.
+// `fs.read_file` returns one result (§7.9): a typed `return`, an assignment, a prompt, an
+// argument and an interpolation each want the text, which only a `match` or `??` reads out
+// of it. It is one value, so a destructuring and a two-value `return` are count errors, and
+// a bare statement is the unused-value warning. A destructuring by assignment is hinted with
+// arms that assign its targets, which are declared already.
 import "core:fs"; import "agent:claude"
 NOTES :: "/srv/notes ünï"
 
@@ -13,7 +15,11 @@ both :: proc(p: string) -> (string, fs.Error?) {
 }
 
 whole :: proc(p: string) -> string {
-  return fs.read_file(p) // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
+  return fs.read_file(p) // error: expected string, found result[string, fs.Error] // note: whole returns string (daemon.afkd:17)
+}
+
+kept :: proc(p: string) -> result[string, fs.Error] {
+  return fs.read_file(p)
 }
 
 wc :: proc(text: string) -> int {
@@ -21,19 +27,20 @@ wc :: proc(text: string) -> int {
 }
 
 go :: proc(p: string) {
-  text, err := fs.read_file(p)
-  // error-next: cannot interpolate an fs.Error? // hint: err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }
-  $ echo #{text} #{err}
-  a, b, c := fs.read_file(p) // error: 3 names, but fs.read_file(p) gives 2 values // hint: give one name per value; _ drops one
+  text, err := fs.read_file(p) // error: fs.read_file(p) gives one result[string, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }
+  a, b, c := fs.read_file(p) // error: fs.read_file(p) gives one result[string, fs.Error], not 3 values // hint: match it: match fs.read_file(p) { Ok(a) => …; Err(b) => … }
   s := ""
-  _, s = fs.read_file(p) // error: expected string, found fs.Error? // note: s is declared here (daemon.afkd:28)
-  fs.read_file(p) // warning: the 2 values that fs.read_file returns are never used // hint: use them: text, err := fs.read_file(…), or drop them with _ = fs.read_file(…)
-  $ echo #{a} #{b} #{c} #{s}
-  x := fs.read_file(p) // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
-  builder(fs.read_file("#{NOTES}/プロンプト ✓.md")) // warning: the claude.Reply that builder(…) returns is never used // hint: check it, as in r := builder(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = builder(…) // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
-  n := wc(fs.read_file(p)) // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
-  // error-next: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
+  s = fs.read_file(p) // error: expected string, found result[string, fs.Error] // note: s is declared here (daemon.afkd:32)
+  fs.read_file(p) // warning: the result[string, fs.Error] that fs.read_file returns is never used // hint: match it, as in match fs.read_file(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = fs.read_file(…)
+  x := fs.read_file(p)
+  builder(fs.read_file("#{NOTES}/プロンプト ✓.md")) // warning: the claude.Reply that builder(…) returns is never used // hint: check it, as in r := builder(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = builder(…) // error: expected string, found result[string, fs.Error] // note: parameter prompt of builder takes a string
+  n := wc(fs.read_file(p)) // error: expected string, found result[string, fs.Error] // note: parameter text of wc is declared here (daemon.afkd:25)
+  // error-next: cannot interpolate a result[string, fs.Error] // hint: match it first, then interpolate the value
+  // error-next: cannot interpolate a result[string, fs.Error] // hint: match it first, then interpolate the value
   $ echo #{fs.read_file(p)} #{x} #{n}
+  why: fs.Error? = nil
+  s, why = fs.read_file(p) // error: fs.read_file(p) gives one result[string, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(e) => why = e }
+  s, _ = fs.read_file(p) // error: fs.read_file(p) gives one result[string, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(_) => … }
 }
 
 split :: proc(s: string) -> (string, string) {

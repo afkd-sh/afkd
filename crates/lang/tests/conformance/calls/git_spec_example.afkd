@@ -5,24 +5,25 @@ import "core:git"
 import "core:io"
 
 main :: proc(args: list[string]) {
-  on, err := git.current_branch()
-  if err != nil { fail(err.message) }
-  if on == nil { fail("HEAD is detached: check out a branch first") }
+  on := ""
+  match git.current_branch() {
+    Ok(branch) => on = branch ?? fail("HEAD is detached: check out a branch first")
+    Err(err) => fail(err.message)
+  }
   stopped := git.rebase("origin/main")
   if stopped != nil {
     fail("the rebase onto origin/main stopped, and was aborted: #{stopped.message}")
   }
   wrote := fs.write_file("ノート/changelog — 日本.md", "# #{on}\n")
   if wrote != nil { fail(wrote.message) }
-  clean, _ := git.is_clean()
-  if clean { return }
+  if git.is_clean() ?? false { return }
   staged := git.add([ "ノート" ])
   if staged != nil { fail(staged.message) }
   done := git.commit("docs: the changelog of #{on} ✓")
   if done != nil { fail(done.message) }
-  files, _ := git.changed_files("HEAD~1")
+  files := git.changed_files("HEAD~1") ?? [ ]
   pushed := git.push("origin", "HEAD:refs/heads/#{on}")
   if pushed != nil { fail("the push was refused: #{pushed.message}") }
-  sha, _ := git.rev_parse("HEAD")
+  sha := git.rev_parse("HEAD") ?? "HEAD"
   io.println("pushed #{sha}, #{len(files)} files changed")
 }

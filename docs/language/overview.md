@@ -14,8 +14,8 @@ This page tours the language by example, a feature per section. Every example is
    - [Locals and constants](#locals-and-constants): [inference and annotation](#inference-and-annotation), [value semantics](#value-semantics)
    - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [schemas](#schemas), [nil and optional types](#nil-and-optional-types), [handle types](#handle-types), [the core types](#the-core-types)
 2. **Control flow and procs**
-   - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return)
-   - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values), [procs as values](#procs-as-values)
+   - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return), [`match`](#match)
+   - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values), [results](#results), [procs as values](#procs-as-values)
    - [Failures](#failures): [`fail`](#fail), [checking a failure](#checking-a-failure), [reading a file](#reading-a-file)
 3. **Shell, agents and scopes**
    - [Shell](#shell): [shell lines](#shell-lines), [quoted interpolation](#quoted-interpolation), [`sh`](#sh), [command results](#command-results)
@@ -838,6 +838,36 @@ rotate_logs :: service(daily) {
 
 Full rules: [`return`](../lang-v2.md#76-return).
 
+### `match`
+
+`match` runs the one arm whose pattern takes its value: an enum's member, or a result's `Ok` or `Err` ([results](#results)). Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does.
+
+```afkd
+import "core"
+import "service:manual"
+
+Level :: enum { low, medium, high }
+
+notify :: proc(level: Level, site: string) {
+  match level {
+    .low => $ echo #{site} is calm
+    .medium => $ ./notify --channel ops #{site}
+    _ => {
+      $ ./page --owner #{site}
+      $ echo paged about #{site} — 呼び出し
+    }
+  }
+}
+
+alert :: service(manual) {
+  on_run proc(run: core.Run) {
+    notify(.high, "blog")
+  }
+}
+```
+
+Full rules: [`match`](../lang-v2.md#712-match).
+
 ## Procs
 
 A proc is a named, typed sequence of statements, declared as `name :: proc(params) -> T { ... }` and called like a function. A proc may not call itself, directly or through others, so every run stays bounded.
@@ -961,6 +991,38 @@ page :: service(manual) {
 ```
 
 Full rules: [`??`](../lang-v2.md#64-), [nil](../lang-v2.md#57-nil).
+
+### Results
+
+A proc whose work can fail returns a `result[T, E]`: `Ok(value)` when it worked and `Err(error)` when it did not, where `E` is any type, a `string` here. The caller reads it with `match`, one arm for each case, or with `??`, which gives the `Ok` value or a fallback. A result has no fields and never compares, so those two are how it is read.
+
+```afkd
+import "core"
+import "service:manual"
+
+PORTS :: { blog: 8789, shop: 8790 }
+
+port_of :: proc(site: string) -> result[int, string] {
+  port := PORTS[site] ?? 0
+  if port == 0 {
+    return Err("no port for #{site}")
+  }
+  return Ok(port)
+}
+
+serve :: service(manual) {
+  on_run proc(run: core.Run) {
+    match port_of("blog") {
+      Ok(port) => $ ./serve --port #{port}
+      Err(e) => fail(e)
+    }
+    fallback := port_of("ドキュメント") ?? 9100
+    $ echo docs on #{fallback}
+  }
+}
+```
+
+Full rules: [results](../lang-v2.md#54-results-and-errors), [`match`](../lang-v2.md#712-match).
 
 ### Procs as values
 
@@ -1106,7 +1168,7 @@ Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results an
 
 ### Reading a file
 
-`fs.read_file` returns a file's text and, as a second value, why it could not be read: `nil` when it could, else a reason such as `no such file`. It always returns both, and a missing file never fails the run by itself: to stop on one, check the error and call `fail`; to ignore it, write `text, _ :=`, which leaves the text empty.
+`fs.read_file` returns a result: `Ok` of the file's text, or `Err` of why it could not be read, a reason such as `no such file`. A missing file never fails the run by itself: `match` the result to run one arm or the other, as below, or give a fallback with `??`, as in `fs.read_file(NOTES) ?? ""`, which is the text or an empty one.
 
 ```afkd
 import "core"
@@ -1117,15 +1179,15 @@ NOTES :: "/srv/app/RELEASE_NOTES.md"
 
 publish :: service(manual) {
   on_run proc(run: core.Run) {
-    notes, err := fs.read_file(NOTES)
-    if err != nil {
-      $ ./release
-      return
+    match fs.read_file(NOTES) {
+      Ok(notes) => {
+        if len(notes) == 0 {
+          fail("#{NOTES} is empty")
+        }
+        $ ./release --notes #{notes}
+      }
+      Err(_) => $ ./release
     }
-    if len(notes) == 0 {
-      fail("#{NOTES} is empty")
-    }
-    $ ./release --notes #{notes}
   }
 }
 ```
@@ -1330,9 +1392,10 @@ develop :: service(manual) {
     if message.error != nil {
       fail("coder: #{message.error.message}")
     }
-    review, err := fs.read_file("#{PROMPTS}/review.md")
-    if err != nil {
-      fail("cannot read #{err.path}: #{err.message}")
+    review := ""
+    match fs.read_file("#{PROMPTS}/review.md") {
+      Ok(text) => review = text
+      Err(err) => fail("cannot read #{err.path}: #{err.message}")
     }
     reviewed := coder(review)
     if reviewed.error != nil {
@@ -2106,9 +2169,10 @@ import "@acme/kanban"
 coder :: claude.agent(timeout=2h, session=.per_claim)
 
 work :: proc(run: core.Run, card: kanban.Card) {
-  task, err := fs.read_file("#{run.scratch_dir}/task.md")
-  if err != nil {
-    fail("cannot read #{err.path}: #{err.message}")
+  task := ""
+  match fs.read_file("#{run.scratch_dir}/task.md") {
+    Ok(text) => task = text
+    Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
   reply := coder(task)
   if reply.error != nil { fail("coder: #{reply.error.message}") }

@@ -12,14 +12,14 @@ use std::ptr;
 
 use super::{
     Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, MadeAgent, MadeArg,
-    Origin, ParallelBody, Param, Part, PluginConfig, Proc, Program, Queue, Sandbox, Service,
-    Setting, SettingValue, Settings, Stmt, StmtKind,
+    MatchArm, Origin, ParallelBody, Param, Part, Pattern, PluginConfig, Proc, Program, Queue,
+    Sandbox, Service, Setting, SettingValue, Settings, Stmt, StmtKind,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
     StrPart,
 };
-use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
+use crate::check::{built_result, find_kind, CheckOptions, Checked, FoundKind};
 use crate::consts::{self, apply_binary, apply_unary, Entries, OpFault, ProcRef, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
@@ -70,6 +70,7 @@ pub fn build<'p>(
         value_calls: &checked.value_calls,
         agent_calls: &checked.agent_calls,
         float_sums: &checked.float_sums,
+        result_fallbacks: &checked.result_fallbacks,
         agent_replies: &checked.agent_replies,
         made_agents: &checked.made_agents,
         decode_shapes: &checked.decode_shapes,
@@ -110,6 +111,8 @@ struct Builder<'a> {
     agent_calls: &'a HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]`, by file and span.
     float_sums: &'a HashSet<(FileId, Span)>,
+    /// Each `??` whose left side is a `result[T, E]`, by file and span.
+    result_fallbacks: &'a HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
     /// Each local a call makes an agent for, by its file and name, with the call's span.
@@ -1196,6 +1199,10 @@ impl<'a> Builder<'a> {
                 value: self.expr(cx, value, VALUE),
             },
             ast::StmtKind::If(stmt) => StmtKind::If(self.if_stmt(cx, stmt)),
+            ast::StmtKind::Match(stmt) => StmtKind::Match {
+                value: self.expr(cx, &stmt.value, VALUE),
+                arms: stmt.arms.iter().map(|arm| self.arm(cx, arm)).collect(),
+            },
             ast::StmtKind::For(stmt) => StmtKind::For(self.for_stmt(cx, stmt)),
             ast::StmtKind::Parallel { max, body } => StmtKind::Parallel {
                 max: max.as_ref().map(|max| self.expr(cx, max, VALUE)),
@@ -1238,6 +1245,29 @@ impl<'a> Builder<'a> {
                 ast::Else::Block(block) => Else::Block(self.block(cx, block)),
             }),
         }
+    }
+
+    /// A match arm, its body built with the name its pattern binds in scope.
+    fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm) -> MatchArm {
+        let bound = |name: &Option<ast::Ident>| name.as_ref().map(|name| name.name.clone());
+        let pattern = match &arm.pattern.kind {
+            ast::PatternKind::Ok(name) => Pattern::Ok(bound(name)),
+            ast::PatternKind::Err(name) => Pattern::Err(bound(name)),
+            ast::PatternKind::Member(member) => Pattern::Member(member.name.clone()),
+            // A broken arm is reported, so the program never lowers.
+            ast::PatternKind::Any | ast::PatternKind::Error => Pattern::Any,
+        };
+        let mark = cx.locals.len();
+        cx.locals
+            .extend(arm.pattern.binding().map(|name| name.name.clone()));
+        let body = match &arm.body.kind {
+            ast::StmtKind::Block(block) => self.block(cx, block),
+            _ => Block {
+                stmts: self.stmt(cx, &arm.body).into_iter().collect(),
+            },
+        };
+        cx.leave(mark);
+        MatchArm { pattern, body }
     }
 
     fn for_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::ForStmt) -> For {
@@ -1299,6 +1329,15 @@ impl<'a> Builder<'a> {
                 op: *op,
                 operand: Box::new(self.expr(cx, operand, VALUE)),
             },
+            ExprKind::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+                ..
+            } if self.result_fallbacks.contains(&(cx.file, expr.span)) => Expr::UnwrapOr {
+                result: Box::new(self.expr(cx, lhs, VALUE)),
+                fallback: Box::new(self.expr(cx, rhs, Pos { nil_ok: pos.nil_ok })),
+            },
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 let coalesce = *op == BinaryOp::Coalesce;
                 let lhs_pos = Pos { nil_ok: coalesce };
@@ -1313,11 +1352,19 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Field { .. } => self.chain(cx, expr, pos.nil_ok),
             ExprKind::Index { base, index } => self.index(cx, base, index, pos.nil_ok),
-            ExprKind::Call { callee, args } => match expr.fail_call() {
-                Some(reason) => {
+            ExprKind::Call { callee, args } => match (expr.fail_call(), built_result(expr)) {
+                (Some(reason), _) => {
                     Expr::Fail(reason.map(|reason| Box::new(self.expr(cx, reason, VALUE))))
                 }
-                None => self.call(cx, callee, args),
+                (None, Some((ok, [arg]))) => {
+                    let value = Box::new(self.expr(cx, &arg.value, VALUE));
+                    if ok {
+                        Expr::Ok(value)
+                    } else {
+                        Expr::Err(value)
+                    }
+                }
+                (None, _) => self.call(cx, callee, args),
             },
             ExprKind::Shell(line) => Expr::Shell(self.parts(cx, line)),
             // A type outside json.decode's second argument is a checker error.

@@ -12,9 +12,9 @@ use unicode_width::UnicodeWidthStr;
 use super::doc::{render, Doc, Fence, Shift, INDENT};
 use crate::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, Expr, ExprKind, File, ForHead,
-    ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, Member, ParallelBody, Param, QName,
-    SchemaField, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type,
-    TypeKind,
+    ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, MatchArm, MatchStmt, Member,
+    ParallelBody, Param, PatternKind, QName, SchemaField, Setting, SettingValue, SlotParam, Stmt,
+    StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 use crate::lexer::lex;
@@ -650,6 +650,7 @@ impl<'s> Printer<'s> {
                 Doc::Concat(docs)
             }
             StmtKind::If(stmt) => self.if_stmt(stmt),
+            StmtKind::Match(stmt) => self.match_stmt(stmt),
             StmtKind::For(stmt) => self.for_stmt(stmt),
             StmtKind::Parallel { max, body } => {
                 let mut docs = vec![Doc::text("parallel")];
@@ -698,6 +699,45 @@ impl<'s> Printer<'s> {
             None => {}
         }
         Doc::Concat(docs)
+    }
+
+    /// A match, one arm per line however its arms were written.
+    fn match_stmt(&mut self, stmt: &MatchStmt) -> Doc {
+        let indent = self.indent + INDENT;
+        let entries = stmt
+            .arms
+            .iter()
+            .enumerate()
+            .map(|(i, arm)| {
+                let blank = if i == 0 { 0 } else { first_gap(&arm.trivia) };
+                self.entry(indent, arm.span, &arm.trivia, blank, |p| {
+                    Code::new(p.arm(arm))
+                })
+            })
+            .collect();
+        Doc::Concat(vec![
+            Doc::text("match "),
+            self.expr(&stmt.value),
+            Doc::text(" "),
+            self.braces(&Self::lines(entries, &stmt.end, indent)),
+        ])
+    }
+
+    /// `pattern => statement`.
+    fn arm(&mut self, arm: &MatchArm) -> Doc {
+        let pattern = match &arm.pattern.kind {
+            PatternKind::Ok(bound) => format!("Ok({})", bound_name(bound.as_ref())),
+            PatternKind::Err(bound) => format!("Err({})", bound_name(bound.as_ref())),
+            PatternKind::Member(member) => format!(".{}", member.name),
+            PatternKind::Any => "_".to_owned(),
+            // A file that does not parse is never printed.
+            PatternKind::Error => self.slice(arm.pattern.span).to_owned(),
+        };
+        let body = self.stmt(&arm.body);
+        Doc::Concat(vec![
+            Doc::text(format!("{pattern} => ")),
+            self.with_trivia(arm.body.span, &arm.body.trivia, body),
+        ])
     }
 
     fn for_stmt(&mut self, stmt: &ForStmt) -> Doc {
@@ -754,6 +794,8 @@ impl<'s> Printer<'s> {
     fn short_inside(&self, stmt: &Stmt) -> bool {
         match &stmt.kind {
             StmtKind::If(stmt) => self.short_if(stmt),
+            // A match lays its arms out one per line.
+            StmtKind::Match(_) => false,
             StmtKind::For(stmt) => self.short_block(&stmt.body),
             StmtKind::Parallel { body, .. } => match body {
                 ParallelBody::Block(block) => self.short_block(block),
@@ -833,6 +875,9 @@ impl<'s> Printer<'s> {
             TypeKind::Duration => "duration".into(),
             TypeKind::List(item) => format!("list[{}]", self.ty(item)),
             TypeKind::Map(item) => format!("map[{}]", self.ty(item)),
+            TypeKind::Result(value, error) => {
+                format!("result[{}, {}]", self.ty(value), self.ty(error))
+            }
             // `?` binds to the nearest type, so an optional proc that returns something
             // keeps its parentheses; every other pair is dropped.
             TypeKind::Optional(inner) => match &inner.kind {
@@ -1190,6 +1235,11 @@ fn runs_to_line_end(stmt: &Stmt) -> bool {
             .any(|value| matches!(value.kind, ExprKind::Shell(_))),
         _ => false,
     }
+}
+
+/// The name a match pattern binds, `_` for none.
+fn bound_name(name: Option<&Ident>) -> &str {
+    name.map_or("_", |name| name.name.as_str())
 }
 
 /// Whether a setting holds a code slot, which a settings body sets apart with blank

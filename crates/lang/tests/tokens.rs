@@ -21,7 +21,7 @@ LIMIT :: 1_000
 poll :: 500ms~4h
 gate :: proc(phase: string, ~build: string = "b", tries := 3) -> Verdict? {
   x := tries * 2 / 1 + 1 - 1_000.25
-  x += 1; x -= 1 | 1
+  x += 1; x -= 1 | 1 => 1
   for i in 0..<3 {
     if !(x == i) && x != 1 || x < 2 || x <= 3 || x > 4 || x >= 5 {
       break
@@ -106,7 +106,9 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 10:16 Int(1) "1"
 10:18 Pipe "|"
 10:20 Int(1) "1"
-10:21 Newline "\n"
+10:22 FatArrow "=>"
+10:25 Int(1) "1"
+10:26 Newline "\n"
 11:3 Kw(for) "for"
 11:7 Ident(i) "i"
 11:9 Kw(in) "in"
@@ -258,6 +260,7 @@ fn name(kind: &TokenKind) -> &'static str {
         TokenKind::MinusEq => "MinusEq",
         TokenKind::Arrow => "Arrow",
         TokenKind::LArrow => "LArrow",
+        TokenKind::FatArrow => "FatArrow",
         TokenKind::QuestionQuestion => "QuestionQuestion",
         TokenKind::Question => "Question",
         TokenKind::Bang => "Bang",
@@ -294,7 +297,7 @@ fn name(kind: &TokenKind) -> &'static str {
 }
 
 /// Every name `name` can return, in its order.
-const ALL_NAMES: [&str; 46] = [
+const ALL_NAMES: [&str; 47] = [
     "Ident",
     "Kw",
     "Int",
@@ -309,6 +312,7 @@ const ALL_NAMES: [&str; 46] = [
     "MinusEq",
     "Arrow",
     "LArrow",
+    "FatArrow",
     "QuestionQuestion",
     "Question",
     "Bang",

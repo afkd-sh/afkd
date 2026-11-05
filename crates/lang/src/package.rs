@@ -1390,39 +1390,53 @@ impl AgentDecls<'_> {
     fn block(&mut self, block: &mut ast::Block) {
         let outer = self.locals.len();
         for stmt in &mut block.stmts {
-            match &mut stmt.kind {
-                ast::StmtKind::Let { name, .. } => self.locals.push(name.name.clone()),
-                ast::StmtKind::LetMany { names, .. } => {
-                    self.locals
-                        .extend(names.iter().map(|name| name.name.clone()));
-                }
-                ast::StmtKind::If(stmt) => {
-                    let mut at = stmt;
-                    loop {
-                        self.block(&mut at.then);
-                        match &mut at.else_ {
-                            Some(ast::Else::If(next)) => at = next,
-                            Some(ast::Else::Block(block)) => break self.block(block),
-                            None => break,
-                        }
-                    }
-                }
-                ast::StmtKind::For(stmt) => self.for_stmt(stmt),
-                ast::StmtKind::Parallel { body, .. } => match body {
-                    ast::ParallelBody::Block(block) => self.block(block),
-                    ast::ParallelBody::For(stmt) => self.for_stmt(stmt),
-                },
-                ast::StmtKind::With { body, .. } | ast::StmtKind::Block(body) => self.block(body),
-                ast::StmtKind::Decl(decl) => self.decl(decl),
-                ast::StmtKind::Assign { .. }
-                | ast::StmtKind::AssignMany { .. }
-                | ast::StmtKind::Return(_)
-                | ast::StmtKind::Break
-                | ast::StmtKind::Expr(_)
-                | ast::StmtKind::Shell(_) => {}
-            }
+            self.stmt(stmt);
         }
         self.locals.drain(outer..);
+    }
+
+    /// A statement, the locals it declares put in scope for the caller to drop.
+    fn stmt(&mut self, stmt: &mut ast::Stmt) {
+        match &mut stmt.kind {
+            ast::StmtKind::Let { name, .. } => self.locals.push(name.name.clone()),
+            ast::StmtKind::LetMany { names, .. } => {
+                self.locals
+                    .extend(names.iter().map(|name| name.name.clone()));
+            }
+            ast::StmtKind::If(stmt) => {
+                let mut at = stmt;
+                loop {
+                    self.block(&mut at.then);
+                    match &mut at.else_ {
+                        Some(ast::Else::If(next)) => at = next,
+                        Some(ast::Else::Block(block)) => break self.block(block),
+                        None => break,
+                    }
+                }
+            }
+            ast::StmtKind::Match(stmt) => {
+                for arm in &mut stmt.arms {
+                    let outer = self.locals.len();
+                    self.locals
+                        .extend(arm.pattern.binding().map(|b| b.name.clone()));
+                    self.stmt(&mut arm.body);
+                    self.locals.drain(outer..);
+                }
+            }
+            ast::StmtKind::For(stmt) => self.for_stmt(stmt),
+            ast::StmtKind::Parallel { body, .. } => match body {
+                ast::ParallelBody::Block(block) => self.block(block),
+                ast::ParallelBody::For(stmt) => self.for_stmt(stmt),
+            },
+            ast::StmtKind::With { body, .. } | ast::StmtKind::Block(body) => self.block(body),
+            ast::StmtKind::Decl(decl) => self.decl(decl),
+            ast::StmtKind::Assign { .. }
+            | ast::StmtKind::AssignMany { .. }
+            | ast::StmtKind::Return(_)
+            | ast::StmtKind::Break
+            | ast::StmtKind::Expr(_)
+            | ast::StmtKind::Shell(_) => {}
+        }
     }
 
     /// A loop, whose variables are in scope in its body.

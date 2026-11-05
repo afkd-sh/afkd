@@ -1,0 +1,58 @@
+// case: fail
+// spec: 7.12
+// A case no arm takes, an arm after `_`, two arms for one case, a pattern of the other
+// kind of value, a member the enum lacks, and a value that is no result or enum: each is
+// the one error, naming the case.
+Level :: enum { low, medium, high }
+
+lane_of :: proc(name: string) -> result[int, string] {
+  return Err("no lane named #{name} — 日本")
+}
+
+route :: proc(name: string, level: Level, maybe: Level?) {
+  match lane_of(name) { // error: match does not cover Err // hint: add an arm for it: Err(e) => …, or _ => … for the rest
+    Ok(lane) => $ echo #{lane}
+  }
+  match lane_of(name) { // error: match does not cover Ok // hint: add an arm for it: Ok(v) => …, or _ => … for the rest
+    Err(e) => $ echo #{e}
+  }
+  match level { // error: match does not cover .medium and .high // hint: add an arm for each, or _ => … for the rest
+    .low => $ echo calm
+  }
+  match level { // error: match does not cover .high // hint: add an arm for it: .high => …, or _ => … for the rest
+    .low => $ echo calm
+    .medium => $ echo watch
+  }
+  match level {
+    _ => $ echo any
+    .low => $ echo calm // error: this arm never runs: _ above takes every case // hint: move _ last, or drop this arm
+  }
+  match lane_of(name) {
+    Ok(lane) => $ echo #{lane}
+    Ok(other) => $ echo #{other} // error: Ok has two arms // note: the first is here (daemon.afkd:31) // hint: merge them into one arm
+    Err(_) => $ echo none
+  }
+  match level {
+    .low => $ echo calm
+    .low => $ echo again // error: .low has two arms // note: the first is here (daemon.afkd:36) // hint: merge them into one arm
+    _ => $ echo rest
+  }
+  match lane_of(name) {
+    .low => $ echo calm // error: .low is not a pattern of a result[int, string] // hint: its patterns are Ok(…), Err(…) and _
+    _ => $ echo rest
+  }
+  match level {
+    Err(e) => $ echo #{e} // error: Err(…) is not a pattern of Level // hint: its patterns are .low, .medium, .high and _
+    _ => $ echo rest
+  }
+  match level {
+    .loww => $ echo typo // error: Level has no member "loww" // hint: did you mean .low?
+    _ => $ echo rest
+  }
+  match maybe { // error: cannot match a Level?, which may be nil // hint: maybe may be nil
+    .low => $ echo calm
+  }
+  match name { // error: cannot match a string // hint: match takes a result[T, E] or an enum value
+    _ => $ echo #{name}
+  }
+}

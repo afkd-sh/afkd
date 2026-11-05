@@ -59,6 +59,8 @@ pub enum TokenKind {
     Arrow,
     /// `<-`, read only to report an arrow written for an agent's call (§3.7).
     LArrow,
+    /// `=>`, between a match arm's pattern and its statement (§7.12).
+    FatArrow,
     /// `??`
     QuestionQuestion,
     /// `?`, the optional type's suffix (`string?`).
@@ -579,7 +581,7 @@ impl<'a> Lexer<'a> {
             self.diags.push(
                 Diagnostic::error(
                     Span::new(start, start + 1),
-                    "a `$` command must start its line or follow `:=`, `=` or `return`",
+                    "a `$` command must start its line or follow `:=`, `=`, `return` or `=>`",
                 )
                 .hint(DOLLAR_HINT),
             );
@@ -611,8 +613,9 @@ impl<'a> Lexer<'a> {
         self.line_start = false;
     }
 
-    /// Whether a `$` here is the whole right side of a `:=`, `=` or `return` in a
-    /// statement that starts its own line, so the command may run to the line's end.
+    /// Whether a `$` here is the whole right side of a `:=`, `=` or `return`, or the
+    /// statement of a match arm, in a statement or arm that starts its own line, so the
+    /// command may run to the line's end.
     fn after_assignment(&self) -> bool {
         !self.in_interp()
             && !self.mid_statement
@@ -620,7 +623,10 @@ impl<'a> Lexer<'a> {
             && self.tokens.last().is_some_and(|t| {
                 matches!(
                     t.kind,
-                    TokenKind::ColonEq | TokenKind::Eq | TokenKind::Kw(Keyword::Return)
+                    TokenKind::ColonEq
+                        | TokenKind::Eq
+                        | TokenKind::Kw(Keyword::Return)
+                        | TokenKind::FatArrow
                 )
             })
     }
@@ -1163,6 +1169,7 @@ impl<'a> Lexer<'a> {
             (b'|', Some(b'|')) => (TokenKind::OrOr, 2),
             (b'|', _) => (TokenKind::Pipe, 1),
             (b'=', Some(b'=')) => (TokenKind::EqEq, 2),
+            (b'=', Some(b'>')) => (TokenKind::FatArrow, 2),
             (b'=', _) => (TokenKind::Eq, 1),
             (b'.', Some(b'.')) if self.at("..<") => (TokenKind::DotDotLt, 3),
             (b'.', Some(b'.')) => {

@@ -7,7 +7,7 @@ import "core"; import "service:manual"
 
 pinger :: service(manual) {
   on_run proc(run: core.Run) {
-    resp, _ := http.get("https://api.example.com/日本") // error: http is not imported in this file // hint: add import "core:http" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    resp := http.get("https://api.example.com/日本") ?? fail() // error: http is not imported in this file // hint: add import "core:http" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     sent, _ := post("https://api.example.com", "{}") // error: unknown name "post" // hint: did you mean "http.post()"?
     done, _ := request("DELETE", "https://api.example.com") // error: unknown name "request" // hint: did you mean "http.request()"?
     home, _ := get("HOME") // error: unknown name "get" // hint: did you mean "env.get()" or "http.get()"?

@@ -164,9 +164,9 @@ overrides afkd's choice.
 
 `critic(prompt)` runs the agent once with the prompt, a `string`, its first argument. A prompt
 over several lines is a backtick string inside the parentheses, with the `)` on the line
-after its closing backtick. `fs.read_file(path)` reads a prompt file at run time, handing
-back its text and an error; checking the error and calling `fail` stops the run on a
-missing file.
+after its closing backtick. `fs.read_file(path)` reads a prompt file at run time and
+returns a result, its text or an error; `?? fail(…)` after it, or a `match` whose `Err` arm
+calls `fail`, stops the run on a missing file.
 A call never fails the run by itself: a failed or timed-out agent is a reply whose `.error`
 is not `nil`, so check it, `if reply.error != nil { fail(reply.error.message) }`, or drop it
 with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
@@ -176,8 +176,7 @@ with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
 ```conf
 built := coder("Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}.")
 if built.error != nil { fail("coder: #{built.error.message}") }
-prompt, err := fs.read_file("docs/agents/40-commit.md")
-if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+prompt := fs.read_file("docs/agents/40-commit.md") ?? fail("cannot read 40-commit.md")
 _ = builder(prompt) // a failed reply ignored on purpose
 reply := critic(`
   Is this diff safe to ship? Answer yes or no, then one line why.

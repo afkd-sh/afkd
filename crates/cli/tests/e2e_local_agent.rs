@@ -40,8 +40,7 @@ worker :: service(interval) {{
 
   on_run proc(run: core.Run) {{
     if sh("test ! -f {DONE}").error == nil {{
-      m, err := fs.read_file("model.txt")
-      if err != nil {{ fail(err.message) }}
+      m := fs.read_file("model.txt") ?? fail("cannot read model.txt")
       writer := claude.agent(model=str.trim(m), timeout=5m)
       reply := writer("write one line about the repo — 一行 ✓")
       if reply.error != nil {{ fail(reply.error.message) }}

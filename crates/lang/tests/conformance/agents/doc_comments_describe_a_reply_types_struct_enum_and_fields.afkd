@@ -47,8 +47,7 @@ read :: proc(text: string) -> int {
   }
   /// How bad a row is.
   Level :: enum { minor, major }
-  rows, _ := json.decode(text, list[Row])
-  return len(rows ?? [])
+  return len(json.decode(text, list[Row]) ?? [ ])
 }
 
 site :: service(manual) {

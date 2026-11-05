@@ -30,6 +30,10 @@ pub(crate) enum Val {
     /// A package's error (§5.4): what a fallible call other than a process returned
     /// when it failed; a call that worked gives `nil`.
     Error(Box<CallError>),
+    /// `Ok(value)`: a `result[T, E]` that worked (§5.4).
+    Ok(Box<Self>),
+    /// `Err(error)`: a `result[T, E]` that did not (§5.4).
+    Err(Box<Self>),
     /// What an agent send returned (§9.3).
     Reply(Box<Reply>),
     /// A tracker's claimed item (§13.8).
@@ -51,8 +55,8 @@ pub(crate) enum Val {
     Unit,
     /// `nil`: a `T?` that holds nothing (§5.7).
     Nil,
-    /// A multi-value proc's return (§7.6), or a std call's value and error (§7.9); only a
-    /// destructuring or `_ =` takes one, and it is never stored.
+    /// A multi-value proc's return (§7.6); only a destructuring or `_ =` takes one, and it is
+    /// never stored.
     Values(Vec<Self>),
 }
 
@@ -102,6 +106,15 @@ impl CallError {
     pub(crate) fn with_code(mut self, code: i64) -> Self {
         self.fields.insert("code".to_owned(), Val::Int(code));
         self
+    }
+}
+
+/// A std call's `result[T, E]` (§5.4): `Ok` of the value it gave, or `Err` of its package's
+/// error of why it failed.
+pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
+    match result {
+        Ok(value) => Val::Ok(Box::new(value)),
+        Err(error) => Val::Err(Box::new(Val::Error(Box::new(error)))),
     }
 }
 
@@ -275,6 +288,8 @@ impl Val {
             Self::Instance(instance) => Value::Instance(instance.clone()),
             Self::Result(_)
             | Self::Error(_)
+            | Self::Ok(_)
+            | Self::Err(_)
             | Self::Reply(_)
             | Self::Def(_)
             | Self::Made(_)
@@ -316,6 +331,8 @@ impl Val {
             // kind's reply.
             Self::Result(_) => "a call's result",
             Self::Error(_) => "an error",
+            Self::Ok(_) => "an Ok result",
+            Self::Err(_) => "an Err result",
             Self::Reply(_) => "an agent's reply",
             Self::Handle(_) => "a handle",
             Self::Def(_) => "a definition",

@@ -89,7 +89,8 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
                 let after_dot = paint.src[..token.span.start].ends_with('.');
                 let next = |kind: TokenKind| paint.next_on_line(tokens, index, &kind);
                 let touching = |kind: TokenKind| Painter::touching_next(tokens, index, &kind);
-                paint.span(token.span, word_role(name, after_dot, next, touching));
+                let rest = &paint.src[token.span.end..];
+                paint.span(token.span, word_role(name, after_dot, rest, next, touching));
             }
             Paint::Ink => {}
         }
@@ -163,6 +164,7 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
         | TokenKind::Question
         | TokenKind::Tilde
         | TokenKind::Arrow
+        | TokenKind::FatArrow
         | TokenKind::DotDotLt => Paint::Role(Role::Structure),
         TokenKind::ColonEq => Paint::Role(Role::Operator),
         // The plain operators and the punctuation are the ink by design; a `.` that opens
@@ -202,15 +204,18 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
 }
 
 /// The role of word `name`, painted by its spelling and by what stands beside it: whether
-/// a `.` is the byte before it (`after_dot`), whether `next` says a `.`, `(` or `[` follows
-/// it on its line, and whether `touching` says one follows it with nothing between.
+/// a `.` is the byte before it (`after_dot`), the source after it (`rest`), whether `next`
+/// says a `.`, `(` or `[` follows it on its line, and whether `touching` says one follows
+/// it with nothing between.
 fn word_role(
     name: &str,
     after_dot: bool,
+    rest: &str,
     next: impl Fn(TokenKind) -> bool,
     touching: impl Fn(TokenKind) -> bool,
 ) -> Role {
     match name {
+        "match" if !after_dot && starts_match(rest) => Role::Structure,
         "daemon" | "time" | "strconv" | "json" | "io" | "os" | "hash" | "re" | "math" | "csv"
         | "http" | "path" | "str" | "claude" | "codex" | "webhook"
             if next(TokenKind::Dot) =>
@@ -220,15 +225,30 @@ fn word_role(
         // A type, or before a `(` the prelude's conversion; after a `.`, a package's own.
         "int" | "float" if after_dot && !next(TokenKind::LParen) => Role::Plain,
         "bool" | "string" | "duration" if !after_dot => Role::Identity,
-        "list" | "map" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
+        "list" | "map" | "result" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
         "core" | "fs" | "git" | "env" | "int" | "float" | "sh" | "len" | "delete_key"
         | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
-        | "fail" => Role::Identity,
+        | "fail" | "Ok" | "Err" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         name if is_constant_name(name) || is_type_name(name) => Role::Identity,
         _ => Role::Plain,
     }
+}
+
+/// Whether a `match` followed by `rest` starts a match statement, as the grammar's
+/// `keyword-control` reads it: blanks, then a character that can start the value matched.
+/// A string, an operator, a `,`, a `.` or the line's end after it leave the word a name,
+/// as fswatch's `match "**/*.rs"` setting and `match := 1` are.
+fn starts_match(rest: &str) -> bool {
+    let value = rest.trim_start_matches([' ', '\t']);
+    value.len() < rest.len()
+        && value.bytes().next().is_some_and(|b| {
+            !matches!(
+                b,
+                b'\r' | b'\n' | b'"' | b'`' | b'=' | b':' | b',' | b'.' | b';' | b'+' | b'-' | b'/'
+            )
+        })
 }
 
 /// `[A-Z][A-Z0-9]*(_[A-Z0-9]+)*`: a constant's case, the grammar's `constant-name`.

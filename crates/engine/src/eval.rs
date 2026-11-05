@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afkd_lang::ast::{AssignOp, DefKind};
-use afkd_lang::ir::{self, Arg, Iter, Part, StmtKind};
+use afkd_lang::ir::{self, Arg, Iter, Part, Pattern, StmtKind};
 use afkd_lang::{Agent, Queue, QueuePriority, Value, Workflow};
 
 use crate::action::{NoPluginCalls, PluginCalls};
@@ -438,6 +438,7 @@ impl Evaluator<'_, '_> {
                 self.eval(frame, value, ctx)?;
             }
             StmtKind::If(stmt) => return self.if_(frame, stmt, ctx),
+            StmtKind::Match { value, arms } => return self.match_(frame, value, arms, ctx),
             StmtKind::For(stmt) => return self.for_(frame, stmt, ctx),
             StmtKind::Return(values) => {
                 let mut values = values
@@ -472,6 +473,37 @@ impl Evaluator<'_, '_> {
             Some(ir::Else::Block(block)) => self.block(frame, block, ctx),
             None => Ok(Ctl::Next),
         }
+    }
+
+    /// `match` (§7.12): the first arm whose pattern takes the value runs, in a scope of
+    /// its own holding the name the pattern binds. The checker sees that one does.
+    fn match_(
+        &self,
+        frame: &mut Frame,
+        value: &ir::Expr,
+        arms: &[ir::MatchArm],
+        ctx: &RunContext,
+    ) -> Result<Ctl, Fault> {
+        let value = self.eval(frame, value, ctx)?;
+        let takes = |pattern: &Pattern| match (pattern, &value) {
+            (Pattern::Ok(_), Val::Ok(_)) | (Pattern::Err(_), Val::Err(_)) | (Pattern::Any, _) => {
+                true
+            }
+            (Pattern::Member(member), Val::Str(word)) => member == word,
+            _ => false,
+        };
+        let Some(arm) = arms.iter().find(|arm| takes(&arm.pattern)) else {
+            return Err(frame.fault(format!("no arm of the match takes {}", value.describe())));
+        };
+        frame.push();
+        if let (Pattern::Ok(Some(name)), Val::Ok(inner))
+        | (Pattern::Err(Some(name)), Val::Err(inner)) = (&arm.pattern, value)
+        {
+            frame.declare(name, *inner);
+        }
+        let ctl = self.stmts(frame, &arm.body.stmts, ctx);
+        frame.pop();
+        ctl
     }
 
     /// `for` (§7.5): the collection or the range bounds evaluated once, before the

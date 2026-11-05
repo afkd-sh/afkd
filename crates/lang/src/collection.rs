@@ -647,13 +647,9 @@ impl StdBindings {
             return found;
         }
         match ty {
-            "Result" => StdType::Unknown(
-                "a call that can fail returns its package's error, nil when it worked: \
-                 fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, \
-                 hash.Error, re.Error, csv.Error, http.Error, or <plugin>.Error for a plugin's \
-                 actions"
-                    .to_owned(),
-            ),
+            "Result" => {
+                StdType::Unknown("write result[T, E], as in result[string, fs.Error]".to_owned())
+            }
             "Webhook_Request" => self.renamed(&old, known("service:webhook"), "Request"),
             _ if Type::core(ty).is_some() => self.renamed(&old, known("core"), ty),
             _ => StdType::Unknown(types_hint(known("core"), "core", ty)),

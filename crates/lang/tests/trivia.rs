@@ -9,7 +9,7 @@ use std::path::Path;
 
 use afkd_lang::ast::{
     Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt, Item, ParallelBody,
-    SettingValue, StmtKind, StrKind, StrLit,
+    SettingValue, Stmt, StmtKind, StrKind, StrLit,
 };
 use afkd_lang::{lex, parse, parse_settings, Span};
 use support::{
@@ -602,58 +602,67 @@ fn lits_in_body(body: &Body, out: &mut Vec<StrLit>) {
 }
 fn lits_in_block(block: &Block, out: &mut Vec<StrLit>) {
     for stmt in &block.stmts {
-        match &stmt.kind {
-            StmtKind::Shell(lit) => out.push(lit.clone()),
-            StmtKind::Let { value, .. }
-            | StmtKind::LetMany { value, .. }
-            | StmtKind::Expr(value) => lits_in_expr(value, out),
-            StmtKind::Return(values) => {
-                for value in values {
-                    lits_in_expr(value, out);
-                }
-            }
-            StmtKind::Assign { target, value, .. } => {
-                lits_in_expr(target, out);
-                lits_in_expr(value, out);
-            }
-            StmtKind::AssignMany { targets, value } => {
-                for target in targets {
-                    lits_in_expr(target, out);
-                }
-                lits_in_expr(value, out);
-            }
-            StmtKind::If(stmt) => {
-                let mut next = Some(stmt);
-                while let Some(stmt) = next {
-                    lits_in_expr(&stmt.cond, out);
-                    lits_in_block(&stmt.then, out);
-                    next = match &stmt.else_ {
-                        Some(Else::If(stmt)) => Some(stmt),
-                        Some(Else::Block(code)) => {
-                            lits_in_block(code, out);
-                            None
-                        }
-                        None => None,
-                    };
-                }
-            }
-            StmtKind::For(stmt) => lits_in_for(stmt, out),
-            StmtKind::Parallel {
-                body: ParallelBody::For(stmt),
-                ..
-            } => lits_in_for(stmt, out),
-            StmtKind::Parallel {
-                body: ParallelBody::Block(code),
-                ..
-            }
-            | StmtKind::Block(code) => lits_in_block(code, out),
-            StmtKind::With { scope, body } => {
-                lits_in_expr(scope, out);
-                lits_in_block(body, out);
-            }
-            StmtKind::Decl(decl) => lits_in_decl(decl, out),
-            StmtKind::Break => {}
+        lits_in_stmt(stmt, out);
+    }
+}
+fn lits_in_stmt(stmt: &Stmt, out: &mut Vec<StrLit>) {
+    match &stmt.kind {
+        StmtKind::Shell(lit) => out.push(lit.clone()),
+        StmtKind::Let { value, .. } | StmtKind::LetMany { value, .. } | StmtKind::Expr(value) => {
+            lits_in_expr(value, out);
         }
+        StmtKind::Return(values) => {
+            for value in values {
+                lits_in_expr(value, out);
+            }
+        }
+        StmtKind::Assign { target, value, .. } => {
+            lits_in_expr(target, out);
+            lits_in_expr(value, out);
+        }
+        StmtKind::AssignMany { targets, value } => {
+            for target in targets {
+                lits_in_expr(target, out);
+            }
+            lits_in_expr(value, out);
+        }
+        StmtKind::If(stmt) => {
+            let mut next = Some(stmt);
+            while let Some(stmt) = next {
+                lits_in_expr(&stmt.cond, out);
+                lits_in_block(&stmt.then, out);
+                next = match &stmt.else_ {
+                    Some(Else::If(stmt)) => Some(stmt),
+                    Some(Else::Block(code)) => {
+                        lits_in_block(code, out);
+                        None
+                    }
+                    None => None,
+                };
+            }
+        }
+        StmtKind::Match(stmt) => {
+            lits_in_expr(&stmt.value, out);
+            for arm in &stmt.arms {
+                lits_in_stmt(&arm.body, out);
+            }
+        }
+        StmtKind::For(stmt) => lits_in_for(stmt, out),
+        StmtKind::Parallel {
+            body: ParallelBody::For(stmt),
+            ..
+        } => lits_in_for(stmt, out),
+        StmtKind::Parallel {
+            body: ParallelBody::Block(code),
+            ..
+        }
+        | StmtKind::Block(code) => lits_in_block(code, out),
+        StmtKind::With { scope, body } => {
+            lits_in_expr(scope, out);
+            lits_in_block(body, out);
+        }
+        StmtKind::Decl(decl) => lits_in_decl(decl, out),
+        StmtKind::Break => {}
     }
 }
 fn lits_in_for(stmt: &ForStmt, out: &mut Vec<StrLit>) {

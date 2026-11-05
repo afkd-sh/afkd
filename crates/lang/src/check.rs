@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use crate::ast::{
     self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
-    FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, Member, ParallelBody, Proc, QName,
-    SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
+    FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MatchStmt, Member, ParallelBody,
+    PatternKind, Proc, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
 };
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
@@ -38,7 +38,7 @@ use crate::resolve::{
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
 };
-use crate::stdlib::{self, ErrorValue, StdFn};
+use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
     article, builtin_field, failure_field, kind_text, reply_field, show_types, with_article as a,
@@ -66,6 +66,10 @@ pub struct Checked {
     /// The callee of each `math.sum` over a `list[float]` (§14.15), by file and span: an
     /// empty list sums to `0.0` there, not `0`.
     pub(crate) float_sums: HashSet<(FileId, Span)>,
+    /// Each `??` whose left side is a `result[T, E]` (§5.4), by file and span: it gives the
+    /// `Ok` value or the right side on `Err`, where any other `??`, a `result[T, E]?`'s
+    /// included, gives the right side on `nil` alone.
+    pub(crate) result_fallbacks: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
     /// name: what the IR builder hands the engine to decode a reply with.
     pub(crate) agent_replies: HashMap<(FileId, Span), ReplyShape>,
@@ -288,6 +292,8 @@ struct Checker<'a> {
     agent_calls: HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]`, by file and span.
     float_sums: HashSet<(FileId, Span)>,
+    /// Each `??` whose left side is a `result[T, E]`, by file and span.
+    result_fallbacks: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
     /// Each local a call makes an agent for, by its file and name, with the call's span.
@@ -695,6 +701,7 @@ impl<'a> Checker<'a> {
             value_calls: HashSet::new(),
             agent_calls: HashSet::new(),
             float_sums: HashSet::new(),
+            result_fallbacks: HashSet::new(),
             agent_replies: HashMap::new(),
             made_agents: HashMap::new(),
             decode_shapes: HashMap::new(),
@@ -2299,6 +2306,15 @@ impl<'a> Checker<'a> {
                 self.untyped_nil(sc, name, strip_parens(value).span);
                 Self::declare(sc, name, Type::Unknown);
             }
+            StmtKind::Let { name, value, .. } if built_result(strip_parens(value)).is_some() => {
+                let call = strip_parens(value);
+                if let Some((ok, args)) = built_result(call).filter(|_| sc.site == Site::Code) {
+                    self.result_call(sc, call, ok, args, None, Some(name));
+                } else {
+                    self.expr(sc, value, None, VALUE);
+                }
+                Self::declare(sc, name, Type::Unknown);
+            }
             StmtKind::Let { name, value, .. }
                 if matches!(strip_parens(value).kind, ExprKind::EnumValue(_)) =>
             {
@@ -2317,7 +2333,8 @@ impl<'a> Checker<'a> {
                 Self::declare(sc, name, ty);
             }
             StmtKind::LetMany { names, value } => {
-                let types = self.destructured(sc, names.len(), value);
+                let written: Vec<&str> = names.iter().map(|name| name.name.as_str()).collect();
+                let types = self.destructured(sc, &written, false, value);
                 for (name, ty) in names.iter().zip(types) {
                     Self::declare(sc, name, ty);
                 }
@@ -2334,7 +2351,11 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Assign { target, op, value } => self.assign(sc, target, *op, value),
             StmtKind::AssignMany { targets, value } => {
-                let types = self.destructured(sc, targets.len(), value);
+                let written: Vec<&str> = targets
+                    .iter()
+                    .map(|target| self.text(sc.file, target.span))
+                    .collect();
+                let types = self.destructured(sc, &written, true, value);
                 for (target, ty) in targets.iter().zip(types) {
                     if !target.is_discard() {
                         self.assign_value(sc, target, value, &ty);
@@ -2372,6 +2393,7 @@ impl<'a> Checker<'a> {
                     sc.narrowed.extend(otherwise);
                 }
             }
+            StmtKind::Match(stmt) => self.match_stmt(sc, stmt),
             StmtKind::For(stmt) => self.for_stmt(sc, stmt),
             StmtKind::Parallel { max, body } => self.parallel(sc, max.as_ref(), body),
             StmtKind::With { scope, body } => {
@@ -2428,6 +2450,263 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A `match` (§7.12): its value is a result or an enum, each arm's pattern one of its
+    /// cases, and every case is taken, once. Each arm is walked in a frame of its own
+    /// holding the name it binds, under the narrowing the match started with, as an
+    /// `if`'s branches are.
+    fn match_stmt(&mut self, sc: &mut Scope<'a>, stmt: &'a MatchStmt) {
+        let ty = self.expr(sc, &stmt.value, None, VALUE);
+        let cases = self.match_cases(sc, &stmt.value, &ty);
+        let mark = sc.narrowed.len();
+        // Each case taken so far, with where.
+        let mut taken: Vec<(String, Span)> = Vec::new();
+        let mut any: Option<Span> = None;
+        for arm in &stmt.arms {
+            let pattern = &arm.pattern;
+            let bound = match (&cases, &pattern.kind) {
+                (Cases::Result(value, _), PatternKind::Ok(_)) => (**value).clone(),
+                (Cases::Result(_, error), PatternKind::Err(_)) => (**error).clone(),
+                _ => Type::Unknown,
+            };
+            if any.is_some() {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        pattern.span,
+                        "this arm never runs: _ above takes every case",
+                    )
+                    .hint("move _ last, or drop this arm"),
+                );
+            } else if let Some(case) = self.pattern_case(sc, &cases, &ty, pattern) {
+                match taken.iter().find(|(seen, _)| *seen == case) {
+                    Some((_, first)) => {
+                        let note = format!("the first is here {}", self.at(sc.file, *first));
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(pattern.span, format!("{case} has two arms"))
+                                .note(note)
+                                .hint("merge them into one arm"),
+                        );
+                    }
+                    None => taken.push((case, pattern.span)),
+                }
+            } else if pattern.kind == PatternKind::Any {
+                any = Some(pattern.span);
+            }
+            sc.frames.push(Vec::new());
+            if let Some(name) = pattern.binding() {
+                Self::declare(sc, name, bound);
+            }
+            self.stmt(sc, &arm.body);
+            sc.frames.pop();
+            sc.narrowed.truncate(mark);
+        }
+        let missing: Vec<String> = cases
+            .all()
+            .into_iter()
+            .filter(|case| !taken.iter().any(|(seen, _)| seen == case))
+            .collect();
+        // An arm the parser could not read is reported, and may have been any case.
+        let broken = stmt
+            .arms
+            .iter()
+            .any(|arm| arm.pattern.kind == PatternKind::Error);
+        if any.is_some() || broken || missing.is_empty() {
+            return;
+        }
+        let hint = match missing.as_slice() {
+            [case] => {
+                let arm = match case.as_str() {
+                    parser::OK => "Ok(v)",
+                    parser::ERR => "Err(e)",
+                    member => member,
+                };
+                format!("add an arm for it: {arm} => …, or _ => … for the rest")
+            }
+            _ => "add an arm for each, or _ => … for the rest".to_owned(),
+        };
+        let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
+        let at = Span::new(stmt.span.start, stmt.span.start + parser::MATCH.len());
+        self.push(
+            sc.file,
+            Diagnostic::error(at, format!("match does not cover {}", and_list(&missing)))
+                .hint(hint),
+        );
+    }
+
+    /// The cases a match on `value`, of type `ty`, takes: a result's `Ok` and `Err`, or an
+    /// enum's members. Any other type is reported, and its arms are not judged.
+    fn match_cases(&mut self, sc: &Scope<'a>, value: &Expr, ty: &Type) -> Cases {
+        match ty {
+            Type::Result(value, error) => Cases::Result(value.clone(), error.clone()),
+            Type::Enum(e) => Cases::Enum(Arc::clone(e)),
+            Type::Unknown | Type::Never => Cases::Open,
+            Type::Optional(inner) if matches!(**inner, Type::Result(..) | Type::Enum(_)) => {
+                let hint = self.nil_use_hint(sc, value);
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        value.span,
+                        format!("cannot match {}, which may be nil", a(ty)),
+                    )
+                    .hint(hint),
+                );
+                Cases::Open
+            }
+            _ => {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(value.span, format!("cannot match {}", a(ty)))
+                        .hint("match takes a result[T, E] or an enum value"),
+                );
+                Cases::Open
+            }
+        }
+    }
+
+    /// The case `pattern` takes of `cases`, the cases of a match on a `ty`, as a message
+    /// names it: `Ok`, `Err` or `.low`. A pattern of another type's cases, or an enum's
+    /// member it lacks, is reported; `_`, and any pattern of a match not judged, takes
+    /// none.
+    fn pattern_case(
+        &mut self,
+        sc: &Scope<'a>,
+        cases: &Cases,
+        ty: &Type,
+        pattern: &ast::Pattern,
+    ) -> Option<String> {
+        let shown = match &pattern.kind {
+            PatternKind::Ok(_) => parser::OK.to_owned(),
+            PatternKind::Err(_) => parser::ERR.to_owned(),
+            PatternKind::Member(member) => format!(".{}", member.name),
+            PatternKind::Any | PatternKind::Error => return None,
+        };
+        match (cases, &pattern.kind) {
+            (Cases::Open, _) => None,
+            (Cases::Result(..), PatternKind::Ok(_) | PatternKind::Err(_)) => Some(shown),
+            (Cases::Enum(e), PatternKind::Member(member)) => {
+                if e.has(&member.name) {
+                    return Some(shown);
+                }
+                self.push(sc.file, no_member_of(member.span, ty, e, &member.name, "."));
+                None
+            }
+            (Cases::Result(..), _) => {
+                let shown = format!("{shown} is not a pattern of {}", a(ty));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(pattern.span, shown)
+                        .hint("its patterns are Ok(…), Err(…) and _"),
+                );
+                None
+            }
+            (Cases::Enum(e), _) => {
+                let members: Vec<String> = e.members.iter().map(|m| format!(".{m}")).collect();
+                let mut patterns: Vec<&str> = members.iter().map(String::as_str).collect();
+                patterns.push("_");
+                self.push(
+                    sc.file,
+                    Diagnostic::error(pattern.span, format!("{shown}(…) is not a pattern of {ty}"))
+                        .hint(format!("its patterns are {}", and_list(&patterns))),
+                );
+                None
+            }
+        }
+    }
+
+    /// `Ok(value)` or `Err(error)`, `call`, which builds the result type `expected` is
+    /// (§5.4): its argument is checked against that type's `T` or `E`. With no type
+    /// expected it says nothing of its other type, which is reported, with a hint that
+    /// types `local` when a `:=` declares it.
+    fn result_call(
+        &mut self,
+        sc: &mut Scope<'a>,
+        call: &'a Expr,
+        ok: bool,
+        args: &'a [Arg],
+        expected: Option<&Type>,
+        local: Option<&Ident>,
+    ) -> Type {
+        let word = if ok { parser::OK } else { parser::ERR };
+        let [Arg {
+            name: None, value, ..
+        }] = args
+        else {
+            for arg in args {
+                self.expr(sc, &arg.value, None, VALUE);
+            }
+            let what = if ok { "value" } else { "error" };
+            self.push(
+                sc.file,
+                Diagnostic::error(call.span, format!("{word} takes one value"))
+                    .hint(format!("write {word}({what})")),
+            );
+            return Type::Unknown;
+        };
+        match expected {
+            Some(Type::Unknown | Type::Never) => {
+                self.expr(sc, value, None, VALUE);
+                Type::Unknown
+            }
+            Some(want) => {
+                let Type::Result(value_ty, error_ty) = want.non_nil() else {
+                    self.expr(sc, value, None, VALUE);
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(call.span, format!("expected {want}, found {word}(…)"))
+                            .hint(
+                                "Ok(…) and Err(…) build a result, which only a result[T, E] \
+                                 place holds",
+                            ),
+                    );
+                    return Type::Unknown;
+                };
+                let part = if ok { value_ty } else { error_ty };
+                self.expect(sc, value, part, VALUE, Why::Plain);
+                want.non_nil().clone()
+            }
+            None => {
+                let got = match self.expr(sc, value, None, VALUE) {
+                    Type::Unknown | Type::Never => None,
+                    got => Some(got),
+                };
+                let shown = snippet(self.text(sc.file, call.span));
+                let (message, hint) = if ok {
+                    let t = got.map_or_else(|| "T".to_owned(), |t| t.to_string());
+                    (
+                        format!("{shown} does not say its error type"),
+                        local.map(|x| {
+                            format!(
+                                "type the local: {}: result[{t}, E] = {shown}, with E its \
+                                 error's type",
+                                x.name
+                            )
+                        }),
+                    )
+                } else {
+                    let e = got.map_or_else(|| "E".to_owned(), |e| e.to_string());
+                    (
+                        format!("{shown} does not say its value type"),
+                        local.map(|x| {
+                            format!(
+                                "type the local: {}: result[T, {e}] = {shown}, with T its \
+                                 value's type",
+                                x.name
+                            )
+                        }),
+                    )
+                };
+                let hint = hint.unwrap_or_else(|| {
+                    "write it where its result type is known: a return, an argument or a typed \
+                     local"
+                        .to_owned()
+                });
+                self.push(sc.file, Diagnostic::error(call.span, message).hint(hint));
+                Type::Unknown
+            }
+        }
+    }
+
     /// Declares local `name` of `ty`.
     fn declare(sc: &mut Scope<'a>, name: &'a Ident, ty: Type) {
         if name.name == "_" {
@@ -2447,7 +2726,7 @@ impl<'a> Checker<'a> {
     /// (§18.3).
     fn expr_stmt(&mut self, sc: &mut Scope<'a>, value: &'a Expr) {
         let inner = strip_parens(value);
-        let (rets, who, form, callee) = match &inner.kind {
+        let (rets, who, form) = match &inner.kind {
             ExprKind::Call { callee, args } => {
                 let rets = self.call(sc, inner, callee, args, VALUE);
                 let shown = self.text(sc.file, callee.span);
@@ -2458,7 +2737,7 @@ impl<'a> Checker<'a> {
                 } else {
                     shown.to_owned()
                 };
-                (rets, who, form, Some(&**callee))
+                (rets, who, form)
             }
             // Already reported.
             ExprKind::Error => return,
@@ -2482,10 +2761,7 @@ impl<'a> Checker<'a> {
             ),
             rets if rets.contains(&Type::Unknown) => return,
             rets => {
-                let names = match callee {
-                    Some(callee) => self.destructure_names(sc, callee, rets.len()),
-                    None => names_for(rets.len()),
-                };
+                let names = names_for(rets.len());
                 (
                     format!(
                         "the {} values that {who} returns are never used",
@@ -2628,15 +2904,45 @@ impl<'a> Checker<'a> {
         rets
     }
 
-    /// The types of the `n` values a destructuring takes from `value`; all unknown
-    /// when it gives another number, which is reported.
-    fn destructured(&mut self, sc: &mut Scope<'a>, n: usize, value: &'a Expr) -> Vec<Type> {
+    /// The types of the values a destructuring into `names`, one value each, takes from
+    /// `value`; all unknown when it gives another number, which is reported. `assigns` is
+    /// whether it assigns names already declared rather than declaring them.
+    fn destructured(
+        &mut self,
+        sc: &mut Scope<'a>,
+        names: &[&str],
+        assigns: bool,
+        value: &'a Expr,
+    ) -> Vec<Type> {
+        let n = names.len();
         let types = self.values(sc, value);
         if types.len() == n {
             return types;
         }
         if types == [Type::Never] {
             self.never_bound(sc, value);
+        } else if let ([result @ Type::Result(..)], [ok, err, ..]) = (types.as_slice(), names) {
+            // A result is one value, which a `match` reads (§5.4). An assignment's targets
+            // are declared already, so its arms bind fresh names and assign them.
+            fn arm<'s>(target: &'s str, fresh: &'s str, assigns: bool) -> (&'s str, String) {
+                if assigns && target != "_" {
+                    (fresh, format!("{target} = {fresh}"))
+                } else {
+                    (target, "…".to_owned())
+                }
+            }
+            let ((ok, ok_body), (err, err_body)) = (arm(ok, "v", assigns), arm(err, "e", assigns));
+            let shown = snippet(self.text(sc.file, value.span));
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    value.span,
+                    format!("{shown} gives one {result}, not {n} values"),
+                )
+                .hint(format!(
+                    "match it: match {shown} {{ Ok({ok}) => {ok_body}; Err({err}) => {err_body} }}"
+                )),
+            );
         } else if types != [Type::Unknown] {
             let shown = snippet(self.text(sc.file, value.span));
             let k = types.len();
@@ -2931,6 +3237,7 @@ impl<'a> Checker<'a> {
             Type::Float => format!("compare it: {shown} > 0.0"),
             Type::Duration => format!("compare it: {shown} > 0s"),
             Type::List(_) | Type::Map(_) => format!("test its length: len({shown}) > 0"),
+            Type::Result(..) => format!("read it with match, or give a fallback: {shown} ?? …"),
             Type::Optional(inner) if **inner == Type::Bool => {
                 format!("{shown} may be nil: give a fallback, {shown} ?? false")
             }
@@ -3068,6 +3375,13 @@ impl<'a> Checker<'a> {
             ExprKind::Index { base, index } => {
                 self.path(sc, expr, |this, sc| this.index(sc, expr, base, index))
             }
+            ExprKind::Call { callee, args }
+                if matches!(sc.site, Site::Code | Site::Setting)
+                    && built_result(expr).is_some() =>
+            {
+                let ok = built_result(expr).is_some_and(|(ok, _)| ok);
+                self.result_call(sc, expr, ok, args, expected, None)
+            }
             ExprKind::Call { callee, args } => {
                 match self.call(sc, expr, callee, args, pos).as_slice() {
                     [] => {
@@ -3086,7 +3400,7 @@ impl<'a> Checker<'a> {
                             )
                             .hint(format!(
                                 "destructure them first, one name per value: {} := {shown}(…)",
-                                self.destructure_names(sc, callee, n)
+                                names_for(n)
                             )),
                         );
                         Type::Unknown
@@ -3153,6 +3467,7 @@ impl<'a> Checker<'a> {
             EndKind::Break => "break",
             EndKind::Fail => "fail(…)",
             EndKind::If => "if/else",
+            EndKind::Match => "match",
         };
         let note = match end.kind {
             EndKind::Return if matches!(sc.code, Code::Proc { .. }) => "return ends the proc here",
@@ -3160,6 +3475,7 @@ impl<'a> Checker<'a> {
             EndKind::Break => "break leaves the loop here",
             EndKind::Fail => "fail(…) ends the run here",
             EndKind::If => "each branch of this if/else returns, breaks or fails",
+            EndKind::Match => "each arm of this match returns, breaks or fails",
         };
         let note = format!("{note} {}", self.at(sc.file, end.span));
         self.push(
@@ -3557,6 +3873,7 @@ impl<'a> Checker<'a> {
                             "a proc value is code, not text: interpolate a name kept beside it"
                                 .to_owned()
                         }
+                        Type::Result(..) => "match it first, then interpolate the value".to_owned(),
                         Type::Optional(_) => {
                             let x = snippet(self.text(sc.file, value.span));
                             format!(
@@ -3686,7 +4003,7 @@ impl<'a> Checker<'a> {
                 sc.narrowed.truncate(before);
                 Type::Bool
             }
-            Coalesce => self.coalesce(sc, lhs, rhs, expected),
+            Coalesce => self.coalesce(sc, expr, lhs, rhs, expected),
             Add | Sub | Mul | Div => {
                 let (l, r) = self.operands(sc, lhs, rhs, expected);
                 let ty = match (op, &l, &r) {
@@ -3741,7 +4058,7 @@ impl<'a> Checker<'a> {
                 Type::Bool
             }
             Eq | Ne if is_nil(lhs) || is_nil(rhs) => {
-                self.nil_comparison(sc, expr, op, lhs, rhs);
+                self.nil_comparison(sc, expr, lhs, rhs);
                 Type::Bool
             }
             Eq | Ne | Lt | Le | Gt | Ge => {
@@ -3823,14 +4140,20 @@ impl<'a> Checker<'a> {
     /// `==` or `!=` or looks for it with `contains`, as comparing values `ty` does not
     /// compare (§6.3).
     fn not_comparable(&mut self, sc: &Scope<'a>, span: Span, lhs: &Expr, ty: &Type) {
-        let hint = match ty.non_nil() {
-            Type::Error(_) => {
+        // A plain error and an optional one differ: only the optional compares with nil.
+        let hint = match (ty, ty.non_nil()) {
+            (Type::Error(_), _) => {
+                let x = snippet(self.text(sc.file, lhs.span));
+                format!("an error never compares: compare its fields, as in {x}.message")
+            }
+            (_, Type::Error(_)) => {
                 let x = snippet(self.text(sc.file, lhs.span));
                 format!("an error compares only with nil: {x} != nil")
             }
-            Type::Proc(_) => {
+            (_, Type::Proc(_)) => {
                 "a proc value is code, not data, so it never compares; a proc(…)? compares only with nil".to_owned()
             }
+            (_, Type::Result(..)) => "read a result with match or ??".to_owned(),
             _ => "compare their fields one by one".to_owned(),
         };
         self.push(
@@ -3921,45 +4244,36 @@ impl<'a> Checker<'a> {
     }
 
     /// `left ?? right` (§6.4): the left side is a `T?`, and the right side gives the `T`
-    /// when it is `nil`. The result is a `T`, or a `T?` when the right side is one too,
-    /// so `a ?? b ?? c` chains.
+    /// when it is `nil`, or a `result[T, E]`, and the right side gives the `T` on `Err`.
+    /// The result is a `T`, or a `T?` when the right side is one too, so `a ?? b ?? c`
+    /// chains.
     fn coalesce(
         &mut self,
         sc: &mut Scope<'a>,
+        expr: &'a Expr,
         lhs: &'a Expr,
         rhs: &'a Expr,
         expected: Option<&Type>,
     ) -> Type {
-        if let Some((call, callee, error)) = self.error_value_call(sc, lhs) {
-            // `??` reads absence only (§5.7): a failure is the error beside the value.
-            let rets = self.values(sc, call);
-            let shown = self.text(sc.file, callee.span);
-            let fallback = snippet(self.text(sc.file, rhs.span));
-            let name = error.name;
-            self.push(
-                sc.file,
-                Diagnostic::error(
-                    lhs.span,
-                    format!("?? cannot read the error {shown} returns"),
-                )
-                .hint(format!(
-                    "destructure it and check the error: {name}, err := {shown}(…), then \
-                     if err != nil {{ {name} = {fallback} }}"
-                )),
-            );
-            let value = rets.first().cloned().unwrap_or(Type::Unknown);
-            self.expect(sc, rhs, &value, VALUE, Why::Plain);
-            return Type::Unknown;
-        }
         let l = self.expr(sc, lhs, None, VALUE);
-        if !matches!(l, Type::Optional(_) | Type::Never | Type::Unknown) {
-            self.push(
-                sc.file,
-                Diagnostic::error(lhs.span, "the left side of ?? is never nil")
-                    .hint(NEVER_NIL_HINT),
-            );
-        }
-        let base = l.non_nil().clone();
+        let base = match l {
+            // A result gives its `Ok` value, or the right side on `Err` (§5.4). The IR
+            // builder, having no types, is told so by the span; a `result[T, E]?` is a `T?`.
+            Type::Result(value, _) => {
+                self.result_fallbacks.insert((sc.file, expr.span));
+                *value
+            }
+            l => {
+                if !matches!(l, Type::Optional(_) | Type::Never | Type::Unknown) {
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(lhs.span, "the left side of ?? is never nil")
+                            .hint(NEVER_NIL_HINT),
+                    );
+                }
+                l.non_nil().clone()
+            }
+        };
         if is_nil(rhs) {
             // `x ?? nil` is `x`: the fallback is a `T`.
             self.expect(sc, rhs, &base, VALUE, Why::Plain);
@@ -3993,14 +4307,7 @@ impl<'a> Checker<'a> {
 
     /// `left == nil` or `left != nil`, either way round (§6.3): the other side must be a
     /// `T?`.
-    fn nil_comparison(
-        &mut self,
-        sc: &mut Scope<'a>,
-        expr: &'a Expr,
-        op: BinaryOp,
-        lhs: &'a Expr,
-        rhs: &'a Expr,
-    ) {
+    fn nil_comparison(&mut self, sc: &mut Scope<'a>, expr: &'a Expr, lhs: &'a Expr, rhs: &'a Expr) {
         let other = match (is_nil(lhs), is_nil(rhs)) {
             (true, true) => {
                 self.push(
@@ -4013,25 +4320,12 @@ impl<'a> Checker<'a> {
             (true, false) => rhs,
             _ => lhs,
         };
-        if let Some((call, callee, _)) = self.error_value_call(sc, other) {
-            // A failure is the error beside the value, never a `nil` value (§5.7).
-            self.values(sc, call);
-            let shown = self.text(sc.file, callee.span);
-            self.push(
-                sc.file,
-                Diagnostic::error(
-                    expr.span,
-                    format!("{} nil cannot read the error {shown} returns", op.as_str()),
-                )
-                .hint(format!(
-                    "destructure it and test the error, nil when the call worked: \
-                     _, err := {shown}(…), then if err != nil {{ … }}"
-                )),
-            );
-            return;
-        }
         let ty = self.expr(sc, other, None, VALUE);
         if matches!(ty, Type::Optional(_) | Type::Never | Type::Unknown) {
+            return;
+        }
+        if let Type::Result(..) = ty {
+            self.not_comparable(sc, expr.span, other, &ty);
             return;
         }
         let shown = snippet(self.text(sc.file, other.span));
@@ -4232,23 +4526,46 @@ impl<'a> Checker<'a> {
         ty: &Type,
         field: &Ident,
     ) {
-        let (copy, x) = if let Some(x) = local {
-            (String::new(), x)
+        let hint = if let Type::Error(_) = ty {
+            // An `E` is the failure itself: an `Err`'s, or one checked not nil.
+            let x = snippet(self.text(sc.file, base_span));
+            format!("it is the error itself: read {x}.message")
         } else {
-            let shown = snippet(self.text(sc.file, base_span));
-            (
-                format!("copy it into a local, err := {shown}, then "),
-                "err",
+            let (copy, x) = if let Some(x) = local {
+                (String::new(), x)
+            } else {
+                let shown = snippet(self.text(sc.file, base_span));
+                (
+                    format!("copy it into a local, err := {shown}, then "),
+                    "err",
+                )
+            };
+            format!(
+                "a call that can fail returns its error, nil when it worked: {copy}test {x} == \
+                 nil, and read {x}.message once {x} != nil"
             )
         };
         self.push(
             sc.file,
-            Diagnostic::error(field.span, format!("{ty} has no field \"{}\"", field.name)).hint(
-                format!(
-                    "a call that can fail returns its error, nil when it worked: {copy}test \
-                     {x} == nil, and read {x}.message once {x} != nil"
-                ),
-            ),
+            Diagnostic::error(field.span, format!("{ty} has no field \"{}\"", field.name))
+                .hint(hint),
+        );
+    }
+
+    /// Field `field` read off `base` at `base_span`, a result `ty`, which has none
+    /// (§5.4): its value is read with `??` or `match`, and its error with `match`.
+    fn result_field(&mut self, sc: &Scope<'a>, base_span: Span, ty: &Type, field: &Ident) {
+        let r = snippet(self.text(sc.file, base_span));
+        let arms = format!("match {r} {{ Ok(v) => …; Err(e) => … }}");
+        let hint = if field.name == "value" {
+            format!("read the value with ?? or match: {r} ?? …, or {arms}")
+        } else {
+            format!("read the error with match: {arms}")
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(field.span, format!("{ty} has no field \"{}\"", field.name))
+                .hint(hint),
         );
     }
 
@@ -4348,6 +4665,10 @@ impl<'a> Checker<'a> {
         };
         let mut ty = head.ty;
         for (i, &(member, base)) in members.iter().enumerate().skip(head.used) {
+            if let (Type::Result(..), Member::Name(name)) = (&ty, member) {
+                self.result_field(sc, base, &ty, name);
+                return Type::Unknown;
+            }
             if let (Type::Error(_), Member::Name(name)) = (ty.non_nil(), member) {
                 if matches!(name.name.as_str(), "ok" | "error") {
                     self.retired_error_field(sc, base, bare(i), &ty, name);
@@ -4852,6 +5173,9 @@ impl<'a> Checker<'a> {
             }
             Site::Code | Site::Setting => {}
         }
+        if let Some((ok, _)) = built_result(expr) {
+            return vec![self.result_call(sc, expr, ok, args, None, None)];
+        }
         if let Some(made) = self.made_agent(sc, expr) {
             return self.misplaced_agent(sc, expr, made);
         }
@@ -4965,7 +5289,7 @@ impl<'a> Checker<'a> {
                 rets = vec![ty];
             }
         }
-        // `json.decode` gives a value of the type it is passed, or nil (§14.10).
+        // `json.decode` gives a result holding a value of the type it is passed (§14.10).
         if std.is_some_and(StdFn::takes_a_type) {
             let target = bound.follows.unwrap_or(Type::Unknown);
             let at = sig
@@ -4975,7 +5299,9 @@ impl<'a> Checker<'a> {
             if let Some(arg) = at.and_then(|i| bound.args[i]) {
                 self.decode_target(sc.file, callee.span, &arg.value, shown, &target);
             }
-            rets[0] = Type::optional(target);
+            if let Type::Result(value, _) = &mut rets[0] {
+                **value = target;
+            }
         } else if std.is_some_and(StdFn::takes_json_data) {
             // `json.encode` writes the value it is passed in its type's shape (§14.10).
             let at = sig
@@ -5091,30 +5417,6 @@ impl<'a> Checker<'a> {
         match self.lookup(sc.file, name, base.span) {
             Some(Target::Std(ns)) => stdlib::lookup(Some(ns), &member.name),
             _ => None,
-        }
-    }
-
-    /// `value`, through parentheses, when it is a call of a std function that hands its
-    /// failure back as a value (§7.9): the call, its callee and that error value.
-    fn error_value_call(
-        &self,
-        sc: &Scope<'a>,
-        value: &'a Expr,
-    ) -> Option<(&'a Expr, &'a Expr, ErrorValue)> {
-        let call = strip_parens(value);
-        let ExprKind::Call { callee, .. } = &call.kind else {
-            return None;
-        };
-        let error = self.std_callee(sc, callee)?.error_value?;
-        Some((call, callee, error))
-    }
-
-    /// The names a hint destructures the `n` values of a call of `callee` into: the value
-    /// and `err` for a std call that hands its failure back (`n, err`), else `a, b`.
-    fn destructure_names(&self, sc: &Scope<'a>, callee: &Expr, n: usize) -> String {
-        match self.std_callee(sc, callee).and_then(|f| f.error_value) {
-            Some(error) if n == 2 => format!("{}, err", error.name),
-            _ => names_for(n),
         }
     }
 
@@ -5496,6 +5798,10 @@ impl<'a> Checker<'a> {
             ast::TypeKind::List(item)
             | ast::TypeKind::Map(item)
             | ast::TypeKind::Optional(item) => self.plugin_types(file, item),
+            ast::TypeKind::Result(value, error) => {
+                self.plugin_types(file, value);
+                self.plugin_types(file, error);
+            }
             ast::TypeKind::Proc(sig) => {
                 let params = sig.params.iter().filter_map(|p| p.ty.as_ref());
                 for ty in params.chain(&sig.rets) {
@@ -6370,6 +6676,7 @@ impl<'a> Checker<'a> {
             value_calls: self.value_calls,
             agent_calls: self.agent_calls,
             float_sums: self.float_sums,
+            result_fallbacks: self.result_fallbacks,
             agent_replies: self.agent_replies,
             made_agents: self.made_agents,
             decode_shapes: self.decode_shapes,
@@ -6916,13 +7223,24 @@ fn literal_bool(expr: &Expr) -> Option<bool> {
 }
 
 /// The hint for a call, written back as `form`, whose `ty` value is never used
-/// (§7.9): a result's or reply's error, and an error, are checked against `nil`.
+/// (§7.9): a `result[T, E]` is matched, and a process result's or reply's error, and an
+/// error, are checked against `nil`.
 fn unused_hint(ty: &Type, form: &str) -> String {
     let error = match ty {
         Type::Optional(inner) => matches!(**inner, Type::Error(_)),
         ty => matches!(ty, Type::Error(_)),
     };
-    if matches!(ty, Type::ProcessResult | Type::Reply(..)) {
+    if let Type::Result(_, error) = ty {
+        // An error type's failure reads as its message; any other `E` is the caller's.
+        let on_err = if matches!(**error, Type::Error(_)) {
+            "fail(e.message)"
+        } else {
+            "…"
+        };
+        format!(
+            "match it, as in match {form} {{ Ok(v) => …; Err(e) => {on_err} }}, or drop it with _ = {form}"
+        )
+    } else if matches!(ty, Type::ProcessResult | Type::Reply(..)) {
         format!(
             "check it, as in r := {form} then if r.error != nil {{ fail(r.error.message) }}, or drop it with _ = {form}"
         )
@@ -6932,6 +7250,41 @@ fn unused_hint(ty: &Type, form: &str) -> String {
         )
     } else {
         format!("use it, as in a condition or an assignment, or drop it with _ = {form}")
+    }
+}
+
+/// What `Ok(…)` or `Err(…)`, `call`, builds (§5.4): `true` for `Ok`, and its arguments.
+/// Both words are reserved, so the bare names can only be the prelude's.
+pub(crate) fn built_result(call: &Expr) -> Option<(bool, &[Arg])> {
+    let ExprKind::Call { callee, args } = &call.kind else {
+        return None;
+    };
+    match &callee.kind {
+        ExprKind::Name(name) if name == parser::OK => Some((true, args)),
+        ExprKind::Name(name) if name == parser::ERR => Some((false, args)),
+        _ => None,
+    }
+}
+
+/// The cases a `match` takes (§7.12).
+enum Cases {
+    /// A `result[T, E]`'s `Ok`, holding a `T`, and `Err`, holding an `E`.
+    Result(Box<Type>, Box<Type>),
+    /// An enum's members.
+    Enum(Arc<EnumType>),
+    /// A value of no type, or not a result or an enum, which is reported: its arms are not
+    /// judged.
+    Open,
+}
+
+impl Cases {
+    /// Every case, as a match's message names it: `Ok`, `Err`, `.low`.
+    fn all(&self) -> Vec<String> {
+        match self {
+            Self::Result(..) => vec![parser::OK.to_owned(), parser::ERR.to_owned()],
+            Self::Enum(e) => e.members.iter().map(|m| format!(".{m}")).collect(),
+            Self::Open => Vec::new(),
+        }
     }
 }
 
@@ -6947,11 +7300,16 @@ fn names_for(n: usize) -> String {
 /// Whether `block` assigns local `name` anywhere, a nested block included: with `=`,
 /// `+=`, `-=` or in a destructuring.
 fn assigns(block: &Block, name: &str) -> bool {
+    block.stmts.iter().any(|stmt| stmt_assigns(stmt, name))
+}
+
+fn stmt_assigns(stmt: &Stmt, name: &str) -> bool {
     let target = |t: &Expr| matches!(&t.kind, ExprKind::Name(n) if n == name);
-    block.stmts.iter().any(|stmt| match &stmt.kind {
+    match &stmt.kind {
         StmtKind::Assign { target: t, .. } => target(t),
         StmtKind::AssignMany { targets, .. } => targets.iter().any(target),
         StmtKind::If(stmt) => if_assigns(stmt, name),
+        StmtKind::Match(stmt) => stmt.arms.iter().any(|arm| stmt_assigns(&arm.body, name)),
         StmtKind::For(stmt) => assigns(&stmt.body, name),
         StmtKind::Parallel { body, .. } => match body {
             ParallelBody::Block(block) => assigns(block, name),
@@ -6959,7 +7317,7 @@ fn assigns(block: &Block, name: &str) -> bool {
         },
         StmtKind::With { body, .. } | StmtKind::Block(body) => assigns(body, name),
         _ => false,
-    })
+    }
 }
 
 fn if_assigns(stmt: &IfStmt, name: &str) -> bool {
@@ -6996,6 +7354,8 @@ enum EndKind {
     Fail,
     /// An `if`/`else` each of whose branches ends.
     If,
+    /// A `match` each of whose arms ends.
+    Match,
 }
 
 /// How [`Checker::never_runs`]'s warning starts and ends, which
@@ -7011,6 +7371,19 @@ fn ends(stmt: &Stmt, breaks: bool) -> Option<End> {
         StmtKind::Break if breaks => EndKind::Break,
         StmtKind::Expr(value) if value.fail_call().is_some() => EndKind::Fail,
         StmtKind::If(first) if if_ends(first, breaks) => EndKind::If,
+        // A match that misses a case is reported, so its arms are every path; an arm the
+        // parser could not read is reported too, and says nothing of them.
+        StmtKind::Match(stmt)
+            if stmt
+                .arms
+                .iter()
+                .any(|arm| arm.pattern.kind != PatternKind::Error)
+                && stmt.arms.iter().all(|arm| {
+                    arm.pattern.kind == PatternKind::Error || ends(&arm.body, breaks).is_some()
+                }) =>
+        {
+            EndKind::Match
+        }
         StmtKind::With { body, .. } | StmtKind::Block(body) => return block_ends(body, breaks),
         _ => return None,
     };

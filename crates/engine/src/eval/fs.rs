@@ -1,6 +1,6 @@
 //! `core:fs`'s listing, copying and linking calls (lang-v2 §14.2), over the file seam. The
-//! reads, `list_dir`, `glob` and `stat`, hand back their value and `nil`, or an empty value and
-//! an `fs.Error`, and open no node. The writes, `copy`, `move`, `append_file` and `symlink`,
+//! reads, `list_dir`, `glob` and `stat`, return a result, `Ok` of their value or `Err` of an
+//! `fs.Error`, and open no node. The writes, `copy`, `move`, `append_file` and `symlink`,
 //! each open one `Fs` node labelled with the verb and the paths as the call gave them, and hand
 //! back `nil` or an `fs.Error`. An `fs.Error`'s `message` is the bare reason, and its `path`
 //! the path, as given, that the failure concerns.
@@ -12,7 +12,7 @@ use afkd_lang::ir::Arg;
 
 use super::frame::Frame;
 use super::stdlib::{read_reason, string, write_reason};
-use super::value::{record, CallError, Val};
+use super::value::{outcome, record, CallError, Val};
 use super::{Evaluator, Fault};
 use crate::context::RunContext;
 use crate::filesystem::{EntryKind, FileStat, FileSystem, TransferError};
@@ -26,9 +26,9 @@ const EMPTY_PATTERN: &str = "the pattern is empty";
 const GLOBSTAR_ALONE: &str = "** must be a whole name between separators, as in \"docs/**/*.md\"";
 
 impl Evaluator<'_, '_> {
-    /// `fs.list_dir(path)`'s two values (§14.2): every name in the directory but `.` and `..`,
-    /// sorted byte-wise, and `nil`; or `[]` and the `fs.Error` of why it could not be read. A
-    /// name that is not UTF-8 is an error, since the list promises every name. A fault is an
+    /// `fs.list_dir(path)`'s result (§14.2): `Ok` of every name in the directory but `.` and
+    /// `..`, sorted byte-wise; or `Err` of the `fs.Error` of why it could not be read. A name
+    /// that is not UTF-8 is an error, since the list promises every name. A fault is an
     /// argument the checker rules out.
     pub(super) fn fs_list_dir(
         &self,
@@ -46,22 +46,19 @@ impl Evaluator<'_, '_> {
                 .map_err(|_| "a name in it is not UTF-8".to_owned()),
             Err(err) => Err(dir_reason(&err)),
         };
-        Ok(Val::Values(match listed {
+        Ok(outcome(match listed {
             Ok(mut names) => {
                 names.sort();
-                vec![
-                    Val::List(names.into_iter().map(Val::Str).collect()),
-                    Val::Nil,
-                ]
+                Ok(Val::List(names.into_iter().map(Val::Str).collect()))
             }
-            Err(reason) => vec![Val::List(Vec::new()), fs_error(reason, given)],
+            Err(reason) => Err(CallError::new(reason).with("path", given)),
         }))
     }
 
-    /// `fs.glob(pattern)`'s two values (§14.2): the paths the pattern matches, sorted
-    /// byte-wise without repeats, and `nil`, `[]` when none does; or `[]` and the `fs.Error` of
-    /// why the pattern is wrong, whose `path` is the pattern. A fault is an argument the
-    /// checker rules out.
+    /// `fs.glob(pattern)`'s result (§14.2): `Ok` of the paths the pattern matches, sorted
+    /// byte-wise without repeats, `[]` when none does; or `Err` of the `fs.Error` of why the
+    /// pattern is wrong, whose `path` is the pattern. A fault is an argument the checker rules
+    /// out.
     pub(super) fn fs_glob(
         &self,
         frame: &mut Frame,
@@ -70,21 +67,18 @@ impl Evaluator<'_, '_> {
     ) -> Result<Val, Fault> {
         let [pattern] = self.bind(frame, args, ["pattern"], ctx)?;
         let given = string(frame, pattern, "fs.glob's pattern")?;
-        Ok(Val::Values(match Pattern::parse(&given) {
+        Ok(outcome(match Pattern::parse(&given) {
             Ok(pattern) => {
                 let paths = pattern.paths(self.seams.fs, &ctx.working_dir);
-                vec![
-                    Val::List(paths.into_iter().map(Val::Str).collect()),
-                    Val::Nil,
-                ]
+                Ok(Val::List(paths.into_iter().map(Val::Str).collect()))
             }
-            Err(reason) => vec![Val::List(Vec::new()), fs_error(reason.to_owned(), given)],
+            Err(reason) => Err(CallError::new(reason.to_owned()).with("path", given)),
         }))
     }
 
-    /// `fs.stat(path)`'s two values (§14.2): the `fs.Stat` of the entry itself, a link not
-    /// followed, and `nil`; or `nil` and the `fs.Error` of why it could not be read. A fault
-    /// is an argument the checker rules out.
+    /// `fs.stat(path)`'s result (§14.2): `Ok` of the `fs.Stat` of the entry itself, a link not
+    /// followed; or `Err` of the `fs.Error` of why it could not be read. A fault is an argument
+    /// the checker rules out.
     pub(super) fn fs_stat(
         &self,
         frame: &mut Frame,
@@ -93,10 +87,10 @@ impl Evaluator<'_, '_> {
     ) -> Result<Val, Fault> {
         let [path] = self.bind(frame, args, ["path"], ctx)?;
         let given = string(frame, path, "fs.stat's path")?;
-        Ok(Val::Values(
+        Ok(outcome(
             match self.seams.fs.stat(&ctx.resolve_path(&given)) {
-                Ok(stat) => vec![self.stat_record(stat), Val::Nil],
-                Err(err) => vec![Val::Nil, fs_error(read_reason(&err), given)],
+                Ok(stat) => Ok(self.stat_record(stat)),
+                Err(err) => Err(CallError::new(read_reason(&err)).with("path", given)),
             },
         ))
     }

@@ -64,9 +64,10 @@ host_box :: sandbox {{
 }}
 
 ping :: proc() -> string {{
-  resp, err := http.get(URL, headers={{ accept: "application/json" }})
-  if err != nil {{ return "#{{resp.status}}|#{{err.message}}" }}
-  return "#{{resp.status}}|#{{resp.body}}"
+  match http.get(URL, headers={{ accept: "application/json" }}) {{
+    Ok(resp) => return "#{{resp.status}}|#{{resp.body}}"
+    Err(err) => return "Err|#{{err.message}}"
+  }}
 }}
 
 caller :: service(interval) {{
@@ -106,8 +107,8 @@ caller :: service(interval) {{
     assert_eq!(
         written.lines().collect::<Vec<_>>(),
         [
-            "0|not sent: sandbox \"off_box\" has network off".to_owned(),
-            "0|not sent: sandbox \"lo_box\" has network loopback, which reaches only the \
+            "Err|not sent: sandbox \"off_box\" has network off".to_owned(),
+            "Err|not sent: sandbox \"lo_box\" has network loopback, which reaches only the \
              sandbox's own loopback"
                 .to_owned(),
             format!("200|{PONG}"),

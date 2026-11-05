@@ -1,0 +1,9 @@
+// case: fail
+// spec: 2.5, 7.12
+// `match`, `Ok` and `Err` are reserved, so none names a constant, a parameter or a local.
+match :: 1 // error: "match" is a reserved word and cannot be a name // hint: pick another name
+
+route :: proc(Ok: int) { // error: "Ok" is a reserved word and cannot be a name // hint: pick another name
+  match := "照合" // error: "match" is a reserved word and cannot be a name // hint: pick another name
+  Err := 2 // error: "Err" is a reserved word and cannot be a name // hint: pick another name
+}

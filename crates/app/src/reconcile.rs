@@ -241,6 +241,12 @@ fn stmt_refs<'a>(
             expr_refs(value, config, refs, seen_workflows);
         }
         ir::StmtKind::If(stmt) => if_refs(stmt, config, refs, seen_workflows),
+        ir::StmtKind::Match { value, arms } => {
+            expr_refs(value, config, refs, seen_workflows);
+            for ir::MatchArm { pattern: _, body } in arms {
+                block_refs(body, config, refs, seen_workflows);
+            }
+        }
         ir::StmtKind::For(stmt) => for_refs(stmt, config, refs, seen_workflows),
         ir::StmtKind::Parallel { max, body } => {
             if let Some(max) = max {
@@ -343,6 +349,8 @@ fn expr_refs<'a>(
         // A local's binding site is walked.
         ir::Expr::Local(_) | ir::Expr::SelfRef => {}
         ir::Expr::EnvGet(inner)
+        | ir::Expr::Ok(inner)
+        | ir::Expr::Err(inner)
         | ir::Expr::JsonDecode {
             text: inner,
             shape: _,
@@ -368,7 +376,11 @@ fn expr_refs<'a>(
         ir::Expr::Str(parts) | ir::Expr::Shell(parts) => {
             part_refs(parts, config, refs, seen_workflows);
         }
-        ir::Expr::Binary { op: _, lhs, rhs } => {
+        ir::Expr::Binary { op: _, lhs, rhs }
+        | ir::Expr::UnwrapOr {
+            result: lhs,
+            fallback: rhs,
+        } => {
             expr_refs(lhs, config, refs, seen_workflows);
             expr_refs(rhs, config, refs, seen_workflows);
         }

@@ -504,6 +504,8 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
     )];
     // lang-v2 §2.5's reserved words the keyword table does not hold.
     for (source, reserved) in [
+        // `match` is a keyword the lexer reads as a name, so it still keys a setting.
+        ("lang-v2 §2.5: match", &["match"][..]),
         (
             "lang-v2 §2.5: definition kinds",
             &["sandbox", "queue", "service"][..],
@@ -526,6 +528,8 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
                 "int",
                 "float",
                 "fail",
+                "Ok",
+                "Err",
             ],
         ),
     ] {
@@ -547,7 +551,9 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
         // lang-v2 §5.1: the primitive type words, which a type position reads bare.
         (
             "lang-v2 §5.1: primitive types".to_owned(),
-            words(&["int", "float", "bool", "string", "duration", "list", "map"]),
+            words(&[
+                "int", "float", "bool", "string", "duration", "list", "map", "result",
+            ]),
         ),
     ]);
     rows
@@ -1461,6 +1467,19 @@ fn inline_code_tokens(line: &str) -> Vec<String> {
     inline_code_spans(line)
         .into_iter()
         .filter(|piece| is_lower_ident(piece))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every inline code span on `line` that is a whole identifier, any case: what a page
+/// names, the prelude's `Ok` and `Err` among them.
+fn inline_code_words(line: &str) -> Vec<String> {
+    inline_code_spans(line)
+        .into_iter()
+        .filter(|piece| {
+            piece.starts_with(|c: char| c.is_ascii_alphabetic())
+                && piece.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -3293,7 +3312,7 @@ fn unnamed_words(pages: &[(&str, &str)], rows: &[(String, BTreeSet<String>)]) ->
     for (name, text) in pages {
         let documented: BTreeSet<String> = prose_lines(text)
             .into_iter()
-            .flat_map(|(_, line)| inline_code_tokens(line))
+            .flat_map(|(_, line)| inline_code_words(line))
             .collect();
         for (source, keys) in rows {
             for key in keys {

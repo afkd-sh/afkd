@@ -1,0 +1,23 @@
+// case: fail
+// spec: 14.4, 6.6, 7.9
+// `daemon.get_capacity` returns one result (§14.4): where the capacity is expected it is a
+// mismatch, it does not destructure into the capacity and an error, `== nil` cannot compare
+// it, and one never used is a warning; `??` reads the capacity.
+import "core"; import "core:daemon"; import "service:manual"
+
+heavy :: queue {
+  capacity 2
+}
+
+takes :: proc(n: int) { }
+
+probe :: service(manual) {
+  on_run proc(run: core.Run) {
+    takes(daemon.get_capacity(heavy)) // error: expected int, found result[int, daemon.Error] // note: parameter n of takes is declared here (daemon.afkd:12)
+    b := daemon.get_capacity(heavy) ?? 1
+    if daemon.get_capacity(heavy) == nil { return } // error: result[int, daemon.Error] values cannot be compared // hint: read a result with match or ??
+    daemon.get_capacity(heavy) // warning: the result[int, daemon.Error] that daemon.get_capacity returns is never used // hint: match it, as in match daemon.get_capacity(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = daemon.get_capacity(…)
+    c, err := daemon.get_capacity(heavy) // error: daemon.get_capacity(heavy) gives one result[int, daemon.Error], not 2 values // hint: match it: match daemon.get_capacity(heavy) { Ok(c) => …; Err(err) => … }
+    $ echo "容量 #{b}"
+  }
+}

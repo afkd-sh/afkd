@@ -30,6 +30,8 @@ pub enum Type {
     List(Box<Self>),
     /// `map[T]`
     Map(Box<Self>),
+    /// `result[T, E]` (§5.4): a `T` that `Ok(…)` holds or an `E` that `Err(…)` holds.
+    Result(Box<Self>, Box<Self>),
     /// `T?`: a `T` or `nil` (§5.7). Never of an `Optional` or of `Unknown`; build one
     /// with [`Type::optional`].
     Optional(Box<Self>),
@@ -118,6 +120,10 @@ impl Type {
             TypeKind::Duration => Self::Duration,
             TypeKind::List(item) => Self::List(Box::new(Self::from_ast(item, named))),
             TypeKind::Map(item) => Self::Map(Box::new(Self::from_ast(item, named))),
+            TypeKind::Result(value, error) => Self::Result(
+                Box::new(Self::from_ast(value, named)),
+                Box::new(Self::from_ast(error, named)),
+            ),
             TypeKind::Optional(inner) => Self::optional(Self::from_ast(inner, named)),
             TypeKind::Named(name) => named(name),
             TypeKind::Replying { name, reply } => {
@@ -229,6 +235,9 @@ impl Type {
             (Self::List(actual), Self::List(expected))
             | (Self::Map(actual), Self::Map(expected))
             | (Self::Optional(actual), Self::Optional(expected)) => actual.fits(expected),
+            (Self::Result(value, error), Self::Result(want_value, want_error)) => {
+                value.fits(want_value) && error.fits(want_error)
+            }
             (Self::Optional(_), _) => false,
             (actual, Self::Optional(expected)) => actual.fits(expected),
             (Self::Proc(actual), Self::Proc(expected)) => actual.same(expected),
@@ -255,6 +264,9 @@ impl Type {
             (a, b) if a == b => a.clone(),
             (Self::List(a), Self::List(b)) => Self::List(Box::new(a.join(b)?)),
             (Self::Map(a), Self::Map(b)) => Self::Map(Box::new(a.join(b)?)),
+            (Self::Result(a, e), Self::Result(b, f)) => {
+                Self::Result(Box::new(a.join(b)?), Box::new(e.join(f)?))
+            }
             (Self::Proc(a), Self::Proc(b)) if a.same(b) => self.clone(),
             (Self::Agent(k, a), Self::Agent(j, b)) if k == j => {
                 Self::Agent(k.clone(), Box::new(a.join(b)?))
@@ -278,6 +290,7 @@ impl Type {
     pub fn comparable(&self) -> bool {
         match self {
             Self::Error(_)
+            | Self::Result(..)
             | Self::ProcessResult
             | Self::Reply(..)
             | Self::Scope
@@ -570,6 +583,7 @@ impl fmt::Display for Type {
             Self::Map(item) if **item == Self::Unknown => f.write_str("map"),
             Self::List(item) => write!(f, "list[{item}]"),
             Self::Map(item) => write!(f, "map[{item}]"),
+            Self::Result(value, error) => write!(f, "result[{value}, {error}]"),
             // `?` binds to the nearest type, so a proc that returns something is
             // parenthesized: `(proc() -> bool)?`, as `afkd fmt` prints it.
             Self::Optional(inner) if inner.parenthesized() => write!(f, "({inner})?"),
@@ -1261,6 +1275,36 @@ mod tests {
         assert_eq!(with_article(&maybe(Type::Int)), "an int?");
         assert!(maybe(repo.clone()).comparable() && !maybe(Type::Run).comparable());
         assert!(!maybe(Type::Int).ordered() && !maybe(Type::String).interpolates());
+    }
+
+    #[test]
+    fn a_result_fits_and_joins_by_both_its_types() {
+        let result = |value: Type, error: Type| Type::Result(Box::new(value), Box::new(error));
+        let fs_error = Type::Error(ErrorOf::Std("fs"));
+        let read = result(Type::String, fs_error.clone());
+        assert!(read.fits(&read) && read.fits(&Type::optional(read.clone())));
+        assert!(!Type::optional(read.clone()).fits(&read));
+        assert!(!read.fits(&result(Type::String, Type::String)));
+        assert!(!read.fits(&result(Type::Int, fs_error.clone())));
+        assert!(!read.fits(&Type::String) && !Type::String.fits(&read));
+        assert!(result(Type::String, Type::Never).fits(&read));
+        assert!(result(Type::Unknown, fs_error.clone()).fits(&read));
+        assert!(result(Type::String, Type::Unknown).fits(&read));
+        assert!(result(list(Type::String), Type::String)
+            .fits(&result(list(Type::optional(Type::String)), Type::String)));
+        assert_eq!(
+            result(Type::Unknown, fs_error.clone()).join(&result(Type::String, Type::Unknown)),
+            Some(read.clone())
+        );
+        assert_eq!(read.join(&result(Type::Int, fs_error.clone())), None);
+        assert_eq!(read.to_string(), "result[string, fs.Error]");
+        assert_eq!(
+            Type::optional(result(list(Type::Int), Type::String)).to_string(),
+            "result[list[int], string]?"
+        );
+        assert_eq!(with_article(&read), "a result[string, fs.Error]");
+        assert!(!read.comparable() && !list(read.clone()).comparable());
+        assert!(!read.interpolates() && !read.ordered());
     }
 
     #[test]

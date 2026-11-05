@@ -230,7 +230,7 @@ fn a_complete_or_whole_file_block_is_its_own_frame() {
 fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     // A fragment reads std names as the file around it would, without a warning, and a
     // name it declares, binds or imports keeps its own meaning.
-    let steps = "notes, _ := fs.read_file(\"#{run.scratch_dir}/メモ — notes.md\")\n\
+    let steps = "notes := fs.read_file(\"#{run.scratch_dir}/メモ — notes.md\") ?? \"\"\n\
                  if !fs.exists(\"/srv/日本\") {\n  $ echo #{notes} #{env.get(\"HOME\") ?? \"~\"}\n}\n";
     let found = block(Shape::Steps, steps);
     assert!(found.is_empty(), "{}", rendered(&found));
@@ -757,7 +757,7 @@ fn a_queue_block_frames_its_lane_once() {
     let resized = format!("{steps}_ = daemon.set_capacity(gpu, 2)\nwith queue(gpu) {{\n}}\n");
     assert_eq!(frame_definitions(&resized), "gpu :: queue\n");
     assert_eq!(
-        frame_definitions("n, _ := daemon.get_capacity(gpu)\n"),
+        frame_definitions("n := daemon.get_capacity(gpu) ?? 0\n"),
         "gpu :: queue\n"
     );
 }

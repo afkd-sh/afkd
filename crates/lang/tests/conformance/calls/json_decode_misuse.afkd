@@ -2,8 +2,8 @@
 // spec: 14.10, 6.6
 // json.decode's second argument is a type: a local, a parameter, a constant, a proc, a
 // function or a namespace there is a value, reported beside its own error where it has
-// one; a missing one is named; and the call returns two values, as every getter does. A
-// type anywhere else is no value.
+// one; a missing one is named; and the call returns a result, as every getter does. A type
+// anywhere else is no value.
 import "core:env"
 import "core:io"
 import "core:json"
@@ -30,8 +30,8 @@ main :: proc(args: list[string]) {
   _ = json.decode(t, env.HOME) // error: env.HOME is now env.get("HOME") // error: json.decode's second argument is a type
   _ = json.decode(t) // error: missing argument T of json.decode
   _ = json.decod(t, "日本 ✓") // error: std namespace json has no member "decod" // hint: did you mean "decode"?
-  x := json.decode(t, Row) // error: json.decode returns 2 values, where one value is expected // hint: destructure them first, one name per value: value, err := json.decode(…)
-  y := json.decode(t, Row) ?? nil // error: ?? cannot read the error json.decode returns
+  x: Row = json.decode(t, Row) // error: expected Row, found result[Row, json.Error] // note: local x is declared here (daemon.afkd:33)
+  y := json.decode(t, Row) ?? fail("no row")
   _ = json.decode(t, Rwo) // error: unknown type "Rwo" // hint: did you mean "Row"?
   _ = json.decode(t, T=list[Row?]) // error: T is positional // hint: pass it without the name: list[Row?]
   _ = json.decode(t, Row??) // error: a type is optional once // hint: write `Row?`

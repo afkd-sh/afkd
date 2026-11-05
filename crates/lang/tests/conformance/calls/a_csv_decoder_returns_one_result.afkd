@@ -1,0 +1,13 @@
+// case: fail
+// spec: 14.16, 5.4
+// A csv decoder returns one result: where its rows are expected it is a mismatch, it does not
+// destructure into rows and an error, and `== nil` cannot compare it; `??` reads its rows.
+import "core:csv"
+
+first :: proc(text: string) -> int {
+  maps: list[map[string]] = csv.decode(text) // error: expected list[map[string]], found result[list[map[string]], csv.Error] // note: local maps is declared here (daemon.afkd:8)
+  rows, err := csv.decode_rows(text, sep=";") // error: csv.decode_rows(text, sep=";") gives one result[list[list[string]], csv.Error], not 2 values // hint: match it: match csv.decode_rows(text, sep=";") { Ok(rows) => …; Err(err) => … }
+  more := csv.decode_rows(text) ?? [ [ "日本" ] ]
+  if csv.decode(text) == nil { return 0 } // error: result[list[map[string]], csv.Error] values cannot be compared // hint: read a result with match or ??
+  return len(more)
+}

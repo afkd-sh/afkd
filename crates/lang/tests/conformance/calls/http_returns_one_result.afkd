@@ -1,0 +1,14 @@
+// case: fail
+// spec: 14.17, 5.4
+// An http call returns one result: where its response is expected it is a mismatch, it does
+// not destructure into a response and an error, and `== nil` cannot compare it; `??` reads its
+// response.
+import "core:http"
+
+status :: proc(url: string) -> int {
+  resp: http.Response = http.get(url) // error: expected http.Response, found result[http.Response, http.Error] // note: local resp is declared here (daemon.afkd:9)
+  sent, err := http.post(url, "{\"ok\": \"日本 ✓\"}") // error: http.post(url, "{\"ok\": \"日本 ✓\"}") gives one result[http.Response, http.Error], not 2 values // hint: match it: match http.post(url, "{\"ok\": \"日本 ✓\"}") { Ok(sent) => …; Err(err) => … }
+  more := http.request("PATCH", url) ?? fail("no answer")
+  if http.get(url) == nil { return 0 } // error: result[http.Response, http.Error] values cannot be compared // hint: read a result with match or ??
+  return more.status
+}

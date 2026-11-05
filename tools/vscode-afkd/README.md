@@ -6,15 +6,15 @@ syntax and case only: a grammar cannot know whether `foo.bar` is a package proc 
 local's field.
 
 It paints `//` and nesting `/* */` comments, the §2.5 reserved words (keywords, definition
-kinds, the prelude), the std package names (`core`, `fs`, `git`, `env`, `daemon.`,
-`claude.`), the primitive types (`string`, `int`, `list[…]`, …), enum values (`.blocked`),
+kinds, the prelude, and `match` where it starts a statement), the std package names (`core`, `fs`, `git`, `env`, `daemon.`,
+`claude.`), the primitive types (`string`, `int`, `list[…]`, `result[…]`, …), enum values (`.blocked`),
 the kind in `service(kind)`
 (a plugin's dotted kind included), names by their case (`Ada_Case` types,
 `UPPER_SNAKE` constants, the name before `::`), integers, durations, `true`/`false`,
 `"..."` strings and N-backtick multi-line strings with `#{...}` interpolation (`##{` stays
 literal), `$` command lines and their `\` continuations as shell (command words, flags,
 quotes, `$VAR`s, operators and `# comment`s, with `#{...}` still afkd's), the operators `::`
-`:=` `??` `->` `..<`, plugin imports `"@scope/name"`, and an import's `as`. Setting keys and slot names are not painted: a
+`:=` `??` `->` `=>` `..<`, plugin imports `"@scope/name"`, and an import's `as`. Setting keys and slot names are not painted: a
 key is a bare lower-case word like any call or local.
 
 ## Files

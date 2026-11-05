@@ -315,6 +315,11 @@ impl Stmt {
         self.line = 0;
         match &mut self.kind {
             StmtKind::If(stmt) => stmt.strip_lines(),
+            StmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    arm.body.strip_lines();
+                }
+            }
             StmtKind::For(stmt) => stmt.body.strip_lines(),
             StmtKind::Parallel { body, .. } => match body {
                 ParallelBody::Block(block) => block.strip_lines(),
@@ -373,6 +378,13 @@ pub enum StmtKind {
     Discard(Expr),
     /// `if … { } else …`.
     If(If),
+    /// `match value { arms }` (§7.12): the first arm whose pattern takes the value runs.
+    Match {
+        /// The value matched.
+        value: Expr,
+        /// The arms, in order.
+        arms: Vec<MatchArm>,
+    },
     /// `for binds in iter { }`.
     For(For),
     /// `parallel { }` or `parallel for …`.
@@ -433,6 +445,28 @@ pub enum Else {
     If(Box<If>),
     /// `else { }`.
     Block(Block),
+}
+
+/// `pattern => statement`, one arm of a `match`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchArm {
+    /// What the arm takes.
+    pub pattern: Pattern,
+    /// What it runs, with the name its pattern binds in scope.
+    pub body: Block,
+}
+
+/// A match arm's pattern (§7.12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pattern {
+    /// `Ok(v)`: a result that worked, its value bound to `v`; `None` for `Ok(_)`.
+    Ok(Option<String>),
+    /// `Err(e)`: a result that did not, its error bound to `e`; `None` for `Err(_)`.
+    Err(Option<String>),
+    /// `.member`: an enum value, by its member.
+    Member(String),
+    /// `_`: any value.
+    Any,
 }
 
 /// `for binds in iter { }`.
@@ -503,6 +537,19 @@ pub enum Expr {
         indent: Option<Box<Self>>,
         /// The shape of the value's type.
         shape: Box<ReplyShape>,
+    },
+    /// `Ok(value)` (§5.4): a result that worked.
+    Ok(Box<Self>),
+    /// `Err(error)` (§5.4): a result that did not.
+    Err(Box<Self>),
+    /// `result ?? fallback` on a `result[T, E]` (§5.4): the `Ok` value, or the fallback on
+    /// `Err`. A `??` on any other left side, a `result[T, E]?` among them, is a
+    /// [`Binary`](Self::Binary) `??`, which takes the fallback on `nil` alone.
+    UnwrapOr {
+        /// The result.
+        result: Box<Self>,
+        /// What an `Err` gives instead.
+        fallback: Box<Self>,
     },
     /// `[ a, b ]`.
     List(Vec<Self>),

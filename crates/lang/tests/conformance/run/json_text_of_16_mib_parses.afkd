@@ -12,8 +12,9 @@ site :: service(manual) {
       text = text + pad
       pad = pad + pad
     }
-    n, err := json.int(text, "")
-    if err != nil { fail(err.message) }
-    $ echo #{len(text)} #{n ?? 0}
+    match json.int(text, "") {
+      Ok(n) => $ echo #{len(text)} #{n ?? 0}
+      Err(err) => fail(err.message)
+    }
   }
 }

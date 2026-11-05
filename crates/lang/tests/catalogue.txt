@@ -19,7 +19,7 @@ daemon.afkd:2:1: error: unterminated block comment
 ^^
   hint: close it with `*/`; block comments nest, so every `/*` needs one
 == lexer/dollar_mid_line ==
-daemon.afkd:2:6: error: a `$` command must start its line or follow `:=`, `=` or `return`
+daemon.afkd:2:6: error: a `$` command must start its line or follow `:=`, `=`, `return` or `=>`
   if $ test -f x {
      ^
   hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
@@ -426,6 +426,11 @@ daemon.afkd:2:3: error: `while` is not a keyword
   while n > 0 {
   ^^^^^
   hint: loops are bounded: write `for _ in 0..<n { … }`
+== parser/bar_before_a_match_arm ==
+daemon.afkd:7:5: error: unexpected `|` before a match arm
+    | Ok(v) => return v
+    ^
+  hint: write the arm without it: Ok(v) => return v
 == parser/parallel_argument ==
 daemon.afkd:2:11: error: `parallel` takes only `max=N`
   parallel(limit=2) {
@@ -1303,16 +1308,11 @@ daemon.afkd:6:12: error: split returns 2 values, where one value is expected
   $ echo #{split("a b")}
            ^^^^^^^^^^^^
   hint: destructure them first, one name per value: a, b := split(…)
-== check/value_and_error_in_single_position ==
-daemon.afkd:5:15: error: fs.read_file returns 2 values, where one value is expected
-  _ = builder(fs.read_file("プロンプト — 40-commit ✓.md"))
-              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: destructure them first, one name per value: text, err := fs.read_file(…)
-== check/is_merged_in_single_position ==
-daemon.afkd:3:7: error: git.is_merged returns 2 values, where one value is expected
+== check/a_result_as_a_condition ==
+daemon.afkd:3:7: error: a condition is a bool, found result[bool, git.Error]
   if !git.is_merged("feat/ünï — 日本", into="origin/master") {
       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+  hint: read it with match, or give a fallback: git.is_merged("feat/ünï — 日本", into="origin/master") ?? …
 == check/slot_returns_no_value ==
 daemon.afkd:4:12: error: a slot returns no value
     return 1
@@ -1463,11 +1463,11 @@ daemon.afkd:2:8: error: the left side of ?? is never nil
   m := n ?? 3
        ^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
-== check/coalesce_on_an_error_value ==
-daemon.afkd:3:12: error: ?? cannot read the error strconv.parse_float returns
-  ratio := strconv.parse_float(reply) ?? 0.5
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: destructure it and check the error: n, err := strconv.parse_float(…), then if err != nil { n = 0.5 }
+== check/destructured_result_call ==
+daemon.afkd:3:17: error: strconv.parse_float(reply) gives one result[float, strconv.Error], not 2 values
+  ratio, err := strconv.parse_float(reply)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: match it: match strconv.parse_float(reply) { Ok(ratio) => …; Err(err) => … }
 == check/env_index ==
 daemon.afkd:3:8: error: env[…] is now env.get(…)
   h := env["HOOK_#{repo}"] ?? ""
@@ -1510,11 +1510,6 @@ daemon.afkd:2:6: error: name is a string, which is never nil
   if name != nil {
      ^^^^^^^^^^^
   hint: only a T? may be nil, and a string always holds a value: drop the comparison
-== check/nil_compared_with_an_error_value ==
-daemon.afkd:3:6: error: == nil cannot read the error strconv.parse_int returns
-  if strconv.parse_int("件数 — #{count}") == nil {
-     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: destructure it and test the error, nil when the call worked: _, err := strconv.parse_int(…), then if err != nil { … }
 == check/nil_compared_with_nil ==
 daemon.afkd:2:6: error: nil compared with nil
   if nil == nil {
@@ -1619,9 +1614,9 @@ daemon.afkd:2:24: error: timeout is named-only
                        ^^
   hint: pass it by name: timeout=5m
 == check/too_many_positional ==
-daemon.afkd:3:35: error: fs.read_file takes 1 positional argument
-  text, _ := fs.read_file("a.md", "b.md")
-                                  ^^^^^^
+daemon.afkd:3:32: error: fs.read_file takes 1 positional argument
+  text := fs.read_file("a.md", "b.md") ?? ""
+                               ^^^^^^
   hint: remove the extra argument
 == check/no_parameter ==
 daemon.afkd:5:18: error: deploy has no parameter "versoin"
@@ -1682,49 +1677,49 @@ daemon.afkd:5:34: error: capacity must be 0 to 32, not 33
   _ = daemon.set_capacity(heavy, 33)
                                  ^^
 == check/invalid_pattern ==
-daemon.afkd:4:26: error: invalid pattern "日本(語" at character 3: unclosed group
-  matched, _ := re.match("日本(語", text)
-                         ^^^^^^^^^
+daemon.afkd:4:19: error: invalid pattern "日本(語" at character 3: unclosed group
+  return re.match("日本(語", text) ?? false
+                  ^^^^^^^^^
   hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
 == check/unsupported_pattern ==
-daemon.afkd:4:27: error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported
-  found, _ := re.find_all("(\\w+) \\1", text)
-                          ^^^^^^^^^^^^
+daemon.afkd:4:22: error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported
+  return re.find_all("(\\w+) \\1", text) ?? [ ]
+                     ^^^^^^^^^^^^
   hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
 == check/pattern_class_not_found ==
-daemon.afkd:4:26: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
-  matched, _ := re.match("\\p{Klingon}", text)
-                         ^^^^^^^^^^^^^^
+daemon.afkd:4:19: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
+  return re.match("\\p{Klingon}", text) ?? false
+                  ^^^^^^^^^^^^^^
 == check/pattern_flag_repeated ==
-daemon.afkd:4:26: error: invalid pattern "(?ii)x" at character 4: duplicate flag
-  matched, _ := re.match("(?ii)x", text)
-                         ^^^^^^^^
+daemon.afkd:4:19: error: invalid pattern "(?ii)x" at character 4: duplicate flag
+  return re.match("(?ii)x", text) ?? false
+                  ^^^^^^^^
 == check/pattern_too_big ==
-daemon.afkd:4:29: error: the pattern compiles past the 10 MiB size limit
-  replaced, _ := re.replace("\\w{1000}{1000}", text, "—")
-                            ^^^^^^^^^^^^^^^^^
+daemon.afkd:4:21: error: the pattern compiles past the 10 MiB size limit
+  return re.replace("\\w{1000}{1000}", text, "—") ?? text
+                    ^^^^^^^^^^^^^^^^^
   hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
 == check/invalid_separator ==
 daemon.afkd:4:40: error: invalid separator ";;": the separator is one character other than a quote or a line break
-  rows, _ := csv.decode_rows(text, sep=";;")
+  return len(csv.decode_rows(text, sep=";;") ?? [ ])
                                        ^^^^
   hint: write one character, such as ";" or "\t"
 == check/type_argument_is_a_value ==
-daemon.afkd:5:29: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
-  a, _ := json.decode(text, n)
-                            ^
+daemon.afkd:5:26: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
+  a := json.decode(text, n)
+                         ^
   hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
-daemon.afkd:6:29: error: prelude function "len" is not a value
-  b, _ := json.decode(text, len)
-                            ^^^
+daemon.afkd:6:26: error: prelude function "len" is not a value
+  b := json.decode(text, len)
+                         ^^^
   hint: call it: len(…)
-daemon.afkd:6:29: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
-  b, _ := json.decode(text, len)
-                            ^^^
+daemon.afkd:6:26: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
+  b := json.decode(text, len)
+                         ^^^
   hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
-daemon.afkd:7:29: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
-  c, _ := json.decode(text, shared.LIMIT)
-                            ^^^^^^^^^^^^
+daemon.afkd:7:26: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
+  c := json.decode(text, shared.LIMIT)
+                         ^^^^^^^^^^^^
   hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
 == check/type_is_not_a_value ==
 daemon.afkd:4:14: error: a type is not a value
@@ -1736,13 +1731,13 @@ daemon.afkd:4:32: error: a type is not a value
                                ^^^^^^^^^^
   hint: only json.decode takes a type, as its second argument: json.decode(text, list[Row])
 == check/decode_not_json_data ==
-daemon.afkd:6:32: error: json.decode reads JSON data, and Row.when is a duration
-  rows, _ := json.decode(text, list[Row])
-                               ^^^^^^^^^
+daemon.afkd:6:29: error: json.decode reads JSON data, and Row.when is a duration
+  rows := json.decode(text, list[Row])
+                            ^^^^^^^^^
   hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
-daemon.afkd:7:29: error: json.decode reads JSON data, not a duration
-  d, _ := json.decode(text, duration)
-                            ^^^^^^^^
+daemon.afkd:7:26: error: json.decode reads JSON data, not a duration
+  d := json.decode(text, duration)
+                         ^^^^^^^^
   hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/encode_not_json_data ==
 daemon.afkd:6:22: error: json.encode writes JSON data, and Row.when is a duration
@@ -1854,6 +1849,77 @@ daemon.afkd:4:18: error: a script cannot name the service tick, which it skips
 daemon.afkd:7:1: warning: tick is a service and is skipped when the file runs as a script
 tick :: service(manual) {
 ^^^^
+== check/a_match_arm_after_any ==
+daemon.afkd:6:5: error: this arm never runs: _ above takes every case
+    .low => $ echo low
+    ^^^^
+  hint: move _ last, or drop this arm
+== check/a_match_case_with_two_arms ==
+daemon.afkd:8:5: error: Ok has two arms
+    Ok(w) => $ echo #{w}
+    ^^^^^
+  note: the first is here (daemon.afkd:7)
+  hint: merge them into one arm
+== check/a_match_missing_a_case ==
+daemon.afkd:4:3: error: match does not cover .medium and .high
+  match level {
+  ^^^^^
+  hint: add an arm for each, or _ => … for the rest
+== check/a_match_on_an_optional ==
+daemon.afkd:4:9: error: cannot match a Level?, which may be nil
+  match level {
+        ^^^^^
+  hint: level may be nil: check it first with if level != nil { … }, or give a fallback: level ?? …
+== check/a_match_on_a_string ==
+daemon.afkd:2:9: error: cannot match a string
+  match word {
+        ^^^^
+  hint: match takes a result[T, E] or an enum value
+== check/a_member_pattern_on_a_result ==
+daemon.afkd:7:5: error: .low is not a pattern of a result[int, string]
+    .low => $ echo 日本
+    ^^^^
+  hint: its patterns are Ok(…), Err(…) and _
+== check/a_result_pattern_on_an_enum ==
+daemon.afkd:5:5: error: Ok(…) is not a pattern of Level
+    Ok(v) => $ echo #{v}
+    ^^^^^
+  hint: its patterns are .low, .high and _
+== check/ok_takes_one_value ==
+daemon.afkd:2:10: error: Ok takes one value
+  return Ok(n, "半分")
+         ^^^^^^^^^^^^^
+  hint: write Ok(value)
+== check/ok_where_no_result_is_expected ==
+daemon.afkd:2:10: error: expected int, found Ok(…)
+  return Ok(n)
+         ^^^^^
+  hint: Ok(…) and Err(…) build a result, which only a result[T, E] place holds
+== check/ok_with_no_error_type ==
+daemon.afkd:2:12: error: Ok(3) does not say its error type
+  count := Ok(3)
+           ^^^^^
+  hint: type the local: count: result[int, E] = Ok(3), with E its error's type
+== check/err_with_no_value_type ==
+daemon.afkd:2:7: error: Err("半分 — 日本") does not say its value type
+  _ = Err("半分 — 日本")
+      ^^^^^^^^^^^^^^^^^^
+  hint: write it where its result type is known: a return, an argument or a typed local
+== check/a_result_has_no_value_field ==
+daemon.afkd:7:14: error: result[int, string] has no field "value"
+  $ echo #{r.value}
+             ^^^^^
+  hint: read the value with ?? or match: r ?? …, or match r { Ok(v) => …; Err(e) => … }
+== check/a_result_never_compares ==
+daemon.afkd:6:6: error: result[int, string] values cannot be compared
+  if half(n) == half(2) {
+     ^^^^^^^^^^^^^^^^^^
+  hint: read a result with match or ??
+== check/a_result_does_not_interpolate ==
+daemon.afkd:6:18: error: cannot interpolate a result[int, string]
+  $ echo "半分 — #{half(n)}"
+                   ^^^^^^^
+  hint: match it first, then interpolate the value
 == settings/set_twice ==
 daemon.afkd:3:3: error: setting "capacity" is set twice
   capacity 2
@@ -2285,6 +2351,11 @@ daemon.afkd:2:10: warning: this sh command duplicates fs.make_dir
   _ = sh("mkdir -p /srv/キャッシュ")
          ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call fs.make_dir(…), which needs no shell
+== warn/code_after_match ==
+daemon.afkd:10:3: warning: code after match never runs
+  return 0
+  ^^^^^^^^
+  note: each arm of this match returns, breaks or fails (daemon.afkd:6)
 == warn/code_after_fail ==
 daemon.afkd:3:3: warning: code after fail(…) never runs
   $ echo #{card}

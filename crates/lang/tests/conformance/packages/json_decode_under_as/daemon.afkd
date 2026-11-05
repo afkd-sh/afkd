@@ -8,13 +8,15 @@ import "shared"
 stars :: service(manual) {
   on_run proc(run: core.Run) {
     page := sh("printf '[]'")
-    repos, err := j.decode(page.stdout, list[shared.Repo])
-    if err != nil { fail("#{err.path}: #{err.message}") }
-    for repo in repos ?? [] {
-      $ echo #{repo.url} #{repo.stars}
+    match j.decode(page.stdout, list[shared.Repo]) {
+      Ok(repos) => {
+        for repo in repos {
+          $ echo #{repo.url} #{repo.stars}
+        }
+      }
+      Err(err) => fail("#{err.path}: #{err.message}")
     }
-    one, _ := j.decode(page.stdout, shared.Repo?)
-    first: shared.Repo? = one
+    first: shared.Repo? = j.decode(page.stdout, shared.Repo?) ?? nil
     $ echo #{first == nil}
   }
 }

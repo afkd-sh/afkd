@@ -47,8 +47,8 @@
     },
 
     "shell-line": {
-      "comment": "A $ opens a command at the start of a line, or after :=, = or return, and the command runs to the line's end and over every line a trailing \\ continues. Its shell rules are the grammar's own rather than an embedded source.shell: a shell grammar's comments and quotes would swallow #{...}, which afkd interpolates anywhere in the line, inside shell quotes and comments too, and the line would paint differently wherever sh happens not to be loaded. Approximations: a command word is the word right after the $ or after | || && ; on the same line, so the first word of a continuation line reads as an argument; FOO=1 make paints FOO=1 as the command; a quote that runs past a continuation ends at its line's end and repaints on the next; 2>&1 paints its digits as arguments.",
-      "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|\\breturn)\\s*)(\\$)(?=\\s|$)(?:[ \\t]+([^ \\t\\r\\n|&;<>(){}\"'`#$\\\\-][^ \\t\\r\\n|&;<>(){}\"'`#$\\\\]*))?",
+      "comment": "A $ opens a command at the start of a line, or after :=, =, return or a match arm's =>, and the command runs to the line's end and over every line a trailing \\ continues. Its shell rules are the grammar's own rather than an embedded source.shell: a shell grammar's comments and quotes would swallow #{...}, which afkd interpolates anywhere in the line, inside shell quotes and comments too, and the line would paint differently wherever sh happens not to be loaded. Approximations: a command word is the word right after the $ or after | || && ; on the same line, so the first word of a continuation line reads as an argument; FOO=1 make paints FOO=1 as the command; a quote that runs past a continuation ends at its line's end and repaints on the next; 2>&1 paints its digits as arguments.",
+      "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|=>|\\breturn)\\s*)(\\$)(?=\\s|$)(?:[ \\t]+([^ \\t\\r\\n|&;<>(){}\"'`#$\\\\-][^ \\t\\r\\n|&;<>(){}\"'`#$\\\\]*))?",
       "end": "(?<!\\\\)(?=\\n)",
       "beginCaptures": {
         "1": { "name": "keyword.operator.shell.afkd" },
@@ -257,18 +257,18 @@
     },
 
     "primitive-type": {
-      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink; list and map only right before [. So an indexed local named list, or a map key spelled string, paints as a type. int and float before ( are the prelude's conversions.",
+      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink; list, map and result only right before [. So an indexed local named list, or a map key spelled string, paints as a type. int and float before ( are the prelude's conversions.",
       "patterns": [
         { "match": "(?<!\\.)\\b(int|float)\\b(?!\\s*\\()", "name": "support.type.primitive.afkd" },
         { "match": "(?<!\\.)\\b(bool|string|duration)\\b", "name": "support.type.primitive.afkd" },
-        { "match": "(?<!\\.)\\b(list|map)(?=\\[)", "name": "support.type.primitive.afkd" }
+        { "match": "(?<!\\.)\\b(list|map|result)(?=\\[)", "name": "support.type.primitive.afkd" }
       ]
     },
 
     "prelude": {
       "comment": "Painted by the word and the next character only, so a dotted pkg.len call is painted as the prelude function.",
       "patterns": [
-        { "match": "\\b(sh|len|delete_key|has_key|contains|sort|reverse|slice|unique|keys|values|fail)\\b", "name": "support.function.afkd" },
+        { "match": "\\b(sh|len|delete_key|has_key|contains|sort|reverse|slice|unique|keys|values|fail|Ok|Err)\\b", "name": "support.function.afkd" },
         { "match": "\\b(int|float)(?=\\s*\\()", "name": "support.function.afkd" },
         { "match": "\\b(sandbox|queue)(?=\\s*\\()", "name": "support.function.afkd" }
       ]
@@ -281,8 +281,17 @@
     },
 
     "keyword-control": {
-      "match": "\\b(if|else|for|in|return|break|with|parallel)\\b",
-      "name": "keyword.control.afkd"
+      "comment": "match starts a statement only before the value it matches, so blanks and a character that can start one follow it: fswatch's match setting before its string, a match := local and re.match after a dot keep the ink.",
+      "patterns": [
+        {
+          "match": "\\b(if|else|for|in|return|break|with|parallel)\\b",
+          "name": "keyword.control.afkd"
+        },
+        {
+          "match": "(?<!\\.)\\b(match)\\b(?=[ \\t]+[^ \\t\\r\\n\"`=:,.;+\\-/])",
+          "name": "keyword.control.afkd"
+        }
+      ]
     },
 
     "keyword-other": {
@@ -302,7 +311,7 @@
 
     "operator": {
       "comment": "Binding (:=) takes a scope of its own, as the $ that opens a shell line does: a theme can mark the two places a value moves without marking every operator. Each is still a keyword.operator, so a theme that colours that colours them all alike.",
-      "match": "(:=)|(::|\\.\\.<|\\?\\??|->|~)",
+      "match": "(:=)|(::|\\.\\.<|\\?\\??|->|=>|~)",
       "captures": {
         "1": { "name": "keyword.operator.assignment.afkd" },
         "2": { "name": "keyword.operator.afkd" }

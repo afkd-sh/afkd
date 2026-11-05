@@ -19,7 +19,7 @@
 
 use crate::ast::{
     Block, Body, Decl, DeclValue, Else, File, ForStmt, Ident, IfStmt, ImportKind, Item,
-    ParallelBody, SettingValue, StmtKind,
+    ParallelBody, SettingValue, Stmt, StmtKind,
 };
 use crate::diag::Diagnostic;
 use crate::lexer::is_identifier;
@@ -216,33 +216,45 @@ fn for_names(diags: &mut Vec<Diagnostic>, stmt: &ForStmt) {
 
 fn block_names(diags: &mut Vec<Diagnostic>, block: &Block) {
     for stmt in &block.stmts {
-        match &stmt.kind {
-            StmtKind::Let { name, .. } => misnamed(diags, name, "local", Case::Lower),
-            StmtKind::LetMany { names, .. } => {
-                for name in names {
+        stmt_names(diags, stmt);
+    }
+}
+
+fn stmt_names(diags: &mut Vec<Diagnostic>, stmt: &Stmt) {
+    match &stmt.kind {
+        StmtKind::Let { name, .. } => misnamed(diags, name, "local", Case::Lower),
+        StmtKind::LetMany { names, .. } => {
+            for name in names {
+                misnamed(diags, name, "local", Case::Lower);
+            }
+        }
+        StmtKind::If(stmt) => if_names(diags, stmt),
+        StmtKind::Match(stmt) => {
+            for arm in &stmt.arms {
+                if let Some(name) = arm.pattern.binding() {
                     misnamed(diags, name, "local", Case::Lower);
                 }
+                stmt_names(diags, &arm.body);
             }
-            StmtKind::If(stmt) => if_names(diags, stmt),
-            StmtKind::For(stmt) => for_names(diags, stmt),
-            StmtKind::Parallel {
-                body: ParallelBody::For(stmt),
-                ..
-            } => for_names(diags, stmt),
-            StmtKind::Parallel {
-                body: ParallelBody::Block(block),
-                ..
-            }
-            | StmtKind::With { body: block, .. }
-            | StmtKind::Block(block) => block_names(diags, block),
-            StmtKind::Decl(decl) => decl_names(diags, decl),
-            StmtKind::Assign { .. }
-            | StmtKind::AssignMany { .. }
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Expr(_)
-            | StmtKind::Shell(_) => {}
         }
+        StmtKind::For(stmt) => for_names(diags, stmt),
+        StmtKind::Parallel {
+            body: ParallelBody::For(stmt),
+            ..
+        } => for_names(diags, stmt),
+        StmtKind::Parallel {
+            body: ParallelBody::Block(block),
+            ..
+        }
+        | StmtKind::With { body: block, .. }
+        | StmtKind::Block(block) => block_names(diags, block),
+        StmtKind::Decl(decl) => decl_names(diags, decl),
+        StmtKind::Assign { .. }
+        | StmtKind::AssignMany { .. }
+        | StmtKind::Return(_)
+        | StmtKind::Break
+        | StmtKind::Expr(_)
+        | StmtKind::Shell(_) => {}
     }
 }
 

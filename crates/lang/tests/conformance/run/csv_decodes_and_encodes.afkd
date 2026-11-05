@@ -2,31 +2,31 @@
 // spec: 14.16
 // A price list with a byte order mark, `\r\n` rows and a quoted field holding the separator and
 // doubled quotes decodes by its header into maps, and row by row; written back with another
-// separator it decodes to the same rows. A text that is not CSV hands back `[]` and an error
-// whose `line` and `column` are where the fault starts, and the run goes on.
+// separator it decodes to the same rows. A text that is not CSV is an `Err` of an error whose
+// `line` and `column` are where the fault starts, and the run goes on.
 import "core"; import "service:manual"; import "core:csv"; import "core:fs"
 
 prices :: service(manual) {
   on_run proc(run: core.Run) {
     $ printf '\357\273\277vara;öre;not\r\nkaffe — 日本;1250;"a; ""b"""\r\nte;87;\r\n' > priser.csv
-    text, _ := fs.read_file("priser.csv")
-    maps, err := csv.decode(text, sep=";")
-    $ echo #{len(maps)} #{err == nil}
+    text := fs.read_file("priser.csv") ?? ""
+    maps := csv.decode(text, sep=";") ?? fail("priser.csv is not CSV")
+    $ echo #{len(maps)}
     for row in maps {
       name := row["vara"] ?? "?"
       oere := row["öre"] ?? "?"
       note := row["not"] ?? "?"
       $ echo #{name} #{oere} [#{note}]
     }
-    rows, _ := csv.decode_rows(text, sep=";")
+    rows := csv.decode_rows(text, sep=";") ?? [ ]
     $ echo #{len(rows)} #{len(rows[0])} #{rows[0][0]} #{rows[1][2]}
     out := csv.encode(rows)
     $ printf '%s' #{out}
-    back, _ := csv.decode_rows(out)
+    back := csv.decode_rows(out) ?? [ ]
     $ echo #{back == rows}
-    bad, berr := csv.decode_rows("id,namn\n1,\"Åsa\n2,Bo\n")
-    if berr != nil {
-      $ echo #{len(bad)} #{berr.line} #{berr.column} #{berr.message}
+    match csv.decode_rows("id,namn\n1,\"Åsa\n2,Bo\n") {
+      Ok(bad) => $ echo #{len(bad)}
+      Err(berr) => $ echo #{berr.line} #{berr.column} #{berr.message}
     }
   }
 }

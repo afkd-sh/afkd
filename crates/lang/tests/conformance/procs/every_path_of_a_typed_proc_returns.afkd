@@ -33,7 +33,6 @@ decide :: proc(ok: bool) -> Decision {
 
 version :: proc() -> string {
   with git.worktree("origin/master") {
-    text, _ := fs.read_file("VERSION")
-    return text
+    return fs.read_file("VERSION") ?? ""
   }
 }

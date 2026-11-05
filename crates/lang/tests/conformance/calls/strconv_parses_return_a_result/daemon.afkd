@@ -1,0 +1,25 @@
+// case: check
+// spec: 14, 14.9
+// A parse returns a result holding the number or a `strconv.Error` (§14.9): the error is a
+// package error under whatever name the file imports `core:strconv` as.
+import "core:strconv"
+
+total :: proc(text: string, e: strconv.Error?) -> int {
+  sure := 0
+  match strconv.parse_int(text) {
+    Ok(n) => sure = n
+    Err(err) => fail("#{text}: #{err.message}")
+  }
+  ratio := strconv.parse_float(" 0.5 — 日本 ✓") ?? 0.0
+  parsed: result[float, strconv.Error] = strconv.parse_float(text)
+  _ = strconv.parse_int(text)
+  match parsed {
+    Ok(_) => $ echo parsed
+    Err(bad) => {
+      last: strconv.Error = bad
+      fail(last.message)
+    }
+  }
+  if e != nil { fail(e.message) }
+  return sure + int(ratio)
+}

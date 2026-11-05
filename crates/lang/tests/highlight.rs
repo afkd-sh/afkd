@@ -270,7 +270,7 @@ fn time_is_a_namespace_only_before_a_dot() {
 #[test]
 fn strconv_is_a_namespace_only_before_a_dot() {
     // Like `time`, `strconv` paints as the std package only when a `.` follows it.
-    let src = "count :: proc(strconv: string) -> int {\n  n, _ := strconv.parse_int(strconv)\n  return n // 日本 ✓\n}\n";
+    let src = "count :: proc(strconv: string) -> int {\n  n := strconv.parse_int(strconv) ?? 0\n  return n // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "strconv", 0), Role::Plain);
     assert_eq!(role_of(src, "strconv", 1), Role::Identity);
     assert_eq!(role_of(src, "parse_int", 0), Role::Plain);
@@ -281,7 +281,7 @@ fn strconv_is_a_namespace_only_before_a_dot() {
 #[test]
 fn json_is_a_namespace_only_before_a_dot() {
     // Like `strconv`, `json` paints as the std package only when a `.` follows it.
-    let src = "ids :: proc(json: string) -> list[string] {\n  ids, _ := json.strings(json, \"items[].id\")\n  return ids // 日本 ✓\n}\n";
+    let src = "ids :: proc(json: string) -> list[string] {\n  ids := json.strings(json, \"items[].id\") ?? [ ]\n  return ids // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "json", 0), Role::Plain);
     assert_eq!(role_of(src, "json", 1), Role::Identity);
     assert_eq!(role_of(src, "strings", 0), Role::Plain);
@@ -355,12 +355,32 @@ fn hash_is_a_namespace_only_before_a_dot() {
 #[test]
 fn re_is_a_namespace_only_before_a_dot() {
     // Like `os`, `re` paints as the std package only when a `.` follows it.
-    let src = "scan :: proc(re: string) -> bool {\n  hit, _ := re.match(re, \"日本 ✓\")\n  return hit // re\n}\n";
+    let src = "scan :: proc(re: string) -> bool {\n  hit := re.match(re, \"日本 ✓\") ?? false\n  return hit // re\n}\n";
     assert_eq!(role_of(src, "re", 0), Role::Plain);
     assert_eq!(role_of(src, "re", 1), Role::Identity);
     assert_eq!(role_of(src, "match", 0), Role::Plain);
     assert_eq!(role_of(src, "re", 2), Role::Plain);
     assert_tiles(src);
+}
+
+#[test]
+fn match_is_a_keyword_only_where_a_statement_starts() {
+    // `match` before the value it matches starts a statement; before a string, `:=` or
+    // after a dot it is a name, as fswatch's setting, a local and `re.match` are.
+    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: core.Run, changes: list[string]) {\n    match lane_of(changes[0]) {\n      Ok(lane) => $ echo #{lane}\n      Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: string) -> result[int, string] {\n  return Err(name)\n}\n";
+    assert_eq!(role_of(src, "match", 0), Role::Plain);
+    assert_eq!(role_of(src, "match", 1), Role::Structure);
+    assert_eq!(role_of(src, "=>", 0), Role::Structure);
+    assert_eq!(role_of(src, "Ok", 0), Role::Identity);
+    assert_eq!(role_of(src, "Err", 0), Role::Identity);
+    assert_eq!(role_of(src, "match", 2), Role::Plain);
+    assert_eq!(role_of(src, "result", 0), Role::Identity);
+    assert_eq!(role_of(src, "Err", 1), Role::Identity);
+    assert_tiles(src);
+    let local = "go :: proc() {\n  match := 1\n  result := match\n}\n";
+    assert_eq!(role_of(local, "match", 0), Role::Plain);
+    assert_eq!(role_of(local, "result", 0), Role::Plain);
+    assert_eq!(role_of(local, "match", 1), Role::Plain);
 }
 
 #[test]
@@ -377,7 +397,7 @@ fn math_is_a_namespace_only_before_a_dot() {
 #[test]
 fn csv_is_a_namespace_only_before_a_dot() {
     // Like `os`, `csv` paints as the std package only when a `.` follows it.
-    let src = "count :: proc(csv: string) -> int {\n  rows, _ := csv.decode_rows(csv)\n  return len(rows) // csv 日本 ✓\n}\n";
+    let src = "count :: proc(csv: string) -> int {\n  rows := csv.decode_rows(csv) ?? [ ]\n  return len(rows) // csv 日本 ✓\n}\n";
     assert_eq!(role_of(src, "csv", 0), Role::Plain);
     assert_eq!(role_of(src, "csv", 1), Role::Identity);
     assert_eq!(role_of(src, "decode_rows", 0), Role::Plain);
@@ -388,7 +408,7 @@ fn csv_is_a_namespace_only_before_a_dot() {
 #[test]
 fn http_is_a_namespace_only_before_a_dot() {
     // Like `csv`, `http` paints as the std package only when a `.` follows it.
-    let src = "ping :: proc(http: string) -> int {\n  resp, _ := http.get(http)\n  return resp.status // http 日本 ✓\n}\n";
+    let src = "ping :: proc(http: string) -> int {\n  resp := http.get(http) ?? fail()\n  return resp.status // http 日本 ✓\n}\n";
     assert_eq!(role_of(src, "http", 0), Role::Plain);
     assert_eq!(role_of(src, "http", 1), Role::Identity);
     assert_eq!(role_of(src, "get", 0), Role::Plain);

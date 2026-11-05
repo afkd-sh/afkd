@@ -1,0 +1,10 @@
+// case: fail
+// spec: 6.3
+// A `proc(…)?` and a `result[T, E]?` compared with `==` take the hint of the type under
+// the `?`, as their plain types do; only `nil` compares with them.
+
+go :: proc(f: proc()?, g: proc()?, a: result[int, string]?, b: result[int, string]?) {
+  same := f == g // error: proc()? values cannot be compared // hint: a proc value is code, not data, so it never compares; a proc(…)? compares only with nil
+  equal := a == b // error: result[int, string]? values cannot be compared // hint: read a result with match or ??
+  unset := f == nil && a == nil
+}

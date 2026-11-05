@@ -36,6 +36,8 @@ impl Evaluator<'_, '_> {
                 .ok_or_else(|| frame.fault("self is not available outside a service run"))?,
             Expr::Def(def) => Val::Def(def.clone()),
             Expr::Agent(made) => self.make_agent(frame, made, ctx)?,
+            Expr::Ok(value) => Val::Ok(Box::new(self.eval(frame, value, ctx)?)),
+            Expr::Err(error) => Val::Err(Box::new(self.eval(frame, error, ctx)?)),
             Expr::List(items) => {
                 let mut values = Vec::with_capacity(items.len());
                 for item in items {
@@ -63,6 +65,14 @@ impl Evaluator<'_, '_> {
             } => match self.eval(frame, lhs, ctx)? {
                 Val::Nil => self.eval(frame, rhs, ctx)?,
                 value => value,
+            },
+            // A result gives its `Ok` value, or the fallback on `Err` (§5.4).
+            Expr::UnwrapOr { result, fallback } => match self.eval(frame, result, ctx)? {
+                Val::Ok(value) => *value,
+                Val::Err(_) => self.eval(frame, fallback, ctx)?,
+                other => {
+                    return Err(frame.fault(format!("?? takes a result, not {}", other.describe())));
+                }
             },
             Expr::Binary {
                 op: op @ (BinaryOp::And | BinaryOp::Or),

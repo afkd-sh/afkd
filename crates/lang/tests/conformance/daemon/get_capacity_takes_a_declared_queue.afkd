@@ -14,9 +14,9 @@ heavy :: queue {
 
 probe :: service(manual) {
   on_run proc(run: core.Run) {
-    a, _ := daemon.get_capacity(jail) // error: expected core.Queue, found core.Sandbox // note: parameter q of daemon.get_capacity takes a core.Queue
-    b, _ := daemon.get_capacity("重い") // error: expected core.Queue, found string // note: parameter q of daemon.get_capacity takes a core.Queue
-    c, _ := daemon.get_capcity(heavy) // error: std namespace daemon has no member "get_capcity" // hint: did you mean "get_capacity"?
+    a := daemon.get_capacity(jail) ?? 0 // error: expected core.Queue, found core.Sandbox // note: parameter q of daemon.get_capacity takes a core.Queue
+    b := daemon.get_capacity("重い") ?? 0 // error: expected core.Queue, found string // note: parameter q of daemon.get_capacity takes a core.Queue
+    c := daemon.get_capcity(heavy) ?? 0 // error: std namespace daemon has no member "get_capcity" // hint: did you mean "get_capacity"?
     $ echo "容量 #{a} #{b} #{c}"
   }
 }

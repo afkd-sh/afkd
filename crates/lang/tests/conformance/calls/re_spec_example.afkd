@@ -4,15 +4,17 @@ import "core:re"
 
 main :: proc(args: list[string]) {
   log := $ git log --format=%s origin/main..HEAD
-  ids, err := re.find_all("(?i)\\bproj-(\\d+)\\b", log.stdout)
-  if err != nil { fail(err.message) }
-  for id in ids {
-    $ echo closes PROJ-#{id}
+  match re.find_all("(?i)\\bproj-(\\d+)\\b", log.stdout) {
+    Ok(ids) => {
+      for id in ids {
+        $ echo closes PROJ-#{id}
+      }
+    }
+    Err(err) => fail(err.message)
   }
-  breaking, _ := re.match("(?m)^\\w+(\\([^)]*\\))?!:", log.stdout)
-  if breaking {
+  if re.match("(?m)^\\w+(\\([^)]*\\))?!:", log.stdout) ?? false {
     $ echo a breaking change — 日本 ✓
   }
-  title, _ := re.replace("^(\\w+)\\(([^)]*)\\): ", log.stdout, "$2: ")
+  title := re.replace("^(\\w+)\\(([^)]*)\\): ", log.stdout, "$2: ") ?? ""
   $ echo #{title}
 }

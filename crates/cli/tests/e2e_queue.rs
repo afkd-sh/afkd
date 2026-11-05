@@ -846,18 +846,18 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
 // --- a script reads a lane's capacity as it is now --------------------------------------------
 
 /// A manual service off the lane that reads [`LANE`]'s capacity, sets it from code, reads it,
-/// restores the declared one and reads it again, then writes the three reads and whether all
-/// three came back without an error to `capacity.marker`.
+/// restores the declared one and reads it again, then writes the three reads, each `-1` where
+/// it came back an `Err`, to `capacity.marker`.
 const PROBE: &str = r#"import "core"; import "core:daemon"; import "service:manual"
 
 probe :: service(manual) {
   on_run proc(run: core.Run) {
-    before, e1 := daemon.get_capacity(ops.heavy)
+    before := daemon.get_capacity(ops.heavy) ?? -1
     _ = daemon.set_capacity(ops.heavy, 3)
-    during, e2 := daemon.get_capacity(ops.heavy)
+    during := daemon.get_capacity(ops.heavy) ?? -1
     _ = daemon.reset_capacity(ops.heavy)
-    after, e3 := daemon.get_capacity(ops.heavy)
-    $ echo #{before} #{during} #{after} #{e1 == nil && e2 == nil && e3 == nil} > capacity.marker
+    after := daemon.get_capacity(ops.heavy) ?? -1
+    $ echo #{before} #{during} #{after} > capacity.marker
   }
 }
 "#;
@@ -898,7 +898,7 @@ fn get_capacity_reads_the_declared_the_set_and_the_reset_capacity() {
         "the probe's run was accepted; stderr=\n{err}"
     );
     assert!(
-        wait_for_capacity(dir.path(), "1 3 1 true"),
+        wait_for_capacity(dir.path(), "1 3 1"),
         "the probe did not read 1, 3 and 1; marker={:?} log=\n{}",
         std::fs::read_to_string(dir.path().join("capacity.marker")),
         log(dir.path())
@@ -915,7 +915,7 @@ fn get_capacity_reads_the_declared_the_set_and_the_reset_capacity() {
         "the probe's run was accepted; stderr=\n{err}"
     );
     assert!(
-        wait_for_capacity(dir.path(), "2 3 1 true"),
+        wait_for_capacity(dir.path(), "2 3 1"),
         "the probe did not read the CLI's 2 first; marker={:?} log=\n{}",
         std::fs::read_to_string(dir.path().join("capacity.marker")),
         log(dir.path())

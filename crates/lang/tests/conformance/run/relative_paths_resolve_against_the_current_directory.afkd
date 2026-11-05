@@ -13,9 +13,10 @@ site :: service(manual) {
     if err != nil { fail(err.message) }
     $ cat ノート/note.txt
     _ = sh("printf '%s\\n' appended >> ノート/note.txt")
-    text, read := fs.read_file("ノート/note.txt")
-    if read != nil { fail(read.message) }
-    $ printf '[%s]\n' #{text}
+    match fs.read_file("ノート/note.txt") {
+      Ok(text) => $ printf '[%s]\n' #{text}
+      Err(read) => fail(read.message)
+    }
     $ printf '%s\n' #{fs.is_file("ノート/note.txt")} #{fs.is_dir("ノート")} #{fs.is_file("note.txt")}
   }
 }

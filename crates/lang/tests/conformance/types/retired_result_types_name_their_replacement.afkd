@@ -3,7 +3,7 @@
 import "core"; import "core:fs"
 import "@test/kanban"
 
-keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, hash.Error, re.Error, csv.Error, http.Error, or <plugin>.Error for a plugin's actions
+keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[string, fs.Error]
 ran :: proc(p: core.Process_Result) { }
 typo :: proc(e: fs.Eror) { } // error: unknown type "fs.Eror" // hint: did you mean "fs.Error"?
 odd :: proc(w: kanban.Widget, e: kanban.Error?) { } // error: plugin kanban has no handle type "Widget" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent or kanban.Fast_Reply
@@ -17,7 +17,7 @@ develop :: service(kanban) {
     err := fs.remove_dir("old/日本", recursive=true)
     err2 := fs.remove_file("old/notes — 古い.txt")
     if err != nil {
-      // error-next: fs.Error has no field "error" // hint: a call that can fail returns its error, nil when it worked: test err == nil, and read err.message once err != nil
+      // error-next: fs.Error has no field "error" // hint: it is the error itself: read err.message
       $ echo #{err.error}
       // error-next: cannot interpolate an fs.Error // hint: interpolate one of its fields: #{err.<field>}
       $ echo "failed: #{err}"

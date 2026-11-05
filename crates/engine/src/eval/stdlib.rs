@@ -30,7 +30,7 @@ use super::math;
 use super::path;
 use super::re;
 use super::str;
-use super::value::{self, record, CallError, Session, Time, Val};
+use super::value::{self, outcome, record, CallError, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
@@ -51,7 +51,7 @@ pub(super) const SH_TIMEOUT: Duration = Duration::from_mins(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Evaluator<'_, '_> {
-    /// `fs.read_file(path)`'s two values (§14.2): the file's text and `nil`, or `""` and the
+    /// `fs.read_file(path)`'s result (§14.2): `Ok` of the file's text, or `Err` of the
     /// `fs.Error` of why it could not be read, whose `message` is the bare reason. A fault is
     /// an argument the checker rules out.
     fn fs_read_file(
@@ -63,19 +63,15 @@ impl Evaluator<'_, '_> {
         let [path] = self.bind(frame, args, ["path"], ctx)?;
         let given = string(frame, path, "fs.read_file's path")?;
         let path = ctx.resolve_path(&given);
-        Ok(Val::Values(match self.seams.fs.read(&path) {
-            Ok(text) => vec![Val::Str(text), Val::Nil],
-            Err(err) => {
-                let reason = read_reason(&err);
-                let error = CallError::new(reason).with("path", given);
-                vec![Val::Str(String::new()), Val::Error(Box::new(error))]
-            }
+        Ok(outcome(match self.seams.fs.read(&path) {
+            Ok(text) => Ok(Val::Str(text)),
+            Err(err) => Err(CallError::new(read_reason(&err)).with("path", given)),
         }))
     }
 
-    /// `hash.sha256_file(path)`'s two values (§14.13): the SHA-256 of the file's bytes, read
-    /// in pieces, and `nil`, or `""` and the `hash.Error` of why it could not be read, worded
-    /// as `fs.read_file`'s. A fault is an argument the checker rules out.
+    /// `hash.sha256_file(path)`'s result (§14.13): `Ok` of the SHA-256 of the file's bytes,
+    /// read in pieces, or `Err` of the `hash.Error` of why it could not be read, worded as
+    /// `fs.read_file`'s. A fault is an argument the checker rules out.
     fn hash_sha256_file(
         &self,
         frame: &mut Frame,
@@ -86,12 +82,9 @@ impl Evaluator<'_, '_> {
         let given = string(frame, path, "hash.sha256_file's path")?;
         let path = ctx.resolve_path(&given);
         let digest = self.seams.fs.open(&path).and_then(hash::sha256_read);
-        Ok(Val::Values(match digest {
-            Ok(digest) => vec![Val::Str(digest), Val::Nil],
-            Err(err) => {
-                let error = CallError::new(read_reason(&err)).with("path", given);
-                vec![Val::Str(String::new()), Val::Error(Box::new(error))]
-            }
+        Ok(outcome(match digest {
+            Ok(digest) => Ok(Val::Str(digest)),
+            Err(err) => Err(CallError::new(read_reason(&err)).with("path", given)),
         }))
     }
 
@@ -226,22 +219,18 @@ impl Evaluator<'_, '_> {
         } else {
             csv::decode_rows(&text, sep).map(|rows| rows.into_iter().map(strings).collect())
         };
-        Ok(Val::Values(match rows {
-            Ok(rows) => vec![Val::List(rows), Val::Nil],
-            Err(err) => {
-                let error = CallError::new(err.message)
-                    .with_int("line", err.line)
-                    .with_int("column", err.column);
-                vec![Val::List(Vec::new()), Val::Error(Box::new(error))]
-            }
+        Ok(outcome(match rows {
+            Ok(rows) => Ok(Val::List(rows)),
+            Err(err) => Err(CallError::new(err.message)
+                .with_int("line", err.line)
+                .with_int("column", err.column)),
         }))
     }
 
-    /// An http call's two values (§14.17), its request sent as an `Http` node labelled with
-    /// its method and host, and relabelled with the status an answer gives: the response,
-    /// whatever its status, and `nil`; or a response of status `0`, no headers and an empty
-    /// body, and the `http.Error` of why no answer came. A negative timeout fails the run; a
-    /// fault of another wording is an argument the checker rules out.
+    /// An http call's result (§14.17), its request sent as an `Http` node labelled with its
+    /// method and host, and relabelled with the status an answer gives: `Ok` of the response,
+    /// whatever its status; or `Err` of the `http.Error` of why no answer came. A negative
+    /// timeout fails the run; a fault of another wording is an argument the checker rules out.
     fn http(
         &self,
         frame: &mut Frame,
@@ -330,15 +319,9 @@ impl Evaluator<'_, '_> {
         };
         ctx.trace
             .closed(id, status, super::millis(elapsed), out, None, None, None);
-        Ok(Val::Values(match answer {
-            Ok(response) => vec![http_response(response), Val::Nil],
-            Err(err) => {
-                let error = CallError::new(err.to_string());
-                vec![
-                    http_response(HttpResponse::default()),
-                    Val::Error(Box::new(error)),
-                ]
-            }
+        Ok(outcome(match answer {
+            Ok(response) => Ok(http_response(response)),
+            Err(err) => Err(CallError::new(err.to_string())),
         }))
     }
 
@@ -366,9 +349,9 @@ impl Evaluator<'_, '_> {
         )
     }
 
-    /// A json getter's two values (§14.10): a single getter's value, `nil` where the path
-    /// reaches nothing, or with `list` a list getter's values, and `nil`; or `nil` or `[]`
-    /// and the `json.Error` of why they cannot be read, whose `path` is the path as given.
+    /// A json getter's result (§14.10): `Ok` of a single getter's value, `nil` where the path
+    /// reaches nothing, or with `list` of a list getter's values; or `Err` of the `json.Error`
+    /// of why they cannot be read, whose `path` is the path as given.
     fn json_get(
         &self,
         frame: &mut Frame,
@@ -385,23 +368,14 @@ impl Evaluator<'_, '_> {
         } else {
             json::one(&text, &path, want).map(|value| value.unwrap_or(Val::Nil))
         };
-        Ok(Val::Values(match got {
-            Ok(value) => vec![value, Val::Nil],
-            Err(message) => {
-                let empty = if list {
-                    Val::List(Vec::new())
-                } else {
-                    Val::Nil
-                };
-                let error = CallError::new(message).with("path", path);
-                vec![empty, Val::Error(Box::new(error))]
-            }
-        }))
+        Ok(outcome(got.map_err(|message| {
+            CallError::new(message).with("path", path)
+        })))
     }
 
-    /// `json.decode(text, T)`'s two values (§14.10): the text as a value of `shape`, the
-    /// shape of `T`, and `nil`; or `nil` and the `json.Error` of where it falls short,
-    /// whose `path` is that place, `""` for the root and the text itself.
+    /// `json.decode(text, T)`'s result (§14.10): `Ok` of the text as a value of `shape`, the
+    /// shape of `T`; or `Err` of the `json.Error` of where it falls short, whose `path` is that
+    /// place, `""` for the root and the text itself.
     pub(super) fn json_decode(
         &self,
         frame: &mut Frame,
@@ -411,13 +385,9 @@ impl Evaluator<'_, '_> {
     ) -> Result<Val, Fault> {
         let text = self.eval(frame, text, ctx)?;
         let text = string(frame, Some(text), "the JSON text")?;
-        Ok(Val::Values(match json::decode(&text, shape) {
-            Ok(value) => vec![value, Val::Nil],
-            Err(misfit) => {
-                let error = CallError::new(misfit.message).with("path", misfit.path);
-                vec![Val::Nil, Val::Error(Box::new(error))]
-            }
-        }))
+        Ok(outcome(json::decode(&text, shape).map_err(|misfit| {
+            CallError::new(misfit.message).with("path", misfit.path)
+        })))
     }
 
     /// `json.encode(value, ~indent)`'s text (§14.10): `value` written as JSON in `shape`, the
@@ -646,15 +616,12 @@ impl Evaluator<'_, '_> {
             (Some("strconv"), "parse_int") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "strconv.parse_int's argument")?;
-                Ok(parsed(parse_int(&text).map(Val::Int), Val::Int(0)))
+                Ok(parsed(parse_int(&text).map(Val::Int)))
             }
             (Some("strconv"), "parse_float") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "strconv.parse_float's argument")?;
-                Ok(parsed(
-                    parse_float(&text).map(Val::Float),
-                    Val::Float(Float::from_int(0)),
-                ))
+                Ok(parsed(parse_float(&text).map(Val::Float)))
             }
             (Some("json"), "string") => self.json_get(frame, args, Want::String, false, ctx),
             (Some("json"), "int") => self.json_get(frame, args, Want::Int, false, ctx),
@@ -696,10 +663,7 @@ impl Evaluator<'_, '_> {
                 let [pattern, text] = self.bind(frame, args, ["pattern", "s"], ctx)?;
                 let pattern = string(frame, pattern, "re.match's pattern")?;
                 let text = string(frame, text, "re.match's text")?;
-                Ok(matched(
-                    re::is_match(&pattern, &text).map(Val::Bool),
-                    Val::Bool(false),
-                ))
+                Ok(matched(re::is_match(&pattern, &text).map(Val::Bool)))
             }
             (Some("re"), "find_all") => {
                 let [pattern, text] = self.bind(frame, args, ["pattern", "s"], ctx)?;
@@ -707,7 +671,7 @@ impl Evaluator<'_, '_> {
                 let text = string(frame, text, "re.find_all's text")?;
                 let found = re::find_all(&pattern, &text)
                     .map(|found| Val::List(found.into_iter().map(Val::Str).collect()));
-                Ok(matched(found, Val::List(Vec::new())))
+                Ok(matched(found))
             }
             (Some("re"), "replace") => {
                 let [pattern, text, replacement] =
@@ -717,7 +681,6 @@ impl Evaluator<'_, '_> {
                 let replacement = string(frame, replacement, "re.replace's replacement")?;
                 Ok(matched(
                     re::replace(&pattern, &text, &replacement).map(Val::Str),
-                    Val::Str(String::new()),
                 ))
             }
             (Some("math"), "round" | "floor" | "ceil" | "abs" | "pow" | "min" | "max" | "sum") => {
@@ -948,23 +911,19 @@ impl Evaluator<'_, '_> {
         Ok(self.wall_time(mono, unix))
     }
 
-    /// `time.parse(text, layout)`'s two values (§14.8): the time `text`, trimmed of the
-    /// whitespace around it, names when read by `layout`, and `nil`; or 1970-01-01T00:00:00Z
-    /// and the `time.Error` of why it names none, which quotes the text as it was given.
+    /// `time.parse(text, layout)`'s result (§14.8): `Ok` of the time `text`, trimmed of the
+    /// whitespace around it, names when read by `layout`; or `Err` of the `time.Error` of why
+    /// it names none, which quotes the text as it was given.
     fn time_parse(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [text, layout] = self.bind(frame, args, ["text", "layout"], ctx)?;
         let text = string(frame, text, "time.parse's text")?;
         let layout = string(frame, layout, "time.parse's layout")?;
-        Ok(Val::Values(
-            match self.seams.unix.parse(text.trim(), &layout) {
-                Ok(seconds) => vec![self.wall_time(None, seconds), Val::Nil],
-                Err(reason) => {
-                    let message = format!("cannot read {text:?} as {layout:?}: {reason}");
-                    let error = CallError::new(message);
-                    vec![self.wall_time(None, 0), Val::Error(Box::new(error))]
-                }
-            },
-        ))
+        Ok(outcome(match self.seams.unix.parse(text.trim(), &layout) {
+            Ok(seconds) => Ok(self.wall_time(None, seconds)),
+            Err(reason) => Err(CallError::new(format!(
+                "cannot read {text:?} as {layout:?}: {reason}"
+            ))),
+        }))
     }
 
     /// The `time.Time` at second `seconds`, which lies in [`UNIX_SECONDS`], its monotonic
@@ -1059,14 +1018,14 @@ impl Evaluator<'_, '_> {
         error.map_or(Val::Nil, |error| daemon_error(name, error))
     }
 
-    /// `daemon.get_capacity(q)`'s two values (§14.4): `queue`'s capacity as it is now, the
-    /// declared one or the one last set on its lane, and `nil`; or `0` and a `daemon.Error`
-    /// when no lane of that name is declared. Without the daemon's lanes nothing can have
+    /// `daemon.get_capacity(q)`'s result (§14.4): `Ok` of `queue`'s capacity as it is now, the
+    /// declared one or the one last set on its lane; or `Err` of a `daemon.Error` when no lane
+    /// of that name is declared. Without the daemon's lanes nothing can have
     /// changed a lane, so the declared capacity is the one it has.
     fn get_capacity(&self, queue: &str) -> Val {
         let Some(declared) = self.seams.queues.iter().find(|q| q.name == queue) else {
             let error = format!("no queue {queue} is declared");
-            return Val::Values(vec![Val::Int(0), daemon_error("", error)]);
+            return Val::Err(Box::new(daemon_error("", error)));
         };
         let places = self
             .seams
@@ -1074,7 +1033,7 @@ impl Evaluator<'_, '_> {
             .and_then(|lanes| lanes.existing(queue))
             .map_or(declared.capacity, |slot| slot.capacity());
         let capacity = i64::try_from(places).unwrap_or(i64::MAX);
-        Val::Values(vec![Val::Int(capacity), Val::Nil])
+        Val::Ok(Box::new(Val::Int(capacity)))
     }
 
     /// Sets `queue`'s capacity to `capacity`, or returns a `daemon.Error` outside
@@ -1183,25 +1142,16 @@ const NOT_A_NUMBER: &str = "not a number";
 /// A strconv parse's `message` for a number outside what its type holds (§14.9).
 const OUT_OF_RANGE: &str = "out of range";
 
-/// A parse's two values (§14.9): the number and `nil`, or `zero` and a `strconv.Error`
-/// whose `message` is the bare reason.
-fn parsed(number: Result<Val, &'static str>, zero: Val) -> Val {
-    Val::Values(match number {
-        Ok(number) => vec![number, Val::Nil],
-        Err(reason) => {
-            let error = CallError::new(reason.to_owned());
-            vec![zero, Val::Error(Box::new(error))]
-        }
-    })
+/// A parse's result (§14.9): `Ok` of the number, or `Err` of a `strconv.Error` whose `message`
+/// is the bare reason.
+fn parsed(number: Result<Val, &'static str>) -> Val {
+    outcome(number.map_err(|reason| CallError::new(reason.to_owned())))
 }
 
-/// An `re` call's two values (§14.14): its value and `nil`, or `zero` and an `re.Error` whose
-/// `message` says why the pattern is invalid.
-fn matched(value: Result<Val, String>, zero: Val) -> Val {
-    Val::Values(match value {
-        Ok(value) => vec![value, Val::Nil],
-        Err(message) => vec![zero, Val::Error(Box::new(CallError::new(message)))],
-    })
+/// An `re` call's result (§14.14): `Ok` of its value, or `Err` of an `re.Error` whose `message`
+/// says why the pattern is invalid.
+fn matched(value: Result<Val, String>) -> Val {
+    outcome(value.map_err(CallError::new))
 }
 
 /// `strconv.parse_int(s)` (§14.9): `s`, whitespace trimmed, as one decimal int with an

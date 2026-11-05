@@ -60,7 +60,7 @@ fn read(dir: &Path, name: &str) -> String {
 #[test]
 fn a_service_lists_copies_moves_links_and_locks_with_fs() {
     let dir = dir_with_config(
-        r##"import "core"; import "service:interval"; import "core:fs"; import "core:path"
+        r#"import "core"; import "service:interval"; import "core:fs"; import "core:path"
 
 keeper :: service(interval) {
   every     100ms
@@ -69,12 +69,15 @@ keeper :: service(interval) {
   on_run proc(run: core.Run) {
     if !fs.exists("done.marker") {
       out := ""
-      names, err := fs.list_dir("site — 日本")
-      for name in names {
-        out = out + "list " + name + "\n"
+      match fs.list_dir("site — 日本") {
+        Ok(names) => {
+          for name in names {
+            out = out + "list " + name + "\n"
+          }
+        }
+        Err(err) => out = out + "list failed: #{err.message}\n"
       }
-      pages, bad := fs.glob("site — 日本/**/*.md")
-      for page in pages {
+      for page in fs.glob("site — 日本/**/*.md") ?? [ ] {
         out = out + "glob " + page + "\n"
       }
       _ = fs.copy("site — 日本", "backup ✓")
@@ -82,9 +85,9 @@ keeper :: service(interval) {
       _ = fs.append_file("deploy.log", "一 ✓\n")
       _ = fs.append_file("deploy.log", "二 — \"two\"\n")
       _ = fs.symlink("site — 日本", "current")
-      stat, serr := fs.stat("current")
-      if stat != nil {
-        out = out + "stat #{stat.is_link} #{stat.is_dir}\n"
+      match fs.stat("current") {
+        Ok(stat) => out = out + "stat #{stat.is_link} #{stat.is_dir}\n"
+        Err(serr) => out = out + "stat failed: #{serr.message}\n"
       }
       outside := path.abs("from-temp.txt")
       with fs.temp_dir() {
@@ -94,12 +97,12 @@ keeper :: service(interval) {
       with fs.lock("build — 日本.lock") {
         $ echo inside the lock
       }
-      _ = fs.write_file("fs.out", out + "#{err == nil} #{bad == nil} #{serr == nil}\n")
+      _ = fs.write_file("fs.out", out)
       $ touch done.marker
     }
   }
 }
-"##,
+"#,
     );
     let site = dir.path().join("site — 日本");
     std::fs::create_dir_all(site.join("docs/深い")).expect("seed the site");
@@ -122,7 +125,7 @@ keeper :: service(interval) {
         read(dir.path(), "fs.out"),
         "list .git\nlist docs\nlist index.md\nlist logo.svg\n\
          glob site — 日本/docs/a b.md\nglob site — 日本/docs/深い/c.md\nglob site — 日本/index.md\n\
-         stat true false\ntrue true true\n",
+         stat true false\n",
         "stderr=\n{stderr}"
     );
     let backup = dir.path().join("backup ✓");

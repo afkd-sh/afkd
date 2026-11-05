@@ -1,0 +1,19 @@
+// case: fail
+// spec: 14, 5.7
+// `??` reads a result's `Ok` value, and its right side on an `Err`, on `fs.read_file` and the
+// parses alike, and through an alias; a fallback of the wrong type is its own error. A result
+// is never nil, so `== nil` and `!= nil` cannot compare it.
+import "core:fs"
+import "core:strconv"
+
+spell :: proc(s: string, p: string) -> int {
+  a := strconv.parse_int(s) ?? 0
+  b := strconv.parse_float(s) ?? 0.5
+  c := (strconv.parse_int(s)) ?? -1
+  d := fs.read_file(p) ?? "none"
+  e := strconv.parse_int("日本 — 42 ✓") ?? "x" // error: expected int, found string
+  if strconv.parse_int(s) == nil { return 0 } // error: result[int, strconv.Error] values cannot be compared // hint: read a result with match or ??
+  if nil != strconv.parse_float(s) { return 1 } // error: result[float, strconv.Error] values cannot be compared // hint: read a result with match or ??
+  if fs.read_file(p) == nil { return 2 } // error: result[string, fs.Error] values cannot be compared // hint: read a result with match or ??
+  return a + c + len(d)
+}

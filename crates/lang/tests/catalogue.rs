@@ -628,6 +628,11 @@ fn cases() -> Vec<Case> {
             "go :: proc(n: int) {\n  while n > 0 {\n  }\n}\n",
         ),
         main_case(
+            "parser/bar_before_a_match_arm",
+            "unexpected `|` before a match arm",
+            "half :: proc(n: int) -> result[int, string] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | Ok(v) => return v\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+        ),
+        main_case(
             "parser/parallel_argument",
             "takes only `max=N`",
             "go :: proc() {\n  parallel(limit=2) {\n  }\n}\n",
@@ -1537,13 +1542,8 @@ fn cases() -> Vec<Case> {
             "split :: proc(s: string) -> (string, string) {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  $ echo #{split(\"a b\")}\n}\n",
         ),
         main_case(
-            "check/value_and_error_in_single_position",
-            "fs.read_file returns 2 values, where one value is expected",
-            "import \"core:fs\"; import \"agent:claude\"\nbuilder :: claude.agent()\n\ngo :: proc() {\n  _ = builder(fs.read_file(\"プロンプト — 40-commit ✓.md\"))\n}\n",
-        ),
-        main_case(
-            "check/is_merged_in_single_position",
-            "git.is_merged returns 2 values, where one value is expected",
+            "check/a_result_as_a_condition",
+            "a condition is a bool, found result[bool, git.Error]",
             "import \"core:git\"\ngo :: proc() {\n  if !git.is_merged(\"feat/ünï — 日本\", into=\"origin/master\") {\n    fail(\"not merged\")\n  }\n}\n",
         ),
         main_case(
@@ -1695,9 +1695,9 @@ fn cases() -> Vec<Case> {
             "go :: proc(n: int) {\n  m := n ?? 3\n}\n",
         ),
         main_case(
-            "check/coalesce_on_an_error_value",
-            "cannot read the error",
-            "import \"core:strconv\"\ngo :: proc(reply: string) {\n  ratio := strconv.parse_float(reply) ?? 0.5\n  $ echo \"比率 — #{ratio} ✓\"\n}\n",
+            "check/destructured_result_call",
+            "gives one result[float, strconv.Error], not 2 values",
+            "import \"core:strconv\"\ngo :: proc(reply: string) {\n  ratio, err := strconv.parse_float(reply)\n  $ echo \"比率 — #{ratio} ✓\"\n}\n",
         ),
         main_case(
             "check/env_index",
@@ -1738,11 +1738,6 @@ fn cases() -> Vec<Case> {
             "check/never_nil_compared",
             "which is never nil",
             "go :: proc(name: string) {\n  if name != nil {\n    $ echo #{name}\n  }\n}\n",
-        ),
-        main_case(
-            "check/nil_compared_with_an_error_value",
-            "cannot read the error",
-            "import \"core:strconv\"\ngo :: proc(count: string) {\n  if strconv.parse_int(\"件数 — #{count}\") == nil {\n    fail(\"not a number\")\n  }\n}\n",
         ),
         main_case(
             "check/nil_compared_with_nil",
@@ -1848,7 +1843,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/too_many_positional",
             "takes 1 positional argument",
-            "import \"core:fs\"\ngo :: proc() {\n  text, _ := fs.read_file(\"a.md\", \"b.md\")\n}\n",
+            "import \"core:fs\"\ngo :: proc() {\n  text := fs.read_file(\"a.md\", \"b.md\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/no_parameter",
@@ -1917,34 +1912,34 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/invalid_pattern",
             "invalid pattern \"日本(語\" at character 3: unclosed group",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  matched, _ := re.match(\"日本(語\", text)\n  return matched\n}\n",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  return re.match(\"日本(語\", text) ?? false\n}\n",
         ),
         main_case(
             "check/unsupported_pattern",
             "backreferences are not supported",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> list[string] {\n  found, _ := re.find_all(\"(\\\\w+) \\\\1\", text)\n  return found\n}\n",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> list[string] {\n  return re.find_all(\"(\\\\w+) \\\\1\", text) ?? [ ]\n}\n",
         ),
         main_case(
             "check/pattern_class_not_found",
             "Unicode property not found",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  matched, _ := re.match(\"\\\\p{Klingon}\", text)\n  return matched\n}\n",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  return re.match(\"\\\\p{Klingon}\", text) ?? false\n}\n",
         )
         .bare("the message names the class and where it stands"),
         main_case(
             "check/pattern_flag_repeated",
             "duplicate flag",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  matched, _ := re.match(\"(?ii)x\", text)\n  return matched\n}\n",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  return re.match(\"(?ii)x\", text) ?? false\n}\n",
         )
         .bare("the message names the repeated flag"),
         main_case(
             "check/pattern_too_big",
             "the pattern compiles past the 10 MiB size limit",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> string {\n  replaced, _ := re.replace(\"\\\\w{1000}{1000}\", text, \"—\")\n  return replaced\n}\n",
+            "import \"core:re\"\n\ngo :: proc(text: string) -> string {\n  return re.replace(\"\\\\w{1000}{1000}\", text, \"—\") ?? text\n}\n",
         ),
         main_case(
             "check/invalid_separator",
             "invalid separator \";;\": the separator is one character other than a quote or a line break",
-            "import \"core:csv\"\n\ngo :: proc(text: string) -> int {\n  rows, _ := csv.decode_rows(text, sep=\";;\")\n  return len(rows)\n}\n",
+            "import \"core:csv\"\n\ngo :: proc(text: string) -> int {\n  return len(csv.decode_rows(text, sep=\";;\") ?? [ ])\n}\n",
         ),
         case(
             "check/type_argument_is_a_value",
@@ -1952,7 +1947,7 @@ fn cases() -> Vec<Case> {
             &[
                 (
                     D,
-                    "import \"core:json\"\nimport \"shared\"\n\ngo :: proc(text: string, n: int) {\n  a, _ := json.decode(text, n)\n  b, _ := json.decode(text, len)\n  c, _ := json.decode(text, shared.LIMIT)\n}\n",
+                    "import \"core:json\"\nimport \"shared\"\n\ngo :: proc(text: string, n: int) {\n  a := json.decode(text, n)\n  b := json.decode(text, len)\n  c := json.decode(text, shared.LIMIT)\n}\n",
                 ),
                 ("shared/shared.afkd", "LIMIT :: 50\n"),
             ],
@@ -1965,7 +1960,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/decode_not_json_data",
             "json.decode reads JSON data, and Row.when is a duration",
-            "import \"core:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(text: string) {\n  rows, _ := json.decode(text, list[Row])\n  d, _ := json.decode(text, duration)\n}\n",
+            "import \"core:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(text: string) {\n  rows := json.decode(text, list[Row])\n  d := json.decode(text, duration)\n}\n",
         ),
         main_case(
             "check/encode_not_json_data",
@@ -2076,6 +2071,76 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:daemon\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = daemon.run(tick)\n}\n\ntick :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n",
         )
         .by_hand(),
+        main_case(
+            "check/a_match_arm_after_any",
+            "this arm never runs",
+            "Level :: enum { low, high }\n\ngo :: proc(level: Level) {\n  match level {\n    _ => $ echo 日本\n    .low => $ echo low\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_match_case_with_two_arms",
+            "Ok has two arms",
+            "half :: proc(n: int) -> result[int, string] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(v) => $ echo #{v}\n    Ok(w) => $ echo #{w}\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_match_missing_a_case",
+            "match does not cover .medium and .high",
+            "Level :: enum { low, medium, high }\n\ngo :: proc(level: Level) {\n  match level {\n    .low => $ echo 日本\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_match_on_an_optional",
+            "cannot match a Level?, which may be nil",
+            "Level :: enum { low, high }\n\ngo :: proc(level: Level?) {\n  match level {\n    .low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_match_on_a_string",
+            "cannot match a string",
+            "go :: proc(word: string) {\n  match word {\n    _ => $ echo #{word}\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_member_pattern_on_a_result",
+            ".low is not a pattern of a result[int, string]",
+            "half :: proc(n: int) -> result[int, string] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_result_pattern_on_an_enum",
+            "Ok(…) is not a pattern of Level",
+            "Level :: enum { low, high }\n\ngo :: proc(level: Level) {\n  match level {\n    Ok(v) => $ echo #{v}\n    _ => $ echo 日本\n  }\n}\n",
+        ),
+        main_case(
+            "check/ok_takes_one_value",
+            "Ok takes one value",
+            "go :: proc(n: int) -> result[int, string] {\n  return Ok(n, \"半分\")\n}\n",
+        ),
+        main_case(
+            "check/ok_where_no_result_is_expected",
+            "expected int, found Ok(…)",
+            "go :: proc(n: int) -> int {\n  return Ok(n)\n}\n",
+        ),
+        main_case(
+            "check/ok_with_no_error_type",
+            "does not say its error type",
+            "go :: proc() {\n  count := Ok(3)\n  _ = count\n}\n",
+        ),
+        main_case(
+            "check/err_with_no_value_type",
+            "does not say its value type",
+            "go :: proc() {\n  _ = Err(\"半分 — 日本\")\n}\n",
+        ),
+        main_case(
+            "check/a_result_has_no_value_field",
+            "has no field \"value\"",
+            "half :: proc(n: int) -> result[int, string] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  r := half(n)\n  $ echo #{r.value}\n}\n",
+        ),
+        main_case(
+            "check/a_result_never_compares",
+            "values cannot be compared",
+            "half :: proc(n: int) -> result[int, string] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  if half(n) == half(2) {\n    $ echo 日本\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_result_does_not_interpolate",
+            "cannot interpolate a result[int, string]",
+            "half :: proc(n: int) -> result[int, string] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  $ echo \"半分 — #{half(n)}\"\n}\n",
+        ),
         // --- Settings -----------------------------------------------------------------
         main_case(
             "settings/set_twice",
@@ -2520,6 +2585,11 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  _ = sh(\"mkdir -p /srv/キャッシュ\")\n}\n",
         ),
         main_case(
+            "warn/code_after_match",
+            "code after match never runs",
+            "half :: proc(n: int) -> result[int, string] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) => return v\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n  return 0\n}\n",
+        ),
+        main_case(
             "warn/code_after_fail",
             "code after fail(…) never runs",
             "go :: proc(card: string) {\n  fail(\"blocked — 日本 ✓\")\n  $ echo #{card}\n}\n",
@@ -2634,7 +2704,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 348;
+const SITES: usize = 359;
 
 #[test]
 fn the_catalogue_covers_every_site() {

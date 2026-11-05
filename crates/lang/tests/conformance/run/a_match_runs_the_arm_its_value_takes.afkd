@@ -1,0 +1,50 @@
+// case: run
+// spec: 7.12
+// The first arm whose pattern takes the value runs, with the name it binds in scope: an
+// `Ok` arm, an `Err` arm, an enum's member and `_`. A `return` inside an arm returns from
+// the proc, and an arm's statement may assign a local outside the match.
+import "core"; import "service:manual"
+
+Level :: enum { low, medium, high }
+
+lane_of :: proc(name: string) -> result[int, string] {
+  if name == "ops" {
+    return Ok(1)
+  }
+  return Err("no lane named #{name}")
+}
+
+word :: proc(level: Level) -> string {
+  match level {
+    .low => return "calm"
+    .medium => return "watch"
+    _ => { }
+  }
+  return "page — 呼び出し"
+}
+
+first_lane :: proc(names: list[string]) -> int {
+  for name in names {
+    match lane_of(name) {
+      Ok(lane) => return lane
+      Err(e) => $ echo skip: #{e}
+    }
+  }
+  return 0
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    for name in [ "ops", "ウェブ" ] {
+      match lane_of(name) {
+        Ok(lane) => $ echo lane #{lane}
+        Err(e) => $ echo #{e}
+      }
+    }
+    $ echo #{word(.low)} #{word(.medium)} #{word(.high)}
+    $ echo first #{first_lane([ "web", "ops", "db" ])}
+    lane := 5
+    match lane_of("db") { Ok(found) => lane = found; Err(_) => lane = 0 }
+    $ echo lane is #{lane}
+  }
+}

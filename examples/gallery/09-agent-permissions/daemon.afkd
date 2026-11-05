@@ -50,11 +50,12 @@ implement_and_review :: service(interval) {
     // `fs.read_file` loads a prompt from a file when it runs: reach for it when the
     // prompt is long, or shared across services, so it lives in one versioned file. A
     // prompt that cannot be read stops the run here.
-    prompt, err := fs.read_file("prompts/summarize-release.md")
-    if err != nil {
-      fail("cannot read #{err.path}: #{err.message}")
+    match fs.read_file("prompts/summarize-release.md") {
+      Ok(prompt) => {
+        summarized := coder(prompt)
+        if summarized.error != nil { fail("coder: #{summarized.error.message}") }
+      }
+      Err(err) => fail("cannot read #{err.path}: #{err.message}")
     }
-    summarized := coder(prompt)
-    if summarized.error != nil { fail("coder: #{summarized.error.message}") }
   }
 }

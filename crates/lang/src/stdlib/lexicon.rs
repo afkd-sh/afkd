@@ -134,10 +134,10 @@ fn section<'a>(
 }
 
 /// A function's signature as the reference writes it:
-/// `fs.read_file(path: string) -> (string, fs.Error?)`. A function that returns nothing, or
-/// never returns, writes no arrow; one whose type is taken from its collection writes
+/// `fs.read_file(path: string) -> result[string, fs.Error]`. A function that returns nothing,
+/// or never returns, writes no arrow; one whose type is taken from its collection writes
 /// `list[T]`, one that returns the number it was given writes `int or float`, one that
-/// returns a value of the type it was given writes `T?`, and an agent's session, which
+/// returns a value of the type it was given writes `T`, and an agent's session, which
 /// replies as the agent it was given does, writes `[T]` on both.
 fn written(f: &StdFn) -> String {
     let params: Vec<String> = f.params.iter().map(written_param).collect();
@@ -153,8 +153,8 @@ fn written(f: &StdFn) -> String {
     match f.signature().rets.as_slice() {
         [] | [Type::Never] => {}
         _ if f.returns_its_number() => text.push_str(" -> int or float"),
-        [_, error] if f.takes_a_type() => {
-            let _ = write!(text, " -> (T?, {error})");
+        [Type::Result(_, error)] if f.takes_a_type() => {
+            let _ = write!(text, " -> result[T, {error}]");
         }
         rets => {
             let _ = write!(text, " -> {}", show_types(rets));
@@ -281,15 +281,15 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("git"), "is_merged"),
-            "git.is_merged(commit: string, ~into: string) -> (bool, git.Error?)"
+            "git.is_merged(commit: string, ~into: string) -> result[bool, git.Error]"
         );
         assert_eq!(
             written_as(Some("git"), "changed_files"),
-            "git.changed_files(from: string, ~to := \"HEAD\") -> (list[string], git.Error?)"
+            "git.changed_files(from: string, ~to := \"HEAD\") -> result[list[string], git.Error]"
         );
         assert_eq!(
             written_as(Some("git"), "current_branch"),
-            "git.current_branch() -> (string?, git.Error?)"
+            "git.current_branch() -> result[string?, git.Error]"
         );
         assert_eq!(
             written_as(Some("git"), "push"),
@@ -303,11 +303,11 @@ mod tests {
         assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");
         assert_eq!(
             written_as(Some("json"), "strings"),
-            "json.strings(text: string, path: string) -> (list[string], json.Error?)"
+            "json.strings(text: string, path: string) -> result[list[string], json.Error]"
         );
         assert_eq!(
             written_as(Some("json"), "decode"),
-            "json.decode(text: string, T) -> (T?, json.Error?)"
+            "json.decode(text: string, T) -> result[T, json.Error]"
         );
         assert_eq!(
             written_as(Some("json"), "encode"),
@@ -345,11 +345,12 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("csv"), "decode"),
-            "csv.decode(text: string, ~sep := \",\") -> (list[map[string]], csv.Error?)"
+            "csv.decode(text: string, ~sep := \",\") -> result[list[map[string]], csv.Error]"
         );
         assert_eq!(
             written_as(Some("csv"), "decode_rows"),
-            "csv.decode_rows(text: string, ~sep := \",\") -> (list[list[string]], csv.Error?)"
+            "csv.decode_rows(text: string, ~sep := \",\") -> \
+             result[list[list[string]], csv.Error]"
         );
         assert_eq!(
             written_as(Some("csv"), "encode"),
@@ -358,18 +359,18 @@ mod tests {
         assert_eq!(
             written_as(Some("http"), "get"),
             "http.get(url: string, ~headers: map[string] = { }, ~timeout := 30s) -> \
-             (http.Response, http.Error?)"
+             result[http.Response, http.Error]"
         );
         assert_eq!(
             written_as(Some("http"), "post"),
             "http.post(url: string, body: string, ~headers: map[string] = { }, \
-             ~timeout := 30s) -> (http.Response, http.Error?)"
+             ~timeout := 30s) -> result[http.Response, http.Error]"
         );
         assert_eq!(
             written_as(Some("http"), "request"),
             "http.request(method: string, url: string, ~body := \"\", \
              ~headers: map[string] = { }, ~timeout := 30s) \
-             -> (http.Response, http.Error?)"
+             -> result[http.Response, http.Error]"
         );
         assert_eq!(
             written_as(Some("path"), "join"),
@@ -378,11 +379,11 @@ mod tests {
         assert_eq!(written_as(Some("path"), "home"), "path.home() -> string?");
         assert_eq!(
             written_as(Some("fs"), "stat"),
-            "fs.stat(path: string) -> (fs.Stat?, fs.Error?)"
+            "fs.stat(path: string) -> result[fs.Stat, fs.Error]"
         );
         assert_eq!(
             written_as(Some("fs"), "glob"),
-            "fs.glob(pattern: string) -> (list[string], fs.Error?)"
+            "fs.glob(pattern: string) -> result[list[string], fs.Error]"
         );
         assert_eq!(
             written_as(Some("fs"), "temp_dir"),

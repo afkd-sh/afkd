@@ -3,7 +3,7 @@
 // The calendar calls read the daemon's zone, so each is checked against `date` reading the
 // same second in the same zone, and only what no zone moves is echoed: a parse of a text
 // that gives its offset, `%s` both ways, a move of whole hours, an unknown conversion
-// written as it is, and a parse's error beside the epoch.
+// written as it is, and a parse's `Err`.
 import "core"; import "service:manual"; import "core:time"
 
 stamp :: service(manual) {
@@ -19,20 +19,22 @@ stamp :: service(manual) {
     today := time.to_unix(time.today())
     midnight := sh("test \"$(date -d \"$(date +%F)\" +%s)\" = #{today}")
     if midnight.error != nil { fail("today #{today} is not date's midnight") }
-    local, lerr := time.parse("2026-10-30 18:05", "%Y-%m-%d %H:%M")
+    local := time.parse("2026-10-30 18:05", "%Y-%m-%d %H:%M") ?? fail("a local parse failed")
     back := sh("test \"$(date -d '2026-10-30 18:05' +%s)\" = #{time.to_unix(local)}")
-    if lerr != nil || back.error != nil { fail("a local parse is not date's") }
+    if back.error != nil { fail("a local parse is not date's") }
 
-    p, err := time.parse(" 2026-10-30 18:05 +01:00\n", "%Y-%m-%d %H:%M %:z")
-    $ echo #{time.to_unix(p)} #{err == nil}
-    q, _ := time.parse(time.format(t, "%s"), "%s")
-    r, _ := time.parse(time.format(t, "%F %T %:z"), "%F %T %:z")
+    match time.parse(" 2026-10-30 18:05 +01:00\n", "%Y-%m-%d %H:%M %:z") {
+      Ok(p) => $ echo #{time.to_unix(p)}
+      Err(err) => fail(err.message)
+    }
+    q := time.parse(time.format(t, "%s"), "%s") ?? time.from_unix(0)
+    r := time.parse(time.format(t, "%F %T %:z"), "%F %T %:z") ?? time.from_unix(0)
     $ echo #{time.format(t, "%s")} #{q == t} #{r == t} #{time.format(time.from_unix(0), "%s")}
     $ echo #{time.to_unix(time.add(time.from_unix(0), 36h))} #{time.to_unix(time.add(t, -1500ms))}
     $ echo #{time.format(t, "%Y %Ö 100%%")}
-    bad, berr := time.parse("2026-13-01", "%F")
-    if berr != nil {
-      $ echo #{time.to_unix(bad)} #{berr.message}
+    match time.parse("2026-13-01", "%F") {
+      Ok(bad) => $ echo #{time.to_unix(bad)}
+      Err(berr) => $ echo #{berr.message}
     }
   }
 }

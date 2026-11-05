@@ -1,4 +1,4 @@
-2 true
+2
 kaffe — 日本 1250 [a; "b"]
 te 87 []
 3 3 vara a; "b"
@@ -6,4 +6,4 @@ vara,öre,not
 kaffe — 日本,1250,"a; ""b"""
 te,87,
 true
-0 2 3 line 2, column 3: a quoted field is not closed
+2 3 line 2, column 3: a quoted field is not closed

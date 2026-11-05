@@ -7,8 +7,9 @@
 
 use afkd_lang::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
-    ForStmt, IfStmt, Item, Member, ParallelBody, Param, QName, Setting, SettingValue, SlotParam,
-    Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type, TypeKind,
+    ForStmt, Ident, IfStmt, Item, Member, ParallelBody, Param, Pattern, PatternKind, QName,
+    Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type,
+    TypeKind,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -382,6 +383,13 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             );
         }
         StmtKind::If(stmt) => dump_if(stmt, "if", depth, out),
+        StmtKind::Match(stmt) => {
+            line(out, depth, &format!("match {}", expr(&stmt.value)));
+            for arm in &stmt.arms {
+                line(out, depth + 1, &format!("{} =>", pattern(&arm.pattern)));
+                dump_stmt(&arm.body, depth + 2, out);
+            }
+        }
         StmtKind::For(stmt) => dump_for(stmt, "", depth, out),
         StmtKind::Parallel { max, body } => {
             let max = max
@@ -426,6 +434,17 @@ fn dump_if(stmt: &IfStmt, word: &str, depth: usize, out: &mut String) {
             dump_stmts(block, depth + 1, out);
         }
         None => {}
+    }
+}
+
+fn pattern(pattern: &Pattern) -> String {
+    let bound = |name: &Option<Ident>| name.as_ref().map_or("_", |n| n.name.as_str()).to_owned();
+    match &pattern.kind {
+        PatternKind::Ok(name) => format!("Ok({})", bound(name)),
+        PatternKind::Err(name) => format!("Err({})", bound(name)),
+        PatternKind::Member(member) => format!(".{}", member.name),
+        PatternKind::Any => "_".to_owned(),
+        PatternKind::Error => "<error>".to_owned(),
     }
 }
 
@@ -480,6 +499,9 @@ fn ty(ty: &Type) -> String {
         TypeKind::Duration => "duration".into(),
         TypeKind::List(item) => format!("list[{}]", self::ty(item)),
         TypeKind::Map(item) => format!("map[{}]", self::ty(item)),
+        TypeKind::Result(value, error) => {
+            format!("result[{}, {}]", self::ty(value), self::ty(error))
+        }
         // As `afkd fmt` prints it: `?` binds to the nearest type.
         TypeKind::Optional(item) => match &item.kind {
             TypeKind::Proc(slot) if !slot.rets.is_empty() => format!("({})?", self::ty(item)),
@@ -913,6 +935,14 @@ fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
             hold_expr(value, out);
         }
         StmtKind::If(stmt) => hold_if(stmt, out),
+        StmtKind::Match(stmt) => {
+            hold_expr(&stmt.value, out);
+            for arm in &stmt.arms {
+                hold(out, arm.span, Held::Node, &arm.trivia);
+                hold_stmt(&arm.body, out);
+            }
+            hold(out, stmt.span, Held::End, &stmt.end);
+        }
         StmtKind::For(stmt) => hold_for(stmt, out),
         StmtKind::Parallel { max, body } => {
             if let Some(max) = max {

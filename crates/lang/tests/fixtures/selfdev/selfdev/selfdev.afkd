@@ -98,9 +98,10 @@ Verdict :: enum { blocked, approved, rejected }
 
 // A prompt file's text; a missing or unreadable one fails the run.
 prompt :: proc(name: string) -> string {
-  text, err := fs.read_file("#{PROMPTS}/#{name}")
-  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
-  return text
+  match fs.read_file("#{PROMPTS}/#{name}") {
+    Ok(text) => return text
+    Err(err) => fail("cannot read #{err.path}: #{err.message}")
+  }
 }
 
 // Builds, then critiques, up to three times.
@@ -145,9 +146,12 @@ commit :: proc(run: core.Run) {
 
   fetched := git.fetch("origin", "master")
   if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
-  merged, err := git.is_merged("HEAD", into="origin/master")
-  if err != nil { fail("cannot tell whether HEAD reached origin/master: #{err.message}") }
-  if !merged { fail("the commit never reached origin/master - the push did not land") }
+  match git.is_merged("HEAD", into="origin/master") {
+    Ok(merged) => {
+      if !merged { fail("the commit never reached origin/master - the push did not land") }
+    }
+    Err(err) => fail("cannot tell whether HEAD reached origin/master: #{err.message}")
+  }
 }
 
 task :: proc(run: core.Run) {

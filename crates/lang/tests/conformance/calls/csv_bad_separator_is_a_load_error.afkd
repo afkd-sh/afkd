@@ -9,15 +9,15 @@ import "core:csv"
 SEP :: ";;"
 
 report :: proc(text: string, wide: string) -> string {
-  a, _ := csv.decode(text, sep=";;") // error: invalid separator ";;": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
-  b, _ := csv.decode_rows(text, sep=("\"")) // error: invalid separator "\"": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
+  a := csv.decode(text, sep=";;") ?? [ ] // error: invalid separator ";;": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
+  b := csv.decode_rows(text, sep=("\"")) ?? [ ] // error: invalid separator "\"": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
   c := csv.encode([ [ "日本", "✓" ] ], sep="\n") // error: invalid separator "\n": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
-  d, _ := csv.decode(text, sep="") // error: invalid separator "": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
-  e, _ := csv.decode_rows(text, sep="日本") // error: invalid separator "日本": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
-  f, _ := csv.decode(text, sep="\t")
-  g, _ := csv.decode_rows(text, sep="日")
-  h, _ := csv.decode(text, sep=SEP)
-  i, _ := csv.decode_rows(text, sep=wide)
+  d := csv.decode(text, sep="") ?? [ ] // error: invalid separator "": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
+  e := csv.decode_rows(text, sep="日本") ?? [ ] // error: invalid separator "日本": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
+  f := csv.decode(text, sep="\t") ?? [ ]
+  g := csv.decode_rows(text, sep="日") ?? [ ]
+  h := csv.decode(text, sep=SEP) ?? [ ]
+  i := csv.decode_rows(text, sep=wide) ?? [ ]
   j := csv.encode([ [ "a" ] ], sep="#{wide}")
   return "#{len(a)} #{len(b)} #{c} #{len(d)} #{len(e)} #{len(f)} #{len(g)} #{len(h)} #{len(i)} #{j}"
 }

@@ -12,8 +12,9 @@ site :: service(manual) {
       deep = "[" + deep + "]"
       path = path + "[0]"
     }
-    value, err := json.string(deep, path)
-    if err != nil { fail(err.message) }
-    $ echo #{value ?? "?"}
+    match json.string(deep, path) {
+      Ok(value) => $ echo #{value ?? "?"}
+      Err(err) => fail(err.message)
+    }
   }
 }

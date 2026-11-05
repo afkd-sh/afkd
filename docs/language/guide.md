@@ -20,7 +20,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 7. [Sandboxes](#7-sandboxes): [declaring a sandbox](#71-declaring-a-sandbox), [what it protects](#72-what-it-protects), [confining a service](#73-confining-a-service), [confining a block](#74-confining-a-block), [the whole config](#75-the-whole-config)
 8. [Scopes with `with`](#8-scopes-with-with): [`git.worktree`](#81-a-throwaway-worktree-gitworktree), [`env.vars`](#82-environment-variables-envvars), [nesting and teardown](#83-nesting-and-when-teardown-runs), [the whole config](#84-the-whole-config)
 9. [Parallel](#9-parallel): [`parallel`](#91-branches-parallel), [`parallel for`](#92-one-branch-per-item-parallel-for), [`max`](#93-bounding-it-max), [when a branch fails](#94-when-a-branch-fails), [the whole config](#95-the-whole-config)
-10. [Failures](#10-failures): [what fails the run](#101-what-fails-the-run), [inspecting a result](#102-inspecting-a-result-instead), [calls that return an error](#103-calls-that-return-an-error), [a missing value](#104-when-a-value-is-missing), [the whole config](#105-the-whole-config)
+10. [Failures](#10-failures): [what fails the run](#101-what-fails-the-run), [inspecting a result](#102-inspecting-a-result-instead), [calls that return an error or a result](#103-calls-that-return-an-error-or-a-result), [a missing value](#104-when-a-value-is-missing), [the whole config](#105-the-whole-config)
 
 **Part 3: Growing a config**
 
@@ -916,7 +916,38 @@ nightly :: service(daily) {
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
 
-Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls).
+**A value or an error.** A proc whose work can fail returns a `result`, written `result[T, E]`: `Ok(value)` when it worked, `Err(error)` when it did not. The caller reads it with `match`, one arm for each case, or with `??`, which gives the value or a fallback:
+
+<!-- validate: decl -->
+```afkd
+LANES :: { ops: 1, web: 2 }
+
+lane_of :: proc(name: string) -> result[int, string] {
+  lane := LANES[name] ?? 0
+  if lane == 0 {
+    return Err("no lane named #{name}")
+  }
+  return Ok(lane)
+}
+
+route :: service(manual) {
+  on_run proc(run: core.Run) {
+    match lane_of("web") {
+      Ok(lane) => $ echo routing to lane #{lane}
+      Err(e) => fail("routing: #{e}")
+    }
+    fallback := lane_of("ドキュメント") ?? 0
+    $ echo docs go to lane #{fallback}
+  }
+}
+```
+
+- `Ok` and `Err` take the result's other type from where they stand: `Ok(lane)` here is a `result[int, string]` because the proc returns one.
+- `match` runs the arm of the case the result holds, with its value, or its error, under the arm's name. Each case needs an arm, or a last `_ =>` arm takes the rest; a case left out is a load error.
+- `match` takes an enum value too, one arm per member, as `.low => …`.
+- `??` gives the `Ok` value, or the fallback on `Err`.
+
+Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), [results](reference.md#213-results), [`match`](reference.md#414-match).
 
 ### 5.4 A proc and its run
 
@@ -1983,9 +2014,9 @@ daemon.afkd:8:5: warning: the core.Process_Result that sh returns is never used
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
 
-### 10.3 Calls that return an error
+### 10.3 Calls that return an error or a result
 
-Some calls return an error value instead: the `fs` calls that can fail, the `git` calls but `git.fetch` and `git.worktree`, `daemon.get_capacity`, `time.parse`, `strconv`'s parsers, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls and the `csv` decoders. It is `nil` when the call worked, and an error with a `message` when it did not.
+Some calls return an error value instead: the `fs` writes, such as `fs.make_dir` and `fs.write_file`, and the `git` writes, such as `git.push`. It is `nil` when the call worked, and an error with a `message` when it did not. A call that also gives a value returns a `result`, as section 5 showed for a proc: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `daemon.get_capacity`, `time.parse`, `strconv`'s parsers, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls. Its `Ok` holds the value, and its `Err` the error.
 
 <!-- validate: steps -->
 ```afkd
@@ -1994,26 +2025,28 @@ made := fs.make_dir(dir, parents=true)
 if made != nil {
   fail("cannot make #{made.path}: #{made.message}")
 }
-notes, err := fs.read_file("NOTES — メモ.md")
-if err != nil {
-  notes = "(no notes: #{err.message})"
+notes := "(no notes)"
+match fs.read_file("NOTES — メモ.md") {
+  Ok(text) => notes = text
+  Err(err) => notes = "(no notes: #{err.message})"
 }
 written := fs.write_file("#{dir}/夜間.md", notes)
 if written != nil {
   fail(written.message)
 }
-merged, git_err := git.is_merged("HEAD", into="origin/master")
-if git_err != nil {
-  fail("cannot tell: #{git_err.message}")
-}
-if !merged {
-  $ echo HEAD is not on origin/master yet
+match git.is_merged("HEAD", into="origin/master") {
+  Ok(merged) => {
+    if !merged {
+      $ echo HEAD is not on origin/master yet
+    }
+  }
+  Err(git_err) => fail("cannot tell: #{git_err.message}")
 }
 ```
 
 - `fs.make_dir` and `fs.write_file` return an `fs.Error?`. Test it against `nil`, and once it is not `nil`, read its `message` and `path`.
-- `fs.read_file` returns two values, the text and an `fs.Error?`, and `git.is_merged` its answer and a `git.Error?`. Destructure them, as section 5.3 did a proc's two values. `strconv.parse_int` works the same way.
-- To go on after an error, assign a fallback, as `notes` does when the file is missing.
+- `fs.read_file` returns a `result[string, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `Ok(text)` names the text, `Err(err)` the error. `strconv.parse_int` works the same way.
+- To go on after an error, assign a fallback in the `Err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
 **Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `core:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afkd:
 
@@ -2021,17 +2054,20 @@ if !merged {
 ```afkd
 page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true&limit=50'
 if page.error != nil { fail("catalog: #{page.error.message}") }
-ids, err := json.strings(page.stdout, "items[].id")
-if err != nil { fail("catalog: #{err.message}") }
+ids: list[string] = [ ]
+match json.strings(page.stdout, "items[].id") {
+  Ok(found) => ids = found
+  Err(err) => fail("catalog: #{err.message}")
+}
 for id in ids {
   reply := researcher("Fill catalog row #{id} — 日本語の行も.")
   if reply.error != nil { fail("researcher: #{reply.error.message}") }
 }
 ```
 
-- `"items[].id"` reads the `id` of every item of `items`, in order. A path that reaches nothing gives `[]` and no error, so an answer with no rows sends nothing.
-- `err` is set when the answer cannot be read as asked: text that is not JSON, or an item whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. The single getters, such as `json.string`, give `nil` for a value that is not there.
-- To read each row whole rather than field by field, declare its struct and decode the answer into a list of it: `rows, err := json.decode(page.stdout, list[Row])`. The error's `path` says where the answer falls short of the type, as in `[1].id`.
+- `"items[].id"` reads the `id` of every item of `items`, in order. A path that reaches nothing gives `Ok([ ])`, so an answer with no rows sends nothing.
+- The `Err` arm runs when the answer cannot be read as asked: text that is not JSON, or an item whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. The single getters, such as `json.string`, give `Ok(nil)` for a value that is not there.
+- To read each row whole rather than field by field, declare its struct and decode the answer into a list of it: `match json.decode(page.stdout, list[Row]) { … }`. The error's `path` says where the answer falls short of the type, as in `[1].id`.
 
 Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
 
@@ -2051,20 +2087,20 @@ with env.vars({ GH_TOKEN: token }) {
 
 - `??` gives a fallback for `nil`, so `team` is `everyone` when `owners` has no `docs`.
 - `fail(…)` stands wherever a value does, so `?? fail(…)` turns a missing value into a failure where it is one: without `GH_TOKEN`, the run fails there.
-- `??` reads a missing value, not a failure, so on a call that returns an error it is a load error. Destructure the call instead, as section 10.3 does:
+- On a call that returns a result, `??` gives the `Ok` value, or the fallback on an `Err`: `fs.read_file("NOTES.md") ?? ""`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
 
 ```text
-daemon.afkd:9:14: error: ?? cannot read the error fs.read_file returns
-    notes := fs.read_file("NOTES.md") ?? ""
-             ^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: destructure it and check the error: text, err := fs.read_file(…), then if err != nil { text = "" }
+daemon.afkd:9:17: error: fs.read_file("NOTES.md") gives one result[string, fs.Error], not 2 values
+    notes, err := fs.read_file("NOTES.md")
+                  ^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: match it: match fs.read_file("NOTES.md") { Ok(notes) => …; Err(err) => … }
 ```
 
 Full rules: [optional types and nil](reference.md#26-optional-types-and-nil), [fallback](reference.md#35-fallback), [`fail`](reference.md#49-fail).
 
 ### 10.5 The whole config
 
-The finished nightly build. `fix` now quotes the failing check's output to the fixer, read back with `fs.read_file`. It puts the error's message in its place when no output was kept, and the log's path when the output runs past 20 000 characters, since a whole workspace's log is too big for a prompt.
+The finished nightly build. `fix` now quotes the failing check's output to the fixer, read back with `fs.read_file`. It falls back to a note with `??` when no output was kept, and puts the log's path in its place when the output runs past 20 000 characters, since a whole workspace's log is too big for a prompt.
 
 ```afkd
 import "agent:claude"
@@ -2121,10 +2157,7 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
 
 fix :: proc(check: Check, run: core.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
-  output, err := fs.read_file(log_path)
-  if err != nil {
-    output = "(no output kept: #{err.message})"
-  }
+  output := fs.read_file(log_path) ?? "(no output kept)"
   if len(output) > 20000 {
     output = "(too long to quote: read #{log_path})"
   }
@@ -2384,10 +2417,7 @@ fixer :: claude.agent(
 
 fix :: proc(check: Check, run: core.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
-  output, err := fs.read_file(log_path)
-  if err != nil {
-    output = "(no output kept: #{err.message})"
-  }
+  output := fs.read_file(log_path) ?? "(no output kept)"
   if len(output) > 20000 {
     output = "(too long to quote: read #{log_path})"
   }
@@ -3235,16 +3265,16 @@ main :: proc(args: list[string]) {
 ```
 
 - It can look at the machine it runs on through the `os` package, `import "core:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
-- It can tell whether something changed through the `hash` package, `import "core:hash"`: `hash.sha256(text)` and `hash.sha256_file(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `hash.sha256_file` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns its error beside the checksum: `digest, err := hash.sha256_file("dist/site.tar")`.
-- It reads and writes dates without `date` through the `time` package, `import "core:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `time.weekday(time.now()) >= 6` is the weekend, Monday being 1, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns its error beside it: `t, err := time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z")`.
+- It can tell whether something changed through the `hash` package, `import "core:hash"`: `hash.sha256(text)` and `hash.sha256_file(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `hash.sha256_file` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns a result, the checksum or its error: `digest := hash.sha256_file("dist/site.tar") ?? ""`.
+- It reads and writes dates without `date` through the `time` package, `import "core:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `time.weekday(time.now()) >= 6` is the weekend, Monday being 1, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { Ok(t) => …; Err(err) => … }`.
 
-- It matches text without `grep` or `sed` through the `re` package, `import "core:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns its answer and a `re.Error?`, so `ids, err := re.find_all("PROJ-(\\d+)", log)`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
+- It matches text without `grep` or `sed` through the `re` package, `import "core:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns a result of its answer or an `re.Error`, so `ids := re.find_all("PROJ-(\\d+)", log) ?? [ ]`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
 
 - It adds up and rounds numbers through the `math` package, `import "core:math"`: `math.sum(oere)` totals a list, `math.min` and `math.max` pick its least and greatest item, and `math.round(float(total) / 100.0, places=2)` shows öre as kronor, rounding half away from zero. Money is best kept as whole öre in an `int` and rounded only to show it, since `0.1 + 0.2` is `0.30000000000000004` in a float. `math.floor`, `math.ceil`, `math.abs` and `math.pow` are there too. None returns an error: `math.min` of an empty list, for one, fails the run.
 
-- It reads and writes comma-separated values through the `csv` package, `import "core:csv"`: `prices, err := csv.decode(text, sep=";")` reads a price list into one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an error whose `line` and `column` say where, and its `message` says so too, so `fail(err.message)` is enough.
+- It reads and writes comma-separated values through the `csv` package, `import "core:csv"`: `csv.decode(text, sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `Err` whose error's `line` and `column` say where, and its `message` says so too, so `Err(err) => fail(err.message)` is enough.
 
-- It calls an API without `curl` through the `http` package, `import "core:http"`: `resp, err := http.get(url, headers={ authorization: "Bearer #{token}" })` gives the response, whose `status`, `headers` and `body` it reads, and `json.string(resp.body, "name")` reads a field out of it. `http.post(url, body)` sends a body, as JSON when it is JSON, and `http.request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; `err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network is `off` or `loopback`, nothing is sent and `err` says which sandbox stopped it.
+- It calls an API without `curl` through the `http` package, `import "core:http"`: `http.get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.string(resp.body, "name")` reads a field out of it. `http.post(url, body)` sends a body, as JSON when it is JSON, and `http.request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `Err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network is `off` or `loopback`, nothing is sent and the error says which sandbox stopped it.
 
 - It builds paths through the `path` package, `import "core:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `core:path` cannot have a local called `path`; write `import "core:path" as paths` to keep the name.
 

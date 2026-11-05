@@ -1,0 +1,13 @@
+// case: fail
+// spec: 14.10, 5.4
+// A getter returns one result: where its value is expected it is a mismatch, it does not
+// destructure into a value and an error, and `== nil` cannot compare it; `??` reads its value.
+import "core:json"
+
+first :: proc(text: string) -> string {
+  x: string? = json.string(text, "items[0].id") // error: expected string?, found result[string?, json.Error] // note: local x is declared here (daemon.afkd:8)
+  ids, err := json.strings(text, "items[].id") // error: json.strings(text, "items[].id") gives one result[list[string], json.Error], not 2 values // hint: match it: match json.strings(text, "items[].id") { Ok(ids) => …; Err(err) => … }
+  n := json.int(text, "total") ?? 0
+  if json.bool(text, "done") == nil { return "" } // error: result[bool?, json.Error] values cannot be compared // hint: read a result with match or ??
+  return "#{n ?? 0}"
+}

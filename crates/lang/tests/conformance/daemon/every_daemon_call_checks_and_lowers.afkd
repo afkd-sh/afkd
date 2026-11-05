@@ -23,12 +23,12 @@ upkeep :: service(manual) {
     _ = daemon.stop(self)
     _ = daemon.restart(web, wait=true, timeout=5m)
     _ = daemon.run(web, wait=false)
-    n, e := daemon.get_capacity(heavy)
+    n := daemon.get_capacity(heavy)
     _ = daemon.set_capacity(heavy, 1)
     _ = daemon.reset_capacity(heavy)
     q := daemon.reload()
     _ = daemon.quit()
-    $ echo "#{r == nil} — 再起動: #{q == nil} 容量 #{n} #{e == nil}"
+    $ echo "#{r == nil} — 再起動: #{q == nil} 容量 #{n ?? 0}"
     if q != nil {
       $ echo "#{q.message} #{q.service}"
     }

@@ -1,4 +1,4 @@
-list 4 true
+list 4
    .hidden.md
    a b.md
    b.md
@@ -13,8 +13,7 @@ glob docs — 日本/?.md 1
 glob .git/* 1
    .git/HEAD.md
 glob none/* 0
-glob a** 0
-   a** — ** must be a whole name between separators, as in "docs/**/*.md"
+glob a** — ** must be a whole name between separators, as in "docs/**/*.md"
 copy true true true
    backup — already exists
 move true false true
@@ -26,4 +25,4 @@ symlink true 4 backup
 stat top.md 13 true false false true
 stat docs — 日本 - false true false true
 stat current 6 false false true true
-stat true gone ✓ — no such file
+stat gone ✓ — no such file

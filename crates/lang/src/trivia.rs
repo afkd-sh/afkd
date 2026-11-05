@@ -206,6 +206,14 @@ impl<'t> Tree<'t> {
                 self.expr(value);
             }
             StmtKind::If(stmt) => self.if_stmt(stmt),
+            StmtKind::Match(stmt) => {
+                self.expr(&mut stmt.value);
+                for arm in &mut stmt.arms {
+                    self.node(arm.span, &mut arm.trivia);
+                    self.stmt(&mut arm.body);
+                }
+                self.end(stmt.span, &mut stmt.end);
+            }
             StmtKind::For(stmt) => self.for_stmt(stmt),
             StmtKind::Parallel { max, body } => {
                 if let Some(max) = max {

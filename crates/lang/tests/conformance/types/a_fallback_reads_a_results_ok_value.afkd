@@ -1,0 +1,33 @@
+// case: check
+// spec: 6.4, 5.4
+// `??` on a result gives the `Ok` value, or the right side on `Err`: a value of the
+// result's `T`, a `fail(…)`, or a `T?` that chains on to another `??`, a proc's result and a
+// std call's alike.
+import "core:fs"
+import "core:io"
+import "core:json"
+import "core:strconv"
+
+lane_of :: proc(name: string) -> result[int, string] {
+  if name == "ops" {
+    return Ok(1)
+  }
+  return Err("no lane named #{name} — 日本")
+}
+
+hint_of :: proc(name: string) -> result[string?, string] {
+  return Ok(nil)
+}
+
+main :: proc(args: list[string]) {
+  lane := lane_of("ウェブ") ?? 0
+  io.println("lane #{lane + 1}")
+  sure := lane_of("ops") ?? fail("no ops lane")
+  io.println("ops is lane #{sure}")
+  hint := hint_of("ops") ?? nil ?? "none"
+  io.println(hint)
+  notes: string = fs.read_file("ノート — 日本.md") ?? ""
+  n: int = strconv.parse_int(args[0]) ?? fail("not a number")
+  key: string? = json.string(notes, "key") ?? nil
+  io.println("#{len(notes)} #{n} #{key ?? "no key"}")
+}

@@ -156,6 +156,12 @@ impl Canon {
                     }
                 }
             }
+            StmtKind::Match(stmt) => {
+                Self::expr(&mut stmt.value);
+                for arm in &mut stmt.arms {
+                    self.stmt(&mut arm.body);
+                }
+            }
             StmtKind::For(stmt) => self.for_stmt(stmt),
             StmtKind::Parallel { max, body } => {
                 if let Some(max) = max {

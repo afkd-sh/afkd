@@ -6,8 +6,8 @@ import "core"; import "service:manual"; import "core:strconv"
 
 tally :: service(manual) {
   on_run proc(run: core.Run) {
-    n, _ := strconv.parse_int(" 42\n")
-    f, _ := strconv.parse_number("日本 — 0.5 ✓") // error: std namespace strconv has no member "parse_number" // hint: its members are parse_int and parse_float
+    n := strconv.parse_int(" 42\n") ?? 0
+    f := strconv.parse_number("日本 — 0.5 ✓") ?? fail() // error: std namespace strconv has no member "parse_number" // hint: its members are parse_int and parse_float
     $ echo "#{n} #{f}"
   }
 }

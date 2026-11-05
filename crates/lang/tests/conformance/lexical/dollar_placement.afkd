@@ -8,13 +8,13 @@ import "core"; import "service:manual"
 s :: service(manual) {
   on_run proc(run: core.Run) {
     x := 1
-    // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` // error-next: missing argument cmd of sh
+    // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` // error-next: missing argument cmd of sh
     r := sh($ ls 日本)
-    // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+    // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
     x += $ ls
-    // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+    // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
     x -= $ ls
-    // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+    // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
     a := 1; b := $ ls
     // Inside a `#{…}` the `$` takes the closing `}"` too, so the interpolation never
     // closes; that is the one error.
@@ -25,6 +25,6 @@ s :: service(manual) {
 
 p :: proc() -> (int, core.Process_Result) {
   a := 1
-  // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+  // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
   return a, $ ls
 }

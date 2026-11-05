@@ -1,0 +1,51 @@
+// case: check
+// spec: 5.4, 5.1
+// A result is a parameter, a return, a struct field, a local, a list item and a `T?`. Its
+// error type is any type, a string or a package's error type among them, and `Ok` and
+// `Err` take their other type from a typed local, a return, an argument and a field.
+import "core:fs"; import "core:io"
+
+Lookup :: struct {
+  name: string,
+  lane: result[int, string],
+}
+
+lane_of :: proc(name: string) -> result[int, string] {
+  if name == "ops" {
+    return Ok(1)
+  }
+  return Err("no lane named #{name} — 日本")
+}
+
+listing :: proc(path: string) -> result[string, fs.Error]? {
+  if path == "" {
+    return nil
+  }
+  return Ok("📁 #{path}")
+}
+
+report :: proc(r: result[int, string]) -> string {
+  match r {
+    Ok(lane) => return "lane #{lane}"
+    Err(e) => return e
+  }
+}
+
+main :: proc() {
+  first: result[int, string] = Ok(3)
+  missing: result[int, string] = Err("none")
+  lookup := Lookup{ name: "web", lane: Err("not yet") }
+  lanes: list[result[int, string]] = [ lane_of("ops"), first, missing, lookup.lane ]
+  for r in lanes {
+    io.println(report(r))
+  }
+  io.println(report(Ok(7)))
+  io.println(report(Err("by hand — 手作業")))
+  found := listing("/srv/ノート")
+  if found != nil {
+    match found {
+      Ok(text) => io.println(text)
+      Err(e) => io.println(e.message)
+    }
+  }
+}

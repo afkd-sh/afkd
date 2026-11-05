@@ -1,7 +1,7 @@
 // case: fail
 // spec: 14.2, 15.2
-// Each call takes its paths by position; the reads return a value and an error, so one stands
-// only where two may, and `??` cannot read the error. A misspelt member is the std namespace's
+// Each call takes its paths by position; a read returns a result, which its value cannot
+// stand for, and `??` reads the value. A misspelt member is the std namespace's
 // no-member error, near a member or not. The withables are valid only directly after `with`.
 import "core"; import "service:manual"; import "core:fs"
 
@@ -9,10 +9,10 @@ packer :: service(manual) {
   on_run proc(run: core.Run) {
     a := fs.copy("rapport — 日本.md") // error: missing argument to of fs.copy
     b := fs.symlink("releases/v2") // error: missing argument link of fs.symlink
-    c, _ := fs.glob(3) // error: expected string, found int // note: parameter pattern of fs.glob takes a string // hint: write "3"
-    d := fs.list_dir("docs") // error: fs.list_dir returns 2 values, where one value is expected // hint: destructure them first, one name per value: names, err := fs.list_dir(…)
-    e := fs.glob("docs/**/*.md") ?? [ "README.md" ] // error: ?? cannot read the error fs.glob returns // hint: destructure it and check the error: paths, err := fs.glob(…), then if err != nil { paths = [ "README.md" ] }
-    f, _ := fs.globb("*.md") // error: std namespace fs has no member "globb" // hint: did you mean "glob"?
+    c := fs.glob(3) ?? [ ] // error: expected string, found int // note: parameter pattern of fs.glob takes a string // hint: write "3"
+    d: list[string] = fs.list_dir("docs") // error: expected list[string], found result[list[string], fs.Error] // note: local d is declared here (daemon.afkd:13)
+    e := fs.glob("docs/**/*.md") ?? [ "README.md" ]
+    f := fs.globb("*.md") ?? fail() // error: std namespace fs has no member "globb" // hint: did you mean "glob"?
     g := fs.unzip("site.zip") // error: std namespace fs has no member "unzip" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock
     h := fs.temp_dir // error: fs.temp_dir is a function // hint: call it: fs.temp_dir(…)
     t := fs.temp_dir() // error: a core.Scope is valid only directly after with // hint: enter it: with fs.temp_dir() { … }

@@ -491,6 +491,8 @@ pub enum TypeKind {
     List(Box<Type>),
     /// `map[T]`
     Map(Box<Type>),
+    /// `result[T, E]`: a `T` that worked or an `E` that did not (lang-v2 §5.4).
+    Result(Box<Type>, Box<Type>),
     /// `T?`, a `T` or `nil` (lang-v2 §5.7).
     Optional(Box<Type>),
     /// A named type: a std type such as `core.Run` or `claude.Agent`, a plugin's
@@ -723,6 +725,8 @@ pub enum StmtKind {
     },
     /// `if … { } else …`.
     If(IfStmt),
+    /// `match value { pattern => statement … }` (lang-v2 §7.12).
+    Match(MatchStmt),
     /// `for binds in iter { }`.
     For(ForStmt),
     /// `parallel { }` or `parallel for …`, with an optional `(max=N)`.
@@ -797,6 +801,68 @@ pub enum Else {
     If(Box<IfStmt>),
     /// `else { }`.
     Block(Block),
+}
+
+/// `match value { arms }` (lang-v2 §7.12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchStmt {
+    /// The value matched.
+    pub value: Expr,
+    /// The arms, in order: the first whose pattern takes the value runs.
+    pub arms: Vec<MatchArm>,
+    /// From `match` to the closing `}`.
+    pub span: Span,
+    /// The comments and blank lines before its closing `}`.
+    pub end: Trivia,
+}
+
+/// `pattern => statement`, one arm of a `match`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchArm {
+    /// What the arm takes.
+    pub pattern: Pattern,
+    /// What it runs: one statement, a `{ … }` block for several.
+    pub body: Stmt,
+    /// From the pattern to the end of the statement.
+    pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
+}
+
+/// A match arm's pattern (lang-v2 §7.12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pattern {
+    /// Which pattern.
+    pub kind: PatternKind,
+    /// The pattern's span.
+    pub span: Span,
+}
+
+impl Pattern {
+    /// The name the pattern binds: `v` of `Ok(v)` or `Err(v)`.
+    #[must_use]
+    pub fn binding(&self) -> Option<&Ident> {
+        match &self.kind {
+            PatternKind::Ok(name) | PatternKind::Err(name) => name.as_ref(),
+            PatternKind::Member(_) | PatternKind::Any | PatternKind::Error => None,
+        }
+    }
+}
+
+/// The patterns of a match arm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternKind {
+    /// `Ok(v)`: a result that worked, its value bound to `v`; `None` for `Ok(_)`.
+    Ok(Option<Ident>),
+    /// `Err(e)`: a result that did not, its error bound to `e`; `None` for `Err(_)`.
+    Err(Option<Ident>),
+    /// `.member`: an enum value.
+    Member(Ident),
+    /// `_`: every case no arm above it takes.
+    Any,
+    /// Stands in for an arm that could not be read; the error is already reported, and
+    /// it takes every case, so none is reported missing.
+    Error,
 }
 
 /// `for binds in iter { }`.

@@ -270,6 +270,10 @@ impl<'a> Checker<'a> {
             ast::TypeKind::List(item)
             | ast::TypeKind::Map(item)
             | ast::TypeKind::Optional(item) => self.reply_types(file, item),
+            ast::TypeKind::Result(value, error) => {
+                self.reply_types(file, value);
+                self.reply_types(file, error);
+            }
             ast::TypeKind::Proc(sig) => {
                 let params = sig.params.iter().filter_map(|p| p.ty.as_ref());
                 for ty in params.chain(&sig.rets) {

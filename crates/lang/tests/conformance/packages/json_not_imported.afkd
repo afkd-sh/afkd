@@ -7,8 +7,8 @@ import "core"; import "service:manual"
 catalog :: service(manual) {
   on_run proc(run: core.Run) {
     page := sh("printf '%s' '{\"items\":[{\"id\":\"6ac7…\"}],\"total\":690}'")
-    ids, _ := json.strings(page.stdout, "items[].id") // error: json is not imported in this file // hint: add import "core:json" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-    total, _ := json.int(page.stdout, "total")
+    ids := json.strings(page.stdout, "items[].id") ?? [ ] // error: json is not imported in this file // hint: add import "core:json" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    total := json.int(page.stdout, "total") ?? nil
     $ echo #{len(ids)} #{total ?? 0}
   }
 }

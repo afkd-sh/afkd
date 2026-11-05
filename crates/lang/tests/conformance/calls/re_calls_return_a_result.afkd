@@ -1,0 +1,27 @@
+// case: check
+// spec: 14.14, 5.4
+// Each call returns a result holding its value, a `bool`, a `list[string]` or a `string`, or an
+// `re.Error` read as every package error is, by its `message`. A pattern made at run time, from
+// a constant, a local or an interpolation, is not checked at load: its error is the call's.
+import "core:re"
+
+OPEN :: "("
+
+tidy :: proc(text: string, tag: string) -> (bool, list[string], string) {
+  matched := false
+  match re.match("^(?:feat|fix)\\(", text) {
+    Ok(m) => matched = m
+    Err(err) => fail(err.message)
+  }
+  found: result[list[string], re.Error] = re.find_all(("(?i)proj-(\\d+)"), text)
+  replaced := re.replace("(?m)^\\s+|\\s+$", text, "") ?? ""
+  match re.match(OPEN + "#{tag}", text) {
+    Ok(_) => $ echo matched
+    Err(late) => return false, [ ], late.message
+  }
+  pattern := "(日本"
+  _ = re.find_all(pattern, "日本 ✓")
+  _ = re.replace(OPEN, text, "$1")
+  _ = re.match("#{OPEN}x", text)
+  return matched, found ?? [ ], replaced
+}

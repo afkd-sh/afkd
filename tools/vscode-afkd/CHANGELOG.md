@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- `match` paints as `keyword.control.afkd` where it starts a statement, before the value it
+  matches; fswatch's `match "…"` setting, a `match :=` local and `re.match` keep the ink.
+  `=>` between an arm's pattern and its statement is a `keyword.operator.afkd`, and a `$`
+  after it opens a command line, as one after `:=`, `=` or `return` does.
+- `Ok` and `Err` paint as the prelude's `support.function.afkd`, and `result` before `[` as
+  the primitive types do.
+
 ## 0.4.0
 
 - `agent` is no word of the language any more: a call makes an agent, `claude.agent(…)`, so

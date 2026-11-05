@@ -28,7 +28,7 @@ nightly :: service(daily) {
   at [ "02:00" ]
 
   on_run proc(run: core.Run) {
-    notes, _ := fs.read_file("#{run.scratch_dir}/notes.md")
+    notes := fs.read_file("#{run.scratch_dir}/notes.md") ?? ""
     $ echo #{notes}
   }
 }
@@ -447,7 +447,7 @@ fn time_sleep_is_core_time() {
 /// `ns`.
 fn stopwatch(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "service:manual"{imports}
+        r##"import "core"; import "service:manual"{imports}
 
 later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
   return a < b
@@ -468,11 +468,14 @@ stopwatch :: service(manual) {{
     next := {ns}.add(day, 24h)
     weekday := {ns}.weekday(next)
     stamp := {ns}.format(then, "%y%m%d_%H%M — 日本 ✓")
-    read, err := {ns}.parse(stamp, "%y%m%d_%H%M — 日本 ✓")
-    $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, read)}} #{{weekday}} #{{why(err)}}"
+    read := {ns}.parse(stamp, "%y%m%d_%H%M — 日本 ✓")
+    match read {{
+      Ok(t) => $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}}"
+      Err(err) => $ echo "#{{why(err)}}"
+    }}
   }}
 }}
-"#
+"##
     )
 }
 
@@ -551,9 +554,9 @@ fn tally(imports: &str, ns: &str) -> String {
 
 tally :: service(manual) {{
   on_run proc(run: core.Run) {{
-    n, _ := {ns}.parse_int(" 42\n")
-    f, _ := {ns}.parse_float("日本 — 0.5 ✓")
-    $ echo "#{{n}} #{{f}}"
+    n := {ns}.parse_int(" 42\n")
+    f := {ns}.parse_float("日本 — 0.5 ✓")
+    $ echo "#{{n ?? 0}} #{{f ?? 0.0}}"
   }}
 }}
 "##
@@ -572,14 +575,6 @@ fn std_lets(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> 
         .iter()
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Let {
-                value:
-                    Expr::Call {
-                        callee: Callee::Std { ns, name },
-                        ..
-                    },
-                ..
-            }
-            | StmtKind::LetMany {
                 value:
                     Expr::Call {
                         callee: Callee::Std { ns, name },
@@ -629,10 +624,10 @@ fn catalog(imports: &str, ns: &str) -> String {
 catalog :: service(manual) {{
   on_run proc(run: core.Run) {{
     page := sh("printf '%s' '{{\"items\":[{{\"id\":\"6ac7…\"}}],\"total\":690}}'")
-    ids, _ := {ns}.strings(page.stdout, "items[].id")
-    total, _ := {ns}.int(page.stdout, "total")
-    key, _ := {ns}.string(page.stdout, "items[0].key")
-    $ echo "#{{len(ids)}} #{{total ?? 0}} #{{key ?? "日本 — ✓"}}"
+    ids := {ns}.strings(page.stdout, "items[].id")
+    total := {ns}.int(page.stdout, "total")
+    key := {ns}.string(page.stdout, "items[0].key")
+    $ echo "#{{len(ids ?? [ ])}} #{{total ?? nil ?? 0}} #{{key ?? nil ?? "日本 — ✓"}}"
   }}
 }}
 "##
@@ -756,9 +751,11 @@ fingerprint :: service(manual) {{
   on_run proc(run: core.Run) {{
     diff := $ git diff origin/master
     key := {ns}.sha256(diff.stdout)
-    archive, err := {ns}.sha256_file("dist/site — 日本.tar")
-    if err != nil {{ fail("cannot hash #{{err.path}}: #{{err.message}}") }}
-    $ echo #{{key}} #{{archive}}
+    archive := {ns}.sha256_file("dist/site — 日本.tar")
+    match archive {{
+      Ok(digest) => $ echo #{{key}} #{{digest}}
+      Err(err) => fail("cannot hash #{{err.path}}: #{{err.message}}")
+    }}
   }}
 }}
 "#
@@ -795,11 +792,10 @@ fn subjects(imports: &str, ns: &str) -> String {
 subjects :: service(manual) {{
   on_run proc(run: core.Run) {{
     log := $ git log --format=%s
-    breaking, err := {ns}.match("(?m)^\\w+!:", log.stdout)
-    if err != nil {{ fail(err.message) }}
-    ids, _ := {ns}.find_all("(?i)proj-(\\d+)", log.stdout)
-    tidy, _ := {ns}.replace("(?m)^(\\w+)\\(([^)]*)\\):", log.stdout, "[$2] $1:")
-    $ echo #{{breaking}} #{{len(ids)}} #{{tidy}} — 日本 ✓
+    breaking := {ns}.match("(?m)^\\w+!:", log.stdout)
+    ids := {ns}.find_all("(?i)proj-(\\d+)", log.stdout)
+    tidy := {ns}.replace("(?m)^(\\w+)\\(([^)]*)\\):", log.stdout, "[$2] $1:")
+    $ echo #{{breaking ?? false}} #{{len(ids ?? [ ])}} #{{tidy ?? ""}} — 日本 ✓
   }}
 }}
 "#
@@ -902,10 +898,10 @@ fn price_list(imports: &str, ns: &str) -> String {
 
 prices :: service(manual) {{
   on_run proc(run: core.Run) {{
-    maps, _ := {ns}.decode("vara;öre\nkaffe — 日本;1250\n", sep=";")
-    rows, _ := {ns}.decode_rows("\"a, b\",✓\n")
-    report := {ns}.encode(rows, sep="\t")
-    $ echo #{{len(maps)}} #{{report}}
+    maps := {ns}.decode("vara;öre\nkaffe — 日本;1250\n", sep=";")
+    rows := {ns}.decode_rows("\"a, b\",✓\n")
+    report := {ns}.encode(rows ?? [ ], sep="\t")
+    $ echo #{{len(maps ?? [ ])}} #{{report}}
   }}
 }}
 "#
@@ -942,12 +938,20 @@ fn api_caller(imports: &str, ns: &str) -> String {
 
 pinger :: service(manual) {{
   on_run proc(run: core.Run) {{
-    resp, err := {ns}.get("https://api.example.com/v1/日本", headers={{ accept: "✓" }})
-    sent, _ := {ns}.post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
-    gone, _ := {ns}.request("delete", "https://api.example.com/v1/1", body="")
-    t: {ns}.Response = resp
-    e: {ns}.Error? = err
-    $ echo #{{t.status}} #{{sent.body}} #{{gone.headers["etag"] ?? ""}} #{{e == nil}}
+    resp := {ns}.get("https://api.example.com/v1/日本", headers={{ accept: "✓" }})
+    sent := {ns}.post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
+    gone := {ns}.request("delete", "https://api.example.com/v1/1", body="")
+    match resp {{
+      Ok(got) => {{
+        t: {ns}.Response = got
+        $ echo #{{t.status}}
+      }}
+      Err(err) => {{
+        e: {ns}.Error = err
+        $ echo #{{e.message}}
+      }}
+    }}
+    $ echo #{{(sent ?? fail()).body}} #{{(gone ?? fail()).headers["etag"] ?? ""}}
   }}
 }}
 "#

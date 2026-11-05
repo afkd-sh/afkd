@@ -375,11 +375,12 @@ or a session key on it, is a load error whose hint declares it with `::`.
 
 **Calls.** `reviewer(prompt)` runs the agent once with a `string` prompt, its first argument;
 a prompt over several lines is a backtick string inside the parentheses, the `)` on the
-line after its closing backtick, and `fs.read_file("p.md")` reads a prompt file, with its
-error, at run time. `reviewer <- prompt` is a load error, `` unexpected `<-` ``, whose hint
-writes the call. A call never fails the run by itself (reference §4.13): check its reply's
-`.error` against `nil`, or drop it with `_ =`. A call may pass `timeout`, `model` and
-`effort` for itself: `reviewer(prompt, model="opus")`. Its value is the kind's reply:
+line after its closing backtick, and `fs.read_file("p.md")` reads a prompt file at run
+time, as a result read with `??` or `match`. `reviewer <- prompt` is a load error,
+`` unexpected `<-` ``, whose hint writes the call. A call never fails the run by itself
+(reference §4.13): check its reply's `.error` against `nil`, or drop it with `_ =`. A call
+may pass `timeout`, `model` and `effort` for itself: `reviewer(prompt, model="opus")`. Its
+value is the kind's reply:
 `value` (the final message as a `string?`, `nil` when the call failed),
 `duration` and `error` (`nil` when the agent finished, else a `claude.Error` or
 `codex.Error` with its `message`) for every kind, plus

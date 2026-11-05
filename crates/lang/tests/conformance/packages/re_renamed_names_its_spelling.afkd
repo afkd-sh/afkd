@@ -7,7 +7,7 @@ import "core"; import "service:manual"; import "core:re" as regex
 scanner :: service(manual) {
   on_run proc(run: core.Run) {
     f, _ := find_all("\\d+", "1 2") // error: unknown name "find_all" // hint: did you mean "regex.find_all()"?
-    m, _ := re.match("^fix", "fix: 日本") // error: unknown name "re" // hint: this file imports "core:re" as regex: write regex.match
+    m := re.match("^fix", "fix: 日本") ?? false // error: unknown name "re" // hint: this file imports "core:re" as regex: write regex.match
     $ echo #{len(f)} #{m}
   }
 }

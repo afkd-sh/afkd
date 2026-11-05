@@ -28,8 +28,8 @@ site :: service(manual) {
     maybe: Level? = nil
     io.println("#{json.encode(maybe)} #{json.encode(Level.high)} #{json.encode("line\nnext")}")
     io.println(json.encode([ [ ] , [ 1 ] ], indent=true))
-    back, err := json.decode(json.encode(row), Row)
-    pretty, _ := json.decode(json.encode(row, indent=true), Row)
-    io.println("#{back == row} #{pretty == row} #{err == nil}")
+    back := json.decode(json.encode(row), Row) ?? leaf
+    pretty := json.decode(json.encode(row, indent=true), Row) ?? leaf
+    io.println("#{back == row} #{pretty == row}")
   }
 }

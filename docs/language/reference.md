@@ -36,9 +36,9 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 **Part 1: the core language**
 
 1. [Lexical structure](#1-lexical-structure): [source files](#11-source-files), [comments](#12-comments), [statements and separators](#13-statements-and-separators), [identifiers](#14-identifiers), [naming conventions](#15-naming-conventions), [reserved words](#16-reserved-words), [literals](#17-literals), [strings](#18-strings)
-2. [Types](#2-types): [the types](#21-the-types), [primitive types](#22-primitive-types), [lists and maps](#23-lists-and-maps), [enums](#24-enums), [structs](#25-structs), [optional types and nil](#26-optional-types-and-nil), [proc types](#27-proc-types), [core and agent types](#28-core-and-agent-types), [error types](#29-error-types), [plugin handle types](#210-plugin-handle-types), [inference and annotation](#211-inference-and-annotation), [value semantics](#212-value-semantics)
+2. [Types](#2-types): [the types](#21-the-types), [primitive types](#22-primitive-types), [lists and maps](#23-lists-and-maps), [enums](#24-enums), [structs](#25-structs), [optional types and nil](#26-optional-types-and-nil), [proc types](#27-proc-types), [core and agent types](#28-core-and-agent-types), [error types](#29-error-types), [plugin handle types](#210-plugin-handle-types), [inference and annotation](#211-inference-and-annotation), [value semantics](#212-value-semantics), [results](#213-results)
 3. [Expressions](#3-expressions): [precedence](#31-precedence), [arithmetic and joining](#32-arithmetic-and-joining), [comparison](#33-comparison), [conditions and logical operators](#34-conditions-and-logical-operators), [fallback](#35-fallback), [field access and indexing](#36-field-access-and-indexing), [calls](#37-calls)
-4. [Statements](#4-statements): [blocks](#41-blocks), [expression statements](#42-expression-statements), [locals](#43-locals), [assignment](#44-assignment), [`if`](#45-if), [`for`](#46-for), [`break`](#47-break), [`return`](#48-return), [`fail`](#49-fail), [shell lines](#410-shell-lines), [`parallel`](#411-parallel), [`with`](#412-with), [failure rules](#413-failure-rules)
+4. [Statements](#4-statements): [blocks](#41-blocks), [expression statements](#42-expression-statements), [locals](#43-locals), [assignment](#44-assignment), [`if`](#45-if), [`for`](#46-for), [`break`](#47-break), [`return`](#48-return), [`fail`](#49-fail), [shell lines](#410-shell-lines), [`parallel`](#411-parallel), [`with`](#412-with), [failure rules](#413-failure-rules), [`match`](#414-match)
 
 **Part 2: declarations and definitions**
 
@@ -202,7 +202,7 @@ owners := { blog: "ada", "web-ui": "グレース" }
 for name, _ in owners {
   $ echo #{name}
 }
-notes, _ := fs.read_file("notes/今日.md")
+notes := fs.read_file("notes/今日.md") ?? ""
 _ = $ ./notify.sh #{notes}
 ```
 
@@ -257,11 +257,11 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 | Group | Words |
 | --- | --- |
-| Keywords | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
+| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
 | Definition kinds | `sandbox` `queue` `service` |
-| Prelude | `sh` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
+| Prelude | `sh` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `Ok` `Err` |
 
-`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12).
+`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `Ok` and `Err` build a result (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
@@ -460,6 +460,7 @@ The language is statically typed: every expression's type is known at load, befo
 | `duration` | lengths of time | `500ms`, `1h30m`, `7d` | §2.2 |
 | `list[T]` | ordered items of one type | `[ "blog", "docs" ]` | §2.3 |
 | `map[T]` | string keys to values of one type | `{ blog: "/srv/blog" }` | §2.3 |
+| `result[T, E]` | a `T` that worked or an `E` that did not | `Ok(3)`, `Err("no lane")` | §2.13 |
 | enum types | a member of a declared set | `Target.staging`, `.staging` | §2.4 |
 | struct types | declared records | `Repo{ path: "/srv/afkd" }` | §2.5 |
 | `T?` | a `T` or `nil` | `string?`, `nil` | §2.6 |
@@ -474,13 +475,14 @@ The language is statically typed: every expression's type is known at load, befo
 type           = base [ '?' ]
 base           = 'int' | 'float' | 'bool' | 'string' | 'duration'
                | 'list' '[' type ']' | 'map' '[' type ']'
+               | 'result' '[' type ',' type ']'     (§2.13)
                | qualified_name [ '[' type ']' ]     (§2.8)
                | proc_type                          (§2.7)
                | '(' type ')'
 qualified_name = identifier [ '.' identifier ]
 ```
 
-- Only the primitives, `list` and `map` are global. Every other type lives in a namespace: the runtime's in `core`, an agent kind's in its `agent` package (`claude.Reply`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums and schemas in the package that declares them, read from another package as `shared.Repo`.
+- Only the primitives, `list`, `map` and `result` are global. Every other type lives in a namespace: the runtime's in `core`, an agent kind's in its `agent` package (`claude.Reply`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums and schemas in the package that declares them, read from another package as `shared.Repo`.
 - A std type is written under the name the file imports its package as, so a file that writes `core.Run` imports `"core"`.
 - There is no subtyping between any two types, and nothing converts implicitly.
 - A claude or codex agent, session or reply type names its reply's type in brackets, `claude.Agent[list[Bad_File]]` (§2.8), as a list names its item's. A `?` inside the brackets is the reply type's, `claude.Agent[Report?]`, and one after them makes the agent optional, `claude.Agent[list[Bad_File]]?`.
@@ -696,7 +698,7 @@ nightly_branch :: proc() -> Repo {
 - **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`. `env.get(name)` is a `string?`: an unset variable is `nil`, and an empty one is `""`.
 - **Reads that are not.** A key path of literal keys off a constant, `SITES["blog"]["dir"]`, is a plain `T`: its keys are checked at load, so a missing one is a load error. Parentheses do not change that. A computed key, a key held in a name, and a read off a local, a parameter or a literal are `T?`.
 - **Comparing.** A `T?` compares with `nil`, with a `T` and with another `T?`. `x == nil` with a plain `T` is an error, and so is `nil == nil`.
-- **`nil` is absence only.** A `T?` says a value is not there, never that something failed. A failure is an error value (§2.9).
+- **`nil` is absence only.** A `T?` says a value is not there, never that something failed. A failure is an error value (§2.9), or the `Err` of a result (§2.13).
 
 <!-- validate: decl -->
 ```afkd
@@ -894,27 +896,27 @@ spent :: proc(ran: Ran) -> float {
 
 ### 2.9 Error types
 
-A call that can fail returns its failure as a value: its package's error type, `E?`, last, after its value if it has one. It is `nil` when the call worked. A call that runs a program returns a `core.Process_Result` instead, whose exit status is data, and an agent call returns a reply (§2.8). Each carries its failure as its `error`, an `E?` of its own domain, and so does a tracker hook's `core.Outcome`.
+A call that can fail returns its failure as a value. One that has nothing else to give returns its package's error type, `E?`, which is `nil` when the call worked. One that gives a value returns a `result[T, E]` (§2.13): `Ok` of the value, or `Err` of its package's error. A call that runs a program returns a `core.Process_Result` instead, whose exit status is data, and an agent call returns a reply (§2.8). Each carries its failure as its `error`, an `E?` of its own domain, and so does a tracker hook's `core.Outcome`.
 
 | Type | Fields | Returned by |
 | --- | --- | --- |
-| `fs.Error` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink`, and `fs.read_file`, `fs.list_dir`, `fs.glob` and `fs.stat` beside their value |
-| `git.Error` | `message` | the `git` reads, beside their value, and the `git` writes alone |
-| `daemon.Error` | `message`, `service` | every `daemon.*` call |
-| `time.Error` | `message` | `time.parse`, beside its time |
-| `strconv.Error` | `message` | `strconv.parse_int` and `strconv.parse_float`, beside the number |
-| `json.Error` | `message`, `path` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode`, beside the value |
-| `hash.Error` | `message`, `path` | `hash.sha256_file`, beside its digest |
-| `re.Error` | `message` | `re.match`, `re.find_all` and `re.replace`, beside their answer |
-| `csv.Error` | `message`, `line`, `column` | `csv.decode` and `csv.decode_rows`, beside their rows |
-| `http.Error` | `message` | `http.get`, `http.post` and `http.request`, beside their response |
+| `fs.Error` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink`, and the `Err` of `fs.read_file`, `fs.list_dir`, `fs.glob` and `fs.stat` |
+| `git.Error` | `message` | the `Err` of the `git` reads, and the `git` writes alone |
+| `daemon.Error` | `message`, `service` | every `daemon.*` call, `daemon.get_capacity` in its `Err` |
+| `time.Error` | `message` | the `Err` of `time.parse` |
+| `strconv.Error` | `message` | the `Err` of `strconv.parse_int` and `strconv.parse_float` |
+| `json.Error` | `message`, `path` | the `Err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
+| `hash.Error` | `message`, `path` | the `Err` of `hash.sha256_file` |
+| `re.Error` | `message` | the `Err` of `re.match`, `re.find_all` and `re.replace` |
+| `csv.Error` | `message`, `line`, `column` | the `Err` of `csv.decode` and `csv.decode_rows` |
+| `http.Error` | `message` | the `Err` of `http.get`, `http.post` and `http.request` |
 | `<leaf>.Error` | `message` | every action of a plugin, such as `kanban.Error`; and the `error` of a reply from the plugin's worker kinds |
 | `core.Process_Error` | `message`, `code` | the `error` of a `core.Process_Result` |
 | `core.Error` | `message` | the `error` of a `core.Outcome` |
 | `claude.Error`, `codex.Error` | `message` | the `error` of a `claude.Reply`, a `codex.Reply` |
 
 - `message` is why the call failed, in words. `path` is the path as the call was given it: a file's for `fs` and `hash`, the JSON path for `json`. `service` names the service a `daemon` call named, and is `""` for a call that names none. `code` is the program's exit status, as the result's is. `line` and `column` are ints from 1, where the text a `csv` decoder read stops being CSV (§14.16). Every other field is a `string`.
-- An error is tested against `nil`, which narrows it (§2.6), and so does a result's, a reply's or an outcome's `error` read off a local. It has no `ok` and no `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
+- An `E?` is tested against `nil`, which narrows it (§2.6), and so does a process result's, a reply's or an outcome's `error` read off a local. An `Err`'s error is read with `match` (§4.14). An error has no `ok` and no `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
 - An error type is an ordinary type, as §2.8's are: a parameter, a return value, a field, a `T?`.
 - When a failure ends the run, and when it does not, is §4.13.
 
@@ -922,24 +924,22 @@ A call that can fail returns its failure as a value: its package's error type, `
 ```afkd
 err := fs.make_dir("cache/日本", parents=true)
 if err != nil { fail("cannot make #{err.path}: #{err.message}") }
-text, read_err := fs.read_file("notes/今日.md")
-if read_err != nil {
-  text = "0"
+text := fs.read_file("notes/今日.md") ?? "0"
+match strconv.parse_int(text) {
+  Ok(n) => $ echo #{n}
+  Err(parse_err) => $ echo "not a number: #{parse_err.message}"
 }
-n, parse_err := strconv.parse_int(text)
-if parse_err != nil { n = 0 }
-$ echo #{n}
 ```
 
 **Errors**
 
 - `fs.Error? has no field "ok"`. Hint, for a local `err`: `a call that can fail returns its error, nil when it worked: test err == nil, and read err.message once err != nil`. For a field read straight off the call it adds the local: `a call that can fail returns its error, nil when it worked: copy it into a local, err := fs.make_dir("cache"), then test err == nil, and read err.message once err != nil`.
 - `fs.Error has no field "<field>"`. Hint: `its fields are message and path`.
-- `fs.Error? values cannot be compared`. Hint: `an error compares only with nil: err != nil`.
+- `fs.Error? values cannot be compared`. Hint: `an error compares only with nil: err != nil`. For an `fs.Error` that is not optional, as an `Err` binds it: `fs.Error values cannot be compared`, hint `an error never compares: compare its fields, as in e.message`.
 - `a condition is a bool, found kanban.Error?`. Hint: `compare it with nil: moved != nil`.
 - `cannot interpolate an fs.Error`. Hint: `interpolate one of its fields: #{err.<field>}`. Before the check it is `cannot interpolate an fs.Error?`, hint `err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }`.
 - `unknown type "fs.Eror"`. Hint: `did you mean "fs.Error"?`.
-- `unknown type "afkd.Result"`. Hint: `a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, time.Error, strconv.Error, json.Error, hash.Error, re.Error, csv.Error, http.Error, or <plugin>.Error for a plugin's actions`.
+- `unknown type "afkd.Result"`. Hint: `write result[T, E], as in result[string, fs.Error]`.
 
 ### 2.10 Plugin handle types
 
@@ -1040,6 +1040,57 @@ The `$` line prints `2 3 1`.
 
 - `cannot assign to this expression`, for a write into a value no name holds. Hint: ``assign to a local, or into its fields, keys and indexes: `s.field = v`, `m["k"] = v`, `xs[i] = v` ``.
 - `cannot assign to constant "<name>"`. Hint: `constants are immutable; copy it into a local with :=`.
+
+### 2.13 Results
+
+```text
+result_type = 'result' '[' type ',' type ']'
+result      = 'Ok' '(' expr ')' | 'Err' '(' expr ')'
+```
+
+A `result[T, E]` holds either a `T`, built by `Ok(value)`, or an `E`, built by `Err(error)`. `E` may be any type: a `string`, a package's error type such as `fs.Error`, a struct.
+
+- A result is a type as `list[T]` is: a parameter, a return value, a struct field, a local, a list or map item and a `T?` may each be one.
+- `Ok(…)` and `Err(…)` take their other type from where they stand: a typed local, a `return`, a parameter, a field, a list item whose type is known. With nothing to say it, `x := Ok(3)` is an error whose hint types the local.
+- A result is read with `match` (§4.14), which runs the arm of the case it holds, or with `??` (§3.5), which gives the `Ok` value or the fallback on `Err`.
+- A result has no fields, never compares, not even with `nil`, does not interpolate, and is not a condition.
+- `result` is a type word, as `list` is, and not reserved, so a local may be named `result`.
+
+<!-- validate: decl -->
+```afkd
+Lookup :: struct {
+  name: string,
+  lane: result[int, string],
+}
+
+lane_of :: proc(name: string) -> result[int, string] {
+  if name == "ops" {
+    return Ok(1)
+  }
+  return Err("no lane named #{name}")
+}
+
+route :: proc(name: string) {
+  match lane_of(name) {
+    Ok(lane) => io.println("#{name} runs on lane #{lane}")
+    Err(e) => io.println("✗ #{e} — 日本")
+  }
+  fallback := lane_of(name) ?? 0
+  pending := Lookup{ name: name, lane: Err("not looked up yet") }
+  io.println("#{fallback} #{pending.name}")
+}
+```
+
+**Errors**
+
+- `<call> does not say its error type`, as in `Ok(3) does not say its error type`, and `<call> does not say its value type` for an `Err(…)`. Hint, at a `:=`: `type the local: x: result[int, E] = Ok(3), with E its error's type`, or `type the local: x: result[T, string] = Err("bad"), with T its value's type`; elsewhere: `write it where its result type is known: a return, an argument or a typed local`.
+- `expected <type>, found Ok(…)`, and `Err(…)`, where another type is expected. Hint: `Ok(…) and Err(…) build a result, which only a result[T, E] place holds`.
+- `Ok takes one value`, and `Err takes one value`. Hint: `write Ok(value)`, or `write Err(error)`.
+- `<type> has no field "value"`, as in `result[int, string] has no field "value"`. Hint: `read the value with ?? or match: r ?? …, or match r { Ok(v) => …; Err(e) => … }`, with the result as written. Any other field: `read the error with match: match r { Ok(v) => …; Err(e) => … }`.
+- `<type> values cannot be compared`, for `==`, `!=` and a comparison with `nil`. Hint: `read a result with match or ??`.
+- `cannot interpolate <type>`, as in `cannot interpolate a result[int, string]`. Hint: `match it first, then interpolate the value`.
+- `a condition is a bool, found <type>`. Hint: `read it with match, or give a fallback: r ?? …`.
+- Warning: `the <type> that <callee> returns is never used`, for a call that returns a result on its own. Hint: `match it, as in match lane_of(…) { Ok(v) => …; Err(e) => … }, or drop it with _ = lane_of(…)`, the arm's `…` written `fail(e.message)` when `E` is an error type.
 
 ## 3. Expressions
 
@@ -1174,13 +1225,15 @@ if name != "" && len(notes) > 0 || sh("test -f RELEASE.md").error == nil {
 
 ### 3.5 Fallback
 
-`left ?? right` is `left`, or `right` when `left` is `nil`.
+`left ?? right` is `left`, or `right` when `left` is `nil`. On a `result[T, E]` (§2.13) it is the `Ok` value, or `right` on `Err`.
 
-- The left side is a `T?`: a `T?` local, parameter, field or call, a map read, or `env.get(name)`. A side that is never `nil`, such as `false` or a constant read `SITES["blog"]`, is an error: `??` is not a falsy check, and an empty string is kept.
+- The left side is a `T?` or a result: a `T?` local, parameter, field or call, a map read, or `env.get(name)`. A side that is never `nil`, such as `false` or a constant read `SITES["blog"]`, is an error: `??` is not a falsy check, and an empty string is kept.
 - The right side is a `T`, and so is the result. A right side that is a `T?` makes the result a `T?`, which is how `a ?? b ?? c` chains.
-- `x ?? nil` is an error, since it says nothing.
+- `x ?? nil` is an error, since it says nothing. On a result whose `T` is a `T?` itself, such as `json.string(text, path)`'s `result[string?, json.Error]`, `?? nil` gives that `string?`, `nil` on `Err` as where the path reaches nothing.
 - The right side may be `fail(…)` (§4.9): `branch := state["branch"] ?? fail("no branch")` is a plain `string`, and the `fail` runs only when the left side is `nil`.
-- `??` reads absence, never a failure. On a call that hands its failure back as a value, such as `strconv.parse_int(s)` or `fs.read_file(p)`, it is an error (§4.13).
+- On a result, the right side is a `T`, or a `fail(…)`: `lane := lane_of(name) ?? 0` is an `int`.
+- A `result[T, E]?` is a `T?` like any other: `??` gives the right side on `nil` alone, and keeps an `Ok` or an `Err` whole. So `lane_of(name) ?? Err("no lane")`, with `lane_of` returning a `result[int, string]?`, is a `result[int, string]`, for a `match` or a second `??` to read, and a map read of a `map[result[int, string]]` is the same.
+- On a std call that can fail, such as `strconv.parse_int(s)` or `fs.read_file(p)`, `??` reads its result: `fs.read_file(p) ?? ""` is the text, or `""` when the file cannot be read (§4.13).
 
 <!-- validate: steps -->
 ```afkd
@@ -1191,7 +1244,8 @@ alias: string? = nil
 label := alias ?? env.get("USER") ?? "unnamed — 名無し"
 state := { branch: "feat/café" }
 branch := state["branch"] ?? fail("no branch in the state")
-$ echo #{hook} #{port} #{label} #{branch}
+retries := strconv.parse_int(env.get("RETRIES") ?? "") ?? 3
+$ echo #{hook} #{port} #{label} #{branch} #{retries}
 ```
 
 **Errors**
@@ -1199,7 +1253,6 @@ $ echo #{hook} #{port} #{label} #{branch}
 - `the left side of ?? is never nil`. Hint: `?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)`.
 - `expected string, found nil`, for `x ?? nil`. Hint: `only a string? holds nil; a string never does`.
 - `expected string, found int`, for a fallback of another type. Hint: `write "1"`.
-- `?? cannot read the error strconv.parse_int returns`. Hint: `destructure it and check the error: n, err := strconv.parse_int(…), then if err != nil { n = 0 }`.
 
 ### 3.6 Field access and indexing
 
@@ -1261,7 +1314,7 @@ arg  = [ identifier '=' ] ( expr | type )
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
 - A call is an expression. A call that returns nothing stands only as a statement.
-- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. The std calls that return a value and their package's error, `fs.read_file`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `daemon.get_capacity`, `time.parse`, `strconv.parse_int`, `strconv.parse_float`, the `json` getters and `json.decode`, `hash.sha256_file`, the `re` calls `re.match`, `re.find_all` and `re.replace`, the `csv` decoders `csv.decode` and `csv.decode_rows`, and the `http` calls `http.get`, `http.post` and `http.request`, are such calls.
+- A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. A std call that can fail and gives a value returns one `result[T, E]` (§2.13, §4.13), never two values.
 - A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose value is never used is a warning (§4.2).
 
 <!-- validate: decl -->
@@ -1298,7 +1351,7 @@ nightly :: proc() {
 - `<callee> takes 1 positional argument`. Hint: `remove the extra argument`.
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, agents, sessions, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
-- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`, and for the std calls `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`, `sha, err := git.rev_parse(…)`, `branch, err := git.current_branch(…)`, `clean, err := git.is_clean(…)`, `files, err := git.changed_files(…)`, `capacity, err := daemon.get_capacity(…)`, `t, err := time.parse(…)`, `n, err := strconv.parse_int(…)`, `value, err := json.string(…)`, `items, err := json.strings(…)`, `value, err := json.decode(…)`, `digest, err := hash.sha256_file(…)`, `matched, err := re.match(…)`, `rows, err := csv.decode(…)` or `resp, err := http.get(…)`.
+- `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`.
 - `json.decode's second argument is a type, as in json.decode(text, list[Row])`, for a value there, the callee written as the file calls it, `j.decode` under `import "core:json" as j`. It stands beside the value's own error where it has one, such as `prelude function "len" is not a value`. Hint: `write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?`.
 - `a type is not a value`, for a type where a value goes, as in `len(list[int]?)`. Hint: `only json.decode takes a type, as its second argument: json.decode(text, list[Row])`, and for a `T?` ``?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes``.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
@@ -1351,7 +1404,7 @@ expr_stmt = call
 ```
 
 - An expression standing alone as a statement is a call. Anything else, such as `x + 1` or a string, is an error.
-- A call standing alone never uses its value, so it is a warning, whatever the value is, unless the call returns nothing. The hint suits the value's type: a result or a reply says to check its `error` against `nil`, an error says to check it against `nil`, a multi-value call writes the destructuring, and any other value says to use it. Every hint offers `_ = …`, which drops the value on purpose and silences the warning.
+- A call standing alone never uses its value, so it is a warning, whatever the value is, unless the call returns nothing. The hint suits the value's type: a process result or a reply says to check its `error` against `nil`, an error says to check it against `nil`, a `result[T, E]` writes the `match` (§2.13), a multi-value call writes the destructuring, and any other value says to use it. Every hint offers `_ = …`, which drops the value on purpose and silences the warning.
 - A call that returns nothing, such as `delete_key` or a proc with no `-> T`, never warns. A withable alone is §4.12's error instead.
 
 <!-- validate: steps -->
@@ -1377,7 +1430,8 @@ daemon.afkd:9:5: warning: the claude.Reply that reviewer(…) returns is never u
 
 - `an expression statement must be a call`. Hint: `assign it to a local with :=, or remove it`.
 - Warning: `the <type> that <callee> returns is never used`, the callee of an agent call written `critic(…)`. Hint: `check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)` for a result or reply, `check it, as in err := fs.make_dir(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.make_dir(…)` for an error, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
-- Warning: `the 2 values that git.is_merged returns are never used`. Hint: `use them: merged, err := git.is_merged(…), or drop them with _ = git.is_merged(…)`.
+- Warning: `the result[bool, git.Error] that git.is_merged returns is never used`. Hint: `match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)`.
+- Warning: `the 2 values that split returns are never used`. Hint: `use them: a, b := split(…), or drop them with _ = split(…)`.
 
 ### 4.3 Locals
 
@@ -1393,16 +1447,15 @@ value  = expr | shell_value                                (§4.10)
 - `name: T` with no value is an error: a local needs a value. Only a plain name takes a type, so there is no typed destructuring.
 - Inside braces, `name :` on a line that reaches an `=` outside brackets is a typed local, so the braces are a block: `if ok { r: claude.Reply = critic(task) }`.
 - A local's name is new in its proc or slot: not declared earlier in the same block or an enclosing one, not a parameter, a loop variable, a declaration in scope or a top-level name of the package, and not a name the file imports.
-- `a, b := f()` takes a multi-value call apart, one new local per value, in order. There are exactly as many names as values. `_` drops its value and declares nothing, and a destructuring of only `_` is an error: write `_ = f()`.
+- `a, b := f()` takes a multi-value call apart, one new local per value, in order. There are exactly as many names as values. `_` drops its value and declares nothing, and a destructuring of only `_` is an error: write `_ = f()`. A call that returns a `result[T, E]` gives one value, which a `match` takes apart (§4.14), never a destructuring.
 
 <!-- validate: steps -->
 ```afkd
 verdict := "pending — 保留"
 attempts: int = 0
 reply: claude.Reply = critic("Is the plan sound? Answer yes or no.")
-plan, err := fs.read_file("#{run.scratch_dir}/plan.md")
-readme, _ := fs.read_file("README.md")
-if err != nil { fail(err.message) }
+plan := fs.read_file("#{run.scratch_dir}/plan.md") ?? fail("no plan to review")
+readme := fs.read_file("README.md") ?? ""
 $ echo #{verdict} #{attempts} #{reply.error == nil} #{len(plan)} #{len(readme)}
 ```
 
@@ -1411,6 +1464,7 @@ $ echo #{verdict} #{attempts} #{reply.error == nil} #{len(plan)} #{len(readme)}
 - `"<name>" is already declared in this block`, with a note at the first. Hint: ``use `=` to reassign``.
 - `"<name>" is already declared`, for a name an enclosing block, a parameter, a loop or the package already holds, with a note saying which. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
 - `<n> names, but <call> gives <m> values`. Hint: `give one name per value; _ drops one`.
+- `<call> gives one <type>, not <n> values`, for a destructuring of a call that returns a result, as in `fs.read_file(p) gives one result[string, fs.Error], not 2 values`, at the call; `a, b = …` too. Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`, with the destructuring's own names, `_` kept as `_`. An assignment's targets are declared already, so for `text, err = …` the arms bind `v` and `e` and assign them: `Ok(v) => text = v; Err(e) => err = e`.
 - `` `:=` declares a plain name ``, for `m.k := v` or `m.k, b := …`. Hint: ``assign into a field or index with `=` ``.
 - `a destructuring of only _ keeps nothing` (§1.4).
 - `` expected `=` and the local's value, found a line break `` (§2.11).
@@ -1448,7 +1502,7 @@ ports := { web: 8788 }
 ports["api"] = 8789
 ports["web"] += 1
 merged := false
-merged, _ = git.is_merged("HEAD", into="origin/master")
+merged = git.is_merged("HEAD", into="origin/master") ?? false
 hint: string? = "retry later — 後で"
 hint = nil
 $ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
@@ -1608,9 +1662,10 @@ split :: proc(line: string) -> (string, string) {
 
 version :: proc() -> string {
   with git.worktree("origin/master") {
-    text, err := fs.read_file("VERSION")
-    if err != nil { fail("no VERSION: #{err.message}") }
-    return text
+    match fs.read_file("VERSION") {
+      Ok(text) => return text
+      Err(err) => fail("no VERSION: #{err.message}")
+    }
   }
 }
 ```
@@ -1641,9 +1696,10 @@ version :: proc() -> string {
 <!-- validate: decl -->
 ```afkd
 prompt :: proc(name: string) -> string {
-  text, err := fs.read_file("prompts/#{name}")
-  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
-  return text
+  match fs.read_file("prompts/#{name}") {
+    Ok(text) => return text
+    Err(err) => fail("cannot read #{err.path}: #{err.message}")
+  }
 }
 
 pick_branch :: proc(state: map[string], approved: bool) -> string {
@@ -1711,7 +1767,7 @@ deploy :: service(manual) {
 
 **Errors**
 
-- `` a `$` command must start its line or follow `:=`, `=` or `return` ``, at the `$`. Hint: ``the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` ``.
+- `` a `$` command must start its line or follow `:=`, `=`, `return` or `=>` ``, at the `$`. Hint: ``the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` ``.
 - `` a `$` line needs a command ``. Hint: ``write the command after `$`, as in `$ make test` ``.
 - `` expected an expression, found a `$` line ``, in a struct or schema field's default or a call's argument. Hint: ``the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` ``. At the top level of a file it is `` expected a declaration, found a `$` line ``.
 - `2 names, but $ ls gives 1 value`. Hint: `give one name per value; _ drops one`.
@@ -1808,11 +1864,11 @@ deploy :: service(manual) {
 
 ### 4.13 Failure rules
 
-**No call fails the run by itself.** A call that can fail returns its failure as a value, wherever the call stands: a `core.Process_Result` (`sh`, `git.fetch`, a `$` value), its package's error `E?` (§2.9), or a reply (an agent call, §7.3). A proc that returns one of these is a call like any other. The run goes on, and the caller decides what a failure means:
+**No call fails the run by itself.** A call that can fail returns its failure as a value, wherever the call stands: a `core.Process_Result` (`sh`, `git.fetch`, a `$` value), its package's error `E?` (§2.9), a `result[T, E]` (§2.13) when it gives a value as well, or a reply (an agent call, §7.3). A proc that returns one of these is a call like any other. The run goes on, and the caller decides what a failure means:
 
 | Use | On failure |
 | --- | --- |
-| Read: `if sh("cargo test").error == nil { … }`, `if fs.make_dir(p) != nil { … }` | the error is not `nil`; the run goes on |
+| Read: `if sh("cargo test").error == nil { … }`, `if fs.make_dir(p) != nil { … }`, `match fs.read_file(p) { … }`, `fs.read_file(p) ?? ""` | the error is not `nil`, the `Err` arm runs, or the fallback is the value; the run goes on |
 | Assigned: `r := sh("cargo test")`, `r := $ cargo test`, `err := fs.make_dir(p)` | read `r.code`, and `r.error.message` once `r.error != nil`, or `err.message` once `err != nil` |
 | Dropped: `_ = $ make lint`, `_ = daemon.stop(develop)` | the value and its failure are dropped |
 | Passed, returned or stored: `report(sh("cargo test"))`, `return $ cargo test`, `[ sh("make") ]` | the receiver decides |
@@ -1827,7 +1883,22 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a value and an error.** `fs.read_file` gives its text, `fs.list_dir` and `fs.glob` their names or paths, and `fs.stat` its `fs.Stat?`, each with an `fs.Error?`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files` their value and a `git.Error?`, `daemon.get_capacity` the capacity and a `daemon.Error?`, `time.parse` the time and a `time.Error?`, `strconv.parse_int` and `strconv.parse_float` the number and a `strconv.Error?`, the `json` getters the value they read and `json.decode` the value it decodes, each with a `json.Error?`, `hash.sha256_file` the digest and a `hash.Error?`, the `re` calls their answer and a `re.Error?`, the `csv` decoders their rows and a `csv.Error?`, and the `http` calls their response and an `http.Error?`. Destructure the call and read the error, or drop the error with `_`. None has a one-value form: where one value is expected, the call is §3.7's multi-value error. `??` and `== nil` read absence, not a failure, so on such a call each is an error whose hint destructures it.
+**Calls that return a result.** A call that can fail and gives a value returns a `result[T, E]` (§2.13): `Ok` of the value, or `Err` of its package's error.
+
+| Call | Returns |
+| --- | --- |
+| `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat` | `result[string, fs.Error]`, `result[list[string], fs.Error]` for the two listings, `result[fs.Stat, fs.Error]` |
+| `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files` | `result[bool, git.Error]`, `result[string, git.Error]`, `result[string?, git.Error]` (`nil` on a detached head), `result[bool, git.Error]`, `result[list[string], git.Error]` |
+| `daemon.get_capacity` | `result[int, daemon.Error]` |
+| `time.parse` | `result[time.Time, time.Error]` |
+| `strconv.parse_int`, `strconv.parse_float` | `result[int, strconv.Error]`, `result[float, strconv.Error]` |
+| the `json` getters, `json.decode` | `result[string?, json.Error]` and the like (`nil` where the path reaches nothing), `result[list[string], json.Error]` for the list getters, `result[T, json.Error]` for `json.decode(text, T)` |
+| `hash.sha256_file` | `result[string, hash.Error]` |
+| `re.match`, `re.find_all`, `re.replace` | `result[bool, re.Error]`, `result[list[string], re.Error]`, `result[string, re.Error]` |
+| `csv.decode`, `csv.decode_rows` | `result[list[map[string]], csv.Error]`, `result[list[list[string]], csv.Error]` |
+| `http.get`, `http.post`, `http.request` | `result[http.Response, http.Error]` |
+
+Read one with `match` (§4.14), which runs the `Ok` or the `Err` arm, or with `??` (§3.5), which gives the `Ok` value or the fallback. A result is one value: it does not destructure, and where its `T` is expected it is the ordinary type error. A plugin action that gave a value beside its error would return a result the same way; no action does yet. A call that returns only its error, such as `fs.make_dir` or `git.push`, still returns its `E?`.
 
 <!-- validate: steps -->
 ```afkd
@@ -1837,18 +1908,83 @@ err := fs.make_dir("cache/日本", parents=true)
 if err != nil { fail(err.message) }
 reply := builder("Implement task.md — 実装して")
 if reply.error != nil { fail("builder: #{reply.error.message}") }
-merged, git_err := git.is_merged("HEAD", into="origin/master")
-if git_err != nil { fail("cannot tell: #{git_err.message}") }
 _ = daemon.stop(develop, timeout=2h)
-if !merged { fail("the push did not land") }
+match git.is_merged("HEAD", into="origin/master") {
+  Ok(merged) => {
+    if !merged { fail("the push did not land") }
+  }
+  Err(git_err) => fail("cannot tell: #{git_err.message}")
+}
 ```
 
 **Errors**
 
-- `?? cannot read the error <callee> returns` (§3.5).
-- `== nil cannot read the error git.is_merged returns`, and `!= nil`. Hint: `destructure it and test the error, nil when the call worked: _, err := git.is_merged(…), then if err != nil { … }`.
-- `<callee> returns 2 values, where one value is expected` (§3.7).
+- `<call> gives one <type>, not <n> values`, for a destructured call that returns a result (§4.3). Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`.
+- `result[bool, git.Error] values cannot be compared`, for `== nil` and `!= nil` on a call that returns a result (§2.13). Hint: `read a result with match or ??`.
+- `expected bool, found result[bool, git.Error]`, for a call that returns a result where its value is expected, and `a condition is a bool, found result[bool, git.Error]` (§2.13).
 - Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, and `max must be at least 1, not 0`. A function's own faults are listed in its section.
+
+### 4.14 `match`
+
+```text
+match_stmt = 'match' expr '{' { arm term } '}'
+arm        = pattern '=>' ( statement | block )
+pattern    = ( 'Ok' | 'Err' ) '(' ( name | '_' ) ')' | '.' name | '_'
+```
+
+`match` runs the first arm whose pattern takes its value, a `result[T, E]` (§2.13) or an enum value (§2.4). Arms stand one per line, or separated by `;`, as `match r { Ok(_) => io.println("known"); Err(_) => io.println("unknown") }`.
+
+- On a result, `Ok(v)` takes a result that worked, binding `v` to its `T`, and `Err(e)` one that did not, binding `e` to its `E`. `_` in place of the name binds nothing.
+- On an enum, a member written `.low` takes that member.
+- `_` alone takes every case no arm above it names, and is the last arm.
+- The name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of an enclosing block or the package. Two arms may each bind the same name.
+- Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
+- A `match` each of whose arms ends its path, with `return`, `break` or `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
+- An arm's statement may be a `$` line (§4.10) when the arm starts its line.
+- `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.`, `+=` or `-=` follows it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
+- `afkd fmt` puts each arm on a line of its own, and keeps the comments between arms.
+
+<!-- validate: decl -->
+```afkd
+Level :: enum { low, medium, high }
+
+lane_of :: proc(name: string) -> result[int, string] {
+  if name == "ops" {
+    return Ok(1)
+  }
+  return Err("no lane named #{name}")
+}
+
+route :: proc(name: string, level: Level) -> int {
+  match level {
+    .low => $ echo "calm — 平穏"
+    .medium => io.println("watch #{name}")
+    _ => {
+      io.println("page the owner about #{name}")
+      $ echo paged
+    }
+  }
+  match lane_of(name) {
+    Ok(lane) => return lane
+    Err(e) => fail("no lane: #{e}")
+  }
+}
+```
+
+**Errors**
+
+- `match does not cover <cases>`, at `match`, as in `match does not cover Err` or `match does not cover .medium and .high`. Hint: `add an arm for it: Err(e) => …, or _ => … for the rest`, the arm written for the case, or `add an arm for each, or _ => … for the rest`.
+- `this arm never runs: _ above takes every case`. Hint: `move _ last, or drop this arm`.
+- `<case> has two arms`, as in `Ok has two arms` or `.low has two arms`, with the note `the first is here <place>`. Hint: `merge them into one arm`.
+- `<pattern> is not a pattern of <type>`, as in `.low is not a pattern of a result[int, string]` or `Ok(…) is not a pattern of Level`. Hint: `its patterns are Ok(…), Err(…) and _`, or the enum's, as in `its patterns are .low, .medium, .high and _`.
+- `<enum> has no member "<name>"`, for a member the enum lacks (§2.4).
+- `cannot match <type>, which may be nil`, as in `cannot match a Level?, which may be nil`. Its hint checks it first or gives a fallback, as §2.6's does.
+- `cannot match <type>`, as in `cannot match a string`. Hint: `match takes a result[T, E] or an enum value`.
+- `` unexpected `|` before a match arm ``. Hint: `write the arm without it: Ok(v) => return v`, the arm as written.
+- `expected a pattern: Ok(name), Err(name), .member or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
+- `expected a name to bind, or _, found <token>`, inside `Ok(…)` or `Err(…)`.
+- `"<name>" is already declared`, for an arm that binds a name in scope (§4.3).
+- Warning: `code after match never runs`, with the note `each arm of this match returns, breaks or fails`.
 
 ## 5. Declarations and constants
 
@@ -2283,9 +2419,10 @@ A proc is a named, typed sequence of statements that code calls: the language's 
 Verdict :: enum { blocked, approved, rejected }
 
 prompt :: proc(name: string) -> string {
-  text, err := fs.read_file("prompts/#{name}")
-  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
-  return text
+  match fs.read_file("prompts/#{name}") {
+    Ok(text) => return text
+    Err(err) => fail("cannot read #{err.path}: #{err.message}")
+  }
 }
 
 gate :: proc(run: core.Run, phase: string) -> Verdict {
@@ -2623,15 +2760,18 @@ call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 - The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`c.critic(prompt)`), or a session (§7.5).
 - A prompt over several lines is a backtick string inside the parentheses (§1.8). Its closing fence stands alone on its line, so the `)` follows on the next, at the statement's indent, and `afkd fmt` prints it so.
 - **A call never fails the run by itself** (§4.13). A failed or timed-out agent is a reply whose `error` is not `nil`: check it, `if reply.error != nil { fail(reply.error.message) }`, or drop it on purpose with `_ =`. A call alone as a statement is a warning (§4.2).
-- A prompt read from a file is `fs.read_file(path)`'s text, destructured with its error (§2.9).
+- A prompt read from a file is the text `fs.read_file(path)`'s result holds, read with `match` or `??` (§4.13).
 - A call runs in its caller's context: the current directory, the `env` overlays and the sandbox around it (§6.5). The agent starts in that directory.
 
 <!-- validate: steps -->
 ```afkd
 built := builder("Implement task.md, try 1 of 3 — 実装して")
 if built.error != nil { fail("builder: #{built.error.message}") }
-plan, err := fs.read_file("#{run.scratch_dir}/plan.md")
-if err != nil { fail(err.message) }
+plan := ""
+match fs.read_file("#{run.scratch_dir}/plan.md") {
+  Ok(text) => plan = text
+  Err(err) => fail(err.message)
+}
 reply := critic(``
   Is this plan safe to ship? Answer yes or no, then one line why.
 
@@ -3970,8 +4110,8 @@ triage :: service(hook) {
 
   on_run proc(run: rt.Run, request: hook.Request) {
     if !fs("#{run.scratch_dir}/ready — 準備") { return }
-    count, err := strconv.parse_int(request.headers["x-retry-count"] ?? "0")
-    if err != nil || count > 3 { return }
+    count := strconv.parse_int(request.headers["x-retry-count"] ?? "0") ?? 99
+    if count > 3 { return }
     reply: claude_agent.Reply = reviewer(request.body)
     if reply.error != nil { fail(reply.error.message) }
   }
@@ -4342,6 +4482,8 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) |
 | `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ |
 | `fail(reason := "failed")` | ends the run with a fault (§4.9); its type is `never` |
+| `Ok(value) -> result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) |
+| `Err(error) -> result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) |
 
 **`sh`** runs `cmd` with `/bin/sh` in a process group of its own, in the current directory, and gives a `core.Process_Result` (§2.8):
 
@@ -4415,7 +4557,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 
 | Signature | Does |
 | --- | --- |
-| `fs.read_file(path: string) -> (string, fs.Error?)` | the file's text and `nil`; or `""` and why it could not be read |
+| `fs.read_file(path: string) -> result[string, fs.Error]` | the file's text; or the error of why it could not be read |
 | `fs.write_file(path: string, text: string) -> fs.Error?` | writes `text` as the file's whole content |
 | `fs.is_file(path: string) -> bool` | whether a regular file is there |
 | `fs.is_dir(path: string) -> bool` | whether a directory is there |
@@ -4423,28 +4565,28 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 | `fs.make_dir(path: string, ~parents := false) -> fs.Error?` | creates a directory; `parents=true` creates its missing parents and accepts one that exists |
 | `fs.remove_file(path: string, ~force := false) -> fs.Error?` | deletes a file; `force=true` accepts one that is missing |
 | `fs.remove_dir(path: string, ~recursive := false, ~force := false) -> fs.Error?` | deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one that is missing |
-| `fs.list_dir(path: string) -> (list[string], fs.Error?)` | the names in the directory, sorted, and `nil`; or `[]` and why it could not be read |
-| `fs.glob(pattern: string) -> (list[string], fs.Error?)` | the paths `pattern`'s `*`, `?` and `**` match, sorted, and `nil`; or `[]` and why the pattern is wrong |
+| `fs.list_dir(path: string) -> result[list[string], fs.Error]` | the names in the directory, sorted; or the error of why it could not be read |
+| `fs.glob(pattern: string) -> result[list[string], fs.Error]` | the paths `pattern`'s `*`, `?` and `**` match, sorted; or the error of why the pattern is wrong |
 | `fs.copy(from: string, to: string) -> fs.Error?` | copies a file, or a directory whole, to `to` |
 | `fs.move(from: string, to: string) -> fs.Error?` | moves a file or a directory to `to` |
 | `fs.append_file(path: string, text: string) -> fs.Error?` | adds `text` at the file's end, creating a missing file |
-| `fs.stat(path: string) -> (fs.Stat?, fs.Error?)` | the entry's size, modified time and kind, and `nil`; or `nil` and why it could not be read |
+| `fs.stat(path: string) -> result[fs.Stat, fs.Error]` | the entry's size, modified time and kind; or the error of why it could not be read |
 | `fs.symlink(target: string, link: string) -> fs.Error?` | makes `link` a symbolic link to `target`, replacing a link already there |
 | `fs.temp_dir() -> core.Scope` | a withable: runs its block in a new directory, removed after it |
 | `fs.lock(path: string) -> core.Scope` | a withable: holds an exclusive lock on the file `path` for its block |
 
-- **`fs.read_file`** always returns two values: destructure it, or drop the error with `_` (§4.13). Its error's `message` is the bare reason: `no such file`, `permission denied`, `is a directory`, `not UTF-8 text`, or the host's own text.
+- **`fs.read_file`** returns a result: `Ok` of the text, or `Err` of the error, read with `match` or `??` (§4.13). Its error's `message` is the bare reason: `no such file`, `permission denied`, `is a directory`, `not UTF-8 text`, or the host's own text.
 - **`fs.write_file`** creates the file or replaces its whole content, as UTF-8. It writes a temporary file beside it and renames it over, so a reader never sees half a file and a failed write leaves the old content. It never creates a missing parent: call `fs.make_dir(dir, parents=true)` first. Its error's `message` is `no such directory`, `permission denied`, `is a directory`, or the host's text.
 - **The predicates** answer and cannot fail, so they return a `bool`. One alone as a statement is §4.2's warning.
 - **`fs.make_dir`, `fs.remove_file` and `fs.remove_dir`** return `nil`, or an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
 - **`fs.list_dir`** gives every name in the directory but `.` and `..`, a hidden one too, sorted byte-wise, as `sort` sorts strings. A link to a directory is listed through. Its error's `message` is `no such directory`, `not a directory`, `permission denied`, `a name in it is not UTF-8`, or the host's text.
 - **`fs.glob`** splits its pattern on `/` and drops empty names. `*` matches any run of characters within one name, and `?` one character. `**`, which must be a whole name, matches zero or more directories, so `docs/**/*.md` finds `docs/a.md` and `docs/日本/b.md`; as the last name it matches every entry beneath. None of the three matches a name that starts with `.` unless the pattern's name starts with one too, so `**` never walks into `.git`. `**` never enters a symlinked directory, so it cannot loop, but a `*` or a literal name follows one. There is no escape and no `[…]`: `[` is an ordinary character.
-- **A glob's paths** are the pattern's literal names as written, joined by `/` to the names matched: relative for a relative pattern, so `./docs/*.md` gives `./docs/a.md`, and absolute for an absolute one. They are sorted byte-wise, with no path twice. A pattern that matches nothing gives `[]` and `nil`. A directory the walk cannot read, and a name that is not UTF-8, are skipped, as a shell skips them. The error, whose `path` is the pattern, is only `the pattern is empty` or `** must be a whole name between separators, as in "docs/**/*.md"`.
+- **A glob's paths** are the pattern's literal names as written, joined by `/` to the names matched: relative for a relative pattern, so `./docs/*.md` gives `./docs/a.md`, and absolute for an absolute one. They are sorted byte-wise, with no path twice. A pattern that matches nothing gives `Ok([ ])`. A directory the walk cannot read, and a name that is not UTF-8, are skipped, as a shell skips them. The error, whose `path` is the pattern, is only `the pattern is empty` or `** must be a whole name between separators, as in "docs/**/*.md"`.
 - **`fs.copy`** copies a file with its permission bits, replacing a file at `to`; a link given as `from` is followed. A directory is copied whole to a `to` that must not exist: links inside it are copied as links, and fifos, sockets and devices are skipped. `to` is always the copy itself, never a directory to copy into, as `cp` would guess. A directory copy that fails partway leaves what it copied.
 - **`fs.move`** renames `from` to `to`, a link as the link. Across devices it copies, then removes `from` only once the copy landed. A file at `to` is replaced; a directory at `to` never is. A move onto another name of the same file, a hard link to it, changes nothing, as `rename` does.
 - **A copy's or a move's error** names the side that failed in its `path`: `no such file` for a missing `from`; `no such directory` for a missing parent of `to`, `already exists` for a directory onto anything, `is a directory` for a file onto a directory, and `cannot copy a directory into itself` or `cannot move a directory into itself`, all on `to`. `fs.copy` onto `from` itself, through a link or a hard link too, is `from and to are the same file`, and the file is left whole. `permission denied`, or the host's text, is on whichever side refused.
 - **`fs.append_file`** adds `text` as UTF-8 at the file's end, creating a missing file, as a shell's `>>` does. It never creates a missing parent. Its errors are `fs.write_file`'s.
-- **`fs.stat`** reads the entry itself and does not follow a link. An `fs.Stat` has the fields `size`, an `int` of bytes, `modified`, a `time.Time` in whole seconds, and `is_file`, `is_dir` and `is_link`, `bool`s of which at most one is true: none is for a fifo, a socket or a device. It does not compare and does not interpolate. Beside an error it is `nil`, since there is no entry to describe, and its error is `fs.read_file`'s, `no such file` among them.
+- **`fs.stat`** reads the entry itself and does not follow a link. An `fs.Stat` has the fields `size`, an `int` of bytes, `modified`, a `time.Time` in whole seconds, and `is_file`, `is_dir` and `is_link`, `bool`s of which at most one is true: none is for a fifo, a socket or a device. It does not compare and does not interpolate. A failed `fs.stat` is an `Err`, since there is no entry to describe, and its error is `fs.read_file`'s, `no such file` among them.
 - **`fs.symlink`** writes `target` as given, so a relative target is relative to the link's own directory, as with `ln -s`. A link already at `link` is replaced in one rename, as `ln -sfn` replaces it. Any other entry there is `already exists`. The error's `path` is `link`.
 - **`with fs.temp_dir()`** makes `temp-<n>` under the run's scratch dir, the first `n` free from 1, and moves the current directory into it for the block (§17.3). A sandbox always binds the scratch dir read-write (§8.2). `with` binds no name, so the block reaches the directory as its current one: `path.abs(".")` names it, and a path taken before the `with` needs `path.abs` first. The directory and all in it are removed when the block ends, however it ends. One that cannot be removed is reported as an `[ERR]` line, and the block's outcome stands.
 - **`with fs.lock(path)`** opens the file `path`, creating it and never truncating it, and holds an exclusive `flock` on it for the block. Every process that locks the same file waits for it: another run, another service, another daemon. A lock held elsewhere is tried again every 25ms, and the first miss is reported as a `[lock] wait <path>` line. Waiters are not served in order. A block inside another on the same file, its path resolved, goes straight through, as a held lane does, so a proc that locks can call another that locks the same file. The two must name it alike once joined to the current directory: a block that reaches the file another way, through `..` or a linked directory, waits on its own lock until a stop. Parallel branches that each take the lock still wait for each other. The file is left in place after the block, since removing it would race a waiter that has it open.
@@ -4456,8 +4598,11 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 dir := "#{run.scratch_dir}/notes — メモ"
 made := fs.make_dir(dir, parents=true)
 if made != nil { fail("cannot make #{made.path}: #{made.message}") }
-plan, err := fs.read_file("plans/今週の計画.md")
-if err != nil { plan = "no plan yet: #{err.message}" }
+plan := ""
+match fs.read_file("plans/今週の計画.md") {
+  Ok(text) => plan = text
+  Err(err) => plan = "no plan yet: #{err.message}"
+}
 written := fs.write_file("#{dir}/plan.md", plan)
 if written != nil { fail(written.message) }
 if fs.exists("cache") && !fs.is_file("cache") {
@@ -4476,8 +4621,11 @@ import "core:path"
 main :: proc(args: list[string]) {
   site := path.abs("site — 日本")
   with fs.lock("#{site}.lock") {
-    pages, bad := fs.glob("#{site}/docs/**/*.md")
-    if bad != nil { fail("#{bad.path}: #{bad.message}") }
+    pages: list[string] = [ ]
+    match fs.glob("#{site}/docs/**/*.md") {
+      Ok(found) => pages = found
+      Err(bad) => fail("#{bad.path}: #{bad.message}")
+    }
     with fs.temp_dir() {
       for page in pages {
         copied := fs.copy(page, path.base(page))
@@ -4488,11 +4636,12 @@ main :: proc(args: list[string]) {
       moved := fs.move("pages.tgz", "#{site}/releases/pages.tgz")
       if moved != nil { fail("cannot keep the build: #{moved.message}") }
     }
-    stat, err := fs.stat("#{site}/releases/pages.tgz")
-    if err != nil { fail(err.message) }
-    if stat != nil { io.println("#{stat.size} bytes at #{stat.modified}") }
+    match fs.stat("#{site}/releases/pages.tgz") {
+      Ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")
+      Err(err) => fail(err.message)
+    }
     _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
-    names, _ := fs.list_dir("#{site}/releases")
+    names := fs.list_dir("#{site}/releases") ?? [ ]
     _ = fs.append_file("#{site}/deploy.log", "#{len(names)} releases ✓\n")
   }
 }
@@ -4500,13 +4649,12 @@ main :: proc(args: list[string]) {
 
 **Errors**
 
-- `fs.read_file returns 2 values, where one value is expected` (§3.7), and `?? cannot read the error fs.read_file returns` (§3.5). `fs.list_dir`, `fs.glob` and `fs.stat` read the same: `fs.list_dir returns 2 values, where one value is expected`, with the hint `destructure them first, one name per value: names, err := fs.list_dir(…)`, and `?? cannot read the error fs.glob returns`.
+- `expected string, found result[string, fs.Error]`, for `fs.read_file(p)` where its text is expected, and `fs.read_file(p) gives one result[string, fs.Error], not 2 values` for `text, err := fs.read_file(p)` (§4.3). Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`. `fs.list_dir`, `fs.glob` and `fs.stat` read the same.
 - `fs.read is now fs.read_file`. Hint: `write fs.read_file`.
 - `std namespace fs has no member "<name>"`. Hint: the member it is close to, `did you mean "glob"?` for `fs.globb`, or else `its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock`.
 - `missing argument to of fs.copy`, for `fs.copy(from)`, and `missing argument link of fs.symlink`, for `fs.symlink(target)`.
 - `expected string, found int`, with the note `parameter pattern of fs.glob takes a string`, for `fs.glob(3)`. Hint: `write "3"`.
 - `fs.Stat has no field "<field>"`. Hint: `its fields are size, modified, is_file, is_dir and is_link`.
-- `cannot read .size of an fs.Stat?, which may be nil`, for `stat.size` read before the `nil` check. Hint: `stat may be nil: check it first with if stat != nil { … stat.size … }, or give a fallback: (stat ?? …).size`.
 - `cannot interpolate an fs.Stat`. Hint: `#{…} takes a string, int, float, duration, bool, time.Time or enum value`.
 - `a core.Scope is valid only directly after with`, for `fs.temp_dir()` or `fs.lock(…)` outside a `with`. Hint: `enter it: with fs.temp_dir() { … }`.
 - `fs.read_file is a function`. Hint: `call it: fs.read_file(…)`.
@@ -4521,12 +4669,12 @@ main :: proc(args: list[string]) {
 | Signature | Does |
 | --- | --- |
 | `git.fetch(remote: string, ref: string) -> core.Process_Result` | `git fetch <remote> <ref>` |
-| `git.is_merged(commit: string, ~into: string) -> (bool, git.Error?)` | whether `commit` is an ancestor of `into` |
+| `git.is_merged(commit: string, ~into: string) -> result[bool, git.Error]` | whether `commit` is an ancestor of `into` |
 | `git.worktree(rev: string) -> core.Scope` | a withable: a throwaway worktree cut from `rev` |
-| `git.rev_parse(rev: string) -> (string, git.Error?)` | the full hash of the object `rev` names, and `nil`; or `""` and why git names none |
-| `git.current_branch() -> (string?, git.Error?)` | the branch `HEAD` is on, `nil` on a detached head, and `nil`; or `nil` and why git cannot tell |
-| `git.is_clean() -> (bool, git.Error?)` | whether nothing is staged, unstaged or untracked, and `nil`; or `false` and why git cannot tell |
-| `git.changed_files(from: string, ~to := "HEAD") -> (list[string], git.Error?)` | the paths that differ between `from` and `to`, and `nil`; or `[]` and why git cannot compare them |
+| `git.rev_parse(rev: string) -> result[string, git.Error]` | the full hash of the object `rev` names; or the error of why git names none |
+| `git.current_branch() -> result[string?, git.Error]` | the branch `HEAD` is on, `nil` on a detached head; or the error of why git cannot tell |
+| `git.is_clean() -> result[bool, git.Error]` | whether nothing is staged, unstaged or untracked; or the error of why git cannot tell |
+| `git.changed_files(from: string, ~to := "HEAD") -> result[list[string], git.Error]` | the paths that differ between `from` and `to`; or the error of why git cannot compare them |
 | `git.checkout(rev: string) -> git.Error?` | checks out `rev`: its branch, or a detached head at it |
 | `git.reset(rev: string, ~hard := false) -> git.Error?` | moves the current branch and the index to `rev`; `hard=true` the working tree too |
 | `git.rebase(onto: string) -> git.Error?` | replays the current branch's commits onto `onto`; a rebase that stops is aborted |
@@ -4537,12 +4685,12 @@ main :: proc(args: list[string]) {
 
 - **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is `sh("git clone …", timeout=1h)`.
 - **`git.fetch`** gives the `core.Process_Result` of `git fetch <remote> <ref>`.
-- **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `true, nil` when `commit` is reachable from `into` and `false, nil` when it is not. `into` is named-only and required.
+- **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `Ok(true)` when `commit` is reachable from `into` and `Ok(false)` when it is not. `into` is named-only and required.
 - **`git.rev_parse`** runs `git rev-parse --verify`, and gives the full hash of the object `rev` names: the commit of a branch or of `HEAD~1`, and the tag object of an annotated tag. `v1.0^{commit}` names that tag's commit.
-- **`git.current_branch`** runs `git symbolic-ref HEAD`, and gives the branch without its `refs/heads/`: `feat/日本` for `refs/heads/feat/日本`. On a detached head it gives `nil, nil`. A new repository's branch is named before its first commit.
+- **`git.current_branch`** runs `git symbolic-ref HEAD`, and gives the branch without its `refs/heads/`: `feat/日本` for `refs/heads/feat/日本`. On a detached head it gives `Ok(nil)`. A new repository's branch is named before its first commit.
 - **`git.is_clean`** gives `true` when `git status --porcelain` lists nothing: no change staged, no change unstaged and no untracked file. An ignored file does not count.
 - **`git.changed_files`** runs `git diff --name-only` between the commits `from` and `to`: every path that differs between the two, in git's order, relative to the repository's top. A rename lists its old path and its new one, and a deleted file is listed. A name comes back as git stores it, with no quoting: `notes — メモ.md`, `it's "quoted".md`.
-- **A read that fails**, as outside a repository, for an unknown revision, or with git missing, gives its zero value, `false`, `""`, `nil` or `[]`, and a `git.Error`. Each read always returns two values (§4.13).
+- **A read that fails**, as outside a repository, for an unknown revision, or with git missing, gives an `Err` of a `git.Error`. Each read returns a result (§4.13).
 - **The writes**, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, give `nil` when git exits 0, and a `git.Error` when it does not.
 - **A `git.Error`'s `message`** is how git ended, and what git wrote to stderr, or to stdout when stderr is empty: `exit status 128: fatal: Not a valid object name nope`, and for a commit with nothing staged `exit status 1: On branch main` and the rest of git's status, which ends `nothing to commit, working tree clean`. A command that wrote nothing gives the bare `exit status 128`, a killed one `killed by SIGTERM`, a timed-out one `timed out after 10m`.
 - **`git.checkout(rev)`** checks out a branch, or detaches `HEAD` at any other revision. A branch only a remote has, such as `feat/日本` beside `origin/feat/日本`, is created to track it.
@@ -4568,13 +4716,13 @@ release_notes :: service(manual) {
   on_run proc(run: core.Run) {
     fetched := git.fetch("origin", "release/2.0")
     if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
-    merged, err := git.is_merged("feat/日本語", into="origin/release/2.0")
-    if err != nil { fail("cannot tell: #{err.message}") }
+    merged := git.is_merged("feat/日本語", into="origin/release/2.0") ?? fail("cannot tell")
     if !merged { return }
     with git.worktree("origin/release/2.0") {
-      notes, read_err := fs.read_file("CHANGELOG.md")
-      if read_err != nil { fail(read_err.message) }
-      $ ./publish-notes.sh #{notes}
+      match fs.read_file("CHANGELOG.md") {
+        Ok(notes) => $ ./publish-notes.sh #{notes}
+        Err(read_err) => fail(read_err.message)
+      }
     }
   }
 }
@@ -4602,15 +4750,19 @@ changelog :: service(manual) {
     if moved != nil { fail(moved.message) }
     stopped := git.rebase("origin/main")
     if stopped != nil { fail("the rebase stopped, and was aborted: #{stopped.message}") }
-    on, err := git.current_branch()
-    if err != nil { fail(err.message) }
-    if on == nil { fail("HEAD is detached") }
-    files, diff_err := git.changed_files("origin/main")
-    if diff_err != nil { fail(diff_err.message) }
+    on := ""
+    match git.current_branch() {
+      Ok(branch) => on = branch ?? fail("HEAD is detached")
+      Err(err) => fail(err.message)
+    }
+    files: list[string] = [ ]
+    match git.changed_files("origin/main") {
+      Ok(changed) => files = changed
+      Err(diff_err) => fail(diff_err.message)
+    }
     wrote := fs.write_file("ノート/changes — 日本.md", "#{len(files)} files differ from main\n")
     if wrote != nil { fail(wrote.message) }
-    clean, _ := git.is_clean()
-    if clean { return }
+    if git.is_clean() ?? false { return }
     staged := git.add([ "ノート/changes — 日本.md" ])
     if staged != nil { fail(staged.message) }
     done := git.commit("docs: what #{on} changes ✓")
@@ -4620,7 +4772,7 @@ changelog :: service(manual) {
       _ = git.reset("HEAD~1")
       fail("the push was refused: #{pushed.message}")
     }
-    sha, _ := git.rev_parse("HEAD")
+    sha := git.rev_parse("HEAD") ?? "HEAD"
     $ echo pushed #{sha}
   }
 }
@@ -4628,8 +4780,8 @@ changelog :: service(manual) {
 
 **Errors**
 
-- `git.is_merged returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: merged, err := git.is_merged(…)`, and for the other reads `sha, err := git.rev_parse(…)`, `branch, err := git.current_branch(…)`, `clean, err := git.is_clean(…)` or `files, err := git.changed_files(…)`.
-- `== nil cannot read the error git.is_merged returns`, and `?? cannot read the error git.current_branch returns` (§4.13).
+- `a condition is a bool, found result[bool, git.Error]`, for `if git.is_merged(…) { … }`, and `expected string, found result[string, git.Error]` for another read where its value is expected (§2.13). Hint: `read it with match, or give a fallback: git.is_merged(…) ?? …`.
+- `result[bool, git.Error] values cannot be compared`, for `git.is_merged(…) == nil` (§4.13).
 - `missing argument into of git.is_merged`, and `into is named-only` (§3.7).
 - `missing argument rev of git.checkout`, and `hard is named-only`. Hint: `pass it by name: hard=true` (§3.7).
 - `std namespace git has no member "checkuot"`. Hint: `did you mean "checkout"?`, or `its members are fetch, is_merged, worktree, rev_parse, current_branch, is_clean, changed_files, checkout, reset, rebase, add, commit, push and clone`.
@@ -4726,13 +4878,13 @@ for i in 0..<2 {
 | --- | --- |
 | `daemon.reload() -> daemon.Error?` | re-reads the config and applies it between runs |
 | `daemon.quit() -> daemon.Error?` | quits afkd, which exits 0 for its process manager to start it again |
-| `daemon.get_capacity(q: core.Queue) -> (int, daemon.Error?)` | reads lane `q`'s capacity as it is now (§9.3) |
+| `daemon.get_capacity(q: core.Queue) -> result[int, daemon.Error]` | reads lane `q`'s capacity as it is now (§9.3) |
 | `daemon.set_capacity(q: core.Queue, capacity: int) -> daemon.Error?` | sets lane `q`'s capacity, 0 to 32, in memory (§9.3) |
 | `daemon.reset_capacity(q: core.Queue) -> daemon.Error?` | restores lane `q`'s declared capacity |
 
 - **`daemon.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call returns an error.
 - **`daemon.quit`** asks afkd to drain and exit, and returns at once. The run that asked goes on to its end, as every run in flight does (§17.6).
-- **`daemon.get_capacity`** returns the capacity lane `q` has now, the declared one or the one `daemon.set_capacity`, the CLI or the dashboard last set until a reload or a restart restores it (§9.3), and `nil`. It always returns two values: destructure it, or drop the error with `_` (§7.9). A lane it cannot read gives `0` and a `daemon.Error` whose `service` is `""`.
+- **`daemon.get_capacity`** returns `Ok` of the capacity lane `q` has now, the declared one or the one `daemon.set_capacity`, the CLI or the dashboard last set until a reload or a restart restores it (§9.3). It returns a result, read with `match` or `??` (§4.13). A lane it cannot read gives an `Err` of a `daemon.Error` whose `service` is `""`.
 - **`daemon.set_capacity`** with a capacity known at load outside 0 to 32 is a load error. One computed at run time is the call's error, `capacity must be 0 to 32, not 40`. A capacity set this way lasts until a restart or a reload.
 - In a script, `daemon.reload()` and `daemon.quit()` ask the local daemon (§18.4).
 
@@ -4740,8 +4892,11 @@ The example narrows a lane for one step and then puts back the capacity it found
 
 <!-- validate: steps -->
 ```afkd
-capacity, err := daemon.get_capacity(heavy)
-if err != nil { fail("cannot read the lane: #{err.message}") }
+capacity := 0
+match daemon.get_capacity(heavy) {
+  Ok(now) => capacity = now
+  Err(err) => fail("cannot read the lane: #{err.message}")
+}
 narrowed := daemon.set_capacity(heavy, 1)
 if narrowed != nil { fail("cannot narrow the lane: #{narrowed.message}") }
 $ ./reindex.sh --lang ja
@@ -4755,6 +4910,7 @@ if reloaded != nil {
 **Errors**
 
 - `capacity must be 0 to 32, not 33`, at the argument.
+- `expected int, found result[int, daemon.Error]`, for `daemon.get_capacity(q)` where the capacity is expected, and `daemon.get_capacity(q) gives one result[int, daemon.Error], not 2 values` for a destructuring (§4.3).
 - `expected core.Queue, found core.Sandbox` (§9.2), and `expected core.Queue, found string`, with the note `parameter q of daemon.set_capacity takes a core.Queue`, and the same for `daemon.get_capacity` and `daemon.reset_capacity`.
 - `daemon.set_slots is now daemon.set_capacity`, and `daemon.reset_slots is now daemon.reset_capacity`. Hint: `write daemon.set_capacity`.
 - `std namespace daemon has no member "<name>"`, with the nearest or every member as its hint: `daemon.get_capcity` gets `did you mean "get_capacity"?`.
@@ -4772,7 +4928,7 @@ if reloaded != nil {
 | `time.add(t: time.Time, d: duration) -> time.Time` | `t` moved by `d`, back when `d` is negative |
 | `time.weekday(t: time.Time) -> int` | `t`'s day of the week in the daemon's zone, Monday 1 to Sunday 7 |
 | `time.format(t: time.Time, layout: string) -> string` | `t` written by the strftime `layout` in the daemon's zone |
-| `time.parse(text: string, layout: string) -> (time.Time, time.Error?)` | the time `text` names when read by the strftime `layout`, and `nil`; or 1970-01-01T00:00:00 UTC and why it names none |
+| `time.parse(text: string, layout: string) -> result[time.Time, time.Error]` | the time `text` names when read by the strftime `layout`; or the error of why it names none |
 
 - A stop of the service, or a drain of the daemon, wakes `time.sleep` at once, and that is not a fault: the code goes on with its next statement (§17.6).
 - `sleep` is not a prelude function, and no other `time` function is either. A bare `sleep(…)` is an error whose hint writes the call as `time.sleep(…)`, with its import when the file lacks one.
@@ -4802,7 +4958,7 @@ if reloaded != nil {
   | `%u` | `5`, as `time.weekday` gives | `%%` | `%` |
 
 - **`time.parse`** reads `text`, the whitespace around it trimmed, as strptime does, and the whole of it must match `layout`. The layout must give a date. A time of day left out is midnight, and fractions of a second are dropped. The text's place in time is the `%s` or the offset (`%z`, `%:z`) it gives, else the zone `%Q` reads, else the daemon's zone, where a local time a change of offset skips moves on by the gap and one it repeats is the earlier of the two.
-- **A parse's error** has one field, its `message`: `cannot read "<text>" as "<layout>": <why>`, the text as it was given and the layout each quoted as a string literal writes them, and `<why>` the parser's own reason, such as `strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12`. The time beside it is `time.from_unix(0)`. `time.parse` returns two values, so it stands only where several may: destructured, or under `_ =`. It has no one-value form, and `??` or `== nil` on it is an error whose hint destructures it (§4.13).
+- **A parse's error** has one field, its `message`: `cannot read "<text>" as "<layout>": <why>`, the text as it was given and the layout each quoted as a string literal writes them, and `<why>` the parser's own reason, such as `strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12`. It is the `Err` of `time.parse`'s result, read with `match`, and `??` gives the time or a fallback (§4.13).
 - **The range** of a time is -377705023201 to 253402207200 seconds, about the years -9999 to 9999. `time.from_unix` outside it fails the run, and so does `time.add` moving a time out of it.
 - None of the calls opens a node in the run's tree (§17.7).
 
@@ -4849,12 +5005,15 @@ main :: proc(args: list[string]) {
   stamp := time.format(now, "%y%m%d_%H%M")
   $ mkdir -p builds/#{stamp}
   last := $ git log -1 --format=%cd --date=format:%Y-%m-%dT%H:%M:%S%z
-  committed, err := time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z")
-  if err != nil { fail(err.message) }
-  if time.since(committed) > 168h {
-    $ echo the last commit is from #{time.format(committed, "%A %-d %B")}
+  match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") {
+    Ok(committed) => {
+      if time.since(committed) > 168h {
+        $ echo the last commit is from #{time.format(committed, "%A %-d %B")}
+      }
+    }
+    Err(err) => fail(err.message)
   }
-  epoch, _ := strconv.parse_int(env.get("SOURCE_DATE_EPOCH") ?? "0")
+  epoch := strconv.parse_int(env.get("SOURCE_DATE_EPOCH") ?? "0") ?? 0
   $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}
   next := time.add(time.today(), 24h)
   $ echo next build on #{time.format(next, "%A %F")}
@@ -4870,9 +5029,8 @@ main :: proc(args: list[string]) {
 - `expected time.Time, found int`, for `time.since(5)`. Note: `parameter t of time.since takes a time.Time`.
 - `expected int, found string`, for `time.from_unix("1793379900")`. Note: `parameter seconds of time.from_unix takes an int`. Hint: `write 1793379900 without quotes`.
 - `expected duration, found int`, for `time.add(t, 5)`. Note: `parameter d of time.add takes a duration`.
-- `time.parse returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: t, err := time.parse(…)`.
-- `?? cannot read the error time.parse returns`. Hint: `destructure it and check the error: t, err := time.parse(…), then if err != nil { t = time.from_unix(0) }`, with the fallback the code wrote.
-- `== nil cannot read the error time.parse returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := time.parse(…), then if err != nil { … }`.
+- `expected time.Time, found result[time.Time, time.Error]`, for `time.parse(…)` where a time is expected, and `time.parse(…) gives one result[time.Time, time.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match time.parse(…) { Ok(t) => …; Err(err) => … }`, with the call as written.
+- `result[time.Time, time.Error] values cannot be compared`, for `time.parse(…) == nil` (§2.13).
 - `time.Time has no field "year"`. Hint: `a field is read off a struct, a handle, a map or an afkd value`.
 - `time.Error has no field "path"`. Hint: `its fields are message`.
 - `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats, two durations, two strings or two lists`.
@@ -4886,15 +5044,15 @@ main :: proc(args: list[string]) {
 
 | Signature | Does |
 | --- | --- |
-| `strconv.parse_int(s: string) -> (int, strconv.Error?)` | `s` as an `int`, and `nil`; or `0` and why it is not one |
-| `strconv.parse_float(s: string) -> (float, strconv.Error?)` | `s` as a `float`, and `nil`; or `0.0` and why it is not one |
+| `strconv.parse_int(s: string) -> result[int, strconv.Error]` | `s` as an `int`; or the error of why it is not one |
+| `strconv.parse_float(s: string) -> result[float, strconv.Error]` | `s` as a `float`; or the error of why it is not one |
 
 - **Trimmed, then whole.** Leading and trailing whitespace is trimmed first, so a `$` command's output parses with its trailing newline. After that, the whole string is the number: `"42abc"`, `"4 2"` and `""` are not numbers.
 - **Decimal ASCII digits**, with an optional `+` or `-` glued to them, and `_` between two digits as in a literal (§1.7): `1_000` parses, and `_1`, `1_` and `1__0` do not.
 - **`parse_int`** reads digits only, and takes `-9223372036854775808`, which no literal spells.
-- **`parse_float`** reads digits with an optional `.` and fraction, and an optional exponent, `e` or `E` with its own sign: `1.5`, `.5`, `1.`, `42`, `1e3`, `-2.5e-3`. A digit stands on at least one side of the `.`. `nan`, `inf`, `infinity` and hex are not numbers, and a value too small to hold is `0.0`, with no error.
+- **`parse_float`** reads digits with an optional `.` and fraction, and an optional exponent, `e` or `E` with its own sign: `1.5`, `.5`, `1.`, `42`, `1e3`, `-2.5e-3`. A digit stands on at least one side of the `.`. `nan`, `inf`, `infinity` and hex are not numbers, and a value too small to hold is `Ok(0.0)`.
 - **The error's `message`** is the bare reason: `not a number`, or `out of range` for an int outside the 64-bit range or a float too large for a double, such as `1e309`.
-- Each returns two values, so it stands only where several may: destructured, or under `_ =`. Neither has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13).
+- Each returns a result, read with `match` or `??` (§4.13): `strconv.parse_int(s) ?? fail("not a number")` is an `int`.
 
 | Text | `parse_int` | `parse_float` |
 | --- | --- | --- |
@@ -4909,51 +5067,50 @@ main :: proc(args: list[string]) {
 <!-- validate: steps -->
 ```afkd
 count := $ ./count-open-issues.sh --label 日本語
-n, err := strconv.parse_int(count.stdout)
-if err != nil { fail("not a count: #{count.stdout} (#{err.message})") }
-ratio, ratio_err := strconv.parse_float(env.get("PARK_AT") ?? "0.92")
-if ratio_err != nil { ratio = 0.92 }
-$ echo #{n} #{ratio}
+ratio := strconv.parse_float(env.get("PARK_AT") ?? "0.92") ?? 0.92
+match strconv.parse_int(count.stdout) {
+  Ok(n) => $ echo #{n} #{ratio}
+  Err(err) => fail("not a count: #{count.stdout} (#{err.message})")
+}
 ```
 
 **Errors**
 
-- `strconv.parse_int returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: n, err := strconv.parse_int(…)`.
-- `?? cannot read the error strconv.parse_float returns`. Hint: `destructure it and check the error: n, err := strconv.parse_float(…), then if err != nil { n = 0.5 }`.
-- `== nil cannot read the error strconv.parse_int returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := strconv.parse_int(…), then if err != nil { … }`.
+- `expected int, found result[int, strconv.Error]`, for `strconv.parse_int(s)` where an int is expected, and `strconv.parse_int(s) gives one result[int, strconv.Error], not 2 values` for `n, err := strconv.parse_int(s)` (§4.3). Hint: `match it: match strconv.parse_int(s) { Ok(n) => …; Err(err) => … }`.
+- `result[int, strconv.Error] values cannot be compared`, for `strconv.parse_int(s) == nil` (§2.13).
 - `strconv is not imported in this file` (§12.5).
 
 ### 14.10 `json`
 
 | Signature | Does |
 | --- | --- |
-| `json.string(text: string, path: string) -> (string?, json.Error?)` | the string at `path` in `text`, or `nil` where the path reaches nothing, and `nil`; or `nil` and why it cannot be read |
-| `json.int(text: string, path: string) -> (int?, json.Error?)` | the same for an `int` |
-| `json.float(text: string, path: string) -> (float?, json.Error?)` | the same for a `float` |
-| `json.bool(text: string, path: string) -> (bool?, json.Error?)` | the same for a `bool` |
-| `json.strings(text: string, path: string) -> (list[string], json.Error?)` | the strings `path` reaches, in document order, and `nil`; or `[]` and why they cannot be read |
-| `json.ints(text: string, path: string) -> (list[int], json.Error?)` | the same for `int`s |
-| `json.decode(text: string, T) -> (T?, json.Error?)` | the whole of `text` as a value of type `T`, and `nil`; or `nil` and where it falls short of `T` |
+| `json.string(text: string, path: string) -> result[string?, json.Error]` | the string at `path` in `text`, or `nil` where the path reaches nothing; or the error of why it cannot be read |
+| `json.int(text: string, path: string) -> result[int?, json.Error]` | the same for an `int` |
+| `json.float(text: string, path: string) -> result[float?, json.Error]` | the same for a `float` |
+| `json.bool(text: string, path: string) -> result[bool?, json.Error]` | the same for a `bool` |
+| `json.strings(text: string, path: string) -> result[list[string], json.Error]` | the strings `path` reaches, in document order; or the error of why they cannot be read |
+| `json.ints(text: string, path: string) -> result[list[int], json.Error]` | the same for `int`s |
+| `json.decode(text: string, T) -> result[T, json.Error]` | the whole of `text` as a value of type `T`; or the error of where it falls short of `T` |
 | `json.encode(value, ~indent := false) -> string` | the JSON text of `value`, with no whitespace, or with `indent` two spaces per level and one member or item per line |
 
 - **Parsed on every call.** `text` is one JSON value (RFC 8259) with only whitespace around it. Each call parses it again, and nothing is kept between calls. Where an object repeats a key, the last one wins.
 - **Paths.** `.` separates keys, `[n]` is an array's item from 0, and `[]` is every item of an array. A key holding `.`, `[` or `]` is written `["a.b"]`, whose only escapes are `\"` and `\\`. `""` is the whole document. A bare key holds any other character, spaces and unicode included.
 - **`[]` is for the list getters**, and each `[]` flattens one level: `rows[][]` reads the items of an array of arrays. A list getter's path with no `[]` reads the items of the array it reaches, so `"tags"` reads as `"tags[]"`.
-- **Nothing there is `nil`.** For a single getter, a missing key, an index out of range or a `null`, at the end of the path or on the way, is `nil` with no error. For a list getter, nothing before its first `[]` is `[]` with no error.
+- **Nothing there is `nil`.** For a single getter, a missing key, an index out of range or a `null`, at the end of the path or on the way, gives `Ok(nil)`. For a list getter, nothing before its first `[]` gives `Ok([])`.
 - **Every item counts.** After a list getter's first `[]`, an item that is `null`, missing or of another type is an error that names its index, so no row drops out unseen.
 - **Another type is an error** that names where it stands and both types, as in `total is a number, not a string`.
 - **`json.int`** takes a number written as an integer, with no fraction or exponent, that fits in 64 bits: `0.25`, `1.0` and `1e2` are errors. **`json.float`** takes any number.
 - **Limits.** Text over 16 MiB (16 777 216 bytes), or nested deeper than 128 arrays and objects, is an error, never a crash.
-- **The error's `message`** says what went wrong, and its `path` is the path as the call was given it. Beside it a single getter's value is `nil` and a list getter's `[]`.
-- Each returns two values, so it stands only where several may: destructured, or under `_ =`. None has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13).
+- **The error's `message`** says what went wrong, and its `path` is the path as the call was given it. The call gives it as its `Err`.
+- Each returns a result, read with `match` or `??` (§4.13).
 
 **Decoding.** `json.decode(text, T)` reads the whole of `text` as a value of `T`, so a loop over an array of objects reads each row whole rather than each field by its own path.
 
 - **`T` is a type**, written as §2.1 writes one, as the call's second argument (§3.7): `Row`, `list[Row]`, `map[int]`, `list[Row?]`, `shared.Repo`. A value there is an error.
 - **`T` is JSON data**, the set a typed reply takes (§7.4): `string`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, a struct holding a list of itself included. Anything else is a load error. A schema (§5.4) is a settings type, so it is not one.
-- **The value is a `T?`**, `nil` beside an error. For a `T` that is optional already it stays `T?`, never `T??`.
+- **The value is a `T`**, the `Ok` of a `result[T, json.Error]`, and where it falls short of `T` the call is an `Err`. For a `T` that is optional, as `Row?`, `null` gives `Ok(nil)`.
 - **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct holds each of its fields and no other key. A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, as `json.int` reads it, and an enum is a string that names one of its members.
-- **A root `null`** is `nil` with no error when `T` is optional, and an error otherwise.
+- **A root `null`** gives `Ok(nil)` when `T` is optional, and an `Err` otherwise.
 - **The getters' limits hold**: 16 MiB of text and 128 levels of nesting.
 - **The error's `path`** is where the value fell short, in the getters' path syntax: `[1].reason`, `items[0].id`, `[0]["日本"]` for a map's key, and `""` for the root and for text that is not JSON or is over a limit. Its **`message`** says why, as a typed reply's misfit does without its lead: `[1].reason is missing, not a string`, `[0].size is not a field of Row`, `invalid JSON: EOF while parsing a value at line 1 column 5`.
 - A call opens no node in the run tree.
@@ -4971,36 +5128,36 @@ $ echo #{n} #{ratio}
 
 Over the text `t` of `{"items":[{"id":"6ac7…","seats":5},{"id":"b2","seats":null}],"total":690,"a.b":true}`:
 
-| Call | Value | Error |
-| --- | --- | --- |
-| `json.string(t, "items[0].id")` | `"6ac7…"` | `nil` |
-| `json.int(t, "total")` | `690` | `nil` |
-| `json.float(t, "total")` | `690.0` | `nil` |
-| `json.int(t, "items[1].seats")` | `nil` | `nil` |
-| `json.string(t, "items[5].id")` | `nil` | `nil` |
-| `json.bool(t, "[\"a.b\"]")` | `true` | `nil` |
-| `json.strings(t, "items[].id")` | `["6ac7…", "b2"]` | `nil` |
-| `json.strings(t, "nope[].id")` | `[]` | `nil` |
-| `json.ints(t, "items[].seats")` | `[]` | `items[1].seats is null, not an int` |
-| `json.string(t, "total")` | `nil` | `total is a number, not a string` |
-| `json.string(t, "items[].id")` | `nil` | `invalid path "items[].id" at character 6: [] takes every item, which only json.strings and json.ints read` |
-| `json.string(t, "a..b")` | `nil` | `invalid path "a..b" at character 3: a key is empty` |
-| `json.string("{\"a\":", "a")` | `nil` | `invalid JSON: EOF while parsing a value at line 1 column 5` |
+| Call | Gives |
+| --- | --- |
+| `json.string(t, "items[0].id")` | `Ok("6ac7…")` |
+| `json.int(t, "total")` | `Ok(690)` |
+| `json.float(t, "total")` | `Ok(690.0)` |
+| `json.int(t, "items[1].seats")` | `Ok(nil)` |
+| `json.string(t, "items[5].id")` | `Ok(nil)` |
+| `json.bool(t, "[\"a.b\"]")` | `Ok(true)` |
+| `json.strings(t, "items[].id")` | `Ok(["6ac7…", "b2"])` |
+| `json.strings(t, "nope[].id")` | `Ok([])` |
+| `json.ints(t, "items[].seats")` | `Err`: `items[1].seats is null, not an int` |
+| `json.string(t, "total")` | `Err`: `total is a number, not a string` |
+| `json.string(t, "items[].id")` | `Err`: `invalid path "items[].id" at character 6: [] takes every item, which only json.strings and json.ints read` |
+| `json.string(t, "a..b")` | `Err`: `invalid path "a..b" at character 3: a key is empty` |
+| `json.string("{\"a\":", "a")` | `Err`: `invalid JSON: EOF while parsing a value at line 1 column 5` |
 
-With `Level :: enum { low, high }` and `Row :: struct { name: string, level: Level, seats: int? }`, over the text `r` of `[{"name":"Kia — 日本","level":"high","seats":5},{"name":"VW","level":"low","seats":null}]`, each error written as its `path`, then its `message`:
+With `Level :: enum { low, high }` and `Row :: struct { name: string, level: Level, seats: int? }`, over the text `r` of `[{"name":"Kia — 日本","level":"high","seats":5},{"name":"VW","level":"low","seats":null}]`, each `Err` written as its error's `path`, then its `message`:
 
-| Call | Value | Error |
-| --- | --- | --- |
-| `json.decode(r, list[Row])` | `[ Row{ name: "Kia — 日本", level: .high, seats: 5 }, Row{ name: "VW", level: .low, seats: nil } ]` | `nil` |
-| `json.decode(r, list[map[string]])` | `nil` | `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
-| `json.decode("null", Row?)` | `nil` | `nil` |
-| `json.decode("null", Row)` | `nil` | `""`: `the document is null, not an object` |
-| `json.decode("{\"name\":\"a\",\"level\":\"low\"}", Row)` | `Row{ name: "a", level: .low, seats: nil }` | `nil` |
-| `json.decode("{\"name\":\"a\",\"level\":\"low\",\"size\":3}", Row)` | `nil` | `size`: `size is not a field of Row` |
-| `json.decode("[{\"level\":\"low\"}]", list[Row])` | `nil` | `[0].name`: `[0].name is missing, not a string` |
-| `json.decode("[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5}]", list[Row])` | `nil` | `[0].seats`: `[0].seats is 1.5, not an int` |
-| `json.decode("\"urgent\"", Level)` | `nil` | `""`: `the document is "urgent", not one of "low", "high"` |
-| `json.decode("[1, 2", list[int])` | `nil` | `""`: `invalid JSON: EOF while parsing a list at line 1 column 5` |
+| Call | Gives |
+| --- | --- |
+| `json.decode(r, list[Row])` | `Ok([ Row{ name: "Kia — 日本", level: .high, seats: 5 }, Row{ name: "VW", level: .low, seats: nil } ])` |
+| `json.decode(r, list[map[string]])` | `Err`: `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
+| `json.decode("null", Row?)` | `Ok(nil)` |
+| `json.decode("null", Row)` | `Err`: `""`: `the document is null, not an object` |
+| `json.decode("{\"name\":\"a\",\"level\":\"low\"}", Row)` | `Ok(Row{ name: "a", level: .low, seats: nil })` |
+| `json.decode("{\"name\":\"a\",\"level\":\"low\",\"size\":3}", Row)` | `Err`: `size`: `size is not a field of Row` |
+| `json.decode("[{\"level\":\"low\"}]", list[Row])` | `Err`: `[0].name`: `[0].name is missing, not a string` |
+| `json.decode("[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5}]", list[Row])` | `Err`: `[0].seats`: `[0].seats is 1.5, not an int` |
+| `json.decode("\"urgent\"", Level)` | `Err`: `""`: `the document is "urgent", not one of "low", "high"` |
+| `json.decode("[1, 2", list[int])` | `Err`: `""`: `invalid JSON: EOF while parsing a list at line 1 column 5` |
 
 With the same `Level` and `Row`, and `row := Row{ name: "Kia — 日本", level: .high, seats: nil }`:
 
@@ -5031,13 +5188,16 @@ and `json.encode([ row ], indent=true)` is the text
 ```afkd
 page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
 if page.error != nil { fail("catalog: #{page.error.message}") }
-ids, err := json.strings(page.stdout, "items[].id")
-if err != nil { fail("catalog: #{err.path}: #{err.message}") }
-total, _ := json.int(page.stdout, "total")
-for id in ids {
-  $ echo #{id} of #{total ?? 0}
+total := json.int(page.stdout, "total") ?? nil ?? 0
+match json.strings(page.stdout, "items[].id") {
+  Ok(ids) => {
+    for id in ids {
+      $ echo #{id} of #{total}
+    }
+  }
+  Err(err) => fail("catalog: #{err.path}: #{err.message}")
 }
-note, _ := json.string(page.stdout, "meta.note")
+note := json.string(page.stdout, "meta.note") ?? nil
 $ echo #{note ?? "no note — 日本"}
 ```
 
@@ -5059,9 +5219,12 @@ catalog :: service(manual) {
   on_run proc(run: core.Run) {
     page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
     if page.error != nil { fail("catalog: #{page.error.message}") }
-    rows, err := json.decode(page.stdout, list[Row])
-    if err != nil { fail("catalog: #{err.path}: #{err.message}") }
-    for row in rows ?? [ ] {
+    rows: list[Row] = [ ]
+    match json.decode(page.stdout, list[Row]) {
+      Ok(decoded) => rows = decoded
+      Err(err) => fail("catalog: #{err.path}: #{err.message}")
+    }
+    for row in rows {
       if row.level == .high {
         reply := researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.")
         if reply.error != nil { fail("researcher: #{reply.error.message}") }
@@ -5100,9 +5263,8 @@ catalog :: service(manual) {
 
 **Errors**
 
-- `json.string returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: value, err := json.string(…)`, for a list getter `items, err := json.strings(…)`, and for `json.decode` `value, err := json.decode(…)`.
-- `?? cannot read the error json.int returns`. Hint: `destructure it and check the error: value, err := json.int(…), then if err != nil { value = 0 }`.
-- `== nil cannot read the error json.bool returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := json.bool(…), then if err != nil { … }`.
+- `expected string?, found result[string?, json.Error]`, for a getter where its value is expected, and `json.strings(t, p) gives one result[list[string], json.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match json.strings(t, p) { Ok(items) => …; Err(err) => … }`, with the call and the names as written. `json.decode` reads the same.
+- `result[bool?, json.Error] values cannot be compared`, for `json.bool(t, p) == nil` (§2.13).
 - `json.Error has no field "<field>"`. Hint: `its fields are message and path`.
 - `std namespace json has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `json.decod`, or else `its members are string, int, float, bool, strings, ints, decode and encode`.
 - `json is not imported in this file` (§12.5).
@@ -5222,15 +5384,15 @@ main :: proc(args: list[string]) {
 | Signature | Does |
 | --- | --- |
 | `hash.sha256(text: string) -> string` | the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits |
-| `hash.sha256_file(path: string) -> (string, hash.Error?)` | the SHA-256 of the file's bytes and `nil`; or `""` and why it could not be read |
+| `hash.sha256_file(path: string) -> result[string, hash.Error]` | the SHA-256 of the file's bytes; or the error of why it could not be read |
 
 - **The digest** is what `sha256sum` prints: 64 lowercase hex digits.
 - **`hash.sha256` hashes the string's bytes exactly**, with nothing added. So `hash.sha256("abc")` is `printf %s abc | sha256sum`, not `echo abc | sha256sum`, whose line ends in a newline.
 - **`hash.sha256_file` reads the file in pieces** and hashes each piece as it comes, so a file of any size is never held in memory whole.
 - **It hashes the file's bytes, not its text**, so a binary or non-UTF-8 file is fine: unlike `fs.read_file`, it has no `not UTF-8 text` error.
 - **The path is relative to the current directory**, as `fs`'s paths are (§14.1). The error's `path` is the path as the call was given it.
-- **Its error's `message` is the bare reason**, as `fs.read_file`'s is: `no such file`, `permission denied`, `is a directory`, or the host's own text. The digest beside an error is `""`.
-- **`hash.sha256` cannot fail**, so it returns no error. `hash.sha256_file` always returns two values: destructure it, or drop the error with `_` (§4.13). Neither opens a node in the run tree.
+- **Its error's `message` is the bare reason**, as `fs.read_file`'s is: `no such file`, `permission denied`, `is a directory`, or the host's own text. A file it cannot read is an `Err`.
+- **`hash.sha256` cannot fail**, so it returns no error. `hash.sha256_file` returns a result, read with `match` or `??` (§4.13). Neither opens a node in the run tree.
 
 ```afkd
 import "core:fs"
@@ -5239,11 +5401,12 @@ import "core:hash"
 main :: proc(args: list[string]) {
   diff := $ git diff origin/master
   key := hash.sha256(diff.stdout)
-  seen, _ := fs.read_file(".reviewed")
+  seen := fs.read_file(".reviewed") ?? ""
   if key == seen { return }
-  archive, err := hash.sha256_file("dist/site — 日本.tar")
-  if err != nil { fail("cannot hash #{err.path}: #{err.message}") }
-  $ echo reviewing #{key} for #{archive}
+  match hash.sha256_file("dist/site — 日本.tar") {
+    Ok(archive) => $ echo reviewing #{key} for #{archive}
+    Err(err) => fail("cannot hash #{err.path}: #{err.message}")
+  }
   _ = fs.write_file(".reviewed", key)
 }
 ```
@@ -5252,8 +5415,8 @@ main :: proc(args: list[string]) {
 
 - `missing argument text of hash.sha256`, for `hash.sha256()`, and `missing argument path of hash.sha256_file`, for `hash.sha256_file()`.
 - `expected string, found int`, with the note `parameter text of hash.sha256 takes a string`, for a text of another type, such as `hash.sha256(42)`. Hint: `write "42"` for that literal.
-- `hash.sha256_file returns 2 values, where one value is expected` (§3.7). Hint: `destructure them first, one name per value: digest, err := hash.sha256_file(…)`.
-- `?? cannot read the error hash.sha256_file returns` (§3.5). Hint: `destructure it and check the error: digest, err := hash.sha256_file(…), then if err != nil { digest = "" }`. And `== nil cannot read the error hash.sha256_file returns`, hint `destructure it and test the error, nil when the call worked: _, err := hash.sha256_file(…), then if err != nil { … }`.
+- `expected string, found result[string, hash.Error]`, for `hash.sha256_file(p)` where a string is expected, and `hash.sha256_file(p) gives one result[string, hash.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match hash.sha256_file(p) { Ok(digest) => …; Err(err) => … }`.
+- `result[string, hash.Error] values cannot be compared`, for `hash.sha256_file(p) == nil` (§2.13).
 - `std namespace hash has no member "<name>"`. Hint: the member it is close to, `did you mean "sha256"?` for `hash.sha265` and `did you mean "sha256_file"?` for `hash.sha256file`, or else `its members are sha256 and sha256_file`.
 - `hash.sha256 is a function`, for `hash.sha256` read without a call. Hint: `call it: hash.sha256(…)`.
 - `hash.Error has no field "code"`. Hint: `its fields are message and path`.
@@ -5264,9 +5427,9 @@ main :: proc(args: list[string]) {
 
 | Signature | Does |
 | --- | --- |
-| `re.match(pattern: string, s: string) -> (bool, re.Error?)` | whether `pattern` matches anywhere in `s`, and `nil`; or `false` and why the pattern is invalid |
-| `re.find_all(pattern: string, s: string) -> (list[string], re.Error?)` | every match in `s`, or its first group's text when the pattern has a group, and `nil`; or `[]` and why the pattern is invalid |
-| `re.replace(pattern: string, s: string, replacement: string) -> (string, re.Error?)` | `s` with every match replaced, `$1` naming a group, and `nil`; or `""` and why the pattern is invalid |
+| `re.match(pattern: string, s: string) -> result[bool, re.Error]` | whether `pattern` matches anywhere in `s`; or the error of why the pattern is invalid |
+| `re.find_all(pattern: string, s: string) -> result[list[string], re.Error]` | every match in `s`, or its first group's text when the pattern has a group; or the error of why the pattern is invalid |
+| `re.replace(pattern: string, s: string, replacement: string) -> result[string, re.Error]` | `s` with every match replaced, `$1` naming a group; or the error of why the pattern is invalid |
 
 - **The syntax** is that of Rust's `regex` crate, and it is Unicode-aware: `.`, `\w` and `\d` take any Unicode character, letter or digit, `[0-9]` takes the ASCII digits only, and `(?i)`, `(?m)`, `(?s)` and `(?x)` set flags. A `"…"` string writes a backslash as `\\` (§1.8), so the pattern `\d+` is written `"\\d+"`.
 - **Linear time.** A match takes time linear in the length of `s`, whatever the pattern, so no pattern can hang a run. There are no backreferences and no look-around, which only a backtracking engine runs, so a pattern with one is invalid.
@@ -5274,8 +5437,8 @@ main :: proc(args: list[string]) {
 - **Matches** are found from left to right and never overlap. `re.find_all` gives each whole match, or, when the pattern has a capturing group, each match's group 1, `""` in a match the group took no part in. `(?:…)` groups without capturing. An empty match counts only where no other match covers it: `re.find_all("a*", "baaac")` is `["", "aaa", ""]`.
 - **Replacement.** `re.replace` replaces every match. In `replacement`, `$1` and `${1}` write group 1's text, `$name` and `${name}` that of the group `(?P<name>…)` names, and `$$` writes a `$`. A group that does not exist, or took no part, writes nothing. The name after `$` is read as far as it goes, so `$1a` names a group `1a`: write `${1}a`. Nothing else in `replacement` is special.
 - **A pattern written as a literal is checked at load**: a string literal with no interpolation, in parentheses or not. An invalid one is a load error at the literal, with the message the call would give. A pattern made at run time, from a constant, a local, an interpolation or a `+`, is checked when the call runs, and an invalid one is the call's error.
-- **The error's `message`** is `invalid pattern "<pattern>" at character <n>: <what>`, `<n>` counting characters from 1 in the pattern as shown, where a line break or a tab is written `\n` or `\t`, or `the pattern compiles past the 10 MiB size limit` for a pattern such as `\w{1000}{1000}`, whose compiled form outgrows 10 MiB. The value beside it is `false`, `[]` or `""`.
-- Each returns two values, so it stands only where several may: destructured, or under `_ =`. None has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13).
+- **The error's `message`** is `invalid pattern "<pattern>" at character <n>: <what>`, `<n>` counting characters from 1 in the pattern as shown, where a line break or a tab is written `\n` or `\t`, or `the pattern compiles past the 10 MiB size limit` for a pattern such as `\w{1000}{1000}`, whose compiled form outgrows 10 MiB. The call gives it as its `Err`.
+- Each returns a result, read with `match` or `??` (§4.13).
 - A pattern is compiled on every call, and nothing is kept between calls. A call opens no node in the run tree.
 
 ```afkd
@@ -5283,16 +5446,18 @@ import "core:re"
 
 main :: proc(args: list[string]) {
   log := $ git log --format=%s origin/main..HEAD
-  ids, err := re.find_all("(?i)\\bproj-(\\d+)\\b", log.stdout)
-  if err != nil { fail(err.message) }
-  for id in ids {
-    $ echo closes PROJ-#{id}
+  match re.find_all("(?i)\\bproj-(\\d+)\\b", log.stdout) {
+    Ok(ids) => {
+      for id in ids {
+        $ echo closes PROJ-#{id}
+      }
+    }
+    Err(err) => fail(err.message)
   }
-  breaking, _ := re.match("(?m)^\\w+(\\([^)]*\\))?!:", log.stdout)
-  if breaking {
+  if re.match("(?m)^\\w+(\\([^)]*\\))?!:", log.stdout) ?? false {
     $ echo a breaking change — 日本 ✓
   }
-  title, _ := re.replace("^(\\w+)\\(([^)]*)\\): ", log.stdout, "$2: ")
+  title := re.replace("^(\\w+)\\(([^)]*)\\): ", log.stdout, "$2: ") ?? ""
   $ echo #{title}
 }
 ```
@@ -5304,9 +5469,8 @@ main :: proc(args: list[string]) {
 - `missing argument s of re.match`, for `re.match("^fix")`, and `missing argument replacement of re.replace` for a replacement left out.
 - `expected string, found int`, with the note `parameter pattern of re.find_all takes a string`, for a pattern of another type, such as `re.find_all(42, s)`. Hint: `write "42"` for that literal.
 - `re.match takes 2 positional arguments`, for a third argument. Hint: `remove the extra argument`.
-- `re.match returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: matched, err := re.match(…)`, and `found, err := re.find_all(…)` or `replaced, err := re.replace(…)` for the others.
-- `?? cannot read the error re.replace returns`. Hint: `destructure it and check the error: replaced, err := re.replace(…), then if err != nil { replaced = text }`, with the fallback the code wrote.
-- `== nil cannot read the error re.match returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := re.match(…), then if err != nil { … }`.
+- `expected bool, found result[bool, re.Error]`, for `re.match(…)` where its answer is expected, and `re.find_all(…) gives one result[list[string], re.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match re.find_all(…) { Ok(found) => …; Err(err) => … }`, with the call and the names as written.
+- `result[bool, re.Error] values cannot be compared`, for `re.match(…) == nil`, and `cannot interpolate a result[string, re.Error]` for `#{re.replace(…)}` (§2.13).
 - `re.Error has no field "<field>"`. Hint: `its fields are message`.
 - `std namespace re has no member "<name>"`. Hint: the member it is close to, `did you mean "match"?` for `re.matches`, or else `its members are match, find_all and replace`.
 - `re.match is a function`, for `re.match` read without a call. Hint: `call it: re.match(…)`.
@@ -5367,21 +5531,21 @@ main :: proc(args: list[string]) {
 
 | Signature | Does |
 | --- | --- |
-| `csv.decode(text: string, ~sep := ",") -> (list[map[string]], csv.Error?)` | each row after the header as a map from the header's names to its fields, and `nil`; or `[]` and where the text is not CSV |
-| `csv.decode_rows(text: string, ~sep := ",") -> (list[list[string]], csv.Error?)` | every row as its fields, the first row included, and `nil`; or `[]` and where the text is not CSV |
+| `csv.decode(text: string, ~sep := ",") -> result[list[map[string]], csv.Error]` | each row after the header as a map from the header's names to its fields; or the error of where the text is not CSV |
+| `csv.decode_rows(text: string, ~sep := ",") -> result[list[list[string]], csv.Error]` | every row as its fields, the first row included; or the error of where the text is not CSV |
 | `csv.encode(rows: list[list[string]], ~sep := ",") -> string` | the rows as CSV text, each ending in `\n`, a field quoted where it holds the separator, a `"`, a `\r` or a `\n` |
 
 - **The text is RFC 4180's.** A field is quoted or not. A quoted field may hold the separator, a line break and `""` for each `"`, and its text is kept as written, a `\r\n` inside it included. A row ends at `\n` or `\r\n`, and a lone `\r` is data. A final line break adds no row. Spaces are data, so ` "a"` is an unquoted field with a stray `"` in it. A leading UTF-8 byte order mark is dropped.
 - **Every field is a `string`.** `strconv.parse_int` reads a number out of one (§14.9).
 - **`csv.decode` reads the first row as the header**, and maps each later row's fields to the header's names. `csv.decode_rows` gives every row, the header too. A call's result type never depends on an argument's value, so the two are functions of their own, as `json.string` and `json.strings` are.
-- **Empty text has no rows.** `""` decodes to `[]` with no error, and so does a header alone in `csv.decode`.
+- **Empty text has no rows.** `""` decodes to `Ok([])`, and so does a header alone in `csv.decode`.
 - **A line with nothing on it is a row of one empty field.** In a file of several columns it is the field-count error, so no row drops out unseen.
-- **The error is a `csv.Error`** (§2.9). Its `line` and `column` are ints from 1, where the fault starts. `line` counts the text's lines, a line break inside quotes included, and `column` counts characters on that line. Its `message` says where and what, so `fail(err.message)` alone names the place. The first fault in the text is the one reported, and the rows beside an error are `[]`.
+- **The error is a `csv.Error`** (§2.9). Its `line` and `column` are ints from 1, where the fault starts. `line` counts the text's lines, a line break inside quotes included, and `column` counts characters on that line. Its `message` says where and what, so `fail(err.message)` alone names the place. The first fault in the text is the one reported, as the decoder's `Err`.
 - **A text over 16 MiB is refused before it is read**, as `json`'s is (§14.10).
 - **`csv.encode` cannot fail**, so it returns no error. It ends each row with `\n`. It quotes a field that holds the separator, a `"`, a `\r` or a `\n`, and doubles each `"` inside it. It also quotes the text's first field when that field starts with a byte order mark, which a reader would drop.
 - **`csv.decode_rows(csv.encode(rows))` gives `rows` back** for every `rows` that `csv.decode_rows` can return: one or more rows of the same number of fields. A row of no fields is written as an empty line, which reads back as one empty field.
 - **The separator is one character other than `"`, `\r` and `\n`**: `","` by default, and `";"`, `"\t"` or `"日"` as well. Written as a literal, a string literal with no interpolation, in parentheses or not, an invalid one is a load error at the literal. Made at run time, from a constant, a local or an interpolation, an invalid one fails the run.
-- **Each decoder returns two values**, so it stands only where several may: destructured, or under `_ =`. Neither has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13). A call opens no node in the run tree.
+- **Each decoder returns a result**, read with `match` or `??` (§4.13). A call opens no node in the run tree.
 
 ```afkd
 import "core:csv"
@@ -5390,23 +5554,27 @@ import "core:io"
 import "core:strconv"
 
 main :: proc(args: list[string]) {
-  text, err := fs.read_file("priser — 日本.csv")
-  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
-  prices, bad := csv.decode(text, sep=";")
-  if bad != nil { fail("priser — 日本.csv: #{bad.message}") }
-  gone_text, _ := fs.read_file("utgått.csv")
-  gone, _ := csv.decode_rows(gone_text)
+  text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
+  prices: list[map[string]] = [ ]
+  match csv.decode(text, sep=";") {
+    Ok(rows) => prices = rows
+    Err(bad) => fail("priser — 日本.csv: #{bad.message}")
+  }
+  gone := csv.decode_rows(fs.read_file("utgått.csv") ?? "") ?? [ ]
   skip: list[string] = [ ]
   for row in gone { skip += [ row[0] ] }
   report := [ [ "vara", "öre" ] ]
   total := 0
   for row in prices {
     name := row["vara"] ?? ""
-    oere, nan := strconv.parse_int(row["öre"] ?? "")
-    if nan != nil { fail("#{name}: #{nan.message}") }
-    if !contains(skip, name) {
-      total += oere
-      report += [ [ name, "#{oere}" ] ]
+    match strconv.parse_int(row["öre"] ?? "") {
+      Ok(oere) => {
+        if !contains(skip, name) {
+          total += oere
+          report += [ [ name, "#{oere}" ] ]
+        }
+      }
+      Err(nan) => fail("#{name}: #{nan.message}")
     }
   }
   report += [ [ "totalt", "#{total}" ] ]
@@ -5421,9 +5589,8 @@ main :: proc(args: list[string]) {
 - `expected list[list[string]], found string`, with the note `parameter rows of csv.encode takes a list[list[string]]`, for rows of another type, such as `csv.encode("a;b")`. For a `list[string]` local `names`, the hint is `write [ names ]`.
 - `expected string, found int`, with the note `parameter sep of csv.decode_rows takes a string`, for `sep=1`. Hint: `write "1"`.
 - `sep is named-only`, for a separator passed by position, such as `csv.decode(text, ";")`. Hint: `pass it by name: sep=";"`.
-- `csv.decode returns 2 values, where one value is expected` (§3.7). Hint: `destructure them first, one name per value: rows, err := csv.decode(…)`, and `rows, err := csv.decode_rows(…)` for the other.
-- `?? cannot read the error csv.decode_rows returns`. Hint: `destructure it and check the error: rows, err := csv.decode_rows(…), then if err != nil { rows = [ ] }`, with the fallback the code wrote.
-- `== nil cannot read the error csv.decode returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := csv.decode(…), then if err != nil { … }`.
+- `expected list[map[string]], found result[list[map[string]], csv.Error]`, for `csv.decode(…)` where its rows are expected, and `csv.decode_rows(…) gives one result[list[list[string]], csv.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match csv.decode_rows(…) { Ok(rows) => …; Err(err) => … }`, with the call and the names as written.
+- `result[list[map[string]], csv.Error] values cannot be compared`, for `csv.decode(…) == nil` (§2.13).
 - `csv.Error has no field "<field>"`. Hint: `its fields are message, line and column`.
 - `expected string, found int`, for `column: string = err.column`. Hint: `interpolate it: "#{err.column}"`.
 - `std namespace csv has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `csv.decod`, or else `its members are decode, decode_rows and encode`.
@@ -5437,13 +5604,13 @@ main :: proc(args: list[string]) {
 
 | Signature | Does |
 | --- | --- |
-| `http.get(url: string, ~headers: map[string] = { }, ~timeout := 30s) -> (http.Response, http.Error?)` | the response to a `GET` of `url`, and `nil`; or an empty response and why no answer came |
-| `http.post(url: string, body: string, ~headers: map[string] = { }, ~timeout := 30s) -> (http.Response, http.Error?)` | the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON, and `nil`; or an empty response and why no answer came |
-| `http.request(method: string, url: string, ~body := "", ~headers: map[string] = { }, ~timeout := 30s) -> (http.Response, http.Error?)` | the response to a request of any `method` to `url`, and `nil`; or an empty response and why no answer came |
+| `http.get(url: string, ~headers: map[string] = { }, ~timeout := 30s) -> result[http.Response, http.Error]` | the response to a `GET` of `url`; or the error of why no answer came |
+| `http.post(url: string, body: string, ~headers: map[string] = { }, ~timeout := 30s) -> result[http.Response, http.Error]` | the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON; or the error of why no answer came |
+| `http.request(method: string, url: string, ~body := "", ~headers: map[string] = { }, ~timeout := 30s) -> result[http.Response, http.Error]` | the response to a request of any `method` to `url`; or the error of why no answer came |
 
 - **An `http.Response`** has the fields `status`, an `int`, `headers`, a `map[string]`, and `body`, a `string`. It does not compare and does not interpolate, as `webhook.Request` does not.
-- **A status of 400 or more is a response, not an error.** A 404 or a 500 gives its response and `nil`, so the caller reads `resp.status`. The `http.Error` is only for a request that got no answer.
-- **The value beside an error is an empty response**: `status` `0`, no headers and an empty `body`. It is not `nil`, since `T?` means absence only (§2.8), as `time.parse` gives a time beside its error (§14.8).
+- **A status of 400 or more is a response, not an error.** A 404 or a 500 gives `Ok` of its response, so the caller reads `resp.status`. The `http.Error` is only for a request that got no answer.
+- **A request that got no answer is an `Err`**, and holds no response.
 - **The method** is upper-cased, so `http.request("patch", …)` sends `PATCH`. Any method is sent, `PURGE` and `REPORT` too.
 - **The body.** `http.post` always sends its body. `http.request` sends `body` unless it is `""`, and then sends no body and no content type. `http.get` sends none.
 - **The content type.** A body that parses as one JSON value, an object, an array, a string, a number, `true`, `false` or `null`, goes out with `content-type: application/json`, and any other with `text/plain; charset=utf-8`. A `content-type` header the call gives, in any case, is sent as given instead.
@@ -5454,7 +5621,7 @@ main :: proc(args: list[string]) {
 - **`~timeout`** bounds the whole call, redirects and the body included: `30s` by default, and `0s` gets no answer at all. A negative timeout fails the run.
 - **The sandbox's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call reads the network of the sandbox it runs in, composed as nested sandboxes compose. Under `network off` or `network loopback` it sends nothing and returns an `http.Error` that names the sandbox whose own `network` decided it: a sandbox's loopback is its own, so the host's loopback is not it. Under `network host`, or outside any sandbox, it sends.
 - **Each call is a node of the run tree**, labelled with its method and host, as `GET api.acme.example`, and, once an answer comes, its status, as `GET api.acme.example 200` (§17.7). The label never holds the URL's path, query or password. A call with no answer is a failed node.
-- Each call returns two values, so it stands only where several may: destructured, or under `_ =`. None has a one-value form, and `??` or `== nil` on one is an error whose hint destructures it (§4.13).
+- Each call returns a result, read with `match` or `??` (§4.13).
 
 A script that lists a ticket API's open tickets and comments on one with the count:
 
@@ -5468,19 +5635,27 @@ API :: "https://api.acme.example"
 
 main :: proc(args: list[string]) {
   auth := { authorization: "Bearer #{env.get("ACME_TOKEN") ?? ""}", accept: "application/json" }
-  found, err := http.get("#{API}/v1/tickets?state=open", headers=auth)
-  if err != nil { fail("acme: #{err.message}") }
-  if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
-  titles, bad := json.strings(found.body, "items[].title")
-  if bad != nil { fail("acme: #{bad.message}") }
+  titles: list[string] = [ ]
+  match http.get("#{API}/v1/tickets?state=open", headers=auth) {
+    Ok(found) => {
+      if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
+      titles = json.strings(found.body, "items[].title") ?? fail("acme sent no titles")
+    }
+    Err(err) => fail("acme: #{err.message}")
+  }
   for title in titles { io.print("· #{title}") }
   note := "{\"body\": \"#{len(titles)} öppna ärenden — 日本 ✓\"}"
-  posted, perr := http.post("#{API}/v1/tickets/1/comments", note, headers=auth)
-  if perr != nil { fail("acme: #{perr.message}") }
-  if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
+  match http.post("#{API}/v1/tickets/1/comments", note, headers=auth) {
+    Ok(posted) => {
+      if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
+    }
+    Err(perr) => fail("acme: #{perr.message}")
+  }
   comment := "#{API}/v1/comments/7"
-  _, gone := http.request("delete", comment, headers=auth, timeout=10s)
-  if gone != nil { io.print("not deleted: #{gone.message}") }
+  match http.request("delete", comment, headers=auth, timeout=10s) {
+    Ok(_) => io.print("deleted #{comment}")
+    Err(gone) => io.print("not deleted: #{gone.message}")
+  }
 }
 ```
 
@@ -5490,8 +5665,8 @@ main :: proc(args: list[string]) {
 - `expected map[string], found list[string]`, with the note `parameter headers of http.get takes a map[string]`, for headers of another type.
 - `expected duration, found int`, with the note `parameter timeout of http.get takes a duration`, for `timeout=30`. Hint: `a duration has a unit: write 30s or 30m`.
 - `body is named-only`, for a body passed to `http.request` by position, such as `http.request("PUT", url, "{}")`. Hint: `pass it by name: body="{}"`. `headers` and `timeout` are named-only too.
-- `http.get returns 2 values, where one value is expected` (§3.7). Hint: `destructure them first, one name per value: resp, err := http.get(…)`, and the same for `http.post` and `http.request`.
-- `?? cannot read the error http.request returns`, and `== nil cannot read the error http.get returns`. Hint: `destructure it and test the error, nil when the call worked: _, err := http.get(…), then if err != nil { … }`.
+- `expected http.Response, found result[http.Response, http.Error]`, for `http.get(…)` where a response is expected, and `http.post(…) gives one result[http.Response, http.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match http.post(…) { Ok(resp) => …; Err(err) => … }`, with the call and the names as written. `http.request` reads the same.
+- `result[http.Response, http.Error] values cannot be compared`, for `http.get(…) == nil` (§2.13).
 - `http.Response has no field "<field>"`. Hint: `its fields are status, headers and body`.
 - `http.Error has no field "<field>"`. Hint: `its fields are message`.
 - `std namespace http has no member "<name>"`. Hint: the member it is close to, `did you mean "get"?` for `http.gett`, or else `its members are get, post and request`.

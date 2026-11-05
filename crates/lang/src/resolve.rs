@@ -29,8 +29,9 @@ use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::Type;
 
-/// The prelude functions (§14.1).
-pub(crate) const PRELUDE: [&str; 16] = [
+/// The prelude words (§14.1): its functions, then `Ok` and `Err`, which build a result
+/// (§5.4).
+pub(crate) const PRELUDE: [&str; 18] = [
     "sh",
     "sandbox",
     "queue",
@@ -47,6 +48,8 @@ pub(crate) const PRELUDE: [&str; 16] = [
     "int",
     "float",
     "fail",
+    "Ok",
+    "Err",
 ];
 
 /// The boolean literals, which a did-you-mean for an unknown name offers (§2.6).
@@ -54,12 +57,13 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 35] = [
+const RESERVED: [&str; 38] = [
     "package",
     "import",
     "proc",
     "if",
     "else",
+    "match",
     "for",
     "in",
     "return",
@@ -90,6 +94,8 @@ const RESERVED: [&str; 35] = [
     "int",
     "float",
     "fail",
+    "Ok",
+    "Err",
 ];
 
 /// Whether a bare word in a type position names a primitive type (§5.1).
@@ -1531,6 +1537,10 @@ impl<'p> Resolver<'p, '_> {
             TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => {
                 self.walk_type(file, item, used);
             }
+            TypeKind::Result(value, error) => {
+                self.walk_type(file, value, used);
+                self.walk_type(file, error, used);
+            }
             TypeKind::Named(name) => self.check_type_name(file, name, used),
             TypeKind::Replying { name, reply } => {
                 self.check_type_name(file, name, used);
@@ -2034,6 +2044,17 @@ impl<'p> Resolver<'p, '_> {
                         }
                         None => None,
                     };
+                }
+            }
+            StmtKind::Match(stmt) => {
+                self.walk_expr(w, &stmt.value, VALUE);
+                for arm in &stmt.arms {
+                    w.frames.push(Vec::new());
+                    if let Some(name) = arm.pattern.binding() {
+                        self.declare(w, name, Role::Local);
+                    }
+                    self.walk_stmt(w, &arm.body);
+                    w.frames.pop();
                 }
             }
             StmtKind::For(stmt) => self.walk_for(w, stmt),

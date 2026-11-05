@@ -1,0 +1,28 @@
+// case: check
+// spec: 7.12, 2.5, 13.5
+// `match` starts a match where a statement starts, and is still fswatch's setting and a
+// member after a dot, as `re.match` is.
+import "core"; import "core:re"; import "service:fswatch"
+
+Level :: enum { low, high }
+
+docs :: service(fswatch) {
+  paths [ "docs/" ]
+  match "**/*.md"
+
+  on_run proc(run: core.Run, changes: list[string]) {
+    level := Level.low
+    match re.match("^ドキュメント", changes[0]) {
+      Ok(found) => {
+        if found {
+          level = .high
+        }
+      }
+      Err(err) => fail(err.message)
+    }
+    match level {
+      .low => $ echo calm
+      .high => $ make docs
+    }
+  }
+}

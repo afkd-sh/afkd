@@ -3,8 +3,8 @@
 
 use crate::ast::{
     Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt, Ident,
-    IfStmt, Item, Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart,
-    Trivia, Type, TypeKind,
+    IfStmt, Item, MatchStmt, Member, ParallelBody, PatternKind, QName, SettingValue, Stmt,
+    StmtKind, StrLit, StrPart, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 
@@ -214,6 +214,7 @@ fn stmt(stmt: &mut Stmt) {
             expr(value);
         }
         StmtKind::If(stmt) => if_stmt(stmt),
+        StmtKind::Match(stmt) => match_stmt(stmt),
         StmtKind::For(stmt) => for_stmt(stmt),
         StmtKind::Parallel { max, body } => {
             if let Some(max) = max {
@@ -245,6 +246,27 @@ fn if_stmt(stmt: &mut IfStmt) {
         Some(Else::If(next)) => if_stmt(next),
         Some(Else::Block(b)) => block(b),
         None => {}
+    }
+}
+
+fn match_stmt(stmt: &mut MatchStmt) {
+    clear(&mut stmt.span);
+    stmt.end = Trivia::NONE;
+    expr(&mut stmt.value);
+    for arm in &mut stmt.arms {
+        clear(&mut arm.span);
+        arm.trivia = Trivia::NONE;
+        clear(&mut arm.pattern.span);
+        match &mut arm.pattern.kind {
+            PatternKind::Ok(name) | PatternKind::Err(name) => {
+                if let Some(name) = name {
+                    ident(name);
+                }
+            }
+            PatternKind::Member(name) => ident(name),
+            PatternKind::Any | PatternKind::Error => {}
+        }
+        self::stmt(&mut arm.body);
     }
 }
 
@@ -346,6 +368,10 @@ fn ty(t: &mut Type) {
     clear(&mut t.span);
     match &mut t.kind {
         TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => ty(item),
+        TypeKind::Result(value, error) => {
+            ty(value);
+            ty(error);
+        }
         TypeKind::Named(name) => qname(name),
         TypeKind::Replying { name, reply } => {
             qname(name);

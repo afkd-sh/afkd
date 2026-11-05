@@ -47,8 +47,8 @@ enum StdTy {
     StrMapList,
     /// `http.Response`
     HttpResponse,
-    /// `fs.Stat?`
-    OptFsStat,
+    /// `fs.Stat`
+    FsStat,
     ProcessResult,
     Scope,
     /// An agent of the package's kind, whatever its reply type.
@@ -87,7 +87,7 @@ enum StdTy {
     Numbers,
     /// A type written as the argument (§3.7): `json.decode`'s `T`.
     TypeArg,
-    /// `T?`, of the type the call's `TypeArg` argument names.
+    /// A value of the type the call's `TypeArg` argument names.
     Decoded,
     /// A value that is JSON data (§7.4): `json.encode`'s `value`.
     JsonData,
@@ -135,7 +135,7 @@ impl StdTy {
             Self::StrListList => Type::List(Box::new(Type::List(Box::new(Type::String)))),
             Self::StrMapList => Type::List(Box::new(Type::Map(Box::new(Type::String)))),
             Self::HttpResponse => Type::HttpResponse,
-            Self::OptFsStat => Type::optional(Type::FsStat),
+            Self::FsStat => Type::FsStat,
             Self::ProcessResult => Type::ProcessResult,
             Self::Scope => Type::Scope,
             Self::Agent(kind) => Type::Agent(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
@@ -183,18 +183,9 @@ pub(crate) struct StdFn {
     ret: Option<StdTy>,
     /// What it does, in one line, as the reference's §14 words it.
     description: &'static str,
-    /// Hands its failure back as a last value beside its first (§5.4, §7.9).
-    pub(crate) error_value: Option<ErrorValue>,
-}
-
-/// A failure handed back as a last value beside the first (§5.4, §7.9).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ErrorValue {
-    /// Its package's error type, `nil` when the call worked: `fs.Error?`, `git.Error?`,
-    /// `time.Error?`, `strconv.Error?`, `json.Error?`, `re.Error?`, `http.Error?`.
-    error: StdTy,
-    /// What a hint names the first value in a destructuring: `text`, `merged`, `n`.
-    pub(crate) name: &'static str,
+    /// The std package whose `Error` it returns in a `result[T, E]` when it fails (§5.4,
+    /// §7.9): `fs` for `fs.read_file`'s `result[string, fs.Error]`.
+    pub(crate) error: Option<&'static str>,
 }
 
 impl StdFn {
@@ -215,10 +206,13 @@ impl StdFn {
                 at: None,
             })
             .collect();
-        let error = self.error_value.map(|e| e.error.ty());
+        let rets = self.ret.map(StdTy::ty).map(|ret| match self.error {
+            Some(ns) => Type::Result(Box::new(ret), Box::new(Type::Error(ErrorOf::Std(ns)))),
+            None => ret,
+        });
         Signature {
             params,
-            rets: self.ret.map(StdTy::ty).into_iter().chain(error).collect(),
+            rets: rets.into_iter().collect(),
             at: None,
             other: None,
         }
@@ -326,100 +320,15 @@ const fn fun(
         params,
         ret,
         description,
-        error_value: None,
+        error: None,
     }
 }
-
-/// An fs listing's failure (§14.2): the list of names beside it is empty.
-const FS_NAMES: ErrorValue = ErrorValue {
-    error: StdTy::Error("fs"),
-    name: "names",
-};
-
-/// `fs.glob`'s failure (§14.2): the list of paths beside it is empty.
-const FS_PATHS: ErrorValue = ErrorValue {
-    error: StdTy::Error("fs"),
-    name: "paths",
-};
-
-/// `fs.stat`'s failure (§14.2): the `fs.Stat?` beside it is `nil`.
-const FS_STAT: ErrorValue = ErrorValue {
-    error: StdTy::Error("fs"),
-    name: "stat",
-};
-
-/// `git.rev_parse`'s failure (§14.5): the hash beside it is `""`.
-const GIT_SHA: ErrorValue = ErrorValue {
-    error: StdTy::Error("git"),
-    name: "sha",
-};
-
-/// `git.current_branch`'s failure (§14.5): the branch beside it is `nil`.
-const GIT_BRANCH: ErrorValue = ErrorValue {
-    error: StdTy::Error("git"),
-    name: "branch",
-};
-
-/// `git.is_clean`'s failure (§14.5): the bool beside it is `false`.
-const GIT_CLEAN: ErrorValue = ErrorValue {
-    error: StdTy::Error("git"),
-    name: "clean",
-};
-
-/// `git.changed_files`' failure (§14.5): the list beside it is empty.
-const GIT_FILES: ErrorValue = ErrorValue {
-    error: StdTy::Error("git"),
-    name: "files",
-};
-
-/// A strconv parse's failure (§14.9): the number beside it is `0`, and there is no one-value
-/// form.
-const PARSE_ERROR: ErrorValue = ErrorValue {
-    error: StdTy::Error("strconv"),
-    name: "n",
-};
-
-/// A json single getter's failure (§14.10): the value beside it is `nil`.
-const JSON_ONE: ErrorValue = ErrorValue {
-    error: StdTy::Error("json"),
-    name: "value",
-};
-
-/// A json list getter's failure (§14.10): the list beside it is empty.
-const JSON_LIST: ErrorValue = ErrorValue {
-    error: StdTy::Error("json"),
-    name: "items",
-};
 
 /// A json getter's parameters: the JSON text, then the path to read (§14.10).
 const JSON_GET: &[StdParam] = &[pos("text", StdTy::Str), pos("path", StdTy::Str)];
 
-/// `re.match`'s failure (§14.14): the bool beside it is `false`.
-const RE_MATCH: ErrorValue = ErrorValue {
-    error: StdTy::Error("re"),
-    name: "matched",
-};
-
-/// `re.find_all`'s failure (§14.14): the list beside it is empty.
-const RE_FIND: ErrorValue = ErrorValue {
-    error: StdTy::Error("re"),
-    name: "found",
-};
-
-/// `re.replace`'s failure (§14.14): the string beside it is `""`.
-const RE_REPLACE: ErrorValue = ErrorValue {
-    error: StdTy::Error("re"),
-    name: "replaced",
-};
-
 /// A pattern call's first parameters: the pattern, then the text it reads (§14.14).
 const RE_READ: &[StdParam] = &[pos("pattern", StdTy::Str), pos("s", StdTy::Str)];
-
-/// A csv decode's failure (§14.16): the list beside it is empty.
-const CSV_ROWS: ErrorValue = ErrorValue {
-    error: StdTy::Error("csv"),
-    name: "rows",
-};
 
 /// A csv decode's parameters: the text, then the named separator, a comma by default
 /// (§14.16).
@@ -427,13 +336,6 @@ const CSV_DECODE: &[StdParam] = &[
     pos("text", StdTy::Str),
     named_default("sep", StdTy::Str, "\",\""),
 ];
-
-/// An http call's failure (§14.17): the response beside it has status `0`, no headers and
-/// an empty body.
-const HTTP_RESPONSE: ErrorValue = ErrorValue {
-    error: StdTy::Error("http"),
-    name: "resp",
-};
 
 /// The proc an agent package makes a conversation with (§9.5).
 pub(crate) const SESSION: &str = "session";
@@ -571,16 +473,13 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.2
     StdFn {
-        error_value: Some(ErrorValue {
-            error: StdTy::Error("fs"),
-            name: "text",
-        }),
+        error: Some("fs"),
         ..fun(
             Some("fs"),
             "read_file",
             &[pos("path", StdTy::Str)],
             Some(StdTy::Str),
-            "the file's text and `nil`; or `\"\"` and why it could not be read",
+            "the file's text; or the error of why it could not be read",
         )
     },
     fun(
@@ -645,24 +544,24 @@ static FUNCTIONS: &[StdFn] = &[
          that is missing",
     ),
     StdFn {
-        error_value: Some(FS_NAMES),
+        error: Some("fs"),
         ..fun(
             Some("fs"),
             "list_dir",
             &[pos("path", StdTy::Str)],
             Some(StdTy::StrList),
-            "the names in the directory, sorted, and `nil`; or `[]` and why it could not be read",
+            "the names in the directory, sorted; or the error of why it could not be read",
         )
     },
     StdFn {
-        error_value: Some(FS_PATHS),
+        error: Some("fs"),
         ..fun(
             Some("fs"),
             "glob",
             &[pos("pattern", StdTy::Str)],
             Some(StdTy::StrList),
-            "the paths `pattern`'s `*`, `?` and `**` match, sorted, and `nil`; or `[]` and why \
-             the pattern is wrong",
+            "the paths `pattern`'s `*`, `?` and `**` match, sorted; or the error of why the \
+             pattern is wrong",
         )
     },
     fun(
@@ -687,14 +586,13 @@ static FUNCTIONS: &[StdFn] = &[
         "adds `text` at the file's end, creating a missing file",
     ),
     StdFn {
-        error_value: Some(FS_STAT),
+        error: Some("fs"),
         ..fun(
             Some("fs"),
             "stat",
             &[pos("path", StdTy::Str)],
-            Some(StdTy::OptFsStat),
-            "the entry's size, modified time and kind, and `nil`; or `nil` and why it could not \
-             be read",
+            Some(StdTy::FsStat),
+            "the entry's size, modified time and kind; or the error of why it could not be read",
         )
     },
     fun(
@@ -763,10 +661,7 @@ static FUNCTIONS: &[StdFn] = &[
         "quits afkd, which exits 0 for its process manager to start it again",
     ),
     StdFn {
-        error_value: Some(ErrorValue {
-            error: StdTy::Error("daemon"),
-            name: "capacity",
-        }),
+        error: Some("daemon"),
         ..fun(
             Some("daemon"),
             "get_capacity",
@@ -798,10 +693,7 @@ static FUNCTIONS: &[StdFn] = &[
         "`git fetch <remote> <ref>`",
     ),
     StdFn {
-        error_value: Some(ErrorValue {
-            error: StdTy::Error("git"),
-            name: "merged",
-        }),
+        error: Some("git"),
         ..fun(
             Some("git"),
             "is_merged",
@@ -818,39 +710,39 @@ static FUNCTIONS: &[StdFn] = &[
         "a withable: a throwaway worktree cut from `rev`",
     ),
     StdFn {
-        error_value: Some(GIT_SHA),
+        error: Some("git"),
         ..fun(
             Some("git"),
             "rev_parse",
             &[pos("rev", StdTy::Str)],
             Some(StdTy::Str),
-            "the full hash of the object `rev` names, and `nil`; or `\"\"` and why git names none",
+            "the full hash of the object `rev` names; or the error of why git names none",
         )
     },
     StdFn {
-        error_value: Some(GIT_BRANCH),
+        error: Some("git"),
         ..fun(
             Some("git"),
             "current_branch",
             &[],
             Some(StdTy::OptStr),
-            "the branch `HEAD` is on, `nil` on a detached head, and `nil`; or `nil` and why git \
-             cannot tell",
+            "the branch `HEAD` is on, `nil` on a detached head; or the error of why git cannot \
+             tell",
         )
     },
     StdFn {
-        error_value: Some(GIT_CLEAN),
+        error: Some("git"),
         ..fun(
             Some("git"),
             "is_clean",
             &[],
             Some(StdTy::Bool),
-            "whether nothing is staged, unstaged or untracked, and `nil`; or `false` and why git \
-             cannot tell",
+            "whether nothing is staged, unstaged or untracked; or the error of why git cannot \
+             tell",
         )
     },
     StdFn {
-        error_value: Some(GIT_FILES),
+        error: Some("git"),
         ..fun(
             Some("git"),
             "changed_files",
@@ -859,8 +751,8 @@ static FUNCTIONS: &[StdFn] = &[
                 named_default("to", StdTy::Str, "\"HEAD\""),
             ],
             Some(StdTy::StrList),
-            "the paths that differ between `from` and `to`, and `nil`; or `[]` and why git \
-             cannot compare them",
+            "the paths that differ between `from` and `to`; or the error of why git cannot \
+             compare them",
         )
     },
     fun(
@@ -999,54 +891,51 @@ static FUNCTIONS: &[StdFn] = &[
         "`t` written by the strftime `layout` in the daemon's zone",
     ),
     StdFn {
-        error_value: Some(ErrorValue {
-            error: StdTy::Error("time"),
-            name: "t",
-        }),
+        error: Some("time"),
         ..fun(
             Some("time"),
             "parse",
             &[pos("text", StdTy::Str), pos("layout", StdTy::Str)],
             Some(StdTy::Time),
-            "the time `text` names when read by the strftime `layout`, and `nil`; or \
-             1970-01-01T00:00:00 UTC and why it names none",
+            "the time `text` names when read by the strftime `layout`; or the error of why it \
+             names none",
         )
     },
     // §14.9
     StdFn {
-        error_value: Some(PARSE_ERROR),
+        error: Some("strconv"),
         ..fun(
             Some("strconv"),
             "parse_int",
             &[pos("s", StdTy::Str)],
             Some(StdTy::Int),
-            "`s` as an `int`, and `nil`; or `0` and why it is not one",
+            "`s` as an `int`; or the error of why it is not one",
         )
     },
     StdFn {
-        error_value: Some(PARSE_ERROR),
+        error: Some("strconv"),
         ..fun(
             Some("strconv"),
             "parse_float",
             &[pos("s", StdTy::Str)],
             Some(StdTy::Float),
-            "`s` as a `float`, and `nil`; or `0.0` and why it is not one",
+            "`s` as a `float`; or the error of why it is not one",
         )
     },
     // §14.10
     StdFn {
-        error_value: Some(JSON_ONE),
+        error: Some("json"),
         ..fun(
             Some("json"),
             "string",
             JSON_GET,
             Some(StdTy::OptStr),
-            "the string at `path` in `text`, or `nil` where the path reaches nothing, and \
-             `nil`; or `nil` and why it cannot be read",
+            "the string at `path` in `text`, or `nil` where the path reaches nothing; or the \
+             error of why it cannot be read",
         )
     },
     StdFn {
-        error_value: Some(JSON_ONE),
+        error: Some("json"),
         ..fun(
             Some("json"),
             "int",
@@ -1056,7 +945,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error_value: Some(JSON_ONE),
+        error: Some("json"),
         ..fun(
             Some("json"),
             "float",
@@ -1066,7 +955,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error_value: Some(JSON_ONE),
+        error: Some("json"),
         ..fun(
             Some("json"),
             "bool",
@@ -1076,18 +965,18 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error_value: Some(JSON_LIST),
+        error: Some("json"),
         ..fun(
             Some("json"),
             "strings",
             JSON_GET,
             Some(StdTy::StrList),
-            "the strings `path` reaches, in document order, and `nil`; or `[]` and why they \
-             cannot be read",
+            "the strings `path` reaches, in document order; or the error of why they cannot be \
+             read",
         )
     },
     StdFn {
-        error_value: Some(JSON_LIST),
+        error: Some("json"),
         ..fun(
             Some("json"),
             "ints",
@@ -1097,14 +986,14 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error_value: Some(JSON_ONE),
+        error: Some("json"),
         ..fun(
             Some("json"),
             "decode",
             &[pos("text", StdTy::Str), pos("T", StdTy::TypeArg)],
             Some(StdTy::Decoded),
-            "the whole of `text` as a value of type `T`, and `nil`; or `nil` and where it \
-             falls short of `T`",
+            "the whole of `text` as a value of type `T`; or the error of where it falls short \
+             of `T`",
         )
     },
     fun(
@@ -1178,43 +1067,40 @@ static FUNCTIONS: &[StdFn] = &[
         "the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits",
     ),
     StdFn {
-        error_value: Some(ErrorValue {
-            error: StdTy::Error("hash"),
-            name: "digest",
-        }),
+        error: Some("hash"),
         ..fun(
             Some("hash"),
             "sha256_file",
             &[pos("path", StdTy::Str)],
             Some(StdTy::Str),
-            "the SHA-256 of the file's bytes and `nil`; or `\"\"` and why it could not be read",
+            "the SHA-256 of the file's bytes; or the error of why it could not be read",
         )
     },
     // §14.14
     StdFn {
-        error_value: Some(RE_MATCH),
+        error: Some("re"),
         ..fun(
             Some("re"),
             "match",
             RE_READ,
             Some(StdTy::Bool),
-            "whether `pattern` matches anywhere in `s`, and `nil`; or `false` and why the \
-             pattern is invalid",
+            "whether `pattern` matches anywhere in `s`; or the error of why the pattern is \
+             invalid",
         )
     },
     StdFn {
-        error_value: Some(RE_FIND),
+        error: Some("re"),
         ..fun(
             Some("re"),
             "find_all",
             RE_READ,
             Some(StdTy::StrList),
-            "every match in `s`, or its first group's text when the pattern has a group, and \
-             `nil`; or `[]` and why the pattern is invalid",
+            "every match in `s`, or its first group's text when the pattern has a group; or \
+             the error of why the pattern is invalid",
         )
     },
     StdFn {
-        error_value: Some(RE_REPLACE),
+        error: Some("re"),
         ..fun(
             Some("re"),
             "replace",
@@ -1224,8 +1110,8 @@ static FUNCTIONS: &[StdFn] = &[
                 pos("replacement", StdTy::Str),
             ],
             Some(StdTy::Str),
-            "`s` with every match replaced, `$1` naming a group, and `nil`; or `\"\"` and why \
-             the pattern is invalid",
+            "`s` with every match replaced, `$1` naming a group; or the error of why the \
+             pattern is invalid",
         )
     },
     // §14.15
@@ -1291,25 +1177,25 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.16
     StdFn {
-        error_value: Some(CSV_ROWS),
+        error: Some("csv"),
         ..fun(
             Some("csv"),
             "decode",
             CSV_DECODE,
             Some(StdTy::StrMapList),
-            "each row after the header as a map from the header's names to its fields, and \
-             `nil`; or `[]` and where the text is not CSV",
+            "each row after the header as a map from the header's names to its fields; or the \
+             error of where the text is not CSV",
         )
     },
     StdFn {
-        error_value: Some(CSV_ROWS),
+        error: Some("csv"),
         ..fun(
             Some("csv"),
             "decode_rows",
             CSV_DECODE,
             Some(StdTy::StrListList),
-            "every row as its fields, the first row included, and `nil`; or `[]` and where the \
-             text is not CSV",
+            "every row as its fields, the first row included; or the error of where the text \
+             is not CSV",
         )
     },
     fun(
@@ -1325,7 +1211,7 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.17
     StdFn {
-        error_value: Some(HTTP_RESPONSE),
+        error: Some("http"),
         ..fun(
             Some("http"),
             "get",
@@ -1335,12 +1221,11 @@ static FUNCTIONS: &[StdFn] = &[
                 named_default("timeout", StdTy::Duration, "30s"),
             ],
             Some(StdTy::HttpResponse),
-            "the response to a `GET` of `url`, and `nil`; or an empty response and why no \
-             answer came",
+            "the response to a `GET` of `url`; or the error of why no answer came",
         )
     },
     StdFn {
-        error_value: Some(HTTP_RESPONSE),
+        error: Some("http"),
         ..fun(
             Some("http"),
             "post",
@@ -1351,12 +1236,12 @@ static FUNCTIONS: &[StdFn] = &[
                 named_default("timeout", StdTy::Duration, "30s"),
             ],
             Some(StdTy::HttpResponse),
-            "the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON, \
-             and `nil`; or an empty response and why no answer came",
+            "the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON; \
+             or the error of why no answer came",
         )
     },
     StdFn {
-        error_value: Some(HTTP_RESPONSE),
+        error: Some("http"),
         ..fun(
             Some("http"),
             "request",
@@ -1368,8 +1253,8 @@ static FUNCTIONS: &[StdFn] = &[
                 named_default("timeout", StdTy::Duration, "30s"),
             ],
             Some(StdTy::HttpResponse),
-            "the response to a request of any `method` to `url`, and `nil`; or an empty \
-             response and why no answer came",
+            "the response to a request of any `method` to `url`; or the error of why no answer \
+             came",
         )
     },
     // §14.18
@@ -1580,6 +1465,11 @@ pub(crate) fn namespaces_of(name: &str) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `result[value, <ns>.Error]`: what a std call of package `ns` that can fail returns.
+    fn result(value: Type, ns: &'static str) -> Type {
+        Type::Result(Box::new(value), Box::new(Type::Error(ErrorOf::Std(ns))))
+    }
 
     #[test]
     fn sh_writes_a_10m_named_only_timeout() {
@@ -1845,16 +1735,13 @@ mod tests {
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();
         assert_eq!(is_merged.params[1].presence, Presence::Required);
         assert!(is_merged.params[1].named_only);
-        assert_eq!(
-            is_merged.rets,
-            [Type::Bool, Type::optional(Type::Error(ErrorOf::Std("git")))]
-        );
+        assert_eq!(is_merged.rets, [result(Type::Bool, "git")]);
     }
 
     #[test]
     fn fs_lists_copies_and_locks_by_path() {
-        // The reads hand back their value and an `fs.Error?`, as `fs.read_file` does; the
-        // writes hand back the error alone, and the withables a scope (§14.2).
+        // The reads return a result holding an `fs.Error`, as `fs.read_file` does; the writes
+        // return the `fs.Error?` alone, and the withables a scope (§14.2).
         let fs_error = Type::optional(Type::Error(ErrorOf::Std("fs")));
         let names = Type::List(Box::new(Type::String));
         let string = |name| (name, Some(&Type::String), false, Presence::Required);
@@ -1862,12 +1749,12 @@ mod tests {
             (
                 "list_dir",
                 vec![string("path")],
-                vec![names.clone(), fs_error.clone()],
+                vec![result(names.clone(), "fs")],
             ),
             (
                 "glob",
                 vec![string("pattern")],
-                vec![names.clone(), fs_error.clone()],
+                vec![result(names.clone(), "fs")],
             ),
             (
                 "copy",
@@ -1887,7 +1774,7 @@ mod tests {
             (
                 "stat",
                 vec![string("path")],
-                vec![Type::optional(Type::FsStat), fs_error.clone()],
+                vec![result(Type::FsStat, "fs")],
             ),
             (
                 "symlink",
@@ -1944,10 +1831,10 @@ mod tests {
     }
 
     #[test]
-    fn fs_read_file_hands_back_its_error() {
+    fn fs_read_file_returns_a_result() {
         let read = lookup(Some("fs"), "read_file").unwrap().signature();
+        assert_eq!(read.rets, [result(Type::String, "fs")]);
         let fs_error = Type::optional(Type::Error(ErrorOf::Std("fs")));
-        assert_eq!(read.rets, [Type::String, fs_error.clone()]);
         let write = lookup(Some("fs"), "write_file").unwrap().signature();
         assert_eq!(write.rets, std::slice::from_ref(&fs_error));
         for (param, name) in write.params.iter().zip(["path", "text"]) {
@@ -1966,40 +1853,40 @@ mod tests {
         );
         let erring: Vec<_> = FUNCTIONS
             .iter()
-            .filter_map(|f| Some((f.ns, f.name, f.error_value?.name)))
+            .filter_map(|f| Some((f.ns, f.name, f.error?)))
             .collect();
         assert_eq!(
             erring,
             [
-                (Some("fs"), "read_file", "text"),
-                (Some("fs"), "list_dir", "names"),
-                (Some("fs"), "glob", "paths"),
-                (Some("fs"), "stat", "stat"),
-                (Some("daemon"), "get_capacity", "capacity"),
-                (Some("git"), "is_merged", "merged"),
-                (Some("git"), "rev_parse", "sha"),
-                (Some("git"), "current_branch", "branch"),
-                (Some("git"), "is_clean", "clean"),
-                (Some("git"), "changed_files", "files"),
-                (Some("time"), "parse", "t"),
-                (Some("strconv"), "parse_int", "n"),
-                (Some("strconv"), "parse_float", "n"),
-                (Some("json"), "string", "value"),
-                (Some("json"), "int", "value"),
-                (Some("json"), "float", "value"),
-                (Some("json"), "bool", "value"),
-                (Some("json"), "strings", "items"),
-                (Some("json"), "ints", "items"),
-                (Some("json"), "decode", "value"),
-                (Some("hash"), "sha256_file", "digest"),
-                (Some("re"), "match", "matched"),
-                (Some("re"), "find_all", "found"),
-                (Some("re"), "replace", "replaced"),
-                (Some("csv"), "decode", "rows"),
-                (Some("csv"), "decode_rows", "rows"),
-                (Some("http"), "get", "resp"),
-                (Some("http"), "post", "resp"),
-                (Some("http"), "request", "resp")
+                (Some("fs"), "read_file", "fs"),
+                (Some("fs"), "list_dir", "fs"),
+                (Some("fs"), "glob", "fs"),
+                (Some("fs"), "stat", "fs"),
+                (Some("daemon"), "get_capacity", "daemon"),
+                (Some("git"), "is_merged", "git"),
+                (Some("git"), "rev_parse", "git"),
+                (Some("git"), "current_branch", "git"),
+                (Some("git"), "is_clean", "git"),
+                (Some("git"), "changed_files", "git"),
+                (Some("time"), "parse", "time"),
+                (Some("strconv"), "parse_int", "strconv"),
+                (Some("strconv"), "parse_float", "strconv"),
+                (Some("json"), "string", "json"),
+                (Some("json"), "int", "json"),
+                (Some("json"), "float", "json"),
+                (Some("json"), "bool", "json"),
+                (Some("json"), "strings", "json"),
+                (Some("json"), "ints", "json"),
+                (Some("json"), "decode", "json"),
+                (Some("hash"), "sha256_file", "hash"),
+                (Some("re"), "match", "re"),
+                (Some("re"), "find_all", "re"),
+                (Some("re"), "replace", "re"),
+                (Some("csv"), "decode", "csv"),
+                (Some("csv"), "decode_rows", "csv"),
+                (Some("http"), "get", "http"),
+                (Some("http"), "post", "http"),
+                (Some("http"), "request", "http")
             ]
         );
         assert!(lookup(Some("fs"), "read").is_none());
@@ -2010,15 +1897,9 @@ mod tests {
     }
 
     #[test]
-    fn daemon_get_capacity_returns_an_int_and_a_daemon_error() {
+    fn daemon_get_capacity_returns_a_result_of_an_int() {
         let get = lookup(Some("daemon"), "get_capacity").unwrap().signature();
-        assert_eq!(
-            get.rets,
-            [
-                Type::Int,
-                Type::optional(Type::Error(ErrorOf::Std("daemon")))
-            ]
-        );
+        assert_eq!(get.rets, [result(Type::Int, "daemon")]);
         assert_eq!(get.params.len(), 1);
         assert_eq!(get.params[0].name, "q");
         assert!(
@@ -2048,13 +1929,12 @@ mod tests {
     }
 
     #[test]
-    fn strconv_parses_return_a_number_and_an_error() {
-        let strconv_error = Type::optional(Type::Error(ErrorOf::Std("strconv")));
+    fn strconv_parses_return_a_result_of_a_number() {
         for (name, ty) in [("parse_int", Type::Int), ("parse_float", Type::Float)] {
             let parse = lookup(Some("strconv"), name).unwrap();
-            assert_eq!(parse.error_value.map(|e| e.name), Some("n"), "{name}");
+            assert_eq!(parse.error, Some("strconv"), "{name}");
             let sig = parse.signature();
-            assert_eq!(sig.rets, [ty, strconv_error.clone()], "{name}");
+            assert_eq!(sig.rets, [result(ty, "strconv")], "{name}");
             let [s] = sig.params.as_slice() else {
                 panic!("{name} takes one parameter: {:?}", sig.params)
             };
@@ -2071,7 +1951,6 @@ mod tests {
 
     #[test]
     fn json_getters_take_text_and_a_path() {
-        let json_error = Type::optional(Type::Error(ErrorOf::Std("json")));
         for (name, ty) in [
             ("string", Type::optional(Type::String)),
             ("int", Type::optional(Type::Int)),
@@ -2081,7 +1960,7 @@ mod tests {
             ("ints", Type::List(Box::new(Type::Int))),
         ] {
             let sig = lookup(Some("json"), name).unwrap().signature();
-            assert_eq!(sig.rets, [ty, json_error.clone()], "json.{name}");
+            assert_eq!(sig.rets, [result(ty, "json")], "json.{name}");
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(
                 shapes,
@@ -2100,13 +1979,7 @@ mod tests {
         assert!(decode.takes_a_type());
         assert_eq!(decode.type_param(), Some((1, "T")));
         let sig = decode.signature();
-        assert_eq!(
-            sig.rets,
-            [
-                Type::Unknown,
-                Type::optional(Type::Error(ErrorOf::Std("json")))
-            ]
-        );
+        assert_eq!(sig.rets, [result(Type::Unknown, "json")]);
         let shapes: Vec<_> = sig.params.iter().map(shape).collect();
         assert_eq!(
             shapes,
@@ -2130,7 +2003,7 @@ mod tests {
         let encode = lookup(Some("json"), "encode").unwrap();
         assert!(encode.takes_json_data());
         assert!(!encode.takes_a_type());
-        assert!(encode.error_value.is_none());
+        assert!(encode.error.is_none());
         let sig = encode.signature();
         assert_eq!(sig.rets, [Type::String]);
         let shapes: Vec<_> = sig.params.iter().map(shape).collect();
@@ -2154,7 +2027,7 @@ mod tests {
     #[test]
     fn io_read_line_takes_an_optional_prompt_and_returns_an_optional_string() {
         let read = lookup(Some("io"), "read_line").unwrap();
-        assert!(read.error_value.is_none());
+        assert!(read.error.is_none());
         let sig = read.signature();
         let shapes: Vec<_> = sig.params.iter().map(shape).collect();
         assert_eq!(
@@ -2173,7 +2046,7 @@ mod tests {
             ("eprintln", Presence::Default),
         ] {
             let print = lookup(Some("io"), name).unwrap();
-            assert!(print.error_value.is_none(), "{name}");
+            assert!(print.error.is_none(), "{name}");
             let sig = print.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(
@@ -2190,13 +2063,13 @@ mod tests {
         // None of the three can fail (§14.12), so none hands back an error value.
         for (name, ret) in [("platform", Type::String), ("hostname", Type::String)] {
             let read = lookup(Some("os"), name).unwrap();
-            assert!(read.error_value.is_none(), "{name}");
+            assert!(read.error.is_none(), "{name}");
             let sig = read.signature();
             assert!(sig.params.is_empty(), "os.{name}");
             assert_eq!(sig.rets, [ret], "os.{name}");
         }
         let which = lookup(Some("os"), "which").unwrap();
-        assert!(which.error_value.is_none());
+        assert!(which.error.is_none());
         let sig = which.signature();
         let shapes: Vec<_> = sig.params.iter().map(shape).collect();
         assert_eq!(
@@ -2208,14 +2081,14 @@ mod tests {
 
     #[test]
     fn hash_digests_take_a_text_or_a_path() {
-        // `hash.sha256` cannot fail; `hash.sha256_file` hands back its digest and a
-        // `hash.Error?`, as `fs.read_file` does (§14.13).
+        // `hash.sha256` cannot fail; `hash.sha256_file` returns a result holding a
+        // `hash.Error`, as `fs.read_file` does (§14.13).
         for (name, param, error) in [
             ("sha256", "text", None),
-            ("sha256_file", "path", Some("digest")),
+            ("sha256_file", "path", Some("hash")),
         ] {
             let digest = lookup(Some("hash"), name).unwrap();
-            assert_eq!(digest.error_value.map(|e| e.name), error, "{name}");
+            assert_eq!(digest.error, error, "{name}");
             let sig = digest.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(
@@ -2227,13 +2100,7 @@ mod tests {
         let text = lookup(Some("hash"), "sha256").unwrap().signature();
         assert_eq!(text.rets, [Type::String]);
         let file = lookup(Some("hash"), "sha256_file").unwrap().signature();
-        assert_eq!(
-            file.rets,
-            [
-                Type::String,
-                Type::optional(Type::Error(ErrorOf::Std("hash")))
-            ]
-        );
+        assert_eq!(file.rets, [result(Type::String, "hash")]);
     }
 
     #[test]
@@ -2255,7 +2122,7 @@ mod tests {
             ("pow", vec![float("x"), float("y")]),
         ] {
             let f = lookup(Some("math"), name).unwrap();
-            assert!(f.error_value.is_none(), "math.{name}");
+            assert!(f.error.is_none(), "math.{name}");
             assert!(!f.returns_its_number(), "math.{name}");
             let sig = f.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
@@ -2264,7 +2131,7 @@ mod tests {
         }
         for (name, param) in [("abs", "x"), ("min", "xs"), ("max", "xs"), ("sum", "xs")] {
             let f = lookup(Some("math"), name).unwrap();
-            assert!(f.error_value.is_none(), "math.{name}");
+            assert!(f.error.is_none(), "math.{name}");
             assert!(f.returns_its_number(), "math.{name}");
             let sig = f.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
@@ -2285,11 +2152,10 @@ mod tests {
 
     #[test]
     fn csv_calls_take_text_and_a_named_separator() {
-        // The decoders hand back their rows and a `csv.Error?`, as `fs.read_file` does;
-        // `encode` cannot fail, so it returns its text alone (§14.16).
+        // The decoders return a result holding their rows or a `csv.Error`, as `fs.read_file`
+        // does; `encode` cannot fail, so it returns its text alone (§14.16).
         let strings = Type::List(Box::new(Type::String));
         let sep = ("sep", Some(&Type::String), true, Presence::Default);
-        let csv_error = Type::optional(Type::Error(ErrorOf::Std("csv")));
         for (name, rows) in [
             (
                 "decode",
@@ -2298,7 +2164,7 @@ mod tests {
             ("decode_rows", Type::List(Box::new(strings.clone()))),
         ] {
             let decode = lookup(Some("csv"), name).unwrap();
-            assert_eq!(decode.error_value.map(|e| e.name), Some("rows"), "{name}");
+            assert_eq!(decode.error, Some("csv"), "{name}");
             let sig = decode.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(
@@ -2309,10 +2175,10 @@ mod tests {
                 ],
                 "csv.{name}"
             );
-            assert_eq!(sig.rets, [rows, csv_error.clone()], "csv.{name}");
+            assert_eq!(sig.rets, [result(rows, "csv")], "csv.{name}");
         }
         let encode = lookup(Some("csv"), "encode").unwrap();
-        assert!(encode.error_value.is_none());
+        assert!(encode.error.is_none());
         let sig = encode.signature();
         let shapes: Vec<_> = sig.params.iter().map(shape).collect();
         let table = Type::List(Box::new(strings));
@@ -2325,18 +2191,15 @@ mod tests {
 
     #[test]
     fn http_calls_take_a_url_and_named_headers_and_timeout() {
-        // Each hands back a response and an `http.Error?`, as `fs.read_file` does; a status
-        // of 400 or more is still a response (§14.17).
+        // Each returns a result holding a response or an `http.Error`, as `fs.read_file`
+        // does; a status of 400 or more is still a response (§14.17).
         let headers = Type::Map(Box::new(Type::String));
         let url = ("url", Some(&Type::String), false, Presence::Required);
         let named = [
             ("headers", Some(&headers), true, Presence::Default),
             ("timeout", Some(&Type::Duration), true, Presence::Default),
         ];
-        let rets = [
-            Type::HttpResponse,
-            Type::optional(Type::Error(ErrorOf::Std("http"))),
-        ];
+        let rets = [result(Type::HttpResponse, "http")];
         let body = ("body", Some(&Type::String), false, Presence::Required);
         let method = ("method", Some(&Type::String), false, Presence::Required);
         let named_body = ("body", Some(&Type::String), true, Presence::Default);
@@ -2346,7 +2209,7 @@ mod tests {
             ("request", vec![method, url, named_body]),
         ] {
             let call = lookup(Some("http"), name).unwrap();
-            assert_eq!(call.error_value.map(|e| e.name), Some("resp"), "{name}");
+            assert_eq!(call.error, Some("http"), "{name}");
             let sig = call.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             let want: Vec<_> = params.into_iter().chain(named).collect();
@@ -2374,7 +2237,7 @@ mod tests {
             ("home", vec![], Type::optional(Type::String)),
         ] {
             let call = lookup(Some("path"), name).unwrap();
-            assert!(call.error_value.is_none(), "{name}");
+            assert!(call.error.is_none(), "{name}");
             let sig = call.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(shapes, params, "path.{name}");
@@ -2410,7 +2273,7 @@ mod tests {
             ("upper", vec![req("s")], Type::String),
         ] {
             let call = lookup(Some("str"), name).unwrap();
-            assert!(call.error_value.is_none(), "{name}");
+            assert!(call.error.is_none(), "{name}");
             let sig = call.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(shapes, params, "str.{name}");
@@ -2420,21 +2283,16 @@ mod tests {
 
     #[test]
     fn git_calls_take_revisions_and_hand_back_a_git_error() {
-        // The reads hand back their value and a `git.Error?`, as `fs.read_file` does; the
-        // writes return the `git.Error?` alone (§14.5).
+        // The reads return a result holding a `git.Error`, as `fs.read_file` does; the writes
+        // return the `git.Error?` alone (§14.5).
         let git_error = Type::optional(Type::Error(ErrorOf::Std("git")));
         let string = |name| (name, Some(&Type::String), false, Presence::Required);
         let strings = Type::List(Box::new(Type::String));
         let off = |name| (name, Some(&Type::Bool), true, Presence::Default);
-        for (name, params, ret, error) in [
-            ("rev_parse", vec![string("rev")], Type::String, "sha"),
-            (
-                "current_branch",
-                vec![],
-                Type::optional(Type::String),
-                "branch",
-            ),
-            ("is_clean", vec![], Type::Bool, "clean"),
+        for (name, params, ret) in [
+            ("rev_parse", vec![string("rev")], Type::String),
+            ("current_branch", vec![], Type::optional(Type::String)),
+            ("is_clean", vec![], Type::Bool),
             (
                 "changed_files",
                 vec![
@@ -2442,15 +2300,14 @@ mod tests {
                     ("to", Some(&Type::String), true, Presence::Default),
                 ],
                 strings.clone(),
-                "files",
             ),
         ] {
             let read = lookup(Some("git"), name).unwrap();
-            assert_eq!(read.error_value.map(|e| e.name), Some(error), "{name}");
+            assert_eq!(read.error, Some("git"), "{name}");
             let sig = read.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(shapes, params, "git.{name}");
-            assert_eq!(sig.rets, [ret, git_error.clone()], "git.{name}");
+            assert_eq!(sig.rets, [result(ret, "git")], "git.{name}");
         }
         for (name, params) in [
             ("checkout", vec![string("rev")]),
@@ -2465,7 +2322,7 @@ mod tests {
             ("clone", vec![string("url"), string("dir")]),
         ] {
             let write = lookup(Some("git"), name).unwrap();
-            assert!(write.error_value.is_none(), "git.{name}");
+            assert!(write.error.is_none(), "git.{name}");
             let sig = write.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(shapes, params, "git.{name}");
@@ -2474,10 +2331,9 @@ mod tests {
     }
 
     #[test]
-    fn re_calls_return_a_value_and_an_error() {
-        // Each takes its pattern and its text first, and hands back an `re.Error?` beside its
-        // value, as `fs.read_file` does (§14.14).
-        let re_error = Type::optional(Type::Error(ErrorOf::Std("re")));
+    fn re_calls_return_a_result() {
+        // Each takes its pattern and its text first, and returns a result holding an
+        // `re.Error`, as `fs.read_file` does (§14.14).
         let read = [
             ("pattern", Some(&Type::String), false, Presence::Required),
             ("s", Some(&Type::String), false, Presence::Required),
@@ -2503,7 +2359,7 @@ mod tests {
             let sig = lookup(Some("re"), name).unwrap().signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(shapes, params, "re.{name}");
-            assert_eq!(sig.rets, [ret, re_error.clone()], "re.{name}");
+            assert_eq!(sig.rets, [result(ret, "re")], "re.{name}");
         }
     }
 
@@ -2512,7 +2368,6 @@ mod tests {
         let param = |name, ty| (name, Some(ty), false, Presence::Required);
         let t = param("t", &Type::Time);
         let layout = param("layout", &Type::String);
-        let time_error = Type::optional(Type::Error(ErrorOf::Std("time")));
         for (name, params, rets) in [
             ("now", &[][..], &[Type::Time][..]),
             ("since", &[t][..], &[Type::Duration][..]),
@@ -2533,13 +2388,13 @@ mod tests {
             (
                 "parse",
                 &[param("text", &Type::String), layout][..],
-                &[Type::Time, time_error.clone()][..],
+                &[result(Type::Time, "time")][..],
             ),
         ] {
             let read = lookup(Some("time"), name).unwrap();
             assert_eq!(
-                read.error_value.map(|e| e.name),
-                (name == "parse").then_some("t"),
+                read.error,
+                (name == "parse").then_some("time"),
                 "time.{name}"
             );
             let sig = read.signature();
@@ -2549,12 +2404,12 @@ mod tests {
         }
     }
 
-    /// §5.7: `T?` is absence only. A std call reports a failure as an error value, so the
-    /// only optional non-error one returns means "not there".
+    /// §5.7: `T?` is absence only. A std call reports a failure as the `Err` of a result, so
+    /// an optional non-error value it returns, in a result's `Ok` or on its own, means "not
+    /// there".
     #[test]
     fn no_std_call_reports_a_failure_as_nil() {
         const ABSENCE: &[(Option<&str>, &str)] = &[
-            (Some("fs"), "stat"),
             (Some("git"), "current_branch"),
             (Some("env"), "get"),
             (Some("json"), "string"),
@@ -2568,9 +2423,13 @@ mod tests {
         let optional: Vec<_> = FUNCTIONS
             .iter()
             .filter(|f| {
-                f.signature().rets.iter().any(
-                    |ty| matches!(ty, Type::Optional(inner) if !matches!(**inner, Type::Error(_))),
-                )
+                f.signature().rets.iter().any(|ty| {
+                    let value = match ty {
+                        Type::Result(value, _) => value,
+                        ty => ty,
+                    };
+                    matches!(value, Type::Optional(inner) if !matches!(**inner, Type::Error(_)))
+                })
             })
             .map(|f| (f.ns, f.name))
             .collect();

@@ -5,9 +5,12 @@
 import "core:csv"
 
 where :: proc(text: string) -> string {
-  _, err := csv.decode_rows(text)
-  if err == nil { return "日本 ✓" }
-  line: int = err.line
-  column: string = err.column // error: expected string, found int // note: local column is declared here (daemon.afkd:11) // hint: interpolate it: "#{err.column}"
-  return "#{line} #{column} #{err.path}" // error: csv.Error has no field "path" // hint: its fields are message, line and column
+  match csv.decode_rows(text) {
+    Ok(_) => return "日本 ✓"
+    Err(err) => {
+      line: int = err.line
+      column: string = err.column // error: expected string, found int // note: local column is declared here (daemon.afkd:12) // hint: interpolate it: "#{err.column}"
+      return "#{line} #{column} #{err.path}" // error: csv.Error has no field "path" // hint: its fields are message, line and column
+    }
+  }
 }

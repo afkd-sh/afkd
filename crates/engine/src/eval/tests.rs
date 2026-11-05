@@ -925,6 +925,63 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
     assert_eq!(h.commands.seen(), ["echo first 'run1'"]);
 }
 
+/// A match arm's name is bound in that arm alone: read after the match, it is an unknown
+/// local. A value no arm takes faults, located, rather than running none. No checked
+/// program reaches either, so the statements are built by hand.
+#[test]
+fn a_match_binds_its_arms_name_in_that_arm_alone() {
+    let h = Harness::new("$ echo 日本", "");
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    let stmt = |kind| ir::Stmt { kind, line: 3 };
+    let echo = |name: &str| {
+        stmt(ir::StmtKind::Shell(vec![
+            ir::Part::Text("echo ".into()),
+            ir::Part::Interp(ir::Expr::Local(name.into())),
+        ]))
+    };
+    let arm = |pattern, stmts| ir::MatchArm {
+        pattern,
+        body: ir::Block { stmts },
+    };
+    let lane = ir::Expr::Ok(Box::new(ir::Expr::Value(Value::Str(
+        "lane 1 — 日本".into(),
+    ))));
+    let fault = |reason: &str| Fault {
+        reason: format!("daemon.afkd:3: {reason}"),
+        recorded: false,
+        ends_quietly: false,
+    };
+    let bound_then_read = vec![
+        stmt(ir::StmtKind::Match {
+            value: lane,
+            arms: vec![
+                arm(ir::Pattern::Err(Some("e".into())), vec![echo("e")]),
+                arm(ir::Pattern::Ok(Some("v".into())), vec![echo("v")]),
+            ],
+        }),
+        echo("v"),
+    ];
+    let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 3);
+    let ran = evaluator.stmts(&mut frame, &bound_then_read, &ctx);
+    assert_eq!(ran.err(), Some(fault("unknown local v")));
+    assert_eq!(h.commands.seen(), ["echo 'lane 1 — 日本'"]);
+
+    let untaken = vec![stmt(ir::StmtKind::Match {
+        value: ir::Expr::Value(Value::Int(3)),
+        arms: vec![arm(ir::Pattern::Member("low".into()), vec![echo("x")])],
+    })];
+    let ran = evaluator.stmts(&mut frame, &untaken, &ctx);
+    assert_eq!(ran.err(), Some(fault("no arm of the match takes an int")));
+    assert_eq!(h.commands.seen().len(), 1, "no arm ran");
+}
+
 #[test]
 fn a_dollar_line_is_a_cmd_node_labelled_as_it_ran() {
     // The run case checks the words the shell got; the node shows the line quoted.
@@ -1456,7 +1513,7 @@ fn an_env_scope_opens_no_node() {
 #[test]
 fn a_worktree_scope_moves_the_current_directory_in() {
     let h = Harness::new(
-        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p, _ := fs.read_file(\"notes.md\")\n  $ printf %s #{p}\n}\nsh(\"after\")",
+        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p := fs.read_file(\"notes.md\") ?? \"\"\n  $ printf %s #{p}\n}\nsh(\"after\")",
         "",
     );
     h.fs.put("/wt/run1/notes.md", "wt ✓ notes\n日本");
@@ -2384,9 +2441,9 @@ fn the_10m_default_bounds_sh_dollar_values_and_git() {
 _ = sh([ "make", "lint — 日本" ])
 _ = $ make check
 _ = git.fetch("origin", "master")
-merged, _ := git.is_merged("HEAD", into="master")
+_ = git.is_merged("HEAD", into="master")
 _ = git.push("origin", "HEAD:refs/heads/main")
-files, _ := git.changed_files("origin/main")
+_ = git.changed_files("origin/main")
 _ = sh("cargo build", timeout=1h)
 _ = sh([ "cargo", "test" ], timeout=1m)
 _ = sh("./serve --port 8080", detached=true)
@@ -4096,7 +4153,7 @@ site :: service(daily) {
   at [ "02:00" ]
 
   on_run proc(run: core.Run) {
-    notes, _ := fs.read_file("#{run.scratch_dir}/notes.md")
+    notes := fs.read_file("#{run.scratch_dir}/notes.md") ?? ""
     $ echo #{notes}
   }
 }
@@ -4120,9 +4177,9 @@ fn the_std_imports_example_runs() {
 }
 
 #[test]
-fn fs_read_file_destructured_hands_back_its_error() {
+fn fs_read_file_gives_ok_or_err() {
     let h = Harness::new(
-        "text, err := fs.read_file(\"gone.md\")\nreason := \"none\"\nif err != nil {\n    text = \"no notes\"\n    reason = \"#{err.message} at #{err.path}\"\n}\nt2, e2 := fs.read_file(\"notes ünï.md\")\nt3, _ := (fs.read_file(\"gone.md\"))\na, y := fs.read_file(\"notes ünï.md\")\na, y = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} #{e2 == nil} [#{t3}] [#{a}] #{y == nil}\nif y != nil {\n    $ printf %s #{y.path} #{y.message}\n}",
+        "text := \"no notes\"\nreason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  Ok(read) => text = read\n  Err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\na: result[string, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  Ok(read) => $ printf %s #{read}\n  Err(y) => $ printf %s #{y.path} #{y.message}\n}",
         "",
     );
     h.fs.put("/work/notes ünï.md", "line one\nünï 日本 it's\n");
@@ -4132,7 +4189,7 @@ fn fs_read_file_destructured_hands_back_its_error() {
     assert_eq!(
         h.commands.seen(),
         [
-            "printf %s 'no notes' 'no such file at gone.md' 'line one\nünï 日本 it'\\''s\n' 'true' [''] [''] 'false'",
+            "printf %s 'no notes' 'no such file at gone.md' 'line one\nünï 日本 it'\\''s\n' ['']",
             "printf %s '/srv/ノート/gone ✓.md' 'no such file'",
         ]
     );
@@ -4140,12 +4197,12 @@ fn fs_read_file_destructured_hands_back_its_error() {
 
 #[test]
 fn hash_digests_text_and_files_or_hands_back_why() {
-    // A text's digest, a file's by its relative and its absolute path, and `""` beside a
+    // A text's digest, a file's by its relative and its absolute path, and an `Err` of a
     // `hash.Error` worded as `fs.read_file`'s for a missing file, a directory and a file
     // that cannot be read, whose path is the one the call was given. Neither call is a
     // node of its own.
     let h = Harness::new(
-        "$ echo #{hash.sha256(\"日本 ✓\")}\nrel, e1 := hash.sha256_file(\"notes ünï.md\")\nabs, e2 := hash.sha256_file(\"/srv/ノート/abc.txt\")\n$ echo #{rel} #{abs} #{e1 == nil} #{e2 == nil}\nfor path in [\"gone ✓.md\", \"web\", \"/srv/ノート/locked.bin\"] {\n  digest, err := hash.sha256_file(path)\n  if err != nil {\n    $ echo [#{digest}] #{err.message} #{err.path}\n  }\n}\n_ = hash.sha256_file(\"gone ✓.md\")",
+        "$ echo #{hash.sha256(\"日本 ✓\")}\nrel := hash.sha256_file(\"notes ünï.md\") ?? \"unread\"\nabs := hash.sha256_file(\"/srv/ノート/abc.txt\") ?? \"unread\"\n$ echo #{rel} #{abs}\nfor path in [\"gone ✓.md\", \"web\", \"/srv/ノート/locked.bin\"] {\n  match hash.sha256_file(path) {\n    Ok(digest) => $ echo #{digest}\n    Err(err) => $ echo #{err.message} #{err.path}\n  }\n}\n_ = hash.sha256_file(\"gone ✓.md\")",
         "",
     );
     h.fs.put("/work/notes ünï.md", "日本 ✓");
@@ -4159,10 +4216,10 @@ fn hash_digests_text_and_files_or_hands_back_why() {
         h.commands.seen(),
         [
             format!("echo '{ja}'"),
-            format!("echo '{ja}' '{abc}' 'true' 'true'"),
-            "echo [''] 'no such file' 'gone ✓.md'".to_owned(),
-            "echo [''] 'is a directory' 'web'".to_owned(),
-            "echo [''] 'permission denied' '/srv/ノート/locked.bin'".to_owned(),
+            format!("echo '{ja}' '{abc}'"),
+            "echo 'no such file' 'gone ✓.md'".to_owned(),
+            "echo 'is a directory' 'web'".to_owned(),
+            "echo 'permission denied' '/srv/ノート/locked.bin'".to_owned(),
         ]
     );
     assert!(h
@@ -4384,10 +4441,10 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
     let h = Harness::new(
         r##"text := "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n"
 err := fs.write_file("notes ünï/plan ✓.md", text)
-back, _ := fs.read_file("notes ünï/plan ✓.md")
+back := fs.read_file("notes ünï/plan ✓.md") ?? "unread"
 $ printf %s #{err == nil} #{back == text} #{back}
 fs.write_file("notes ünï/plan ✓.md", "second")
-again, _ := fs.read_file("notes ünï/plan ✓.md")
+again := fs.read_file("notes ünï/plan ✓.md") ?? "unread"
 $ printf %s #{again}"##,
         "",
     );
@@ -4418,33 +4475,34 @@ $ printf %s #{again}"##,
 
 /// What a listing, a glob or a stat reads, each as its own `$ echo` line: the value's items
 /// or fields, then `nil` or the error's `<path> — <message>`.
-const FS_READS: &str = r#"names, err := fs.list_dir("docs")
-for name in names {
-  $ echo #{name}
-}
-$ echo #{err == nil}
-for pattern in [ "docs/**/*.md", "*.md", "none/*", "a**", "" ] {
-  paths, bad := fs.glob(pattern)
-  for p in paths {
-    $ echo #{p}
+const FS_READS: &str = r#"match fs.list_dir("docs") {
+  Ok(names) => {
+    for name in names {
+      $ echo #{name}
+    }
   }
-  if bad != nil {
-    $ echo #{bad.path} — #{bad.message}
+  Err(err) => $ echo #{err.message}
+}
+for pattern in [ "docs/**/*.md", "*.md", "none/*", "a**", "" ] {
+  match fs.glob(pattern) {
+    Ok(paths) => {
+      for p in paths {
+        $ echo #{p}
+      }
+    }
+    Err(bad) => $ echo #{bad.path} — #{bad.message}
   }
 }
 for path in [ "gone", "top.md", "secret", "odd" ] {
-  none, why := fs.list_dir(path)
-  if why != nil {
-    $ echo #{len(none)} #{why.path} — #{why.message}
+  match fs.list_dir(path) {
+    Ok(names) => $ echo #{len(names)}
+    Err(why) => $ echo #{why.path} — #{why.message}
   }
 }
 for path in [ "docs/rapport — 日本.md", "docs", "current", "gone ✓" ] {
-  stat, serr := fs.stat(path)
-  if stat != nil {
-    $ echo #{stat.size} #{stat.modified} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
-  }
-  if serr != nil {
-    $ echo #{stat == nil} #{serr.path} — #{serr.message}
+  match fs.stat(path) {
+    Ok(stat) => $ echo #{stat.size} #{stat.modified} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
+    Err(serr) => $ echo #{serr.path} — #{serr.message}
   }
 }"#;
 
@@ -4476,13 +4534,13 @@ fn read_tree(h: &Harness) {
     h.fs.set_modified("/work/docs/rapport — 日本.md", 1_760_015_760);
 }
 
-/// `fs.list_dir`, `fs.glob` and `fs.stat` hand back their value and `nil`, or an empty value
-/// and an `fs.Error` whose `path` is the path as given and whose `message` is the bare reason,
-/// and none opens a node. A listing is every name sorted byte-wise, a hidden one too; a glob
+/// `fs.list_dir`, `fs.glob` and `fs.stat` return `Ok` of their value, or `Err` of an `fs.Error`
+/// whose `path` is the path as given and whose `message` is the bare reason, and none opens a
+/// node. A listing is every name sorted byte-wise, a hidden one too; a glob
 /// skips hidden names; a stat reads the entry itself, a link not followed, its `modified` a
 /// `time.Time`.
 #[test]
-fn fs_reads_hand_back_their_value_or_an_error() {
+fn fs_reads_give_their_value_or_an_error() {
     let h = Harness::new(FS_READS, "");
     read_tree(&h);
     let (signal, record) = h.recorded_run();
@@ -4500,20 +4558,19 @@ fn fs_reads_hand_back_their_value_or_an_error() {
             "Zeta.txt",
             "rapport — 日本.md",
             "日本",
-            "true",
             "docs/rapport — 日本.md",
             "docs/日本/b.md",
             "top.md",
             "a** — ** must be a whole name between separators, as in \"docs/**/*.md\"",
             " — the pattern is empty",
-            "0 gone — no such directory",
-            "0 top.md — not a directory",
-            "0 secret — permission denied",
-            "0 odd — a name in it is not UTF-8",
+            "gone — no such directory",
+            "top.md — not a directory",
+            "secret — permission denied",
+            "odd — a name in it is not UTF-8",
             "13 @1760015760 true false false",
             "0 @0 false true false",
             "4 @0 false false true",
-            "true gone ✓ — no such file",
+            "gone ✓ — no such file",
         ]
     );
     assert!(
@@ -4782,9 +4839,9 @@ const NOTES_TEXT: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail
 
 /// `git.fetch` runs its command line (each argument quoted, bounded at 10m, in the run's
 /// directory) as a `Cmd` node, reads `ok` and `code`, and alone a failure is dropped
-/// (§7.9). Each end of `git.is_merged`'s `merge-base --is-ancestor` is two values, never a
-/// fault: the answer and `nil` for exit 0 or 1, else `false` and a `git.Error` naming the
-/// exit and git's stderr, or the end alone when there is no stderr.
+/// (§7.9). Each end of `git.is_merged`'s `merge-base --is-ancestor` is a result, never a
+/// fault: `Ok` of the answer for exit 0 or 1, else `Err` of a `git.Error` naming the exit and
+/// git's stderr, or the end alone when there is no stderr.
 #[test]
 fn git_calls_run_their_command_line_and_read_its_end() {
     let h = Harness::new(
@@ -4817,7 +4874,7 @@ fn git_calls_run_their_command_line_and_read_its_end() {
     assert_eq!(h.opened()[0].3, line);
 
     let h = Harness::new(
-        "m1, e1 := git.is_merged(\"feat/ünï\", into=\"master\")\nm2, e2 := git.is_merged(\"abc123\", into=\"master\")\nm3, e3 := git.is_merged(\"nope\", into=\"master\")\n$ echo #{m1} #{e1 == nil} #{m2} #{e2 == nil} #{m3}\nif e3 != nil {\n    $ printf %s #{e3.message}\n}\nm4, e4 := git.is_merged(\"feat/日本 it's\", into=\"main\")\nif e4 != nil {\n    $ printf %s #{m4} #{e4.message}\n}\nm5, _ := git.is_merged(\"main\", into=\"feat/日本 it's\")\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
+        "m1 := git.is_merged(\"feat/ünï\", into=\"master\") ?? false\nm2 := git.is_merged(\"abc123\", into=\"master\") ?? true\n$ echo #{m1} #{m2}\nmatch git.is_merged(\"nope\", into=\"master\") {\n  Ok(m3) => $ echo #{m3}\n  Err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", into=\"main\") {\n  Ok(m4) => $ echo #{m4}\n  Err(e4) => $ printf %s #{e4.message}\n}\nm5 := git.is_merged(\"main\", into=\"feat/日本 it's\") ?? false\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());
@@ -4840,9 +4897,9 @@ fn git_calls_run_their_command_line_and_read_its_end() {
     assert_eq!(
         h.commands.seen(),
         [
-            "echo 'true' 'true' 'false' 'true' 'false'",
+            "echo 'true' 'false'",
             "printf %s 'exit status 128: fatal: Not a valid object name nope'",
-            "printf %s 'false' 'killed by SIGTERM'",
+            "printf %s 'killed by SIGTERM'",
             "echo 'false' next",
         ]
     );
@@ -4879,36 +4936,36 @@ fn git_said(end: ShellEnd, stdout: &str, stderr: &str) -> ShellOutcome {
 /// `--end-of-options`, bounded at 10m, in the run's directory) as `Cmd` nodes, and read
 /// their answers from git's stdout: the trimmed hash, the branch without `refs/heads/` and
 /// `nil` on a detached head, whether `status --porcelain` listed nothing, and each path,
-/// unquoted where git quoted it. A failure is the zero value and a `git.Error` of the
-/// exit status and git's stderr (§14.5).
+/// unquoted where git quoted it. A failure is an `Err` of a `git.Error` of the exit status and
+/// git's stderr (§14.5).
 #[test]
 fn git_reads_run_their_command_lines_and_read_their_answers() {
     let h = Harness::new(
-        r#"sha, e1 := git.rev_parse("--hard")
-none, e2 := git.rev_parse("feat/日本 it's")
-if e1 == nil && e2 != nil {
-  $ printf %s #{sha} #{len(none)} #{e2.message}
+        r#"sha := git.rev_parse("--hard") ?? "failed"
+match git.rev_parse("feat/日本 it's") {
+  Ok(other) => $ printf %s #{sha} #{other}
+  Err(e2) => $ printf %s #{sha} #{e2.message}
 }
-b1, _ := git.current_branch()
-b2, _ := git.current_branch()
-b3, e3 := git.current_branch()
-b4, e4 := git.current_branch()
-if e3 == nil && e4 != nil {
-  $ printf %s #{b1 ?? "none"} #{b2 ?? "none"} #{b3 ?? "detached"} #{b4 ?? "none"} #{e4.message}
+b1 := git.current_branch() ?? "failed"
+b2 := git.current_branch() ?? "failed"
+b3 := git.current_branch() ?? "failed"
+match git.current_branch() {
+  Ok(b4) => $ printf %s #{b4 ?? "detached"}
+  Err(e4) => $ printf %s #{b1 ?? "none"} #{b2 ?? "none"} #{b3 ?? "detached"} #{e4.message}
 }
-c1, _ := git.is_clean()
-c2, e5 := git.is_clean()
-c3, e6 := git.is_clean()
-if e5 == nil && e6 != nil {
-  $ printf %s #{c1} #{c2} #{c3} #{e6.message}
+c1 := git.is_clean() ?? false
+c2 := git.is_clean() ?? true
+match git.is_clean() {
+  Ok(c3) => $ printf %s #{c3}
+  Err(e6) => $ printf %s #{c1} #{c2} #{e6.message}
 }
-f1, _ := git.changed_files("--hard")
-f2, e7 := git.changed_files("main", to="feat/日本 it's")
+f1 := git.changed_files("--hard") ?? [ ]
 for f in f1 {
   $ printf '<%s>' #{f}
 }
-if e7 != nil {
-  $ printf %s #{len(f1)} #{len(f2)} #{e7.message}
+match git.changed_files("main", to="feat/日本 it's") {
+  Ok(f2) => $ printf %s #{len(f2)}
+  Err(e7) => $ printf %s #{len(f1)} #{e7.message}
 }"#,
         "",
     );
@@ -4945,17 +5002,17 @@ if e7 != nil {
     assert_eq!(
         h.commands.seen(),
         [
-            format!("printf %s '{hash}' '0' 'exit status 128: fatal: Needed a single revision'"),
-            "printf %s 'feat/日本' 'refs/remotes/origin/main' 'detached' 'none' 'exit status \
+            format!("printf %s '{hash}' 'exit status 128: fatal: Needed a single revision'"),
+            "printf %s 'feat/日本' 'refs/remotes/origin/main' 'detached' 'exit status \
              128: fatal: not a git repository (or any of the parent directories): .git'"
                 .to_owned(),
-            "printf %s 'true' 'false' 'false' 'exit status 128: fatal: not a git repository (or \
+            "printf %s 'true' 'false' 'exit status 128: fatal: not a git repository (or \
              any of the parent directories): .git'"
                 .to_owned(),
             "printf '<%s>' ' notes — メモ.md'".to_owned(),
             "printf '<%s>' 'it'\\''s a \"file\".md'".to_owned(),
             "printf '<%s>' 'two\nlines\t\u{1}\\.md'".to_owned(),
-            "printf %s '3' '0' 'exit status 128: fatal: ambiguous argument '\\''main'\\'': \
+            "printf %s '3' 'exit status 128: fatal: ambiguous argument '\\''main'\\'': \
              unknown revision or path not in the working tree.'"
                 .to_owned(),
         ]
@@ -5605,7 +5662,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 
 #[test]
 fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
-    const READ: &str = "n, err := daemon.get_capacity(heavy)\nif err != nil {\n    $ echo [#{err.service}] #{err.message}\n}\n$ echo #{n} #{err == nil}";
+    const READ: &str = "match daemon.get_capacity(heavy) {\n  Ok(n) => $ echo #{n}\n  Err(err) => $ echo [#{err.service}] #{err.message}\n}";
     // Assert the call is a read: it opens no node and asks the daemon for nothing.
     #[track_caller]
     fn read_only(h: &Harness) {
@@ -5622,7 +5679,7 @@ fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
     // The declared capacity, as the lanes were built at.
     let h = Harness::new(READ, HEAVY);
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '3' 'true'"]);
+    assert_eq!(h.commands.seen(), ["echo '3'"]);
     read_only(&h);
 
     // The capacity the CLI or the dashboard set on the lane, then the declared one a
@@ -5632,16 +5689,16 @@ fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
     assert_eq!(h.run(), Signal::Proceed);
     h.lanes.apply_capacity(&h.queues);
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo '1' 'true'", "echo '3' 'true'"]);
+    assert_eq!(h.commands.seen(), ["echo '1'", "echo '3'"]);
     read_only(&h);
 
-    // A lane the run was not given is `0` and an error, and the run goes on.
+    // A lane the run was not given is an `Err`, and the run goes on.
     let mut h = Harness::new(READ, HEAVY);
     h.queues.clear();
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo [''] 'no queue heavy is declared'", "echo '0' 'false'"]
+        ["echo [''] 'no queue heavy is declared'"]
     );
     read_only(&h);
 }
@@ -5798,18 +5855,19 @@ $ echo #{d} #{time.to_unix(d)} #{time.format(d, "%F")}"#,
     assert_eq!(kinds, [NodeKind::Cmd; 3], "a time call opens no node");
 }
 
-/// A proc showing what `time.parse` gives: its time, or its seconds and its error's
+/// A proc showing what `time.parse` gives: the time its `Ok` holds, or `Err:` and its error's
 /// `message`.
 const SHOW_PARSE: &str = r##"
 show_parse :: proc(text: string, layout: string) -> string {
-  t, err := time.parse(text, layout)
-  if err != nil { return "#{time.to_unix(t)}: #{err.message}" }
-  return "#{t}"
+  match time.parse(text, layout) {
+    Ok(t) => return "#{t}"
+    Err(err) => return "Err: #{err.message}"
+  }
 }
 "##;
 
 #[test]
-fn time_parse_hands_back_a_time_or_the_epoch_and_why() {
+fn time_parse_gives_a_time_or_why() {
     // The fake reads a text as its seconds. The text reaches it trimmed, and the error quotes
     // it as it was given, a newline inside it escaped.
     let h = Harness::new(
@@ -5823,8 +5881,8 @@ $ echo #{show_parse(" 4\n2 ", "%F %H:%M")}"#,
         h.commands.seen(),
         [
             "echo '@42' '@-7'",
-            "echo '0: cannot read \"soon ✓\" as \"%s\": no digits in soon ✓'",
-            "echo '0: cannot read \" 4\\n2 \" as \"%F %H:%M\": no digits in 4\n2'",
+            "echo 'Err: cannot read \"soon ✓\" as \"%s\": no digits in soon ✓'",
+            "echo 'Err: cannot read \" 4\\n2 \" as \"%F %H:%M\": no digits in 4\n2'",
         ]
     );
 }
@@ -6118,31 +6176,34 @@ fn the_spec_example_stops_when_its_time_is_spent() {
     );
 }
 
-/// Procs showing what a parse gives: the number, then `nil` or its error's `message`.
+/// Procs showing what a parse gives: the number its `Ok` holds, or `Err:` and its error's
+/// `message`.
 const SHOW_PARSES: &str = r##"
 show_int :: proc(text: string) -> string {
-  n, err := strconv.parse_int(text)
-  if err != nil { return "#{n}: #{err.message}" }
-  return "#{n}: #{err == nil}"
+  match strconv.parse_int(text) {
+    Ok(n) => return "#{n}"
+    Err(err) => return "Err: #{err.message}"
+  }
 }
 
 show_float :: proc(text: string) -> string {
-  f, err := strconv.parse_float(text)
-  if err != nil { return "#{f}: #{err.message}" }
-  return "#{f}: #{err == nil}"
+  match strconv.parse_float(text) {
+    Ok(f) => return "#{f}"
+    Err(err) => return "Err: #{err.message}"
+  }
 }
 "##;
 
 #[test]
-fn strconv_gives_a_number_and_an_error() {
-    // The number and `nil`, or `0` and an error whose message is the bare reason (§14.9);
-    // dropping the error with `_` lets the run go on. The spellings each parse takes are
-    // `stdlib.rs`'s tables; here is how the language binds the two values.
+fn strconv_gives_a_result() {
+    // `Ok` of the number, or `Err` of an error whose message is the bare reason (§14.9); a
+    // dropped result, or one read with `??`, lets the run go on. The spellings each parse
+    // takes are `stdlib.rs`'s tables; here is how the language reads the result.
     let h = Harness::new(
         r#"$ echo #{show_int(" 42\n")} #{show_int("42abc")} #{show_int("9223372036854775808")}
 $ echo #{show_float("-2.5e-3")} #{show_float("nan")} #{show_float("1e309")}
 _ = strconv.parse_int("x")
-x, _ := strconv.parse_float("合計 — x")
+x := strconv.parse_float("合計 — x") ?? 0.0
 $ echo #{x}"#,
         SHOW_PARSES,
     );
@@ -6150,42 +6211,47 @@ $ echo #{x}"#,
     assert_eq!(
         h.commands.seen(),
         [
-            "echo '42: true' '0: not a number' '0: out of range'",
-            "echo '-0.0025: true' '0.0: not a number' '0.0: out of range'",
+            "echo '42' 'Err: not a number' 'Err: out of range'",
+            "echo '-0.0025' 'Err: not a number' 'Err: out of range'",
             "echo '0.0'",
         ]
     );
 }
 
-/// Procs showing what an `re` call gives: its value, then `nil` or its error's `message`.
+/// Procs showing what an `re` call gives: the value its `Ok` holds, or `Err:` and its error's
+/// `message`.
 const SHOW_RE: &str = r##"
 show_match :: proc(pattern: string, text: string) -> string {
-  matched, err := re.match(pattern, text)
-  if err != nil { return "#{matched}: #{err.message}" }
-  return "#{matched}"
+  match re.match(pattern, text) {
+    Ok(matched) => return "#{matched}"
+    Err(err) => return "Err: #{err.message}"
+  }
 }
 
 show_found :: proc(pattern: string, text: string) -> string {
-  found, err := re.find_all(pattern, text)
-  if err != nil { return "#{len(found)}: #{err.message}" }
-  out := "#{len(found)}:"
-  for f in found { out = out + " <" + f + ">" }
-  return out
+  match re.find_all(pattern, text) {
+    Ok(found) => {
+      out := "#{len(found)}:"
+      for f in found { out = out + " <" + f + ">" }
+      return out
+    }
+    Err(err) => return "Err: #{err.message}"
+  }
 }
 
 show_replaced :: proc(pattern: string, text: string, with_text: string) -> string {
-  replaced, err := re.replace(pattern, text, with_text)
-  if err != nil { return "<#{replaced}>: #{err.message}" }
-  return replaced
+  match re.replace(pattern, text, with_text) {
+    Ok(replaced) => return replaced
+    Err(err) => return "Err: #{err.message}"
+  }
 }
 "##;
 
 #[test]
-fn re_calls_give_a_value_and_an_error() {
-    // The value and `nil`, or `false`, `[]` or `""` and an `re.Error` for a pattern built at
-    // run time, which the checker cannot see (§14.14); the run goes on past it. Pattern
-    // syntax and the matching rules are `re.rs`'s tables; here is how the language binds
-    // the two values.
+fn re_calls_give_a_result() {
+    // `Ok` of the value, or `Err` of an `re.Error` for a pattern built at run time, which the
+    // checker cannot see (§14.14); the run goes on past it. Pattern syntax and the matching
+    // rules are `re.rs`'s tables; here is how the language reads the result.
     let h = Harness::new(
         r#"log := sh("git log --format=%s").stdout
 open := "("
@@ -6204,14 +6270,14 @@ $ echo #{show_replaced("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] $1:")} #{show_rep
     assert_eq!(
         h.commands.seen(),
         [
-            format!("echo 'true' 'false' 'false: {}'", unclosed("(日本")),
+            format!("echo 'true' 'false' 'Err: {}'", unclosed("(日本")),
             format!(
-                "echo '2: <PROJ-41> <PROJ-12>' '3: <41> <7> <12>' '0: {}'",
+                "echo '2: <PROJ-41> <PROJ-12>' '3: <41> <7> <12>' 'Err: {}'",
                 unclosed("(")
             ),
             format!(
                 "echo '[lang] feat: PROJ-41 core:re — 日本 ✓\n[app] fix: proj-7 and PROJ-12\n' \
-                 '<>: {}'",
+                 'Err: {}'",
                 unclosed("(")
             ),
         ]
@@ -6301,32 +6367,38 @@ fn math_faults_fail_the_run() {
     }
 }
 
-/// Procs showing what a csv decoder gives: its rows, or how many it gave beside its error, the
-/// error's `line` and `column` as one int, and its `message`.
+/// Procs showing what a csv decoder gives: the rows its `Ok` holds, or its error's `line` and
+/// `column` as one int, and its `message`.
 const SHOW_CSV: &str = r##"
 show_maps :: proc(text: string, sep: string) -> string {
-  rows, err := csv.decode(text, sep=sep)
-  if err != nil { return "#{len(rows)} #{err.line * 1000 + err.column} #{err.message}" }
-  out := "#{len(rows)}:"
-  for row in rows { out = out + " <" + (row["vara"] ?? "?") + "=" + (row["öre"] ?? "?") + ">" }
-  return out
+  match csv.decode(text, sep=sep) {
+    Ok(rows) => {
+      out := "#{len(rows)}:"
+      for row in rows { out = out + " <" + (row["vara"] ?? "?") + "=" + (row["öre"] ?? "?") + ">" }
+      return out
+    }
+    Err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
+  }
 }
 
 show_rows :: proc(text: string, sep: string) -> string {
-  rows, err := csv.decode_rows(text, sep=sep)
-  if err != nil { return "#{len(rows)} #{err.line * 1000 + err.column} #{err.message}" }
-  out := "#{len(rows)}:"
-  for row in rows { out = out + " [" + row[0] + "|" + row[1] + "]" }
-  return out
+  match csv.decode_rows(text, sep=sep) {
+    Ok(rows) => {
+      out := "#{len(rows)}:"
+      for row in rows { out = out + " [" + row[0] + "|" + row[1] + "]" }
+      return out
+    }
+    Err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
+  }
 }
 "##;
 
 #[test]
-fn csv_calls_give_a_value_and_an_error() {
-    // The rows and `nil`, or `[]` and a `csv.Error` whose `line` and `column` are ints; the
-    // run goes on past it (§14.16). The reader's rules are `csv.rs`'s tables; here is how the
-    // language binds the two values, over text with a byte order mark and `\r\n` rows that
-    // only a process can hand a run.
+fn csv_calls_give_a_result() {
+    // `Ok` of the rows, or `Err` of a `csv.Error` whose `line` and `column` are ints; the run
+    // goes on past it (§14.16). The reader's rules are `csv.rs`'s tables; here is how the
+    // language reads the result, over text with a byte order mark and `\r\n` rows that only
+    // a process can hand a run.
     let h = Harness::new(
         r#"text := sh("cat priser.csv").stdout
 $ echo #{show_maps(text, ";")} #{show_rows(text, ";")}
@@ -6349,9 +6421,9 @@ $ echo #{csv.encode([ [ "vara", "öre" ], [ "kaffe; 日本", "say \"hej\"" ] ], 
         [
             "echo '2: <kaffe — 日本=1250> <te; grönt=87>' \
              '3: [vara|öre] [kaffe — 日本|1250] [te; grönt|87]'",
-            "echo '0 2003 line 2, column 3: a quoted field is not closed' \
-             '0 2003 line 2, column 3: a quoted field is not closed' \
-             '0 1004 line 1, column 4: header field 2 repeats \"id\" from line 1, column 1'",
+            "echo '2003 line 2, column 3: a quoted field is not closed' \
+             '2003 line 2, column 3: a quoted field is not closed' \
+             '1004 line 1, column 4: header field 2 repeats \"id\" from line 1, column 1'",
             "echo 'vara;öre\n\"kaffe; 日本\";\"say \"\"hej\"\"\"\n'",
         ]
     );
@@ -6373,11 +6445,8 @@ fn csv_separator_faults_fail_the_run() {
     // A separator made at run time that is not one character other than a quote or a line
     // break fails the run, named for the function, for `encode` too (§14.16).
     for (call, name) in [
-        (r#"out, _ := csv.decode("a;b\n", sep=sep)"#, "decode"),
-        (
-            r#"out, _ := csv.decode_rows("a;b\n", sep=sep)"#,
-            "decode_rows",
-        ),
+        (r#"out := csv.decode("a;b\n", sep=sep)"#, "decode"),
+        (r#"out := csv.decode_rows("a;b\n", sep=sep)"#, "decode_rows"),
         (r#"out := csv.encode([ [ "a" ] ], sep=sep)"#, "encode"),
     ] {
         for (stdout, shown) in [(";;", r#"";;""#), ("\r", r#""\r""#), ("日本", r#""日本""#)] {
@@ -6409,22 +6478,22 @@ fn answer(status: u16, body: &str) -> HttpResponse {
 }
 
 #[test]
-fn http_calls_send_their_request_and_give_a_response_and_an_error() {
-    // Each call gives its response and `nil`, a 4xx as much as a 2xx, or an empty response
-    // and an `http.Error` when no answer came; the run goes on past either (§14.17).
+fn http_calls_send_their_request_and_give_a_result() {
+    // Each call gives `Ok` of its response, a 4xx as much as a 2xx, or `Err` of an
+    // `http.Error` when no answer came; the run goes on past either (§14.17).
     let h = Harness::new(
         r##"api := "https://api.example.com/v1"
 auth := { authorization: "Bearer s3cret", accept: "application/json" }
-resp, err := http.get("#{api}/rader/日本", headers=auth)
-$ echo #{resp.status} #{resp.body} #{resp.headers["content-type"] ?? "?"} #{err == nil}
-sent, serr := http.post(api, "{\"namn\": \"Åsa ✓\"}", timeout=5s)
-$ echo #{sent.status} #{sent.body} #{serr == nil}
+resp := http.get("#{api}/rader/日本", headers=auth) ?? fail("no answer")
+$ echo #{resp.status} #{resp.body} #{resp.headers["content-type"] ?? "?"}
+sent := http.post(api, "{\"namn\": \"Åsa ✓\"}", timeout=5s) ?? fail("no answer")
+$ echo #{sent.status} #{sent.body}
 _ = http.post(api, "hej — 日本", headers={ "Content-Type": "text/csv" })
-patched, _ := http.request("patch", "#{api}/1", body="[1, 2]")
+patched := http.request("patch", "#{api}/1", body="[1, 2]") ?? fail("no answer")
 $ echo #{patched.status}
-gone, gerr := http.request("DELETE", "#{api}/1")
-if gerr != nil {
-  $ echo #{gone.status} #{len(gone.headers)} [#{gone.body}] #{gerr.message}
+match http.request("DELETE", "#{api}/1") {
+  Ok(gone) => $ echo #{gone.status}
+  Err(gerr) => $ echo #{gerr.message}
 }"##,
         "",
     )
@@ -6439,10 +6508,10 @@ if gerr != nil {
     assert_eq!(
         h.commands.seen(),
         [
-            "echo '200' '{\"ok\":\"日本 ✓\"}' 'application/json' 'true'",
-            "echo '404' 'not found' 'true'",
+            "echo '200' '{\"ok\":\"日本 ✓\"}' 'application/json'",
+            "echo '404' 'not found'",
             "echo '204'",
-            "echo '0' '0' [''] 'connection refused'",
+            "echo 'connection refused'",
         ]
     );
     let sent: Vec<_> = h
@@ -6514,9 +6583,9 @@ fn an_http_call_is_a_node_labelled_with_its_method_host_and_status() {
     // relabels it with its status and closes it ok with the body's size, a 404 too; a call
     // with no answer closes failed under its first label.
     let h = Harness::new(
-        r#"a, _ := http.get("http://127.0.0.1:8080/ping")
-b, _ := http.request("put", "https://user:tok@api.例え.jp:8443/v1?token=secret", body="✓")
-c, _ := http.post("https://api.example.com/hook", "{}")"#,
+        r#"_ = http.get("http://127.0.0.1:8080/ping")
+_ = http.request("put", "https://user:tok@api.例え.jp:8443/v1?token=secret", body="✓")
+_ = http.post("https://api.example.com/hook", "{}")"#,
         "",
     )
     .with_http(FakeHttp::answering([
@@ -6587,9 +6656,9 @@ fn an_http_call_is_sent_with_the_sandboxes_it_runs_in() {
     let h = Harness::new(
         r#"with sandbox(lab) {
   with sandbox(offline) {
-    _, err := http.get("https://api.example.com")
-    if err != nil {
-      $ echo #{err.message}
+    match http.get("https://api.example.com") {
+      Ok(resp) => $ echo #{resp.status}
+      Err(err) => $ echo #{err.message}
     }
   }
 }
@@ -6621,9 +6690,9 @@ fn a_negative_http_timeout_fails_the_run() {
     // A timeout made at run time that is below zero is a fault in the program, worded as
     // `daemon.*`'s, and nothing is sent; `0s` is the client's to answer (§14.17).
     for (call, name) in [
-        (r"r, _ := http.get(u, timeout=t)", "get"),
-        (r#"r, _ := http.post(u, "{}", timeout=t)"#, "post"),
-        (r#"r, _ := http.request("PUT", u, timeout=t)"#, "request"),
+        (r"r := http.get(u, timeout=t)", "get"),
+        (r#"r := http.post(u, "{}", timeout=t)"#, "post"),
+        (r#"r := http.request("PUT", u, timeout=t)"#, "request"),
     ] {
         let h = Harness::new(
             &format!("u := \"https://api.example.com\"\nt := 0s - 1s\n{call}\n$ echo never"),
@@ -6634,68 +6703,80 @@ fn a_negative_http_timeout_fails_the_run() {
         assert_eq!(h.http.seen().len(), 0, "{call}");
         assert_eq!(h.commands.seen(), Vec::<String>::new(), "{call}");
     }
-    let h = Harness::new(
-        "r, _ := http.get(\"https://api.example.com\", timeout=0s)",
-        "",
-    );
+    let h = Harness::new("_ = http.get(\"https://api.example.com\", timeout=0s)", "");
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.http.seen()[0].0.timeout, Duration::ZERO);
 }
 
-/// Procs showing what a getter gives: its value, `nil`, or its error's `path` and
-/// `message`.
+/// Procs showing what a getter gives: the value its `Ok` holds, `nil`, or its error's `path`
+/// and `message`.
 const SHOW_JSON: &str = r##"
 show_string :: proc(text: string, path: string) -> string {
-  v, err := json.string(text, path)
-  if err != nil { return "#{v == nil} #{err.path} — #{err.message}" }
-  if v == nil { return "nil" }
-  return v
+  match json.string(text, path) {
+    Ok(v) => return v ?? "nil"
+    Err(err) => return "#{err.path} — #{err.message}"
+  }
 }
 
 show_int :: proc(text: string, path: string) -> string {
-  v, err := json.int(text, path)
-  if err != nil { return "#{v == nil} #{err.path} — #{err.message}" }
-  if v == nil { return "nil" }
-  return "#{v}"
+  match json.int(text, path) {
+    Ok(v) => {
+      if v == nil { return "nil" }
+      return "#{v}"
+    }
+    Err(err) => return "#{err.path} — #{err.message}"
+  }
 }
 
 show_float :: proc(text: string, path: string) -> string {
-  v, err := json.float(text, path)
-  if err != nil { return "#{v == nil} #{err.path} — #{err.message}" }
-  if v == nil { return "nil" }
-  return "#{v}"
+  match json.float(text, path) {
+    Ok(v) => {
+      if v == nil { return "nil" }
+      return "#{v}"
+    }
+    Err(err) => return "#{err.path} — #{err.message}"
+  }
 }
 
 show_bool :: proc(text: string, path: string) -> string {
-  v, err := json.bool(text, path)
-  if err != nil { return "#{v == nil} #{err.path} — #{err.message}" }
-  if v == nil { return "nil" }
-  return "#{v}"
+  match json.bool(text, path) {
+    Ok(v) => {
+      if v == nil { return "nil" }
+      return "#{v}"
+    }
+    Err(err) => return "#{err.path} — #{err.message}"
+  }
 }
 
 show_strings :: proc(text: string, path: string) -> string {
-  vs, err := json.strings(text, path)
-  if err != nil { return "#{len(vs)} #{err.path} — #{err.message}" }
-  out := "#{len(vs)}:"
-  for v in vs { out = out + " <" + v + ">" }
-  return out
+  match json.strings(text, path) {
+    Ok(vs) => {
+      out := "#{len(vs)}:"
+      for v in vs { out = out + " <" + v + ">" }
+      return out
+    }
+    Err(err) => return "#{err.path} — #{err.message}"
+  }
 }
 
 show_ints :: proc(text: string, path: string) -> string {
-  vs, err := json.ints(text, path)
-  if err != nil { return "#{len(vs)} #{err.path} — #{err.message}" }
-  out := "#{len(vs)}:"
-  for v in vs { out = out + " <#{v}>" }
-  return out
+  match json.ints(text, path) {
+    Ok(vs) => {
+      out := "#{len(vs)}:"
+      for v in vs { out = out + " <#{v}>" }
+      return out
+    }
+    Err(err) => return "#{err.path} — #{err.message}"
+  }
 }
 "##;
 
 #[test]
-fn json_getters_give_a_value_and_an_error() {
-    // The value and `nil`, `nil` and `nil` where the path reaches nothing, or `nil` or `[]`
-    // and an error whose `path` is the path as given (§14.10), for each getter. Path
-    // syntax, invalid JSON and the type names are `json.rs`'s tables; here is how the
-    // language binds the two values, a nested `[][]` flattened.
+fn json_getters_give_a_result() {
+    // `Ok` of the value, `Ok(nil)` where the path reaches nothing, or `Err` of an error whose
+    // `path` is the path as given (§14.10), for each getter. Path syntax, invalid JSON and the
+    // type names are `json.rs`'s tables; here is how the language reads the result, a nested
+    // `[][]` flattened.
     let h = Harness::new(
         r#"t := sh("cat catalog.json").stdout
 $ echo #{show_string(t, "items[0].key")} #{show_string(t, "items[9].id")}
@@ -6726,11 +6807,11 @@ $ echo #{show_ints(t, "pages[][]")} #{show_ints(t, "pages")}"#,
         h.commands.seen(),
         [
             "echo 'KIA|Ceed — 日本 ✓' 'nil'",
-            "echo '690' 'true items[0].price — items[0].price is 1.5, not an int'",
-            "echo '1.5' 'true items[0].key — items[0].key is a string, not a float'",
-            "echo 'false' 'true items — items is an array, not a bool'",
-            "echo '2: <KIA|Ceed — 日本 ✓> <VW|ID.3\nline two>' '0 items[].id — items[1].id is null, not a string' '0:'",
-            "echo '3: <1> <2> <3>' '0 pages — pages[0] is an array, not an int'",
+            "echo '690' 'items[0].price — items[0].price is 1.5, not an int'",
+            "echo '1.5' 'items[0].key — items[0].key is a string, not a float'",
+            "echo 'false' 'items — items is an array, not a bool'",
+            "echo '2: <KIA|Ceed — 日本 ✓> <VW|ID.3\nline two>' 'items[].id — items[1].id is null, not a string' '0:'",
+            "echo '3: <1> <2> <3>' 'pages — pages[0] is an array, not an int'",
         ]
     );
 }
@@ -6798,7 +6879,7 @@ fn the_json_example_loops_over_the_ids() {
         let body = Harness::slot(h.service("catalog").on_trigger.as_ref());
         assert_eq!(
             h.run_body(&h.commands, &body, &h.ctx()),
-            h.fault("if err != nil", reason)
+            h.fault("fail(\"catalog: #{err", reason)
         );
         assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
     }
@@ -6864,7 +6945,7 @@ fn the_json_decode_example_sends_each_high_row() {
         let body = Harness::slot(h.service("catalog").on_trigger.as_ref());
         assert_eq!(
             h.run_body(&h.commands, &body, &h.ctx()),
-            h.fault("if err != nil", reason)
+            h.fault("fail(\"catalog: #{err", reason)
         );
         assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
     }
@@ -6875,21 +6956,24 @@ Level :: enum { low, high }
 Seat_Row :: struct { name: string, level: Level, seats: int?, tags: map[int] }
 
 show_rows :: proc(text: string) -> string {
-  rows, err := json.decode(text, list[Seat_Row])
-  if err != nil { return "#{rows == nil} <#{err.path}> #{err.message}" }
-  out := "#{len(rows ?? [])}:"
-  for row in rows ?? [] {
-    out = out + " [" + row.name + "|#{row.level}|#{row.seats ?? -1}|#{len(row.tags)}]"
+  match json.decode(text, list[Seat_Row]) {
+    Ok(rows) => {
+      out := "#{len(rows)}:"
+      for row in rows {
+        out = out + " [" + row.name + "|#{row.level}|#{row.seats ?? -1}|#{len(row.tags)}]"
+      }
+      return out
+    }
+    Err(err) => return "<#{err.path}> #{err.message}"
   }
-  return out
 }
 "##;
 
 #[test]
-fn json_decode_gives_a_value_and_an_error() {
-    // The value and `nil`, or `nil` and a `json.Error` whose `path` says where the text falls
+fn json_decode_gives_a_result() {
+    // `Ok` of the value, or `Err` of a `json.Error` whose `path` says where the text falls
     // short and whose `message` says why; the run goes on past it (§14.10). The walk's rules
-    // are `json.rs`'s tables; here is how the language binds the two values, over text only a
+    // are `json.rs`'s tables; here is how the language reads the result, over text only a
     // process hands a run.
     let h = Harness::new(
         r#"good := sh("cat rows.json").stdout
@@ -6915,9 +6999,9 @@ $ echo #{show_rows(bad)} #{show_rows("null")} #{show_rows("[")}"#,
         h.commands.seen(),
         [
             "echo '2: [Kia — 日本 ✓|high|5|1] [VW|low|-1|0]'",
-            "echo 'true <[1].name> [1].name is missing, not a string' \
-             'true <> the document is null, not an array' \
-             'true <> invalid JSON: EOF while parsing a list at line 1 column 1'",
+            "echo '<[1].name> [1].name is missing, not a string' \
+             '<> the document is null, not an array' \
+             '<> invalid JSON: EOF while parsing a list at line 1 column 1'",
         ]
     );
     let kinds: Vec<NodeKind> = h
@@ -6964,12 +7048,15 @@ fn json_encode_writes_text_and_round_trips() {
     // back from it (§14.10). The text's rules are `json.rs`'s tables; here is the call as
     // the language makes it, over a value only a process hands a run.
     let h = Harness::new(
-        r#"rows, err := json.decode(sh("cat rows.json").stdout, list[Seat_Row])
-if err != nil { fail(err.message) }
-row := (rows ?? [])[0]
+        r#"rows: list[Seat_Row] = [ ]
+match json.decode(sh("cat rows.json").stdout, list[Seat_Row]) {
+  Ok(decoded) => rows = decoded
+  Err(err) => fail(err.message)
+}
+row := rows[0]
 $ echo #{json.encode(row)}
 $ echo #{json.encode(row, indent=true)}
-back, _ := json.decode(json.encode(rows ?? []), list[Seat_Row])
+back := json.decode(json.encode(rows), list[Seat_Row]) ?? [ ]
 $ echo #{back == rows} #{json.encode([1.5, 690.0])}"#,
         SHOW_ENCODED,
     );
