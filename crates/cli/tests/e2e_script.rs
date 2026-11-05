@@ -541,9 +541,15 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
         "{stdout}"
     );
 
-    // A daemon under the same HOME: the reload reaches it over its control socket.
+    // A daemon under the same HOME: the reload reaches it over its control socket. A paused
+    // lane beside its config makes the reload answer with a warning.
     std::fs::create_dir_all(config_dir(place.home.path())).unwrap();
     std::fs::write(daemon_afkd(place.home.path()), NEUTRAL).unwrap();
+    write_sibling(
+        place.home.path(),
+        "stray.afkd",
+        "stray_lane :: queue { capacity 0 }\n",
+    );
     let daemon = spawn_headless(place.home.path(), &[]);
     assert!(
         wait_for(&socket_path(place.home.path()), BUDGET),
@@ -552,6 +558,23 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     let out = place.run(&[script]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "reloaded\n");
+    let paused = "queue \"stray_lane\" is paused";
+    assert!(
+        text(&out.stderr).contains(paused),
+        "stderr=\n{}",
+        text(&out.stderr)
+    );
+    // On a terminal the daemon's warning is coloured as `afkd reload` colours it. The script
+    // itself loads with no warning, so the colour is the reload's.
+    let run = run_with_stderr_on_pty_with_env(place.home.path(), &[script], &[("TERM", "xterm")]);
+    let raw = String::from_utf8_lossy(&run.raw);
+    assert_eq!(run.code, Some(0), "raw={raw:?}");
+    assert_eq!(run.stdout, "reloaded\n");
+    assert!(
+        raw.contains("\x1b[1m\x1b[33mwarning:\x1b[0m"),
+        "the reload's warning is bold yellow; raw={raw:?}"
+    );
+    assert!(run.screen.contains(paused), "screen=\n{}", run.screen);
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
     assert_eq!(out.status.code(), Some(0));

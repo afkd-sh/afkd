@@ -637,6 +637,56 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
     drain(daemon);
 }
 
+/// `afkd reload` on a terminal prints the daemon's warning as any diagnostic is printed there,
+/// `warning:` bold yellow, and on a dumb terminal as the pipe above gets it.
+#[test]
+fn reload_colours_the_daemons_warnings_on_a_terminal() {
+    let dir = dir_with_tree("", &[("lunchbox", DEVELOP)]);
+    plant_stray(dir.path());
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let run = run_with_stderr_on_pty_with_env(dir.path(), &["reload"], &[("TERM", "xterm")]);
+    let raw = String::from_utf8_lossy(&run.raw);
+    assert_eq!(
+        run.code,
+        Some(0),
+        "a warned reload still applies; raw={raw:?}"
+    );
+    assert_eq!(run.stdout.trim_end(), "Config reloaded · no changes");
+    assert!(
+        raw.contains("\x1b[1m\x1b[33mwarning:\x1b[0m"),
+        "the warning's severity is bold yellow; raw={raw:?}"
+    );
+    assert!(
+        run.screen.contains("queue \"stray_lane\" is paused"),
+        "screen=\n{}",
+        run.screen
+    );
+
+    let run = run_with_stderr_on_pty_with_env(dir.path(), &["reload"], &[("TERM", "dumb")]);
+    let raw = String::from_utf8_lossy(&run.raw);
+    assert_eq!(run.code, Some(0), "raw={raw:?}");
+    assert!(
+        !raw.contains('\x1b'),
+        "a dumb terminal gets no escape; raw={raw:?}"
+    );
+    assert!(
+        raw.contains("queue \"stray_lane\" is paused"),
+        "raw={raw:?}"
+    );
+
+    drain(daemon);
+}
+
 /// The property this verb exists for. A daemon running a valid config, whose config
 /// file is then overwritten with a tree that does not parse. The reload cannot build, the
 /// daemon keeps the last-good config, and the command exits **1** carrying the loader's own

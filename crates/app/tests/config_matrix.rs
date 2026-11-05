@@ -31,7 +31,7 @@ fn config_dir(main: &str, siblings: &[(&str, &str)]) -> (tempfile::TempDir, std:
 /// Loads `main` (+ siblings) and collects its service plan.
 fn plan_of(main: &str, siblings: &[(&str, &str)]) -> Vec<afkd_app::ServiceDescription> {
     let (_dir, path) = config_dir(main, siblings);
-    let config = load(&path, &ProviderRegistry::builtin()).expect("config loads");
+    let (config, _) = load(&path, &ProviderRegistry::builtin()).expect("config loads");
     service_plan(&config).collect()
 }
 
@@ -108,7 +108,7 @@ rootless :: service(interval) {
         "{:?}",
         validate(&path, &registry)
     );
-    let config = load(&path, &registry).expect("config loads");
+    let (config, _) = load(&path, &registry).expect("config loads");
     let plan: Vec<_> = service_plan(&config).collect();
     let planned: Vec<(&str, &str)> = plan
         .iter()
@@ -178,7 +178,7 @@ included_svc :: service(interval) {
 #[test]
 fn plan_run_describes_every_service_and_refuses_a_proc_only_config() {
     let (_dir, path) = config_dir("\n\nw :: proc() {\n  $ true\n}\n", &[]);
-    let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
+    let (config, _) = load(&path, &ProviderRegistry::builtin()).expect("loads");
     assert_eq!(
         plan_run(&config),
         RunPlan::NoService,
@@ -204,7 +204,7 @@ two :: service(interval) {
 "#,
         &[],
     );
-    let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
+    let (config, _) = load(&path, &ProviderRegistry::builtin()).expect("loads");
     match plan_run(&config) {
         RunPlan::Describe(lines) => assert_eq!(lines.len(), 2, "both services described"),
         other @ RunPlan::NoService => panic!("expected Describe, got {other:?}"),

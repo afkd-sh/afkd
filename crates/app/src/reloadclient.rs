@@ -12,20 +12,24 @@ use crate::client;
 use crate::control::Report;
 use crate::proto::{Command, Frame, Meta, ReloadOutcome};
 use crate::top::{write_frame, Attached, Target};
-use crate::{socket_path, DefaultConfigPathError, Outcome};
+use crate::{socket_path, DefaultConfigPathError, Outcome, WarningPrinter};
 
 /// How long the daemon has to broadcast its outcome. A reload rebuilds and reconciles before
 /// the frame goes out, so this bounds the daemon's work, not its liveness.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
 /// Asks a daemon to re-read its own config and reports whether it is live, one line on stdout
-/// (exit 0) or stderr (exit 1). Needs a live daemon, so `e2e_control.rs` covers this body.
+/// (exit 0) or stderr (exit 1), the daemon's warnings ahead of it through `print_warning`.
+/// Needs a live daemon, so `e2e_control.rs` covers this body.
 ///
 /// # Errors
 ///
 /// Returns [`DefaultConfigPathError`] when no `target` is given and the state directory that holds
 /// the local socket cannot be named. A refused reload is a failed outcome, not an `Err`.
-pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
+pub fn run_reload(
+    target: Option<String>,
+    print_warning: WarningPrinter,
+) -> Result<Outcome, DefaultConfigPathError> {
     let mut target = match client::remote(target) {
         Some(target) => target,
         None => Target::Uds(socket_path()?),
@@ -35,7 +39,7 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
         Err(message) => return Ok(refuse(&message)),
     };
     for warning in &warnings {
-        eprintln!("{warning}");
+        print_warning(warning);
     }
     if report.ok {
         println!("{}", report.line);

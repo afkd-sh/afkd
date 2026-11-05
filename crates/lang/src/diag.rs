@@ -66,6 +66,17 @@ pub enum LabelKind {
     Note,
 }
 
+impl LabelKind {
+    /// The word the text form prints before the colon.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hint => "hint",
+            Self::Note => "note",
+        }
+    }
+}
+
 /// A `hint:` or `note:` line under a diagnostic, optionally pointing at a related
 /// location in the same file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +198,7 @@ impl Diagnostic {
         out.push('\n');
         for label in &self.labels {
             out.push_str("  ");
-            out.push_str(label.kind_str());
+            out.push_str(label.kind.as_str());
             out.push_str(": ");
             out.push_str(&label.text(file));
             out.push('\n');
@@ -267,13 +278,6 @@ fn push_json_str(out: &mut String, text: &str) {
 }
 
 impl Label {
-    fn kind_str(&self) -> &'static str {
-        match self.kind {
-            LabelKind::Hint => "hint",
-            LabelKind::Note => "note",
-        }
-    }
-
     /// The message with its location, if any, as `(path:line)`. The location goes
     /// before closing sentence punctuation, so a question reads
     /// `did you mean "builder" (afkd/selfdev.afkd:41)?` as §18.1 shows.
@@ -286,6 +290,130 @@ impl Label {
         let tail = &self.message[body.len()..];
         format!("{body} {location}{tail}")
     }
+}
+
+/// What a run of a rendered diagnostic's text is, for a writer that styles each kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The headline's `file:line:col`.
+    Location,
+    /// The headline's `error:` or `warning:`, colon included.
+    Severity(Severity),
+    /// The headline's message.
+    Message,
+    /// The caret run under the span, in its diagnostic's severity.
+    Carets(Severity),
+    /// A label's `hint:` or `note:`, colon included.
+    Label(LabelKind),
+    /// Everything else: separators, the source line, indents, label text and newlines.
+    Plain,
+}
+
+/// One run of a rendered diagnostic's text and its role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part<'a> {
+    /// What the run is.
+    pub role: Role,
+    /// The run itself, a slice of the text it was split from.
+    pub text: &'a str,
+}
+
+/// Splits one diagnostic's text into runs by [`Role`], for a writer that styles them.
+///
+/// `text` is a diagnostic as [`Diagnostic::render`] writes it, or its headline alone, with or
+/// without the trailing newline. The parts' texts concatenate back to `text` exactly, and no
+/// part is empty. A text whose first line is not a §18.1 headline comes back as one
+/// [`Role::Plain`] part, so a writer that styles the parts prints any other line unchanged.
+#[must_use]
+pub fn rendered_parts(text: &str) -> Vec<Part<'_>> {
+    let mut runs: Vec<(Role, usize, usize)> = Vec::new();
+    let mut push = |role: Role, start: usize, end: usize| {
+        if start == end {
+            return;
+        }
+        match runs.last_mut() {
+            Some((Role::Plain, _, last_end)) if role == Role::Plain => *last_end = end,
+            _ => runs.push((role, start, end)),
+        }
+    };
+    let mut lines = text.split_inclusive('\n');
+    let headline = lines.next().unwrap_or_default();
+    let line = headline.strip_suffix('\n').unwrap_or(headline);
+    let Some((location_end, severity)) = headline_severity(line) else {
+        return if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![Part {
+                role: Role::Plain,
+                text,
+            }]
+        };
+    };
+    let word_start = location_end + 2;
+    let word_end = word_start + severity.as_str().len() + 1;
+    push(Role::Location, 0, location_end);
+    push(Role::Plain, location_end, word_start);
+    push(Role::Severity(severity), word_start, word_end);
+    push(Role::Plain, word_end, word_end + 1);
+    push(Role::Message, word_end + 1, line.len());
+    push(Role::Plain, line.len(), headline.len());
+
+    let mut at = headline.len();
+    for (index, line) in lines.enumerate() {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        let indent = content.len() - content.trim_start_matches([' ', '\t']).len();
+        let carets = &content[indent..];
+        let label = [LabelKind::Hint, LabelKind::Note]
+            .into_iter()
+            .filter(|_| index >= 2)
+            .find(|kind| {
+                content
+                    .strip_prefix("  ")
+                    .and_then(|rest| rest.strip_prefix(kind.as_str()))
+                    .is_some_and(|rest| rest.starts_with(": "))
+            });
+        if index == 1 && !carets.is_empty() && carets.bytes().all(|b| b == b'^') {
+            push(Role::Plain, at, at + indent);
+            push(Role::Carets(severity), at + indent, at + content.len());
+            push(Role::Plain, at + content.len(), at + line.len());
+        } else if let Some(kind) = label {
+            let word_end = at + 2 + kind.as_str().len() + 1;
+            push(Role::Plain, at, at + 2);
+            push(Role::Label(kind), at + 2, word_end);
+            push(Role::Plain, word_end, at + line.len());
+        } else {
+            push(Role::Plain, at, at + line.len());
+        }
+        at += line.len();
+    }
+    runs.into_iter()
+        .map(|(role, start, end)| Part {
+            role,
+            text: &text[start..end],
+        })
+        .collect()
+}
+
+/// Where a §18.1 headline's location ends and which severity follows it: the first
+/// `: error: ` or `: warning: ` whose left side is a non-empty path then `:line:col`.
+fn headline_severity(line: &str) -> Option<(usize, Severity)> {
+    line.match_indices(": ").find_map(|(at, _)| {
+        let rest = &line[at + 2..];
+        let severity = [Severity::Error, Severity::Warning]
+            .into_iter()
+            .find(|severity| {
+                rest.strip_prefix(severity.as_str())
+                    .is_some_and(|rest| rest.starts_with(": "))
+            })?;
+        let mut fields = line[..at].rsplitn(3, ':');
+        let numeric = |field: Option<&str>| {
+            field
+                .is_some_and(|field| !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let (col, line_no, path) = (fields.next(), fields.next(), fields.next());
+        (numeric(col) && numeric(line_no) && path.is_some_and(|path| !path.is_empty()))
+            .then_some((at, severity))
+    })
 }
 
 /// A resolved offset: its 1-based line and column (in characters) and the byte offset
@@ -430,5 +558,152 @@ mod tests {
         for diagnostic in &diagnostics {
             assert_eq!(diagnostic.to_json(&file), by_serde(diagnostic, &file));
         }
+    }
+
+    /// `parts`' texts joined, which must give back the text they were split from.
+    fn joined(parts: &[Part<'_>]) -> String {
+        parts.iter().map(|part| part.text).collect()
+    }
+
+    fn part(role: Role, text: &str) -> Part<'_> {
+        Part { role, text }
+    }
+
+    #[test]
+    fn rendered_parts_splits_a_diagnostic_by_role() {
+        let file = SourceFile::new("app/日本.afkd", "x :: 1\n\t名前 := f(1) // ok\n");
+        let span_start = file.text().find("f(1)").unwrap();
+        let rendered = Diagnostic::error(Span::new(span_start, span_start + 4), "bad call: f")
+            .note_at("f is declared here", Span::new(0, 1))
+            .hint("write `g(1)`: error: is not a label")
+            .render(&file);
+        let parts = rendered_parts(&rendered);
+        assert_eq!(
+            parts,
+            [
+                part(Role::Location, "app/日本.afkd:2:8"),
+                part(Role::Plain, ": "),
+                part(Role::Severity(Severity::Error), "error:"),
+                part(Role::Plain, " "),
+                part(Role::Message, "bad call: f"),
+                part(Role::Plain, "\n\t名前 := f(1) // ok\n\t        "),
+                part(Role::Carets(Severity::Error), "^^^^"),
+                part(Role::Plain, "\n  "),
+                part(Role::Label(LabelKind::Note), "note:"),
+                part(Role::Plain, " f is declared here (app/日本.afkd:1)\n  "),
+                part(Role::Label(LabelKind::Hint), "hint:"),
+                part(Role::Plain, " write `g(1)`: error: is not a label\n"),
+            ],
+            "{rendered:?}"
+        );
+        assert_eq!(
+            joined(&parts),
+            rendered,
+            "the parts join back to the render"
+        );
+    }
+
+    #[test]
+    fn rendered_parts_splits_a_warning_and_a_headline_alone() {
+        let file = SourceFile::new("x.afkd", "stray :: queue { capacity 0 }\n");
+        let rendered =
+            Diagnostic::warning(Span::new(0, 5), "queue \"stray\" is paused").render(&file);
+        let parts = rendered_parts(&rendered);
+        assert_eq!(
+            parts,
+            [
+                part(Role::Location, "x.afkd:1:1"),
+                part(Role::Plain, ": "),
+                part(Role::Severity(Severity::Warning), "warning:"),
+                part(Role::Plain, " "),
+                part(Role::Message, "queue \"stray\" is paused"),
+                part(Role::Plain, "\nstray :: queue { capacity 0 }\n"),
+                part(Role::Carets(Severity::Warning), "^^^^^"),
+                part(Role::Plain, "\n"),
+            ],
+            "{rendered:?}"
+        );
+        assert_eq!(
+            joined(&parts),
+            rendered,
+            "the parts join back to the render"
+        );
+
+        let headline = "x.afkd:7:1: warning: hello is a service and is skipped";
+        assert_eq!(
+            rendered_parts(headline),
+            [
+                part(Role::Location, "x.afkd:7:1"),
+                part(Role::Plain, ": "),
+                part(Role::Severity(Severity::Warning), "warning:"),
+                part(Role::Plain, " "),
+                part(Role::Message, "hello is a service and is skipped"),
+            ],
+        );
+    }
+
+    #[test]
+    fn rendered_parts_of_any_other_text_is_one_plain_part() {
+        for text in [
+            "afkd fmt: x.afkd: permission denied\n",
+            "... and 3 more in x.afkd",
+            "warning: workflow \"w\" is never run",
+            "a: error: b.afkd: the path holds the word",
+            "x.afkd:1: error: no column",
+            ":1:2: error: no path",
+            "x.afkd:1:2:error: no space",
+            "  ✗ x.afkd:3  unknown name  → did you mean y",
+        ] {
+            assert_eq!(rendered_parts(text), [part(Role::Plain, text)], "{text:?}");
+        }
+        assert_eq!(rendered_parts(""), [], "an empty text has no parts");
+    }
+
+    #[test]
+    fn a_headline_location_is_the_first_numeric_one() {
+        let headline = "a: error: b.afkd:1:2: error: m";
+        let parts = rendered_parts(headline);
+        assert_eq!(parts[0], part(Role::Location, "a: error: b.afkd:1:2"));
+        assert_eq!(parts[4], part(Role::Message, "m"));
+    }
+
+    #[test]
+    fn every_real_diagnostic_splits_back_to_itself() {
+        let sources = [
+            "x :: 1 +\n",
+            "s :: \"unterminated\n",
+            "n :: 1__0x\n",
+            "main :: proc() {\n\tio.println(\"日本 #{\")\n}\n",
+            "w :: workflow {\n  steps [a, b\n",
+            "🦀 :: 1\n",
+        ];
+        let mut seen = 0;
+        for source in sources {
+            let file = SourceFile::new("t/x.afkd", source);
+            for diagnostic in crate::parse(source).diagnostics {
+                let rendered = diagnostic.render(&file);
+                let parts = rendered_parts(&rendered);
+                assert_eq!(
+                    joined(&parts),
+                    rendered,
+                    "the parts join back to the render"
+                );
+                let count = |role: Role| parts.iter().filter(|part| part.role == role).count();
+                let severity = diagnostic.severity;
+                assert_eq!(count(Role::Location), 1, "{rendered:?}");
+                assert_eq!(count(Role::Severity(severity)), 1, "{rendered:?}");
+                assert_eq!(count(Role::Carets(severity)), 1, "{rendered:?}");
+                let labels = parts
+                    .iter()
+                    .filter(|part| matches!(part.role, Role::Label(_)))
+                    .count();
+                assert_eq!(labels, diagnostic.labels.len(), "{rendered:?}");
+                seen += 1;
+            }
+        }
+        assert!(
+            seen >= sources.len(),
+            "every source gives a diagnostic, saw {seen}"
+        );
     }
 }

@@ -19,6 +19,7 @@ use crate::top::Target;
 use crate::{
     configload, default_config_path, running_instance_pid, service_names, socket_path,
     splice_manifest_faults, validate_report, DefaultConfigPathError, Outcome, ValidationReport,
+    WarningPrinter,
 };
 
 /// The extension every config file ends in (lang-v2 §2.1).
@@ -210,14 +211,17 @@ fn install_file_into(
 
 /// Hands an installed file to the daemon, when one runs: reloads it, then arms each of the
 /// file's services that starts with the daemon, since a reload parks the services it adds.
-/// Prints as `afkd reload` and `afkd start` do. A refused reload or start keeps the file
-/// and fails.
+/// Prints as `afkd reload` and `afkd start` do, the daemon's warnings through
+/// `print_warning`. A refused reload or start keeps the file and fails.
 ///
 /// # Errors
 ///
 /// Returns [`DefaultConfigPathError`] when a daemon runs and the state directory that holds its
 /// socket cannot be named. A refused reload or start is a failed outcome, not an `Err`.
-pub fn install_file_live(installed: &InstalledFile) -> Result<Outcome, DefaultConfigPathError> {
+pub fn install_file_live(
+    installed: &InstalledFile,
+    print_warning: WarningPrinter,
+) -> Result<Outcome, DefaultConfigPathError> {
     if running_instance_pid().is_none() {
         println!("no afkd daemon is running: the services start with it");
         return Ok(Outcome::Success);
@@ -234,7 +238,7 @@ pub fn install_file_live(installed: &InstalledFile) -> Result<Outcome, DefaultCo
     // The validation that installed the file printed the config's own warnings already.
     let printed: Vec<String> = installed.warnings.iter().map(ToString::to_string).collect();
     for warning in warnings.iter().filter(|w| !printed.contains(w)) {
-        eprintln!("{warning}");
+        print_warning(warning);
     }
     if !report.ok {
         eprintln!("{}", report.line);

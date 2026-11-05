@@ -2,7 +2,10 @@
 //! the pre-config load banner, the generic unexpected-error path, and the run-mode
 //! lines. All styling lives here; `afkd-app` stays free of terminal concerns.
 
-use afkd_app::afkd_lang::{ConfigError, ConfigWarning, Finding, MAX_QUEUE_CAPACITY};
+use afkd_app::afkd_lang::diag::{rendered_parts, Role};
+use afkd_app::afkd_lang::{
+    ConfigError, ConfigWarning, Finding, LabelKind, Severity, MAX_QUEUE_CAPACITY,
+};
 use afkd_app::{
     BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
     InstalledFile, PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport,
@@ -393,9 +396,7 @@ pub(crate) const INSTALL_FILE_USAGE: &str = "afkd: --install needs a file: afkd 
 /// Prints what `afkd --install` put in place: the config's warnings with it there on stderr,
 /// then where it went on stdout.
 pub(crate) fn file_installed(file: &str, installed: &InstalledFile) {
-    for warning in &installed.warnings {
-        eprintln!("{warning}");
-    }
+    config_warnings(&installed.warnings, false);
     println!("installed {file} as {}", installed.dest.display());
 }
 
@@ -640,9 +641,15 @@ pub(crate) fn fmt_changed(path: &str) {
 
 /// Renders why `afkd fmt` left one file as it was, to stderr. The caller exits 1.
 pub(crate) fn fmt_fault(path: &str, fault: &FmtFault) {
+    let _ = write_fmt_fault(&mut stderr_stream(), path, fault);
+}
+
+/// Writes [`fmt_fault_lines`], each diagnostic styled by [`write_diagnostic`].
+fn write_fmt_fault(out: &mut dyn WriteColor, path: &str, fault: &FmtFault) -> io::Result<()> {
     for text in fmt_fault_lines(path, fault) {
-        eprint!("{text}");
+        write_diagnostic(out, &text)?;
     }
+    Ok(())
 }
 
 /// The exact text [`fmt_fault`] writes: a syntax error's diagnostics, the rest past
@@ -716,7 +723,12 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
             card.stopped_early,
             card.k_files,
         );
-        let _ = write_severity_line(&mut stdout_stream(), &verdict);
+        let _ = write_invalid_verdict(
+            &mut stdout_stream(),
+            &verdict,
+            card.n_errors,
+            card.n_warnings,
+        );
         return;
     }
 
@@ -787,27 +799,116 @@ fn glyph_color(glyph: char) -> Option<Color> {
     }
 }
 
+/// The colour of a severity, [`glyph_color`]'s twin: errors red, warnings yellow.
+fn severity_color(severity: Severity) -> Color {
+    match severity {
+        Severity::Error => Color::Red,
+        Severity::Warning => Color::Yellow,
+    }
+}
+
 /// Writes one line, colouring only its leading severity glyph; a piped capture is exactly
 /// `line + "\n"`.
 fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
-    if let Some((idx, glyph, color)) = line
+    write_glyph_coloured(out, line)?;
+    writeln!(out)
+}
+
+/// Writes `text` with its first severity glyph coloured, and no newline.
+fn write_glyph_coloured(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
+    if let Some((idx, glyph, color)) = text
         .char_indices()
         .find_map(|(i, c)| glyph_color(c).map(|color| (i, c, color)))
     {
-        write!(out, "{}", &line[..idx])?;
-        let mut spec = ColorSpec::new();
-        spec.set_fg(Some(color));
-        out.set_color(&spec)?;
-        write!(out, "{glyph}")?;
-        out.reset()?;
-        write!(out, "{}", &line[idx + glyph.len_utf8()..])?;
+        write!(out, "{}", &text[..idx])?;
+        write_styled(
+            out,
+            &glyph.to_string(),
+            ColorSpec::new().set_fg(Some(color)),
+        )?;
+        write!(out, "{}", &text[idx + glyph.len_utf8()..])
     } else {
-        write!(out, "{line}")?;
+        write!(out, "{text}")
+    }
+}
+
+/// Writes `text` in `spec`, then resets.
+fn write_styled(out: &mut dyn WriteColor, text: &str, spec: &ColorSpec) -> io::Result<()> {
+    out.set_color(spec)?;
+    write!(out, "{text}")?;
+    out.reset()
+}
+
+/// Writes the invalid verdict: its glyph coloured, a nonzero error count in red and a
+/// nonzero warning count in yellow. A plain sink gets `line + "\n"`, and a line whose counts
+/// are not where [`afkd_app::invalid_verdict`] puts them is written as
+/// [`write_severity_line`] writes it.
+fn write_invalid_verdict(
+    out: &mut dyn WriteColor,
+    line: &str,
+    n_errors: usize,
+    n_warnings: usize,
+) -> io::Result<()> {
+    // The tail holds only counts and fixed words, so the last separator is the verdict's own
+    // even when the subject contains it.
+    const SEPARATOR: &str = ": invalid — ";
+    let errors = format!("{n_errors} error{}", plural(n_errors));
+    let Some(tail_at) = line
+        .rfind(SEPARATOR)
+        .map(|at| at + SEPARATOR.len())
+        .filter(|&at| line[at..].starts_with(&errors))
+    else {
+        return write_severity_line(out, line);
+    };
+    let warnings = format!("{n_warnings} warning{}", plural(n_warnings));
+    let rest = &line[tail_at + errors.len()..];
+    let middle = rest
+        .strip_suffix(&warnings)
+        .filter(|middle| middle.ends_with(", "))
+        .unwrap_or(rest);
+    let count = |out: &mut dyn WriteColor, text: &str, n: usize, color: Color| {
+        if n == 0 {
+            write!(out, "{text}")
+        } else {
+            write_styled(out, text, ColorSpec::new().set_fg(Some(color)))
+        }
+    };
+    write_glyph_coloured(out, &line[..tail_at])?;
+    count(out, &errors, n_errors, Color::Red)?;
+    write!(out, "{middle}")?;
+    if middle.len() < rest.len() {
+        count(out, &warnings, n_warnings, Color::Yellow)?;
     }
     writeln!(out)
 }
 
-/// Writes the findings card, colouring only the glyph. A file's errors past
+/// Writes one diagnostic's text, each [`Role`] in its style: the location and the message
+/// bold, `error:`/`warning:` and the carets bold in the severity's colour, `note:` bold blue
+/// and `hint:` bold green, the rest plain. Any other text, and every text on a plain sink, is
+/// written byte for byte.
+fn write_diagnostic(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
+    for part in rendered_parts(text) {
+        let color = match part.role {
+            Role::Plain => {
+                write!(out, "{}", part.text)?;
+                continue;
+            }
+            Role::Location | Role::Message => None,
+            Role::Severity(severity) | Role::Carets(severity) => Some(severity_color(severity)),
+            Role::Label(LabelKind::Note) => Some(Color::Blue),
+            Role::Label(LabelKind::Hint) => Some(Color::Green),
+        };
+        write_styled(
+            out,
+            part.text,
+            ColorSpec::new().set_bold(true).set_fg(color),
+        )?;
+    }
+    Ok(())
+}
+
+/// Writes the findings card: a v1 row with only its glyph coloured, a §18.1 block through
+/// [`write_diagnostic`]. A file's errors past
 /// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE) collapse into one
 /// `... and N more in <file>` line.
 fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result<()> {
@@ -815,7 +916,7 @@ fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result
     let (w1, w2) = card_widths(&lines);
     for line in lines {
         match line {
-            CardLine::Row(row) if !row.block.is_empty() => write!(out, "{}", row.block)?,
+            CardLine::Row(row) if !row.block.is_empty() => write_diagnostic(out, &row.block)?,
             CardLine::Row(row) => {
                 let line = format!("  {}{}", row.glyph, row_tail(row, w1, w2));
                 write_severity_line(out, &line)?;
@@ -840,7 +941,8 @@ fn write_findings(out: &mut dyn WriteColor, rows: &[CardRow], json: bool) -> io:
 }
 
 /// The wiring-seam warnings (an unrecognized `model`, an unbundled `skills` name) as plain
-/// lines. Only those two: `load()` emits the config-layer ones, and does not produce these,
+/// lines. Only those two: `load()` returns the config-layer ones, printed after it, and does
+/// not produce these,
 /// so without this the bare run would stay silent about a skill it is about to drop.
 pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
@@ -871,6 +973,43 @@ pub(crate) fn warning_lines(warnings: &[ConfigWarning], json: bool) -> Vec<Strin
             w => w.to_string(),
         })
         .collect()
+}
+
+/// Prints `doctor`'s [`warning_lines`] to stderr, a §18.1 one styled by [`write_diagnostic`].
+pub(crate) fn doctor_warnings(warnings: &[ConfigWarning], json: bool) {
+    let lines = warning_lines(warnings, json);
+    let _ = write_warning_lines(&mut stderr_stream(), &lines, json);
+}
+
+/// Prints each config warning on its line to stderr, as its `Display` words it, a §18.1
+/// headline styled by [`write_diagnostic`]; under `json`, plain.
+pub(crate) fn config_warnings(warnings: &[ConfigWarning], json: bool) {
+    let lines: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    let _ = write_warning_lines(&mut stderr_stream(), &lines, json);
+}
+
+/// Prints one config warning's text on its line to stderr, styled as [`config_warnings`]
+/// styles one: the [`afkd_app::WarningPrinter`] the binary hands afkd-app.
+pub(crate) fn config_warning(text: &str) {
+    let _ = write_warning_lines(&mut stderr_stream(), &[text], false);
+}
+
+/// Writes each line and a newline, through [`write_diagnostic`] unless `json`: a JSON object,
+/// or a line beside them, never carries an escape.
+fn write_warning_lines(
+    out: &mut dyn WriteColor,
+    lines: &[impl AsRef<str>],
+    json: bool,
+) -> io::Result<()> {
+    for line in lines {
+        if json {
+            write!(out, "{}", line.as_ref())?;
+        } else {
+            write_diagnostic(out, line.as_ref())?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
 }
 
 /// Prints the `doctor` readiness report, for both verdicts: the check rows, then the
@@ -2063,5 +2202,260 @@ mod tests {
             rows[1].ends_with("(included by afkd.conf)"),
             "the include row trails the root: {rows:?}"
         );
+    }
+
+    /// What `write` puts on a colour sink and on a plain one.
+    fn on_sinks(write: impl Fn(&mut dyn WriteColor) -> io::Result<()>) -> (String, String) {
+        let mut ansi = Ansi::new(Vec::new());
+        write(&mut ansi).expect("write");
+        let mut plain = NoColor::new(Vec::new());
+        write(&mut plain).expect("write");
+        (
+            String::from_utf8(ansi.into_inner()).expect("utf-8"),
+            String::from_utf8(plain.into_inner()).expect("utf-8"),
+        )
+    }
+
+    /// An error with a note and a hint, as `Diagnostic::render` writes a type error a script
+    /// makes.
+    const ERROR_BLOCK: &str = "t.afkd:16:16: error: expected string, found int\n    io.println(f)\n               ^\n  note: parameter text of io.println takes a string\n  hint: interpolate it: \"#{f}\"\n";
+
+    /// A warning over a CJK path and a tab-indented source line.
+    const WARNING_BLOCK: &str = "services/媒体.afkd:3:2: warning: queue \"媒体\" is paused\n\t媒体 :: queue { capacity 0 }\n\t^^^^\n  hint: give it a capacity above 0\n";
+
+    /// Every SGR sequence's parameters in `text`.
+    fn sgr_params(text: &str) -> Vec<&str> {
+        text.split('\u{1b}')
+            .skip(1)
+            .map(|seq| {
+                let seq = seq.strip_prefix('[').expect("a CSI sequence");
+                &seq[..seq.find('m').expect("an SGR sequence")]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_diagnostic_is_coloured_on_a_colour_sink() {
+        // The location and message bold, `error:` and its carets bold red, `note:` bold blue
+        // and `hint:` bold green; the source line, the label text and every separator plain.
+        let (coloured, _) = on_sinks(|out| write_diagnostic(out, ERROR_BLOCK));
+        assert_eq!(
+            coloured,
+            "\u{1b}[0m\u{1b}[1mt.afkd:16:16\u{1b}[0m: \u{1b}[0m\u{1b}[1m\u{1b}[31merror:\u{1b}[0m \
+             \u{1b}[0m\u{1b}[1mexpected string, found int\u{1b}[0m\n    io.println(f)\n          \
+             \x20    \u{1b}[0m\u{1b}[1m\u{1b}[31m^\u{1b}[0m\n  \u{1b}[0m\u{1b}[1m\u{1b}[34mnote:\
+             \u{1b}[0m parameter text of io.println takes a string\n  \u{1b}[0m\u{1b}[1m\
+             \u{1b}[32mhint:\u{1b}[0m interpolate it: \"#{f}\"\n"
+        );
+    }
+
+    #[test]
+    fn a_warning_is_coloured_yellow() {
+        let (coloured, _) = on_sinks(|out| write_diagnostic(out, WARNING_BLOCK));
+        assert_eq!(
+            coloured,
+            "\u{1b}[0m\u{1b}[1mservices/媒体.afkd:3:2\u{1b}[0m: \u{1b}[0m\u{1b}[1m\u{1b}[33mwarning:\
+             \u{1b}[0m \u{1b}[0m\u{1b}[1mqueue \"媒体\" is paused\u{1b}[0m\n\t媒体 :: queue \
+             { capacity 0 }\n\t\u{1b}[0m\u{1b}[1m\u{1b}[33m^^^^\u{1b}[0m\n  \u{1b}[0m\u{1b}[1m\
+             \u{1b}[32mhint:\u{1b}[0m give it a capacity above 0\n"
+        );
+    }
+
+    /// The verdict lines a card ends on, each with the bytes a colour sink gets.
+    fn verdicts() -> Vec<(String, usize, usize, &'static str)> {
+        vec![
+            (
+                invalid_verdict("t.afkd", 4, 1, false, 1),
+                4,
+                1,
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m4 errors\
+                 \u{1b}[0m, \u{1b}[0m\u{1b}[33m1 warning\u{1b}[0m\n",
+            ),
+            (
+                invalid_verdict("t.afkd", 1, 0, false, 1),
+                1,
+                0,
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m1 error\
+                 \u{1b}[0m, 0 warnings\n",
+            ),
+            (
+                invalid_verdict("t.afkd", 2, 3, false, 3),
+                2,
+                3,
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m2 errors\
+                 \u{1b}[0m across 3 files, \u{1b}[0m\u{1b}[33m3 warnings\u{1b}[0m\n",
+            ),
+            (
+                invalid_verdict("t.afkd", 2, 5, true, 1),
+                2,
+                5,
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m2 errors\
+                 \u{1b}[0m (stopped early; fix and re-run)\n",
+            ),
+            // A subject holding the verdict's own words: only the tail's counts are coloured.
+            (
+                invalid_verdict("媒体: invalid — 9 errors, 9 warnings", 1, 0, false, 1),
+                1,
+                0,
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m 媒体: invalid — 9 errors, 9 warnings: invalid — \
+                 \u{1b}[0m\u{1b}[31m1 error\u{1b}[0m, 0 warnings\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_verdict_counts_take_their_colour() {
+        for (line, n_errors, n_warnings, want) in verdicts() {
+            let (coloured, _) =
+                on_sinks(|out| write_invalid_verdict(out, &line, n_errors, n_warnings));
+            assert_eq!(coloured, want, "{line}");
+        }
+        // Counts the line does not hold are left to the glyph alone.
+        let line = invalid_verdict("t.afkd", 3, 1, false, 1);
+        let (coloured, _) = on_sinks(|out| write_invalid_verdict(out, &line, 4, 1));
+        let (glyph_only, _) = on_sinks(|out| write_severity_line(out, &line));
+        assert_eq!(coloured, glyph_only);
+        // The valid verdict has no counts, and keeps its green glyph alone.
+        let (coloured, _) = on_sinks(|out| write_severity_line(out, "✓ t.afkd: valid"));
+        assert_eq!(coloured, "\u{1b}[0m\u{1b}[32m✓\u{1b}[0m t.afkd: valid\n");
+    }
+
+    /// Every block the colour tests write: the two above, the card's v2 fixture, a headline
+    /// alone, and lines that are no diagnostic at all.
+    fn blocks() -> Vec<String> {
+        let ConfigError::Lang { rendered, .. } = lang_finding().error else {
+            unreachable!("the fixture is a v2 fault")
+        };
+        vec![
+            ERROR_BLOCK.to_owned(),
+            WARNING_BLOCK.to_owned(),
+            rendered,
+            "x.afkd:7:1: warning: hello is a service and is skipped when the file runs as a \
+             script"
+                .to_owned(),
+            afkd_app::more_errors_line("t.afkd", 3) + "\n",
+            "afkd fmt: t.afkd: permission denied\n".to_owned(),
+            "  ⚠ afkd.conf:7  sandbox `loose` widens network to `host`".to_owned(),
+        ]
+    }
+
+    #[test]
+    fn uncoloured_diagnostics_keep_their_bytes() {
+        // A pipe, a redirect, `TERM=dumb` and `NO_COLOR` all write through a plain sink.
+        for block in blocks() {
+            let (_, plain) = on_sinks(|out| write_diagnostic(out, &block));
+            assert_eq!(plain, block);
+        }
+        for (line, n_errors, n_warnings, _) in verdicts() {
+            let (_, plain) =
+                on_sinks(|out| write_invalid_verdict(out, &line, n_errors, n_warnings));
+            assert_eq!(plain, format!("{line}\n"));
+        }
+        // The card, v1 and v2 rows together, is what it is with each block written verbatim.
+        let errors = vec![
+            lang_finding(),
+            err_finding(
+                "afkd.conf",
+                ConfigError::UnknownKind {
+                    role: "trigger".into(),
+                    kind: WIDE.into(),
+                    line: 2,
+                    suggestion: None,
+                },
+            ),
+        ];
+        let rows = card_rows(&errors, &[key_steal("afkd.conf", 1)], "afkd.conf");
+        let (_, plain) = on_sinks(|out| write_findings_card(out, &rows));
+        let lines = afkd_app::card_lines(&rows);
+        let (w1, w2) = card_widths(&lines);
+        let verbatim: String = lines
+            .into_iter()
+            .map(|line| match line {
+                CardLine::Row(row) if !row.block.is_empty() => row.block.clone(),
+                CardLine::Row(row) => format!("  {}{}\n", row.glyph, row_tail(row, w1, w2)),
+                CardLine::More { file, more } => afkd_app::more_errors_line(file, more) + "\n",
+            })
+            .collect();
+        assert_eq!(plain, verbatim);
+    }
+
+    #[test]
+    fn diagnostic_colours_are_the_sixteen_base_ones() {
+        // Bold and the four base colours a theme maps to its own palette: no 256-colour, RGB
+        // or bright sequence.
+        let mut coloured: Vec<String> = blocks()
+            .iter()
+            .map(|block| on_sinks(|out| write_diagnostic(out, block)).0)
+            .collect();
+        coloured.extend(
+            verdicts()
+                .into_iter()
+                .map(|(line, n_errors, n_warnings, _)| {
+                    on_sinks(|out| write_invalid_verdict(out, &line, n_errors, n_warnings)).0
+                }),
+        );
+        for text in &coloured {
+            for params in sgr_params(text) {
+                assert!(
+                    ["0", "1", "31", "32", "33", "34"].contains(&params),
+                    "{params:?} in {text:?}"
+                );
+            }
+        }
+        assert!(
+            coloured.iter().any(|text| !sgr_params(text).is_empty()),
+            "the fixtures are coloured"
+        );
+    }
+
+    #[test]
+    fn every_diagnostic_writer_colours_alike() {
+        let (want, _) = on_sinks(|out| write_diagnostic(out, ERROR_BLOCK));
+        let lang = |rendered: &str| ConfigError::Lang {
+            line: 16,
+            message: "expected string, found int".into(),
+            rendered: rendered.to_owned(),
+            json: "{}".into(),
+        };
+
+        // `validate`, a script that does not load, and the run's card.
+        let rows = card_rows(&[err_finding("t.afkd", lang(ERROR_BLOCK))], &[], "t.afkd");
+        let (card, _) = on_sinks(|out| write_findings_card(out, &rows));
+        assert_eq!(card, want, "the card");
+
+        // `afkd fmt` on a file that does not parse.
+        let fault = FmtFault::Syntax(vec![ERROR_BLOCK.to_owned()]);
+        let (fmt, _) = on_sinks(|out| write_fmt_fault(out, "t.afkd", &fault));
+        assert_eq!(fmt, want, "afkd fmt");
+
+        // `doctor`'s warning lines, a block trimmed of its last newline.
+        let warning = ConfigWarning::Lang {
+            file: PathBuf::from("services/媒体.afkd"),
+            line: 3,
+            message: "queue \"媒体\" is paused".into(),
+            rendered: WARNING_BLOCK.to_owned(),
+            json: "{}".into(),
+        };
+        let (want_warning, _) = on_sinks(|out| write_diagnostic(out, WARNING_BLOCK));
+        let lines = warning_lines(std::slice::from_ref(&warning), false);
+        let (doctor, _) = on_sinks(|out| write_warning_lines(out, &lines, false));
+        assert_eq!(doctor, want_warning, "doctor");
+
+        // A load's warnings and the daemon's after a reload, each its headline alone.
+        let headline = warning.to_string();
+        let (want_headline, _) = on_sinks(|out| write_diagnostic(out, &headline));
+        assert!(
+            want_headline.contains("\u{1b}[33mwarning:"),
+            "{want_headline:?}"
+        );
+        let lines: Vec<String> = [warning].iter().map(ToString::to_string).collect();
+        let (load, _) = on_sinks(|out| write_warning_lines(out, &lines, false));
+        let (reload, _) = on_sinks(|out| write_warning_lines(out, &[headline.as_str()], false));
+        assert_eq!(load, format!("{want_headline}\n"), "a load's warnings");
+        assert_eq!(reload, load, "the daemon's warnings");
+
+        // Under `--log-format json` nothing is coloured.
+        let (json, _) = on_sinks(|out| write_warning_lines(out, &lines, true));
+        assert_eq!(json, format!("{headline}\n"), "json");
     }
 }

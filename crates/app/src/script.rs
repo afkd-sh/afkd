@@ -41,6 +41,7 @@ use crate::reloadclient::request_reload;
 use crate::top::{write_frame, Attached, Target};
 use crate::{
     bwrap_available, checked_sandbox_registry, resolved_agents, skill_prep_at, socket_path,
+    WarningPrinter,
 };
 
 /// The temp-dir leaf a script's scratch dirs live under, one dir per script by its stem.
@@ -71,7 +72,8 @@ pub enum ScriptEnd {
 
 /// Runs the script `config`, loaded from `path`, once with `args`, in the process's current
 /// directory. An interrupt stops it as a service stop does: the running step's groups are
-/// signalled and its `with` scopes tear down.
+/// signalled and its `with` scopes tear down. `print_warning` prints the daemon's warnings a
+/// `daemon.reload()` brings back.
 ///
 /// # Errors
 ///
@@ -81,6 +83,7 @@ pub fn run_script(
     path: &Path,
     args: Vec<String>,
     providers: &ProviderRegistry,
+    print_warning: WarningPrinter,
 ) -> Result<ScriptEnd, ConfigError> {
     let groups = if bwrap_available() {
         ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner))
@@ -149,7 +152,10 @@ pub fn run_script(
     watch_interrupts(&groups, token.as_str(), &stop, &interrupted);
     let base = RunContext::new(&cwd, &scratch, token)
         .with_payload(Payload::Args(args))
-        .with_report(ReportHandle::new(Arc::new(ScriptReporter), &stem))
+        .with_report(ReportHandle::new(
+            Arc::new(ScriptReporter { print_warning }),
+            &stem,
+        ))
         .with_stop(stop);
     let outcome = runner.run_once_facts(&base).outcome;
 
@@ -276,7 +282,10 @@ const QUIT_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// The observer of a script's run: there is no daemon in the process, so its
 /// `daemon.reload()` and `daemon.quit()` ask the local one over its control socket, through
 /// the clients the CLI's own verbs use.
-struct ScriptReporter;
+struct ScriptReporter {
+    /// Prints the daemon's warnings a reload brings back.
+    print_warning: WarningPrinter,
+}
 
 impl ScriptReporter {
     /// The local daemon's control socket.
@@ -305,7 +314,7 @@ impl Reporter for ScriptReporter {
         let (report, warnings) = request_reload(&mut Self::target()?)?;
         // The daemon's warnings about its own config, as `afkd reload` prints them.
         for warning in &warnings {
-            eprintln!("{warning}");
+            (self.print_warning)(warning);
         }
         if report.ok {
             Ok(())

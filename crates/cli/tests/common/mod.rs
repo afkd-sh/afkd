@@ -783,15 +783,25 @@ pub(crate) struct PtyRun {
 /// shape of an operator running `afkd install … > log`, and the one that lets a test see
 /// what a verb draws *only* when stderr is a terminal while still reading stdout apart.
 ///
-/// stdin is null, `HOME` is pinned to `dir` as [`run_subcommand_args`] pins it, and the
-/// PTY is sized like [`spawn_captured`]'s. The master is drained on its own thread for the
-/// whole run — a child writing into a full PTY buffer would otherwise block — until the
-/// slave's last holder exits (`EIO`). The child is bounded at 60 s: a miss kills it and
-/// fails the test rather than hanging the binary.
+/// stdin is null, `HOME` is pinned to `dir` as [`run_subcommand_args`] pins it, no `TERM` or
+/// `NO_COLOR` reaches the child, and the PTY is sized like [`spawn_captured`]'s. The master is
+/// drained on its own thread for the whole run — a child writing into a full PTY buffer would
+/// otherwise block — until the slave's last holder exits (`EIO`). The child is bounded at 60 s:
+/// a miss kills it and fails the test rather than hanging the binary.
 ///
 /// The terminal translates `\n` to `\r\n`, so assert on [`PtyRun::screen`]; reach for
 /// [`PtyRun::raw`] only to see that a redraw happened at all.
 pub(crate) fn run_with_stderr_on_pty(dir: &Path, args: &[&str]) -> PtyRun {
+    run_with_stderr_on_pty_with_env(dir, args, &[])
+}
+
+/// Like [`run_with_stderr_on_pty`], but `NO_COLOR` and `TERM` are removed, then each
+/// `(name, value)` in `env` is set, so a case names the terminal it means.
+pub(crate) fn run_with_stderr_on_pty_with_env(
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> PtyRun {
     let winsize = libc::winsize {
         ws_row: CAPTURE_ROWS,
         ws_col: CAPTURE_COLS,
@@ -803,6 +813,9 @@ pub(crate) fn run_with_stderr_on_pty(dir: &Path, args: &[&str]) -> PtyRun {
     clear_layout_env(&mut cmd)
         .current_dir(dir)
         .envs(home_env(dir))
+        .env_remove("NO_COLOR")
+        .env_remove("TERM")
+        .envs(env.iter().copied())
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

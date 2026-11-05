@@ -255,18 +255,19 @@ const WEBHOOK_KIND: &str = "webhook";
 /// `built.manual`, which stamps the run name's `-m`.
 const MANUAL_KIND: &str = "manual";
 
-/// Loads and validates the configuration rooted at `path`, printing any non-fatal warning
-/// to stderr: the run path's chokepoint. The other surfaces share `configload::strict`
-/// but present warnings their own way. `providers` carries the installed plugins imports
-/// resolve against; the load never discovers them itself.
+/// Loads and validates the configuration rooted at `path`, and returns its non-fatal
+/// warnings, which the caller prints: the run path's chokepoint. The other surfaces share
+/// `configload::strict` but present warnings their own way. `providers` carries the installed
+/// plugins imports resolve against; the load never discovers them itself.
 ///
 /// # Errors
 ///
 /// Returns the [`ConfigError`] of the first fault that stops the load.
-pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
-    let (config, warnings) = configload::strict(path.as_ref(), providers)?;
-    emit_config_warnings(&warnings);
-    Ok(config)
+pub fn load(
+    path: impl AsRef<Path>,
+    providers: &ProviderRegistry,
+) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+    configload::strict(path.as_ref(), providers)
 }
 
 /// [`load`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script even
@@ -278,11 +279,14 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
 pub fn load_script(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
-) -> Result<Config, ConfigError> {
-    let (config, warnings) = configload::strict_script(path.as_ref(), providers)?;
-    emit_config_warnings(&warnings);
-    Ok(config)
+) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+    configload::strict_script(path.as_ref(), providers)
 }
+
+/// Prints one config warning's text, as the daemon or a load gave it, on stderr. The binary
+/// passes a writer that styles a §18.1 headline, so afkd-app prints a warning without knowing
+/// what the terminal supports.
+pub type WarningPrinter = fn(&str);
 
 /// The client verbs' best-effort read of the client defaults (`top.afkd`), `None` when it
 /// does not load. Warnings are dropped: they belong to the config commands.
@@ -2096,7 +2100,7 @@ mod tests {
         // service, fails here.
         for entry in SHIPPED_EXAMPLES {
             let path = format!("{EXAMPLES_ROOT}/{}", entry.entry);
-            let config = load(&path, &ProviderRegistry::builtin())
+            let (config, _) = load(&path, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.entry));
             validate(&path, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.entry));
@@ -2133,7 +2137,7 @@ mod tests {
         // no `REPLACE_ME` outside a comment. And it is text afkd writes to the user's disk, so
         // it holds to the UI-string sweep: no em dash.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afkd");
-        let config = load(path, &ProviderRegistry::builtin()).expect("the template parses");
+        let (config, _) = load(path, &ProviderRegistry::builtin()).expect("the template parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -4235,7 +4239,7 @@ from . import helper
         // places in one line — which is the only arrangement in which a priority means anything at
         // all.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue", true));
-        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
+        let (config, _) = load(&path, &ProviderRegistry::builtin()).expect("loads");
         let services = build_services(
             &ProviderRegistry::builtin(),
             &config,
@@ -4291,7 +4295,7 @@ from . import helper
         // The shared lane declared three runs wide: the same three services, the same
         // levels, so the only difference is the declaration's `capacity`.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue { capacity 3 }", false));
-        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
+        let (config, _) = load(&path, &ProviderRegistry::builtin()).expect("loads");
 
         let retained = QueueRegistry::new();
         build_services(
@@ -4339,7 +4343,7 @@ from . import helper
         // the reloaded service would run alongside the very service it declared it must
         // never overlap — so the property asserted is pointer identity, not a race.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue", true));
-        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
+        let (config, _) = load(&path, &ProviderRegistry::builtin()).expect("loads");
         let (queues, first) = match build_first(
             &ProviderRegistry::builtin(),
             &config,

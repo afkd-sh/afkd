@@ -259,7 +259,8 @@ mod tests {
 
     #[test]
     fn v2_groups_are_packages_and_main_is_top_level() {
-        let config = crate::load(fixture_entry(), &ProviderRegistry::builtin()).expect("loads");
+        let (config, _) =
+            crate::load(fixture_entry(), &ProviderRegistry::builtin()).expect("loads");
         let groups: Vec<(&str, &str)> = config
             .services
             .iter()
@@ -273,7 +274,7 @@ mod tests {
         let daemon = |block: &str| {
             let (dir, entry) =
                 write_tree(&[("daemon.afkd", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
-            let config = crate::load(&entry, &ProviderRegistry::builtin())
+            let (config, _) = crate::load(&entry, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("`{block}` loads: {e}"));
             (dir, entry, config)
         };

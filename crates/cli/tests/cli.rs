@@ -1262,6 +1262,10 @@ fn piped_output_is_byte_identical_with_and_without_term() {
     for (config, verb, code) in [(VALID, "doctor", 0), (INVALID, "validate", 1)] {
         assert_piped_output_ignores_term(&home_with_config(config), &[verb], code);
     }
+    // A script's type error and `afkd fmt`'s syntax errors, each a §18.1 diagnostic on stderr.
+    for (args, code) in [(&["typed.afkd"][..], 1), (&["fmt", "broken.afkd"], 1)] {
+        assert_piped_output_ignores_term(&diagnostic_home(), args, code);
+    }
 }
 
 /// Spawns `afkd validate` with `HOME`/CWD at `home`, **stdout on a pty slave** and
@@ -1321,7 +1325,7 @@ fn a_tty_stdout_is_coloured_while_a_piped_stderr_stays_plain() {
     // Colour survives on a real terminal, and the two handles are decided independently:
     // one run, stdout on a pty and stderr on a pipe. A single shared `is_terminal()`
     // answer would fail this whichever way it resolved. The coloured glyph is the
-    // verdict's `✗` on stdout; the §18.1 finding on stderr is plain text either way, so
+    // verdict's `✗` on stdout; the §18.1 finding on the piped stderr stays plain text, so
     // the escape-free stderr is the piped half.
     let home = home_with_invalid_config();
     let (child, master) = spawn_validate_with_stdout_on_pty(&home, &[("TERM", "xterm")]);
@@ -1370,6 +1374,97 @@ fn no_color_suppresses_colour_on_a_tty_stdout() {
         String::from_utf8_lossy(&tty_stdout).contains('✗'),
         "the plain verdict is still written"
     );
+}
+
+/// A script whose type error carries a note and a hint.
+const TYPE_ERROR_SCRIPT: &str =
+    "import \"core:io\"\n\nmain :: proc(args: list[string]) {\n  f := 1\n  io.println(f)\n}\n";
+
+/// A script beside a service, which it skips with a warning; it prints on stdout only.
+const SKIPPING_SCRIPT: &str = "import \"core\"; import \"core:io\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n\nmain :: proc(args: list[string]) {\n  io.println(\"日本 ✓\")\n}\n";
+
+/// A file `afkd fmt` refuses: a dangling operator, then an unterminated string with a hint.
+const SYNTAX_ERRORS: &str = "x :: 1 +\ny :: \"媒体 open\n";
+
+/// A lane nothing can run on, whose config warning `afkd --install` prints.
+const PAUSED_LANE: &str = "stray_lane :: queue { capacity 0 }\n";
+
+/// Each command that prints a diagnostic, run in a fresh [`diagnostic_home`]: its arguments,
+/// its exit code, and the styled runs a colour terminal gets on its stderr.
+const DIAGNOSTIC_RUNS: [(&[&str], i32, &[&str]); 5] = [
+    (&["validate", "bad.afkd"], 1, &[BOLD_ERROR, BOLD_LOCATION]),
+    (&["typed.afkd"], 1, &[BOLD_ERROR, BOLD_NOTE, BOLD_HINT]),
+    (&["clash.afkd"], 0, &[BOLD_WARNING]),
+    (&["fmt", "broken.afkd"], 1, &[BOLD_ERROR, BOLD_HINT]),
+    (&["--install", "stray.afkd"], 0, &[BOLD_WARNING]),
+];
+
+/// `error:` in bold red, as a terminal gets it.
+const BOLD_ERROR: &str = "\x1b[0m\x1b[1m\x1b[31merror:\x1b[0m";
+
+/// `warning:` in bold yellow.
+const BOLD_WARNING: &str = "\x1b[0m\x1b[1m\x1b[33mwarning:\x1b[0m";
+
+/// `note:` in bold blue.
+const BOLD_NOTE: &str = "\x1b[0m\x1b[1m\x1b[34mnote:\x1b[0m";
+
+/// `hint:` in bold green.
+const BOLD_HINT: &str = "\x1b[0m\x1b[1m\x1b[32mhint:\x1b[0m";
+
+/// `bad.afkd`'s location in bold.
+const BOLD_LOCATION: &str = "\x1b[0m\x1b[1mbad.afkd:3:1\x1b[0m";
+
+/// A home whose daemon config is [`VALID`], with the files [`DIAGNOSTIC_RUNS`] name beside it.
+fn diagnostic_home() -> TempDir {
+    let home = home_with_config(VALID);
+    for (name, text) in [
+        ("bad.afkd", INVALID),
+        ("typed.afkd", TYPE_ERROR_SCRIPT),
+        ("clash.afkd", SKIPPING_SCRIPT),
+        ("broken.afkd", SYNTAX_ERRORS),
+        ("stray.afkd", PAUSED_LANE),
+    ] {
+        std::fs::write(home.path().join(name), text).expect("write the case's file");
+    }
+    home
+}
+
+#[test]
+fn diagnostics_are_coloured_on_a_tty_stderr() {
+    for (args, code, styled) in DIAGNOSTIC_RUNS {
+        let home = diagnostic_home();
+        let run = common::run_with_stderr_on_pty_with_env(home.path(), args, &[("TERM", "xterm")]);
+        let raw = String::from_utf8_lossy(&run.raw);
+        assert_eq!(run.code, Some(code), "{args:?}: raw={raw:?}");
+        for want in styled {
+            assert!(raw.contains(want), "{args:?}: no {want:?} in raw={raw:?}");
+        }
+    }
+}
+
+#[test]
+fn diagnostics_stay_plain_on_a_dumb_or_no_color_tty() {
+    // The bytes a terminal that takes no colour gets are the pipe's, but for the terminal's
+    // own `\n` → `\r\n`.
+    for (args, code, _) in DIAGNOSTIC_RUNS {
+        let piped = common::run_subcommand_args_with_env(
+            diagnostic_home().path(),
+            args,
+            &[("TERM", "xterm")],
+        );
+        assert_eq!(piped.status.code(), Some(code), "{args:?}");
+        let piped = String::from_utf8_lossy(&piped.stderr).into_owned();
+        assert!(!piped.contains('\x1b'), "{args:?}: piped={piped:?}");
+        for env in [
+            &[("TERM", "dumb")][..],
+            &[("TERM", "xterm"), ("NO_COLOR", "1")],
+        ] {
+            let run = common::run_with_stderr_on_pty_with_env(diagnostic_home().path(), args, env);
+            let raw = String::from_utf8_lossy(&run.raw).replace("\r\n", "\n");
+            assert_eq!(run.code, Some(code), "{args:?} {env:?}: raw={raw:?}");
+            assert_eq!(raw, piped, "{args:?} {env:?}");
+        }
+    }
 }
 
 // --- run mode: supervised run + shutdown -----------------------------------
