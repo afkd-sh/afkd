@@ -2572,6 +2572,7 @@ The call's arguments are the agent's settings, each named-only:
 
 - **An argument is the kind's.** An argument the agent's kind does not take is an error. A plugin kind takes the settings its manifest declares, beside the three every kind has, and one the manifest marks `required` must be passed; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
 - **By name.** Every argument is named-only, so a positional one is §3.7's argument error.
+- **A call overrides three.** A call to the agent may pass `timeout`, on every kind, and `model` and `effort`, on `claude` and `codex`, for that one call (§7.3). The others are the agent's alone.
 - **Enums.** A setting of words takes a member, written as an expression writes one: `effort=.high`, `session=.shared`, `permission_mode=.bypass_permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `effort=THOROUGH`, with `THOROUGH :: claude.Effort.high`. `session`, `permission_mode` and a plugin's word settings take their members only.
 - **Lists** are written as lists, `tools=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
 - **Skills** are relative paths, each resolved first hit wins through four tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, an installed plugin's skills under its install name (`@local/inbox/triage`), and the skills bundled into afkd. `afkd validate` warns on a name that afkd does not bundle and no installed plugin provides, and `afkd doctor` looks in the first two tiers as well.
@@ -2611,16 +2612,17 @@ critic :: claude.agent(
 ### 7.3 Calling an agent
 
 ```text
-call = postfix '(' expr ')'                               (§3.7)
+call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 ```
 
 `critic(prompt)` runs the agent once on `prompt`, a `string`, and gives its reply.
 
-- The prompt is the one argument, passed by position. No prompt, a second argument, a named one or a prompt of another type is §3.7's argument error, naming the agent as the call writes it.
+- **The prompt** is the first argument, passed by position. No prompt, a named one or a prompt of another type is §3.7's argument error, naming the agent as the call writes it.
+- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model` and `effort`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, model="opus", effort=.high, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again. Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation, and its reply's `session` is the same as without them.
+- **Known when it runs.** A setting's value may be any expression of its type, a parameter or a local included. One §7.2 refuses is an error where load knows it, as a `timeout` of `0s` written in, and fails the run when the call runs otherwise, as a local agent's does (§7.1).
 - The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`c.critic(prompt)`), or a session (§7.5).
 - A prompt over several lines is a backtick string inside the parentheses (§1.8). Its closing fence stands alone on its line, so the `)` follows on the next, at the statement's indent, and `afkd fmt` prints it so.
 - **A call never fails the run by itself** (§4.13). A failed or timed-out agent is a reply whose `error` is not `nil`: check it, `if reply.error != nil { fail(reply.error.message) }`, or drop it on purpose with `_ =`. A call alone as a statement is a warning (§4.2).
-- **No call-site options.** A call takes only the prompt. A different timeout, model or effort for one call is a second agent.
 - A prompt read from a file is `fs.read_file(path)`'s text, destructured with its error (§2.9).
 - A call runs in its caller's context: the current directory, the `env` overlays and the sandbox around it (§6.5). The agent starts in that directory.
 
@@ -2639,6 +2641,8 @@ reply := critic(``
 if reply.value == "yes" {
   $ echo approved in #{reply.duration}
 }
+deep := critic("Review it again — 再確認", model="opus", effort=.high, timeout=2h)
+if deep.error != nil { fail("critic: #{deep.error.message}") }
 _ = builder("Summarise what changed for the changelog")
 ```
 
@@ -2646,9 +2650,14 @@ _ = builder("Summarise what changed for the changelog")
 
 - `` unexpected `<-` ``, for an arrow from a prompt to an agent or a session. Hint: `an agent is called with its prompt: critic("Review it")`, with the agent and the prompt as the source writes them, either one shown as `…` when it runs over several lines (§3.1).
 - `missing argument prompt of critic`, for a call with no prompt.
-- `critic takes 1 positional argument`, for a second argument. Hint: `remove the extra argument`.
-- `prompt is positional`, for `critic(prompt="…")`. Hint: `pass it without the name: "…"`. And `critic has no parameter "timeout"`, for any other name. Hint: `its parameters are prompt`.
+- `prompt is positional`, for `critic(prompt="…")`. Hint: `pass it without the name: "…"`.
 - `expected string, found int`, for a prompt of another type, with the note `parameter prompt of critic takes a string`. Hint: `write "3"`.
+- `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model and effort` when nothing is near, as for `tools` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
+- `timeout is named-only`, for a second positional argument, as in `critic("a", "b")`. Hint: `pass it by name: timeout="b"` (§3.7).
+- `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh` (§7.2).
+- `expected claude.Effort, found codex.Effort`, with the note `parameter effort of critic takes a claude.Effort`.
+- `timeout must be longer than 0s`, for a `timeout` of `0s` or below known at load. Hint: `write a duration above 0s, such as 30m`.
+- Fails the run, for a `timeout` known only when the call runs: `timeout must be longer than 0s`.
 - `local "notes" is not callable`, for a value that is neither an agent nor a session, with §3.7's note. For a `T?`, `cannot call maybe, a claude.Session?, which may be nil`, with the check-or-fallback hint of §2.6.
 - Warning: `the claude.Reply that critic(…) returns is never used` (§4.2).
 - `a constant must be known at load: a call is not` (§5.2).
@@ -2771,7 +2780,7 @@ The `session` setting says which conversation a call to the agent continues:
 - **No key** makes a new conversation that lasts as long as the run. Nothing else can name it.
 - **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `per_claim` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
 - **A local agent** (§7.1) keeps no conversation across runs, so a session made on one takes no key; with none it is a conversation that lasts the run, as any keyless session is.
-- **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. A call to the agent itself stays governed by the setting.
+- **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `chat(prompt, effort=.high)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
 - **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). It has no fields and does not interpolate. `==` is true when two name the same conversation, so two `claude.session(coder)` are never equal.
 - **Turns.** Within a run, calls on one conversation run one at a time, whichever handle each goes through, in the order they start. A `parallel` branch cancelled while it waits its turn ends without calling the agent.
 - **Plugin kinds** have no sessions: `<leaf>.session(…)` on a plugin with worker kinds is an error, and a manifest may not name an action `session` (§13.5).

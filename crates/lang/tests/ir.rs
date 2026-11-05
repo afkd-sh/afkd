@@ -123,6 +123,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
             value: Expr::Send {
                 agent: Box::new(Expr::Def(builder)),
                 prompt: Box::new(Expr::Value(text("Implement the next item in TODO.md."))),
+                settings: vec![],
             },
         }
     );

@@ -30,6 +30,7 @@ use crate::resolve::{
 };
 use crate::schema::{self, listed_scratch, Schema, Timing, ValueType};
 use crate::stdlib;
+use crate::types::EFFORT;
 
 /// Builds the IR of `program`, which `resolved` resolved and `checked` checked with
 /// `opts`.
@@ -1578,10 +1579,27 @@ impl<'a> Builder<'a> {
     fn call(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr, args: &[ast::Arg]) -> Expr {
         // Before a static callee, which would read `agents.bot` as a slot's.
         if self.agent_calls.contains(&(cx.file, callee.span)) {
-            if let [prompt] = args {
+            // The prompt is the one positional argument; each named one is a setting the
+            // call sets for itself (§9.3).
+            if let Some(prompt) = args.iter().find(|arg| arg.name.is_none()) {
+                let agent = Box::new(self.expr(cx, callee, VALUE));
+                let prompt = Box::new(self.expr(cx, &prompt.value, VALUE));
+                let settings = args
+                    .iter()
+                    .filter_map(|arg| {
+                        let name = arg.name.as_ref()?;
+                        Some(MadeArg {
+                            key: name.name.clone(),
+                            line: self.line(cx.file, name.span),
+                            value: self.expr(cx, &arg.value, VALUE),
+                            word: name.name == EFFORT,
+                        })
+                    })
+                    .collect();
                 return Expr::Send {
-                    agent: Box::new(self.expr(cx, callee, VALUE)),
-                    prompt: Box::new(self.expr(cx, &prompt.value, VALUE)),
+                    agent,
+                    prompt,
+                    settings,
                 };
             }
         }
@@ -1838,8 +1856,9 @@ site :: service(manual) {
     c := crew.critic("from a field")
     chat := claude.session(coder)
     said := ask(coder, chat)
+    deep := coder("go deep — 日本", model="claude-opus-5", effort=.high)
     show := label
-    $ echo "#{show(n)} #{l.value ?? ""} #{h.value ?? ""} #{c.value ?? ""} #{said}"
+    $ echo "#{show(n)} #{l.value ?? ""} #{h.value ?? ""} #{c.value ?? ""} #{said} #{deep.value ?? ""}"
   }
 }
 "##;
@@ -1870,8 +1889,18 @@ site :: service(manual) {
         let built = super::build(&program, &resolved, &checked, &opts).expect("it builds");
         // The IR keeps no spans, so its sends are counted through its debug form.
         let lowered = format!("{built:?}");
-        assert_eq!(checked.agent_calls.len(), 7);
+        assert_eq!(checked.agent_calls.len(), 8);
         assert_eq!(lowered.matches("Send {").count(), checked.agent_calls.len());
+        // The one call that sets its own settings carries them, its effort as a word.
+        assert!(
+            lowered.contains(
+                "settings: [MadeArg { key: \"model\", line: 35, \
+                 value: Value(Str(\"claude-opus-5\")), word: false }, \
+                 MadeArg { key: \"effort\", line: 35, value: Value(Str(\"high\")), word: true }]"
+            ),
+            "{lowered}"
+        );
+        assert_eq!(lowered.matches("MadeArg {").count(), 2);
         assert_eq!(
             lowered.matches("callee: Value(").count(),
             checked.value_calls.len()

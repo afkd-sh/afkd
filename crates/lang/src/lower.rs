@@ -20,6 +20,7 @@ use crate::model::{
 };
 use crate::package::MAIN;
 use crate::report::Finding;
+use crate::schema::AGENT_KINDS;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 use crate::Value;
 
@@ -185,6 +186,69 @@ pub fn lower_agent(agent: &ir::Agent) -> Result<Agent, String> {
     match lowering.errors.into_iter().next() {
         Some(error) => Err(error.message),
         None => Ok(lowered),
+    }
+}
+
+/// The agent a call to `agent` runs with when it sets `settings` for itself, their values
+/// `values` in order (§9.3): each lowered as the agent's own setting of its key is, in place
+/// of it, for that call alone. Its name, and so its conversations, are the agent's.
+///
+/// # Errors
+///
+/// `Err` is the first value the model cannot hold, in words.
+pub fn agent_for_call(
+    agent: &Agent,
+    settings: &[ir::MadeArg],
+    values: Vec<Value>,
+) -> Result<Agent, String> {
+    let mut lowering = Lowering::default();
+    let mut called = agent.clone();
+    let mut others = ir::Settings::default();
+    for setting in settings
+        .iter()
+        .zip(values)
+        .map(|(arg, value)| arg.setting(value))
+    {
+        let at = At {
+            file: &agent.file,
+            line: setting.line,
+        };
+        match (&*setting.key, &setting.value) {
+            ("timeout", ir::SettingValue::Value(Value::Duration(ms))) => {
+                called.timeout = lowering.deadline(at, *ms).unwrap_or(called.timeout);
+            }
+            ("timeout", _) => lowering.error(at, "timeout: expected a duration"),
+            _ => others.entries.push(setting),
+        }
+    }
+    let tree = if agent.worker_kind == "claude" {
+        lowering.tree(&agent.file, &others, &claude_key, &claude_word)
+    } else {
+        lowering.tree(&agent.file, &others, &|key| key.to_owned(), &|word| {
+            word.to_owned()
+        })
+    };
+    let set = |key: &str| tree.entries().iter().any(|entry| entry.key == key);
+    let entries = (agent.settings.entries().iter())
+        .filter(|entry| !set(&entry.key))
+        .chain(tree.entries())
+        .cloned()
+        .collect();
+    called.settings = SettingsTree::from_entries(entries);
+    // A plugin kind's worker sends its settings as they were typed (§16.3).
+    if !AGENT_KINDS.contains(&agent.worker_kind.as_str()) {
+        let set = |key: &str| others.entries.iter().any(|setting| setting.key == key);
+        called.plugin_settings.retain(|(key, _)| !set(key));
+        called.plugin_settings.extend(
+            others
+                .entries
+                .into_iter()
+                .map(|setting| (setting.key, setting.value)),
+        );
+    }
+    match lowering.errors.into_iter().next() {
+        Some(error) => Err(error.message),
+        None => Ok(called),
     }
 }
 
@@ -634,10 +698,7 @@ impl Lowering {
             };
             match (&*setting.key, &setting.value) {
                 ("timeout", ir::SettingValue::Value(Value::Duration(ms))) => {
-                    match u64::try_from(*ms) {
-                        Ok(ms) => timeout = Duration::from_millis(ms),
-                        Err(_) => self.error(at, "timeout: a deadline cannot be negative"),
-                    }
+                    timeout = self.deadline(at, *ms).unwrap_or(timeout);
                 }
                 ("skills", ir::SettingValue::Value(value)) => {
                     skills = self.atoms(at, "skills", value).unwrap_or_default();
@@ -689,6 +750,15 @@ impl Lowering {
             plugin_settings,
             reply: agent.reply.clone(),
         }
+    }
+
+    /// A `timeout` of `ms` milliseconds as an agent's deadline.
+    fn deadline(&mut self, at: At<'_>, ms: i64) -> Option<Duration> {
+        let deadline = u64::try_from(ms).ok().map(Duration::from_millis);
+        if deadline.is_none() {
+            self.error(at, "timeout: a deadline cannot be negative");
+        }
+        deadline
     }
 
     /// A service, and how many copies of it `instances` asks for.
@@ -1100,6 +1170,84 @@ mod tests {
                 ("tier".to_owned(), Word("large".into())),
                 ("model".to_owned(), Val(text("scribe-2"))),
             ]
+        );
+    }
+
+    #[test]
+    fn a_call_sets_its_own_settings_in_place_of_the_agents() {
+        // `critic("p", model=m, effort=e, timeout=t)` with `m`, `e` and `t` known when it
+        // runs: each lowered as the agent's own, in its place, the rest kept as lowered.
+        use ir::SettingValue::{Value as Val, Word};
+        let text = |t: &str| Value::Str(t.into());
+        let written = |kind: &str, effort: &str, mode: Option<&str>| {
+            let mut entries = vec![
+                set("model", Val(text("sonnet"))),
+                set("effort", Word(effort.into())),
+                set("timeout", Val(Value::Duration(1_200_000))),
+                set("session", Word("shared".into())),
+            ];
+            entries.extend(mode.map(|mode| set("permission_mode", Word(mode.into()))));
+            let agent = agent_of(&Kind::Builtin(kind.into()), entries);
+            Lowering::default().agent(&agent)
+        };
+        let args = [
+            made_arg("model", false),
+            made_arg("effort", true),
+            made_arg("timeout", false),
+        ];
+        let values = || {
+            vec![
+                text("claude-opus-5 — 日本 ✓"),
+                text("high"),
+                Value::Duration(50),
+            ]
+        };
+        for (kind, mode, spelled) in [
+            (
+                "claude",
+                Some("bypass_permissions"),
+                Some("bypassPermissions"),
+            ),
+            ("codex", None, None),
+        ] {
+            let agent = written(kind, "medium", mode);
+            let called = agent_for_call(&agent, &args, values()).expect("the call lowers");
+            let read = |key: &str| called.settings.opt_scalar(key);
+            assert_eq!(read("model"), Some("claude-opus-5 — 日本 ✓"), "{kind}");
+            assert_eq!(read("effort"), Some("high"), "{kind}");
+            assert_eq!(read("permission_mode"), spelled, "{kind}");
+            assert_eq!(read("session"), Some("shared"), "{kind}");
+            assert_eq!(called.timeout, Duration::from_millis(50), "{kind}");
+            assert_eq!(
+                called.settings.len(),
+                agent.settings.len(),
+                "one entry per key"
+            );
+            assert_eq!((&called.name, &called.skills), (&agent.name, &agent.skills));
+            // The agent itself is unchanged, for the next call.
+            assert_eq!(agent, written(kind, "medium", mode), "{kind}");
+        }
+
+        // A lone `timeout` leaves the settings as they were, a plugin kind's sent ones too.
+        let scribe = Kind::Plugin {
+            install: "@test/scribe".into(),
+            kind: "scribe".into(),
+        };
+        let agent = Lowering::default().agent(&agent_of(
+            &scribe,
+            vec![set("model", Val(text("scribe-2")))],
+        ));
+        let timeout = [made_arg("timeout", false)];
+        let called = agent_for_call(&agent, &timeout, vec![Value::Duration(300_000)])
+            .expect("the call lowers");
+        assert_eq!(called.timeout, Duration::from_secs(300));
+        assert_eq!(
+            (&called.settings, &called.plugin_settings),
+            (&agent.settings, &agent.plugin_settings)
+        );
+        assert_eq!(
+            agent_for_call(&agent, &timeout, vec![Value::Duration(-1)]),
+            Err("timeout: a deadline cannot be negative".to_owned())
         );
     }
 

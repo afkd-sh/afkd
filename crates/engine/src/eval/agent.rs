@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
-use afkd_lang::ir::{DefRef, Expr, MadeAgent};
+use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg};
 use afkd_lang::{Agent, ReplyShape, Value};
 
 use super::frame::Frame;
@@ -26,15 +26,18 @@ use crate::trace::{NodeKind, NodeStatus};
 use crate::worker::{RunOutcome, WorkerError, WorkerTask};
 
 impl Evaluator<'_, '_> {
-    /// `agent(prompt)` or `session(prompt)`: the target, then the prompt, evaluated,
-    /// and the send as an `Agent` node, a session's once its conversation's turn comes.
-    /// Its outcome is a reply, never a fault of its own, but for a stop that came while
-    /// it waited its turn.
+    /// `agent(prompt)` or `session(prompt)`: the target, then the prompt, then the settings
+    /// the call sets for itself, evaluated, and the send as an `Agent` node, a session's
+    /// once its conversation's turn comes. A call that sets its own `timeout`, `model` or
+    /// `effort` runs the agent with them in place of its own, under its name. Its outcome
+    /// is a reply, never a fault of its own, but for a setting's value that fails the run
+    /// as a made agent's does, or a stop that came while it waited its turn.
     pub(super) fn send(
         &self,
         frame: &mut Frame,
         agent: &Expr,
         prompt: &Expr,
+        settings: &[MadeArg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
         let (identity, made, session) = match self.eval(frame, agent, ctx)? {
@@ -50,6 +53,20 @@ impl Evaluator<'_, '_> {
             }
         };
         let prompt = self.text(frame, prompt, ctx)?;
+        let made = if settings.is_empty() {
+            made
+        } else {
+            let values = self.setting_values(frame, settings, ctx)?;
+            let declared = || self.seams.agents.iter().find(|a| a.name == identity);
+            // An unknown agent is `run_agent`'s to report.
+            match made.as_deref().or_else(declared) {
+                Some(base) => Some(Arc::new(
+                    afkd_lang::agent_for_call(base, settings, values)
+                        .map_err(|message| frame.fault(message))?,
+                )),
+                None => made,
+            }
+        };
         let made = made.as_ref();
         let sent = match session {
             None => self.seams.send(&identity, prompt, None, made, ctx),
@@ -142,8 +159,22 @@ impl Evaluator<'_, '_> {
         made: &MadeAgent,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let mut values = Vec::with_capacity(made.args.len());
-        for arg in &made.args {
+        let values = self.setting_values(frame, &made.args, ctx)?;
+        let agent = afkd_lang::lower_agent(&made.with_values(values))
+            .map_err(|message| frame.fault(message))?;
+        Ok(Val::Made(Arc::new(agent)))
+    }
+
+    /// The values of `args`, settings known only when their call runs, in order. A value
+    /// that is not data, or a `timeout` not above `0s`, fails the run.
+    fn setting_values(
+        &self,
+        frame: &mut Frame,
+        args: &[MadeArg],
+        ctx: &RunContext,
+    ) -> Result<Vec<Value>, Fault> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
             let val = self.eval(frame, &arg.value, ctx)?;
             let Some(value) = val.to_data() else {
                 let what = format!("setting {}", arg.key);
@@ -156,9 +187,7 @@ impl Evaluator<'_, '_> {
             }
             values.push(value);
         }
-        let agent = afkd_lang::lower_agent(&made.with_values(values))
-            .map_err(|message| frame.fault(message))?;
-        Ok(Val::Made(Arc::new(agent)))
+        Ok(values)
     }
 
     /// The gate of the conversation `key` with agent `agent`, made on its first send.
@@ -270,8 +299,9 @@ impl Interpreter<'_> {
     /// Sends `prompt` to the agent named `agent` (lang-v2 §9.3) as an `Agent` node, so
     /// the task carries the agent's facts, skills and deadline. `session` is the
     /// conversation key of a send on a session value (§9.5), `None` for a plain send;
-    /// `made` the agent when a local's call made it as its code ran (§9.1), `None` for a
-    /// declared one.
+    /// `made` the agent when a local's call made it as its code ran (§9.1), or the one a
+    /// call runs with its own `timeout`, `model` or `effort` (§9.3), `None` for a declared
+    /// one as it is declared.
     pub(crate) fn send(
         &self,
         agent: &str,
@@ -308,7 +338,8 @@ impl Interpreter<'_> {
     /// Runs the agent named `name` on `prompt`, continuing the conversation keyed
     /// `session` when a send on a session value names one: the send's [`Flow`], and how
     /// the agent ended, for the send to read its reply from. An agent a local's call
-    /// `made` runs as it was made, its settings on the task.
+    /// `made`, or a call set settings of, runs as it was made, its settings on the task and
+    /// its deadline its own.
     fn run_agent(
         &self,
         name: &str,

@@ -389,9 +389,22 @@ fn expr_refs<'a>(
                 expr_refs(value, config, refs, seen_workflows);
             }
         }
-        ir::Expr::Send { agent, prompt } => {
+        ir::Expr::Send {
+            agent,
+            prompt,
+            settings,
+        } => {
             expr_refs(agent, config, refs, seen_workflows);
             expr_refs(prompt, config, refs, seen_workflows);
+            for ir::MadeArg {
+                key: _,
+                line: _,
+                value,
+                word: _,
+            } in settings
+            {
+                expr_refs(value, config, refs, seen_workflows);
+            }
         }
         ir::Expr::JsonEncode {
             value,
@@ -815,6 +828,31 @@ mod tests {
         let def = effective_def(&config, service);
         let agents: Vec<&str> = def.agents.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(agents, both);
+    }
+
+    /// §9.3: a proc called only for a setting a call to an agent sets for itself is
+    /// reached, so the drift snapshot closes over it.
+    #[test]
+    fn a_proc_a_call_sets_a_setting_with_is_reached() {
+        let config = load_src(&format!(
+            "{}; import \"agent:claude\"\n\n\
+             coder :: claude.agent(model=\"haiku\")\n\n\
+             pick :: proc() -> string {{\n  return \"claude-sonnet-5 — 日本\"\n}}\n\n\
+             slow :: proc() -> duration {{\n  return 2h\n}}\n\n\
+             nightly :: service(interval) {{\n  every 1h\n  \
+             on_run proc(run: core.Run) {{\n    \
+             _ = coder(\"one line\", model=pick(), timeout=slow())\n  }}\n}}\n",
+            crate::testconfig::kind_imports("interval")
+        ));
+        let service = &config.services[0];
+        let mut refs = ReachableRefs::default();
+        let mut seen_workflows: Vec<&str> = Vec::new();
+        for body in service.bodies() {
+            collect_reachable_refs(body, &config, &mut refs, &mut seen_workflows);
+        }
+        refs.workflows.sort();
+        assert_eq!(refs.workflows, ["pick", "slow"]);
+        assert_eq!(refs.used_agents, ["coder"]);
     }
 
     // --- ADR-0028 cold reload: pure reconcile + effective-def drift ------------

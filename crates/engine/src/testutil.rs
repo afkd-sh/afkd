@@ -2621,6 +2621,7 @@ pub fn send_stmt(agent: &str, prompt: &str) -> ir::Stmt {
             identity: agent.to_owned(),
         })),
         prompt: Box::new(ir::Expr::Value(Value::Str(prompt.to_owned()))),
+        settings: Vec::new(),
     }))
 }
 

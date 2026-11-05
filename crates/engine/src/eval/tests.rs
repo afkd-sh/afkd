@@ -3736,6 +3736,112 @@ fn a_local_agent_whose_timeout_is_no_time_fails_the_run_when_it_is_made() {
     assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
 }
 
+/// The claude agent `coder` and the codex agent `reviewer` with a model and an effort each,
+/// and `ask`, which calls an agent it is passed with settings of its own, then without.
+const TUNED: &str = "\ncoder :: claude.agent(model=\"sonnet\", effort=.medium, timeout=20m)\n\nreviewer :: codex.agent(model=\"gpt-5.1-codex\", effort=.low)\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=.max)\n  a(\"again\")\n}\n";
+
+#[test]
+fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
+    // A call with `model` and `effort` runs the agent with them, under its own name; the
+    // next call without them runs it as declared, or as a local's call made it. On a
+    // session, the conversation is the same either way.
+    let h = Harness::new(
+        "coder(\"one\", model=\"opus\", effort=.high)\ncoder(\"two\")\nreviewer(\"three\", model=\"gpt-5.1-codex-mini\", effort=.xhigh)\nreviewer(\"four\")\nask(coder)\nchat := claude.session(coder, key=\"notes — メモ\")\nchat(\"five\", effort=.low)\nchat(\"six\")\ne := claude.Effort.low\nlocal := claude.agent(model=\"haiku\", effort=e)\nlocal(\"seven\", effort=.high)\nlocal(\"eight\")",
+        TUNED,
+    );
+    for _ in 0..10 {
+        h.worker.push(RunOutcome::finished());
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    let tasks = h.worker.tasks();
+    let made: Vec<(&str, &str, Option<&str>, Option<&str>)> = tasks
+        .iter()
+        .map(|task| {
+            let made = task.made.as_deref();
+            (
+                task.agent_name.as_str(),
+                task.prompt.as_str(),
+                made.and_then(|agent| agent.settings.opt_scalar("model")),
+                made.and_then(|agent| agent.settings.opt_scalar("effort")),
+            )
+        })
+        .collect();
+    assert_eq!(
+        made,
+        [
+            ("coder", "one", Some("opus"), Some("high")),
+            ("coder", "two", None, None),
+            (
+                "reviewer",
+                "three",
+                Some("gpt-5.1-codex-mini"),
+                Some("xhigh")
+            ),
+            ("reviewer", "four", None, None),
+            (
+                "coder",
+                "through a parameter",
+                Some("claude-opus-5 — 日本 ✓"),
+                Some("max")
+            ),
+            ("coder", "again", None, None),
+            ("coder", "five", Some("sonnet"), Some("low")),
+            ("coder", "six", None, None),
+            ("site::local", "seven", Some("haiku"), Some("high")),
+            ("site::local", "eight", Some("haiku"), Some("low")),
+        ]
+    );
+    // The rest of the agent rides along: its deadline, and its kind.
+    assert!(tasks.iter().all(|task| task
+        .made
+        .as_ref()
+        .is_none_or(|agent| agent.worker_kind == task.worker_kind)));
+    assert_eq!(
+        tasks[0].made.as_ref().map(|agent| agent.timeout),
+        Some(Duration::from_mins(20))
+    );
+    let notes = Some("notes — メモ".to_owned());
+    assert_eq!(
+        session_keys(&h)[6..8],
+        [notes.clone(), notes],
+        "one conversation"
+    );
+}
+
+#[test]
+fn a_call_with_a_timeout_times_out_at_it() {
+    // `coder` is given 20m; a call that sets 50ms times out at it, and the next call has
+    // the agent's own deadline again.
+    let h = Harness::new(
+        "r := coder(\"slow\", timeout=50ms)\nagain := coder(\"again\")\nif r.error != nil {\n  $ echo #{r.error.message}\n}\n$ echo #{again.error == nil}",
+        TUNED,
+    );
+    h.worker.set_dwell(Duration::from_millis(300));
+    h.worker.push(RunOutcome::finished());
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'timed out after 50ms'", "echo 'true'"]
+    );
+    let tasks = h.worker.tasks();
+    assert_eq!(
+        tasks[0].made.as_ref().map(|agent| agent.timeout),
+        Some(Duration::from_millis(50))
+    );
+    assert_eq!(tasks[1].made, None);
+}
+
+#[test]
+fn a_call_timeout_known_when_it_runs_must_be_above_0s() {
+    let h = Harness::new("t := 0s\ncoder(\"never sent\", timeout=t)", TUNED);
+    assert_eq!(
+        h.run(),
+        h.fault("coder(\"never sent\"", "timeout must be longer than 0s")
+    );
+    assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
+}
+
 #[test]
 fn sends_on_one_conversation_run_one_at_a_time() {
     // Two sends on one conversation take turns, even from `parallel` branches: on one session

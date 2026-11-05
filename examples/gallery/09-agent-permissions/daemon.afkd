@@ -9,9 +9,9 @@
 //   deny    blocked (deny wins over allow)
 // These are SCOPING, not confinement: the OS sandbox stays the security boundary.
 //
-// An agent's call has no call-site overrides. A stricter set of permissions (or a shorter
-// timeout) for one job is a second agent with those settings, so each agent's
-// permissions read in one place.
+// A call can set its own timeout, model and effort, as in `reviewer(prompt, timeout=10m)`,
+// but not its permissions. A stricter set of permissions for one job is a second agent
+// with those settings, so each agent's permissions read in one place.
 
 import "agent:claude"
 import "core"

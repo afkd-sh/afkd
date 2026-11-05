@@ -32,8 +32,8 @@ use crate::settings::{SettingsEntry, SettingsTree};
 use crate::suggest::nearest;
 use crate::triggers::{self, WEEKDAY_TOKENS};
 use crate::types::{
-    article, kind_text, show_types, EnumType, OtherKind, ParamTy, Presence, SigParam, Signature,
-    Type, EFFORT,
+    article, kind_text, show_types, AgentKind, EnumType, OtherKind, ParamTy, Presence, SigParam,
+    Signature, Type, EFFORT,
 };
 
 /// How the error for an agent in the retired form, `agent(kind) { … }`, opens, which
@@ -417,17 +417,73 @@ pub(super) fn agent_params(found: &FoundKind) -> Signature {
         .and_then(|kind| AGENT_KINDS.into_iter().find(|k| *k != kind))
         .and_then(|other| {
             Some(OtherKind {
-                callee: format!("{other}.{AGENT_CALL}"),
                 params: schema::agent(other)?
                     .names()
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
+                whose: format!("a parameter of {other}.{AGENT_CALL}"),
+                hint: Some(format!("remove it, or call {other}.{AGENT_CALL}(…)")),
             })
         });
     Signature {
         params,
         rets: Vec::new(),
+        at: None,
+        other,
+    }
+}
+
+/// The settings a call to an agent of a compiled-in kind sets for itself, over the agent's,
+/// for that call alone (§9.3).
+const CALL_SETTINGS: [&str; 3] = ["timeout", "model", EFFORT];
+
+/// The settings a call to an agent of a plugin's kind sets for itself (§9.3).
+const PLUGIN_CALL_SETTINGS: [&str; 1] = ["timeout"];
+
+/// The signature a call to an agent or a session of `found` that replies with `reply`
+/// binds against (§9.3): its prompt, a positional and required string, then the settings
+/// the call sets for itself, of [`agent_params`], so each takes the name and type the call
+/// that makes the agent does. For a plugin kind, the signature notes `effort` as a setting of
+/// claude and codex. With no kind, one whose manifest is gone, it is the prompt alone.
+pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type) -> Signature {
+    let prompt = SigParam {
+        name: "prompt".to_owned(),
+        ty: ParamTy::Is(Type::String),
+        named_only: false,
+        presence: Presence::Required,
+        at: None,
+    };
+    let Some(found) = found else {
+        return Signature {
+            params: vec![prompt],
+            rets: vec![reply],
+            at: None,
+            other: None,
+        };
+    };
+    let builtin = matches!(found.kind, ir::Kind::Builtin(_));
+    let own: &[&str] = if builtin {
+        &CALL_SETTINGS
+    } else {
+        &PLUGIN_CALL_SETTINGS
+    };
+    let settings = agent_params(found)
+        .params
+        .into_iter()
+        .filter(|param| own.contains(&param.name.as_str()))
+        .map(|param| SigParam {
+            presence: Presence::Default,
+            ..param
+        });
+    let other = (!builtin).then(|| OtherKind {
+        params: vec![EFFORT.to_owned()],
+        whose: format!("a setting of {}", and_list(&AGENT_KINDS)),
+        hint: None,
+    });
+    Signature {
+        params: std::iter::once(prompt).chain(settings).collect(),
+        rets: vec![reply],
         at: None,
         other,
     }
@@ -619,9 +675,33 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The kind of an agent of type `kind`, with its schema; `None` for a plugin kind whose
+    /// manifest is gone, which only a kind already reported is.
+    pub(super) fn agent_kind_found(&self, kind: &AgentKind) -> Option<FoundKind> {
+        match kind {
+            AgentKind::Vendor(kind) => Some(FoundKind {
+                kind: ir::Kind::Builtin((*kind).to_owned()),
+                schema: KindSchema {
+                    settings: schema::agent(kind)?,
+                    ..KindSchema::default()
+                },
+            }),
+            AgentKind::Plugin { install, kind, .. } => {
+                let worker = self.opts.schemas.plugin(install)?.workers.get(kind)?;
+                Some(FoundKind {
+                    kind: ir::Kind::Plugin {
+                        install: install.clone(),
+                        kind: kind.clone(),
+                    },
+                    schema: schema::plugin_kind(worker, true),
+                })
+            }
+        }
+    }
+
     /// The rules of argument `value` for setting `name` of an agent of `found` (§9.2): one
     /// known at load as its key's rules take it, and a skill no plugin has.
-    fn agent_arg_rules(
+    pub(super) fn agent_arg_rules(
         &mut self,
         sc: &mut Scope<'a>,
         found: &FoundKind,
@@ -2076,7 +2156,7 @@ mod tests {
             "claude.agent's arguments, in its schema's order"
         );
         let other = claude.other.expect("claude notes codex's parameters");
-        assert_eq!(other.callee, "codex.agent");
+        assert_eq!(other.whose, "a parameter of codex.agent");
         assert_eq!(
             other.params,
             ["timeout", "skills", "session", "model", "effort"]
@@ -2090,8 +2170,8 @@ mod tests {
             "codex's effort is its own enum"
         );
         assert_eq!(
-            codex.other.map(|o| o.callee).as_deref(),
-            Some("claude.agent")
+            codex.other.map(|o| o.whose).as_deref(),
+            Some("a parameter of claude.agent")
         );
 
         // A plugin's worker kind: afkd's three settings, then its manifest's, a required one

@@ -1300,7 +1300,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 ### Calling an agent
 
-`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call never fails the run by itself: a failed or timed-out call is a reply whose `.error` is not `nil`, so check it with `if reply.error != nil { fail(reply.error.message) }`, or drop it with `_ =`. A call takes no options: a different timeout or model means a second agent, which a local can make with a value the code picked.
+`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call never fails the run by itself: a failed or timed-out call is a reply whose `.error` is not `nil`, so check it with `if reply.error != nil { fail(reply.error.message) }`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
 
 ```afkd
 import "agent:claude"

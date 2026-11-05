@@ -46,6 +46,7 @@ use crate::types::{
     Signature, Type, AGENT_TYPES, CORE_REPLY, EFFORT_TYPE, INTERPOLATES_HINT, REPLY_FIELDS,
 };
 
+use settings::call_sig;
 pub(crate) use settings::{find_kind, FoundKind, RETIRED_AGENT_FORM};
 
 mod reply;
@@ -624,8 +625,9 @@ enum Callee<'a> {
     /// A value of a proc type (§8.1): every argument positional, as the type has no names
     /// that count.
     Value(Arc<ProcSig>),
-    /// An agent or a session (§9.3), and the signature its prompt binds against.
-    Agent(Rc<Signature>),
+    /// An agent or a session (§9.3): the signature its prompt and the settings the call
+    /// sets for itself bind against, and the agent's kind.
+    Agent(Rc<Signature>, Option<FoundKind>),
     /// A member of a plugin with no schema, or a callee already reported: its arguments
     /// are only typed.
     Open,
@@ -4854,6 +4856,7 @@ impl<'a> Checker<'a> {
             return self.misplaced_agent(sc, expr, made);
         }
         let retired = self.session_open(sc, callee, args);
+        let mut agent = None;
         let (sig, std, words) = match self.callee(sc, callee) {
             Callee::Proc(decl) => {
                 self.called(sc, expr.span, To::Node(Node::Proc(key(decl))));
@@ -4930,8 +4933,9 @@ impl<'a> Checker<'a> {
                     return sig.rets.clone();
                 }
             }
-            Callee::Agent(sig) => {
+            Callee::Agent(sig, found) => {
                 self.agent_calls.insert((sc.file, callee.span));
+                agent = found;
                 (sig, None, Words::Resolver)
             }
             Callee::Open => {
@@ -4945,6 +4949,14 @@ impl<'a> Checker<'a> {
         };
         let shown = self.text(sc.file, callee.span);
         let bound = self.bind(sc, expr.span, &sig, args, shown, words);
+        // A setting a call to an agent sets for itself takes its key's rules (§9.3).
+        if let Some(found) = &agent {
+            for (param, arg) in sig.params.iter().zip(&bound.args).skip(1) {
+                if let Some(arg) = arg {
+                    self.agent_arg_rules(sc, found, &param.name, &arg.value);
+                }
+            }
+        }
         let mut rets = sig.rets.clone();
         if let Some(f) = std {
             self.std_rules(sc, f, &sig, &bound.args);
@@ -5211,9 +5223,7 @@ impl<'a> Checker<'a> {
         let shown = self.text(sc.file, callee.span);
         match ty {
             Type::Unknown | Type::Never => Callee::Open,
-            Type::Agent(kind, reply) | Type::Session(kind, reply) => {
-                Callee::Agent(Rc::new(agent_sig(Type::Reply(kind, reply))))
-            }
+            Type::Agent(kind, reply) | Type::Session(kind, reply) => self.agent_callee(kind, reply),
             Type::Proc(sig) => {
                 self.value_calls.insert((sc.file, callee.span));
                 Callee::Value(sig)
@@ -5581,6 +5591,14 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
+    /// The callee of a call to an agent or a session of `kind` that replies with `reply`
+    /// (§9.3).
+    fn agent_callee(&self, kind: AgentKind, reply: Box<Type>) -> Callee<'a> {
+        let found = self.agent_kind_found(&kind);
+        let sig = call_sig(found.as_ref(), Type::Reply(kind, reply));
+        Callee::Agent(Rc::new(sig), found)
+    }
+
     fn decl_callee(
         &mut self,
         sc: &mut Scope<'a>,
@@ -5593,9 +5611,7 @@ impl<'a> Checker<'a> {
             // Typed as the value it is, so the call counts as a use of the agent (§9.6).
             DeclValue::Def(def) if def.kind == DefKind::Agent => {
                 match self.expr(sc, callee, None, VALUE) {
-                    Type::Agent(kind, reply) => {
-                        Callee::Agent(Rc::new(agent_sig(Type::Reply(kind, reply))))
-                    }
+                    Type::Agent(kind, reply) => self.agent_callee(kind, reply),
                     _ => Callee::Open,
                 }
             }
@@ -5742,11 +5758,14 @@ impl<'a> Checker<'a> {
                             name.span,
                             format!("{shown} has no parameter \"{}\"", name.name),
                         );
-                        diag = match (&sig.other, near) {
-                            // A setting of the other compiled-in agent kind (§9.2).
-                            (Some(other), _) if other.params.contains(&name.name) => diag
-                                .note(format!("{} is a parameter of {}", name.name, other.callee))
-                                .hint(format!("remove it, or call {}(…)", other.callee)),
+                        // A setting of the other compiled-in agent kind (§9.2), or one
+                        // a plugin kind's agent is not called with (§9.3).
+                        let other = sig.other.as_ref().filter(|o| o.params.contains(&name.name));
+                        if let Some(other) = other {
+                            diag = diag.note(format!("{} is {}", name.name, other.whose));
+                        }
+                        diag = match (other.and_then(|o| o.hint.as_ref()), near) {
+                            (Some(hint), _) => diag.hint(hint),
                             (_, Some(near)) => diag.hint(format!("did you mean \"{near}\"?")),
                             _ if spellings.is_empty() => {
                                 diag.hint(format!("{shown} takes no arguments"))
@@ -5801,7 +5820,10 @@ impl<'a> Checker<'a> {
                     bare_word: words.note(None),
                     ..VALUE
                 };
-                self.expr(sc, &arg.value, None, pos);
+                // An argument bound to no parameter has no enum to read a `.word` against,
+                // which is already reported.
+                let open = matches!(arg.value.kind, ExprKind::EnumValue(_));
+                self.expr(sc, &arg.value, open.then_some(&Type::Unknown), pos);
                 continue;
             };
             bound[i] = Some(arg);
@@ -6637,23 +6659,6 @@ fn is_literal(expr: &Expr) -> bool {
             | ExprKind::Map(_)
             | ExprKind::StructLit { .. }
     )
-}
-
-/// The signature a call of an agent or a session that replies with `reply` binds against
-/// (§9.3): its one prompt, a positional and required string, declared nowhere.
-fn agent_sig(reply: Type) -> Signature {
-    Signature {
-        params: vec![SigParam {
-            name: "prompt".to_owned(),
-            ty: ParamTy::Is(Type::String),
-            named_only: false,
-            presence: Presence::Required,
-            at: None,
-        }],
-        rets: vec![reply],
-        at: None,
-        other: None,
-    }
 }
 
 /// The signature a call through a value of proc type `sig` binds against (§8.1): every

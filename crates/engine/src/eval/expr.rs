@@ -243,7 +243,11 @@ impl Evaluator<'_, '_> {
                 indent,
                 shape,
             } => self.json_encode(frame, value, indent.as_deref(), shape, ctx)?,
-            Expr::Send { agent, prompt } => self.send(frame, agent, prompt, ctx)?,
+            Expr::Send {
+                agent,
+                prompt,
+                settings,
+            } => self.send(frame, agent, prompt, settings, ctx)?,
             Expr::Shell(parts) => Val::Result(Box::new(self.dollar_value(frame, parts, ctx)?)),
             Expr::Fail(reason) => return Err(self.fail(frame, reason.as_deref(), ctx)),
         };

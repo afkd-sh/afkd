@@ -835,18 +835,22 @@ pub(crate) struct Signature {
     pub(crate) rets: Vec<Type>,
     /// Where a proc is declared: its name.
     pub(crate) at: Option<(FileId, Span)>,
-    /// The other compiled-in agent kind's call, for the call that makes an agent of one
-    /// (§9.2): a parameter it has and this one has not is noted as its.
+    /// Names some other callee takes, which an argument by one of them is noted as: the
+    /// other compiled-in agent kind's, for the call that makes an agent of one (§9.2), or
+    /// claude's and codex's `effort`, for a call to an agent of a plugin kind (§9.3).
     pub(crate) other: Option<OtherKind>,
 }
 
-/// The call that makes an agent of the other compiled-in kind, and its parameters.
+/// Names some other callee takes than a [`Signature`]'s, and how an argument by one of
+/// them is noted.
 #[derive(Debug, Clone)]
 pub(crate) struct OtherKind {
-    /// The call, as `claude.agent`.
-    pub(crate) callee: String,
-    /// Its parameters' names.
+    /// The names.
     pub(crate) params: Vec<String>,
+    /// How the note ends, after `name is`: `a parameter of claude.agent`.
+    pub(crate) whose: String,
+    /// The hint in place of the usual one; `None` keeps it.
+    pub(crate) hint: Option<String>,
 }
 
 /// `types` as a message shows them: `T` for one, `(A, B)` for several.

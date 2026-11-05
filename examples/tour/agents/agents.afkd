@@ -34,8 +34,9 @@ coder :: claude.agent(
   deny=[ "Bash(rm *)", "WebFetch" ], // blocked (deny wins)
 )
 
-// The same worker for a strict read-only review. There are no call-site overrides:
-// a different setting for one call is a second agent.
+// The same worker for a strict read-only review. A call sets its own timeout, model
+// and effort, as in `coder(prompt, effort=.high)`; a different permission set is a
+// second agent.
 reviewer :: claude.agent(
   timeout=20m,
   model="opus",

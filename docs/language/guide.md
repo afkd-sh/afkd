@@ -634,7 +634,7 @@ if reply.error != nil {
 
 - **A call never fails the run by itself.** A failed or timed-out call is a reply whose `error` is not `nil`: check it, as above, or drop it on purpose with `_ =`.
 - **The agent works where the run is.** It starts in the current directory, the service's `work_dir`, with the same environment as the run's commands.
-- **The prompt is the one argument**, a `string`. A different timeout or model for one call is a second agent.
+- **The prompt is the first argument**, a `string`. A call may pass `timeout`, `model` and `effort` for itself: `fixer(prompt, model="opus")`. The next call uses the agent's own again.
 
 A longer prompt is a backtick string inside the parentheses. It spans lines, its indentation up to the closing backtick is stripped, and `#{…}` interpolates. The closing backtick stands alone on its line, so the `)` goes on the next:
 

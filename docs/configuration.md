@@ -162,15 +162,15 @@ overrides afkd's choice.
 
 ### Calls and replies
 
-`critic(prompt)` runs the agent once with the prompt, a `string`, its one argument. A prompt
+`critic(prompt)` runs the agent once with the prompt, a `string`, its first argument. A prompt
 over several lines is a backtick string inside the parentheses, with the `)` on the line
 after its closing backtick. `fs.read_file(path)` reads a prompt file at run time, handing
 back its text and an error; checking the error and calling `fail` stops the run on a
 missing file.
 A call never fails the run by itself: a failed or timed-out agent is a reply whose `.error`
 is not `nil`, so check it, `if reply.error != nil { fail(reply.error.message) }`, or drop it
-with `_ =`. There are no call-site overrides — a different timeout or model for one call
-means making a second agent.
+with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
+`critic(prompt, model="opus")`; the next call uses the agent's own again.
 
 <!-- validate: steps -->
 ```conf

@@ -61,7 +61,7 @@ pub use lexer::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub use loader::{load_top, load_v2, TopConf, V2Options};
-pub use lower::{lower, lower_agent, v2_trigger_key, LowerError};
+pub use lower::{agent_for_call, lower, lower_agent, v2_trigger_key, LowerError};
 pub use model::{
     instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
     EnvBinding, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,

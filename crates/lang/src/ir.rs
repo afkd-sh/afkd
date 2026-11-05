@@ -124,21 +124,14 @@ impl MadeAgent {
     pub fn with_values(&self, values: Vec<Value>) -> Agent {
         let mut agent = self.base.clone();
         for (arg, value) in self.args.iter().zip(values) {
-            let value = match value {
-                Value::Str(word) if arg.word => SettingValue::Word(word),
-                value => SettingValue::Value(value),
-            };
-            agent.settings.entries.push(Setting {
-                key: arg.key.clone(),
-                value,
-                line: arg.line,
-            });
+            agent.settings.entries.push(arg.setting(value));
         }
         agent
     }
 }
 
-/// An argument of a [`MadeAgent`] known only when its call runs.
+/// An argument known only when its call runs: of a [`MadeAgent`], or a setting a call to an
+/// agent sets for itself (§9.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MadeArg {
     /// The setting it gives.
@@ -149,6 +142,22 @@ pub struct MadeArg {
     pub value: Expr,
     /// Whether the setting takes a word, as an `effort` does: the value's text is it.
     pub word: bool,
+}
+
+impl MadeArg {
+    /// The setting it gives when its value is `value`: a word's text as its word.
+    #[must_use]
+    pub fn setting(&self, value: Value) -> Setting {
+        let value = match value {
+            Value::Str(word) if self.word => SettingValue::Word(word),
+            value => SettingValue::Value(value),
+        };
+        Setting {
+            key: self.key.clone(),
+            value,
+            line: self.line,
+        }
+    }
 }
 
 /// `name :: service(kind) { … }` (§12).
@@ -546,6 +555,9 @@ pub enum Expr {
         agent: Box<Self>,
         /// The prompt.
         prompt: Box<Self>,
+        /// The settings the call sets for itself, `timeout`, `model` or `effort`, in source
+        /// order, evaluated each time it runs.
+        settings: Vec<MadeArg>,
     },
     /// A `$` command as a value (§7.11): each `#{…}` quoted as one shell word, its
     /// outcome a `core.Process_Result`.
