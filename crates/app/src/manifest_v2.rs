@@ -576,10 +576,10 @@ name = "lock"
                  `on_run` runs `\"pre\"` or `\"post\"` the run"
             ))
         };
-        let afkd_provides = |name: &str, kind: &str, what: &str| {
+        let afkd_reserves = |name: &str, kind: &str, what: &str| {
             no(&format!(
-                "declares handle type `{name}`, which afkd provides for worker kind `{kind}` as \
-                 its {what} type; name the handle type otherwise"
+                "declares handle type `{name}`, which afkd reserves for worker kind `{kind}`'s \
+                 {what} type; name the handle type otherwise"
             ))
         };
         let handle_first = |name: &str, on: &str, how: &str| {
@@ -833,8 +833,24 @@ name = "lock"
                 kind("fast", "worker", "[[kind.reply]]\nname = \"value\"\ntype = \"string\"\n"),
                 kanban,
                 Provider,
-                no("declares reply field `value` on kind `fast`, which every reply has; a \
-                    worker kind declares only the fields beyond value, duration, error"),
+                no("declares reply field `value` on kind `fast`, which every reply has: the \
+                    plugin's answer; a worker kind declares only the fields beyond it"),
+            ),
+            // A send's time is read off the agent, not the reply.
+            (
+                kind("fast", "worker", "[[kind.reply]]\nname = \"duration\"\ntype = \"int\"\n"),
+                kanban,
+                Provider,
+                no("declares reply field `duration` on kind `fast`, which afkd reads off the \
+                    agent: what its sends took this run"),
+            ),
+            // No reply has `error`: a failure is the call's Err.
+            (
+                kind("fast", "worker", "[[kind.reply]]\nname = \"error\"\ntype = \"string\"\n"),
+                kanban,
+                Provider,
+                no("declares reply field `error` on kind `fast`, which no reply has: a failed \
+                    call is the call's Err"),
             ),
             // No reply has `text`: the plugin's answer is the reply's value, read one way.
             (
@@ -844,13 +860,13 @@ name = "lock"
                 no("declares reply field `text` on kind `fast`, which no reply has: a reply's \
                     answer is its value"),
             ),
-            // No reply has `ok`: a failure is the reply's error.
+            // No reply has `ok`: a failure is the call's Err.
             (
                 kind("fast", "worker", "[[kind.reply]]\nname = \"ok\"\ntype = \"bool\"\n"),
                 kanban,
                 Provider,
                 no("declares reply field `ok` on kind `fast`, which no reply has: a failed call \
-                    is its error, nil when it worked"),
+                    is the call's Err"),
             ),
             // Slots start `on_` and run `"pre"` or `"post"` the run, or are `on_run`.
             (
@@ -919,19 +935,19 @@ name = "lock"
                 handle("Reply", &[("body", "string")]) + &main_worker,
                 kanban,
                 Provider,
-                afkd_provides("Reply", "echoer", "reply"),
+                afkd_reserves("Reply", "echoer", "reply"),
             ),
             (
                 handle("Agent", &[]) + &main_worker,
                 kanban,
                 Provider,
-                afkd_provides("Agent", "echoer", "agent"),
+                afkd_reserves("Agent", "echoer", "agent"),
             ),
             (
                 handle("Deep_Think_Agent", &[]) + &main_worker + &deep,
                 kanban,
                 Provider,
-                afkd_provides("Deep_Think_Agent", "deep_think", "agent"),
+                afkd_reserves("Deep_Think_Agent", "deep_think", "agent"),
             ),
             (handle("Reply", &[]) + &deep, kanban, Provider, ok.clone()),
             // `<leaf>.session(…)` is the call afkd makes a session with (§9.5), so no

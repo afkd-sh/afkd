@@ -1,6 +1,7 @@
 // case: fail
 // spec: 9.5
-// A session does not interpolate and has no fields, and one opened and left unused warns.
+// A session does not interpolate, has only the fields its kind spends, and one opened and left
+// unused warns.
 import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 coder :: claude.agent(model="opus")
@@ -11,7 +12,7 @@ site :: service(manual) {
     chat := claude.session(coder)
     // error-next: cannot interpolate a claude.Session // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
     $ echo "#{chat}"
-    // error-next: claude.Session has no field "value" // hint: a field is read off a struct, a handle, a map or an afkd value
+    // error-next: claude.Session has no field "value" // hint: its fields are cost, turns and duration
     $ echo "#{chat.value}"
     claude.session(coder, key="notes") // warning: the claude.Session that claude.session returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = claude.session(…)
   }

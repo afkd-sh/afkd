@@ -113,9 +113,7 @@ impl<'a> Checker<'a> {
             self.push(
                 file,
                 Diagnostic::error(at, "only a claude or codex agent declares its reply type")
-                    .note(
-                        "an agent of a plugin's worker kind replies with text, which reply.value holds",
-                    )
+                    .note("an agent of a plugin's worker kind replies with text")
                     .hint(format!("drop the brackets: {}(…)", self.text(file, callee))),
             );
             return;
@@ -264,7 +262,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Checks each `[T]` written in type `ty`, in `file` (§9.3): only a claude or codex
-    /// agent, session or reply type has a reply type, and it is JSON data.
+    /// agent or session type has a reply type, and it is JSON data.
     pub(super) fn reply_types(&mut self, file: FileId, ty: &ast::Type) {
         match &ty.kind {
             ast::TypeKind::List(item)
@@ -298,9 +296,7 @@ impl<'a> Checker<'a> {
         let plugin = match self.named_type(file, name) {
             // The resolver reported the name.
             Type::Unknown => return,
-            Type::Agent(AgentKind::Vendor(_), _)
-            | Type::Session(AgentKind::Vendor(_), _)
-            | Type::Reply(AgentKind::Vendor(_), _) => {
+            Type::Agent(AgentKind::Vendor(_), _) | Type::Session(AgentKind::Vendor(_), _) => {
                 let ty = self.written_type(file, reply);
                 if ty == Type::String || ty == Type::Unknown {
                     return;
@@ -310,19 +306,17 @@ impl<'a> Checker<'a> {
                 }
                 return;
             }
-            Type::Agent(AgentKind::Plugin { .. }, _) | Type::Reply(AgentKind::Plugin { .. }, _) => {
+            Type::Agent(AgentKind::Plugin { .. }, _) | Type::Reply(AgentKind::Plugin { .. }) => {
                 true
             }
             _ => false,
         };
         let mut diag = Diagnostic::error(
             span,
-            "only a claude or codex agent, session or reply type has a reply type",
+            "only a claude or codex agent or session type has a reply type",
         );
         if plugin {
-            diag = diag.note(
-                "an agent of a plugin's worker kind replies with text, which reply.value holds",
-            );
+            diag = diag.note("an agent of a plugin's worker kind replies with text");
         }
         self.push(file, diag.hint("drop the brackets and their type"));
     }

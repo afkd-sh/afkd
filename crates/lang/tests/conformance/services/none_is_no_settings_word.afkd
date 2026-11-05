@@ -23,9 +23,13 @@ develop :: service(manual) {
     with sandbox(jail) {
       $ make
     }
-    planned := cold("plan the build — 日本語 ✓\nthen list the risks")
-    if planned.error != nil { fail(planned.error.message) }
-    reviewed := dotted("review it")
-    if reviewed.error != nil { fail(reviewed.error.message) }
+    match cold("plan the build — 日本語 ✓\nthen list the risks") {
+      Ok(_) => { }
+      Err(e) => fail(e.message)
+    }
+    match dotted("review it") {
+      Ok(_) => { }
+      Err(e) => fail(e.message)
+    }
   }
 }

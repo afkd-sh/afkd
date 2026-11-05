@@ -20,7 +20,7 @@ use crate::schema::{
     self, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType, PluginSchema,
     Schema, SlotParam, SlotSig, Timing, ValueType, HANDLE_CORE,
 };
-use crate::types::{article, worker_type, Type, AGENT_TYPES, CORE_REPLY};
+use crate::types::{article, worker_type, Type, AGENT_TYPES};
 
 /// The v2 tables of a manifest, read from the same text as its header. Unknown fields are
 /// tolerated, as in the header's `Manifest`.
@@ -241,7 +241,8 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
         };
         listing.push(format!("{role} {written}"));
     }
-    // afkd names each worker kind's agent and reply types (§9.3), so no handle type may.
+    // afkd reserves each worker kind's agent and reply type names (§9.3), so no handle type
+    // may.
     for (kind, main) in schema
         .workers
         .keys()
@@ -252,8 +253,8 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
             if declared_handles.contains_key(&name) {
                 let what = if suffix == "Agent" { "agent" } else { "reply" };
                 return Err(format!(
-                    "declares handle type `{name}`, which afkd provides for worker kind \
-                     `{kind}` as its {what} type; name the handle type otherwise"
+                    "declares handle type `{name}`, which afkd reserves for worker kind \
+                     `{kind}`'s {what} type; name the handle type otherwise"
                 ));
             }
         }
@@ -560,24 +561,20 @@ fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool
     let mut reply = BTreeMap::new();
     for field in &decl.reply {
         declared("reply field", &field.name, &owner)?;
-        if CORE_REPLY.contains(&field.name.as_str()) {
+        let reserved = match field.name.as_str() {
+            "value" => Some(
+                "which every reply has: the plugin's answer; a worker kind declares only the \
+                 fields beyond it",
+            ),
+            "duration" => Some("which afkd reads off the agent: what its sends took this run"),
+            "error" | "ok" => Some("which no reply has: a failed call is the call's Err"),
+            "text" => Some("which no reply has: a reply's answer is its value"),
+            _ => None,
+        };
+        if let Some(reason) = reserved {
             return Err(format!(
-                "declares reply field `{}`{owner}, which every reply has; a worker kind \
-                 declares only the fields beyond {}",
-                field.name,
-                CORE_REPLY.join(", ")
-            ));
-        }
-        if field.name == "ok" {
-            return Err(format!(
-                "declares reply field `ok`{owner}, which no reply has: a failed call is its \
-                 error, nil when it worked"
-            ));
-        }
-        if field.name == "text" {
-            return Err(format!(
-                "declares reply field `text`{owner}, which no reply has: a reply's answer is \
-                 its value"
+                "declares reply field `{}`{owner}, {reason}",
+                field.name
             ));
         }
         let ty = value_type(&field.ty, None, false, "").map_err(|problem| {

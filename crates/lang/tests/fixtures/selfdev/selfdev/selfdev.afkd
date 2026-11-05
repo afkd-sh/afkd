@@ -107,12 +107,16 @@ prompt :: proc(name: string) -> string {
 // Builds, then critiques, up to three times.
 gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
-    built := builder(prompt(build))
-    if built.error != nil { fail("builder: #{built.error.message}") }
+    match builder(prompt(build)) {
+      Ok(_) => { }
+      Err(e) => fail("builder: #{e.message}")
+    }
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
 
-    critiqued := critic(prompt(critique))
-    if critiqued.error != nil { fail("critic: #{critiqued.error.message}") }
+    match critic(prompt(critique)) {
+      Ok(_) => { }
+      Err(e) => fail("critic: #{e.message}")
+    }
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
   return .rejected
@@ -138,8 +142,10 @@ implement :: proc(run: core.Run) {
 
 // Commits the approved work, then checks the fact rather than the agent's word.
 commit :: proc(run: core.Run) {
-  committed := builder(prompt("40-commit.md"))
-  if committed.error != nil { fail("builder: #{committed.error.message}") }
+  match builder(prompt("40-commit.md")) {
+    Ok(_) => { }
+    Err(e) => fail("builder: #{e.message}")
+  }
   if fs.is_file("#{run.scratch_dir}/commit.blocked") {
     fail("commit blocked: approval stale, real change needed - see card comment")
   }
@@ -228,8 +234,10 @@ discuss_task :: proc() {
   fetched := git.fetch("origin", "master")
   if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
   with git.worktree("origin/master") {
-    reply := discusser(DISCUSS_PROMPT)
-    if reply.error != nil { fail("discusser: #{reply.error.message}") }
+    match discusser(DISCUSS_PROMPT) {
+      Ok(_) => { }
+      Err(e) => fail("discusser: #{e.message}")
+    }
   }
 }
 

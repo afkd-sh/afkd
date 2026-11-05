@@ -5,8 +5,8 @@
 //! of the type, one of the wrong shape, for claude one that ran out of its retries to fit,
 //! and for codex one that opens as JSON and breaks off.
 //! The fake records the schema it was handed, from claude's `--json-schema` argument or
-//! codex's `--output-schema` file, and the service writes each `reply.value` item and each
-//! `reply.error.message` to a file. The test reads all three back. `Bad_File` and its fields
+//! codex's `--output-schema` file, and the service writes each item of the `Ok` value and
+//! each `Err`'s message to a file. The test reads all three back. `Bad_File` and its fields
 //! are described by `///` lines, so the schema carries the descriptions. One more claude leg
 //! sends through a proc that takes the agent by its written type,
 //! `claude.Agent[list[Bad_File]]`.
@@ -31,8 +31,8 @@ const MISSHAPEN: &str = r#"[{"path":7,"reason":"stale","lines":{}}]"#;
 /// What a reply's value is not: prose.
 const PROSE: &str = "Here are the invalid files: src/日本.rs";
 
-/// What the error of a reply in prose says.
-const PROSE_ERROR: &str = r#"prose true the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs""#;
+/// What the `Err` of a reply in prose says.
+const PROSE_ERROR: &str = r#"prose the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs""#;
 
 /// A codex reply that opens as JSON and breaks off.
 const BROKEN: &str = r#"{"value": ["#;
@@ -81,14 +81,13 @@ worker :: service(interval) {{
   on_run proc(run: core.Run) {{
     if sh("test ! -f done.marker").error == nil {{
       for ask in [ {prompts} ] {{
-        reply := finder(ask)
-        if reply.value != nil {{
-          for bad in reply.value {{
-            $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+        match finder(ask) {{
+          Ok(found) => {{
+            for bad in found {{
+              $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+            }}
           }}
-        }}
-        if reply.error != nil {{
-          $ echo #{{ask}} #{{reply.value == nil}} #{{reply.error.message}} >> {ERRORS}
+          Err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
         }}
       }}
       $ touch done.marker
@@ -239,10 +238,10 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
         errors,
         format!(
             "{PROSE_ERROR}\n\
-             misshapen true the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n\
-             give_up true the agent gave up fitting its reply to list[Bad_File]\n"
+             misshapen the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n\
+             give_up the agent gave up fitting its reply to list[Bad_File]\n"
         ),
-        "each misfit leaves the value nil and says why"
+        "each misfit reaches Err and says why"
     );
     // claude takes the open form: a map is an object of its values.
     let lines = json!({"type": "object", "additionalProperties": {"type": "integer"}});
@@ -266,7 +265,7 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
 #[test]
 fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
     // The send is in a proc that takes the agent as a `claude.Agent[list[Bad_File]]`
-    // and returns its `claude.Reply[list[Bad_File]]`: the agent's own schema is handed
+    // and returns its `result[list[Bad_File], claude.Error]`: the agent's own schema is handed
     // to the CLI and its reply decodes, as a send where the agent is declared does.
     let dir = dir_with_config("");
     let stub = claude_stub(dir.path());
@@ -277,7 +276,7 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
 
 finder :: claude.agent[list[Bad_File]](timeout=5m)
 
-relay :: proc(a: claude.Agent[list[Bad_File]], ask: string) -> claude.Reply[list[Bad_File]] {{
+relay :: proc(a: claude.Agent[list[Bad_File]], ask: string) -> result[list[Bad_File], claude.Error] {{
   return a(ask)
 }}
 
@@ -289,13 +288,13 @@ worker :: service(interval) {{
   on_run proc(run: core.Run) {{
     if sh("test ! -f done.marker").error == nil {{
       ask := "right"
-      reply := relay(finder, ask)
-      found: list[Bad_File] = reply.value ?? []
-      for bad in found {{
-        $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
-      }}
-      if reply.error != nil {{
-        $ echo #{{ask}} #{{reply.error.message}} >> {ERRORS}
+      match relay(finder, ask) {{
+        Ok(found) => {{
+          for bad in found {{
+            $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+          }}
+        }}
+        Err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
       }}
       $ touch done.marker
     }}
@@ -373,10 +372,10 @@ fn a_typed_codex_agent_is_handed_the_schema_file_and_its_reply_fits_or_says_why_
         errors,
         format!(
             "{PROSE_ERROR}\n\
-             broken true the reply is invalid JSON: EOF while parsing a list at line 1 column 11\n\
-             misshapen true the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n"
+             broken the reply is invalid JSON: EOF while parsing a list at line 1 column 11\n\
+             misshapen the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n"
         ),
-        "each misfit leaves the value nil and says why"
+        "each misfit reaches Err and says why"
     );
     // codex takes the strict form: a map is a list of key and value pairs.
     let pair = object(

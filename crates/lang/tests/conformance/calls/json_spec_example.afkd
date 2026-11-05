@@ -18,8 +18,10 @@ catalog :: service(manual) {
     match json.strings(page.stdout, "items[].id") {
       Ok(ids) => {
         for id in ids {
-          reply := researcher("Fill catalog row #{id}.")
-          if reply.error != nil { fail("researcher: #{reply.error.message}") }
+          match researcher("Fill catalog row #{id}.") {
+            Ok(_) => { }
+            Err(e) => fail("researcher: #{e.message}")
+          }
         }
       }
       Err(err) => fail("catalog: #{err.message}")

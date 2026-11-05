@@ -33,7 +33,7 @@ go :: proc(p: string) {
   s = fs.read_file(p) // error: expected string, found result[string, fs.Error] // note: s is declared here (daemon.afkd:32)
   fs.read_file(p) // warning: the result[string, fs.Error] that fs.read_file returns is never used // hint: match it, as in match fs.read_file(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = fs.read_file(…)
   x := fs.read_file(p)
-  builder(fs.read_file("#{NOTES}/プロンプト ✓.md")) // warning: the claude.Reply that builder(…) returns is never used // hint: check it, as in r := builder(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = builder(…) // error: expected string, found result[string, fs.Error] // note: parameter prompt of builder takes a string
+  builder(fs.read_file("#{NOTES}/プロンプト ✓.md")) // warning: the result[string, claude.Error] that builder(…) returns is never used // hint: match it, as in match builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = builder(…) // error: expected string, found result[string, fs.Error] // note: parameter prompt of builder takes a string
   n := wc(fs.read_file(p)) // error: expected string, found result[string, fs.Error] // note: parameter text of wc is declared here (daemon.afkd:25)
   // error-next: cannot interpolate a result[string, fs.Error] // hint: match it first, then interpolate the value
   // error-next: cannot interpolate a result[string, fs.Error] // hint: match it first, then interpolate the value

@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::env::VarError;
 
-use afkd_lang::ast::BinaryOp;
-use afkd_lang::ir::{Arg, Callee, Expr, Part};
+use afkd_lang::ast::{BinaryOp, DefKind};
+use afkd_lang::ir::{Arg, Callee, DefRef, Expr, Part};
 use afkd_lang::Value;
 
 use super::frame::{missing_key, not_passed, out_of_range, Frame};
@@ -111,29 +111,6 @@ impl Evaluator<'_, '_> {
                     Some(value) => value,
                     None => return Err(frame.fault(format!("an error has no field {name}"))),
                 },
-                Val::Reply(mut reply) => match name.as_str() {
-                    "value" => reply.value.unwrap_or(Val::Nil),
-                    "duration" => Val::Duration(reply.duration_ms),
-                    "error" => match reply.error {
-                        Some(message) => Val::Error(Box::new(CallError::new(message))),
-                        None => Val::Nil,
-                    },
-                    // A plugin kind's own field before the compiled-in kinds' extras, so
-                    // a manifest's `turns` is the plugin's and not afkd's zero.
-                    _ => match reply.fields.remove(name) {
-                        Some(value) => value,
-                        None => match name.as_str() {
-                            "cost" => Val::Float(reply.cost),
-                            "turns" => Val::Int(reply.turns),
-                            "session" => Val::Str(reply.session),
-                            _ => {
-                                return Err(
-                                    frame.fault(format!("an agent's reply has no field {name}"))
-                                )
-                            }
-                        },
-                    },
-                },
                 // Fixed at claim time: a field the plugin did not send names it rather
                 // than reading as a missing key.
                 Val::Handle(mut handle) => match name.as_str() {
@@ -151,8 +128,24 @@ impl Evaluator<'_, '_> {
                     Some(value) => Val::from_value(value),
                     None => return Err(frame.fault(missing_key(name))),
                 },
+                // What an agent's or a session's sends have spent this run.
                 other => {
-                    return Err(frame.fault(format!("{} has no field {name}", other.describe())))
+                    let spent = match &other {
+                        Val::Def(DefRef {
+                            kind: DefKind::Agent,
+                            identity,
+                        }) => self.spent(identity, None, name),
+                        Val::Made(agent) => self.spent(&agent.name, None, name),
+                        Val::Session(session) => {
+                            self.spent(&session.agent, Some(&session.key), name)
+                        }
+                        _ => None,
+                    };
+                    let Some(spent) = spent else {
+                        let fault = format!("{} has no field {name}", other.describe());
+                        return Err(frame.fault(fault));
+                    };
+                    spent
                 }
             },
             Expr::Index { base, index } => {

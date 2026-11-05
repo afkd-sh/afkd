@@ -344,7 +344,7 @@ pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
 /// blank, so line numbers stay put.
 pub(crate) fn std_imports(src: &str) -> String {
     let agent = |kind: &str| {
-        ["agent(", "Agent", "Reply", "Session", "session("].map(|u| format!("{kind}.{u}"))
+        ["agent(", "Agent", "Session", "Error", "session("].map(|u| format!("{kind}.{u}"))
     };
     let packages: [(&str, Vec<String>); 15] = [
         ("core", vec!["core.".into()]),

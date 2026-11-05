@@ -717,8 +717,9 @@ impl RecordingWorker {
         tasks.len() >= n
     }
 
-    /// Gives `worker_kind` the extra reply fields `fields`, each at the value a send of it
-    /// that did not finish reads — what a plugin kind's worker declares from its manifest.
+    /// Gives `worker_kind` the declared reply fields `fields`, each at its zero, which a
+    /// finished send's reply starts from — what a plugin kind's worker declares from its
+    /// manifest.
     pub fn set_blank_reply_fields(&self, worker_kind: &str, fields: BTreeMap<String, Value>) {
         lock(&self.blank_fields).insert(worker_kind.to_owned(), fields);
     }

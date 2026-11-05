@@ -22,10 +22,14 @@ critic :: claude.agent(
 
 task :: proc(run: core.Run) {
   for _ in 0..<3 {
-    built := builder("Implement the next item in TODO.md.")
-    if built.error != nil { fail("builder: #{built.error.message}") }
-    critiqued := critic("Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
-    if critiqued.error != nil { fail("critic: #{critiqued.error.message}") }
+    match builder("Implement the next item in TODO.md.") {
+      Ok(_) => { }
+      Err(e) => fail("builder: #{e.message}")
+    }
+    match critic("Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.") {
+      Ok(_) => { }
+      Err(e) => fail("critic: #{e.message}")
+    }
     if fs.is_file("#{run.scratch_dir}/review.ok") { break }
   }
   if !fs.is_file("#{run.scratch_dir}/review.ok") {

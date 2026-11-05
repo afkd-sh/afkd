@@ -7,8 +7,8 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Ran :: struct {
   result: core.Process_Result,
-  replies: list[claude.Reply],
-  last: codex.Reply?,
+  replies: list[result[string, claude.Error]],
+  last: result[string, codex.Error]?,
 }
 
 check :: proc(r: core.Process_Result) -> bool {
@@ -22,11 +22,11 @@ fetch :: proc() -> (int, fs.Error?) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
 
-ask :: proc(who: codex.Agent, q: string) -> codex.Reply {
+ask :: proc(who: codex.Agent, q: string) -> result[string, codex.Error] {
   return who(q)
 }
 
-draft :: proc(task: string) -> claude.Reply {
+draft :: proc(task: string) -> result[string, claude.Error] {
   return builder(task)
 }
 
@@ -41,11 +41,11 @@ tally :: proc(runs: list[Ran], made: map[fs.Error?]) -> int {
   n := 0
   for ran in runs {
     if ran.result.error == nil && len(ran.replies) > 0 {
-      n += ran.replies[0].turns
+      n += len(ran.replies[0] ?? "")
     }
     last := ran.last
     if last != nil {
-      n += last.turns
+      n += len(last ?? "")
     }
   }
   return n + len(made)
@@ -59,6 +59,6 @@ site :: service(manual) {
     made["logs"] = fs.make_dir("/var/log/ログ 📦")
     ran := Ran{ result: sh("make lint"), replies: [ draft("fix the lint"), builder("again") ], last: reviewer("review it") }
     plain := ask(reviewer, "summarise #{run.id}")
-    $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{plain.value ?? ""} #{ran.result.code}"
+    $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{plain ?? ""} #{ran.result.code}"
   }
 }

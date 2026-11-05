@@ -11,12 +11,13 @@ writer :: scribe.agent(model="scribe-2", timeout=10m)
 thinker :: scribe.deep_agent(tier=.large, session=.shared)
 
 draft :: proc(a: scribe.Agent, b: scribe.Deep_Agent) -> string {
-  return (a("draft the notes — メモ ✓").value ?? "") + (b("think it over").value ?? "")
+  notes := a("draft the notes — メモ ✓") ?? fail("no notes")
+  return notes.value + (b("think it over") ?? "")
 }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
     quick :: scribe.deep_agent(tier=.small)
-    $ echo "#{draft(writer, thinker)} #{quick("go").value ?? ""}"
+    $ echo "#{draft(writer, thinker)} #{quick("go") ?? ""}"
   }
 }

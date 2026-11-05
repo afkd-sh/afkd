@@ -3,7 +3,7 @@
 // An agent kind imported from the retired `vendor` collection is one error at the whole
 // import, whose hint is the `agent` import to write in its place, `as` and all. The import
 // still binds the kind's package, so the agents of both kinds, a typed one, its session and
-// its reply report nothing more.
+// its call's result report nothing more.
 import "core"; import "service:manual"
 import "vendor:claude" // error: "vendor:claude" is "agent:claude" now // hint: write import "agent:claude"
 import "vendor:codex" as cx // error: "vendor:codex" is "agent:codex" now // hint: write import "agent:codex" as cx
@@ -14,13 +14,13 @@ finder :: claude.agent[list[Bad_File]](model="sonnet")
 reviewer :: cx.agent(model="gpt-5.1-codex")
 
 count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  return len(a("find every invalid file — 日本 ✓").value ?? [])
+  return len(a("find every invalid file — 日本 ✓") ?? [])
 }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
     notes := claude.session(finder, key="files")
-    review: cx.Reply = reviewer("review #{count(finder)} files")
-    $ echo "#{len(notes("again").value ?? [])} #{review.value ?? ""}"
+    review: result[string, cx.Error] = reviewer("review #{count(finder)} files")
+    $ echo "#{len(notes("again") ?? [])} #{review ?? ""}"
   }
 }

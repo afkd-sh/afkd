@@ -23,7 +23,7 @@ uses :: proc(p: string, card: kanban.Card) -> core.Process_Result {
     `
   )
   if sh("make check").error == nil {
-    $ echo #{r.error == nil} #{err == nil} #{reply.error == nil}
+    $ echo #{r.error == nil} #{err == nil} #{reply ?? ""}
   }
   if fs.make_dir(p) != nil {
     report(sh("make clean"))

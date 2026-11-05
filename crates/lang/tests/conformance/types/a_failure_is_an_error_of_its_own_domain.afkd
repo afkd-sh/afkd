@@ -1,9 +1,9 @@
 // case: fail
 // spec: 5.4, 5.7, 5.10, 9.3
-// A process result's, a reply's and an outcome's `error` is a typed error of its own
-// domain, nil when it worked: tested against nil, never interpolated, never compared.
-// The `error` of a local or parameter narrows as the local would; a field path's, a
-// call's and an item's does not.
+// A process result's and an outcome's `error` is a typed error of its own domain, nil when
+// it worked: tested against nil, never interpolated, never compared. The `error` of a local
+// or parameter narrows as the local would; a field path's, a call's and an item's does not.
+// A failed agent call's error is its result's `Err`, of its kind's domain.
 import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
@@ -15,17 +15,15 @@ Ran :: struct { result: core.Process_Result }
 
 typed :: proc(fast: kanban.Fast_Agent, outcome: core.Outcome) {
   r := sh("cargo test — 日本")
-  reply := writer("summarise ✓")
-  codex_reply := reviewer("review")
-  k := fast("triage")
+  reply: result[string, claude.Error] = writer("summarise ✓")
+  codex_reply: result[string, codex.Error] = reviewer("review")
+  k: result[string, kanban.Error] = fast("triage")
   e: core.Process_Error? = r.error
-  c: claude.Error? = reply.error
-  x: codex.Error? = codex_reply.error
-  f: kanban.Error? = k.error
   o: core.Error? = outcome.error
-  w: claude.Error? = r.error // error: expected claude.Error?, found core.Process_Error? // note: local w is declared here (daemon.afkd:26)
+  w: claude.Error? = r.error // error: expected claude.Error?, found core.Process_Error? // note: local w is declared here (daemon.afkd:23)
   _ = r.err // error: core.Process_Result has no field "err" // hint: did you mean "error"?
-  if e != nil && c != nil && x != nil && f != nil && o != nil && w != nil { fail(e.message) }
+  if e != nil && o != nil && w != nil { fail(e.message) }
+  $ echo "#{reply ?? ""} #{codex_reply ?? ""} #{k ?? ""}"
 }
 
 unchecked :: proc() {
@@ -43,8 +41,10 @@ checked :: proc() {
   if r.error != nil {
     $ echo "#{r.error.message} #{r.error.code}"
   }
-  reply := writer("go")
-  if reply.error != nil { fail(reply.error.message) }
+  match writer("go") {
+    Ok(_) => { }
+    Err(err) => fail(err.message)
+  }
   if r.error == nil {
     $ echo worked
   } else {
@@ -84,10 +84,12 @@ assigned :: proc() {
 }
 
 codex_fields :: proc() {
-  reply := reviewer("review")
-  if reply.error != nil {
-    // error-next: codex.Error has no field "code" // hint: its fields are message
-    $ echo #{reply.error.code}
+  match reviewer("review") {
+    Ok(_) => { }
+    Err(err) => {
+      // error-next: codex.Error has no field "code" // hint: its fields are message
+      $ echo #{err.code}
+    }
   }
 }
 

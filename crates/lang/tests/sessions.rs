@@ -1,11 +1,12 @@
 //! A conversation is a value (lang-v2 §9.5): `claude.session(agent)` makes a new
 //! one and `claude.session(agent, key=key)` resumes the one stored under `key`, each a
-//! `claude.Session` that is called with a prompt as an agent is, with the agent's reply
-//! type. A session is a handle: it is passed, returned and stored, compares with `==`,
-//! and does not interpolate. No plugin worker kind has sessions. What loads and what
-//! each mistake reports are the cases in `conformance/agents/`; these tests pin the IR a
-//! call of a session and `claude.session` lower to, and what a file run by hand reports
-//! for a `session per_claim` agent, which a script, claiming nothing, cannot use.
+//! `claude.Session` that is called with a prompt as an agent is, returning a result of
+//! the agent's reply type. A session is a handle: it is passed, returned and stored,
+//! compares with `==`, and does not interpolate. No plugin worker kind has sessions. What
+//! loads and what each mistake reports are the cases in `conformance/agents/`; these tests
+//! pin the IR a call of a session and `claude.session` lower to, and what a file run by
+//! hand reports for a `session per_claim` agent, which a script, claiming nothing, cannot
+//! use.
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, Callee, DefRef, Expr, StmtKind};
@@ -65,10 +66,9 @@ fn a_send_on_a_session_lowers_to_a_send() {
     let [review] = program.procs.as_slice() else {
         panic!("one proc: {:?}", program.procs);
     };
-    let StmtKind::Let { name, value } = &review.code.body.stmts[0].kind else {
-        panic!("a let: {:?}", review.code.body.stmts[0]);
+    let StmtKind::Match { value, .. } = &review.code.body.stmts[0].kind else {
+        panic!("a match: {:?}", review.code.body.stmts[0]);
     };
-    assert_eq!(name, "r");
     let Expr::Send { agent, .. } = value else {
         panic!("a send: {value:?}");
     };

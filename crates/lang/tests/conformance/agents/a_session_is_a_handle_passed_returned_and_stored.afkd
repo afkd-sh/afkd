@@ -16,7 +16,7 @@ open :: proc(a: claude.Agent, key: string) -> claude.Session {
   return claude.session(a, key=key)
 }
 
-critique :: proc(s: codex.Session) -> codex.Reply {
+critique :: proc(s: codex.Session) -> result[string, codex.Error] {
   return s(`
     Review the diff — 差分を確認.
     Line two.
@@ -38,7 +38,7 @@ site :: service(manual) {
     t := both[1]("again")
     u := critique(codex.session(reviewer, key="review"))
     same := chat == keyed && both[0] != chat
-    $ echo "#{r.cost} #{r.session} #{t.turns} #{u.session} #{same} #{pair.label}"
+    $ echo "#{r ?? ""} #{t ?? ""} #{u ?? ""} #{chat.cost} #{keyed.turns} #{same} #{pair.label}"
     _ = s("and once more")
   }
 }

@@ -7,7 +7,7 @@ import "agent:claude"
 Job :: struct { agent: string, prompt: string }
 
 ask :: proc(agent: claude.Agent, job: Job) -> string {
-  return agent("#{job.agent}: #{job.prompt}").value ?? ""
+  return agent("#{job.agent}: #{job.prompt}") ?? ""
 }
 
 tally :: proc() -> int {

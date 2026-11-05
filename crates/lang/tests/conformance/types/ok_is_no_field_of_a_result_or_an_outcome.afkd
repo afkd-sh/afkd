@@ -1,8 +1,9 @@
 // case: fail
 // spec: 5.4, 5.10, 9.3, 13.8
-// A process result, a reply and an outcome have no `ok`: a failure is the value's
-// `error`, nil when it worked. Reading `ok` is an error whose hint writes the test, the
-// value's own text in it, and a manifest can never give a reply one.
+// A process result and an outcome have no `ok`: a failure is the value's `error`, nil when
+// it worked. Reading `ok` is an error whose hint writes the test, the value's own text in
+// it. An agent call's result has none either, and its hint writes the `match`; a manifest
+// can never give a reply one.
 import "core"; import "core:git"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
@@ -34,13 +35,16 @@ fetched_too :: proc() -> bool {
 
 asked :: proc(fast: kanban.Fast_Agent) {
   w := writer("summarise the diff ✓")
-  if w.ok { return } // error: claude.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test w.error != nil, or w.error == nil for a success
+  if w.ok { return } // error: result[string, claude.Error] has no field "ok" // hint: read the error with match: match w { Ok(v) => …; Err(e) => … }
   c := reviewer("review it")
-  if c.ok { return } // error: codex.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test c.error != nil, or c.error == nil for a success
+  if c.ok { return } // error: result[string, codex.Error] has no field "ok" // hint: read the error with match: match c { Ok(v) => …; Err(e) => … }
   k := fast("triage — トリアージ")
-  if k.ok { return } // error: kanban.Fast_Reply has no field "ok" // hint: a failure is its error, nil when it worked: test k.error != nil, or k.error == nil for a success
-  if writer("again").ok { return } // error: claude.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test writer("again").error != nil, or writer("again").error == nil for a success
-  if k.error != nil { fail(k.error.message) }
+  if k.ok { return } // error: result[string, kanban.Error] has no field "ok" // hint: read the error with match: match k { Ok(v) => …; Err(e) => … }
+  if writer("again").ok { return } // error: result[string, claude.Error] has no field "ok" // hint: read the error with match: match writer("again") { Ok(v) => …; Err(e) => … }
+  match k {
+    Ok(_) => { }
+    Err(e) => fail(e.message)
+  }
 }
 
 landed :: proc(outcome: core.Outcome) -> bool {

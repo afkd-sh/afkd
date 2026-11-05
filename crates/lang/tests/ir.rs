@@ -6,8 +6,8 @@ use std::path::Path;
 
 use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::ir::{
-    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, PluginConfig, Program, Setting,
-    SettingValue, Settings, StmtKind,
+    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, Pattern, PluginConfig, Program,
+    Setting, SettingValue, Settings, StmtKind,
 };
 use afkd_lang::{Float, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 use support::{build_ir, companion, config_dir, provider};
@@ -98,9 +98,8 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     let stmts = &task.code.body.stmts;
     assert_eq!(stmts.len(), 3);
 
-    // for _ in 0..<3 { built := builder(…); if built.error != nil { fail(…) };
-    // critiqued := critic(…); if critiqued.error != nil { fail(…) };
-    // if fs.is_file("#{run.scratch_dir}/…") { break } }
+    // for _ in 0..<3 { match builder(…) { Ok(_) => { }; Err(e) => fail(…) };
+    // match critic(…) { … }; if fs.is_file("#{run.scratch_dir}/…") { break } }
     let StmtKind::For(repeat) = &stmts[0].kind else {
         panic!("a for: {:?}", stmts[0]);
     };
@@ -116,19 +115,24 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         kind: DefKind::Agent,
         identity: "builder".into(),
     };
+    let StmtKind::Match { value, arms } = &repeat.body.stmts[0].kind else {
+        panic!("a match: {:?}", repeat.body.stmts[0]);
+    };
     assert_eq!(
-        repeat.body.stmts[0].kind,
-        StmtKind::Let {
-            name: "built".into(),
-            value: Expr::Send {
-                agent: Box::new(Expr::Def(builder)),
-                prompt: Box::new(Expr::Value(text("Implement the next item in TODO.md."))),
-                settings: vec![],
-            },
+        *value,
+        Expr::Send {
+            agent: Box::new(Expr::Def(builder)),
+            prompt: Box::new(Expr::Value(text("Implement the next item in TODO.md."))),
+            settings: vec![],
         }
     );
-    let StmtKind::If(check) = &repeat.body.stmts[4].kind else {
-        panic!("an if: {:?}", repeat.body.stmts[4]);
+    let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();
+    assert_eq!(
+        patterns,
+        [&Pattern::Ok(None), &Pattern::Err(Some("e".into()))]
+    );
+    let StmtKind::If(check) = &repeat.body.stmts[2].kind else {
+        panic!("an if: {:?}", repeat.body.stmts[2]);
     };
     let is_file = Expr::Call {
         callee: Callee::Std {
@@ -159,7 +163,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         stmts[2].kind,
         StmtKind::Shell(vec![Part::Text("git commit -am 'automated change'".into())])
     );
-    assert_eq!(stmts[2].line, 34);
+    assert_eq!(stmts[2].line, 38);
 
     // The service's slot passes its run to the proc, called by identity; its settings
     // are as written.

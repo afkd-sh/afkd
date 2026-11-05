@@ -1992,7 +1992,7 @@ fn no_manual_reads_a_reply_s_text() {
     }
     assert!(
         found.is_empty(),
-        "a reply's answer is reply.value, as lang-v2 §9.3 says:\n{}",
+        "a call's answer is its result's value, as lang-v2 §9.3 says:\n{}",
         found.join("\n")
     );
     // The scan itself: a field read is one, a method's call and a longer name are not.
@@ -2692,8 +2692,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
                    daemon.run(cleanup_pass)\n\
                    daemon.stop(self)\n\
                    daemon.run(shared.nightly)\n\
-                   reply := reviewer(\"again, #{run.id}\")\n\
-                   if reply.error != nil { fail(\"no review\") }\n";
+                   _ = reviewer(\"again, #{run.id}\") ?? fail(\"no review\")\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
     // prompt's, the comment's and the command's prose never became a definition.
@@ -2715,8 +2714,9 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     );
     // A call of a parameter, a local or a loop variable frames nothing: the fence already
     // has that agent, and a second one of the same name would clash with it.
-    let bound = "ask :: proc(a: claude.Agent, prompt: string) -> string {\n  r := a(prompt)\n  \
-                 for b in [ a ] {\n    b(r.value ?? \"\")\n  }\n  return r.value ?? \"\"\n}\n";
+    let bound =
+        "ask :: proc(a: claude.Agent, prompt: string) -> string {\n  r := a(prompt) ?? \"\"\n  \
+                 for b in [ a ] {\n    _ = b(r)\n  }\n  return r\n}\n";
     assert_eq!(frame_definitions(bound), "");
 
     // The qualified name is not framed, so this half validates without it.

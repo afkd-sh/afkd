@@ -1,8 +1,8 @@
 // case: fail
 // spec: 9.3, 9.5
-// A written `claude.Agent`, `claude.Session` or `claude.Reply` replies with text, so an
-// agent made with another reply type, a session made on it and its reply do not fit one.
-// An agent without the brackets still does.
+// A written `claude.Agent` or `claude.Session` replies with text, so an agent made with
+// another reply type, a session made on it and its call's result do not fit one. An agent
+// without the brackets still does.
 import "core"; import "service:manual"; import "agent:claude"
 
 Bad_File :: struct { path: string, reason: string }
@@ -11,15 +11,15 @@ finder :: claude.agent[list[Bad_File]](model="sonnet")
 plain :: claude.agent(model="sonnet")
 
 ask :: proc(a: claude.Agent) -> string {
-  return a("go").value ?? ""
+  return a("go") ?? ""
 }
 
 read :: proc(s: claude.Session) -> string {
-  return s("go").value ?? ""
+  return s("go") ?? ""
 }
 
-worked :: proc(r: claude.Reply) -> bool {
-  return r.error == nil
+worked :: proc(r: result[string, claude.Error]) -> bool {
+  return (r ?? "") != ""
 }
 
 site :: service(manual) {
@@ -27,7 +27,7 @@ site :: service(manual) {
     a := ask(plain)
     b := ask(finder) // error: expected claude.Agent, found claude.Agent[list[Bad_File]]
     c := read(claude.session(finder)) // error: expected claude.Session, found claude.Session[list[Bad_File]]
-    d := worked(finder("go")) // error: expected claude.Reply, found claude.Reply[list[Bad_File]]
+    d := worked(finder("go")) // error: expected result[string, claude.Error], found result[list[Bad_File], claude.Error]
     e := read(claude.session(plain))
     $ echo "#{a} #{b} #{c} #{d} #{e}"
   }

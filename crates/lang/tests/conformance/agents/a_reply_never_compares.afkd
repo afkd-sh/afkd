@@ -1,13 +1,24 @@
 // case: fail
 // spec: 9.3
-// A reply is a value that never compares, whatever its kind: compare its fields.
+// A call's result never compares, whatever its kind, and neither does a plugin kind's reply:
+// compare their values.
 import "agent:claude"
 
+import "@test/scribe"
+
 critic :: claude.agent()
+writer :: scribe.agent(model="scribe-2")
 
 same :: proc(diff: string) -> bool {
   a := critic("Review #{diff}")
   b := critic("Review it again — もう一度: #{diff}")
-  if a.value == b.value { return true }
-  return a == b // error: claude.Reply values cannot be compared // hint: compare their fields one by one
+  if (a ?? "") == (b ?? "") { return true }
+  return a == b // error: result[string, claude.Error] values cannot be compared // hint: read a result with match or ??
+}
+
+drafted :: proc() -> bool {
+  x := writer("draft the notes — 下書き") ?? fail("no draft")
+  y := writer("draft them again") ?? fail("no draft")
+  if x.value == y.value { return true }
+  return x == y // error: scribe.Reply values cannot be compared // hint: compare their fields one by one
 }

@@ -290,8 +290,9 @@ pub trait Worker {
     /// left.
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError>;
 
-    /// The value each extra reply field of `worker_kind` reads on a send that did not
-    /// finish: its type's zero. Empty for every compiled-in kind.
+    /// The reply fields `worker_kind` declares, each at its type's zero, which a finished
+    /// send's reply starts from before the fields the run reported. Empty for every
+    /// compiled-in kind, and for a kind that declares none.
     fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, Value> {
         let _ = worker_kind;
         BTreeMap::new()

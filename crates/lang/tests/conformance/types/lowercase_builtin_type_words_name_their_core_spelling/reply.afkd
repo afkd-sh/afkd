@@ -1,2 +1,0 @@
-
-take_reply :: proc(x: reply) { } // error: unknown type `reply` // hint: a reply's type names its kind: write `claude.Reply`, `codex.Reply` or a plugin's `<leaf>.Reply`

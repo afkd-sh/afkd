@@ -15,7 +15,7 @@ use afkd_lang::{Agent, ReplyShape, Value};
 use super::frame::Frame;
 use super::json;
 use super::node::Flow;
-use super::value::{dollars, Reply, Session, Val};
+use super::value::{dollars, outcome, CallError, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, Usage};
 use crate::context::RunContext;
 use crate::narrate;
@@ -30,8 +30,10 @@ impl Evaluator<'_, '_> {
     /// the call sets for itself, evaluated, and the send as an `Agent` node, a session's
     /// once its conversation's turn comes. A call that sets its own `timeout`, `model` or
     /// `effort` runs the agent with them in place of its own, under its name. Its outcome
-    /// is a reply, never a fault of its own, but for a setting's value that fails the run
-    /// as a made agent's does, or a stop that came while it waited its turn.
+    /// is a result (§9.3): `Ok` of the reply's value, or `Err` of why the send failed, never
+    /// a fault of its own, but for a setting's value that fails the run as a made agent's
+    /// does, or a stop that came while it waited its turn. Every send folds what it spent
+    /// into the run's sums, its agent's and its conversation's.
     pub(super) fn send(
         &self,
         frame: &mut Frame,
@@ -68,86 +70,46 @@ impl Evaluator<'_, '_> {
             }
         };
         let made = made.as_ref();
-        let sent = match session {
+        let key = session.map(|session| session.key);
+        let sent = match &key {
             None => self.seams.send(&identity, prompt, None, made, ctx),
-            Some(Session { key, .. }) => {
-                let gate = self.gate(&identity, &key);
+            Some(key) => {
+                let gate = self.gate(&identity, key);
                 let _turn = lock(&gate);
                 if ctx.stop.is_cancelled() {
                     return Err(frame.fault("stopped"));
                 }
-                self.seams.send(&identity, prompt, Some(key), made, ctx)
+                self.seams
+                    .send(&identity, prompt, Some(key.clone()), made, ctx)
             }
         };
         self.fold_usage(sent.usage);
         let duration_ms = ms(sent.elapsed);
-        // A reply that does not fit keeps the usage the agent spent on it.
-        let replied = |value: Result<Val, String>,
-                       turns: Option<u32>,
-                       cost: Option<f64>,
-                       session: Option<String>,
-                       fields: BTreeMap<String, Val>| {
-            let (value, error) = match value {
-                Ok(value) => (Some(value), None),
-                Err(error) => (None, Some(error)),
-            };
-            Val::Reply(Box::new(Reply {
-                value,
-                duration_ms,
-                error,
-                cost: dollars(cost),
-                turns: i64::from(turns.unwrap_or(0)),
-                session: session.unwrap_or_default(),
-                fields,
-            }))
-        };
-        let error = match sent.end {
+        self.fold_spent(identity, key, sent.usage, duration_ms);
+        let result = match sent.end {
             AgentEnd::Ran {
-                outcome:
-                    Ok(RunOutcome::Finished {
-                        turns,
-                        cost,
-                        session,
-                        fields,
-                        ..
-                    }),
+                outcome: Ok(RunOutcome::Finished { fields, .. }),
                 value: Some(value),
                 ..
-            } => return Ok(replied(value, turns, cost, session, vals(&fields))),
+            } => value.map(|value| replied(value, &sent.blank_fields, &fields)),
+            // A reply that does not fit keeps the usage the agent spent on it, folded above.
             AgentEnd::Ran {
-                outcome:
-                    Ok(RunOutcome::Unfit {
-                        turns,
-                        cost,
-                        session,
-                        ..
-                    }),
+                outcome: Ok(RunOutcome::Unfit { .. }),
                 value: Some(value),
                 ..
-            } => {
-                let fields = vals(&sent.blank_fields);
-                return Ok(replied(value, turns, cost, session, fields));
-            }
+            } => value,
             AgentEnd::Ran {
                 outcome: Ok(outcome),
                 timeout,
                 ..
-            } => unfinished(&outcome, timeout),
+            } => Err(unfinished(&outcome, timeout)),
             AgentEnd::Ran {
                 outcome: Err(error),
                 ..
             }
-            | AgentEnd::NotRun(error) => error,
+            | AgentEnd::NotRun(error) => Err(error),
         };
-        Ok(Val::Reply(Box::new(Reply {
-            value: None,
-            duration_ms,
-            error: Some(error),
-            cost: dollars(None),
-            turns: 0,
-            session: String::new(),
-            fields: vals(&sent.blank_fields),
-        })))
+        Ok(outcome(result.map_err(CallError::new)))
     }
 
     /// The call that makes a local agent (§9.1): each argument known only now evaluated
@@ -190,6 +152,33 @@ impl Evaluator<'_, '_> {
         Ok(values)
     }
 
+    /// Folds a send's usage and span into what agent `agent` has spent, and into what
+    /// its conversation `key` has, for a send on a session.
+    fn fold_spent(&self, agent: String, key: Option<String>, usage: Usage, duration_ms: i64) {
+        let mut spent = lock(&self.spent);
+        if let Some(key) = key {
+            let conversation = spent.sessions.entry((agent.clone(), key)).or_default();
+            conversation.fold(usage, duration_ms);
+        }
+        spent
+            .agents
+            .entry(agent)
+            .or_default()
+            .fold(usage, duration_ms);
+    }
+
+    /// Field `name` of agent `agent`, or of its conversation `key` for a session (§9.3,
+    /// §9.5): what its sends have spent this run, `0` before the first. `None` for a name
+    /// that is no such field.
+    pub(super) fn spent(&self, agent: &str, key: Option<&str>, name: &str) -> Option<Val> {
+        let spent = lock(&self.spent);
+        let found = match key {
+            None => spent.agents.get(agent),
+            Some(key) => spent.sessions.get(&(agent.to_owned(), key.to_owned())),
+        };
+        found.copied().unwrap_or_default().field(name)
+    }
+
     /// The gate of the conversation `key` with agent `agent`, made on its first send.
     fn gate(&self, agent: &str, key: &str) -> Arc<Mutex<()>> {
         let mut gates = lock(&self.sessions);
@@ -198,12 +187,56 @@ impl Evaluator<'_, '_> {
     }
 }
 
-/// A kind's extra reply fields as run-time values.
-fn vals(fields: &BTreeMap<String, Value>) -> BTreeMap<String, Val> {
-    fields
+/// What the run's sends have spent (§9.3, §9.5): each agent's, by its identity, and each
+/// conversation's, by its agent and key, so every copy of a session reads the same sums.
+#[derive(Debug, Default)]
+pub(super) struct Spending {
+    agents: BTreeMap<String, Spent>,
+    sessions: BTreeMap<(String, String), Spent>,
+}
+
+/// What an agent's or a conversation's sends have spent: their usage summed, and their
+/// spans.
+#[derive(Debug, Clone, Copy, Default)]
+struct Spent {
+    usage: Usage,
+    duration_ms: i64,
+}
+
+impl Spent {
+    /// Adds one send's usage and span.
+    fn fold(&mut self, usage: Usage, duration_ms: i64) {
+        self.usage = self.usage.plus(usage);
+        self.duration_ms = self.duration_ms.saturating_add(duration_ms);
+    }
+
+    /// The agent field `name` reads: the cost in dollars, the turns, or the time spent.
+    fn field(&self, name: &str) -> Option<Val> {
+        match name {
+            "cost" => Some(Val::Float(dollars(Some(self.usage.cost)))),
+            "turns" => Some(Val::Int(i64::from(self.usage.turns.unwrap_or(0)))),
+            "duration" => Some(Val::Duration(self.duration_ms)),
+            _ => None,
+        }
+    }
+}
+
+/// A finished send's `Ok` value (§9.3): the reply's own `value` for a kind that declares no
+/// reply fields, else its reply record, the value beside each of its kind's `blank` fields
+/// as the run `reported` it, or at its zero.
+fn replied(value: Val, blank: &BTreeMap<String, Value>, reported: &BTreeMap<String, Value>) -> Val {
+    if blank.is_empty() {
+        return value;
+    }
+    let mut record: BTreeMap<String, Val> = blank
         .iter()
-        .map(|(name, value)| (name.clone(), Val::from_value(value)))
-        .collect()
+        .map(|(name, zero)| {
+            let value = reported.get(name).unwrap_or(zero);
+            (name.clone(), Val::from_value(value))
+        })
+        .collect();
+    record.insert("value".to_owned(), value);
+    Val::Map(record)
 }
 
 /// A finished run's final message `text` as its reply's value: the text itself for an
@@ -270,7 +303,7 @@ fn prompt_token(prompt: &str) -> String {
     format!("  prompt={snippet}...")
 }
 
-/// How the agent a send named ended, for its reply (lang-v2 §9.3).
+/// How the agent a send named ended, for its result (lang-v2 §9.3).
 pub(crate) enum AgentEnd {
     /// The worker was never handed the task, and why: an unknown agent.
     NotRun(String),
@@ -285,13 +318,14 @@ pub(crate) enum AgentEnd {
 }
 
 /// A send ([`Interpreter::send`]): how its agent ended, the send's span, the usage its
-/// envelope reported, and what its kind's extra reply fields read if it did not finish.
+/// envelope reported, and its kind's declared reply fields at their zero.
 pub(crate) struct Sent {
     pub(crate) end: AgentEnd,
     pub(crate) elapsed: Duration,
     pub(crate) usage: Usage,
     /// [`Worker::blank_reply_fields`](crate::worker::Worker::blank_reply_fields) of the
-    /// agent's kind; empty for an unknown agent.
+    /// agent's kind, which a finished send's reply record starts from; empty for a kind
+    /// that declares none and for an unknown agent.
     pub(crate) blank_fields: BTreeMap<String, Value>,
 }
 
@@ -888,7 +922,7 @@ mod tests {
                 "[ERR]",
                 "(no reply, 0ms)",
             ),
-            // The provider's reason reaches the reply's error, not the narration line.
+            // The provider's reason reaches the result's Err, not the narration line.
             (
                 RunOutcome::NoReply {
                     reason: Some("Failed to authenticate. API Error: 401".to_owned()),

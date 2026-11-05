@@ -95,10 +95,13 @@ fn the_local_definitions_example_hoists() {
         }
     );
     let StmtKind::Let {
-        value: Expr::Send { agent: to, .. },
+        value: Expr::UnwrapOr { result, .. },
         ..
     } = &repeat.body.stmts[0].kind
     else {
+        panic!("a fallback: {:?}", repeat.body.stmts[0]);
+    };
+    let Expr::Send { agent: to, .. } = &**result else {
         panic!("a send: {:?}", repeat.body.stmts[0]);
     };
     assert_eq!(**to, agent("review::critic"));

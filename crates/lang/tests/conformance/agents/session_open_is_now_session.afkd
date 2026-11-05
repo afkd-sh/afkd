@@ -18,7 +18,7 @@ site :: service(manual) {
     long := claude.session_open(finder, [ // error: claude.session_open is now claude.session // hint: write claude.session(finder, key=…)
       "a",
     ][0])
-    found := chat("find").value ?? []
-    $ echo "#{len(found)} #{len(notes("again").value ?? [])} #{review("go").value ?? ""} #{long == notes}"
+    found := chat("find") ?? []
+    $ echo "#{len(found)} #{len(notes("again") ?? [])} #{review("go") ?? ""} #{long == notes}"
   }
 }

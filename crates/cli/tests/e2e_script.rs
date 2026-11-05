@@ -427,7 +427,7 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
     );
     let script = place.write(
         "review.afkd",
-        "import \"agent:claude\"\n\nreviewer :: claude.agent()\n\nmain :: proc(args: list[string]) {\n  r := reviewer(\"go\")\n  $ echo done #{r.error == nil}\n}\n",
+        "import \"agent:claude\"\n\nreviewer :: claude.agent()\n\nmain :: proc(args: list[string]) {\n  r := reviewer(\"go\")\n  $ echo said #{r ?? \"nothing\"}\n}\n",
     );
     let path = format!(
         "{}:{}",
@@ -437,7 +437,7 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
     let out = place.run_with_env(&[script.to_str().unwrap()], &[("PATH", &path)]);
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
-    assert_eq!(text(&out.stdout), "done true\n", "stderr=\n{stderr}");
+    assert_eq!(text(&out.stdout), "said done\n", "stderr=\n{stderr}");
     let reply = stderr
         .lines()
         .find(|line| line.contains("risk: none ✓"))
@@ -453,7 +453,7 @@ const CLAUDE_AUTH_FAILURE: &str =
 const CODEX_UNAUTHORIZED: &str = r#"unexpected status 401 Unauthorized: {"error":{"message":"Incorrect API key provided: sk-proj-****Qx7w. You can find your API key at https://platform.openai.com/account/api-keys.","type":"invalid_request_error","code":"invalid_api_key"}}"#;
 
 /// Runs a script whose `kind` agent is answered by a stub `kind` CLI printing `lines`, and
-/// returns the script's stdout, its `reply.error.message`, with its stderr.
+/// returns the script's stdout, its call's `Err` message, with its stderr.
 fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let place = Place::new();
     let mut body = format!(
@@ -466,7 +466,7 @@ fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let script = place.write(
         "ask.afkd",
         &format!(
-            "import \"agent:{kind}\"\n\nbot :: {kind}.agent()\n\nmain :: proc(args: list[string]) {{\n  r := bot(\"List the first three primes.\")\n  if r.error != nil {{\n    $ echo #{{r.error.message}}\n  }}\n}}\n"
+            "import \"agent:{kind}\"\n\nbot :: {kind}.agent()\n\nmain :: proc(args: list[string]) {{\n  match bot(\"List the first three primes.\") {{\n    Ok(_) => $ echo finished\n    Err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
         ),
     );
     let path = format!(
@@ -2310,7 +2310,7 @@ fn a_scripts_per_claim_agent_is_refused_before_it_runs() {
     let place = Place::new();
     let file = place.write(
         "kiwi.afkd",
-        "import \"agent:claude\"\nimport \"core:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_claim,\n)\n\nmain :: proc(args: list[string]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a.value ?? \"\"} #{a.session}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b.value ?? \"\"} #{b.session}\")\n}\n",
+        "import \"agent:claude\"\nimport \"core:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_claim,\n)\n\nmain :: proc(args: list[string]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
     );
     let path = file.to_str().unwrap();
     for argv in [vec![path], vec!["validate", path]] {

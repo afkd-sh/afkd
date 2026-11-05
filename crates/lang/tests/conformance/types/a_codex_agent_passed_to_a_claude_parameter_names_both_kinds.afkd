@@ -5,8 +5,10 @@ import "core"; import "service:manual"; import "agent:claude"; import "agent:cod
 coder :: claude.agent(model="opus", effort=.high)
 
 implement :: proc(a: claude.Agent, task: string) -> bool {
-  reply: claude.Reply = a(task)
-  return reply.error == nil
+  match a(task) {
+    Ok(_) => return true
+    Err(_) => return false
+  }
 }
 
 reviewer :: codex.agent(model="gpt-5.1-codex")

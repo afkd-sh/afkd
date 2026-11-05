@@ -1,9 +1,9 @@
 // case: fail
 // spec: 9.3, 9.5
-// A written typed agent, session or reply takes one of its own kind whose reply type
-// fits its own, and a call through it replies with that type. Another reply type, a
-// text one and another kind are refused, naming both types; so is a typed one where a
-// written text codex type is wanted.
+// A written typed agent or session takes one of its own kind whose reply type fits its
+// own, and a call through it returns a result of that type. Another reply type, a text one
+// and another kind are refused, naming both types; so is a typed one where a written text
+// codex type is wanted, and a call's result where its type's is.
 import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 Bad_File :: struct { path: string, reason: string }
@@ -16,38 +16,38 @@ yes :: codex.agent[bool](model="gpt-5.1-codex")
 chatty :: codex.agent(model="gpt-5.1-codex")
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  n: int = a("go — 日本").value // error: expected int, found list[Bad_File]?
+  n: int = a("go — 日本") // error: expected int, found result[list[Bad_File], claude.Error]
   return n
 }
 
 follow :: proc(s: claude.Session[list[Bad_File]]) -> int {
-  n: int = s("and now?").value // error: expected int, found list[Bad_File]?
+  n: int = s("and now?") // error: expected int, found result[list[Bad_File], claude.Error]
   return n
 }
 
-found :: proc(r: claude.Reply[list[Bad_File]]) -> int {
-  n: int = r.value // error: expected int, found list[Bad_File]?
+found :: proc(r: result[list[Bad_File], claude.Error]) -> int {
+  n: int = r // error: expected int, found result[list[Bad_File], claude.Error]
   return n
 }
 
 tally :: proc(a: codex.Agent[int]) -> string {
-  s: string = a("how many?").value // error: expected string, found int?
+  s: string = a("how many?") // error: expected string, found result[int, codex.Error]
   return s
 }
 
 tally_on :: proc(s: codex.Session[int]) -> string {
-  t: string = s("and now?").value // error: expected string, found int?
+  t: string = s("and now?") // error: expected string, found result[int, codex.Error]
   return t
 }
 
-counted :: proc(r: codex.Reply[int]) -> string {
-  s: string = r.value // error: expected string, found int?
+counted :: proc(r: result[int, codex.Error]) -> string {
+  s: string = r // error: expected string, found result[int, codex.Error]
   return s
 }
 
 text_agent :: proc(a: codex.Agent) -> bool { return a == a }
 text_session :: proc(s: codex.Session) -> bool { return s == s }
-text_reply :: proc(r: codex.Reply) -> bool { return r.error == nil }
+text_reply :: proc(r: result[string, codex.Error]) -> bool { return (r ?? "") != "" }
 numbers :: proc(a: claude.Agent[int]) -> bool { return a == a }
 
 site :: service(manual) {
@@ -56,22 +56,22 @@ site :: service(manual) {
     b: claude.Agent[list[Bad_File]] = plain // error: expected claude.Agent[list[Bad_File]], found claude.Agent
     c: claude.Session[list[Bad_File]] = claude.session(number) // error: expected claude.Session[list[Bad_File]], found claude.Session[int]
     d: claude.Session[list[Bad_File]] = claude.session(plain) // error: expected claude.Session[list[Bad_File]], found claude.Session
-    e: claude.Reply[list[Bad_File]] = number("go") // error: expected claude.Reply[list[Bad_File]], found claude.Reply[int]
-    f: claude.Reply[list[Bad_File]] = plain("go") // error: expected claude.Reply[list[Bad_File]], found claude.Reply
+    e: result[list[Bad_File], claude.Error] = number("go") // error: expected result[list[Bad_File], claude.Error], found result[int, claude.Error]
+    f: result[list[Bad_File], claude.Error] = plain("go") // error: expected result[list[Bad_File], claude.Error], found result[string, claude.Error]
     g: codex.Agent[int] = yes // error: expected codex.Agent[int], found codex.Agent[bool]
     h: codex.Agent[int] = chatty // error: expected codex.Agent[int], found codex.Agent
     i: codex.Session[int] = codex.session(yes) // error: expected codex.Session[int], found codex.Session[bool]
     j: codex.Session[int] = codex.session(chatty) // error: expected codex.Session[int], found codex.Session
-    k: codex.Reply[int] = yes("go") // error: expected codex.Reply[int], found codex.Reply[bool]
-    l: codex.Reply[int] = chatty("go") // error: expected codex.Reply[int], found codex.Reply
+    k: result[int, codex.Error] = yes("go") // error: expected result[int, codex.Error], found result[bool, codex.Error]
+    l: result[int, codex.Error] = chatty("go") // error: expected result[int, codex.Error], found result[string, codex.Error]
     m := text_agent(count) // error: expected codex.Agent, found codex.Agent[int]
     o := text_session(codex.session(count)) // error: expected codex.Session, found codex.Session[int]
-    p := text_reply(count("go")) // error: expected codex.Reply, found codex.Reply[int]
+    p := text_reply(count("go")) // error: expected result[string, codex.Error], found result[int, codex.Error]
     q := numbers(count) // error: expected claude.Agent[int], found codex.Agent[int]
     $ echo "#{review(finder)} #{follow(claude.session(finder))} #{found(finder("go"))}"
     $ echo "#{tally(count)} #{tally_on(codex.session(count))} #{counted(count("go"))}"
-    $ echo "#{a == a} #{b == b} #{c == c} #{d == d} #{e.error == nil} #{f.error == nil}"
-    $ echo "#{g == g} #{h == h} #{i == i} #{j == j} #{k.error == nil} #{l.error == nil}"
+    $ echo "#{a == a} #{b == b} #{c == c} #{d == d} #{len(e ?? [])} #{len(f ?? [])}"
+    $ echo "#{g == g} #{h == h} #{i == i} #{j == j} #{k ?? 0} #{l ?? 0}"
     $ echo "#{m} #{o} #{p} #{q}"
   }
 }

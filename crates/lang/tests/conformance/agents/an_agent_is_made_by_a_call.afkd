@@ -31,7 +31,7 @@ deep :: codex.agent[map[list[Bad_File?]]](model="gpt-5.1-codex", effort=.minimal
 counter :: codex.agent[int](timeout=90s)
 
 count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = .high) -> int {
-  return len(a("find every invalid file in the dir — 日本 ✓").value ?? [])
+  return len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
 audit :: proc(card: string) -> claude.Session[list[Bad_File]] {
@@ -41,12 +41,12 @@ audit :: proc(card: string) -> claude.Session[list[Bad_File]] {
 site :: service(manual) {
   on_run proc(run: core.Run) {
     critic :: claude.agent[Level](effort=.low, model="haiku")
-    level: Level = critic("how bad is it?").value ?? .low
-    said: string = plain("hi ✓").value ?? ""
-    same: string = text("hi").value ?? ""
-    report := maybe("report").value
-    nested := deep("nest").value ?? { }
-    n: int = counter("how many?").value ?? 0
+    level: Level = critic("how bad is it?") ?? .low
+    said: string = plain("hi ✓") ?? ""
+    same: string = text("hi") ?? ""
+    report := maybe("report") ?? nil
+    nested := deep("nest") ?? { }
+    n: int = counter("how many?") ?? 0
     total := count(finder) + n
     chat := claude.session(finder)
     kept := audit("card — カード ✓")

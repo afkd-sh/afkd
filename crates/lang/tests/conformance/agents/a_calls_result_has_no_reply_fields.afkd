@@ -1,0 +1,25 @@
+// case: fail
+// spec: 5.4, 9.3
+// A call's result has no reply fields: its value is read with `??` or `match`, its error
+// with `match`, and what the call spent off the agent.
+import "core"; import "service:manual"; import "agent:claude"
+
+critic :: claude.agent(model="opus")
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    // error-next: result[string, claude.Error] has no field "value" // hint: read the value with ?? or match: critic("x — 日本") ?? …, or match critic("x — 日本") { Ok(v) => …; Err(e) => … }
+    $ echo "#{critic("x — 日本").value}"
+    r := critic("review the diff ✓")
+    // error-next: result[string, claude.Error] has no field "error" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }
+    $ echo "#{r.error.message}"
+    // error-next: result[string, claude.Error] has no field "cost" // hint: read cost off the agent, which sums its sends this run: <agent>.cost
+    $ echo "#{r.cost}"
+    // error-next: result[string, claude.Error] has no field "turns" // hint: read turns off the agent, which sums its sends this run: <agent>.turns
+    $ echo "#{r.turns}"
+    // error-next: result[string, claude.Error] has no field "duration" // hint: read duration off the agent, which sums its sends this run: <agent>.duration
+    $ echo "#{r.duration}"
+    // error-next: result[string, claude.Error] has no field "session" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }
+    $ echo "#{r.session}"
+  }
+}

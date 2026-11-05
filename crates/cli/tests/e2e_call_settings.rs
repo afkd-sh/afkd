@@ -7,7 +7,7 @@
 //! them launches with them, and the next launches with the agent's own. The claude stub
 //! remembers the conversations it minted, as the real CLI does, and the codex stub replays
 //! the documented `--json` stream, so a later call on a session resumes the conversation the
-//! first one started, and both replies name it.
+//! first one started.
 //!
 //! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
 //! sentinel guard makes only the first run do work.
@@ -22,14 +22,11 @@ mod common;
 /// What the run writes once its sends are done.
 const DONE: &str = "done.marker";
 
-/// Where the run writes its replies' `session`s, one pair to a line.
-const SESSIONS: &str = "sessions.txt";
-
 /// The thread id the codex stub reports, from the vendor's documented sample.
 const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 
 /// A config whose one run, in `work`, calls each agent with settings of its own, then
-/// without, and writes the replies' `session`s.
+/// without, and fails on any call's `Err`.
 fn config(work: &Path) -> String {
     format!(
         r#"import "core"; import "service:interval"; import "agent:claude"; import "agent:codex"
@@ -45,21 +42,13 @@ worker :: service(interval) {{
   on_run proc(run: core.Run) {{
     if sh("test ! -f {DONE}").error == nil {{
       chat := claude.session(coder)
-      a := chat("first — 一 ✓", model="opus", effort=.high)
-      if a.error != nil {{ fail(a.error.message) }}
-      b := chat("second")
-      if b.error != nil {{ fail(b.error.message) }}
-      c := reviewer("third", model="gpt-5.1-codex-mini", effort=.xhigh)
-      if c.error != nil {{ fail(c.error.message) }}
-      d := reviewer("fourth")
-      if d.error != nil {{ fail(d.error.message) }}
+      match chat("first — 一 ✓", model="opus", effort=.high) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+      match chat("second") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+      match reviewer("third", model="gpt-5.1-codex-mini", effort=.xhigh) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+      match reviewer("fourth") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
       notes := codex.session(reviewer, key="notes — メモ")
-      e := notes("fifth", effort=.high)
-      if e.error != nil {{ fail(e.error.message) }}
-      f := notes("sixth")
-      if f.error != nil {{ fail(f.error.message) }}
-      $ echo #{{a.session}} #{{b.session}} >> {SESSIONS}
-      $ echo #{{e.session}} #{{f.session}} >> {SESSIONS}
+      match notes("fifth", effort=.high) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+      match notes("sixth") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
       $ touch {DONE}
     }}
   }}
@@ -216,11 +205,4 @@ fn a_call_launches_with_its_own_model_and_effort_and_the_next_with_the_agents() 
         "{}",
         launches[3]
     );
-
-    // Each pair of replies names one conversation.
-    let sessions = std::fs::read_to_string(work.join(SESSIONS)).expect("the run wrote them");
-    let pairs: Vec<Vec<&str>> = sessions.lines().map(|l| l.split(' ').collect()).collect();
-    assert_eq!(pairs.len(), 2, "{sessions}");
-    assert_eq!(pairs[0], [minted, minted], "{sessions}");
-    assert_eq!(pairs[1], [THREAD, THREAD], "{sessions}");
 }

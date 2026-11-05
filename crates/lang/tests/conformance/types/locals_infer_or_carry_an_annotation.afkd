@@ -24,8 +24,11 @@ pick :: proc(name: string, tries := TRIES, target: Target = .staging, hint: stri
     label += " ✓"
   }
   if name != "" && target == .production && pause > 1s {
-    reply: claude.Reply = coder(label)
-    if reply.error != nil { fail(reply.error.message) }
+    reply: result[string, claude.Error] = coder(label)
+    match reply {
+      Ok(_) => { }
+      Err(e) => fail(e.message)
+    }
   }
   return maybe ?? label
 }

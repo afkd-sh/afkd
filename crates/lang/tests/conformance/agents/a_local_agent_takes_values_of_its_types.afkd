@@ -13,7 +13,7 @@ Bad_File :: struct { path: string, reason: string }
 Plan :: struct { effort: claude.Effort }
 
 count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  return len(a("find every invalid file in the dir — 日本 ✓").value ?? [])
+  return len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
 pick :: proc(model: string, t: duration, plan: Plan) -> string {
@@ -27,12 +27,13 @@ pick :: proc(model: string, t: duration, plan: Plan) -> string {
   thinker := scribe.deep_agent(tier=.small, timeout=t)
   chat := claude.session(writer)
 
-  n := count(finder) + (sums("add 2 and 3").value ?? 0)
+  n := count(finder) + (sums("add 2 and 3") ?? 0)
   _ = chat("remember #{n}")
   _ = planned("plan it")
-  _ = (notes("draft").value ?? "") + (thinker("think").value ?? "")
+  _ = notes("draft")
+  _ = thinker("think") ?? ""
 
-  return writer("write one line about #{model}").value ?? fail("no line")
+  return writer("write one line about #{model}") ?? fail("no line")
 }
 
 site :: service(manual) {

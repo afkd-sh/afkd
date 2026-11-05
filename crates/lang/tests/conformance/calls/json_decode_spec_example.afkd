@@ -22,8 +22,10 @@ catalog :: service(manual) {
     }
     for row in rows {
       if row.level == .high {
-        reply := researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.")
-        if reply.error != nil { fail("researcher: #{reply.error.message}") }
+        match researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
+          Ok(_) => { }
+          Err(e) => fail("researcher: #{e.message}")
+        }
       }
     }
   }

@@ -1,7 +1,8 @@
 // case: fail
 // spec: 9.3
-// A reply's answer is its value; no reply of any kind has a `text`. The value of a typed
-// agent's reply is its type or nil, so it does not stand where the type is wanted.
+// A call's answer is its result's value; neither the result nor a plugin kind's reply has a
+// `text`. A typed agent's call gives a result, so it does not stand where the type is
+// wanted.
 import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 import "@test/scribe"
 
@@ -19,14 +20,14 @@ site :: service(manual) {
   on_run proc(run: core.Run) {
     r := finder("find them")
     s := reviewer("review it")
-    w := writer("draft it")
-    // error-next: claude.Reply[list[Bad_File]] has no field "text" // hint: its fields are value, duration, error, cost, turns and session
+    w := writer("draft it") ?? fail("no draft")
+    // error-next: result[list[Bad_File], claude.Error] has no field "text" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }
     $ echo "#{r.text}"
-    // error-next: codex.Reply has no field "text" // hint: its fields are value, duration, error, cost, turns and session
+    // error-next: result[string, codex.Error] has no field "text" // hint: read the error with match: match s { Ok(v) => …; Err(e) => … }
     $ echo "#{s.text}"
-    // error-next: scribe.Reply has no field "text" // hint: its fields are value, duration, error, score, tags and verdict
+    // error-next: scribe.Reply has no field "text" // hint: its fields are value, score, tags and verdict
     $ echo "#{w.text}"
-    n := keep(r.value) // error: expected list[Bad_File], found list[Bad_File]? // hint: r.value may be nil: check it first with if r.value != nil { … }, or give a fallback: r.value ?? …
+    n := keep(r) // error: expected list[Bad_File], found result[list[Bad_File], claude.Error]
     $ echo "#{n}"
   }
 }

@@ -41,9 +41,9 @@ use crate::schema::{
 use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
-    article, builtin_field, failure_field, kind_text, reply_field, show_types, with_article as a,
-    worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcSig, ReplyField, SigParam,
-    Signature, Type, AGENT_TYPES, CORE_REPLY, EFFORT_TYPE, INTERPOLATES_HINT, REPLY_FIELDS,
+    agent_field, agent_fields, builtin_field, failure_field, kind_text, show_types,
+    with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcSig,
+    SigParam, Signature, Type, AGENT_TYPES, EFFORT_TYPE, INTERPOLATES_HINT,
 };
 
 use settings::call_sig;
@@ -3229,7 +3229,7 @@ impl<'a> Checker<'a> {
         }
         let shown = self.text(sc.file, cond.span);
         let hint = match &ty {
-            Type::ProcessResult | Type::Reply(..) | Type::Outcome => {
+            Type::ProcessResult | Type::Outcome => {
                 format!("test whether it failed: {shown}.error != nil")
             }
             Type::String => format!("compare it: {shown} != \"\""),
@@ -4343,10 +4343,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The locals `cond` proves are not `nil` when it is true, and when it is false
-    /// (§5.7): `x != nil` and `x == nil` of a `T?` local or parameter, `r.error != nil`
-    /// and `r.error == nil` of a local process result, reply or outcome `r`, or
-    /// `r.value != nil` and `r.value == nil` of a local reply `r`, through `&&`, `||`, `!`
-    /// and parentheses.
+    /// (§5.7): `x != nil` and `x == nil` of a `T?` local or parameter, or `r.error != nil`
+    /// and `r.error == nil` of a local process result or outcome `r`, through `&&`, `||`,
+    /// `!` and parentheses.
     fn nil_facts(sc: &Scope<'a>, cond: &Expr) -> (Vec<Narrowed<'a>>, Vec<Narrowed<'a>>) {
         match &strip_parens(cond).kind {
             ExprKind::Binary {
@@ -4553,14 +4552,25 @@ impl<'a> Checker<'a> {
     }
 
     /// Field `field` read off `base` at `base_span`, a result `ty`, which has none
-    /// (§5.4): its value is read with `??` or `match`, and its error with `match`.
+    /// (§5.4): its value is read with `??` or `match`, and its error with `match`. What
+    /// an agent call spent is read off the agent (§9.3).
     fn result_field(&mut self, sc: &Scope<'a>, base_span: Span, ty: &Type, field: &Ident) {
         let r = snippet(self.text(sc.file, base_span));
         let arms = format!("match {r} {{ Ok(v) => …; Err(e) => … }}");
-        let hint = if field.name == "value" {
-            format!("read the value with ?? or match: {r} ?? …, or {arms}")
-        } else {
-            format!("read the error with match: {arms}")
+        let agent_call = matches!(
+            ty,
+            Type::Result(_, error) if matches!(
+                **error,
+                Type::Error(ErrorOf::Std("claude" | "codex") | ErrorOf::Plugin { .. })
+            )
+        );
+        let f = &field.name;
+        let hint = match f.as_str() {
+            "value" => format!("read the value with ?? or match: {r} ?? …, or {arms}"),
+            "cost" | "turns" | "duration" if agent_call => {
+                format!("read {f} off the agent, which sums its sends this run: <agent>.{f}")
+            }
+            _ => format!("read the error with match: {arms}"),
         };
         self.push(
             sc.file,
@@ -4569,8 +4579,8 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// `.ok` read off `base` at `base_span`, a process result, a reply or an outcome `ty`
-    /// (§5.4, §9.3, §13.8), whose failure is its `error`, nil when it worked.
+    /// `.ok` read off `base` at `base_span`, a process result or an outcome `ty` (§5.4,
+    /// §13.8), whose failure is its `error`, nil when it worked.
     fn retired_ok_field(&mut self, sc: &Scope<'a>, base_span: Span, ty: &Type, field: &Ident) {
         let x = snippet(self.text(sc.file, base_span));
         self.push(
@@ -4650,8 +4660,8 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         // The base of the second member as a nil check names it, when the first reads
-        // `error` off a local process result, reply or outcome `r`, or `value` off a local
-        // reply, which narrows as a local does (§5.7).
+        // `error` off a local process result or outcome `r`, which narrows as a local does
+        // (§5.7).
         let field_base = match (local, members.first()) {
             (Some(r), Some(&(Member::Name(m), _))) => {
                 narrowing_field(&head.ty, &m.name).map(|field| format!("{r}.{field}"))
@@ -4963,20 +4973,19 @@ impl<'a> Checker<'a> {
             | Type::WebhookRequest
             | Type::HttpResponse
             | Type::FsStat => builtin_field(ty, field).unwrap_or((None, &[])),
-            Type::Reply(kind, value) => match reply_field(kind, value, field) {
-                ReplyField::Found(ty) => (Some(ty), &[]),
-                ReplyField::Manifest => return self.plugin_reply_field(sc, ty, kind, name),
-                ReplyField::NotForKind(owners) => {
-                    let diag =
-                        Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""))
-                            .note(format!("{field} is a field of {owners}"))
-                            .hint(format!("read it from {}", article(&owners)));
-                    self.push(sc.file, diag);
-                    return (Type::Unknown, false);
-                }
-                ReplyField::Missing => (None, &REPLY_FIELDS),
-            },
+            Type::Reply(_) if field == "value" => (Some(Type::String), &[]),
+            Type::Reply(kind) => return self.plugin_reply_field(sc, ty, kind, name),
             Type::Service => ((field == "name").then_some(Type::String), &["name"]),
+            Type::Agent(kind, _) | Type::Session(kind, _) => {
+                if let Some(found) = agent_field(kind, field) {
+                    return (found, false);
+                }
+                self.push(
+                    sc.file,
+                    no_agent_field(name.span, ty, field, agent_fields(kind)),
+                );
+                return (Type::Unknown, false);
+            }
             _ => (None, &[]),
         };
         if let Some(found) = found {
@@ -4995,7 +5004,7 @@ impl<'a> Checker<'a> {
         (Type::Unknown, false)
     }
 
-    /// Field `name` of reply type `ty` of plugin worker `kind`, other than the four every
+    /// Field `name` of reply type `ty` of plugin worker `kind`, other than the `value` every
     /// reply has: of the type its manifest's `[[kind.reply]]` declares, or reported. A
     /// plugin with no schema is reported elsewhere, and its reply is open.
     fn plugin_reply_field(
@@ -5020,7 +5029,7 @@ impl<'a> Checker<'a> {
         if let Some(found) = declared.reply.get(field) {
             return (found.ty().unwrap_or(Type::Unknown), false);
         }
-        let names: Vec<&str> = CORE_REPLY
+        let names: Vec<&str> = ["value"]
             .into_iter()
             .chain(declared.reply.keys().map(String::as_str))
             .collect();
@@ -5525,7 +5534,9 @@ impl<'a> Checker<'a> {
         let shown = self.text(sc.file, callee.span);
         match ty {
             Type::Unknown | Type::Never => Callee::Open,
-            Type::Agent(kind, reply) | Type::Session(kind, reply) => self.agent_callee(kind, reply),
+            Type::Agent(kind, reply) | Type::Session(kind, reply) => {
+                self.agent_callee(&kind, *reply)
+            }
             Type::Proc(sig) => {
                 self.value_calls.insert((sc.file, callee.span));
                 Callee::Value(sig)
@@ -5831,8 +5842,8 @@ impl<'a> Checker<'a> {
         else {
             return;
         };
-        // afkd provides every provider's error type (§16.3), and each of its
-        // worker kinds' agent and reply types (§9.3).
+        // afkd provides every provider's error type (§16.3), each of its worker kinds'
+        // agent type, and the reply type of one that declares reply fields (§9.3).
         let workers: Vec<String> = worker_types(install, schema)
             .into_iter()
             .map(|(name, _)| name)
@@ -5899,9 +5910,9 @@ impl<'a> Checker<'a> {
 
     /// The callee of a call to an agent or a session of `kind` that replies with `reply`
     /// (§9.3).
-    fn agent_callee(&self, kind: AgentKind, reply: Box<Type>) -> Callee<'a> {
-        let found = self.agent_kind_found(&kind);
-        let sig = call_sig(found.as_ref(), Type::Reply(kind, reply));
+    fn agent_callee(&self, kind: &AgentKind, reply: Type) -> Callee<'a> {
+        let found = self.agent_kind_found(kind);
+        let sig = call_sig(found.as_ref(), agent_result(kind, reply, found.as_ref()));
         Callee::Agent(Rc::new(sig), found)
     }
 
@@ -5917,7 +5928,7 @@ impl<'a> Checker<'a> {
             // Typed as the value it is, so the call counts as a use of the agent (§9.6).
             DeclValue::Def(def) if def.kind == DefKind::Agent => {
                 match self.expr(sc, callee, None, VALUE) {
-                    Type::Agent(kind, reply) => self.agent_callee(kind, reply),
+                    Type::Agent(kind, reply) => self.agent_callee(&kind, *reply),
                     _ => Callee::Open,
                 }
             }
@@ -6801,12 +6812,10 @@ fn nil_hint(shown: &str, narrows: bool) -> String {
 }
 
 /// The field `field` of a local of type `ty` that a nil check narrows (§5.7): the `error`
-/// of a process result, reply or outcome, and the `value` of a reply, whose fields are
-/// read-only.
+/// of a process result or outcome, whose fields are read-only.
 fn narrowing_field(ty: &Type, field: &str) -> Option<&'static str> {
     match field {
         "error" if failure_field(ty) => Some("error"),
-        "value" if matches!(ty, Type::Reply(..)) => Some("value"),
         _ => None,
     }
 }
@@ -6859,12 +6868,30 @@ fn lexes_as(text: &str, ty: &Type) -> bool {
         )
 }
 
-/// The agent and reply types of the worker kinds of plugin `install` (§9.3), each with
-/// the name a file writes after the plugin's name: `Agent` and `Reply` for its main
-/// kind, `Fast_Agent` and `Fast_Reply` for a kind `fast`.
+/// What a call to an agent or a session of `kind` that replies with `reply` returns
+/// (§9.3): a result of the reply's value and the kind's error. An agent of a plugin's
+/// worker kind replies with its reply type when its manifest declares reply fields, else
+/// with text; `found` is `None` for a plugin with no schema, reported elsewhere, whose
+/// reply is open.
+fn agent_result(kind: &AgentKind, reply: Type, found: Option<&FoundKind>) -> Type {
+    let value = match (kind, found) {
+        (AgentKind::Vendor(_), _) => reply,
+        (AgentKind::Plugin { .. }, Some(found)) if !found.schema.reply.is_empty() => {
+            Type::reply(kind.clone())
+        }
+        (AgentKind::Plugin { .. }, Some(_)) => Type::String,
+        (AgentKind::Plugin { .. }, None) => Type::Unknown,
+    };
+    let error = Type::Error(kind.error());
+    Type::Result(Box::new(value), Box::new(error))
+}
+
+/// The agent types of the worker kinds of plugin `install` (§9.3), and the reply type of
+/// each that declares reply fields, with the name a file writes after the plugin's name:
+/// `Agent` and `Reply` for its main kind, `Fast_Agent` and `Fast_Reply` for a kind `fast`.
 fn worker_types(install: &str, schema: &PluginSchema) -> Vec<(String, Type)> {
     let mut types = Vec::new();
-    for kind in schema.workers.keys() {
+    for (kind, worker) in &schema.workers {
         let main = schema.main.as_deref() == Some(kind.as_str());
         let agent = AgentKind::Plugin {
             install: install.to_owned(),
@@ -6874,6 +6901,7 @@ fn worker_types(install: &str, schema: &PluginSchema) -> Vec<(String, Type)> {
         for suffix in AGENT_TYPES {
             let ty = match suffix {
                 "Agent" => Type::agent(agent.clone()),
+                _ if worker.reply.is_empty() => continue,
                 _ => Type::reply(agent.clone()),
             };
             types.push((worker_type(kind, main, suffix), ty));
@@ -7069,6 +7097,17 @@ fn no_field(span: Span, ty: &Type, field: &str, fields: &[&str]) -> Diagnostic {
     }
 }
 
+/// `codex.Agent has no field "cost"` at `span`, with the nearest of the agent's
+/// `fields`, or all of them: what its sends have spent this run (§9.3).
+fn no_agent_field(span: Span, ty: &Type, field: &str, fields: &[&str]) -> Diagnostic {
+    let diag = Diagnostic::error(span, format!("{ty} has no field \"{field}\""));
+    match (nearest(field, fields), fields) {
+        (Some(near), _) => diag.hint(format!("did you mean \"{near}\"?")),
+        (None, [only]) => diag.hint(format!("its only field is {only}")),
+        (None, _) => diag.hint(format!("its fields are {}", and_list(fields))),
+    }
+}
+
 /// A map key read or written with a dot at `span`, the whole path or target
 /// (§6.5); `hint` writes it in brackets.
 fn key_dot(span: Span, hint: String) -> Diagnostic {
@@ -7223,8 +7262,8 @@ fn literal_bool(expr: &Expr) -> Option<bool> {
 }
 
 /// The hint for a call, written back as `form`, whose `ty` value is never used
-/// (§7.9): a `result[T, E]` is matched, and a process result's or reply's error, and an
-/// error, are checked against `nil`.
+/// (§7.9): a `result[T, E]` is matched, and a process result's error, and an error, are
+/// checked against `nil`.
 fn unused_hint(ty: &Type, form: &str) -> String {
     let error = match ty {
         Type::Optional(inner) => matches!(**inner, Type::Error(_)),
@@ -7240,7 +7279,7 @@ fn unused_hint(ty: &Type, form: &str) -> String {
         format!(
             "match it, as in match {form} {{ Ok(v) => …; Err(e) => {on_err} }}, or drop it with _ = {form}"
         )
-    } else if matches!(ty, Type::ProcessResult | Type::Reply(..)) {
+    } else if *ty == Type::ProcessResult {
         format!(
             "check it, as in r := {form} then if r.error != nil {{ fail(r.error.message) }}, or drop it with _ = {form}"
         )

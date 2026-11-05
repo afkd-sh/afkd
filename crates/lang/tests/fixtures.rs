@@ -258,14 +258,18 @@ fn the_complete_example_reads_as_written() {
         excerpt(SELFDEV, "gate"),
         r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict
   for _ in 0..<3
-    built := builder(prompt(build))
-    if (built.error != nil)
-      fail("builder: #{built.error.message}")
+    match builder(prompt(build))
+      Ok(_) =>
+        {block}
+      Err(e) =>
+        fail("builder: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
       return .blocked
-    critiqued := critic(prompt(critique))
-    if (critiqued.error != nil)
-      fail("critic: #{critiqued.error.message}")
+    match critic(prompt(critique))
+      Ok(_) =>
+        {block}
+      Err(e) =>
+        fail("critic: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
       return .approved
   return .rejected
@@ -290,9 +294,11 @@ fn the_complete_example_reads_as_written() {
   if (fetched.error != nil)
     fail("git fetch: #{fetched.error.message}")
   with git.worktree("origin/master")
-    reply := discusser(DISCUSS_PROMPT)
-    if (reply.error != nil)
-      fail("discusser: #{reply.error.message}")
+    match discusser(DISCUSS_PROMPT)
+      Ok(_) =>
+        {block}
+      Err(e) =>
+        fail("discusser: #{e.message}")
 "#
     );
     // Slots name their parameters; the item is passed to each action explicitly.
@@ -394,12 +400,16 @@ fn the_before_and_after_example_parses_clean() {
         excerpt(BEFORE_AFTER, "task"),
         r##"task :: proc(run: core.Run)
   for _ in 0..<3
-    built := builder("Implement the next item in TODO.md.")
-    if (built.error != nil)
-      fail("builder: #{built.error.message}")
-    critiqued := critic("Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
-    if (critiqued.error != nil)
-      fail("critic: #{critiqued.error.message}")
+    match builder("Implement the next item in TODO.md.")
+      Ok(_) =>
+        {block}
+      Err(e) =>
+        fail("builder: #{e.message}")
+    match critic("Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
+      Ok(_) =>
+        {block}
+      Err(e) =>
+        fail("critic: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/review.ok")
       break
   if (!fs.is_file("#{run.scratch_dir}/review.ok"))
@@ -440,7 +450,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r#"selfdev/selfdev.afkd:165:1: error: missing required setting "board" for service(kanban)
+        r#"selfdev/selfdev.afkd:171:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"

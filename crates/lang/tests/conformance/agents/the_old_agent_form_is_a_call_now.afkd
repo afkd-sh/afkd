@@ -22,7 +22,7 @@ fast :: agent(kanban.fast) { tier large } // error: an agent is made by a call: 
 site :: service(manual) {
   on_run proc(run: core.Run) {
     critic :: agent(claude) { model "opus" } // error: an agent is made by a call: claude.agent(…) // hint: write critic :: claude.agent(model="opus")
-    files: list[Bad_File] = finder("find every invalid file").value ?? []
-    $ echo "#{len(files)} #{quick("q").value ?? ""} #{fast("f").value ?? ""} #{critic("c").value ?? ""}"
+    files: list[Bad_File] = finder("find every invalid file") ?? []
+    $ echo "#{len(files)} #{quick("q") ?? ""} #{fast("f") ?? ""} #{critic("c") ?? ""}"
   }
 }

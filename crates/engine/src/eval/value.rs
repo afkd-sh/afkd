@@ -34,8 +34,6 @@ pub(crate) enum Val {
     Ok(Box<Self>),
     /// `Err(error)`: a `result[T, E]` that did not (§5.4).
     Err(Box<Self>),
-    /// What an agent send returned (§9.3).
-    Reply(Box<Reply>),
     /// A tracker's claimed item (§13.8).
     Handle(Box<Handle>),
     /// A definition, by identity: `self`, a service, an agent.
@@ -72,8 +70,8 @@ pub(crate) struct CallResult {
 }
 
 /// A package's error (§5.4): `fs.Error`, `daemon.Error`, `git.Error`, `strconv.Error`,
-/// `json.Error`, an `http.Error`, a plugin's `<leaf>.Error`, or what a failed process's
-/// result, reply or outcome carries, which the checker tells apart.
+/// `json.Error`, an `http.Error`, a plugin's `<leaf>.Error`, an agent call's `Err`, or what
+/// a failed process's result or an outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
     /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for a
@@ -126,26 +124,6 @@ pub(super) fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
             .map(|(name, value)| (name.to_owned(), value))
             .collect::<BTreeMap<_, _>>(),
     )
-}
-
-/// A reply of any kind (§9.3).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Reply {
-    /// The answer, as the agent's type: the text for an agent without a reply type; `None`
-    /// when the send failed.
-    pub(crate) value: Option<Val>,
-    pub(crate) duration_ms: i64,
-    /// Why the send failed, its kind's error's `message`; `None` when it worked.
-    pub(crate) error: Option<String>,
-    /// The US dollars claude reported for the send, unrounded; `0.0` when unreported
-    /// or failed.
-    pub(crate) cost: Float,
-    pub(crate) turns: i64,
-    /// The conversation id; empty on a cold start.
-    pub(crate) session: String,
-    /// A plugin kind's fields beyond the core ones, as its manifest types them; empty
-    /// for a compiled-in kind.
-    pub(crate) fields: BTreeMap<String, Val>,
 }
 
 /// A conversation with an agent (§9.5), what `claude.session` returns. Two are
@@ -290,7 +268,6 @@ impl Val {
             | Self::Error(_)
             | Self::Ok(_)
             | Self::Err(_)
-            | Self::Reply(_)
             | Self::Def(_)
             | Self::Made(_)
             | Self::Session(_)
@@ -327,13 +304,11 @@ impl Val {
             Self::Duration(_) => "a duration",
             Self::List(_) => "a list",
             Self::Map(_) => "a map",
-            // Not a type: every package's error is one value here, and so is every
-            // kind's reply.
+            // Not a type: every package's error is one value here.
             Self::Result(_) => "a call's result",
             Self::Error(_) => "an error",
             Self::Ok(_) => "an Ok result",
             Self::Err(_) => "an Err result",
-            Self::Reply(_) => "an agent's reply",
             Self::Handle(_) => "a handle",
             Self::Def(_) => "a definition",
             Self::Made(_) => "an agent",

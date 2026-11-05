@@ -21,7 +21,9 @@ nightly_review :: service(daily) {
   work_dir "/path/to/repo"
 
   on_run proc(run: core.Run) {
-    reply := shared.reviewer("Review yesterday's merged commits and flag anything risky.")
-    if reply.error != nil { fail("reviewer: #{reply.error.message}") }
+    match shared.reviewer("Review yesterday's merged commits and flag anything risky.") {
+      Ok(_) => { }
+      Err(e) => fail("reviewer: #{e.message}")
+    }
   }
 }

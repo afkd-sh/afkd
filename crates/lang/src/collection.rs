@@ -579,7 +579,7 @@ impl StdBindings {
         match segments {
             [name, ty] => {
                 if let Some(package) = self.bound(name) {
-                    return self.type_in(package, name, ty, None);
+                    return type_in(package, name, ty, None);
                 }
                 if *name == "afkd" {
                     return self.afkd_type(ty);
@@ -590,7 +590,7 @@ impl StdBindings {
                             path: package.path,
                             what: name.to_string(),
                         };
-                        self.type_in(package, name, ty, Some(fix))
+                        type_in(package, name, ty, Some(fix))
                     }
                     None => StdType::NotStd,
                 }
@@ -600,50 +600,10 @@ impl StdBindings {
         }
     }
 
-    /// Type `ty` of `package`, which the file names `name`, with `fix` when it has one; a
-    /// retired agent type of `core` is the error or rename [`agent_type`](Self::agent_type) says.
-    fn type_in(
-        &self,
-        package: &'static StdPackage,
-        name: &str,
-        ty: &str,
-        fix: Option<StdFix>,
-    ) -> StdType {
-        if package.path == "core" {
-            if let Some(found) = self.agent_type(&format!("{name}.{ty}"), ty) {
-                return found;
-            }
-        }
-        match type_of(package, ty) {
-            Some(found) => StdType::Found(found, fix),
-            None => StdType::Unknown(types_hint(package, name, ty)),
-        }
-    }
-
-    /// `old`, the `core` or `afkd` spelling of agent type `ty`, which moved to its kind's
-    /// package: `core.Claude_Reply` is `claude.Reply`; `core.Agent` and `core.Reply`,
-    /// which named no kind, are gone. `None` for any other type.
-    fn agent_type(&self, old: &str, ty: &str) -> Option<StdType> {
-        let removed = |what: &str, suffix: &str| {
-            StdType::Unknown(format!(
-                "{what}'s type names its kind: claude.{suffix} from import \"agent:claude\", \
-                 codex.{suffix} from import \"agent:codex\", or a plugin worker kind's \
-                 <leaf>.{suffix}"
-            ))
-        };
-        Some(match ty {
-            "Agent" => removed("an agent", "Agent"),
-            "Reply" => removed("a reply", "Reply"),
-            "Claude_Reply" => self.renamed(old, known("agent:claude"), "Reply"),
-            "Codex_Reply" => self.renamed(old, known("agent:codex"), "Reply"),
-            _ => return None,
-        })
-    }
-
     /// `afkd.<ty>`, the old spelling of a `core` type or of `webhook.Request`.
     fn afkd_type(&self, ty: &str) -> StdType {
         let old = format!("afkd.{ty}");
-        if let Some(found) = self.agent_type(&old, ty) {
+        if let Some(found) = agent_type(ty) {
             return found;
         }
         match ty {
@@ -669,6 +629,32 @@ impl StdBindings {
     }
 }
 
+/// Type `ty` of `package`, which the file names `name`, with `fix` when it has one; a
+/// retired agent type of `core` is the error [`agent_type`] says.
+fn type_in(package: &StdPackage, name: &str, ty: &str, fix: Option<StdFix>) -> StdType {
+    if package.path == "core" {
+        if let Some(found) = agent_type(ty) {
+            return found;
+        }
+    }
+    match type_of(package, ty) {
+        Some(found) => StdType::Found(found, fix),
+        None => StdType::Unknown(types_hint(package, name, ty)),
+    }
+}
+
+/// `core.Agent` or `afkd.Agent`, written as `ty`: an agent type names its kind, so the
+/// one that named none is gone. `None` for any other type.
+fn agent_type(ty: &str) -> Option<StdType> {
+    (ty == "Agent").then(|| {
+        StdType::Unknown(
+            "an agent's type names its kind: claude.Agent from import \"agent:claude\", \
+             codex.Agent from import \"agent:codex\", or a plugin worker kind's <leaf>.Agent"
+                .to_owned(),
+        )
+    })
+}
+
 /// The checked type of `package`'s type `ty`.
 fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
     if !package.types.contains(&ty) {
@@ -680,7 +666,7 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
             "Session" => Some(Type::session(AgentKind::Vendor(kind))),
             "Error" => Some(Type::Error(ErrorOf::Std(kind))),
             EFFORT_TYPE => Type::effort(kind),
-            _ => Some(Type::reply(AgentKind::Vendor(kind))),
+            _ => None,
         };
     }
     match package.path {
@@ -917,14 +903,17 @@ mod tests {
         );
         for (path, ty, shown) in [
             ("agent:claude", "Agent", "claude.Agent"),
-            ("agent:claude", "Reply", "claude.Reply"),
-            ("agent:codex", "Reply", "codex.Reply"),
+            ("agent:claude", "Session", "claude.Session"),
+            ("agent:codex", "Error", "codex.Error"),
         ] {
             assert_eq!(
                 type_of(package(path).unwrap(), ty).map(|t| t.to_string()),
                 Some(shown.into())
             );
         }
+        // A call's reply is its result's value, so no agent package has a reply type.
+        assert_eq!(type_of(package("agent:claude").unwrap(), "Reply"), None);
+        assert_eq!(type_of(package("agent:codex").unwrap(), "Reply"), None);
     }
 
     #[test]
@@ -1118,13 +1107,21 @@ mod tests {
             Some(("agent:claude", "claude_agent"))
         );
         assert_eq!(aliased.renamed_kind("codex"), None);
-        let reply = Type::reply(AgentKind::Vendor("claude"));
+        let session = Type::session(AgentKind::Vendor("claude"));
+        assert_eq!(
+            aliased.std_type(&["claude_agent", "Session"]),
+            StdType::Found(session, None)
+        );
         assert_eq!(
             aliased.std_type(&["claude_agent", "Reply"]),
-            StdType::Found(reply.clone(), None)
+            StdType::Unknown(
+                "the agent:claude types are claude_agent.Agent, claude_agent.Session, \
+                 claude_agent.Error, claude_agent.Effort"
+                    .into()
+            )
         );
         assert!(matches!(
-            none.std_type(&["claude", "Reply"]),
+            none.std_type(&["claude", "Session"]),
             StdType::Found(
                 _,
                 Some(StdFix::Import {
@@ -1136,51 +1133,22 @@ mod tests {
     }
 
     #[test]
-    fn retired_core_agent_types_are_renamed_or_removed() {
-        let claude = Type::reply(AgentKind::Vendor("claude"));
+    fn retired_core_agent_types_are_removed() {
+        // The reply renames went with the reply types: each is core's unknown type.
         for (imports, written) in [
             (&[][..], ["core", "Claude_Reply"]),
-            (&[("core", "core")][..], ["core", "Claude_Reply"]),
             (&[("core", "c")][..], ["c", "Claude_Reply"]),
-            (&[][..], ["afkd", "Claude_Reply"]),
+            (&[][..], ["afkd", "Codex_Reply"]),
+            (&[("core", "core")][..], ["core", "Reply"]),
+            (&[][..], ["afkd", "Reply"]),
         ] {
-            let std = bindings(imports);
-            let StdType::Found(
-                ty,
-                Some(StdFix::Rename {
-                    old,
-                    new,
-                    path,
-                    add_import,
-                }),
-            ) = std.std_type(&written)
-            else {
-                panic!("{written:?} is renamed");
-            };
-            assert_eq!(ty, claude);
-            assert_eq!(old, written.join("."));
-            assert_eq!(
-                (new.as_str(), path, add_import),
-                ("claude.Reply", "agent:claude", true)
+            let found = bindings(imports).std_type(&written);
+            assert!(
+                matches!(&found, StdType::Unknown(hint) if !hint.contains("Reply")),
+                "{written:?}: {found:?}"
             );
         }
-        let imported = bindings(&[("agent:codex", "cx")]);
-        let StdType::Found(
-            _,
-            Some(StdFix::Rename {
-                new, add_import, ..
-            }),
-        ) = imported.std_type(&["afkd", "Codex_Reply"])
-        else {
-            panic!("afkd.Codex_Reply is renamed");
-        };
-        assert_eq!((new.as_str(), add_import), ("cx.Reply", false));
-        for written in [
-            ["core", "Agent"],
-            ["afkd", "Agent"],
-            ["core", "Reply"],
-            ["afkd", "Reply"],
-        ] {
+        for written in [["core", "Agent"], ["afkd", "Agent"]] {
             let StdType::Unknown(hint) = bindings(&[("core", "core")]).std_type(&written) else {
                 panic!("{written:?} is removed");
             };

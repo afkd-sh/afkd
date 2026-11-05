@@ -33,15 +33,15 @@ main_worker :: kanban.agent( // error: plugin kanban marks no main agent kind //
 
 use_fast :: proc(a: kanban.Fast_Agent) -> string {
   r := a("go")
-  return r.value ?? ""
+  return r ?? ""
 }
 
 use_slow :: proc(a: kanban.Fast_Agent) {
-  a("go") // warning: the kanban.Fast_Reply that a(…) returns is never used // hint: check it, as in r := a(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = a(…)
+  a("go") // warning: the result[string, kanban.Error] that a(…) returns is never used // hint: match it, as in match a(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = a(…)
 }
 
 ask :: proc() {
-  sessioned("summarise the card") // warning: the claude.Reply that sessioned(…) returns is never used // hint: check it, as in r := sessioned(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sessioned(…)
+  sessioned("summarise the card") // warning: the result[string, claude.Error] that sessioned(…) returns is never used // hint: match it, as in match sessioned(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sessioned(…)
 }
 
 note :: proc(run: core.Run) {

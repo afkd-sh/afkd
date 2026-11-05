@@ -1613,10 +1613,10 @@ impl<'p> Resolver<'p, '_> {
     /// of the file's package or of a package it imports; a handle type of a plugin the
     /// file imports, whose names the plugin's manifest gives, its `<leaf>.Error`, or a worker
     /// kind's agent or reply type, which the checker judges; or a std package's type,
-    /// `core.Run`, `fs.Error` or `claude.Reply`, refused as a signature or field type
+    /// `core.Run`, `fs.Error` or `claude.Session`, refused as a signature or field type
     /// only when it is `core.Scope`. A std type the file does not import, and the old
-    /// spellings `afkd.Run`, `Process_Result` and `core.Claude_Reply`, are errors; the
-    /// retired `afkd.Result`, `core.Agent` and `core.Reply` name their replacements.
+    /// spellings `afkd.Run` and `Process_Result`, are errors; the retired `afkd.Result`
+    /// and `core.Agent` name their replacements.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
         if let [ty, ..] = name.segments.as_slice() {
             self.record_use(file, &ty.name, ty.span);

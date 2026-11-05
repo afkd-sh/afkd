@@ -33,6 +33,7 @@ use crate::wallclock::UnixClock;
 use crate::worker::Worker;
 use crate::worktree::Worktrees;
 
+use agent::Spending;
 use frame::{located, Frame, PathStep};
 use node::{add_opt, Flow};
 use scope::sandbox_node;
@@ -232,6 +233,19 @@ pub(crate) struct Usage {
     tokens: Option<u64>,
 }
 
+impl Usage {
+    /// The sum of this usage and `other`'s: the costs added, and the turns and tokens
+    /// where either reported them.
+    #[must_use]
+    fn plus(self, other: Self) -> Self {
+        Self {
+            cost: self.cost + other.cost,
+            turns: add_opt(self.turns, other.turns, u32::saturating_add),
+            tokens: add_opt(self.tokens, other.tokens, u64::saturating_add),
+        }
+    }
+}
+
 /// A `daemon.*` service action on the running service, sent when its code ends (§19.6).
 struct SelfAction {
     command: ServiceControl,
@@ -298,6 +312,7 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
         usage: Mutex::default(),
         deferred: Mutex::default(),
         sessions: Mutex::default(),
+        spent: Mutex::default(),
     };
     let ended = if code.params.is_empty() {
         let mut frame = Frame::slot(
@@ -364,6 +379,8 @@ struct Evaluator<'s, 'a> {
     deferred: Mutex<Vec<SelfAction>>,
     /// The gates of the conversations the run's session values name (§9.5).
     sessions: Mutex<Gates>,
+    /// What each agent's and each conversation's sends have spent so far (§9.3, §9.5).
+    spent: Mutex<Spending>,
 }
 
 /// One gate per conversation, by agent and key: a send on a session holds its
@@ -831,11 +848,7 @@ impl Evaluator<'_, '_> {
     /// Folds a send's usage into the run's.
     fn fold_usage(&self, sent: Usage) {
         let mut usage = lock(&self.usage);
-        *usage = Usage {
-            cost: usage.cost + sent.cost,
-            turns: add_opt(usage.turns, sent.turns, u32::saturating_add),
-            tokens: add_opt(usage.tokens, sent.tokens, u64::saturating_add),
-        };
+        *usage = usage.plus(sent);
     }
 
     /// `delete_key(m, key)` (§6.7): `m` is a local, or a field or item of one.

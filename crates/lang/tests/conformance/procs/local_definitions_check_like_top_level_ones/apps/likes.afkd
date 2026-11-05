@@ -29,6 +29,6 @@ nightly :: service(daily) {
     groomer :: claude.agent(
       session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (apps/likes.afkd:26), and service(daily) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
     )
-    groomer("groom") // warning: the claude.Reply that groomer(…) returns is never used // hint: check it, as in r := groomer(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = groomer(…)
+    groomer("groom") // warning: the result[string, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = groomer(…)
   }
 }

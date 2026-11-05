@@ -3,10 +3,10 @@
 builder :: claude.agent(model="opus") // error: agent kind claude is not imported in this file // hint: add import "agent:claude" at the top of the file // note: a name from a std collection needs its import in each file that uses it
 reviewer :: codex.agent(model="gpt-5.1-codex") // error: agent kind codex is not imported in this file // hint: add import "agent:codex" at the top of the file // note: a name from a std collection needs its import in each file that uses it
 
-draft :: proc(task: string) -> core.Claude_Reply { // error: core.Claude_Reply is now claude.Reply // hint: write claude.Reply, and add import "agent:claude" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+draft :: proc(task: string) -> result[string, claude.Error] {
   return builder(task)
 }
 
-again :: proc(task: string) -> core.Claude_Reply {
+again :: proc(task: string) -> result[string, claude.Error] {
   return builder("again: #{task}")
 }

@@ -6,7 +6,7 @@ import "core"; import "service:manual"; import "@test/scribe"
 writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)
 
-draft :: proc(a: scribe.Agent, task: string) -> scribe.Reply {
+draft :: proc(a: scribe.Agent, task: string) -> result[scribe.Reply, scribe.Error] {
   return a(`
     Draft the release notes — リリースノート.
     #{task}
@@ -15,13 +15,13 @@ draft :: proc(a: scribe.Agent, task: string) -> scribe.Reply {
 }
 
 ponder :: proc(a: scribe.Deep_Agent) -> bool {
-  r: scribe.Deep_Reply = a("think it over ✓")
-  return r.error == nil
+  r: result[string, scribe.Error] = a("think it over ✓")
+  return (r ?? "") != ""
 }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    notes := draft(thinker, run.id) // error: expected scribe.Agent, found scribe.Deep_Agent // note: parameter a of draft is declared here (daemon.afkd:9)
-    $ echo "#{notes.value ?? ""} #{notes.score}"
+    notes := draft(thinker, run.id) ?? fail("no notes") // error: expected scribe.Agent, found scribe.Deep_Agent // note: parameter a of draft is declared here (daemon.afkd:9)
+    $ echo "#{notes.value} #{notes.score}"
   }
 }

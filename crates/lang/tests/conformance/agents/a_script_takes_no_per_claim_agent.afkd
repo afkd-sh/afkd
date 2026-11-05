@@ -10,7 +10,7 @@ coder :: claude.agent(
 
 main :: proc(args: list[string]) {
   a := coder("remember the word kiwi and answer only ok")
-  io.println("1: #{a.value ?? ""} #{a.session}")
+  io.println("1: #{a ?? ""}")
   b := coder("what word did i ask you to remember? answer with the word only, or none")
-  io.println("2: #{b.value ?? ""} #{b.session}")
+  io.println("2: #{b ?? ""}")
 }

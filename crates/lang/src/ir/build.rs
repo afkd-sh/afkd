@@ -1879,7 +1879,7 @@ Crew :: struct { critic: claude.Agent }
 ask :: proc(a: claude.Agent, chat: claude.Session) -> string {
   first := a("from a parameter — 日本")
   again := chat("and now?")
-  return "#{first.value ?? ""} #{again.value ?? ""}"
+  return "#{first ?? ""} #{again ?? ""}"
 }
 
 label :: proc(n: string) -> string {
@@ -1888,7 +1888,7 @@ label :: proc(n: string) -> string {
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    n := coder("count ✓").value ?? ""
+    n := coder("count ✓") ?? ""
     local :: claude.agent(model="haiku")
     l := local(`
       Read the plan.
@@ -1905,7 +1905,7 @@ site :: service(manual) {
     said := ask(coder, chat)
     deep := coder("go deep — 日本", model="claude-opus-5", effort=.high)
     show := label
-    $ echo "#{show(n)} #{l.value ?? ""} #{h.value ?? ""} #{c.value ?? ""} #{said} #{deep.value ?? ""}"
+    $ echo "#{show(n)} #{l ?? ""} #{h ?? ""} #{c ?? ""} #{said} #{deep ?? ""}"
   }
 }
 "##;

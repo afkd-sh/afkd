@@ -160,64 +160,69 @@ symlinked in. The symlink puts a credential inside a directory the agent can rea
 prefer the environment key for a confined service. A service `env` naming `CODEX_HOME`
 overrides afkd's choice.
 
-### Calls and replies
+### Calls, results and spend
 
 `critic(prompt)` runs the agent once with the prompt, a `string`, its first argument. A prompt
 over several lines is a backtick string inside the parentheses, with the `)` on the line
 after its closing backtick. `fs.read_file(path)` reads a prompt file at run time and
 returns a result, its text or an error; `?? fail(…)` after it, or a `match` whose `Err` arm
 calls `fail`, stops the run on a missing file.
-A call never fails the run by itself: a failed or timed-out agent is a reply whose `.error`
-is not `nil`, so check it, `if reply.error != nil { fail(reply.error.message) }`, or drop it
-with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
+A call returns a result and never fails the run by itself: a failed or timed-out agent is
+an `Err`, so `match` it, `match critic(p) { Ok(said) => …; Err(e) => fail(e.message) }`, give
+it a fallback, `critic(p) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
 `critic(prompt, model="opus")`; the next call uses the agent's own again.
 
 <!-- validate: steps -->
 ```conf
-built := coder("Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}.")
-if built.error != nil { fail("coder: #{built.error.message}") }
+match coder("Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}.") {
+  Ok(_) => { }
+  Err(e) => fail("coder: #{e.message}")
+}
 prompt := fs.read_file("docs/agents/40-commit.md") ?? fail("cannot read 40-commit.md")
-_ = builder(prompt) // a failed reply ignored on purpose
+_ = builder(prompt) // a failed call ignored on purpose
 reply := critic(`
   Is this diff safe to ship? Answer yes or no, then one line why.
   Quote nothing longer than a line — 引用は一行まで.
   `
-)
-if reply.value == "yes" {
+) ?? ""
+if reply == "yes" {
   $ git push origin HEAD
 }
 ```
 
-The value is the kind's reply type:
+A call returns a result of its agent's kind: `result[string, claude.Error]` from a claude
+agent, `result[string, codex.Error]` from a codex one, and from a plugin worker kind
+`result[<leaf>.Reply, <leaf>.Error]`, its reply holding `value` and the fields its manifest
+declares, or `result[string, <leaf>.Error]` when it declares none. `Ok` holds the reply, and
+`Err` an error whose `message` says why, such as `timed out after 20m`, or `no reply`.
 
-| Field      | Kinds          | Type       | Meaning                                         |
-|------------|----------------|------------|-------------------------------------------------|
-| `value`    | all            | `T?`       | the reply as the agent's type; `nil` if it failed |
-| `duration` | all            | `duration` | the wall time of the call                       |
-| `error`    | all            | `E?`       | `nil` when it finished; else why, in `message`  |
-| `cost`     | claude         | `float`    | the US dollars claude reported; `0.0` if none   |
-| `turns`    | claude, codex  | `int`      | the agent's turns                               |
-| `session`  | claude, codex  | `string`   | the conversation id, empty on a cold start      |
+What the agent has spent this run is read off the agent, and off a session:
 
-A call returns its agent's kind's reply: `claude.Reply` to a claude agent, `codex.Reply`
-to a codex one, and a plugin worker kind's own `<leaf>.Reply`. The type is known at load,
-and reading a field it does not have is an error. A parameter that takes an agent names
-its kind, so a call through it has that kind's reply, and passing an agent of another kind
-is an error naming both; there is no type for any agent:
+| Field      | Kinds          | Type       | Meaning                                              |
+|------------|----------------|------------|------------------------------------------------------|
+| `cost`     | claude         | `float`    | the US dollars claude reported; `0.0` if none        |
+| `turns`    | claude, codex  | `int`      | the agent's turns                                    |
+| `duration` | all            | `duration` | the wall time of the calls                           |
+
+An agent sums every call made under its name in the run, those on its sessions included,
+and a session sums the calls on its conversation; each reads `0` before the first call.
+The type is known at load, and reading a field the kind does not have is an error. A
+parameter that takes an agent names its kind, so a call through it has that kind's result,
+and passing an agent of another kind is an error naming both; there is no type for any
+agent:
 
 <!-- validate: decl -->
 ```conf
 ask :: proc(a: claude.Agent, prompt: string) -> string {
-  reply: claude.Reply = a(prompt)
-  return "#{reply.value ?? ""} (#{reply.cost})"
+  reply: result[string, claude.Error] = a(prompt)
+  return "#{reply ?? ""} ($#{a.cost})"
 }
 ```
 
-`value` is the agent's final message, a `string?`, unless the agent declares the type of
+`Ok` holds the agent's final message, a `string`, unless the agent declares the type of
 its reply in brackets after the call's name, `claude.agent[T](…)`. afkd then hands the agent's CLI a JSON schema of the type, and
-`value` is that type, `nil` when the call failed or the reply does not fit, which `error`
-then says: `the reply does not fit list[Bad_File]: value[1].path is a number, not a
-string`. It narrows on its own check, never on one of `error`:
+`Ok` holds that type. A reply that does not fit is an `Err` that says where: `the reply
+does not fit list[Bad_File]: value[1].path is a number, not a string`:
 
 <!-- validate: decl -->
 ```conf
@@ -226,12 +231,15 @@ Bad_File :: struct { path: string, reason: string }
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 
 audit :: proc() -> int {
-  reply := finder("Find every invalid file in the dir.")
-  if reply.value == nil { return 0 }
-  for bad in reply.value {
-    $ echo #{bad.path}: #{bad.reason}
+  match finder("Find every invalid file in the dir.") {
+    Ok(files) => {
+      for bad in files {
+        $ echo #{bad.path}: #{bad.reason}
+      }
+      return len(files)
+    }
+    Err(_) => return 0
   }
-  return len(reply.value)
 }
 ```
 
@@ -255,11 +263,16 @@ makes one as a value, with a call of the agent kind's package:
 <!-- validate: decl -->
 ```conf
 plan_and_build :: proc(coder: claude.Agent, key: string) {
-  chat := claude.session(coder)           // a new conversation, for this run
-  planned := chat("read task.md and plan the change")
-  if planned.error != nil { fail(planned.error.message) }
-  built := chat("now implement the plan") // the same conversation
-  if built.error != nil { fail(built.error.message) }
+  chat := claude.session(coder) // a new conversation, for this run
+  match chat("read task.md and plan the change") {
+    Ok(_) => { }
+    Err(e) => fail(e.message)
+  }
+  // the same conversation
+  match chat("now implement the plan") {
+    Ok(_) => { }
+    Err(e) => fail(e.message)
+  }
   review(chat)
 
   notes := claude.session(coder, key=key) // resumed across runs under this key
@@ -267,8 +280,10 @@ plan_and_build :: proc(coder: claude.Agent, key: string) {
 }
 
 review :: proc(chat: claude.Session) {
-  r := chat("list the risks in what you just wrote")
-  if r.error != nil { fail(r.error.message) }
+  match chat("list the risks in what you just wrote") {
+    Ok(_) => { }
+    Err(e) => fail(e.message)
+  }
 }
 ```
 
@@ -277,8 +292,8 @@ service and agent, or starts it: the same key space as the setting, so a key of 
 is the conversation `session=.shared` keeps, and an empty key fails the run. Its signature is
 `claude.session(agent: claude.Agent[T], ~key: string? = nil) -> claude.Session[T]`, the key
 named-only: without a key, or with `nil`, the conversation is the run's own. A call on a session, `chat(prompt)`, is a call to its agent — same
-reply type, timeout and failure rules — that continues the conversation, whatever the
-agent's setting. A `claude.Session` (or `codex.Session`) is a handle: copies are one
+result type, timeout and failure rules — that continues the conversation, whatever the
+agent's setting, and `chat.cost`, `chat.turns` and `chat.duration` sum its calls. A `claude.Session` (or `codex.Session`) is a handle: copies are one
 conversation, it can be passed, returned and stored, `==` is true for the same agent and
 key, and it does not interpolate. Calls on one conversation take turns, so two `parallel`
 branches may share a session. No plugin worker kind has sessions yet, so
@@ -355,8 +370,10 @@ fix_flaky :: service(interval) {
   on_run proc(run: core.Run) {
     $ git fetch origin main
     with sandbox(repo_only) {
-      reply := fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.")
-      if reply.error != nil { fail("fixer: #{reply.error.message}") }
+      match fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.") {
+        Ok(_) => { }
+        Err(e) => fail("fixer: #{e.message}")
+      }
     }
   }
 }
@@ -854,8 +871,10 @@ design :: service(manual) {
   work_dir "/path/to/repo"
 
   on_run proc(run: core.Run) {
-    reply := architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.")
-    if reply.error != nil { fail("architect: #{reply.error.message}") }
+    match architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.") {
+      Ok(_) => { }
+      Err(e) => fail("architect: #{e.message}")
+    }
     if !fs.is_file("#{run.scratch_dir}/design.md") {
       fail("the architect wrote no design in run #{run.id}")
     }
@@ -1288,8 +1307,10 @@ TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 coder :: claude.agent(timeout=2h, model="opus", session=.per_claim)
 
 task :: proc(run: core.Run, card: trello.Card) {
-  reply := coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.")
-  if reply.error != nil { fail("coder: #{reply.error.message}") }
+  match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
+    Ok(_) => { }
+    Err(e) => fail("coder: #{e.message}")
+  }
   $ cargo test
 }
 
@@ -1791,7 +1812,8 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
-| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_claim` under a trigger that claims nothing, a reply field the kind lacks |
+| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_claim` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
+
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `daemon.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a handle of the wrong type, a proc taking a `core.Run` called from `on_start proc()` or `on_stop proc()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
 | daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a `nil`, `none` or empty password in `top.afkd` (`afkd top`'s check, not `afkd validate`'s), a missing required plugin config key, an uninstalled or unimported plugin |

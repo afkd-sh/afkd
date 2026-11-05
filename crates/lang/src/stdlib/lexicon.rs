@@ -259,7 +259,7 @@ mod tests {
         assert!(
             page.contains(
                 "## `agent:claude`\n\n`import \"agent:claude\"` binds `claude`. Provides \
-                 the agent kind `claude`. Types: `claude.Agent`, `claude.Reply`, \
+                 the agent kind `claude`. Types: `claude.Agent`, \
                  `claude.Session`, `claude.Error`, `claude.Effort`.\n\n| Signature | Does |\n"
             ),
             "{page}"

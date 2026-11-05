@@ -14,9 +14,12 @@ catalogue :: service(manual) {
     start := time.now()
     for _ in 0..<50 {
       if time.since(start) > 30m { break }
-      reply := researcher(NEXT_ROW_PROMPT)
-      if reply.error != nil { fail("researcher: #{reply.error.message}") }
-      if reply.value == "klart" { break }
+      match researcher(NEXT_ROW_PROMPT) {
+        Ok(said) => {
+          if said == "done" { break }
+        }
+        Err(e) => fail("researcher: #{e.message}")
+      }
     }
   }
 }

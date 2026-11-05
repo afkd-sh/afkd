@@ -15,10 +15,11 @@ site :: service(manual) {
     )
     for w in [builder, critic] {
       s := w("check #{run.id}")
-      $ echo "#{r.cost} #{s.cost} #{s.session}"
+      $ echo "#{r ?? ""} #{s ?? ""} #{a.cost} #{w.cost}"
     }
-    q := reviewer("review")
-    // error-next: codex.Reply has no field "cost" // note: cost is a field of claude.Reply // hint: read it from a claude.Reply
+    q := reviewer
+    _ = q("review")
+    // error-next: codex.Agent has no field "cost" // hint: its fields are turns and duration
     $ echo "#{q.turns} #{q.cost}"
     team := [builder, reviewer] // error: list items share one type: expected claude.Agent, found codex.Agent // hint: every item has the first item's type, claude.Agent
   }

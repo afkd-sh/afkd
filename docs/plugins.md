@@ -217,10 +217,14 @@ main = true
 
 A config that imports this plugin declares `reviewer :: echoer.agent()` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
-a parameter that takes such an agent, and `echoer.Reply`, what a call to one returns, whose
-`words` field the `[[kind.reply]]` table above adds to `value`, `duration` and `error`. Each worker kind has its own pair: a second, non-main kind `deep` would be
-made by `echoer.deep_agent(…)`, with `echoer.Deep_Agent` and `echoer.Deep_Reply`. A proc that takes
-an `echoer.Agent` takes no claude or other kind's agent (lang-v2 §9.3).
+a parameter that takes such an agent, and `echoer.Reply`, the reply a call to one returns
+in its `Ok`, as `result[echoer.Reply, echoer.Error]`, whose `words` field the
+`[[kind.reply]]` table above adds to `value`. A kind that declares no reply fields has no
+reply type: a call to it returns `result[string, echoer.Error]`. Each worker kind has its own
+types: a second, non-main kind `deep` would be made by `echoer.deep_agent(…)`, with
+`echoer.Deep_Agent`, and `echoer.Deep_Reply` if it declared reply fields. A proc that takes
+an `echoer.Agent` takes no claude or other kind's agent, and reads its `duration`, the time
+its calls took this run (lang-v2 §9.3).
 
 A conf pack — no `exec`, no kinds; its `.afkd` files are the
 [package an import loads](lang-v2.md):
@@ -485,9 +489,10 @@ anything is placed, and names the rule.
 - **A handle field `id` or `key`**, which every handle has.
 - **A handle type named `Error`**: afkd provides `<leaf>.Error` for every provider, the
   type its actions' failures have, so a config always reads `inbox.Error` as that.
-- **A handle type named as a worker kind's agent or reply type**: afkd provides `Agent`
+- **A handle type named as a worker kind's agent or reply type**: afkd reserves `Agent`
   and `Reply` for the main worker kind and `<Kind>_Agent` and `<Kind>_Reply` for any other
-  (`Deep_Reply` for a kind `deep`), so a config always reads `echoer.Reply` as the reply.
+  (`Deep_Reply` for a kind `deep`), whether or not the kind declares reply fields, so a
+  config always reads `echoer.Reply` as the reply.
 - **Two of the plugin's kinds, actions, withables and handle types sharing a name**: they
   share one namespace, so `move_to` cannot be both an action and a withable.
 - **A `[[value]]`**: a plugin exposes no values, so the table is refused with `give
@@ -497,7 +502,7 @@ anything is placed, and names the rule.
   writes as a constant of its own or reads with `env.get`.
 - A slot not starting `on_`, a `when` on `on_run` or a missing or other `when` elsewhere, a
   setting starting `on_`, `claims` or a slot on a worker, a reply field on a trigger or
-  naming a core field, a type outside the grammar, `values` on a non-enum, `jitter` on a
+  named `value`, `duration`, `error`, `ok` or `text`, a type outside the grammar, `values` on a non-enum, `jitter` on a
   non-duration, a `default` that does not fit or beside `required`, parameters out of
   order, and one name declared twice.
 
@@ -900,19 +905,19 @@ The reply is one envelope. `outcome` is `finished`, `unfinished`, `no_reply` or
 present only when you actually measured them — a reported `0` shows up as a measured zero.
 A `finished` envelope also carries the reply the config reads:
 
-- `text` is the reply's `value`, your agent's final message; left out, it is `""`. An
+- `text` is the reply's `value`, your agent's final message, and the whole `Ok` when the
+  kind declares no reply fields; left out, it is `""`. An
   agent of a plugin's kind replies with text, so it declares no type of its own with
   `-> T` (lang-v2 §9.3).
 - `fields` is an object holding your [`[[kind.reply]]`](#the-tables) fields, each read as
   its declared type, spelled as `settings` are. A field you leave out reads as its type's
-  zero — `""`, `0`, `false`, `0s`, `[]`, `{}` — exactly as a failed call's fields do; one
-  of the wrong type is a malformed envelope; a member you did not declare is ignored.
+  zero — `""`, `0`, `false`, `0s`, `[]`, `{}`; one of the wrong type is a malformed
+  envelope; a member you did not declare is ignored.
 
-Both are read only beside `"outcome":"finished"`. The reply's other core fields are
-afkd's, as they are for `claude` and `codex`: `duration` is the span afkd measured, and
-`error` is `nil` when the run finished, else an `echoer.Error` whose `message` is afkd's own
-words for why it did not — so a reason of yours belongs on stderr, where the service log
-keeps it.
+Both are read only beside `"outcome":"finished"`. Every other outcome is the call's `Err`,
+an `echoer.Error` whose `message` is afkd's own words for why the run did not finish — so
+a reason of yours belongs on stderr, where the service log keeps it. The agent's
+`duration` is afkd's too: the spans afkd measured, summed over the run's calls.
 
 **The timeout and the process-group kill are afkd's.** The engine races your run against
 the agent's `timeout` and, on expiry, ends your whole process group and records
@@ -944,8 +949,9 @@ words = len(done.stdout.split())
 print(json.dumps({"outcome": outcome, "proto": 2, "text": done.stdout, "fields": {"words": words}}))
 ```
 
-The operator's config imports it, names its kind as an agent's, and reads the reply —
-its `value` and the `words` your manifest declares:
+The operator's config imports it, names its kind as an agent's, and matches the result —
+the reply's `value` and the `words` your manifest declares:
+
 
 <!-- example: worker-config -->
 ```conf
@@ -963,11 +969,10 @@ nightly :: service(interval) {
   every    1h
 
   on_run proc(run: core.Run) {
-    review := reviewer("review the デプロイ notes")
-    if review.error != nil {
-      fail("the review did not finish: #{review.error.message}")
+    match reviewer("review the デプロイ notes") {
+      Ok(review) => $ echo #{review.words} words: #{review.value}
+      Err(e) => fail("the review did not finish: #{e.message}")
     }
-    $ echo #{review.words} words: #{review.value ?? ""}
   }
 }
 ```

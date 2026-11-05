@@ -347,9 +347,9 @@ daemon.afkd:3:21: error: the list after `paths` ends in `,`, but no item follows
                       ^
   hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there
 == parser/typed_local_without_value ==
-daemon.afkd:4:22: error: expected `=` and the local's value, found a line break
-  reply: claude.Reply
-                     ^
+daemon.afkd:4:23: error: expected `=` and the local's value, found a line break
+  chat: claude.Session
+                      ^
   hint: a local needs a value: write `name: T = value`
 == parser/fail_written_as_a_keyword ==
 daemon.afkd:2:3: error: `fail` is a call, not a keyword
@@ -1369,12 +1369,11 @@ daemon.afkd:3:16: error: core.Run has no field "cost"
   $ echo #{run.cost}
                ^^^^
   hint: its fields are id and scratch_dir
-== check/reply_field_of_another_kind ==
-daemon.afkd:6:18: error: codex.Reply has no field "cost"
-  $ echo #{reply.cost}
-                 ^^^^
-  note: cost is a field of claude.Reply
-  hint: read it from a claude.Reply
+== check/agent_field_its_kind_lacks ==
+daemon.afkd:6:21: error: codex.Agent has no field "cost"
+  $ echo #{reviewer.cost}
+                    ^^^^
+  hint: its fields are turns and duration
 == check/unknown_bare_word ==
 daemon.afkd:3:41: error: unknown name "yes"
   _ = fs.make_dir("/srv/キャッシュ", parents=yes)
@@ -1754,7 +1753,7 @@ finder :: claude.agent[list[Bad_File]](model="sonnet")
                        ^^^^^^^^^^^^^^
   hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_on_a_type_without_replies ==
-daemon.afkd:3:20: error: only a claude or codex agent, session or reply type has a reply type
+daemon.afkd:3:20: error: only a claude or codex agent or session type has a reply type
 count :: proc(run: core.Run[int]) -> int {
                    ^^^^^^^^^^^^^
   hint: drop the brackets and their type
@@ -1798,7 +1797,7 @@ daemon.afkd:4:13: error: cannot tell which enum .high belongs to
 daemon.afkd:3:24: error: only a claude or codex agent declares its reply type
 writer :: scribe.agent[list[string]](model="scribe-2")
                        ^^^^^^^^^^^^
-  note: an agent of a plugin's worker kind replies with text, which reply.value holds
+  note: an agent of a plugin's worker kind replies with text
   hint: drop the brackets: scribe.agent(…)
 == check/plugin_member_of_another_role ==
 daemon.afkd:4:11: error: kanban.comment is an action of plugin kanban, not a value

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.3
-// Only a claude or codex agent, session or reply type has a reply type to write in
+// Only a claude or codex agent or session type has a reply type to write in
 // brackets: a std type, a struct, an error type and a plugin worker kind's agent type do
 // not, in a written type or an agent's own reply type. A written reply type is JSON
 // data. A fault inside an agent's reply type is reported alone, at the fault.
@@ -10,14 +10,14 @@ import "@test/scribe"
 Repo :: struct { path: string }
 Bad :: struct { path: string, when: duration }
 
-runs :: proc(r: core.Run[int]) -> int { return 0 } // error: only a claude or codex agent, session or reply type has a reply type // hint: drop the brackets and their type
-repos :: proc(r: Repo[int]) -> int { return 0 } // error: only a claude or codex agent, session or reply type has a reply type
-failed :: proc() -> claude.Error[int] { return 0 } // error: only a claude or codex agent, session or reply type has a reply type
-drafts :: proc(a: scribe.Agent[list[string]]) -> bool { return a == a } // error: only a claude or codex agent, session or reply type has a reply type // note: an agent of a plugin's worker kind replies with text, which reply.value holds // hint: drop the brackets and their type
+runs :: proc(r: core.Run[int]) -> int { return 0 } // error: only a claude or codex agent or session type has a reply type // hint: drop the brackets and their type
+repos :: proc(r: Repo[int]) -> int { return 0 } // error: only a claude or codex agent or session type has a reply type
+failed :: proc() -> claude.Error[int] { return 0 } // error: only a claude or codex agent or session type has a reply type
+drafts :: proc(a: scribe.Agent[list[string]]) -> bool { return a == a } // error: only a claude or codex agent or session type has a reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets and their type
 waits :: proc(a: claude.Agent[duration]) -> bool { return a == a } // error: a reply is JSON data, not a duration // hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
 late :: proc(s: codex.Session[Bad]) -> bool { return s == s } // error: a reply is JSON data, and Bad.when is a duration
 
-tracked :: claude.agent[core.Run[int]]() // error: only a claude or codex agent, session or reply type has a reply type
+tracked :: claude.agent[core.Run[int]]() // error: only a claude or codex agent or session type has a reply type
 nested :: claude.agent[claude.Agent[duration]]() // error: a reply is JSON data, not a duration
 agents :: claude.agent[claude.Agent[int]]() // error: a reply is JSON data, not a claude.Agent[int]
 

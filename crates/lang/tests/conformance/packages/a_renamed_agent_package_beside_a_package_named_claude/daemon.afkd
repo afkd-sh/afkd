@@ -8,11 +8,12 @@ reviewer :: claude_agent.agent(
   tools=[ "Read" ],
 )
 
-ask :: proc(a: claude_agent.Agent) -> claude_agent.Reply {
-  reply: claude_agent.Reply = a(claude.PROMPT)
+ask :: proc(a: claude_agent.Agent) -> result[string, claude_agent.Error] {
+  reply: result[string, claude_agent.Error] = a(claude.PROMPT)
   return reply
 }
 
 again :: proc() -> float {
-  return ask(reviewer).cost
+  _ = ask(reviewer)
+  return reviewer.cost
 }

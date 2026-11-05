@@ -26,8 +26,10 @@ fix_flaky :: service(interval) {
   on_run proc(run: core.Run) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {
-        reply := fixer("Make `cargo test` pass. Keep changes minimal.")
-        if reply.error != nil { fail("fixer: #{reply.error.message}") }
+        match fixer("Make `cargo test` pass. Keep changes minimal.") {
+          Ok(_) => { }
+          Err(e) => fail("fixer: #{e.message}")
+        }
         // stop the loop once the suite is green
         if sh("cargo test", timeout=30m).error == nil {
           break

@@ -48,20 +48,24 @@ repo_only :: sandbox {
 // has no context of its own: it runs in its caller's `work_dir`, `env` and sandbox.
 ship_task :: proc() {
   // 1) Plan the work (no code yet). A backtick fence holds a multi-line string.
-  // A call returns the agent's reply; a failed one is checked, so it fails the run.
-  planned := agents.planner(`
+  // A call returns a result; `match` reads it, so a failed one fails the run.
+  match agents.planner(`
     Read the task description, explore the repository, and write a concise
     implementation plan to plan.md. Do not write code yet.
     `
-  )
-  if planned.error != nil { fail("planner: #{planned.error.message}") }
+  ) {
+    Ok(_) => { }
+    Err(e) => fail("planner: #{e.message}")
+  }
 
   // 2) Implement inside a throwaway worktree cut from origin/main, up to 3 tries.
   // `with` runs a block inside a scope and always tears it down after.
   with git.worktree("origin/main") {
     for _ in 0..<3 {
-      built := agents.coder("Implement the plan in plan.md. Keep changes minimal and tested.")
-      if built.error != nil { fail("coder: #{built.error.message}") }
+      match agents.coder("Implement the plan in plan.md. Keep changes minimal and tested.") {
+        Ok(_) => { }
+        Err(e) => fail("coder: #{e.message}")
+      }
       // `sh` returns a result and never fails the run by itself. Stop once the tests
       // pass. Like a `$` line it stops at 10m, unless it writes a longer timeout.
       if sh("cargo test", timeout=30m).error == nil {
@@ -70,10 +74,12 @@ ship_task :: proc() {
     }
 
     // 3) Review before handing the work off, with the read-only reviewer.
-    reviewed := agents.reviewer(
+    match agents.reviewer(
       "Review the diff for correctness and clarity. Be strict: do not modify anything.",
-    )
-    if reviewed.error != nil { fail("reviewer: #{reviewed.error.message}") }
+    ) {
+      Ok(_) => { }
+      Err(e) => fail("reviewer: #{e.message}")
+    }
   }
 }
 
@@ -113,8 +119,10 @@ nightly_docs :: service(interval) {
   }
 
   on_run proc(run: core.Run) {
-    reply := agents.codexer("Scan the docs/ folder for anything stale and list the fixes.")
-    if reply.error != nil { fail("codexer: #{reply.error.message}") }
+    match agents.codexer("Scan the docs/ folder for anything stale and list the fixes.") {
+      Ok(_) => { }
+      Err(e) => fail("codexer: #{e.message}")
+    }
   }
 
   // `on_stop` runs ONCE when the service stops, on every exit path, including a
@@ -138,8 +146,10 @@ standup_prep :: service(daily) {
   work_dir REPO
 
   on_run proc(run: core.Run) {
-    reply := agents.reviewer("Summarize what changed since the last run and flag anything urgent.")
-    if reply.error != nil { fail("reviewer: #{reply.error.message}") }
+    match agents.reviewer("Summarize what changed since the last run and flag anything urgent.") {
+      Ok(_) => { }
+      Err(e) => fail("reviewer: #{e.message}")
+    }
   }
 }
 

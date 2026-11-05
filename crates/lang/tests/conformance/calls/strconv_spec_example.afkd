@@ -3,8 +3,8 @@
 import "core:strconv"
 import "agent:claude"
 
-budget :: proc(input: string, reply: claude.Reply) -> (int, float) {
-  ratio := strconv.parse_float(reply.value ?? "") ?? 0.5
+budget :: proc(input: string, judge: claude.Agent) -> (int, float) {
+  ratio := strconv.parse_float(judge("a ratio from 0 to 1?") ?? "") ?? 0.5
 
   n := strconv.parse_int(input) ?? 0                 // 0 when it does not parse
 

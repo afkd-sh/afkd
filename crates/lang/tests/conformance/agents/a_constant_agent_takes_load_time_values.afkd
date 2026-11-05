@@ -8,5 +8,5 @@ picked :: claude.agent(model=sh("cat model.txt").stdout) // error: a constant mu
 
 write :: proc(model: string) -> string {
   writer :: claude.agent(model=model) // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
-  return writer("write one line about #{model}").value ?? ""
+  return writer("write one line about #{model}") ?? ""
 }

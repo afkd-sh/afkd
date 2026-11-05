@@ -138,9 +138,10 @@ reviewer :: claude.agent(model="opus")
 main :: proc(args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
-    r := reviewer("Review this branch and summarise the risks.")
-    if r.error != nil { fail("reviewer: #{r.error.message}") }
-    $ echo #{r.value ?? ""} > "$AFKD_SCRATCH_DIR/review.md"
+    match reviewer("Review this branch and summarise the risks.") {
+      Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
+      Err(e) => fail("reviewer: #{e.message}")
+    }
   }
 }
 ```

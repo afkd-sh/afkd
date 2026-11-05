@@ -90,10 +90,10 @@ pub enum Type {
     Error(ErrorOf),
     /// `core.Process_Result`: what `sh` and `git.fetch` return (§5.4).
     ProcessResult,
-    /// What a call of an agent of the kind returns (§9.3): `claude.Reply`,
-    /// `codex.Reply`, a plugin worker kind's `<leaf>.Reply` or `<leaf>.<Kind>_Reply`, and
-    /// the type of its value.
-    Reply(AgentKind, Box<Self>),
+    /// What a call of an agent of a plugin's worker kind that declares reply fields gives
+    /// when it worked (§9.3): `<leaf>.Reply` or `<leaf>.<Kind>_Reply`, holding the
+    /// plugin's answer as its `value` and the fields the manifest declares.
+    Reply(AgentKind),
     /// A conversation with an agent of the kind (§9.5): `claude.Session`,
     /// `codex.Session`, and the type of its replies' values. A handle: copies name one
     /// conversation.
@@ -157,10 +157,10 @@ impl Type {
         Self::Agent(kind, Box::new(Self::String))
     }
 
-    /// A reply of an agent of `kind` whose reply is text: what `claude.Reply` names.
+    /// The reply of an agent of plugin worker kind `kind`: what `<leaf>.Reply` names.
     #[must_use]
     pub fn reply(kind: AgentKind) -> Self {
-        Self::Reply(kind, Box::new(Self::String))
+        Self::Reply(kind)
     }
 
     /// A conversation with an agent of `kind` whose reply is text: what `claude.Session`
@@ -242,7 +242,6 @@ impl Type {
             (actual, Self::Optional(expected)) => actual.fits(expected),
             (Self::Proc(actual), Self::Proc(expected)) => actual.same(expected),
             (Self::Agent(a, actual), Self::Agent(b, expected))
-            | (Self::Reply(a, actual), Self::Reply(b, expected))
             | (Self::Session(a, actual), Self::Session(b, expected)) => {
                 a == b && actual.fits(expected)
             }
@@ -270,9 +269,6 @@ impl Type {
             (Self::Proc(a), Self::Proc(b)) if a.same(b) => self.clone(),
             (Self::Agent(k, a), Self::Agent(j, b)) if k == j => {
                 Self::Agent(k.clone(), Box::new(a.join(b)?))
-            }
-            (Self::Reply(k, a), Self::Reply(j, b)) if k == j => {
-                Self::Reply(k.clone(), Box::new(a.join(b)?))
             }
             (Self::Session(k, a), Self::Session(j, b)) if k == j => {
                 Self::Session(k.clone(), Box::new(a.join(b)?))
@@ -374,14 +370,13 @@ impl Type {
         matches!(self, Self::Proc(sig) if !sig.rets.is_empty())
     }
 
-    /// This claude or codex agent, session or reply type with its reply's value of type
+    /// This claude or codex agent or session type with its reply's value of type
     /// `reply`, as `claude.Agent[T]` writes it (§9.3). Any other type has no reply
     /// type to write, so it is `Unknown`, whose brackets the checker reports.
     fn replying(self, reply: Self) -> Self {
         match self {
             Self::Agent(kind @ AgentKind::Vendor(_), _) => Self::Agent(kind, Box::new(reply)),
             Self::Session(kind @ AgentKind::Vendor(_), _) => Self::Session(kind, Box::new(reply)),
-            Self::Reply(kind @ AgentKind::Vendor(_), _) => Self::Reply(kind, Box::new(reply)),
             _ => Self::Unknown,
         }
     }
@@ -468,9 +463,9 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
-    /// The kind's type `suffix` (`Agent`, `Reply` or a compiled-in kind's `Session`) as a
-    /// file writes it under the package's own name: `claude.Reply`, `acme.Reply`,
-    /// `acme.Fast_Reply`.
+    /// The kind's type `suffix` (`Agent`, a plugin kind's `Reply` or a compiled-in kind's
+    /// `Session`) as a file writes it under the package's own name: `claude.Agent`,
+    /// `acme.Reply`, `acme.Fast_Reply`.
     #[must_use]
     pub fn type_name(&self, suffix: &str) -> String {
         match self {
@@ -483,8 +478,8 @@ impl AgentKind {
         }
     }
 
-    /// Whose error a reply of the kind carries (§9.3): the vendor's `claude.Error`, or the
-    /// plugin's one `<leaf>.Error`, which its actions return too.
+    /// Whose error a failed call of an agent of the kind gives (§9.3): the vendor's
+    /// `claude.Error`, or the plugin's one `<leaf>.Error`, which its actions return too.
     #[must_use]
     pub fn error(&self) -> ErrorOf {
         match self {
@@ -507,15 +502,15 @@ pub(crate) fn worker_type(kind: &str, main: bool, suffix: &str) -> String {
     }
 }
 
-/// The two types each agent kind gives (§9.3): a reference to an agent of it, and what
-/// a call of one returns.
+/// The type names afkd reserves for each worker kind (§9.3): a reference to an agent of
+/// it, and the reply a call of one gives when it worked, which a plugin's kind has only
+/// when its manifest declares reply fields.
 pub(crate) const AGENT_TYPES: [&str; 2] = ["Agent", "Reply"];
 
-/// The types an agent package gives its kind: [`AGENT_TYPES`], a conversation with an
-/// agent of it (§9.5), which no plugin worker kind has, the error a failed call's
-/// reply carries, and the enum of its `effort` words (§9.2).
-pub(crate) const AGENT_PACKAGE_TYPES: [&str; 5] =
-    ["Agent", "Reply", "Session", "Error", EFFORT_TYPE];
+/// The types an agent package gives its kind: a reference to an agent of it, a
+/// conversation with one (§9.5), which no plugin worker kind has, the `Err` of a failed
+/// call, and the enum of its `effort` words (§9.2).
+pub(crate) const AGENT_PACKAGE_TYPES: [&str; 4] = ["Agent", "Session", "Error", EFFORT_TYPE];
 
 /// The setting of a compiled-in agent kind that takes its [`EFFORT_TYPE`] (§9.2).
 pub(crate) const EFFORT: &str = "effort";
@@ -527,7 +522,7 @@ pub(crate) const EFFORT_TYPE: &str = "Effort";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorOf {
     /// A package's `<name>.Error`: std's `fs`, `git`, `daemon`, `strconv` or `json`, an
-    /// outcome's `core`, or a vendor reply's `claude` or `codex`.
+    /// outcome's `core`, or a vendor agent call's `claude` or `codex`.
     Std(&'static str),
     /// `core.Process_Error`, what a failed process's result carries.
     Process,
@@ -569,7 +564,7 @@ impl EnumType {
     }
 }
 
-/// The §5.1 spelling: `list[string]`, `Target`, `claude.Agent`, `claude.Reply`.
+/// The §5.1 spelling: `list[string]`, `Target`, `claude.Agent`, `claude.Session`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -607,7 +602,7 @@ impl fmt::Display for Type {
             Self::Error(ErrorOf::Process) => f.write_str("core.Process_Error"),
             Self::Error(of) => write!(f, "{of}.Error"),
             Self::ProcessResult => f.write_str("core.Process_Result"),
-            Self::Reply(kind, reply) => typed(f, &kind.type_name("Reply"), reply),
+            Self::Reply(kind) => f.write_str(&kind.type_name("Reply")),
             Self::Session(kind, reply) => typed(f, &kind.type_name("Session"), reply),
             Self::Scope => f.write_str("core.Scope"),
             Self::Proc(sig) => write!(f, "{sig}"),
@@ -628,7 +623,7 @@ fn typed(f: &mut fmt::Formatter<'_>, name: &str, reply: &Type) -> fmt::Result {
     }
 }
 
-/// Whether an agent, session or reply type whose reply is of type `reply` writes it in
+/// Whether an agent or session type whose reply is of type `reply` writes it in
 /// brackets: every reply type but text, and any.
 fn shows_reply(reply: &Type) -> bool {
     !matches!(reply, Type::String | Type::Unknown)
@@ -789,52 +784,40 @@ pub(crate) fn builtin_field(
 }
 
 /// Whether a value of `ty` reports a failure as its `error`, nil when it worked, and has
-/// no `ok` (§5.4, §9.3, §13.8): a process result, a reply or an outcome.
+/// no `ok` (§5.4, §13.8): a process result or an outcome.
 pub(crate) fn failure_field(ty: &Type) -> bool {
-    matches!(ty, Type::ProcessResult | Type::Reply(..) | Type::Outcome)
+    matches!(ty, Type::ProcessResult | Type::Outcome)
 }
 
-/// A reply field as a kind reads it (§9.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ReplyField {
-    /// The kind has it, of this type.
-    Found(Type),
-    /// Only the named reply types have it: `claude.Reply`.
-    NotForKind(String),
-    /// A plugin kind's field other than the three every reply has: its manifest's
-    /// `[[kind.reply]]` types it, or the kind has no such field.
-    Manifest,
-    /// No kind has it.
-    Missing,
-}
+/// What a claude agent's or session's sends have spent this run (§9.3, §9.5).
+const CLAUDE_AGENT_FIELDS: [&str; 3] = ["cost", "turns", "duration"];
 
-/// A worker reply's core fields, which every kind has (§9.3).
-pub(crate) const CORE_REPLY: [&str; 3] = ["value", "duration", "error"];
+/// What a codex agent's or session's sends have spent this run (§9.3, §9.5).
+const CODEX_AGENT_FIELDS: [&str; 2] = ["turns", "duration"];
 
-/// The fields of a reply of every kind, then those of some.
-pub(crate) const REPLY_FIELDS: [&str; 6] =
-    ["value", "duration", "error", "cost", "turns", "session"];
+/// What an agent of a plugin's worker kind has spent this run (§9.3).
+const PLUGIN_AGENT_FIELDS: [&str; 1] = ["duration"];
 
-/// Field `name` of the reply of an agent of `kind`, whose value is of type `value`.
-pub(crate) fn reply_field(kind: &AgentKind, value: &Type, name: &str) -> ReplyField {
-    let (ty, kinds): (Type, &[&str]) = match name {
-        "value" => (Type::optional(value.clone()), &[]),
-        "error" => (Type::optional(Type::Error(kind.error())), &[]),
-        "duration" => (Type::Duration, &[]),
-        "cost" => (Type::Float, &["claude"]),
-        "turns" => (Type::Int, &["claude", "codex"]),
-        "session" => (Type::String, &["claude", "codex"]),
-        _ if matches!(kind, AgentKind::Plugin { .. }) => return ReplyField::Manifest,
-        _ => return ReplyField::Missing,
-    };
+/// The fields an agent or a session of `kind` has: what its sends have spent this run
+/// (§9.3, §9.5).
+pub(crate) fn agent_fields(kind: &AgentKind) -> &'static [&'static str] {
     match kind {
-        _ if kinds.is_empty() => ReplyField::Found(ty),
-        AgentKind::Vendor(kind) if kinds.contains(kind) => ReplyField::Found(ty),
-        AgentKind::Plugin { .. } => ReplyField::Manifest,
-        AgentKind::Vendor(_) => {
-            let owners: Vec<String> = kinds.iter().map(|k| format!("{k}.Reply")).collect();
-            ReplyField::NotForKind(owners.join(" and "))
-        }
+        AgentKind::Vendor("claude") => &CLAUDE_AGENT_FIELDS,
+        AgentKind::Vendor(_) => &CODEX_AGENT_FIELDS,
+        AgentKind::Plugin { .. } => &PLUGIN_AGENT_FIELDS,
+    }
+}
+
+/// Field `name` of an agent or a session of `kind`, if the kind has it: the sum of its
+/// sends' cost, turns or time this run (§9.3, §9.5).
+pub(crate) fn agent_field(kind: &AgentKind, name: &str) -> Option<Type> {
+    if !agent_fields(kind).contains(&name) {
+        return None;
+    }
+    match name {
+        "cost" => Some(Type::Float),
+        "turns" => Some(Type::Int),
+        _ => Some(Type::Duration),
     }
 }
 
@@ -1032,7 +1015,6 @@ mod tests {
         assert!(!claude.fits(&Type::agent(CODEX)) && !Type::agent(CODEX).fits(&claude));
         assert!(!claude.fits(&Type::agent(fast())));
         assert!(list(claude.clone()).fits(&list(Type::agent(CLAUDE))));
-        assert!(!Type::reply(CLAUDE).fits(&Type::reply(CODEX)));
         assert!(!Type::session(CLAUDE).fits(&Type::session(CODEX)));
         assert!(!Type::session(CLAUDE).fits(&Type::agent(CLAUDE)));
         assert!(!Type::agent(CLAUDE).fits(&Type::session(CLAUDE)));
@@ -1052,9 +1034,6 @@ mod tests {
         assert!(typed(CLAUDE, list(Type::Int)).fits(&typed(CLAUDE, list(Type::Int))));
         assert!(typed(CLAUDE, list(Type::Int)).fits(&typed(CLAUDE, Type::Unknown)));
         assert!(!typed(CODEX, list(Type::Int)).fits(&typed(CLAUDE, Type::Unknown)));
-        let reply = |reply| Type::Reply(CLAUDE, Box::new(reply));
-        assert!(reply(Type::Int).fits(&reply(Type::optional(Type::Int))));
-        assert!(!reply(Type::Int).fits(&reply(Type::String)));
         assert!(Type::Error(ErrorOf::Std("fs")).fits(&Type::Unknown));
         assert!(!Type::Error(ErrorOf::Std("fs")).fits(&Type::Error(ErrorOf::Std("daemon"))));
         assert!(!Type::Int.fits(&Type::Duration));
@@ -1067,7 +1046,10 @@ mod tests {
             Type::agent(CLAUDE).join(&Type::agent(CLAUDE)),
             Some(Type::agent(CLAUDE))
         );
-        assert_eq!(Type::reply(CLAUDE).join(&Type::reply(CODEX)), None);
+        assert_eq!(
+            Type::reply(fast()).join(&Type::reply(fast())),
+            Some(Type::reply(fast()))
+        );
         let session = |reply| Type::Session(CLAUDE, Box::new(reply));
         assert_eq!(
             session(Type::Int).join(&session(Type::optional(Type::Int))),
@@ -1119,7 +1101,6 @@ mod tests {
             name: "Card".into(),
         };
         assert_eq!(card.to_string(), "kanban.Card");
-        assert_eq!(Type::reply(CODEX).to_string(), "codex.Reply");
         assert_eq!(Type::session(CLAUDE).to_string(), "claude.Session");
         assert_eq!(with_article(&Type::session(CODEX)), "a codex.Session");
         // A typed agent shows its reply type as it is declared; an open one, as a std
@@ -1136,10 +1117,6 @@ mod tests {
         assert_eq!(
             Type::optional(Type::Agent(CLAUDE, Box::new(Type::Int))).to_string(),
             "claude.Agent[int]?"
-        );
-        assert_eq!(
-            Type::Reply(CODEX, Box::new(files.clone())).to_string(),
-            "codex.Reply[list[Level]]"
         );
         assert_eq!(
             Type::Session(CLAUDE, Box::new(files)).to_string(),
@@ -1531,8 +1508,8 @@ mod tests {
         }
     }
 
-    /// The type a test names `name` with: the claude and codex agent, session and reply
-    /// types, a plugin kind's agent type, and `Unknown` for any other.
+    /// The type a test names `name` with: the claude and codex agent and session types, a
+    /// plugin kind's agent type, and `Unknown` for any other.
     fn agent_types(name: &ast::QName) -> Type {
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
         let kind = match segments[0] {
@@ -1544,7 +1521,6 @@ mod tests {
         match segments[1] {
             "Agent" => Type::agent(kind),
             "Session" => Type::session(kind),
-            "Reply" => Type::reply(kind),
             _ => Type::Unknown,
         }
     }
@@ -1573,7 +1549,6 @@ mod tests {
         for written in [
             "claude.Agent[list[int]]",
             "codex.Session[int?]",
-            "claude.Reply[bool]?",
             "claude.Session[list[bool]]?",
             "list[codex.Agent[map[int]]?]",
             "proc() -> claude.Agent[int]",
@@ -1589,7 +1564,10 @@ mod tests {
         }
         // `[string]` is the text agent, which the bare name writes.
         assert_eq!(written_param("claude.Agent[string]").1, Type::agent(CLAUDE));
-        assert_eq!(written_param("codex.Reply[string]").1, Type::reply(CODEX));
+        assert_eq!(
+            written_param("codex.Session[string]").1,
+            Type::session(CODEX)
+        );
         // A plugin kind's agent and any other type have no reply type to write.
         assert_eq!(written_param("kanban.Fast_Agent[int]").1, Type::Unknown);
         assert_eq!(written_param("Repo[int]").1, Type::Unknown);
@@ -1597,62 +1575,22 @@ mod tests {
     }
 
     #[test]
-    fn reply_fields_follow_the_kind() {
-        assert_eq!(
-            reply_field(&CODEX, &Type::String, "turns"),
-            ReplyField::Found(Type::Int)
-        );
-        assert_eq!(
-            reply_field(&CODEX, &Type::String, "cost"),
-            ReplyField::NotForKind("claude.Reply".into())
-        );
-        assert_eq!(
-            reply_field(&CLAUDE, &Type::String, "cost"),
-            ReplyField::Found(Type::Float)
-        );
-        assert_eq!(
-            reply_field(&CODEX, &Type::String, "value"),
-            ReplyField::Found(Type::optional(Type::String))
-        );
-        let files = list(Type::Int);
-        assert_eq!(
-            reply_field(&CLAUDE, &files, "value"),
-            ReplyField::Found(Type::optional(files.clone()))
-        );
-        assert_eq!(
-            reply_field(&CODEX, &Type::String, "text"),
-            ReplyField::Missing
-        );
-        assert_eq!(
-            reply_field(&fast(), &Type::String, "text"),
-            ReplyField::Manifest
-        );
-        assert_eq!(
-            reply_field(&fast(), &Type::String, "cost"),
-            ReplyField::Manifest
-        );
-        assert_eq!(
-            reply_field(&fast(), &Type::String, "score"),
-            ReplyField::Manifest
-        );
-        assert_eq!(
-            reply_field(&fast(), &Type::String, "verdikt"),
-            ReplyField::Manifest
-        );
-        assert_eq!(
-            reply_field(&CLAUDE, &Type::String, "txt"),
-            ReplyField::Missing
-        );
-        // No reply has `ok`: a vendor's is missing, and a plugin's would be its
-        // manifest's, which may not declare it.
-        assert_eq!(
-            reply_field(&CLAUDE, &Type::String, "ok"),
-            ReplyField::Missing
-        );
-        assert_eq!(
-            reply_field(&fast(), &Type::String, "ok"),
-            ReplyField::Manifest
-        );
+    fn an_agents_fields_follow_its_kind() {
+        assert_eq!(agent_field(&CLAUDE, "cost"), Some(Type::Float));
+        assert_eq!(agent_field(&CLAUDE, "turns"), Some(Type::Int));
+        assert_eq!(agent_field(&CLAUDE, "duration"), Some(Type::Duration));
+        assert_eq!(agent_field(&CODEX, "cost"), None);
+        assert_eq!(agent_field(&CODEX, "turns"), Some(Type::Int));
+        assert_eq!(agent_field(&CODEX, "duration"), Some(Type::Duration));
+        assert_eq!(agent_field(&fast(), "cost"), None);
+        assert_eq!(agent_field(&fast(), "turns"), None);
+        assert_eq!(agent_field(&fast(), "duration"), Some(Type::Duration));
+        for kind in [CLAUDE, CODEX, fast()] {
+            assert_eq!(agent_field(&kind, "value"), None, "{kind:?}");
+            assert_eq!(agent_field(&kind, "name"), None, "{kind:?}");
+        }
+        assert_eq!(agent_fields(&CODEX), ["turns", "duration"]);
+        assert_eq!(agent_fields(&fast()), ["duration"]);
     }
 
     #[test]
@@ -1674,21 +1612,7 @@ mod tests {
             );
             assert!(failure_field(&ty), "{ty}");
         }
-        assert_eq!(
-            reply_field(&CLAUDE, &Type::String, "error"),
-            ReplyField::Found(Type::optional(Type::Error(ErrorOf::Std("claude"))))
-        );
-        assert_eq!(
-            reply_field(&CODEX, &Type::String, "error"),
-            ReplyField::Found(Type::optional(Type::Error(ErrorOf::Std("codex"))))
-        );
-        assert_eq!(
-            reply_field(&fast(), &Type::String, "error"),
-            ReplyField::Found(Type::optional(Type::Error(ErrorOf::Plugin {
-                install: "@test/kanban".into()
-            })))
-        );
-        assert!(failure_field(&Type::reply(fast())));
+        assert!(!failure_field(&Type::reply(fast())));
         assert!(!failure_field(&Type::Error(ErrorOf::Process)));
         assert!(!failure_field(&Type::optional(Type::ProcessResult)));
         // A process's error carries its exit status; every other one only its message.

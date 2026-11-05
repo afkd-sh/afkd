@@ -6,7 +6,7 @@
 import "agent:claude"
 
 count :: proc(a: claude.Agent) -> int {
-  return len(a("count the files").value ?? "")
+  return len(a("count the files") ?? "")
 }
 
 make :: proc() -> claude.Agent {

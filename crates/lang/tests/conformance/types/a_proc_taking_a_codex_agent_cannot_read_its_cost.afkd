@@ -1,0 +1,22 @@
+// case: fail
+// spec: 5.10, 9.3
+// A codex agent has no cost, whether it is read off its definition or a parameter.
+import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+
+builder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
+
+ask :: proc(a: codex.Agent) -> float {
+  _ = a("go")
+  return a.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    _ = builder("build it")
+    $ echo "#{builder.cost} #{builder.turns} #{ask(reviewer)}"
+    _ = reviewer("review it — レビュー")
+    // error-next: codex.Agent has no field "cost" // hint: its fields are turns and duration
+    $ echo "#{reviewer.turns} #{reviewer.cost}"
+  }
+}

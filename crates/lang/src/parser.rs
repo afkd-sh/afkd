@@ -3773,18 +3773,15 @@ fn is_place(expr: &Expr) -> bool {
 }
 
 /// The hint for a lowercase word that names a built-in type, for the error that reports
-/// it (§5.1): its `core.` spelling, or for an agent or a reply, its kind's.
+/// it (§5.1): its `core.` spelling, or for an agent, its kind's.
 fn lowercase_builtin(word: &str) -> Option<String> {
     let core = match word {
-        "agent" | "reply" => {
-            let (what, suffix) = match word {
-                "agent" => ("an agent", "Agent"),
-                _ => ("a reply", "Reply"),
-            };
-            return Some(format!(
-                "{what}'s type names its kind: write `claude.{suffix}`, `codex.{suffix}` or a \
-                 plugin's `<leaf>.{suffix}`"
-            ));
+        "agent" => {
+            return Some(
+                "an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a \
+                 plugin's `<leaf>.Agent`"
+                    .to_owned(),
+            );
         }
         "sandbox" => "core.Sandbox",
         "queue" => "core.Queue",

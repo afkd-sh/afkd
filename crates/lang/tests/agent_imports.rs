@@ -34,21 +34,21 @@ fn diagnostics(dir: &std::path::Path, installed: &[InstalledPlugin]) -> Vec<Diag
 #[test]
 fn an_agent_kind_without_its_import_is_what_the_repo_gate_reads() {
     // Each missing agent import is an error the repo gate's predicate picks out. The
-    // errors are `packages/an_agent_kind_or_old_reply_spelling_without_its_import_is_one_error`.
+    // errors are `packages/an_agent_kind_or_its_error_type_without_its_import_is_one_error`.
     let body = r#"
 builder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
-draft :: proc(task: string) -> core.Claude_Reply {
+draft :: proc(task: string) -> result[string, claude.Error] {
   return builder(task)
 }
 
-again :: proc(task: string) -> core.Claude_Reply {
+again :: proc(task: string) -> result[string, claude.Error] {
   return builder("again: #{task}")
 }
 "#;
     let dir = config_dir(&[("daemon.afkd", body)]);
     let all = diagnostics(dir.path(), &[]);
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 2);
     assert!(all.iter().all(needs_std_import), "{all:?}");
 }

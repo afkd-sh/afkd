@@ -1,9 +1,9 @@
 // case: check
 // spec: 9.3, 9.5
-// An agent is called with its prompt, and gives its reply: a claude, a codex and a plugin
+// An agent is called with its prompt, and returns a result: a claude, a codex and a plugin
 // worker kind's agent, named by its definition, a local definition or a package's, or
 // held in a parameter, a local, a loop variable or a struct's field. A session is called
-// the same way, and continues its conversation. A typed agent's reply keeps its type.
+// the same way, and continues its conversation. A typed agent's result keeps its type.
 import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
 import "@test/scribe"; import "review"
 
@@ -19,18 +19,18 @@ Crew :: struct {
 ask :: proc(a: claude.Agent, chat: claude.Session, prompt: string) -> string {
   first := a(prompt)
   again := chat("and now? — 次は")
-  return "#{first.value ?? ""} #{again.value ?? ""}"
+  return "#{first ?? ""} #{again ?? ""}"
 }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
-    plan := coder("Plan #{run.id} — 計画")
-    if plan.error != nil {
-      fail("coder: #{plan.error.message}")
+    match coder("Plan #{run.id} — 計画") {
+      Ok(plan) => $ echo "#{plan}"
+      Err(e) => fail("coder: #{e.message}")
     }
-    n: int = reviewer("count the files").value ?? 0
-    verdict := writer("judge it ✓")
-    scored: int = review.critic("score it").value ?? 0
+    n: int = reviewer("count the files") ?? 0
+    verdict := writer("judge it ✓") ?? fail("no verdict")
+    scored: int = review.critic("score it") ?? 0
     local :: claude.agent(model="haiku")
     l := local(``
       Read the plan.
@@ -41,7 +41,7 @@ site :: service(manual) {
     h := held("again")
     for each in [coder, held] {
       r := each("once more")
-      $ echo "#{r.value ?? ""}"
+      $ echo "#{r ?? ""}"
     }
     chat := claude.session(coder)
     crew := Crew{ critic: coder, chat: chat }
@@ -49,7 +49,7 @@ site :: service(manual) {
     turn := crew.chat("from a field's session")
     more := chat("and now?")
     said := ask(coder, chat, "from a parameter")
-    $ echo "#{n} #{verdict.value ?? ""} #{scored} #{l.value ?? ""} #{h.value ?? ""} #{c.value ?? ""}"
-    $ echo "#{turn.value ?? ""} #{more.value ?? ""} #{said}"
+    $ echo "#{n} #{verdict.value} #{scored} #{l ?? ""} #{h ?? ""} #{c ?? ""}"
+    $ echo "#{turn ?? ""} #{more ?? ""} #{said}"
   }
 }

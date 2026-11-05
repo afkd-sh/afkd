@@ -218,12 +218,14 @@ upgrader :: claude.agent(permission_mode=.auto)
 
 bump :: proc() {
   with git.worktree("origin/main") {
-    got := upgrader(`
+    match upgrader(`
       Bump each dependency: read its
       migration guide, then migrate.
     `
-    )
-    if got.error != nil { fail(got.error.message) }
+    ) {
+      Ok(_) => { }
+      Err(e) => fail(e.message)
+    }
     // no changes: the run ends here
     r := $ git commit -am deps
     if r.error != nil { return }

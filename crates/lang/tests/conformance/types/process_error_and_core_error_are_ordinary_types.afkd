@@ -34,9 +34,17 @@ site :: service(manual) {
   on_run proc(run: core.Run) {
     built := sh("cargo build — 日本 ✓")
     tested := $ cargo test
-    reply := writer("summarise")
-    second := reviewer("review")
-    failures := Failures{ build: built.error, run: nil, review: reply.error, second: second.error }
+    review: claude.Error? = nil
+    match writer("summarise") {
+      Ok(_) => { }
+      Err(err) => review = err
+    }
+    second: codex.Error? = nil
+    match reviewer("review") {
+      Ok(_) => { }
+      Err(err) => second = err
+    }
+    failures := Failures{ build: built.error, run: nil, review: review, second: second }
     e := first([ built.error, tested.error ])
     if e != nil { fail(why(e)) }
     if failures.review != nil || failures.second != nil { fail("an agent failed") }

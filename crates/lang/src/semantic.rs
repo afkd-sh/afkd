@@ -206,8 +206,10 @@ coder :: claude.agent(
 )
 
 helper :: proc() {
-  reply := coder("go — 日本語で")
-  if reply.error != nil { fail("coder: #{reply.error.message}") }
+  match coder("go — 日本語で") {
+    Ok(_) => { }
+    Err(e) => fail("coder: #{e.message}")
+  }
 }
 
 svc :: service(interval) {

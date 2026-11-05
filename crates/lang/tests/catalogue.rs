@@ -505,7 +505,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/reply_type_after_an_arrow",
             "a reply type is written in brackets",
-            "import \"agent:claude\"\n\nBad_File :: struct { path: string, reason: string }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(a(\"find every invalid file — 日本 ✓\").value ?? [])\n}\n",
+            "import \"agent:claude\"\n\nBad_File :: struct { path: string, reason: string }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(a(\"find every invalid file — 日本 ✓\")?? [])\n}\n",
         ),
         main_case(
             "parser/set_of_strings_as_a_type",
@@ -550,7 +550,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/typed_local_without_value",
             "expected `=` and the local's value",
-            "import \"agent:claude\"\n\ngo :: proc() {\n  reply: claude.Reply\n}\n",
+            "import \"agent:claude\"\n\ngo :: proc() {\n  chat: claude.Session\n}\n",
         ),
         main_case(
             "parser/fail_written_as_a_keyword",
@@ -1603,9 +1603,9 @@ fn cases() -> Vec<Case> {
             "import \"core\"\ngo :: proc(run: core.Run) {\n  $ echo #{run.cost}\n}\n",
         ),
         main_case(
-            "check/reply_field_of_another_kind",
-            "codex.Reply has no field \"cost\"",
-            "import \"agent:codex\"\nreviewer :: codex.agent()\n\ngo :: proc() {\n  reply := reviewer(\"review the diff — 差分\")\n  $ echo #{reply.cost}\n}\n",
+            "check/agent_field_its_kind_lacks",
+            "codex.Agent has no field \"cost\"",
+            "import \"agent:codex\"\nreviewer :: codex.agent()\n\ngo :: proc() {\n  _ = reviewer(\"review the diff — 差分\")\n  $ echo #{reviewer.cost}\n}\n",
         ),
         main_case(
             "check/unknown_bare_word",
@@ -1974,7 +1974,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/reply_type_on_a_type_without_replies",
-            "only a claude or codex agent, session or reply type has a reply type",
+            "only a claude or codex agent or session type has a reply type",
             "import \"core\"\n\ncount :: proc(run: core.Run[int]) -> int {\n  return 0\n}\n",
         ),
         // --- Daemon and plugins -------------------------------------------------------
@@ -1987,13 +1987,13 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_has_no_sessions",
             "plugin scribe has no sessions",
-            "import \"@test/scribe\"\n\nwriter :: scribe.agent(model=\"scribe-2\")\n\ngo :: proc() -> string {\n  chat := scribe.session(writer, key=\"notes — メモ\")\n  return chat(\"draft\").value ?? \"\"\n}\n",
+            "import \"@test/scribe\"\n\nwriter :: scribe.agent(model=\"scribe-2\")\n\ngo :: proc() -> string {\n  chat := scribe.session(writer, key=\"notes — メモ\")\n  return chat(\"draft\") ?? \"\"\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
             "check/session_open_is_now_session",
             "claude.session_open is now claude.session",
-            "import \"agent:claude\"\n\ncoder :: claude.agent(model=\"opus\")\n\ngo :: proc(card: string) -> string {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return notes(\"draft\").value ?? \"\"\n}\n",
+            "import \"agent:claude\"\n\ncoder :: claude.agent(model=\"opus\")\n\ngo :: proc(card: string) -> string {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return notes(\"draft\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/retired_agent_form",
@@ -2003,12 +2003,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/agent_call_outside_a_declaration",
             "claude.agent(…) makes an agent only as the value of a declaration or a local",
-            "import \"agent:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(a(\"count — 数える\").value ?? \"\")\n}\n\ngo :: proc(model: string) -> int {\n  return count(claude.agent(model=model))\n}\n",
+            "import \"agent:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(a(\"count — 数える\")?? \"\")\n}\n\ngo :: proc(model: string) -> int {\n  return count(claude.agent(model=model))\n}\n",
         ),
         main_case(
             "check/local_agent_keeps_no_conversation",
             "a local agent cannot keep a conversation",
-            "import \"agent:claude\"\n\ngo :: proc(model: string, card: string) -> string {\n  writer := claude.agent(model=model)\n  notes := claude.session(writer, key=\"#{card}/notes — メモ\")\n  return notes(\"draft\").value ?? \"\"\n}\n",
+            "import \"agent:claude\"\n\ngo :: proc(model: string, card: string) -> string {\n  writer := claude.agent(model=model)\n  notes := claude.session(writer, key=\"#{card}/notes — メモ\")\n  return notes(\"draft\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/local_enum_member_names_its_enum",

@@ -1,0 +1,29 @@
+// case: fail
+// spec: 5.10, 9.3
+// A claude agent's cost, what its sends have spent this run, is a float.
+import "core"; import "service:manual"; import "agent:claude"
+
+coder :: claude.agent(model="opus")
+
+work :: proc(a: claude.Agent, tasks: list[string]) {
+  for task in tasks {
+    _ = a(task)
+    if a.cost > 5.0 { fail("over budget: #{a.cost}") }
+  }
+}
+
+price :: proc(a: claude.Agent) -> float {
+  return a.cost
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    work(coder, ["plan the 日本語 docs", "build it"])
+    _ = coder("go")
+    $ echo "#{coder.cost} $#{price(coder)}"
+    // error-next: cannot compare float with string // hint: compare values of one type
+    if coder.cost == "$0.00" { fail("free") }
+    label: string = coder.cost // error: expected string, found float // note: local label is declared here (daemon.afkd:26) // hint: interpolate it: "#{coder.cost}"
+    if coder.cost > 5 { fail("dear") } // error: cannot compare float with int // hint: write `coder.cost > float(5)`
+  }
+}

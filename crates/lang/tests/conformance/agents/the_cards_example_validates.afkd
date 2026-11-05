@@ -32,6 +32,8 @@ develop :: service(kanban) {
 }
 
 review :: proc(chat: claude.Session) {
-  r := chat("list the risks in what you just wrote")
-  if r.error != nil { fail(r.error.message) }
+  match chat("list the risks in what you just wrote") {
+    Ok(_) => { }
+    Err(e) => fail(e.message)
+  }
 }

@@ -703,7 +703,7 @@ mod tests {
                 r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":3,"terminal_reason":"completed"}"#,
                 finished(3, None, None, "done"),
             ),
-            // The `result` string is a v2 `claude.Reply`'s text, kept as written.
+            // The `result` string is the text a call's `Ok` holds, kept as written.
             (
                 r#"{"type":"result","subtype":"success","is_error":false,"result":"yes\n\nThe diff only renames `ünï` — safe to ship ✓\n\"quoted\"","num_turns":7}"#,
                 finished(
