@@ -30,4 +30,6 @@ ureq.workspace = true
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }
+# A loopback port held bound but never listening, for `http`'s refused-connect test.
+nix = { version = "0.31", features = ["net"] }
 tempfile.workspace = true

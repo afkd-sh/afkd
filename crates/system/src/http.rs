@@ -589,15 +589,27 @@ mod tests {
 
     #[test]
     fn a_closed_port_is_connection_refused() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        use nix::sys::socket::{
+            bind, getsockname, socket, AddressFamily, SockFlag, SockType, SockaddrIn,
+        };
+        use std::os::fd::AsRawFd;
+
+        // Bound but never listening: a connect to it is refused, and while it is held the
+        // kernel gives its port to no other test's bind.
+        let held = socket(
+            AddressFamily::Inet,
+            SockType::Stream,
+            SockFlag::SOCK_CLOEXEC,
+            None,
+        )
+        .unwrap();
+        bind(held.as_raw_fd(), &SockaddrIn::new(127, 0, 0, 1, 0)).unwrap();
+        let port = getsockname::<SockaddrIn>(held.as_raw_fd()).unwrap().port();
         let err = client()
             .send(&get(&format!("http://127.0.0.1:{port}/")), &unconfined())
             .unwrap_err();
         assert_eq!(err, HttpError::Failed("connection refused".into()));
+        drop(held);
     }
 
     #[test]
