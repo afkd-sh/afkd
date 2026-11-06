@@ -1639,36 +1639,47 @@ impl<'a> Checker<'a> {
     /// recorded as a target of a call through a value of that type. One with a `~`
     /// parameter is no value, and one read in its own defaults is `Unknown`.
     fn proc_value(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, proc: &Proc, span: Span) -> Type {
-        if let Some(param) = proc.params.iter().find(|p| p.named_only.is_some()) {
-            let (shown, name) = (self.text(sc.file, span), &param.name.name);
-            self.push(
-                sc.file,
-                Diagnostic::error(
-                    span,
-                    format!("proc \"{shown}\" is not a value: its parameter ~{name} is named-only"),
-                )
-                .hint(format!(
-                    "a proc value takes its arguments in order: drop the ~ from {name}, or call it: {shown}(…)"
-                )),
-            );
+        if self.named_only(sc, proc, span) || self.sig_building.contains(&key(decl)) {
             return Type::Unknown;
         }
-        if self.sig_building.contains(&key(decl)) {
-            return Type::Unknown;
+        let sig = self.proc_type(decl);
+        if !self.proc_values.iter().any(|(k, _)| *k == key(decl)) {
+            self.proc_values.push((key(decl), Arc::clone(&sig)));
         }
+        Type::Proc(sig)
+    }
+
+    /// Reports proc `proc`, read at `span` as a value or a slot's code, when a `~`
+    /// parameter makes it no value (§8.1): whether it did.
+    fn named_only(&mut self, sc: &Scope<'a>, proc: &Proc, span: Span) -> bool {
+        let Some(param) = proc.params.iter().find(|p| p.named_only.is_some()) else {
+            return false;
+        };
+        let (shown, name) = (self.text(sc.file, span), &param.name.name);
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                span,
+                format!("proc \"{shown}\" is not a value: its parameter ~{name} is named-only"),
+            )
+            .hint(format!(
+                "a proc value takes its arguments in order: drop the ~ from {name}, or call it: {shown}(…)"
+            )),
+        );
+        true
+    }
+
+    /// Proc `decl`'s type (§2.7): its parameters' types in order, and its returns.
+    fn proc_type(&mut self, decl: &'a ast::Decl) -> Arc<ProcSig> {
         let built = self.proc_sig(decl);
-        let sig = Arc::new(ProcSig {
+        Arc::new(ProcSig {
             params: built
                 .params
                 .iter()
                 .map(|p| (p.name.clone(), p.ty.ty()))
                 .collect(),
             rets: built.rets.clone(),
-        });
-        if !self.proc_values.iter().any(|(k, _)| *k == key(decl)) {
-            self.proc_values.push((key(decl), Arc::clone(&sig)));
-        }
-        Type::Proc(sig)
+        })
     }
 
     /// The type of instance `instance`, declared as `decl`: its schema's, read in its
@@ -6034,7 +6045,8 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// §12.6: a proc taking an `afkd.Run`, called at `callee` in runless slot `slot`.
+    /// §12.6: a proc taking an `afkd.Run`, called at `callee` in runless slot `slot`, or
+    /// named there as its code.
     fn run_outside_a_run(&mut self, sc: &Scope<'a>, callee: &'a Expr, slot: usize) {
         let shown = self.text(sc.file, callee.span);
         let key = &self.slots[slot].key;
@@ -7177,16 +7189,15 @@ fn instance_setting(decl: &ast::Decl, index: usize) -> Option<&ast::Setting> {
     }
 }
 
-/// The index, in instance `decl`'s body, of the slot `slot` it writes, if it writes one.
+/// The index, in instance `decl`'s body, of the slot `slot` it writes, in place or as a
+/// proc's name, if it writes one.
 fn written_slot(decl: &ast::Decl, slot: &str) -> Option<usize> {
     let DeclValue::Instance(instance) = &decl.value else {
         return None;
     };
-    instance
-        .body
-        .settings
-        .iter()
-        .position(|s| s.key.name == slot && matches!(s.value, SettingValue::Slot(_)))
+    instance.body.settings.iter().position(|s| {
+        s.key.name == slot && matches!(s.value, SettingValue::Slot(_) | SettingValue::Expr(_))
+    })
 }
 
 /// The hint under `expected {expected}, found {found}` for the value written `shown` at

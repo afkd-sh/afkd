@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::{
     and_list, key, param_local, terminates, Checker, Code, FieldKind, Local, Node, Owner, PerClaim,
-    SchemaFieldOf, Scope, Site, Slot, Why, Words, VALUE,
+    SchemaFieldOf, Scope, Site, Slot, To, Why, Words, VALUE,
 };
 use crate::ast::{
     self, kind_spelled, kind_written, AgentCallee, Block, Body, DefKind, Definition, Expr,
@@ -32,8 +32,8 @@ use crate::settings::{SettingsEntry, SettingsTree};
 use crate::suggest::nearest;
 use crate::triggers::{self, WEEKDAY_TOKENS};
 use crate::types::{
-    article, kind_text, show_types, AgentKind, EnumType, OtherKind, ParamTy, Presence, SigParam,
-    Signature, Type, EFFORT,
+    article, kind_text, show_types, AgentKind, EnumType, OtherKind, ParamTy, Presence, ProcSig,
+    SigParam, Signature, Type, EFFORT,
 };
 
 /// How the error for an agent in the retired form, `agent(kind) { … }`, opens, which
@@ -164,24 +164,60 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         if let Some(instance) = self.instance {
             return self.called(instance, key, sig, written, block);
         }
-        let slot = self.service.map(|service| {
-            self.checker.slots.push(Slot {
-                service: service.decl,
-                file: self.sc.file,
-                key: key.name.clone(),
-                kind: kind_text(service.kind),
-                claims: service.claims,
-            });
-            self.checker.slots.len() - 1
-        });
         let kind = self.service.map(|s| kind_text(s.kind));
-        let code = Code::Slot {
-            service: self.service.map(|s| s.decl),
-            slot,
-            runless: matches!(sig.timing, Timing::Base | Timing::PreRun),
-            no_parens: written.is_none(),
-        };
+        let code = self.slot_code(key, sig, written.is_none());
         self.walk_slot(key, sig, written, kind.as_deref(), code, block);
+    }
+
+    fn named(&mut self, key: &Key, sig: &SlotSig, expr: &'a Expr) -> bool {
+        let Some((decl, proc)) = self.proc_named(expr) else {
+            return false;
+        };
+        if self.checker.named_only(self.sc, proc, expr.span) {
+            return true;
+        }
+        let (code, kind) = match self.instance {
+            Some(instance) => {
+                let Some(index) = setting_index(
+                    instance,
+                    |value| matches!(value, SettingValue::Expr(named) if std::ptr::eq(named, expr)),
+                ) else {
+                    return true;
+                };
+                let code = Code::Called {
+                    instance,
+                    slot: index,
+                    rets: sig.rets.clone(),
+                };
+                (code, None)
+            }
+            None => (
+                self.slot_code(key, sig, false),
+                self.service.map(|s| kind_text(s.kind)),
+            ),
+        };
+        let file = self.sc.file;
+        self.checker.in_code(self.sc, Site::Code, code, |this, sc| {
+            this.called(sc, expr.span, To::Node(Node::Proc(super::key(decl))));
+            if let Code::Slot {
+                slot: Some(slot),
+                runless: true,
+                ..
+            } = sc.code
+            {
+                let built = this.proc_sig(decl);
+                if built
+                    .params
+                    .iter()
+                    .any(|p| matches!(p.ty, ParamTy::Is(Type::Run)))
+                {
+                    this.run_outside_a_run(sc, expr, slot);
+                    return;
+                }
+            }
+            this.named_slot(file, key, sig, kind.as_deref(), decl, expr);
+        });
+        true
     }
 
     fn untyped(&mut self, value: &'a SettingValue) {
@@ -203,6 +239,59 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
 }
 
 impl<'a> CheckerCx<'_, 'a> {
+    /// The code of slot `key` of the service the body belongs to, if any, recorded among
+    /// [`Checker::slots`], written without its parentheses when `no_parens`.
+    fn slot_code(&mut self, key: &Key, sig: &SlotSig, no_parens: bool) -> Code<'a> {
+        let slot = self.service.map(|service| {
+            self.checker.slots.push(Slot {
+                service: service.decl,
+                file: self.sc.file,
+                key: key.name.clone(),
+                kind: kind_text(service.kind),
+                claims: service.claims,
+            });
+            self.checker.slots.len() - 1
+        });
+        Code::Slot {
+            service: self.service.map(|s| s.decl),
+            slot,
+            runless: matches!(sig.timing, Timing::Base | Timing::PreRun),
+            no_parens,
+        }
+    }
+
+    /// The top-level proc `expr` names, its package's own or an imported one: `build`,
+    /// `deploy.build`.
+    fn proc_named(&self, expr: &Expr) -> Option<(&'a ast::Decl, &'a ast::Proc)> {
+        let (root, members) = flatten(expr);
+        let ExprKind::Name(name) = &root.kind else {
+            return None;
+        };
+        if name == "_" || self.sc.local(name).is_some() {
+            return None;
+        }
+        let decl = match (
+            self.checker.lookup(self.sc.file, name, root.span)?,
+            members.as_slice(),
+        ) {
+            (Target::Decl { decl, .. }, []) => decl,
+            (Target::Package(pkg), [(member, _)]) => {
+                self.checker
+                    .resolved
+                    .packages
+                    .get(pkg)?
+                    .names
+                    .get(&member_key(member))?
+                    .decl
+            }
+            _ => return None,
+        };
+        match &decl.value {
+            ast::DeclValue::Proc(proc) => Some((decl, proc)),
+            _ => None,
+        }
+    }
+
     /// Slot `key`'s statements `block`, of a service of trigger `kind` or an instance,
     /// walked as `code` with the parameters `written` names, or none when it is missing
     /// its parentheses, which is reported.
@@ -240,18 +329,11 @@ impl<'a> CheckerCx<'_, 'a> {
         written: Option<&'a ast::Slot>,
         block: &'a Block,
     ) {
-        let ast::DeclValue::Instance(decl) = &instance.value else {
-            return;
-        };
-        let index = decl
-            .body
-            .settings
-            .iter()
-            .position(|setting| match &setting.value {
-                SettingValue::Slot(slot) => std::ptr::eq(&raw const slot.body, block),
-                SettingValue::Block(body) => std::ptr::eq(body, block),
-                _ => false,
-            });
+        let index = setting_index(instance, |value| match value {
+            SettingValue::Slot(slot) => std::ptr::eq(&raw const slot.body, block),
+            SettingValue::Block(body) => std::ptr::eq(body, block),
+            _ => false,
+        });
         let Some(index) = index else {
             return;
         };
@@ -282,6 +364,18 @@ impl<'a> CheckerCx<'_, 'a> {
             );
         }
     }
+}
+
+/// The index, in instance `decl`'s body, of the setting whose value `holds`.
+fn setting_index(decl: &ast::Decl, holds: impl Fn(&SettingValue) -> bool) -> Option<usize> {
+    let ast::DeclValue::Instance(instance) = &decl.value else {
+        return None;
+    };
+    instance
+        .body
+        .settings
+        .iter()
+        .position(|setting| holds(&setting.value))
 }
 
 /// `setting`'s value, when it is an expression.
@@ -1682,6 +1776,47 @@ impl<'a> Checker<'a> {
             self.push(file, diag.hint(format!("write {}", sig.head(name))));
         }
         locals
+    }
+
+    /// Proc `decl`, named at `expr` of `file` as the code of slot `key`, against `sig`, the
+    /// signature trigger kind `kind` or an instance's schema gives the slot (§12.6, §5.11):
+    /// its type must be the slot's, the same parameter types in order and the same
+    /// returns, the names free.
+    pub(super) fn named_slot(
+        &mut self,
+        file: FileId,
+        key: &Key,
+        sig: &SlotSig,
+        kind: Option<&str>,
+        decl: &'a ast::Decl,
+        expr: &Expr,
+    ) {
+        let want = ProcSig {
+            params: sig
+                .params
+                .iter()
+                .map(|p| (p.name.clone(), p.ty.clone()))
+                .collect(),
+            rets: sig.rets.clone(),
+        };
+        let found = self.proc_type(decl);
+        if want.same(&found) {
+            return;
+        }
+        let name = key.name.as_str();
+        let under = kind.map_or_else(String::new, |kind| format!(" under service({kind})"));
+        let site = &self.sites[&super::key(decl)];
+        let note = format!(
+            "{} is declared here {}",
+            self.text(file, expr.span),
+            self.at(site.file, decl.name.span)
+        );
+        self.push(
+            file,
+            Diagnostic::error(expr.span, format!("{name}{under} is {want}, found {found}"))
+                .note(note)
+                .hint(format!("write {}", sig.head(name))),
+        );
     }
 
     /// `expr`'s value, when known at load: literals, negated literals, interpolated

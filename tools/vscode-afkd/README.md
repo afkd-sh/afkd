@@ -15,7 +15,8 @@ the kind in `service(kind)`
 literal), `$` command lines and their `\` continuations as shell (command words, flags,
 quotes, `$VAR`s, operators and `# comment`s, with `#{...}` still afkd's), the operators `::`
 `:=` `??` `->` `=>` `..<`, plugin imports `"@scope/name"`, and an import's `as`. Setting keys and slot names are not painted: a
-key is a bare lower-case word like any call or local.
+key is a bare lower-case word like any call or local, and so is a proc a slot names, as in
+`on_run build`.
 
 ## Files
 

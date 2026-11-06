@@ -256,6 +256,26 @@ fn proc_paints_as_structure_in_every_type_position() {
 }
 
 #[test]
+fn a_slot_naming_a_proc_paints_both_words_plain() {
+    // A slot's key is a setting key and the proc it names is a name, as in a call: both
+    // are the ink, an imported proc's package too, while a slot written in place still
+    // opens on `proc`.
+    let src = "ship :: service(manual) {\n  work_dir \"/srv/app — 日本\"\n  on_run   build\n  on_stop  deploy.tidy\n  on_start proc() {\n    $ echo ✓\n  }\n}\n";
+    for (needle, nth) in [
+        ("on_run", 0),
+        ("build", 0),
+        ("on_stop", 0),
+        ("deploy", 0),
+        ("tidy", 0),
+        ("on_start", 0),
+    ] {
+        assert_eq!(role_of(src, needle, nth), Role::Plain, "{needle:?} #{nth}");
+    }
+    assert_eq!(role_of(src, "proc", 0), Role::Structure);
+    assert_tiles(src);
+}
+
+#[test]
 fn afkd_is_a_namespace_only_before_a_dot() {
     // `afkd` paints as the runtime's package only when a `.` follows it, and `core`, its
     // retired name, is a word like any other.

@@ -1,0 +1,34 @@
+// case: run
+// spec: 12.6, 5.11
+// A slot written as a proc's name runs that proc as its code, and the proc's return
+// ends the slot. An instance's slot written as a proc's name calls that proc.
+import "afkd"; import "service:manual"
+
+site :: service(manual) {
+  on_run build
+}
+
+/// Builds, on the host the staging target picks.
+build :: proc(r: afkd.Run) {
+  $ echo "building — ビルド"
+  host := staging.pick([ "a.example", "b.example" ])
+  $ echo #{host}
+  if host != "" {
+    return
+  }
+  $ echo never
+}
+
+Target :: schema {
+  host: string,
+  pick: proc(xs: list[string]) -> string,
+}
+
+staging :: Target {
+  host "staging.example.com"
+  pick first
+}
+
+first :: proc(hosts: list[string]) -> string {
+  hosts[0]
+}

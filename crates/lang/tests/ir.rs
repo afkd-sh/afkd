@@ -1190,6 +1190,89 @@ w :: service(fswatch) {
 }
 
 #[test]
+fn a_slot_naming_a_proc_holds_the_procs_code() {
+    let program = ir_of(
+        r#"import "afkd"; import "service:manual"
+
+ship :: service(manual) {
+  work_dir "/srv/アプリ"
+  on_start warm
+  on_run   build
+  on_stop  proc() {
+    t := staging
+    $ echo #{t.host}
+  }
+}
+
+/// Builds the release, declared after the service that names it.
+build :: proc(r: afkd.Run) {
+  for step in [ "build", "test — 試験" ] {
+    $ cargo #{step} --offline #{r.id}
+  }
+}
+
+warm :: proc() {
+  $ echo "予熱 ✓"
+}
+
+Target :: schema {
+  host: string,
+  pick: proc(xs: list[string]) -> string,
+}
+
+staging :: Target {
+  host "staging.example.com"
+  pick first_host
+}
+
+first_host :: proc(hosts: list[string]) -> string {
+  hosts[0]
+}
+"#,
+        &[],
+    );
+    let ship = service(&program, "ship");
+    let proc_code = |identity: &str| {
+        let found = program.procs.iter().find(|p| p.origin.identity == identity);
+        &found.unwrap_or_else(|| panic!("no proc {identity}")).code
+    };
+    let Some(SettingValue::Code(on_run)) = ship.get("on_run") else {
+        panic!("on_run is a code slot: {ship:?}");
+    };
+    let build = proc_code("build");
+    // The proc's parameters are the slot's, passed by the kind; its body is the slot's.
+    assert_eq!(on_run.slot_params, [Some("r".to_owned())]);
+    assert_eq!(on_run.params, Vec::<Param>::new());
+    assert!(on_run.passed_run);
+    assert_eq!(on_run.body, build.body);
+    assert_eq!((&on_run.file, on_run.line), (&build.file, build.line));
+    assert_eq!(on_run.body.stmts.len(), 1, "{on_run:?}");
+    let Some(SettingValue::Code(on_start)) = ship.get("on_start") else {
+        panic!("on_start is a code slot: {ship:?}");
+    };
+    assert_eq!(on_start.slot_params, Vec::<Option<String>>::new());
+    assert!(!on_start.passed_run);
+    assert_eq!(on_start.body, proc_code("warm").body);
+    // An instance's slot written as a proc's name is that proc.
+    let stop = slot(ship, "on_stop");
+    let StmtKind::Let {
+        value: Expr::Value(Value::Instance(staging)),
+        ..
+    } = &stop[0].kind
+    else {
+        panic!("a copy of the instance: {stop:?}");
+    };
+    assert_eq!(
+        staging.slots.get("pick").map(String::as_str),
+        Some("first_host")
+    );
+    assert!(!program
+        .procs
+        .iter()
+        .any(|p| p.origin.identity == "staging::pick"));
+}
+
+#[test]
 fn a_program_with_an_error_builds_nothing() {
     let errors = errors_of(
         r#"

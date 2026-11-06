@@ -101,8 +101,8 @@ their own: the steps they run take their place in the tree.
 A **proc** is a named, typed piece of code, called like a function —
 `lint_and_test()` — so several services can share one procedure. A service's own
 `on_start`, `on_run` and `on_stop` slots are procs too, written in place as the
-setting's value, `on_run proc(run: afkd.Run) { … }`, and run once when it starts,
-once per run, and once when it stops.
+setting's value, `on_run proc(run: afkd.Run) { … }`, or named, `on_run build`, and run
+once when it starts, once per run, and once when it stops.
 
 Steps nest, and a run is therefore a tree rather than a list. That is exactly what
 `afkd trace` prints — here for an `on_run` of a `$` line, a `parallel` of two `$`

@@ -2756,6 +2756,54 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
 }
 
 #[test]
+fn a_slot_naming_a_proc_runs_it_in_the_services_sandbox_and_work_dir() {
+    // lang-v2 §12.6: `on_run build` runs `build` as the slot's code, built and confined
+    // as the daemon builds a service's body, in the service's work_dir; its `return`
+    // ends the slot.
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        r#"import "afkd"; import "service:manual"
+
+jail :: sandbox {
+  network    off
+  read_write [ "/srv/app — 日本" ]
+}
+
+site :: service(manual) {
+  work_dir "/srv/app — 日本"
+  sandbox  jail
+  on_run   build
+}
+
+/// Builds the release, then stops before the line it never reaches.
+build :: proc(r: afkd.Run) {
+  $ echo #{r.id} 'ビルド ✓'
+  sh("pwd")
+  if r.id != "" {
+    return
+  }
+  $ echo never
+}
+"#,
+    )]);
+    let site = h.service("site");
+    assert_eq!(site.root, PathBuf::from("/srv/app — 日本"));
+    let body = Harness::slot(site.on_trigger.as_ref()).confined(site.sandbox.as_deref());
+    let mut ctx = h.ctx();
+    ctx.working_dir.clone_from(&site.root);
+    assert_eq!(h.run_body(&h.commands, &body, &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'run1' 'ビルド ✓'"]);
+    let dirs: Vec<PathBuf> = h
+        .commands
+        .shells()
+        .into_iter()
+        .map(|call| call.working_dir)
+        .collect();
+    assert_eq!(dirs, [PathBuf::from("/srv/app — 日本")]);
+    assert_eq!(h.commands.sandbox_stacks(), [vec![h.policy("jail")]]);
+}
+
+#[test]
 fn changes_reach_an_fswatch_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",

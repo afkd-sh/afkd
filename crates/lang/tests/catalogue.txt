@@ -2018,6 +2018,12 @@ daemon.afkd:3:10: error: on_run is a code slot
   on_run "make"
          ^^^^^^
   hint: write on_run proc(run: afkd.Run) { statements }
+== settings/named_proc_of_another_type ==
+daemon.afkd:8:10: error: on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool)
+  on_run build
+         ^^^^^
+  note: build is declared here (daemon.afkd:3)
+  hint: write on_run proc(run: afkd.Run)
 == settings/parameters_on_a_value ==
 daemon.afkd:3:7: error: "env" is not a code slot: only a slot takes a proc
   env proc(run) {

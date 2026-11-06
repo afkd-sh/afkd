@@ -1,0 +1,18 @@
+import "afkd"; import "@test/kanban"
+
+/// Publishes what changed.
+publish :: proc(r: afkd.Run, changed: list[string]) {
+  for path in changed {
+    $ echo "#{r.id} published #{path} — 公開"
+  }
+}
+
+/// Moves a claimed card into progress.
+claim :: proc(c: kanban.Card) {
+  _ = kanban.move_to(c, "進行中 🚧", at=.top)
+}
+
+/// Reports a run's outcome on its card.
+report :: proc(r: afkd.Run, c: kanban.Card, o: afkd.Outcome) {
+  _ = kanban.comment(c, "#{r.id} done ✓")
+}

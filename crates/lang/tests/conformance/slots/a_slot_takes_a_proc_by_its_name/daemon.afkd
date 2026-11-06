@@ -1,0 +1,60 @@
+// case: check
+// spec: 12.6, 5.11, 8.2
+// A slot takes the name of a proc of its type, its package's own or an imported one,
+// beside a proc written in place: a service's on_start, on_run and on_stop, a plugin
+// kind's hooks, and a schema instance's slot. The parameters' names are free.
+import "afkd"; import "service:manual"; import "service:fswatch"
+import "@test/kanban"; import "deploy"
+
+/// Builds the release and runs the tests.
+build :: proc(run: afkd.Run) {
+  $ cargo build --release
+  $ cargo test --offline
+}
+
+/// Warms the cache before the service starts, and after a slot is done.
+warm :: proc() {
+  $ echo "warming — 予熱 ✓"
+}
+
+first_host :: proc(hosts: list[string]) -> string {
+  hosts[0]
+}
+
+ship :: service(manual) {
+  work_dir "/srv/app"
+  on_start warm
+  on_run   build
+}
+
+ship_staging :: service(manual) {
+  work_dir "/srv/app-staging"
+  on_run   build
+  on_stop  warm
+}
+
+rebuild :: service(fswatch) {
+  paths [ "src/" ]
+  on_run deploy.publish
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_claim deploy.claim
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ echo "#{run.id} 日本語 ✓"
+  }
+  on_done deploy.report
+}
+
+Target :: schema {
+  host:    string,
+  pick:    proc(xs: list[string]) -> string,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host    "staging.example.com"
+  pick    first_host
+  on_done warm
+}

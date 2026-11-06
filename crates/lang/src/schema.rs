@@ -766,6 +766,9 @@ pub(crate) trait SettingsCx<'a> {
     /// Walks code slot `key`'s statements, with the parameters slot `written` declares,
     /// or with every one `sig` passes when the slot was written without its parentheses.
     fn code(&mut self, key: &Key, sig: &SlotSig, written: Option<&'a ast::Slot>, block: &'a Block);
+    /// Whether `expr`, the value of code slot `key`, names a proc, which is then the slot's
+    /// code: whatever is wrong with that proc there is reported.
+    fn named(&mut self, key: &Key, sig: &SlotSig, expr: &'a Expr) -> bool;
     /// Types a value whose key is unknown or misshapen, for its own consistency only.
     fn untyped(&mut self, value: &'a SettingValue);
     /// `(path:line)` for `span`.
@@ -890,6 +893,7 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
             );
             cx.code(key, sig, None, block);
         }
+        (ValueType::Slot(sig), SettingValue::Expr(expr)) if cx.named(key, sig, expr) => {}
         (ValueType::Slot(sig), value) => {
             cx.push(
                 Diagnostic::error(value.span(), format!("{name} is a code slot"))
@@ -2053,6 +2057,11 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
         _block: &'a Block,
     ) {
         // The parser rejects code in a settings file, and no file schema has a slot.
+    }
+
+    fn named(&mut self, _key: &Key, _sig: &SlotSig, _expr: &'a Expr) -> bool {
+        // No file schema has a slot.
+        false
     }
 
     fn untyped(&mut self, value: &'a SettingValue) {

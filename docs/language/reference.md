@@ -2175,7 +2175,7 @@ BLOG_DIR :: SITES["blog"]["dir"]
 body       = '{' { setting } '}'
 setting    = identifier ( expr [ '~' expr ]               (a value, or a jitter range, §1.7)
                         | expr ',' expr { ',' expr }      (a list without brackets)
-                        | slot )                          (§10.3)
+                        | slot )                          (§10.3; a slot also takes a proc's name, an expr)
 slot       = 'proc' '(' [ slot_param { ',' slot_param } [ ',' ] ] ')' block
 slot_param = name ':' type
 ```
@@ -2194,7 +2194,7 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
   - Brackets stay legal, and `afkd fmt` drops them, writing one item per line under the first when the list does not fit on one.
   - Only a setting drops them. In code and in a constant, a list literal keeps its brackets.
 - **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, a bare word included.
-- **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run: afkd.Run) { … }` (§10.3).
+- **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run: afkd.Run) { … }`. Or it takes the name of a proc of its type: `on_run build` (§10.3).
 - **Each key once.** An unknown key, and a key written twice, are errors. A required key left out is an error at the definition's name.
 - `afkd fmt` lines up the values of consecutive one-line settings, and sets each slot apart with a blank line.
 
@@ -2306,6 +2306,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 - The body follows every rule of §5.3. A field of a config's enum takes its member bare, `stage stable`, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one.
 - A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
 - A slot is written as a service's slot is (§10.3), with the schema's whole signature: `on_done proc() { … }`, `pick proc(hosts: list[string]) { … }`. Every parameter is written in order with the schema's type, the names are free, and `_` skips one. The return type is the schema's and is not written again.
+- Or a slot names a proc of the slot's whole type, its return type included: `pick first_host`, with `first_host :: proc(hosts: list[string]) -> string`. The parameter names are free, as in §10.3.
 - A slot that returns nothing may be left out, and calling it then does nothing. A slot that returns a value must be written, and returns one on every path.
 
 **Using one.**
@@ -2316,6 +2317,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 - A schema's value is never compared with `==` or `!=`, looked for with `contains` or interpolated: interpolate a field. A slot is called, never read as a value.
 - Schemas and instances are exported across packages: `deploy.Target`, `deploy.staging`, `deploy.staging.on_done()`.
 - A written slot runs as a proc named `<instance>::<slot>`, such as `staging::on_done`, which is the node a run's tree shows. It is a node of the call graph, so recursion through it is an error (§6.3). A call through a value of the schema's type, `t.on_done()`, reaches the slot of that name in every instance.
+- A slot that names a proc runs as that proc, under the proc's own name, so a run's tree shows `first_host`. The slot still has its node in the call graph, with an edge to the proc, so `on_done ship` where `ship` calls `staging.on_done()` is recursion too.
 - An instance runs nothing by itself: it has no trigger and no lifecycle, and only code calls its slots.
 
 ```afkd
@@ -2380,8 +2382,9 @@ deploy :: service(manual) {
 - `missing required setting "<field>" for instance of <Schema>`, at the instance's name. Hint: `add host "…"`, or for a slot that returns a value `add pick proc(xs: list[string]) { … }`.
 - `unknown setting "<key>" for instance of <Schema>`. Hint: `did you mean "retries"?`.
 - `pick is missing parameter "xs"`, `parameter "xs" of pick is list[string], not map[string]` and `too many parameters: on_done takes none`, for a slot written with another signature. Hint: `write pick proc(xs: list[string])`, or `write on_done proc()`.
+- `pick is proc(xs: list[string]) -> string, found proc(hosts: list[string]) -> int`, for a proc of another type named in a slot, with the note `first_len is declared here (daemon.afkd:22)`. Hint: `write pick proc(xs: list[string])`.
 - `slot "<slot>" needs proc and its parameters`. Hint: `write pick proc(xs: list[string]) { … }`.
-- `<slot> is a code slot`, for a value where a slot goes. Hint: `write on_done proc() { statements }`.
+- `<slot> is a code slot`, for a value that is not a proc's name where a slot goes. Hint: `write on_done proc() { statements }`.
 - `slot "<slot>" of "<instance>" can reach its end without returning <type>`. Hint: `end every path with return or fail(…)`.
 - `slot "<slot>" declares no return type, so return takes no value`. Hint: `declare it in the schema's slot type, as in name: proc() -> T`.
 - `"Repo" is a struct, not a schema`. Hint: `a struct's value is a literal: NAME :: Repo{ … }`. For an enum it is `"Stage" is an enum, not a schema`, hint `an enum's value is a member: NAME :: Stage.canary`, and for another type `"afkd.Run" is not a schema`, hint `an instance fills in a schema, declared with Name :: schema { field: type, … }`.
@@ -2559,7 +2562,7 @@ nightly :: proc() {
 
 - `name(args)` calls a proc of the same package, `pkg.name(args)` one of another package. Arguments bind as §3.7 says.
 - A call is an expression wherever its value fits: `if !retry("cargo test") { … }`. A proc that returns nothing is called as a statement only, and a proc that returns several values only on the right of a destructuring (§3.7).
-- **No recursion.** A proc never calls itself, directly or through other procs: the call graph is acyclic, which keeps every run bounded. The graph has an edge for each named call, for each call through a schema instance's slot (§5.5), and for each call through a proc value to every proc of its type used as a value (§6.4).
+- **No recursion.** A proc never calls itself, directly or through other procs: the call graph is acyclic, which keeps every run bounded. The graph has an edge for each named call, for each slot that names a proc (§10.3), for each call through a schema instance's slot (§5.5), and for each call through a proc value to every proc of its type used as a value (§6.4).
 - **Failure.** A proc whose body fails fails its caller, and the run: the caller cannot catch it (§4.13). A failed value it returns, such as an `afkd.Process_Result`, is the caller's to read.
 
 <!-- validate: decl -->
@@ -3401,19 +3404,20 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 
 ### 10.3 Slots
 
-A slot is a setting whose value is a proc: `proc`, a parameter list and a block, written after the slot's key as `on_run proc(run: afkd.Run) { … }`. A service's slots have two owners:
+A slot is a setting whose value is a proc: `proc`, a parameter list and a block, written after the slot's key as `on_run proc(run: afkd.Run) { … }`, or the name of a proc, `on_run build`. A service's slots have two owners:
 
 - **The base service** owns `on_start proc()` and `on_stop proc()`, the same in every service. They are passed nothing, since they are not part of any run.
 - **The trigger kind** owns everything about runs: which run slots it has, `on_run` always and a plugin's hooks, and what each is passed (§11.1, §11.9).
 
 The rules:
 
-- **A proc always.** Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run: afkd.Run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
+- **A proc always.** Every slot is a setting whose value is a proc. One written in place is `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run: afkd.Run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
 - **The whole signature.** A slot names every parameter its kind passes, in the kind's order, each with exactly the kind's type. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is an error whose hint writes the whole signature.
+- **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must be the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's sandbox, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A proc with a `~` parameter is a value of no proc type (§6.4), so no slot names it.
 - **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, an `afkd.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
-- **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes an `afkd.Run` from them is an error.
+- **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes an `afkd.Run` from them, or naming one as their code, is an error.
 - **Commands see the run too.** Every command a run slot starts has `$AFKD_SCRATCH_DIR` in its environment, and every sandbox binds that directory (§8.1).
-- **Nothing calls a slot.** A slot returns no value, and `return` ends it early (§4.8). Nothing calls a slot, and its value is written in place: a named proc is not assigned to one.
+- **Nothing calls a slot.** A slot returns no value, and `return` ends it early (§4.8). Nothing calls a slot.
 
 <!-- validate: steps -->
 ```afkd
@@ -3421,6 +3425,29 @@ report := "#{run.scratch_dir}/report — 報告.md"
 err := fs.write_file(report, "run #{run.id}\n")
 if err != nil { fail(err.message) }
 $ ./summarise.sh "$AFKD_SCRATCH_DIR"
+```
+
+Two services that run the same steps name one proc:
+
+```afkd
+import "afkd"
+import "service:manual"
+
+/// Builds the release and runs the tests.
+build :: proc(run: afkd.Run) {
+  $ cargo build --release
+  $ cargo test --offline
+}
+
+ship :: service(manual) {
+  work_dir "/srv/app"
+  on_run   build
+}
+
+ship_staging :: service(manual) {
+  work_dir "/srv/app-staging"
+  on_run   build
+}
 ```
 
 An `fswatch` service's `on_run` written with the wrong type:
@@ -3437,13 +3464,15 @@ daemon.afkd:7:39: error: parameter "changes" of on_run is list[string] under ser
 - `slot "<slot>" needs proc before its parameters`, for `on_run(run: afkd.Run) { … }`. Hint: `write on_run proc(run: afkd.Run) { … }`, the parameters as written.
 - `slot "<slot>" needs parentheses after proc`, for `on_start proc { … }`. Hint: `write its parameters after proc, as in on_start proc(…) { … }`.
 - `slot "<slot>" needs proc and its parameters`, for a bare block, `on_run { … }`. Hint: `write on_run proc(run: afkd.Run) { … }`, or `write on_start proc() { … }`.
-- `<slot> is a code slot`, for a value where a slot goes. Hint: `write on_run proc(run: afkd.Run) { statements }`.
+- `<slot> is a code slot`, for a value that is not a proc's name where a slot goes, such as a string. Hint: `write on_run proc(run: afkd.Run) { statements }`.
+- `<slot> under service(<kind>) is <type>, found <type>`, for a proc of another type named in a slot, as in `on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool)`, with the note `wrong is declared here (daemon.afkd:10)`. Hint: `write on_run proc(run: afkd.Run)`, the whole signature.
+- `proc "<name>" is not a value: its parameter ~<param> is named-only`, for a proc with a `~` parameter named in a slot (§6.4). Hint: `a proc value takes its arguments in order: drop the ~ from via, or call it: notify(…)`.
 - `parameter "<name>" of <slot> is <type> under service(<kind>), not <type>`. Hint: `write on_run proc(run: afkd.Run)`, the whole signature.
 - `parameter "<name>" of <slot> under service(<kind>) has no type`. Hint: the whole signature.
 - `<slot> under service(<kind>) is missing parameter "card"`, or `parameters "card" and "outcome"`. Hint: the whole signature.
 - `too many parameters: on_run under service(manual) gives (run: afkd.Run)`. Hint: `write on_run proc(run: afkd.Run)`. For a base slot it is `too many parameters: on_start gives none`, with the note `on_start and on_stop are not part of a run`, hint `write on_start proc()`.
 - `on_claim under service(kanban) takes no run: it runs before any run exists`. Hint: `write on_claim proc(card: kanban.Card)`.
-- `proc "<name>" takes an afkd.Run, and on_start has no run`, with the note `on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)`. Hint: `call it from a run slot, such as on_run`.
+- `proc "<name>" takes an afkd.Run, and on_start has no run`, for a proc called or named in `on_start`, with the note `on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)`. Hint: `call it from a run slot, such as on_run`.
 - `unknown name "run"`, in a slot that has no `run` parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run`.
 - `a slot returns no value` (§4.8).
 - `unknown setting "on_tick" for service(interval)`, for a slot the kind does not have (§10.1).

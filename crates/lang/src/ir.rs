@@ -250,7 +250,8 @@ pub enum SettingValue {
 pub struct Code {
     /// The file the code is written in.
     pub file: PathBuf,
-    /// The line of the proc's name, or of the slot's key.
+    /// The line of the proc's name, or of the slot's key; of the proc's name for a slot
+    /// written as one (§12.6).
     pub line: usize,
     /// A proc's parameters, in order; a code slot has none.
     pub params: Vec<Param>,

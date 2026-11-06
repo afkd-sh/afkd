@@ -988,9 +988,11 @@ nightly :: service(daily) {
 
 `fs.write_file(path, text)` writes a file, here the test output into the run's directory, from `import "std:fs"`. It returns `nil`, or an error that says why it could not write, which chapter 10 covers too.
 
+A slot can name a proc of its type in place of `proc(…) { … }`. With `check :: proc(run: afkd.Run) { … }` holding `nightly`'s steps, `on_run check` runs them as `nightly`'s own code, in its `work_dir`, and a second service can name the same proc.
+
 A named proc is also a value, which can be passed to another proc or kept in a struct's field. The reference covers procs as values.
 
-Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](reference.md#143-fs), [procs as values](reference.md#64-procs-as-values).
+Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](reference.md#143-fs), [slots](reference.md#103-slots), [procs as values](reference.md#64-procs-as-values).
 
 ### 5.5 The whole config
 

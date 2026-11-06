@@ -2241,6 +2241,11 @@ fn cases() -> Vec<Case> {
             "import \"service:manual\"\nsite :: service(manual) {\n  on_run \"make\"\n}\n",
         ),
         main_case(
+            "settings/named_proc_of_another_type",
+            "is proc(run: afkd.Run), found",
+            "import \"afkd\"; import \"service:manual\"\n\nbuild :: proc(run: afkd.Run, dry: bool) {\n  $ make #{dry}\n}\n\nsite :: service(manual) {\n  on_run build\n}\n",
+        ),
+        main_case(
             "settings/parameters_on_a_value",
             "is not a code slot",
             "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  env proc(run) {\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
@@ -2767,7 +2772,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 370;
+const SITES: usize = 371;
 
 #[test]
 fn the_catalogue_covers_every_site() {

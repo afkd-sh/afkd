@@ -316,6 +316,49 @@ heavy :: queue {
 }
 
 #[test]
+fn a_slot_naming_a_proc_stays_on_one_line_lined_up() {
+    let before = r#"import "afkd"; import "service:manual"; import "deploy"
+
+ship :: service(manual) {
+  work_dir "/srv/app"
+  on_run build
+}
+
+site :: service(manual) {
+  work_dir "/srv/アプリ — 日本"
+  on_start proc() {
+    $ echo "予熱 ✓"
+  }
+  on_run deploy.build
+  sandbox jail
+  on_stop warm_down
+}
+"#;
+    let after = r#"import "afkd"
+import "service:manual"
+import "deploy"
+
+ship :: service(manual) {
+  work_dir "/srv/app"
+  on_run   build
+}
+
+site :: service(manual) {
+  work_dir "/srv/アプリ — 日本"
+
+  on_start proc() {
+    $ echo "予熱 ✓"
+  }
+
+  on_run  deploy.build
+  sandbox jail
+  on_stop warm_down
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn slots_get_one_blank_line_between_them_and_after_the_settings() {
     let back_to_back = r#"REPO :: "/srv/リポジトリ"
 

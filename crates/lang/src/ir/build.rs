@@ -82,6 +82,7 @@ pub fn build<'p>(
         },
         taken,
         hoisted: Hoisted::default(),
+        named: Vec::new(),
     };
     for (pkg, package) in &program.packages {
         for file in &package.files {
@@ -90,6 +91,7 @@ pub fn build<'p>(
             }
         }
     }
+    builder.named_slots();
     builder.plugin_configs();
     if builder.diags.is_empty() {
         Ok(builder.out)
@@ -127,6 +129,24 @@ struct Builder<'a> {
     taken: HashSet<String>,
     /// The local definitions hoisted where the builder is.
     hoisted: Hoisted,
+    /// Each service slot written as a proc's name, whose code is copied from the proc once
+    /// every proc is built.
+    named: Vec<NamedSlot>,
+}
+
+/// A service's slot written as a proc's name (§12.6): its code is the proc's, which may
+/// be declared later in the file or in a package built after the service's.
+struct NamedSlot {
+    /// The service's identity.
+    service: String,
+    key: String,
+    /// The proc's identity.
+    proc: String,
+    /// Whether the slot's kind passes it the run first.
+    passed_run: bool,
+    /// Where the name is written.
+    file: FileId,
+    span: Span,
 }
 
 /// The hidden identity of each local agent, sandbox and proc in scope (§4.4), by file
@@ -633,11 +653,95 @@ impl<'a> Builder<'a> {
             );
             return None;
         };
+        let value = match (&key.ty, &setting.value) {
+            (ValueType::Slot(sig), ast::SettingValue::Expr(expr)) => {
+                let passed_run = matches!(sig.timing, Timing::Run | Timing::PostRun);
+                self.named_slot(cx, &setting.key.name, passed_run, expr)
+            }
+            (ty, value) => self.setting_value(cx, ty, value, line),
+        };
         Some(Setting {
             key: setting.key.name.clone(),
-            value: self.setting_value(cx, &key.ty, &setting.value, line),
+            value,
             line,
         })
+    }
+
+    /// Slot `key` of the service `cx` is in, written as the name of a proc `expr`
+    /// (§12.6): recorded for [`named_slots`](Self::named_slots), which fills in the
+    /// code this leaves empty.
+    fn named_slot(
+        &mut self,
+        cx: &mut Cx<'_>,
+        key: &str,
+        passed_run: bool,
+        expr: &ast::Expr,
+    ) -> SettingValue {
+        if let Value::Proc(ProcRef::Named(proc)) = self.fold(cx, expr) {
+            self.named.push(NamedSlot {
+                service: cx.parent.clone(),
+                key: key.to_owned(),
+                proc,
+                passed_run,
+                file: cx.file,
+                span: expr.span,
+            });
+        } else {
+            let text = self.text(cx.file, expr.span);
+            self.fault(cx.file, expr.span, format!("{text} names no proc"));
+        }
+        SettingValue::Code(Code {
+            file: cx.path.to_path_buf(),
+            line: self.line(cx.file, expr.span),
+            params: Vec::new(),
+            slot_params: Vec::new(),
+            passed_run,
+            body: Block::default(),
+        })
+    }
+
+    /// Gives each service slot written as a proc's name that proc's code, run as a slot
+    /// written in place with its body (§12.6): the proc's parameters are the slot's, in
+    /// the order its kind passes them.
+    fn named_slots(&mut self) {
+        for named in std::mem::take(&mut self.named) {
+            let code = self
+                .out
+                .procs
+                .iter()
+                .find(|proc| proc.origin.identity == named.proc)
+                .map(|proc| Code {
+                    file: proc.code.file.clone(),
+                    line: proc.code.line,
+                    params: Vec::new(),
+                    slot_params: proc
+                        .code
+                        .params
+                        .iter()
+                        .map(|param| (param.name != "_").then(|| param.name.clone()))
+                        .collect(),
+                    passed_run: named.passed_run,
+                    body: proc.code.body.clone(),
+                });
+            let entry = self
+                .out
+                .services
+                .iter_mut()
+                .find(|service| service.origin.identity == named.service)
+                .and_then(|service| {
+                    service
+                        .settings
+                        .entries
+                        .iter_mut()
+                        .find(|setting| setting.key == named.key)
+                });
+            if let (Some(code), Some(entry)) = (code, entry) {
+                entry.value = SettingValue::Code(code);
+                continue;
+            }
+            let text = self.text(named.file, named.span);
+            self.fault(named.file, named.span, format!("proc {text} was not built"));
+        }
     }
 
     /// A sandbox's settings (§10.1), a listed `run.scratch_dir` dropped from its binds:

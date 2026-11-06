@@ -87,8 +87,9 @@ pub struct Instance {
     /// Each value field, written or defaulted, a `T?` left out as `nil`, in byte-wise
     /// name order.
     pub fields: Entries,
-    /// Each written slot, by name, to the identity of the proc it is:
-    /// `staging::on_done`. A slot left out is not here: calling it does nothing.
+    /// Each written slot, by name, to the identity of the proc it is: `staging::on_done`,
+    /// or `first_host` for a slot written as that proc's name. A slot left out is not
+    /// here: calling it does nothing.
     pub slots: BTreeMap<String, String>,
 }
 
@@ -1118,11 +1119,12 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Instance `instance` (§5.11), of identity `identity`: each written value field
-    /// evaluated as its type takes it, each written slot the proc
-    /// [`slot_identity`] names, and each field left out its default, `nil` for a `T?`, or
-    /// nothing for a slot. Whatever the settings check reports, an unknown key, a key
-    /// set twice, a value where a slot belongs or the reverse, or a required field left
-    /// out, leaves it with no value, silently.
+    /// evaluated as its type takes it, each slot written in place the proc
+    /// [`slot_identity`] names and each one written as a proc's name that proc, and each
+    /// field left out its default, `nil` for a `T?`, or nothing for a slot. Whatever the
+    /// settings check reports, an unknown key, a key set twice, a value where a slot
+    /// belongs or the reverse, or a required field left out, leaves it with no value,
+    /// silently.
     fn eval_instance(
         &mut self,
         cx: Cx,
@@ -1150,6 +1152,12 @@ impl<'p> Resolver<'p, '_> {
                 (SettingValue::Slot(_), Some(_)) => {
                     slots.insert(key.to_owned(), slot_identity(&identity, key));
                 }
+                (SettingValue::Expr(expr), Some(_)) => match self.named_proc(cx, expr) {
+                    Some(proc) => {
+                        slots.insert(key.to_owned(), proc);
+                    }
+                    None => ok = false,
+                },
                 (SettingValue::Expr(expr), None) => {
                     let value = self
                         .field_shape(pkg, name, index)
@@ -1201,6 +1209,33 @@ impl<'p> Resolver<'p, '_> {
                 slots,
             }))
         })
+    }
+
+    /// The identity of the top-level proc `expr` names, bare or through its package, as
+    /// the slot it is written for is that proc (§5.11): `first_host`, `deploy.pick`.
+    /// `None` for anything else, which the settings check reports.
+    fn named_proc(&mut self, cx: Cx, expr: &'p Expr) -> Option<String> {
+        let (root, members) = flatten(expr);
+        let ExprKind::Name(name) = &root.kind else {
+            return None;
+        };
+        let (pkg, decl) = match (
+            self.lookup_at(cx.file, name, root.span)?,
+            members.as_slice(),
+        ) {
+            (Target::Decl { pkg, decl }, []) => (pkg, decl),
+            (Target::Package(pkg), [(member, _)]) => {
+                (pkg, self.tables[pkg].get(member_key(member).as_str())?.decl)
+            }
+            _ => return None,
+        };
+        if !matches!(decl.value, DeclValue::Proc(_)) {
+            return None;
+        }
+        match self.decl_value(cx, expr.span, pkg, decl)? {
+            Value::Proc(ProcRef::Named(identity)) => Some(identity),
+            _ => None,
+        }
     }
 
     /// `expr`, the value an instance writes for a field of shape `shape`, as a settings

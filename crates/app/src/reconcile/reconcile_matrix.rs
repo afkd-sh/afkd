@@ -320,6 +320,91 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
     }
 }
 
+/// Slots written as a proc's name: two services' `on_run`, another's, and a schema
+/// instance's slot called through the instance.
+const NAMED_SLOT: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
+
+g :: claude.agent(model="opus")
+
+/// Builds the release and asks for a review.
+build :: proc(run: afkd.Run) {
+  $ cargo build --release
+  _ = g("review the build — 日本語 ✓")
+}
+
+other :: proc(run: afkd.Run) {
+  $ echo other
+}
+
+note :: proc() {
+  $ echo "deployed — 配備"
+}
+
+Target :: schema {
+  host:    string,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host    "staging.example.com"
+  on_done note
+}
+
+ship :: service(manual) {
+  work_dir "/srv/app"
+  on_run   build
+}
+
+ship_staging :: service(manual) {
+  work_dir "/srv/app-staging"
+  on_run   build
+}
+
+bystander :: service(manual) {
+  on_run other
+}
+
+deployer :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    staging.on_done()
+  }
+}
+"#;
+
+#[test]
+fn a_v2_edit_to_a_proc_a_slot_names_drifts_every_service_naming_it() {
+    // A slot written as a proc's name holds that proc's code, so an edit to its body, or
+    // to an agent it reaches, drifts every service that names it and no other; a comment
+    // inside it drifts nothing. An instance's slot written as a proc's name is reached
+    // through the instance.
+    let rows: [(&str, &str, &[&str]); 5] = [
+        (
+            "  $ cargo build --release\n",
+            "  $ cargo build --release --locked\n",
+            &["ship", "ship_staging"],
+        ),
+        (
+            "  $ cargo build --release\n",
+            "  // build it first — まず\n  $ cargo build --release\n",
+            &[],
+        ),
+        (
+            "g :: claude.agent(model=\"opus\")",
+            "g :: claude.agent(model=\"haiku\")",
+            &["ship", "ship_staging"],
+        ),
+        ("  $ echo other\n", "  $ echo changed\n", &["bystander"]),
+        (
+            "  $ echo \"deployed — 配備\"\n",
+            "  $ echo \"deployed ✓\"\n",
+            &["deployer"],
+        ),
+    ];
+    for (edit, replacement, expected) in rows {
+        drifts(NAMED_SLOT, edit, replacement, expected);
+    }
+}
+
 #[test]
 fn a_v2_proc_cycle_terminates_and_still_drifts() {
     // The checker refuses every recursive call, through a proc value too, so no loaded
