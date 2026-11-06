@@ -121,7 +121,12 @@ fn decl(decl: &mut Decl) {
             decl.end = Trivia::NONE;
             for member in &mut decl.members {
                 ident(&mut member.name);
+                clear(&mut member.span);
                 member.trivia = Trivia::NONE;
+                for value in &mut member.values {
+                    ty(&mut value.ty);
+                    value.trivia = Trivia::NONE;
+                }
             }
         }
         DeclValue::Schema(decl) => {
@@ -263,7 +268,14 @@ fn match_stmt(stmt: &mut MatchStmt) {
                     ident(name);
                 }
             }
-            PatternKind::Member(name) => ident(name),
+            PatternKind::Member { name, places } => {
+                ident(name);
+                for place in places.iter_mut().flatten() {
+                    clear(&mut place.span);
+                    place.trivia = Trivia::NONE;
+                    place.name.iter_mut().for_each(ident);
+                }
+            }
             PatternKind::Any | PatternKind::Error => {}
         }
         self::stmt(&mut arm.body);

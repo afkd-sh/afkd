@@ -1,0 +1,93 @@
+// case: check
+// spec: 5.2, 6.3, 7.12
+// An enum may mix plain members with members that carry values, each its own types in
+// order: `.member(…)` builds one wherever a `.member` stands, `Enum.member(…)` and
+// `pkg.Enum.member(…)` anywhere, a constant or a default included, and a match reads the
+// values by position, `_` binding nothing. Two values compare, member and values both,
+// and an enum of plain members still interpolates and keys a map.
+import "std:io"
+import "shared"
+
+Ran :: struct { sha: string, took: duration }
+
+/// Where an issue's build stands.
+Build :: enum {
+  queued,
+  /// It builds, on the lane it was given.
+  running(int),
+  /// The gate said no: why, and the exit code.
+  failed(string, int),
+  /// What it would change, one line each.
+  changes(list[string]),
+  done(Ran),
+}
+
+Level :: enum { low, high }
+
+Job :: struct { name: string, state: Build }
+
+LANE :: Build.running(2)
+RED  :: Build.failed("clippy は赤 — red", 101)
+SAME :: RED == Build.failed("clippy は赤 — red", 101)
+
+state_of :: proc(name: string) -> Build {
+  if name == "ops" {
+    return .running(2)
+  }
+  if name == "web" {
+    return Build.done(Ran{ sha: "a1b2c3", took: 90s })
+  }
+  if name == "docs" {
+    return .changes([ "rename x", "drop the \"old\" flag" ])
+  }
+  if name == "idle" {
+    return .queued
+  }
+  Build.failed("clippy is red", 101)
+}
+
+report :: proc(name: string, b: Build = .running(7)) {
+  match b {
+    .queued => io.println("#{name} waits")
+    .running(lane) => io.println("#{name} on lane #{lane}")
+    .failed(why, _) => io.println("#{name}: #{why}")
+    .changes(items) => {
+      for item in items {
+        io.println("#{name} changes: #{item}")
+      }
+    }
+    .done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
+  }
+}
+
+lane_of :: proc(b: Build) -> int {
+  match b { .running(n) => n; _ => 0 }
+}
+
+review :: proc(verdict: shared.Verdict) -> string {
+  match verdict {
+    .approve => "merge"
+    .change(items) => "#{len(items)} to change"
+    .reject(why) => "no: #{why}"
+  }
+}
+
+go :: proc(name: string, level: Level) {
+  b: Build = .queued
+  b = .failed("timed out — タイムアウト", 124)
+  report(name, b)
+  report(name)
+  report(name, LANE)
+  report(name, Build.running(3))
+  report(name, Build.queued)
+  report(name, Build.changes([ "rename x", "" ]))
+  report(name, .done(Ran{ sha: "d4e5f6", took: 2m }))
+  job := Job{ name: name, state: .running(lane_of(state_of(name))) }
+  states: list[Build] = [ .queued, .running(1), RED, job.state ]
+  io.println("#{contains(states, .running(1))} #{b == .failed("timed out — タイムアウト", 124)}")
+  io.println("#{b != RED} #{SAME} #{state_of(name) == state_of("ops")}")
+  io.println(review(shared.Verdict.reject("unsafe — 危険")))
+  io.println(review(shared.Verdict.change([ "rename x" ])))
+  counts: map[int] = { low: 1, high: 2 }
+  io.println("#{level} #{counts[level] ?? 0}")
+}

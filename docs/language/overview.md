@@ -488,6 +488,8 @@ release :: service(manual) {
 
 afkd's and plugins' own sets are written the same way in code, `at=.top`, and in the call that makes an agent, `effort=.high`, and as bare words in a setting: `keep_runs on_fail`.
 
+A member may carry values, each member its own: `failed(string, int)` declares their types in order, `.failed("clippy is red", 101)` builds one, and a `match` reads them by position, `.failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
+
 Full rules: [enums](../lang-v2.md#52-enums).
 
 ### Structs
@@ -846,7 +848,7 @@ Full rules: [`return`](../lang-v2.md#76-return).
 
 ### `match`
 
-`match` runs the one arm whose pattern takes its value: an enum's member, or a result's `Ok` or `Err` ([results](#results)). Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does. A `match` is also a value, the value of the arm that runs, as in `owner` below: every arm gives one type, and an arm that returns or fails fits beside any.
+`match` runs the one arm whose pattern takes its value: an enum's member, or a result's `Ok` or `Err` ([results](#results)). A member that carries values names a place for each, `.failed(why, _)`, binding what it carries; `_` binds nothing. Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does. A `match` is also a value, the value of the arm that runs, as in `owner` below: every arm gives one type, and an arm that returns or fails fits beside any.
 
 ```afkd
 import "afkd"
@@ -1457,7 +1459,7 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum or a field as its description, and a call's `Ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"failed": {"0": "red", "1": 101}}` into `.failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `Ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afkd
 import "afkd"

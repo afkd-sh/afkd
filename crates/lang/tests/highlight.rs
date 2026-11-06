@@ -786,3 +786,28 @@ fn a_compound_duration_is_one_literal() {
     }
     assert_tiles(src);
 }
+
+#[test]
+fn a_member_s_values_paint_as_types_built_and_bound() {
+    // A member that carries values (§2.4) paints its name as a member and its types as
+    // types; building one paints `.failed` as an enum value, and `Build.running` as any
+    // `Enum.member` is, a type then a member; a pattern's places are names the arm binds.
+    let src = "Build :: enum {\n  queued,\n  /// It builds, on its lane — 日本.\n  running(int),\n  failed(string, int),\n}\n\nstate :: proc(ok: bool) -> Build {\n  if ok { return .failed(\"red ✓\", 101) }\n  Build.running(2)\n}\n\nreport :: proc(b: Build) {\n  match b {\n    .failed(why, _) => fail(why)\n    _ => $ echo fine\n  }\n}\n";
+    for (needle, nth, role) in [
+        ("running", 0, Role::Plain),
+        ("int", 0, Role::Identity),
+        ("failed", 0, Role::Plain),
+        ("string", 0, Role::Identity),
+        ("int", 1, Role::Identity),
+        (".failed", 0, Role::Literal),
+        ("101", 0, Role::Literal),
+        ("Build", 2, Role::Identity),
+        ("running", 1, Role::Plain),
+        (".failed", 1, Role::Literal),
+        ("why", 0, Role::Plain),
+        ("_", 0, Role::Plain),
+    ] {
+        assert_eq!(role_of(src, needle, nth), role, "{needle:?} #{nth}");
+    }
+    assert_tiles(src);
+}

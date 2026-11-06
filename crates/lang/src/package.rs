@@ -1502,12 +1502,12 @@ impl AgentDecls<'_> {
         }
     }
 
-    /// A `match`'s arms, each with the name its pattern binds in scope.
+    /// A `match`'s arms, each with the names its pattern binds in scope.
     fn match_stmt(&mut self, stmt: &mut ast::MatchStmt) {
         for arm in &mut stmt.arms {
             let outer = self.locals.len();
             self.locals
-                .extend(arm.pattern.binding().map(|b| b.name.clone()));
+                .extend(arm.pattern.bindings().into_iter().map(|b| b.name.clone()));
             self.stmt(&mut arm.body);
             self.locals.drain(outer..);
         }

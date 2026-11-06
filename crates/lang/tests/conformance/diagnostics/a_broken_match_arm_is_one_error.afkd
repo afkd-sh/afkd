@@ -15,7 +15,7 @@ route :: proc(name: string) -> int {
 
 level_of :: proc(name: string) {
   match lane_of(name) {
-    lane => $ echo #{lane} // error: expected a pattern: Ok(name), Err(name), .member or _, found `lane` // hint: an arm is <pattern> => <statement>
+    lane => $ echo #{lane} // error: expected a pattern: Ok(name), Err(name), .member, .member(…) or _, found `lane` // hint: an arm is <pattern> => <statement>
     _ => $ echo rest
   }
 }

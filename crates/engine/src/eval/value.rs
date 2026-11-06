@@ -27,6 +27,9 @@ pub(crate) enum Val {
     List(Vec<Self>),
     /// In byte-wise key order.
     Map(BTreeMap<String, Self>),
+    /// A member of an enum that carries values (§5.2), `.failed("red", 101)`: a member
+    /// that carries none is its name, a [`Str`](Self::Str).
+    Member(Box<MemberVal>),
     /// What `sh(...)`, a `$` command or `git.fetch` returned: an `afkd.Process_Result` (§5.4).
     Result(Box<CallResult>),
     /// A package's error (§5.4): what a fallible call other than a process returned
@@ -60,6 +63,15 @@ pub(crate) enum Val {
     /// A multi-value proc's return (§7.6); only a destructuring or `_ =` takes one, and it is
     /// never stored.
     Values(Vec<Self>),
+}
+
+/// A member of an enum that carries values (§5.2).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MemberVal {
+    /// The member's name.
+    pub(crate) name: String,
+    /// The values it carries, in order.
+    pub(crate) values: Vec<Val>,
 }
 
 /// An `afkd.Process_Result` (§5.4).
@@ -226,6 +238,10 @@ impl Val {
                     .map(|(k, v)| (k.clone(), Self::from_value(v)))
                     .collect(),
             ),
+            Value::Member { name, values } => Self::Member(Box::new(MemberVal {
+                name: name.clone(),
+                values: values.iter().map(Self::from_value).collect(),
+            })),
             Value::Instance(instance) => Self::Instance(instance.clone()),
             Value::Proc(ProcRef::Named(identity)) => Self::Proc(identity.clone()),
             // The IR builder names every local proc, so this never runs; a call through
@@ -255,6 +271,14 @@ impl Val {
                     .map(|(k, v)| Some((k.clone(), v.to_data()?)))
                     .collect::<Option<_>>()?,
             ),
+            Self::Member(member) => Value::Member {
+                name: member.name.clone(),
+                values: member
+                    .values
+                    .iter()
+                    .map(Self::to_data)
+                    .collect::<Option<_>>()?,
+            },
             Self::Handle(handle) => {
                 let mut entries = Entries::from([
                     ("id".to_owned(), Value::Str(handle.id.clone())),
@@ -309,6 +333,7 @@ impl Val {
             Self::Duration(_) => "a duration",
             Self::List(_) => "a list",
             Self::Map(_) => "a map",
+            Self::Member(_) => "an enum member that carries values",
             // Not a type: every package's error is one value here.
             Self::Result(_) => "a call's result",
             Self::Error(_) => "an error",

@@ -9,7 +9,7 @@ use afkd_lang::ir::{Arg, Callee, DefRef, Expr, Part};
 use afkd_lang::Value;
 
 use super::frame::{missing_key, not_passed, out_of_range, Frame};
-use super::value::{binary, unary, CallError, Val};
+use super::value::{binary, unary, CallError, MemberVal, Val};
 use super::{self_ref, Evaluator, Fault};
 use crate::context::RunContext;
 
@@ -40,6 +40,13 @@ impl Evaluator<'_, '_> {
             Expr::Match { value, arms } => self.match_value(frame, value, arms, ctx)?,
             Expr::With { scope, body } => self.with_value(frame, scope, body, ctx)?,
             Expr::Ok(value) => Val::Ok(Box::new(self.eval(frame, value, ctx)?)),
+            Expr::Member { name, values } => Val::Member(Box::new(MemberVal {
+                name: name.clone(),
+                values: values
+                    .iter()
+                    .map(|value| self.eval(frame, value, ctx))
+                    .collect::<Result<_, _>>()?,
+            })),
             Expr::Err(error) => Val::Err(Box::new(self.eval(frame, error, ctx)?)),
             Expr::List(items) => {
                 let mut values = Vec::with_capacity(items.len());

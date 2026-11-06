@@ -887,6 +887,7 @@ read :: proc(text: string) {{
                         shown: "list[Row]".into(),
                         root: Shape::List(Box::new(Shape::Struct(0))),
                         structs: vec![row.clone()],
+                        enums: Vec::new(),
                     }
                 ),
                 (
@@ -895,6 +896,7 @@ read :: proc(text: string) {{
                         shown: "Row?".into(),
                         root: Shape::Optional(Box::new(Shape::Struct(0))),
                         structs: vec![row],
+                        enums: Vec::new(),
                     }
                 ),
             ],
@@ -967,6 +969,7 @@ read :: proc(text: string) {
             shown: "list[Row]".into(),
             root: Shape::List(Box::new(Shape::Struct(0))),
             structs: vec![row],
+            enums: Vec::new(),
         },
         "{src}"
     );
@@ -1029,6 +1032,7 @@ write :: proc(row: Row) {{
                         shown: "Row".into(),
                         root: Shape::Struct(0),
                         structs: vec![row],
+                        enums: Vec::new(),
                     }
                 ),
                 (
@@ -1038,6 +1042,7 @@ write :: proc(row: Row) {{
                         shown: "list[string]".into(),
                         root: Shape::List(Box::new(Shape::String)),
                         structs: vec![],
+                        enums: Vec::new(),
                     }
                 ),
             ],

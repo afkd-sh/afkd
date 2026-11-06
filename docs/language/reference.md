@@ -114,7 +114,7 @@ block_comment = '/*' { block_comment | any character } '*/'
 - `/* … */` is a block comment. Block comments nest, so commenting out code that already holds one works.
 - Neither is a comment inside a string, or on the part of a `$` line that belongs to the shell (§4.10). There, `//` and `/*` are the text the shell gets.
 - `#` does not start a comment. It appears only in `#{…}` interpolation (§1.8), in a first-line `#!` (§1.1), and as shell text on a `$` line.
-- `///` lines directly above a struct, an enum or a struct field are its description, which the JSON schema a typed agent is handed carries (§7.4). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A `////` line is a plain comment, and so is `///` above anything else. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
+- `///` lines directly above a struct, an enum, a struct field or an enum's member are its description, which the JSON schema a typed agent is handed carries (§7.4). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A `////` line is a plain comment, and so is `///` above anything else. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
 
 ```afkd
 // The nightly build. A line comment runs to the end of the line.
@@ -559,11 +559,13 @@ $ echo #{len(repos)} #{len(served)} #{ports["blog"] ?? 0}
 ### 2.4 Enums
 
 ```text
-enum_decl = identifier '::' 'enum' '{' identifier { ',' identifier } [ ',' ] '}'
+enum_decl = identifier '::' 'enum' '{' member { ',' member } [ ',' ] '}'
+member    = identifier [ '(' type { ',' type } [ ',' ] ')' ]
 enum_val  = '.' identifier | qualified_name '.' identifier     (Target.staging, shared.Target.staging)
+member_build = enum_val '(' expr { ',' expr } [ ',' ] ')'      (.failed("red", 101), Build.failed("red", 101))
 ```
 
-An enum is a closed set of names, declared at the top level of a package or in a block (§5.1, §5.6).
+An enum is a closed set of names, declared at the top level of a package or in a block (§5.1, §5.6). A member may carry values, each member its own.
 
 - The enum's name is `Ada_Case` and its members are `lower_snake` (§1.5). It has at least one member, no member twice, and no two members that differ only in case.
 - **`.member`** is a value wherever the expected enum is known: an argument, a return value, a parameter's default, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `contains` over a list of it, and an item of a list whose item type is known. Elsewhere the value is written in full, `Target.staging`, or `shared.Target.staging` for another package's enum.
@@ -572,6 +574,47 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - `Target` alone is a type, not a value, and no literal builds one.
 - **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.high` (§7.2). A setting in a body writes the bare word, `keep_runs on_fail`, because a setting's value is never a variable; a member of a config's own enum is a bare word in a schema instance's settings too (§5.5).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
+
+**Members that carry values.** A member may declare the types of values it carries, in order: `failed(string, int)`.
+
+- A member is `name`, or `name(type, …)` with at least one type, which follow the comma rules of lists (§1.7). Each is any type a struct field may have (§2.5): a primitive, a list, a map, a struct, another enum, a `T?` or a result. The places have no names. One enum may mix members that carry values with members that carry nothing, and an enum none of whose members carries a value is a set of names, with every rule above.
+- **Building.** `.failed("clippy is red", 101)` builds one, its values in the member's order, wherever `.member` stands, and `Build.failed(…)` or `shared.Build.failed(…)` elsewhere. Each value is checked against its place's type. A constant and a parameter's default may be one, `X :: Build.running(2)`.
+- **Reading.** Only `match` reads the values, by position: `.failed(why, code)` binds each as a local of the arm, and `_` in a place binds nothing (§4.14). There is no field or index on such a value.
+- **Comparing.** Two values compare with `==` and `!=`, member and values both, when every place's type compares, as a struct's fields do (§2.5). A member that carries nothing is unequal to one that carries values.
+- **Text and keys.** An enum with a member that carries values does not interpolate and is no map key; match it first and use what an arm reads. It is still a list item.
+- **Descriptions.** `///` lines above a member describe it (§1.2), which is where it says what its places mean. A typed reply's schema carries them (§7.4).
+- **Settings.** Only an enum of plain members is a bare word in a schema instance's settings (§5.5). One with a member that carries values is set as code writes it, `.running(2)` or `.queued`.
+
+<!-- validate: decl -->
+```afkd
+Ran :: struct { sha: string, took: duration }
+
+/// Where an issue's build stands.
+Build :: enum {
+  queued,
+  /// It builds, on the lane it was given.
+  running(int),
+  /// The gate said no: why, and the exit code.
+  failed(string, int),
+  done(Ran),
+}
+
+state_of :: proc(name: string) -> Build {
+  if name == "ops" {
+    return .running(2)
+  }
+  Build.failed("clippy is red — 赤", 101)
+}
+
+report :: proc(name: string) {
+  match state_of(name) {
+    .queued => io.println("#{name} waits")
+    .running(lane) => io.println("#{name} on lane #{lane}")
+    .failed(why, _) => fail("#{name}: #{why}")
+    .done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
+  }
+}
+```
 
 ```afkd
 import "afkd"
@@ -625,6 +668,16 @@ release :: service(kanban) {
 - `unknown name "<word>"`, for a bare word as a plugin action's enum argument, with the note `an enum value is written with a leading dot`. Hint: `write .top`, or `did you mean .top?`.
 - `expected enum { top, bottom }, found string`. Hint: `write .bottom`.
 - `a type is not a set of strings`. Hint: ``declare an enum and name it here: `Target :: enum { staging, production }` ``, named after the parameter, field or proc.
+- `the values a member carries have no names`, for `failed(why: string)`. Hint: `write failed(string)`, the member's types as written. A build with a named value, `.failed(why="red", code=1)`, is the same error, hint `drop the names: .failed("red", 1)`.
+- `a member's ( ) hold at least one type`, for `failed()`. Hint: `write failed alone, or the types it carries: failed(string)`.
+- `` trailing `,` in a one-line value type list ``, hint `` drop it; only a value type list spanning lines ends in `,` ``, and `` missing `,` between value types ``, hint `` separate value types with `,` ``, as for lists.
+- `Build.failed takes 2 values, found 1`, for too few or too many values, the enum written in even for `.failed(…)`. Hint: `write a value for each of failed(string, int)`.
+- `Build.failed takes 2 values`, for `.failed` or `Build.failed` without its values. Hint: `write .failed(…, …) with a value for each of failed(string, int)`, the member as written.
+- `Build.queued takes no values`, for `.queued(1)`. Hint: `write .queued`, the member as written.
+- `cannot tell which enum .running belongs to`, for `.running(2)` where no enum is expected, as for `.member`, with the hint `write it in full: Build.running(…)`, one `…` for each value. For a local, `x := .running(2)`, the hint is `write x: Build = .running(…)`, and for a parameter's default, `lane := .running(1)`, it is ``write `lane: T = default` ``.
+- `cannot interpolate a Build`, for an enum with a member that carries values. Hint: `match it first, then interpolate what an arm reads`.
+- `a Build cannot key a map`, for such an enum as a map's key, in `counts[b]`, `has_key` or `delete_key`. Hint: `match it first, then key the map by what an arm reads`.
+- `Build values cannot be compared`, for an enum with a place whose type does not compare, as a proc or a result. Hint: `match them and compare what the arms read`.
 
 ### 2.5 Structs
 
@@ -640,7 +693,7 @@ init        = identifier ':' expr
 - A literal is `Name{ field: value, … }`. Every field is required, a `T?` field included, which takes `nil` when it holds nothing; there are no defaults. A value shared by many literals belongs in a constant: `branch: MASTER`.
 - A struct type goes wherever a type does: a parameter, a return value, a list or map item, another struct's field, a `T?`.
 - `repo.path` reads a field. On a local or a parameter, `repo.branch = "main"` changes that copy only (§2.12). A constant of a struct type is immutable.
-- `==` and `!=` compare every field. A struct compares only when all its fields do, so one holding a proc value, an `afkd.Process_Result` or an `afkd.Run` does not compare.
+- `==` and `!=` compare every field. A struct compares only when all its fields do, so one holding a proc value, an `afkd.Process_Result` or an `afkd.Run` does not compare. An enum whose members carry values compares the same way, member and values, only when every place's type does (§2.4).
 - A struct does not interpolate; interpolate a field. There are no methods, embedding or generics.
 - A named settings object with defaults, optional fields or code of its own is a schema instance instead (§5.4).
 
@@ -1969,15 +2022,16 @@ match git.is_merged("HEAD", into="origin/master") {
 ```text
 match_stmt = 'match' expr '{' { arm term } '}'
 arm        = pattern '=>' ( statement | block )
-pattern    = ( 'Ok' | 'Err' ) '(' ( name | '_' ) ')' | '.' name | '_'
+pattern    = ( 'Ok' | 'Err' ) '(' place ')' | '.' name [ '(' place { ',' place } [ ',' ] ')' ] | '_'
+place      = name | '_'
 ```
 
 `match` runs the first arm whose pattern takes its value, a `result[T, E]` (§2.13) or an enum value (§2.4). Arms stand one per line, or separated by `;`, as `match r { Ok(_) => io.println("known"); Err(_) => io.println("unknown") }`.
 
 - On a result, `Ok(v)` takes a result that worked, binding `v` to its `T`, and `Err(e)` one that did not, binding `e` to its `E`. `_` in place of the name binds nothing.
-- On an enum, a member written `.low` takes that member.
+- On an enum, a member written `.low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `.failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `.failed(why, _)`. Two places of one pattern bind no name twice.
 - `_` alone takes every case no arm above it names, and is the last arm.
-- The name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of an enclosing block or the package. Two arms may each bind the same name.
+- Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of an enclosing block or the package. Two arms may each bind the same name.
 - Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
 - A `match` each of whose arms ends its path, with `return`, `break` or `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
@@ -2025,13 +2079,15 @@ label :: proc(name: string) -> string {
 - `match does not cover <cases>`, at `match`, as in `match does not cover Err` or `match does not cover .medium and .high`. Hint: `add an arm for it: Err(e) => …, or _ => … for the rest`, the arm written for the case, or `add an arm for each, or _ => … for the rest`.
 - `this arm never runs: _ above takes every case`. Hint: `move _ last, or drop this arm`.
 - `<case> has two arms`, as in `Ok has two arms` or `.low has two arms`, with the note `the first is here <place>`. Hint: `merge them into one arm`.
-- `<pattern> is not a pattern of <type>`, as in `.low is not a pattern of a result[int, string]` or `Ok(…) is not a pattern of Level`. Hint: `its patterns are Ok(…), Err(…) and _`, or the enum's, as in `its patterns are .low, .medium, .high and _`.
+- `<pattern> is not a pattern of <type>`, as in `.low is not a pattern of a result[int, string]` or `Ok(…) is not a pattern of Level`. Hint: `its patterns are Ok(…), Err(…) and _`, or the enum's, as in `its patterns are .low, .medium, .high and _`, a member that carries values with its places, `.failed(_, _)`.
 - `<enum> has no member "<name>"`, for a member the enum lacks (§2.4).
 - `cannot match <type>, which may be nil`, as in `cannot match a Level?, which may be nil`. Its hint checks it first or gives a fallback, as §2.6's does.
 - `cannot match <type>`, as in `cannot match a string`. Hint: `match takes a result[T, E] or an enum value`.
 - `` unexpected `|` before a match arm ``. Hint: `write the arm without it: Ok(v) => v`, the arm as written.
-- `expected a pattern: Ok(name), Err(name), .member or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
-- `expected a name to bind, or _, found <token>`, inside `Ok(…)` or `Err(…)`.
+- `expected a pattern: Ok(name), Err(name), .member, .member(…) or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
+- `expected a name to bind, or _, found <token>`, inside `Ok(…)`, `Err(…)` or a member's places.
+- `.failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `.failed carries 2 values` for `.failed` alone. Hint: `write .failed(_, _)`, a `_` for each value. For a member that carries none, `.queued(x)`, it is `.queued carries no values`, hint `write .queued`.
+- A missing member that carries values is written with its places in the coverage hint: `match does not cover .failed`, hint `add an arm for it: .failed(_, _) => …, or _ => … for the rest`.
 - `"<name>" is already declared`, for an arm that binds a name in scope (§4.3).
 - Warning: `code after match never runs`, with the note `each arm of this match returns, breaks or fails`.
 - `expected <first>, found <later>`, at the value of a later arm of another type, as in `expected int, found string`, with the note `the first arm gives <first> (<path>:<line>)`.
@@ -2303,7 +2359,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 **Filling one in.**
 
 - `name :: Schema { … }`, at the top level only. An instance's name is `lower_snake`. The schema is one of the file's package, `Target`, or of a package it imports, `deploy.Target`.
-- The body follows every rule of §5.3. A field of a config's enum takes its member bare, `stage stable`, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one.
+- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member bare, `stage stable`, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) is set as code writes it, `.running(2)` or `.queued`.
 - A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
 - A slot is written as a service's slot is (§10.3), with the schema's whole signature: `on_done proc() { … }`, `pick proc(hosts: list[string]) { … }`. Every parameter is written in order with the schema's type, the names are free, and `_` skips one. The return type is the schema's and is not written again.
 - Or a slot names a proc of the slot's whole type, its return type included: `pick first_host`, with `first_host :: proc(hosts: list[string]) -> string`. The parameter names are free, as in §10.3.
@@ -2936,14 +2992,43 @@ audit :: proc() -> int {
 ```
 
 - **The type** is JSON data: `string`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, recursive structs included. Only a `claude` or `codex` agent declares one; a plugin kind's agent replies with text.
-- **The schema.** Its root is an object holding the type under `value`. A struct lists every field as required and allows no other, an enum is a string of its members, and a `T?` is its type or `null`. claude takes it as `--json-schema`. codex takes it as an `--output-schema` file in its strict form, where a `map` is a list of `{key, value}` pairs that afkd folds back into a map.
-- **Descriptions.** A described struct, enum or field has its text as `"description"` on the struct's `$defs` entry, on the enum's schema and on the field's property: `"path": {"type": "string", "description": "The file's path, from the repo root."}`. A field whose type is a struct keeps its own beside the `$ref`, and one around an optional, a list or a map sits on that, outside its type's. A field whose type is a described enum, as `level` above, has the two in one text, the field's first and a blank line between, or the enum's alone when the field has none. Both forms carry them: codex's strict form takes a `"description"` everywhere the open form has one.
-- **The value** is the `Ok`'s `T`, read with `match` or `??`.
-- **A reply that does not fit** is a failed call. The reply is decoded whole or not at all: an answer in text instead of the type, text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction and a word that is not a member of the enum each give an `Err`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The call's cost, turns and time still count to its agent's fields, and its node in the run tree is failed.
+- **The schema.** Its root is an object holding the type under `value`. A struct lists every field as required and allows no other, an enum is a string of its members, and a `T?` is its type or `null`. An enum with a member that carries values (§2.4) is an `anyOf` on its `$defs` entry: the members that carry nothing as one `{"type": "string", "enum": [...]}` case, then each member that carries values as an object of that one key, required and nothing else allowed. A member of one value holds that value's schema, `{"running": 2}`, and one of several an object keyed by position, `"0"`, `"1"` and on, every key required, `{"failed": {"0": "clippy is red", "1": 101}}`. claude takes it as `--json-schema`. codex takes it as an `--output-schema` file in its strict form, where a `map` is a list of `{key, value}` pairs that afkd folds back into a map.
+- **Descriptions.** A described struct, enum or field has its text as `"description"` on the struct's `$defs` entry, on the enum's schema and on the field's property: `"path": {"type": "string", "description": "The file's path, from the repo root."}`. A field whose type is a struct keeps its own beside the `$ref`, and one around an optional, a list or a map sits on that, outside its type's. A member that carries values has its text on its case, and the described members that carry nothing have theirs as `name: text` lines, one each, on the string case, or on a plain enum's schema after its own text and a blank line. A field whose type is a described enum, as `level` above, has the two in one text, the field's first and a blank line between, or the enum's alone when the field has none. Both forms carry them: codex's strict form takes a `"description"` everywhere the open form has one.
+- **The value** is the `Ok`'s `T`, read with `match` or `??`. A reply decodes into the member it names: `"approve"` into `.approve`, `{"change": ["rename x"]}` into `.change(["rename x"])`.
+- **A reply that does not fit** is a failed call. The reply is decoded whole or not at all: an answer in text instead of the type, text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction, a word that is not a member of the enum and an object that names no member that carries values each give an `Err`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The call's cost, turns and time still count to its agent's fields, and its node in the run tree is failed.
+
+A reply of an enum whose members carry values names one member, and a `match` reads what it carries. `reviewer` below is handed `{"anyOf": [{"type": "string", "enum": ["approve"]}, {"type": "object", "properties": {"change": {"type": "array", "items": {"type": "string"}}}, "required": ["change"], "additionalProperties": false, "description": "It goes in once these change, one line each."}, …], "description": "What the reviewer decided."}` as `Verdict`'s `$defs` entry, and replies `"approve"`, `{"change": ["rename x"]}` or `{"reject": "it breaks the build"}`:
+
+<!-- validate: decl -->
+```afkd
+/// What the reviewer decided.
+Verdict :: enum {
+  approve,
+  /// It goes in once these change, one line each.
+  change(list[string]),
+  /// It can never go in, and why.
+  reject(string),
+}
+
+reviewer :: claude.agent[Verdict](model="sonnet")
+
+review :: proc(diff: string) {
+  verdict := reviewer("Review this diff — 差分:\n#{diff}") ?? fail("no verdict")
+  match verdict {
+    .approve => $ gh pr merge --squash
+    .change(items) => {
+      for item in items {
+        io.println("change: #{item}")
+      }
+    }
+    .reject(why) => fail("rejected: #{why}")
+  }
+}
+```
 
 **Errors**
 
-- `a reply is JSON data, not a duration`, or `a reply is JSON data, and Bad_File.when is a duration` for a struct's field. Hint: `declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them`.
+- `a reply is JSON data, not a duration`, or `a reply is JSON data, and Bad_File.when is a duration` for a struct's field, and `… and Build.waited is a duration` or `… and Build.failed.1 is a duration` for a member's value, by its place's key when the member carries several. Hint: `declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `only a claude or codex agent declares its reply type`, with the note `an agent of a plugin's worker kind replies with text`. Hint: `drop the brackets: echoer.agent(…)`.
 - `expected claude.Agent, found claude.Agent[list[Bad_File]]`, for a typed agent passed where a written `claude.Agent` is wanted, and the same for its session. A proc that takes a typed agent writes its type, `claude.Agent[list[Bad_File]]` (§2.8).
 - `expected result[string, claude.Error], found result[list[Bad_File], claude.Error]`, for a typed agent's result where a text one is wanted.
@@ -2955,6 +3040,7 @@ A reply that does not fit is no load error. Its `Err`'s `message` reads:
 - `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`, and `… value[0].lines["日本"] is 1.5, not an int`, for a value of the wrong type;
 - `the reply does not fit list[Bad_File]: value[0].size is not a field of Bad_File`, for an extra key;
 - `the reply does not fit list[Bad_File]: value[0].level is "huge", not one of "low", "high"`, for a word the enum lacks;
+- `the reply does not fit Verdict: value is "merge", not "approve", or an object keyed by "change" or "reject"`, for a word no member that carries nothing has, in an enum with members that carry values; `value.merge is not a member of Verdict that carries values; those are "change" and "reject"`, for an object of a key that names none; and `value holds 2 keys, not one member of Verdict`, for an object of more keys or none;
 - `the agent gave up fitting its reply to list[Bad_File]`, for a claude run that ran out of its own retries to fit the schema.
 
 **Errors**
@@ -5239,7 +5325,7 @@ match strconv.parse_int(count.stdout) {
 - **`T` is a type**, written as §2.1 writes one, as the call's second argument (§3.7): `Row`, `list[Row]`, `map[int]`, `list[Row?]`, `shared.Repo`. A value there is an error.
 - **`T` is JSON data**, the set a typed reply takes (§7.4): `string`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, a struct holding a list of itself included. Anything else is a load error. A schema (§5.4) is a settings type, so it is not one.
 - **The value is a `T`**, the `Ok` of a `result[T, json.Error]`, and where it falls short of `T` the call is an `Err`. For a `T` that is optional, as `Row?`, `null` gives `Ok(nil)`.
-- **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct holds each of its fields and no other key. A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, as `json.int` reads it, and an enum is a string that names one of its members.
+- **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct holds each of its fields and no other key. A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, as `json.int` reads it, and an enum is a string that names one of its members. A member that carries values is read as a typed reply's is (§7.4): an object of its one key, holding its one value, or an object keyed `"0"`, `"1"` and on for several.
 - **A root `null`** gives `Ok(nil)` when `T` is optional, and an `Err` otherwise.
 - **The getters' limits hold**: 16 MiB of text and 128 levels of nesting.
 - **The error's `path`** is where the value fell short, in the getters' path syntax: `[1].reason`, `items[0].id`, `[0]["日本"]` for a map's key, and `""` for the root and for text that is not JSON or is over a limit. Its **`message`** says why, as a typed reply's misfit does without its lead: `[1].reason is missing, not a string`, `[0].size is not a field of Row`, `invalid JSON: EOF while parsing a value at line 1 column 5`.
@@ -5249,7 +5335,7 @@ match strconv.parse_int(count.stdout) {
 
 - **`value` is JSON data**, the set `json.decode` reads and a typed reply takes (§7.4): `string`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. Anything else, a duration, a proc, an agent, a handle, an `afkd` value, a `time.Time` or a schema's instance, is a load error at the value. A `nil`, `[ ]` or `{ }` written as the value has no type to write, so it is an error, as anywhere no type is expected (§2.11).
 - **It cannot fail**, so it returns one value and no error (§14.1).
-- **A struct** is an object of its fields in declaration order, a field that holds `nil` written `null`, never left out. **A map** is an object with its keys in byte-wise order, as `keys` gives them. **An enum** is its member's name as a string, and **`nil`** is `null`.
+- **A struct** is an object of its fields in declaration order, a field that holds `nil` written `null`, never left out. **A map** is an object with its keys in byte-wise order, as `keys` gives them. **An enum** is its member's name as a string, and a member that carries values an object of its one key, holding its one value or an object keyed `"0"`, `"1"` and on for several, as a typed reply's (§7.4). **`nil`** is `null`.
 - **An `int`** is written whole. **A `float`** is written in the shortest form that reads back as the same number, always with a fraction or an exponent: `690.0`, `0.1`, `1e+21`.
 - **A string** is escaped as RFC 8259 asks and no further: `"` as `\"`, `\` as `\\`, the control characters as `\n`, `\t`, `\r`, `\b`, `\f` or `\u001f`. `/` and every character past ASCII, emoji included, stay as UTF-8.
 - **`indent`** is a `bool`. Left out or `false`, the text holds no whitespace at all. `indent=true` writes two spaces per level, one member or item per line, and `": "` after a key; an empty list or object stays `[]` or `{}`. Neither ends the text with a newline.
@@ -5287,14 +5373,19 @@ With `Level :: enum { low, high }` and `Row :: struct { name: string, level: Lev
 | `json.decode("[{\"level\":\"low\"}]", list[Row])` | `Err`: `[0].name`: `[0].name is missing, not a string` |
 | `json.decode("[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5}]", list[Row])` | `Err`: `[0].seats`: `[0].seats is 1.5, not an int` |
 | `json.decode("\"urgent\"", Level)` | `Err`: `""`: `the document is "urgent", not one of "low", "high"` |
+| `json.decode("{\"failed\":{\"0\":\"red\",\"1\":101}}", Build)` | `Ok(Build.failed("red", 101))`, with `Build :: enum { queued, running(int), failed(string, int) }` |
+| `json.decode("{\"failed\":{\"0\":\"red\"}}", Build)` | `Err`: `failed.1`: `failed.1 is missing, not an int` |
+| `json.decode("\"merge\"", Build)` | `Err`: `""`: `the document is "merge", not "queued", or an object keyed by "running" or "failed"` |
 | `json.decode("[1, 2", list[int])` | `Err`: `""`: `invalid JSON: EOF while parsing a list at line 1 column 5` |
 
-With the same `Level` and `Row`, and `row := Row{ name: "Kia — 日本", level: .high, seats: nil }`:
+With the same `Level`, `Row` and `Build`, and `row := Row{ name: "Kia — 日本", level: .high, seats: nil }`:
 
 | Call | Text |
 | --- | --- |
 | `json.encode(row)` | `{"name":"Kia — 日本","level":"high","seats":null}` |
 | `json.encode(row.seats)` | `null` |
+| `json.encode(Build.failed("red", 101))` | `{"failed":{"0":"red","1":101}}` |
+| `json.encode(Build.running(2))` | `{"running":2}` |
 | `json.encode(Level.low)` | `"low"` |
 | `json.encode({ b: 1, B: 2, "日本": 3 })` | `{"B":2,"b":1,"日本":3}` |
 | `json.encode([ 690, -1 ])` | `[690,-1]` |

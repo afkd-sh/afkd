@@ -1,0 +1,43 @@
+// case: check
+// spec: 7.12
+// A member pattern binds each value the member carries, by position, a local of its
+// arm: an int, a string, a list, a struct and another enum each keep their type there, `_`
+// binds nothing, and two arms may each bind one name.
+import "std:io"; import "std:str"
+
+Repo :: struct { path: string, branch: string }
+
+Level :: enum { low, high }
+
+Event :: enum {
+  ping,
+  pushed(Repo, list[string]),
+  failed(string, int),
+  paged(Level, string),
+  waited(duration),
+}
+
+describe :: proc(event: Event) -> string {
+  match event {
+    .ping => "ping"
+    .pushed(repo, shas) => "#{repo.path}@#{repo.branch}: #{len(shas)} — #{str.join(shas, ", ")}"
+    .failed(why, code) => "exit #{code + 1 - 1}: #{why}"
+    .paged(level, why) => match level { .low => "quiet: #{why}"; .high => "loud: #{why}" }
+    .waited(took) => "waited #{took + 1s}"
+  }
+}
+
+code_of :: proc(event: Event) -> int {
+  match event {
+    .failed(_, code) => code
+    .paged(_, _) => 1
+    _ => 0
+  }
+}
+
+go :: proc() {
+  repo := Repo{ path: "/srv/日本/afkd", branch: "main" }
+  for event in [ Event.ping, .pushed(repo, [ "a1", "b2" ]), .failed("red — 赤", 101), .waited(90s) ] {
+    io.println("#{describe(event)} #{code_of(event)}")
+  }
+}

@@ -488,7 +488,7 @@ pub enum Else {
 pub struct MatchArm {
     /// What the arm takes.
     pub pattern: Pattern,
-    /// What it runs, with the name its pattern binds in scope.
+    /// What it runs, with the names its pattern binds in scope.
     pub body: Block,
 }
 
@@ -499,8 +499,13 @@ pub enum Pattern {
     Ok(Option<String>),
     /// `Err(e)`: a result that did not, its error bound to `e`; `None` for `Err(_)`.
     Err(Option<String>),
-    /// `.member`: an enum value, by its member.
-    Member(String),
+    /// `.member` or `.member(a, _)`: an enum value, by its member.
+    Member {
+        /// The member's name.
+        name: String,
+        /// The names its places bind, in order, `None` for `_`; empty for `.member`.
+        binds: Vec<Option<String>>,
+    },
     /// `_`: any value.
     Any,
 }
@@ -599,6 +604,14 @@ pub enum Expr {
         result: Box<Self>,
         /// What an `Err` gives instead.
         fallback: Box<Self>,
+    },
+    /// `.failed("red", 101)` in code: a member of an enum that carries values (§5.2),
+    /// built when it is evaluated.
+    Member {
+        /// The member's name.
+        name: String,
+        /// The values it carries, in order.
+        values: Vec<Self>,
     },
     /// `[ a, b ]`.
     List(Vec<Self>),
@@ -723,7 +736,7 @@ impl Expr {
                 lhs.strip_lines();
                 rhs.strip_lines();
             }
-            Self::List(items) => {
+            Self::List(items) | Self::Member { values: items, .. } => {
                 for item in items {
                     item.strip_lines();
                 }

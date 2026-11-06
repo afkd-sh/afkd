@@ -57,6 +57,14 @@ pub enum Value {
         /// The fields.
         fields: Entries,
     },
+    /// A member of an enum that carries values (§5.2), `.failed("red", 101)`: a member
+    /// that carries none is its name, a [`Str`](Self::Str).
+    Member {
+        /// The member's name.
+        name: String,
+        /// The values it carries, in order.
+        values: Vec<Self>,
+    },
     /// An instance of a schema (§5.11), known whole at load.
     Instance(Box<Instance>),
     /// A proc (§8.1): code, not data.
@@ -108,6 +116,7 @@ impl Value {
             Self::List(_)
             | Self::Map(_)
             | Self::Struct { .. }
+            | Self::Member { .. }
             | Self::Instance(_)
             | Self::Proc(_)
             | Self::Nil => None,
@@ -179,8 +188,8 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 
 /// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
-/// `Repo{ branch: "main", path: "/srv" }`, an instance by its name, `staging`, and a proc
-/// by its identity, `lint`.
+/// `Repo{ branch: "main", path: "/srv" }`, `.failed("red", 101)`, an instance by its name,
+/// `staging`, and a proc by its identity, `lint`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -209,6 +218,16 @@ impl fmt::Display for Value {
             Self::Struct { name, fields } => {
                 f.write_str(name)?;
                 entries_text(fields, f)
+            }
+            Self::Member { name, values } => {
+                write!(f, ".{name}(")?;
+                for (i, value) in values.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{value}")?;
+                }
+                f.write_str(")")
             }
             Self::Instance(instance) => f.write_str(&instance.identity),
             Self::Proc(ProcRef::Named(identity)) => f.write_str(identity),
@@ -1073,7 +1092,16 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::Call { callee, args } if self.is_env_get(cx, callee) => {
                 self.env_get(cx, args)
             }
-            ExprKind::Call { .. } => self.not_load_time(cx, span, "a call"),
+            ExprKind::Call { callee, args } => match self.member_call(cx, callee) {
+                // Every value is evaluated, so every name in them resolves.
+                Some(name) => {
+                    let values: Vec<Option<Value>> =
+                        args.iter().map(|arg| self.eval(cx, &arg.value)).collect();
+                    let values = values.into_iter().collect::<Option<Vec<_>>>()?;
+                    Some(Value::Member { name, values })
+                }
+                None => self.not_load_time(cx, span, "a call"),
+            },
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
             ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) => {
                 self.not_load_time(cx, span, code_word(&expr.kind))
@@ -1281,6 +1309,28 @@ impl<'p> Resolver<'p, '_> {
                 None
             }
             _ => self.eval(cx, expr),
+        }
+    }
+
+    /// The member `callee` names when the call it is the callee of builds an enum's member
+    /// (§5.2): `.member`, `Enum.member` or `pkg.Enum.member`. Whether the enum has it, and
+    /// whether it carries values, is the checker's.
+    fn member_call(&self, cx: Cx, callee: &Expr) -> Option<String> {
+        if let ExprKind::EnumValue(member) = &callee.kind {
+            return Some(member.name.clone());
+        }
+        let (root, members) = flatten(callee);
+        let ExprKind::Name(name) = &root.kind else {
+            return None;
+        };
+        let is_enum = |decl: &ast::Decl| matches!(decl.value, DeclValue::Enum(_));
+        match (self.lookup(cx.file, name)?, members.as_slice()) {
+            (Target::Decl { decl, .. }, [(member, _)]) if is_enum(decl) => Some(member_key(member)),
+            (Target::Package(pkg), [(ty, _), (member, _)]) => {
+                let top = self.tables[pkg].get(member_key(ty).as_str())?;
+                is_enum(top.decl).then(|| member_key(member))
+            }
+            _ => None,
         }
     }
 
@@ -1806,6 +1856,10 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
         (BinaryOp::Eq | BinaryOp::Ne, a, b) if a == Value::Nil || b == Value::Nil => {
             Bool((a == b) == (op == BinaryOp::Eq))
         }
+        // A member that carries nothing is its name, and never equals one that carries
+        // values (§5.2), of the one enum the checker sees both are.
+        (BinaryOp::Eq | BinaryOp::Ne, Str(_), Value::Member { .. })
+        | (BinaryOp::Eq | BinaryOp::Ne, Value::Member { .. }, Str(_)) => Bool(op == BinaryOp::Ne),
         (BinaryOp::Eq | BinaryOp::Ne, a, b)
             if std::mem::discriminant(&a) == std::mem::discriminant(&b) =>
         {
@@ -1952,7 +2006,7 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
     size.values += 1;
     size.text += match value {
         Value::Str(text) => text.len(),
-        Value::Struct { name, .. } => name.len(),
+        Value::Struct { name, .. } | Value::Member { name, .. } => name.len(),
         Value::Instance(instance) => {
             let slots = instance.slots.iter();
             instance.schema.len()
@@ -1968,7 +2022,7 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
         return Err(over);
     }
     let entries = match value {
-        Value::List(items) => {
+        Value::List(items) | Value::Member { values: items, .. } => {
             return items.iter().try_for_each(|item| measure(item, size));
         }
         Value::Map(entries)
@@ -1993,7 +2047,7 @@ fn nests_deeper(value: &Value, levels: usize) -> bool {
     };
     let deeper = |item: &Value| nests_deeper(item, inner);
     match value {
-        Value::List(items) => items.iter().any(deeper),
+        Value::List(items) | Value::Member { values: items, .. } => items.iter().any(deeper),
         Value::Map(entries)
         | Value::Struct {
             fields: entries, ..

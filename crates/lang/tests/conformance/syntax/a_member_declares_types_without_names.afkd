@@ -1,0 +1,17 @@
+// case: fail
+// spec: 5.2
+// A member declares the types of the values it carries, in order and without names, at
+// least one of them, and its type list follows the comma rules of every list.
+Build :: enum {
+  queued,
+  failed(why: string, code: int), // error: the values a member carries have no names // hint: write failed(string, int)
+  empty(), // error: a member's ( ) hold at least one type // hint: write empty alone, or the types it carries: empty(string)
+  running(int,), // error: trailing `,` in a one-line value type list // hint: drop it; only a value type list spanning lines ends in `,`
+}
+
+Step :: enum {
+  ran(
+    string
+    int, // error: missing `,` between value types // hint: separate value types with `,`
+  ),
+}

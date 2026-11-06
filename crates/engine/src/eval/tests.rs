@@ -985,7 +985,13 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
 
     let untaken = vec![stmt(ir::StmtKind::Match {
         value: ir::Expr::Value(Value::Int(3)),
-        arms: vec![arm(ir::Pattern::Member("low".into()), vec![echo("x")])],
+        arms: vec![arm(
+            ir::Pattern::Member {
+                name: "low".into(),
+                binds: Vec::new(),
+            },
+            vec![echo("x")],
+        )],
     })];
     let ran = evaluator.stmts(&mut frame, &untaken, &ctx);
     assert_eq!(ran.err(), Some(fault("no arm of the match takes an int")));
@@ -3468,6 +3474,67 @@ fn a_failed_send_reaches_err_with_its_message() {
     assert_eq!(
         h.commands.seen(),
         ["echo 'the reply does not fit list[Bad_File]: value[0].level is \"urgent\", not one of \"low\", \"high\"'"]
+    );
+}
+
+/// Typed agents (§9.3) whose replies are enums with members that carry values (§5.2): a
+/// list, a string, several values, and a struct.
+const VERDICTS: &str = "\nVerdict :: enum { approve, change(list[string]), reject(string) }\n\nRan :: struct { sha: string, took: int }\n\nBuild :: enum { queued, running(int), failed(string, int), done(Ran) }\n\nreviewer :: claude.agent[Verdict](\n  timeout=20m,\n)\n\nbuilder :: codex.agent[Build](\n  timeout=20m,\n)\n";
+
+#[test]
+fn a_typed_reply_decodes_into_the_member_it_names() {
+    // Each reply reaches the arm of the member it names, which reads the values it carries;
+    // one that names no member is an `Err` that says where it falls short.
+    let h = Harness::new(
+        "for _ in 0..<5 {\n  match reviewer(\"review the diff — 日本\") {\n    Ok(verdict) => {\n      match verdict {\n        .approve => $ echo approve\n        .change(items) => {\n          for item in items {\n            $ echo change #{item}\n          }\n        }\n        .reject(why) => $ echo reject #{why}\n      }\n    }\n    Err(e) => $ echo #{e.message}\n  }\n}",
+        VERDICTS,
+    );
+    for text in [
+        r#"{"value":"approve"}"#,
+        r#"{"value":{"change":["rename x","line one\nline two ✓"]}}"#,
+        r#"{"value":{"reject":"it breaks ünï paths"}}"#,
+        r#"{"value":"merge"}"#,
+        r#"{"value":{"merge":["x"]}}"#,
+    ] {
+        h.worker.push(finished(Some(1), Some(0.25), text, None));
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo approve",
+            "echo change 'rename x'",
+            "echo change 'line one\nline two ✓'",
+            "echo reject 'it breaks ünï paths'",
+            "echo 'the reply does not fit Verdict: value is \"merge\", not \"approve\", or an object keyed by \"change\" or \"reject\"'",
+            "echo 'the reply does not fit Verdict: value.merge is not a member of Verdict that carries values; those are \"change\" and \"reject\"'",
+        ]
+    );
+
+    let h = Harness::new(
+        "for _ in 0..<5 {\n  b := builder(\"build it\") ?? Build.queued\n  match b {\n    .queued => $ echo queued\n    .running(lane) => $ echo running #{lane}\n    .failed(why, code) => $ echo failed #{why} #{code}\n    .done(ran) => $ echo done #{ran.sha} #{ran.took}\n  }\n}",
+        VERDICTS,
+    );
+    for text in [
+        r#"{"value":{"failed":{"0":"red","1":101}}}"#,
+        r#"{"value":{"running":2}}"#,
+        r#"{"value":{"done":{"sha":"6ac7e1f","took":95}}}"#,
+        r#"{"value":"queued"}"#,
+        // A misfit falls back to the `??`.
+        r#"{"value":{"failed":{"0":"red"}}}"#,
+    ] {
+        h.worker.push(finished(Some(1), None, text, None));
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo failed 'red' '101'",
+            "echo running '2'",
+            "echo done '6ac7e1f' '95'",
+            "echo queued",
+            "echo queued",
+        ]
     );
 }
 

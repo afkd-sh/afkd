@@ -443,14 +443,15 @@ fn unread(field: &ast::SchemaField) -> bool {
 }
 
 /// What a schema field of type `ty` takes in an instance's body: a list's items as
-/// their type takes them, a user enum's members as bare words (§4.3, §5.2), a
+/// their type takes them, a user enum's members as bare words when none carries values
+/// (§4.3, §5.2), a
 /// `list[T]?`, `map[T]?` or enum `E?` as nil or what the non-optional type takes
 /// (§5.11), anything else as a value of the type.
 fn field_value_type(ty: &Type) -> ValueType {
     match ty {
         Type::List(item) => ValueType::list(field_value_type(item)),
         Type::Map(item) => ValueType::Map(Box::new(field_value_type(item)), MapKeys::Any),
-        Type::Enum(e) if e.name.is_some() => ValueType::Enum(e.members.clone()),
+        Type::Enum(e) if e.name.is_some() && !e.carries => ValueType::Enum(e.members.clone()),
         Type::Optional(inner) => match field_value_type(inner) {
             ValueType::Typed(_) => ValueType::Typed(ty.clone()),
             shaped => ValueType::Optional(Box::new(shaped), ty.clone()),
@@ -591,6 +592,7 @@ fn param_type(ty: &ValueType) -> Type {
             name: None,
             local: None,
             members: words.clone(),
+            carries: false,
         })),
         ValueType::List(item) => Type::List(Box::new(param_type(item))),
         ValueType::Map(item, _) => Type::Map(Box::new(param_type(item))),

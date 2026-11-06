@@ -1,0 +1,350 @@
+//! Enum members that carry values (lang-v2 §5.2): building one, `.failed("red", 101)` or
+//! `Build.failed(…)`, each value checked against its place's type, and reading the values
+//! by position in a match arm's pattern, `.failed(why, _)` (§7.12). The value types live
+//! in the declaration alone, read once an enum as struct fields are, so an enum that
+//! carries itself needs no cyclic type.
+
+use std::rc::Rc;
+
+use super::{
+    enum_type, no_member_of, Cases, Checker, DeclKey, Scope, Target, Why, MEMBER_IN_CONTEXT, VALUE,
+};
+use crate::ast::{self, Arg, DeclValue, Expr, ExprKind, Ident, Member, PatternKind};
+use crate::diag::{Diagnostic, Span};
+use crate::parser::NAMELESS_VALUES;
+use crate::resolve::{flatten, member_key, member_span};
+use crate::schema::or_list;
+use crate::suggest::snippet;
+use crate::types::{with_article as a, EnumType, Type};
+
+/// A member of an enum: its name, and the types of the values it carries, each typed in
+/// the declaration's file; none for a member that carries nothing.
+pub(super) type MemberOf<'a> = (&'a str, Rc<[Type]>);
+
+/// The callee of a member build.
+pub(super) enum Built<'a> {
+    /// `.member`, of the enum the context expects.
+    Bare(&'a Ident),
+    /// `Enum.member` or `pkg.Enum.member`, of enum `ty`; `shown` is where `Enum` or
+    /// `pkg.Enum` is written.
+    Full {
+        ty: Type,
+        member: &'a Member,
+        shown: Span,
+    },
+}
+
+impl<'a> Checker<'a> {
+    /// The members of enum `e`, in declaration order, with the types of the values each
+    /// carries; `None` for afkd's and a plugin's sets of words, whose members carry
+    /// nothing. Typed once an enum.
+    pub(super) fn enum_members(&self, e: &EnumType) -> Option<Rc<[MemberOf<'a>]>> {
+        let (pkg, name) = e.name.as_ref()?;
+        let (decl, file) = self.type_decl(pkg, name, e.local)?;
+        let key: DeclKey = decl;
+        if let Some(members) = self.enum_members.borrow().get(&key) {
+            return Some(Rc::clone(members));
+        }
+        let DeclValue::Enum(decl) = &decl.value else {
+            return None;
+        };
+        let members: Rc<[MemberOf<'a>]> = decl
+            .members
+            .iter()
+            .map(|member| {
+                let values = member
+                    .values
+                    .iter()
+                    .map(|value| self.written_type(file, &value.ty))
+                    .collect();
+                (member.name.name.as_str(), values)
+            })
+            .collect();
+        self.enum_members
+            .borrow_mut()
+            .insert(key, Rc::clone(&members));
+        Some(members)
+    }
+
+    /// The types of the values member `member` of enum `e` carries; empty for one that
+    /// carries nothing, or that `e` lacks.
+    pub(super) fn member_values(&self, e: &EnumType, member: &str) -> Rc<[Type]> {
+        self.enum_members(e)
+            .and_then(|members| {
+                members
+                    .iter()
+                    .find(|(name, _)| *name == member)
+                    .map(|(_, values)| Rc::clone(values))
+            })
+            .unwrap_or_else(|| Rc::from([]))
+    }
+
+    /// Member `member` of enum `e` as a pattern writes it: `.queued`, or `.failed(_, _)`
+    /// with a `_` for each value it carries.
+    pub(super) fn member_pattern(&self, e: &EnumType, member: &str) -> String {
+        let places = self.member_values(e, member).len();
+        if places == 0 {
+            return format!(".{member}");
+        }
+        format!(".{member}({})", vec!["_"; places].join(", "))
+    }
+
+    /// What `callee` names when the call it is the callee of builds an enum's member:
+    /// `.member`, or `Enum.member` or `pkg.Enum.member` of an enum the file sees.
+    pub(super) fn member_callee(&self, sc: &Scope<'a>, callee: &'a Expr) -> Option<Built<'a>> {
+        if let ExprKind::EnumValue(member) = &callee.kind {
+            return Some(Built::Bare(member));
+        }
+        let (root, members) = flatten(callee);
+        let ExprKind::Name(name) = &root.kind else {
+            return None;
+        };
+        if name == "_" || sc.local(name).is_some() {
+            return None;
+        }
+        match (self.lookup(sc.file, name, root.span)?, members.as_slice()) {
+            (Target::Decl { pkg, decl }, [(member, _)])
+                if matches!(decl.value, DeclValue::Enum(_)) =>
+            {
+                Some(Built::Full {
+                    ty: enum_type(pkg, decl, self.local_key(sc.file, decl)),
+                    member,
+                    shown: root.span,
+                })
+            }
+            (Target::Package(pkg), [(ty, _), (member, _)]) => {
+                let declared = self
+                    .resolved
+                    .packages
+                    .get(pkg)?
+                    .names
+                    .get(&member_key(ty))?;
+                matches!(declared.decl.value, DeclValue::Enum(_)).then(|| Built::Full {
+                    ty: enum_type(pkg, declared.decl, None),
+                    member,
+                    shown: Span::new(root.span.start, member_span(ty).end),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// `call`, a member build `built(args)` (§5.2), where `expected` is the type the
+    /// context expects: the member's values, one for each place it carries, in order,
+    /// each of its place's type. Its enum is the one `expected` is for `.member`, the one
+    /// written for `Enum.member`. A build whose enum or member is not known still types
+    /// its values, with nothing expected of them.
+    pub(super) fn member_build(
+        &mut self,
+        sc: &mut Scope<'a>,
+        call: &'a Expr,
+        callee: &'a Expr,
+        built: Built<'a>,
+        args: &'a [Arg],
+        expected: Option<&Type>,
+    ) -> Type {
+        let (ty, name, at, prefix) = match built {
+            Built::Bare(member) => match expected {
+                // Already reported, or open, or beside a `fail(…)`.
+                Some(Type::Unknown | Type::Never) => return self.loose_values(sc, args),
+                Some(ty @ Type::Enum(_)) => {
+                    (ty.clone(), member.name.clone(), member.span, ".".to_owned())
+                }
+                other => {
+                    self.no_enum_for(sc, call.span, &member.name, other);
+                    return self.loose_values(sc, args);
+                }
+            },
+            Built::Full { ty, member, shown } => {
+                let prefix = format!("{}.", self.text(sc.file, shown));
+                (ty, member_key(member), member_span(member), prefix)
+            }
+        };
+        let Type::Enum(e) = &ty else {
+            unreachable!("an enum's type is an enum");
+        };
+        if !e.has(&name) {
+            self.push(sc.file, no_member_of(at, &ty, e, &name, &prefix));
+            return self.loose_values(sc, args);
+        }
+        self.member_calls
+            .insert((sc.file, callee.span), name.clone());
+        let values = self.member_values(e, &name);
+        let shown = self.text(sc.file, callee.span);
+        if values.is_empty() {
+            self.push(
+                sc.file,
+                Diagnostic::error(call.span, format!("{ty}.{name} takes no values"))
+                    .hint(format!("write {shown}")),
+            );
+            self.loose_values(sc, args);
+            return ty;
+        }
+        if let Some(named) = args.iter().find_map(|arg| arg.name.as_ref()) {
+            let written: Vec<String> = args
+                .iter()
+                .map(|arg| snippet(self.text(sc.file, arg.value.span)))
+                .collect();
+            self.push(
+                sc.file,
+                Diagnostic::error(named.span, NAMELESS_VALUES)
+                    .hint(format!("drop the names: {shown}({})", written.join(", "))),
+            );
+        }
+        if args.len() != values.len() {
+            let types = member_types(&name, &values);
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    call.span,
+                    format!(
+                        "{ty}.{name} takes {}, found {}",
+                        count_values(values.len()),
+                        args.len()
+                    ),
+                )
+                .hint(format!("write a value for each of {types}")),
+            );
+            self.loose_values(sc, args);
+            return ty;
+        }
+        for (arg, place) in args.iter().zip(values.iter()) {
+            self.expect(sc, &arg.value, place, VALUE, Why::Plain);
+        }
+        ty
+    }
+
+    /// Reports member `member` of enum `ty`, which carries values, written at `span`
+    /// without them, as `shown`: `.failed` or `Build.failed`.
+    pub(super) fn member_alone(
+        &mut self,
+        sc: &Scope<'a>,
+        span: Span,
+        ty: &Type,
+        e: &EnumType,
+        member: &str,
+        shown: &str,
+    ) {
+        let values = self.member_values(e, member);
+        if values.is_empty() {
+            return;
+        }
+        let places = vec!["…"; values.len()].join(", ");
+        let types = member_types(member, &values);
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                span,
+                format!("{ty}.{member} takes {}", count_values(values.len())),
+            )
+            .hint(format!(
+                "write {shown}({places}) with a value for each of {types}"
+            )),
+        );
+    }
+
+    /// Reports `.member`, written at `span`, where no enum is expected, or `expected` is
+    /// expected and is no enum: with each enum the file sees that has the member, the
+    /// member written in full with one `…` for each value it carries.
+    pub(super) fn no_enum_for(
+        &mut self,
+        sc: &Scope<'a>,
+        span: Span,
+        member: &str,
+        expected: Option<&Type>,
+    ) {
+        let mut diag =
+            Diagnostic::error(span, format!("cannot tell which enum .{member} belongs to"));
+        if let Some(ty) = expected {
+            diag = diag.note(format!("{} is expected here", a(ty)));
+        }
+        let full: Vec<String> = self
+            .enums_with(sc.file, member)
+            .into_iter()
+            .map(|(ty, built)| format!("{ty}.{built}"))
+            .collect();
+        diag = diag.hint(match full.as_slice() {
+            [] => MEMBER_IN_CONTEXT.to_owned(),
+            [one] => format!("write it in full: {one}"),
+            _ => format!("write it in full, as in {}", or_list(&full)),
+        });
+        self.push(sc.file, diag);
+    }
+
+    /// The types the places of `pattern`, an arm of a match whose cases are `cases`, bind,
+    /// one for each place written; `Unknown` where the member or its types are not known.
+    /// A member pattern whose places are not one for each value the member carries is
+    /// reported.
+    pub(super) fn place_types(
+        &mut self,
+        sc: &Scope<'a>,
+        cases: &Cases,
+        pattern: &ast::Pattern,
+    ) -> Vec<Type> {
+        let PatternKind::Member { name, places } = &pattern.kind else {
+            return Vec::new();
+        };
+        let written = places.as_ref().map_or(0, Vec::len);
+        let unknown = || vec![Type::Unknown; written];
+        let Cases::Enum(e) = cases else {
+            return unknown();
+        };
+        if !e.has(&name.name) {
+            return unknown();
+        }
+        let values = self.member_values(e, &name.name);
+        let carried = values.len();
+        let member = &name.name;
+        let message = match places {
+            None if carried > 0 => format!(".{member} carries {}", count_values(carried)),
+            Some(_) if carried == 0 => format!(".{member} carries no values"),
+            Some(places) if places.len() != carried => format!(
+                ".{member} carries {}, found {}",
+                count_values(carried),
+                places.len()
+            ),
+            _ => return values.to_vec(),
+        };
+        let hint = format!("write {}", self.member_pattern(e, member));
+        self.push(sc.file, Diagnostic::error(pattern.span, message).hint(hint));
+        unknown()
+    }
+
+    /// Types `args`, a build's values no place takes, with nothing expected of them:
+    /// `Unknown`, so the build, already reported, adds no second error.
+    fn loose_values(&mut self, sc: &mut Scope<'a>, args: &'a [Arg]) -> Type {
+        for arg in args {
+            self.expr(sc, &arg.value, None, VALUE);
+        }
+        Type::Unknown
+    }
+}
+
+/// Member `member` with the types of its values, `failed(string, int)`, as a hint writes
+/// it.
+fn member_types(member: &str, values: &[Type]) -> String {
+    let types: Vec<String> = values.iter().map(ToString::to_string).collect();
+    format!("{member}({})", types.join(", "))
+}
+
+/// `1 value`, `2 values`.
+fn count_values(n: usize) -> String {
+    if n == 1 {
+        "1 value".to_owned()
+    } else {
+        format!("{n} values")
+    }
+}
+
+/// The member a build or a `.member` stands for, when `expr` is one, parentheses
+/// stripped: the member, and the build's values when it is one.
+pub(super) fn bare_member(expr: &Expr) -> Option<(&Ident, Option<&[Arg]>)> {
+    match &super::strip_parens(expr).kind {
+        ExprKind::EnumValue(member) => Some((member, None)),
+        ExprKind::Call { callee, args } => match &callee.kind {
+            ExprKind::EnumValue(member) => Some((member, Some(args))),
+            _ => None,
+        },
+        _ => None,
+    }
+}

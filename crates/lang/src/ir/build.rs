@@ -75,6 +75,7 @@ pub fn build<'p>(
         made_agents: &checked.made_agents,
         decode_shapes: &checked.decode_shapes,
         encode_shapes: &checked.encode_shapes,
+        member_calls: &checked.member_calls,
         diags: Vec::new(),
         out: Program {
             script: program.script,
@@ -123,6 +124,8 @@ struct Builder<'a> {
     decode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
     /// The shape of the value each `json.encode` call writes, by the callee's file and span.
     encode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
+    /// The callee of each member build, by file and span, with the member's name.
+    member_calls: &'a HashMap<(FileId, Span), String>,
     diags: Vec<FileDiagnostic>,
     out: Program,
     /// Every identity given out: the top level's, and each hoisted one's (§4.4).
@@ -319,6 +322,13 @@ fn name_local_procs(hoisted: &Hoisted, file: FileId, value: Value) -> Option<Val
         Value::Struct { name, fields } => Value::Struct {
             name,
             fields: name_entries(hoisted, file, fields)?,
+        },
+        Value::Member { name, values } => Value::Member {
+            name,
+            values: values
+                .into_iter()
+                .map(|value| name_local_procs(hoisted, file, value))
+                .collect::<Option<_>>()?,
         },
         value => value,
     })
@@ -966,6 +976,19 @@ impl<'a> Builder<'a> {
                 let built = self.call(cx, callee, args);
                 self.settle(file, expr.span, built)?
             }
+            ExprKind::Call { callee, args }
+                if self.member_calls.contains_key(&(file, callee.span)) =>
+            {
+                let name = self.member_calls[&(file, callee.span)].clone();
+                let values: Vec<Option<Value>> = args
+                    .iter()
+                    .map(|arg| self.fold_value(cx, &arg.value))
+                    .collect();
+                Value::Member {
+                    name,
+                    values: values.into_iter().collect::<Option<_>>()?,
+                }
+            }
             ExprKind::SelfRef
             | ExprKind::Call { .. }
             | ExprKind::Shell(_)
@@ -1429,20 +1452,31 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A match arm, its body built with the name its pattern binds in scope, its last
+    /// A match arm, its body built with the names its pattern binds in scope, its last
     /// statement as `tail` says.
     fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm, tail: Tail) -> MatchArm {
         let bound = |name: &Option<ast::Ident>| name.as_ref().map(|name| name.name.clone());
         let pattern = match &arm.pattern.kind {
             ast::PatternKind::Ok(name) => Pattern::Ok(bound(name)),
             ast::PatternKind::Err(name) => Pattern::Err(bound(name)),
-            ast::PatternKind::Member(member) => Pattern::Member(member.name.clone()),
+            ast::PatternKind::Member { name, places } => Pattern::Member {
+                name: name.name.clone(),
+                binds: places
+                    .iter()
+                    .flatten()
+                    .map(|place| bound(&place.name))
+                    .collect(),
+            },
             // A broken arm is reported, so the program never lowers.
             ast::PatternKind::Any | ast::PatternKind::Error => Pattern::Any,
         };
         let mark = cx.locals.len();
-        cx.locals
-            .extend(arm.pattern.binding().map(|name| name.name.clone()));
+        cx.locals.extend(
+            arm.pattern
+                .bindings()
+                .into_iter()
+                .map(|name| name.name.clone()),
+        );
         let body = match (&arm.body.kind, tail) {
             (ast::StmtKind::Block(block), _) => self.block_as(cx, block, tail),
             (_, Tail::None) => Block {
@@ -1550,7 +1584,16 @@ impl<'a> Builder<'a> {
                         Expr::Err(value)
                     }
                 }
-                (None, _) => self.call(cx, callee, args),
+                (None, _) => match self.member_calls.get(&(cx.file, callee.span)) {
+                    Some(name) => Expr::Member {
+                        name: name.clone(),
+                        values: args
+                            .iter()
+                            .map(|arg| self.expr(cx, &arg.value, VALUE))
+                            .collect(),
+                    },
+                    None => self.call(cx, callee, args),
+                },
             },
             ExprKind::Shell(line) => Expr::Shell(self.parts(cx, line)),
             ExprKind::If(stmt) => Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value))),

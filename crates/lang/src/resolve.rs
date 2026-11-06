@@ -1503,11 +1503,14 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// An enum declaration's members: each declared once, and no two differing only in
-    /// case (§2.4).
+    /// An enum declaration's members: the types of the values each carries, each member
+    /// declared once, and no two differing only in case (§2.4).
     fn walk_enum(&mut self, file: FileId, decl: &'p ast::EnumDecl) {
         let mut seen: Vec<&Ident> = Vec::new();
         for member in &decl.members {
+            for value in &member.values {
+                self.walk_type(file, &value.ty, TypeUse::Field);
+            }
             let ident = &member.name;
             let name = ident.name.as_str();
             if let Some(first) = seen.iter().find(|m| m.name == name) {
@@ -1755,7 +1758,10 @@ impl<'p> Resolver<'p, '_> {
                 format!("a struct's value is a literal: NAME :: {written}{{ … }}"),
             ),
             Some(DeclValue::Enum(e)) => {
-                let first = e.members.first().map_or("member", |m| m.name.name.as_str());
+                let first = e
+                    .members
+                    .first()
+                    .map_or_else(|| "member".to_owned(), ast::EnumMember::built);
                 (
                     format!("\"{written}\" is an enum, not a schema"),
                     format!("an enum's value is a member: NAME :: {written}.{first}"),
@@ -2077,13 +2083,27 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// A `match`, a statement or a value: its value, then each arm with the name its
-    /// pattern binds.
+    /// A `match`, a statement or a value: its value, then each arm with the names its
+    /// pattern binds. Two places of one pattern binding one name are reported.
     fn walk_match(&mut self, w: &mut Walk<'p>, stmt: &'p MatchStmt) {
         self.walk_expr(w, &stmt.value, VALUE);
         for arm in &stmt.arms {
             w.frames.push(Vec::new());
-            if let Some(name) = arm.pattern.binding() {
+            let names = arm.pattern.bindings();
+            for (i, name) in names.iter().enumerate() {
+                if let Some(first) = names[..i].iter().find(|n| n.name == name.name) {
+                    let at = self.at(w.file, first.span);
+                    self.push(
+                        w.file,
+                        Diagnostic::error(
+                            name.span,
+                            format!("\"{}\" is already declared", name.name),
+                        )
+                        .note(format!("the first is here {at}"))
+                        .hint("rename one"),
+                    );
+                    continue;
+                }
                 self.declare(w, name, Role::Local);
             }
             self.walk_stmt(w, &arm.body);
@@ -2986,7 +3006,7 @@ pub(crate) fn type_not_value(span: Span, shown: &str, decl: &DeclValue) -> Diagn
         DeclValue::Enum(decl) => (
             "enum",
             match decl.members.first() {
-                Some(first) => format!("write one of its members: {shown}.{}", first.name.name),
+                Some(first) => format!("write one of its members: {shown}.{}", first.built()),
                 None => "an enum value is one of its members".to_owned(),
             },
         ),
@@ -3244,9 +3264,9 @@ pub(crate) struct Read<'e> {
 /// Every name `expr` reads where the constant evaluator evaluates, in the order it
 /// evaluates them, so the evaluator and the checker can force what a constant reads
 /// before it, on a work stack, rather than one native frame per link of a chain. A
-/// read it misses is still forced when the constant is evaluated, natively. Calls are
-/// left out: `env.get(…)` is the only one a constant makes, and its argument is a
-/// literal in practice.
+/// read it misses is still forced when the constant is evaluated, natively. A call's
+/// arguments are read, for a member that carries values (§5.2); its callee is not, as
+/// `env.get(…)` and an enum's member are the only ones a constant calls.
 pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
     match &expr.kind {
         ExprKind::Name(name) => out.push(Read {
@@ -3265,6 +3285,7 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
                 _ => reads(root, out),
             }
         }
+        ExprKind::Call { args, .. } => args.iter().for_each(|arg| reads(&arg.value, out)),
         ExprKind::Paren(inner) => reads(inner, out),
         ExprKind::Unary { operand, .. } => reads(operand, out),
         ExprKind::Binary { lhs, rhs, .. } => {
@@ -3292,7 +3313,6 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
         | ExprKind::Nil
         | ExprKind::SelfRef
         | ExprKind::EnumValue(_)
-        | ExprKind::Call { .. }
         | ExprKind::Shell(_)
         | ExprKind::Type(_)
         // Code, which the evaluator reports at load.

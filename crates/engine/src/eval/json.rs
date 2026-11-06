@@ -23,12 +23,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use afkd_lang::{Float, ReplyShape, ReplyStruct, Shape, ShapeField, REPLY_KEY};
+use afkd_lang::{Float, ReplyEnum, ReplyShape, Shape, ShapeField, ShapeMember, REPLY_KEY};
 use serde::ser::{Error as _, SerializeMap as _};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{error::Category, Map, Number, Value};
 
-use super::value::Val;
+use super::value::{MemberVal, Val};
 use super::MAX_TEXT;
 
 /// The deepest nesting a getter reads: arrays and objects open at once.
@@ -252,8 +252,9 @@ fn shown(steps: &[Step], items: &[usize]) -> String {
 /// A typed agent's reply `text` (§9.3) read as `shape`: the value under [`REPLY_KEY`]
 /// of the object the reply is, or the message of where it falls short. All or nothing:
 /// the first misfit is the error, and no part of the value is kept. An extra key on a
-/// struct is a misfit, a missing or `null` optional is `nil`, and a struct is a map that
-/// holds each of its fields.
+/// struct is a misfit, a missing or `null` optional is `nil`, a struct is a map that
+/// holds each of its fields, and an enum's member that carries values is an object of its
+/// one key.
 pub(super) fn reply(text: &str, shape: &ReplyShape) -> Result<Val, String> {
     if text.len() > MAX_TEXT {
         return Err(format!(
@@ -318,13 +319,14 @@ impl Typed<'_> {
         shape: &Shape,
         at: &mut Vec<Step>,
     ) -> Result<Val, String> {
+        let needs_here = |shape| needs(shape, self.shape);
         let value = match (value, shape) {
             (None | Some(Value::Null), Shape::Optional(_)) => return Ok(Val::Nil),
             (Some(value), Shape::Optional(inner)) => return self.decode(Some(value), inner, at),
-            (None, _) => return Err(is_not(at, &[], "missing", &needs(shape))),
+            (None, _) => return Err(is_not(at, &[], "missing", &needs_here(shape))),
             (Some(value), _) => value,
         };
-        let wrong = |at: &[Step]| is_not(at, &[], kind(value), &needs(shape));
+        let wrong = |at: &[Step]| is_not(at, &[], kind(value), &needs_here(shape));
         Ok(match (shape, value) {
             (Shape::String, Value::String(text)) => Val::Str(text.clone()),
             (Shape::Bool, Value::Bool(b)) => Val::Bool(*b),
@@ -338,7 +340,7 @@ impl Typed<'_> {
             },
             (Shape::Enum { members, .. }, Value::String(word)) => {
                 if !members.contains(word) {
-                    return Err(is_not(at, &[], &quoted(word), &needs(shape)));
+                    return Err(is_not(at, &[], &quoted(word), &needs_here(shape)));
                 }
                 Val::Str(word.clone())
             }
@@ -361,8 +363,85 @@ impl Typed<'_> {
                 Val::Map(map)
             }
             (Shape::Struct(i), Value::Object(members)) => self.fields(*i, members, at)?,
+            (Shape::Tagged(i), Value::String(word)) => {
+                let declared = &self.shape.enums[*i];
+                let plain = declared
+                    .members
+                    .iter()
+                    .any(|member| member.name == *word && member.values.is_empty());
+                if !plain {
+                    return Err(is_not(at, &[], &quoted(word), &needs_here(shape)));
+                }
+                Val::Str(word.clone())
+            }
+            (Shape::Tagged(i), Value::Object(members)) => self.member(*i, members, at)?,
             _ => return Err(wrong(at)),
         })
+    }
+
+    /// The object `members`, found at `at`, as a member of enum `i` of the shape that
+    /// carries values: its one key names the member, and holds its one value, or an object
+    /// of its values keyed by position.
+    fn member(
+        &self,
+        i: usize,
+        members: &Map<String, Value>,
+        at: &mut Vec<Step>,
+    ) -> Result<Val, String> {
+        let declared = &self.shape.enums[i];
+        let mut keys = members.iter();
+        let (Some((name, held)), None) = (keys.next(), keys.next()) else {
+            return Err(format!(
+                "{} holds {} keys, not one member of {}",
+                shown(at, &[]),
+                members.len(),
+                declared.name
+            ));
+        };
+        at.push(Step::Key(name.clone()));
+        let Some(member) = declared.carrying(name) else {
+            let names: Vec<String> = carrying(declared).map(quoted).collect();
+            let those = match names.as_slice() {
+                [one] => format!("that is {one}"),
+                names => format!("those are {}", joined(names, "and")),
+            };
+            return Err(format!(
+                "{} is not a member of {} that carries values; {those}",
+                shown(at, &[]),
+                declared.name
+            ));
+        };
+        let values = match member.values.as_slice() {
+            [one] => vec![self.decode(Some(held), one, at)?],
+            shapes => {
+                let Value::Object(places) = held else {
+                    return Err(is_not(at, &[], kind(held), "an object"));
+                };
+                let keys: Vec<String> = (0..shapes.len()).map(ShapeMember::key).collect();
+                if let Some(extra) = places.keys().find(|key| !keys.contains(key)) {
+                    at.push(Step::Key(extra.clone()));
+                    return Err(format!(
+                        "{} is not a value of {}.{}",
+                        shown(at, &[]),
+                        declared.name,
+                        member.name
+                    ));
+                }
+                let mut values = Vec::with_capacity(shapes.len());
+                for (key, shape) in keys.into_iter().zip(shapes) {
+                    let value = places.get(&key);
+                    at.push(Step::Key(key));
+                    values.push(self.decode(value, shape, at)?);
+                    at.pop();
+                }
+                values
+            }
+        };
+        at.pop();
+        Ok(Val::Member(Box::new(MemberVal {
+            name: member.name.clone(),
+            values,
+        })))
     }
 
     /// The object `members`, found at `at`, as struct `i` of the shape: each field, and
@@ -398,7 +477,9 @@ impl Typed<'_> {
 
 /// `json.encode(value, ~indent)` (§14.10): `value` written as JSON text in `shape`, its
 /// type's. A struct is an object of its fields in declaration order, a nil optional among
-/// them `null`; a map is an object in its keys' byte-wise order; an enum is its member's name;
+/// them `null`; a map is an object in its keys' byte-wise order; an enum is its member's name,
+/// or for a member that carries values an object of its one key, holding its one value or an
+/// object of its values keyed `"0"`, `"1"` and on;
 /// a float is written shortest, always with a fraction or an exponent; a string is escaped
 /// as RFC 8259 asks, and nothing more. `indent` writes two spaces per level, one member or
 /// item per line, and an empty list or object as `[]` or `{}`; without it the text holds no
@@ -408,7 +489,7 @@ pub(super) fn encode(value: &Val, shape: &ReplyShape, indent: bool) -> Result<St
     let encoded = Encoded {
         value,
         shape: &shape.root,
-        structs: &shape.structs,
+        reply: shape,
     };
     let text = if indent {
         serde_json::to_string_pretty(&encoded)
@@ -418,11 +499,11 @@ pub(super) fn encode(value: &Val, shape: &ReplyShape, indent: bool) -> Result<St
     text.map_err(|e| e.to_string())
 }
 
-/// A value with the shape it is written in.
+/// A value with the shape it is written in, a part of `reply`'s.
 struct Encoded<'a> {
     value: &'a Val,
     shape: &'a Shape,
-    structs: &'a [ReplyStruct],
+    reply: &'a ReplyShape,
 }
 
 impl<'a> Encoded<'a> {
@@ -431,8 +512,26 @@ impl<'a> Encoded<'a> {
         Self {
             value,
             shape,
-            structs: self.structs,
+            reply: self.reply,
         }
+    }
+}
+
+/// The values a member that carries several holds, written as an object keyed by
+/// position, each with its shape.
+struct Places<'a> {
+    of: &'a Encoded<'a>,
+    values: &'a [Val],
+    shapes: &'a [Shape],
+}
+
+impl Serialize for Places<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut object = serializer.serialize_map(Some(self.shapes.len()))?;
+        for (place, (value, shape)) in self.values.iter().zip(self.shapes).enumerate() {
+            object.serialize_entry(&ShapeMember::key(place), &self.of.part(value, shape))?;
+        }
+        object.end()
     }
 }
 
@@ -442,7 +541,9 @@ impl Serialize for Encoded<'_> {
         match (self.shape, self.value) {
             (Shape::Optional(_), Val::Nil) => serializer.serialize_unit(),
             (Shape::Optional(inner), value) => self.part(value, inner).serialize(serializer),
-            (Shape::String | Shape::Enum { .. }, Val::Str(text)) => serializer.serialize_str(text),
+            (Shape::String | Shape::Enum { .. } | Shape::Tagged(_), Val::Str(text)) => {
+                serializer.serialize_str(text)
+            }
             (Shape::Int, Val::Int(n)) => serializer.serialize_i64(*n),
             (Shape::Float, Val::Float(x)) => serializer.serialize_f64(x.get()),
             (Shape::Bool, Val::Bool(b)) => serializer.serialize_bool(*b),
@@ -454,8 +555,37 @@ impl Serialize for Encoded<'_> {
                     .iter()
                     .map(|(key, value)| (key, self.part(value, item))),
             ),
+            (Shape::Tagged(i), Val::Member(member)) => {
+                let declared = &self.reply.enums[*i];
+                let shapes = declared
+                    .carrying(&member.name)
+                    .map(|declared| declared.values.as_slice())
+                    .filter(|shapes| shapes.len() == member.values.len())
+                    .ok_or_else(|| {
+                        S::Error::custom(format!(
+                            "{} does not fit {}",
+                            self.value.describe(),
+                            needs(self.shape, self.reply)
+                        ))
+                    })?;
+                let mut object = serializer.serialize_map(Some(1))?;
+                match (shapes, member.values.as_slice()) {
+                    ([shape], [value]) => {
+                        object.serialize_entry(&member.name, &self.part(value, shape))?;
+                    }
+                    (shapes, values) => {
+                        let places = Places {
+                            of: self,
+                            values,
+                            shapes,
+                        };
+                        object.serialize_entry(&member.name, &places)?;
+                    }
+                }
+                object.end()
+            }
             (Shape::Struct(i), Val::Map(fields)) => {
-                let declared = &self.structs[*i];
+                let declared = &self.reply.structs[*i];
                 let mut object = serializer.serialize_map(Some(declared.fields.len()))?;
                 for ShapeField { name, shape, .. } in &declared.fields {
                     match fields.get(name) {
@@ -468,7 +598,7 @@ impl Serialize for Encoded<'_> {
                             return Err(S::Error::custom(format!(
                                 "{}.{name} is missing, not {}",
                                 declared.name,
-                                needs(shape)
+                                needs(shape, self.reply)
                             )))
                         }
                     }
@@ -478,15 +608,16 @@ impl Serialize for Encoded<'_> {
             (shape, value) => Err(S::Error::custom(format!(
                 "{} does not fit {}",
                 value.describe(),
-                needs(shape)
+                needs(shape, self.reply)
             ))),
         }
     }
 }
 
-/// What a value of `shape` must be, as a message names it: `a string`, `an array`,
-/// `one of "low", "high"`.
-fn needs(shape: &Shape) -> String {
+/// What a value of `shape`, a part of `reply`'s, must be, as a message names it: `a
+/// string`, `an array`, `one of "low", "high"`, or `"approve", or an object keyed by
+/// "change" or "reject"`.
+fn needs(shape: &Shape, reply: &ReplyShape) -> String {
     match shape {
         Shape::String => "a string".to_owned(),
         Shape::Int => "an int".to_owned(),
@@ -498,7 +629,41 @@ fn needs(shape: &Shape) -> String {
         }
         Shape::List(_) => "an array".to_owned(),
         Shape::Map(_) | Shape::Struct(_) => "an object".to_owned(),
-        Shape::Optional(inner) => needs(inner),
+        Shape::Optional(inner) => needs(inner, reply),
+        Shape::Tagged(i) => {
+            let declared = &reply.enums[*i];
+            let plain: Vec<String> = declared
+                .members
+                .iter()
+                .filter(|member| member.values.is_empty())
+                .map(|member| quoted(&member.name))
+                .collect();
+            let keys: Vec<String> = carrying(declared).map(quoted).collect();
+            let keyed = format!("an object keyed by {}", joined(&keys, "or"));
+            match plain.as_slice() {
+                [] => keyed,
+                [one] => format!("{one}, or {keyed}"),
+                words => format!("one of {}, or {keyed}", words.join(", ")),
+            }
+        }
+    }
+}
+
+/// The names of the members of `declared` that carry values, in declaration order.
+fn carrying(declared: &ReplyEnum) -> impl Iterator<Item = &str> {
+    declared
+        .members
+        .iter()
+        .filter(|member| !member.values.is_empty())
+        .map(|member| member.name.as_str())
+}
+
+/// `words` as a list in prose, its last two joined by `last`: `"a", "b" or "c"`.
+fn joined(words: &[String], last: &str) -> String {
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., end] => format!("{} {last} {end}", rest.join(", ")),
     }
 }
 
@@ -695,6 +860,8 @@ fn too_deep(text: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use afkd_lang::ReplyStruct;
+
     use super::*;
 
     fn f(x: f64) -> Val {
@@ -1043,7 +1210,6 @@ mod tests {
     /// map[int] }`, with `Bad_File :: struct { path: string, score: float, ok: bool, lines:
     /// map[int] }` and the recursive `Tree :: struct { name: string, kids: list[Tree] }`.
     fn report() -> ReplyShape {
-        use afkd_lang::ReplyStruct;
         let field = |name: &str, shape| ShapeField {
             name: name.to_owned(),
             shape,
@@ -1086,6 +1252,7 @@ mod tests {
                     ],
                 ),
             ],
+            enums: Vec::new(),
         }
     }
 
@@ -1162,6 +1329,7 @@ mod tests {
             shown: "string?".into(),
             root: Shape::Optional(Box::new(Shape::String)),
             structs: Vec::new(),
+            enums: Vec::new(),
         };
         assert_eq!(reply(r#"{"value":null}"#, &maybe), Ok(Val::Nil));
         assert_eq!(reply("{}", &maybe), Ok(Val::Nil));
@@ -1588,6 +1756,7 @@ mod tests {
                 fields: vec![],
                 description: None,
             }],
+            enums: Vec::new(),
         };
         assert_eq!(encode(&map(&[]), &empty, true).unwrap(), "{}");
     }
@@ -1729,12 +1898,250 @@ mod tests {
         }
     }
 
+    /// `Build :: enum { queued, running(int), failed(string, int), done(Ran) }` with
+    /// `Ran :: struct { sha: string, took: int }`, `Lane :: enum { fast(int) }` and
+    /// `Gate :: enum { open, shut, held(string), failed(string, int) }`.
+    fn builds() -> ReplyShape {
+        let member = |name: &str, values| ShapeMember {
+            name: name.to_owned(),
+            values,
+            description: None,
+        };
+        let tagged = |name: &str, members| ReplyEnum {
+            name: name.to_owned(),
+            def: name.to_owned(),
+            members,
+            description: None,
+        };
+        let field = |name: &str, shape| ShapeField {
+            name: name.to_owned(),
+            shape,
+            description: None,
+        };
+        ReplyShape {
+            shown: "Build".into(),
+            root: Shape::Tagged(0),
+            structs: vec![ReplyStruct {
+                name: "Ran".into(),
+                def: "Ran".into(),
+                fields: vec![field("sha", Shape::String), field("took", Shape::Int)],
+                description: None,
+            }],
+            enums: vec![
+                tagged(
+                    "Build",
+                    vec![
+                        member("queued", Vec::new()),
+                        member("running", vec![Shape::Int]),
+                        member("failed", vec![Shape::String, Shape::Int]),
+                        member("done", vec![Shape::Struct(0)]),
+                    ],
+                ),
+                tagged("Lane", vec![member("fast", vec![Shape::Int])]),
+                tagged(
+                    "Gate",
+                    vec![
+                        member("open", Vec::new()),
+                        member("shut", Vec::new()),
+                        member("held", vec![Shape::String]),
+                        member("failed", vec![Shape::String, Shape::Int]),
+                    ],
+                ),
+            ],
+        }
+    }
+
+    fn carried(name: &str, values: Vec<Val>) -> Val {
+        Val::Member(Box::new(MemberVal {
+            name: name.to_owned(),
+            values,
+        }))
+    }
+
+    #[test]
+    fn a_member_that_carries_values_decodes_from_its_one_key() {
+        let shape = builds();
+        let rows = [
+            (r#"{"value":"queued"}"#, s("queued")),
+            (
+                r#"{"value":{"running":2}}"#,
+                carried("running", vec![Val::Int(2)]),
+            ),
+            (
+                r#"{"value":{"failed":{"1":101,"0":"clippy is red — 日本"}}}"#,
+                carried("failed", vec![s("clippy is red — 日本"), Val::Int(101)]),
+            ),
+            (
+                r#"{"value":{"done":{"sha":"6ac7e1f","took":95}}}"#,
+                carried(
+                    "done",
+                    vec![map(&[("sha", s("6ac7e1f")), ("took", Val::Int(95))])],
+                ),
+            ),
+        ];
+        for (text, want) in rows {
+            assert_eq!(reply(text, &shape), Ok(want), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_member_that_does_not_fit_says_where() {
+        let misfit = |why: &str| format!("the reply does not fit Build: {why}");
+        let needs = r#""queued", or an object keyed by "running", "failed" or "done""#;
+        let rows = [
+            (
+                r#"{"value":"running"}"#,
+                misfit(&format!(r#"value is "running", not {needs}"#)),
+            ),
+            (
+                r#"{"value":101}"#,
+                misfit(&format!("value is a number, not {needs}")),
+            ),
+            (
+                r#"{"value":["failed"]}"#,
+                misfit(&format!("value is an array, not {needs}")),
+            ),
+            (
+                r#"{"value":{"running":2,"failed":{"0":"red","1":1}}}"#,
+                misfit("value holds 2 keys, not one member of Build"),
+            ),
+            (
+                r#"{"value":{}}"#,
+                misfit("value holds 0 keys, not one member of Build"),
+            ),
+            (
+                r#"{"value":{"queued":null}}"#,
+                misfit(
+                    r#"value.queued is not a member of Build that carries values; those are "running", "failed" and "done""#,
+                ),
+            ),
+            (
+                r#"{"value":{"running":"2"}}"#,
+                misfit("value.running is a string, not an int"),
+            ),
+            (
+                r#"{"value":{"failed":{"0":"red"}}}"#,
+                misfit("value.failed.1 is missing, not an int"),
+            ),
+            (
+                r#"{"value":{"failed":{"0":"red","1":101,"2":true}}}"#,
+                misfit("value.failed.2 is not a value of Build.failed"),
+            ),
+            (
+                r#"{"value":{"failed":["red",101]}}"#,
+                misfit("value.failed is an array, not an object"),
+            ),
+            (
+                r#"{"value":{"done":{"sha":"a","took":1.5}}}"#,
+                misfit("value.done.took is 1.5, not an int"),
+            ),
+        ];
+        let shape = builds();
+        for (text, message) in rows {
+            assert_eq!(reply(text, &shape), Err(message), "{text}");
+        }
+        // The needs read as many plain members as the enum has.
+        let lane = ReplyShape {
+            shown: "Lane".into(),
+            root: Shape::Tagged(1),
+            ..builds()
+        };
+        assert_eq!(
+            reply(r#"{"value":"slow"}"#, &lane),
+            Err(
+                r#"the reply does not fit Lane: value is "slow", not an object keyed by "fast""#
+                    .into()
+            )
+        );
+        assert_eq!(
+            reply(r#"{"value":{"slow":1}}"#, &lane),
+            Err(r#"the reply does not fit Lane: value.slow is not a member of Lane that carries values; that is "fast""#.into())
+        );
+        let gate = ReplyShape {
+            shown: "Gate".into(),
+            root: Shape::Tagged(2),
+            ..builds()
+        };
+        assert_eq!(
+            reply(r#"{"value":"ajar"}"#, &gate),
+            Err(r#"the reply does not fit Gate: value is "ajar", not one of "open", "shut", or an object keyed by "held" or "failed""#.into())
+        );
+    }
+
+    #[test]
+    fn decode_names_a_members_place_in_the_getters_syntax() {
+        let shape = decoding(Shape::Tagged(0));
+        let shape = ReplyShape {
+            enums: builds().enums,
+            structs: builds().structs,
+            ..shape
+        };
+        assert_eq!(
+            decode(r#"{"failed":{"0":"red"}}"#, &shape),
+            Err(misfit("failed.1", "failed.1 is missing, not an int"))
+        );
+        assert_eq!(
+            decode(r#""merge""#, &shape),
+            Err(misfit(
+                "",
+                r#"the document is "merge", not "queued", or an object keyed by "running", "failed" or "done""#
+            ))
+        );
+        assert_eq!(
+            decode(r#"{"failed":{"0":"red","1":101}}"#, &shape),
+            Ok(carried("failed", vec![s("red"), Val::Int(101)]))
+        );
+    }
+
+    #[test]
+    fn encode_writes_a_member_as_its_name_or_its_one_key() {
+        let shape = builds();
+        let rows = [
+            (s("queued"), r#""queued""#),
+            (carried("running", vec![Val::Int(2)]), r#"{"running":2}"#),
+            (
+                carried("failed", vec![s("clippy is \"red\"\n日本"), Val::Int(101)]),
+                r#"{"failed":{"0":"clippy is \"red\"\n日本","1":101}}"#,
+            ),
+            (
+                carried(
+                    "done",
+                    vec![map(&[("took", Val::Int(95)), ("sha", s("6ac7e1f"))])],
+                ),
+                r#"{"done":{"sha":"6ac7e1f","took":95}}"#,
+            ),
+        ];
+        for (value, want) in rows {
+            assert_eq!(encode(&value, &shape, false).as_deref(), Ok(want), "{want}");
+            // And reads back as the value it was.
+            assert_eq!(decode(want, &shape), Ok(value.clone()), "{want}");
+        }
+        assert_eq!(
+            encode(
+                &carried("failed", vec![s("red"), Val::Int(101)]),
+                &shape,
+                true
+            )
+            .as_deref(),
+            Ok("{\n  \"failed\": {\n    \"0\": \"red\",\n    \"1\": 101\n  }\n}")
+        );
+        let unfit = "an enum member that carries values does not fit \"queued\", or an object \
+                     keyed by \"running\", \"failed\" or \"done\"";
+        for value in [
+            carried("failed", vec![s("red")]),
+            carried("queued", vec![Val::Int(1)]),
+        ] {
+            assert_eq!(encode(&value, &shape, false), Err(unfit.to_owned()));
+        }
+    }
+
     #[test]
     fn a_hostile_reply_ends_in_an_error_never_a_panic() {
         let deep = ReplyShape {
             shown: "Tree".into(),
             root: Shape::Struct(0),
             structs: report().structs.split_off(2),
+            enums: Vec::new(),
         };
         let tree = |depth: usize| {
             format!(

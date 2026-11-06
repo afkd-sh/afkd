@@ -10,20 +10,54 @@ use crate::ast::{self, AgentCallee, Arg, Definition, Expr, QName};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
 use crate::parser::reply_not_a_type;
-use crate::reply::{ReplyShape, ReplyStruct, Shape, ShapeField};
+use crate::reply::{
+    member_lines, ReplyEnum, ReplyShape, ReplyStruct, Shape, ShapeField, ShapeMember,
+};
 use crate::resolve::TypeArg;
-use crate::types::{with_article as a, AgentKind, Type};
+use crate::types::{with_article as a, AgentKind, EnumType, Type};
 
 /// How a reply's error names what must be JSON data.
 const REPLY_LEAD: &str = "a reply is";
 
 /// Why a reply type has no shape.
 enum Misfit {
-    /// Part of it is not JSON data: the struct field it sits in, as `Bad_File.when`,
-    /// and that field's type, or none at the top.
+    /// Part of it is not JSON data: the struct field it sits in, as `Bad_File.when`, or the
+    /// member's value, as `Build.running`, or `Build.failed.1` for one of several, and that
+    /// value's type, or none at the top.
     Data(Option<(String, Type)>),
     /// Part of it is already reported.
     Unknown,
+}
+
+/// The structs and enums with a member that carries values a reply type names, each once
+/// with its type, as [`Checker::shape`] finds them.
+#[derive(Default)]
+struct Defs {
+    structs: Vec<(Type, ReplyStruct)>,
+    enums: Vec<(Type, ReplyEnum)>,
+}
+
+impl Defs {
+    /// The `$defs` name of the next type written `name`: its name, with `_2`, `_3`… after
+    /// it when a struct or enum of another package already has it.
+    fn def(&self, name: &str) -> String {
+        let structs = self.structs.iter().filter(|(_, s)| s.name == name).count();
+        let enums = self.enums.iter().filter(|(_, e)| e.name == name).count();
+        match structs + enums {
+            0 => name.to_owned(),
+            n => format!("{name}_{}", n + 1),
+        }
+    }
+
+    /// The shape of reply type `ty`, whose value is `root`, naming these.
+    fn into_reply(self, ty: &Type, root: Shape) -> ReplyShape {
+        ReplyShape {
+            shown: ty.to_string(),
+            root,
+            structs: self.structs.into_iter().map(|(_, s)| s).collect(),
+            enums: self.enums.into_iter().map(|(_, e)| e).collect(),
+        }
+    }
 }
 
 impl<'a> Checker<'a> {
@@ -118,14 +152,10 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        let mut structs = Vec::new();
-        match self.shape(ty, &mut structs) {
+        let mut defs = Defs::default();
+        match self.shape(ty, &mut defs) {
             Ok(root) => {
-                let shape = ReplyShape {
-                    shown: ty.to_string(),
-                    root,
-                    structs: structs.into_iter().map(|(_, s)| s).collect(),
-                };
+                let shape = defs.into_reply(ty, root);
                 self.agent_replies.insert((file, name), shape);
             }
             Err(Misfit::Data(misfit)) => self.push(file, not_data(REPLY_LEAD, at, misfit, ty)),
@@ -210,14 +240,10 @@ impl<'a> Checker<'a> {
         shown: &str,
         ty: &Type,
     ) {
-        let mut structs = Vec::new();
-        match self.shape(ty, &mut structs) {
+        let mut defs = Defs::default();
+        match self.shape(ty, &mut defs) {
             Ok(root) => {
-                let shape = ReplyShape {
-                    shown: ty.to_string(),
-                    root,
-                    structs: structs.into_iter().map(|(_, s)| s).collect(),
-                };
+                let shape = defs.into_reply(ty, root);
                 self.decode_shapes.insert((file, callee), shape);
             }
             Err(Misfit::Data(at)) => {
@@ -243,14 +269,10 @@ impl<'a> Checker<'a> {
             self.never_bound(sc, arg);
             return;
         }
-        let mut structs = Vec::new();
-        match self.shape(ty, &mut structs) {
+        let mut defs = Defs::default();
+        match self.shape(ty, &mut defs) {
             Ok(root) => {
-                let shape = ReplyShape {
-                    shown: ty.to_string(),
-                    root,
-                    structs: structs.into_iter().map(|(_, s)| s).collect(),
-                };
+                let shape = defs.into_reply(ty, root);
                 self.encode_shapes.insert((sc.file, callee), shape);
             }
             Err(Misfit::Data(at)) => {
@@ -301,7 +323,7 @@ impl<'a> Checker<'a> {
                 if ty == Type::String || ty == Type::Unknown {
                     return;
                 }
-                if let Err(Misfit::Data(at)) = self.shape(&ty, &mut Vec::new()) {
+                if let Err(Misfit::Data(at)) = self.shape(&ty, &mut Defs::default()) {
                     self.push(file, not_data(REPLY_LEAD, reply.span, at, &ty));
                 }
                 return;
@@ -321,34 +343,31 @@ impl<'a> Checker<'a> {
         self.push(file, diag.hint("drop the brackets and their type"));
     }
 
-    /// The shape of reply type `ty`, each struct it names added to `structs` once, a
-    /// recursive one included.
-    fn shape(&self, ty: &Type, structs: &mut Vec<(Type, ReplyStruct)>) -> Result<Shape, Misfit> {
+    /// The shape of reply type `ty`, each struct and enum with a member that carries values
+    /// it names added to `defs` once, a recursive one included.
+    fn shape(&self, ty: &Type, defs: &mut Defs) -> Result<Shape, Misfit> {
         Ok(match ty {
             Type::String => Shape::String,
             Type::Int => Shape::Int,
             Type::Float => Shape::Float,
             Type::Bool => Shape::Bool,
+            Type::Enum(e) if e.carries => self.tagged(ty, e, defs)?,
             Type::Enum(e) => Shape::Enum {
                 members: e.members.clone(),
-                description: self.enum_description(e),
+                description: self.plain_description(e),
             },
-            Type::List(item) => Shape::List(Box::new(self.shape(item, structs)?)),
-            Type::Map(item) => Shape::Map(Box::new(self.shape(item, structs)?)),
-            Type::Optional(inner) => Shape::Optional(Box::new(self.shape(inner, structs)?)),
+            Type::List(item) => Shape::List(Box::new(self.shape(item, defs)?)),
+            Type::Map(item) => Shape::Map(Box::new(self.shape(item, defs)?)),
+            Type::Optional(inner) => Shape::Optional(Box::new(self.shape(inner, defs)?)),
             Type::Struct { .. } => {
-                if let Some(i) = structs.iter().position(|(seen, _)| seen == ty) {
+                if let Some(i) = defs.structs.iter().position(|(seen, _)| seen == ty) {
                     return Ok(Shape::Struct(i));
                 }
                 let fields = self.struct_fields(ty).ok_or(Misfit::Unknown)?;
                 let decl = self.struct_decl(ty).ok_or(Misfit::Unknown)?;
                 let name = ty.to_string();
-                let same = structs.iter().filter(|(_, s)| s.name == name).count();
-                let def = match same {
-                    0 => name.clone(),
-                    n => format!("{name}_{}", n + 1),
-                };
-                let i = structs.len();
+                let def = defs.def(&name);
+                let i = defs.structs.len();
                 // Placed before its fields, so a field of its own type finds it.
                 let placed = ReplyStruct {
                     name,
@@ -356,31 +375,92 @@ impl<'a> Checker<'a> {
                     fields: Vec::new(),
                     description: decl.description.clone(),
                 };
-                structs.push((ty.clone(), placed));
+                defs.structs.push((ty.clone(), placed));
                 let mut shaped = Vec::with_capacity(fields.len());
                 // The fields are typed from the declaration's, one for one and in order.
                 for ((field, field_ty, ..), declared) in fields.iter().zip(&decl.fields) {
-                    let shape = self
-                        .shape(field_ty, structs)
-                        .map_err(|misfit| match misfit {
-                            Misfit::Data(None) => Misfit::Data(Some((
-                                format!("{}.{field}", structs[i].1.name),
-                                field_ty.clone(),
-                            ))),
-                            misfit => misfit,
-                        })?;
+                    let shape = self.shape(field_ty, defs).map_err(|misfit| match misfit {
+                        Misfit::Data(None) => Misfit::Data(Some((
+                            format!("{}.{field}", defs.structs[i].1.name),
+                            field_ty.clone(),
+                        ))),
+                        misfit => misfit,
+                    })?;
                     shaped.push(ShapeField {
                         name: (*field).to_owned(),
                         shape,
                         description: declared.description.clone(),
                     });
                 }
-                structs[i].1.fields = shaped;
+                defs.structs[i].1.fields = shaped;
                 Shape::Struct(i)
             }
             Type::Unknown => return Err(Misfit::Unknown),
             _ => return Err(Misfit::Data(None)),
         })
+    }
+
+    /// The description of enum `e`, whose members carry nothing (lang-v2 §2.2): its own text,
+    /// then a blank line and a `name: text` line for each described member, or either alone;
+    /// `None` for afkd's and a plugin's sets of words.
+    fn plain_description(&self, e: &EnumType) -> Option<String> {
+        let decl = self.enum_decl(e)?;
+        let lines = member_lines(
+            decl.members
+                .iter()
+                .map(|member| (member.name.name.as_str(), member.description.as_deref())),
+        );
+        match (&decl.description, lines) {
+            (Some(own), Some(lines)) => Some(format!("{own}\n\n{lines}")),
+            (own, lines) => own.clone().or(lines),
+        }
+    }
+
+    /// The shape of `ty`, enum `e` with a member that carries values, added to `defs` once.
+    /// A value that is not JSON data is named by its member, `Build.running`, and by its
+    /// place too when the member carries several, `Build.failed.1`.
+    fn tagged(&self, ty: &Type, e: &EnumType, defs: &mut Defs) -> Result<Shape, Misfit> {
+        if let Some(i) = defs.enums.iter().position(|(seen, _)| seen == ty) {
+            return Ok(Shape::Tagged(i));
+        }
+        let members = self.enum_members(e).ok_or(Misfit::Unknown)?;
+        let decl = self.enum_decl(e).ok_or(Misfit::Unknown)?;
+        let name = ty.to_string();
+        let def = defs.def(&name);
+        let i = defs.enums.len();
+        // Placed before its members, so a value of its own type finds it.
+        let placed = ReplyEnum {
+            name: name.clone(),
+            def,
+            members: Vec::new(),
+            description: decl.description.clone(),
+        };
+        defs.enums.push((ty.clone(), placed));
+        let mut shaped = Vec::with_capacity(members.len());
+        // The members are typed from the declaration's, one for one and in order.
+        for ((member, values), declared) in members.iter().zip(&decl.members) {
+            let mut carried = Vec::with_capacity(values.len());
+            for (place, value_ty) in values.iter().enumerate() {
+                let shape = self.shape(value_ty, defs).map_err(|misfit| match misfit {
+                    Misfit::Data(None) => {
+                        let at = match values.len() {
+                            1 => format!("{name}.{member}"),
+                            _ => format!("{name}.{member}.{}", ShapeMember::key(place)),
+                        };
+                        Misfit::Data(Some((at, value_ty.clone())))
+                    }
+                    misfit => misfit,
+                })?;
+                carried.push(shape);
+            }
+            shaped.push(ShapeMember {
+                name: (*member).to_owned(),
+                values: carried,
+                description: declared.description.clone(),
+            });
+        }
+        defs.enums[i].1.members = shaped;
+        Ok(Shape::Tagged(i))
     }
 }
 

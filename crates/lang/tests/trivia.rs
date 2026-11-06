@@ -442,9 +442,11 @@ Bad_File :: struct {
 
 /// How bad a finding is.
 Level :: enum {
-  /// A member stays a plain comment.
+  /// Worth a look.
   low,
   high,
+  /// The gate said no: why, and the exit code.
+  failed(string, int),
 }
 
 // A plain comment only.
@@ -479,7 +481,7 @@ fn a_doc_comment_describes_the_struct_enum_or_field_below_it() {
     assert_eq!(
         support::tree(DESCRIBED),
         r#"Bad_File :: struct { path: string /// "Where it is, from the repo root.", reason: string, lines: map[int], owner: string, team: string /// "Only this line.", four: string, block: string, late: bool, next: bool } /// "A file afkd found wrong.\n\n Indented once more.\nパス — ünï"
-Level :: enum { low, high } /// "How bad a finding is."
+Level :: enum { low /// "Worth a look.", high, failed(string, int) /// "The gate said no: why, and the exit code." } /// "How bad a finding is."
 Plain :: struct { a: int }
 sweep :: proc()
   Row :: struct { cell: string /// "Its cell." } /// "A local row."

@@ -316,6 +316,16 @@ daemon.afkd:1:11: error: an enum declares at least one member
 Target :: enum { }
           ^^^^^^^^
   hint: write its members: `Name :: enum { a, b }`
+== parser/a_member_names_its_values ==
+daemon.afkd:1:32: error: the values a member carries have no names
+Build :: enum { queued, failed(why: string, code: int) }
+                               ^^^^^^^^^^^
+  hint: write failed(string, int)
+== parser/a_member_with_empty_parentheses ==
+daemon.afkd:1:31: error: a member's ( ) hold at least one type
+Build :: enum { queued, failed() }
+                              ^^
+  hint: write failed alone, or the types it carries: failed(string)
 == parser/lowercase_builtin_type ==
 daemon.afkd:1:15: error: unknown type `agent`
 go :: proc(a: agent) {
@@ -952,6 +962,12 @@ daemon.afkd:2:12: error: "key" is already declared
            ^^^
   note: the first is here (daemon.afkd:2)
   hint: rename one
+== resolve/a_pattern_binds_a_name_twice ==
+daemon.afkd:5:18: error: "why" is already declared
+    .failed(why, why) => $ echo 失敗 #{why}
+                 ^^^
+  note: the first is here (daemon.afkd:5)
+  hint: rename one
 == resolve/shadowing ==
 daemon.afkd:3:5: error: "path" is already declared
     path := "x"
@@ -1437,6 +1453,41 @@ daemon.afkd:4:8: error: cannot tell which enum .staging belongs to
   t := .staging
        ^^^^^^^^
   hint: write t: Target = .staging
+== check/a_member_build_without_its_enum ==
+daemon.afkd:4:12: error: cannot tell which enum .running belongs to
+  $ echo #{.running(2)} 走行
+           ^^^^^^^^^^^
+  hint: write it in full: Build.running(…)
+== check/a_member_build_as_an_untyped_default ==
+daemon.afkd:3:17: error: cannot tell which enum .running belongs to
+go :: proc(b := .running(1)) {
+                ^^^^^^^^^^^
+  hint: write `b: T = default`
+== check/a_member_build_of_a_plain_member ==
+daemon.afkd:7:8: error: Build.queued takes no values
+  ship(.queued(1))
+       ^^^^^^^^^^
+  hint: write .queued
+== check/a_member_build_names_its_values ==
+daemon.afkd:7:16: error: the values a member carries have no names
+  ship(.failed(why="clippy は赤", code=101))
+               ^^^
+  hint: drop the names: .failed("clippy は赤", 101)
+== check/a_member_build_with_too_few_values ==
+daemon.afkd:7:8: error: Build.failed takes 2 values, found 1
+  ship(Build.failed("clippy は赤"))
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write a value for each of failed(string, int)
+== check/a_member_without_its_values ==
+daemon.afkd:7:8: error: Build.failed takes 2 values
+  ship(.failed)
+       ^^^^^^^
+  hint: write .failed(…, …) with a value for each of failed(string, int)
+== check/an_enum_carrying_values_keys_no_map ==
+daemon.afkd:4:17: error: a Build cannot key a map
+  return counts[b] ?? 0
+                ^
+  hint: match it first, then key the map by what an arm reads
 == check/bare_enum_word ==
 daemon.afkd:4:46: error: unknown name "top"
   _ = kanban.move_to(card, "Review — 査読", at=top)
@@ -1926,6 +1977,11 @@ daemon.afkd:4:3: error: match does not cover .medium and .high
   match level {
   ^^^^^
   hint: add an arm for each, or _ => … for the rest
+== check/a_member_pattern_with_too_few_places ==
+daemon.afkd:5:5: error: .failed carries 2 values, found 1
+    .failed(why) => $ echo 失敗 #{why}
+    ^^^^^^^^^^^^
+  hint: write .failed(_, _)
 == check/a_match_on_an_optional ==
 daemon.afkd:4:9: error: cannot match a Level?, which may be nil
   match level {

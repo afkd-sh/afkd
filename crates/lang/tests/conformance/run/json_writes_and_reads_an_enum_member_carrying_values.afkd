@@ -1,0 +1,34 @@
+// case: run
+// spec: 14.10
+// json.encode writes an enum's member that carries values as an object of its one key,
+// holding its one value or its values keyed by position, and a member that carries none as
+// its name; json.decode reads each back as the member it was, and a text that names no
+// member or misses a value as an `Err` whose path says where.
+import "afkd"; import "service:manual"; import "std:io"; import "std:json"
+
+Ran :: struct { sha: string, took: int }
+Build :: enum { queued, running(int), failed(string, int), done(Ran), changes(list[string]) }
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    builds: list[Build] = [
+      .queued,
+      .running(2),
+      Build.failed("clippy is \"red\" — 日本", 101),
+      .done(Ran { sha: "6ac7e1f", took: 95 }),
+      .changes([ "rename x", "line one\nline two ✓" ]),
+    ]
+    for b in builds {
+      text := json.encode(b)
+      back := json.decode(text, Build) ?? fail("#{text} does not read back")
+      io.println("#{text} #{back == b}")
+    }
+    io.println(json.encode(builds[2], indent=true))
+    for text in [ "\"merge\"", "{\"failed\":{\"0\":\"red\"}}", "{\"running\":2,\"queued\":1}", "{\"queued\":1}" ] {
+      match json.decode(text, Build) {
+        Ok(_) => io.println("fits")
+        Err(why) => io.println("path=#{why.path} #{why.message}")
+      }
+    }
+  }
+}

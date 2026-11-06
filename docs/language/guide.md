@@ -946,7 +946,7 @@ route :: service(manual) {
 
 - `Ok` and `Err` take the result's other type from where they stand: `Ok(lane)` here is a `result[int, string]` because the proc returns one.
 - `match` runs the arm of the case the result holds, with its value, or its error, under the arm's name. Each case needs an arm, or a last `_ =>` arm takes the rest; a case left out is a load error.
-- `match` takes an enum value too, one arm per member, as `.low => …`.
+- `match` takes an enum value too, one arm per member, as `.low => …`. A member that carries values, declared `failed(string, int)` and built `.failed("red", 101)`, is matched with a place for each value: `.failed(why, _) => fail(why)`.
 - A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, and an arm that ends in `fail(…)` or `return` fits beside any.
 - `??` gives the `Ok` value, or the fallback on `Err`.
 

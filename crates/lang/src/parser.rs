@@ -9,9 +9,10 @@ use crate::ast::{
     self, agent_callee, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue, DefKind,
     Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead,
     ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, MapEntry, MapKey,
-    MatchArm, MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind, Proc, ProcType, QName,
-    SchemaDecl, SchemaField, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind,
-    StrLit, StrPart, StructDecl, Trivia, Type, TypeKind, UnaryOp, WithExpr,
+    MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param, Pattern, PatternKind,
+    PatternPlace, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting, SettingValue, Slot,
+    SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia, Type, TypeKind,
+    UnaryOp, WithExpr,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -160,6 +161,10 @@ const SLOT_WITHOUT_PARENS: &str = "needs parentheses after proc";
 /// The error for a reply type written after `->` in a type, which
 /// [`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling) reads.
 pub(crate) const REPLY_ARROW: &str = "a reply type is written in brackets";
+
+/// The error for a name given to a value an enum's member carries, in its declaration
+/// or where it is built (§5.2).
+pub(crate) const NAMELESS_VALUES: &str = "the values a member carries have no names";
 
 /// Whether `diagnostic` is the error for a slot written without its `proc`,
 /// `on_run(run: afkd.Run) { … }` (§10.3). The repo's own files and examples must give
@@ -313,6 +318,10 @@ enum Noun {
     Fields,
     /// An enum's members.
     Members,
+    /// The types of the values an enum's member carries.
+    Values,
+    /// The places of a member's pattern, `.failed(why, _)`.
+    Places,
 }
 
 impl Noun {
@@ -320,7 +329,7 @@ impl Noun {
         match self {
             Self::List => "[",
             Self::Map | Self::Fields | Self::Members => "{",
-            Self::Args | Self::Params | Self::Returns => "(",
+            Self::Args | Self::Params | Self::Returns | Self::Values | Self::Places => "(",
         }
     }
 
@@ -328,7 +337,9 @@ impl Noun {
         match self {
             Self::List => TokenKind::RBracket,
             Self::Map | Self::Fields | Self::Members => TokenKind::RBrace,
-            Self::Args | Self::Params | Self::Returns => TokenKind::RParen,
+            Self::Args | Self::Params | Self::Returns | Self::Values | Self::Places => {
+                TokenKind::RParen
+            }
         }
     }
 
@@ -336,7 +347,7 @@ impl Noun {
         match self {
             Self::List => "]",
             Self::Map | Self::Fields | Self::Members => "}",
-            Self::Args | Self::Params | Self::Returns => ")",
+            Self::Args | Self::Params | Self::Returns | Self::Values | Self::Places => ")",
         }
     }
 
@@ -350,6 +361,8 @@ impl Noun {
             Self::Returns => "return types",
             Self::Fields => "fields",
             Self::Members => "members",
+            Self::Values => "value types",
+            Self::Places => "places",
         }
     }
 
@@ -363,6 +376,8 @@ impl Noun {
             Self::Returns => "return type list",
             Self::Fields => "field list",
             Self::Members => "member list",
+            Self::Values => "value type list",
+            Self::Places => "pattern",
         }
     }
 
@@ -372,7 +387,9 @@ impl Noun {
         match self {
             Self::List | Self::Args => starts_expr(kind),
             Self::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
-            Self::Fields | Self::Members | Self::Returns => matches!(kind, TokenKind::Ident(_)),
+            Self::Fields | Self::Members | Self::Returns | Self::Values | Self::Places => {
+                matches!(kind, TokenKind::Ident(_))
+            }
             Self::Params => matches!(kind, TokenKind::Ident(_) | TokenKind::Tilde),
         }
     }
@@ -1583,10 +1600,69 @@ impl<'s> Parser<'s> {
         })
     }
 
+    /// A member, `name` or `name(type, …)`, the types of the values it carries (§5.2). A
+    /// place written with a name, `why: string`, is reported, and its type kept; so is an
+    /// empty `( )`.
     fn enum_member(&mut self) -> PResult<EnumMember> {
+        let name = self.ident("a member name")?;
+        let start = name.span.start;
+        let Some(open) = self.eat(&TokenKind::LParen) else {
+            return Ok(EnumMember {
+                span: name.span,
+                name,
+                values: Vec::new(),
+                trivia: Trivia::NONE,
+                description: None,
+            });
+        };
+        let mut named = None;
+        let values = if self.at(&TokenKind::RParen) {
+            let close = self.bump();
+            self.diags.push(
+                Diagnostic::error(
+                    Span::new(open.start, close.end),
+                    "a member's ( ) hold at least one type",
+                )
+                .hint(format!(
+                    "write {0} alone, or the types it carries: {0}(string)",
+                    name.name
+                )),
+            );
+            Vec::new()
+        } else {
+            self.comma_list(open, Noun::Values, |p| {
+                let at = p.peek().span.start;
+                let place =
+                    matches!(p.peek_kind(), TokenKind::Ident(_)) && p.nth(1) == &TokenKind::Colon;
+                if place {
+                    p.bump();
+                    p.bump();
+                }
+                let ty = p.item_ty(None, &TokenKind::RParen)?;
+                if place && named.is_none() {
+                    named = Some(Span::new(at, ty.span.end));
+                }
+                Ok(MemberValue {
+                    ty,
+                    trivia: Trivia::NONE,
+                })
+            })
+        };
+        if let Some(at) = named {
+            let types: Vec<&str> = values
+                .iter()
+                .map(|value| &self.src[value.ty.span.start..value.ty.span.end])
+                .collect();
+            let hint = format!("write {}({})", name.name, types.join(", "));
+            self.diags
+                .push(Diagnostic::error(at, NAMELESS_VALUES).hint(hint));
+        }
         Ok(EnumMember {
-            name: self.ident("a member name")?,
+            span: self.since(start),
+            name,
+            values,
             trivia: Trivia::NONE,
+            description: None,
         })
     }
 
@@ -2577,7 +2653,7 @@ impl<'s> Parser<'s> {
     }
 
     /// A match arm's pattern: `Ok(name)`, `Err(name)`, either with `_` for the name,
-    /// `.member` or `_`.
+    /// `.member`, `.member(name, …)` with `_` for any place, or `_`.
     fn pattern(&mut self) -> PResult<Pattern> {
         let start = self.peek().span.start;
         let kind = match self.peek_kind() {
@@ -2602,13 +2678,25 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Dot if matches!(self.nth(1), TokenKind::Ident(_)) => {
                 self.bump();
-                PatternKind::Member(self.ident("a member name")?)
+                let name = self.ident("a member name")?;
+                let places = self.eat(&TokenKind::LParen).map(|open| {
+                    self.comma_list(open, Noun::Places, |p| {
+                        let place = p.ident("a name to bind, or _")?;
+                        Ok(PatternPlace {
+                            span: place.span,
+                            name: (place.name != "_").then_some(place),
+                            trivia: Trivia::NONE,
+                        })
+                    })
+                });
+                PatternKind::Member { name, places }
             }
             _ => {
                 let hint = "an arm is <pattern> => <statement>".to_owned();
-                return Err(
-                    self.expected_hint("a pattern: Ok(name), Err(name), .member or _", hint)
-                );
+                return Err(self.expected_hint(
+                    "a pattern: Ok(name), Err(name), .member, .member(…) or _",
+                    hint,
+                ));
             }
         };
         Ok(Pattern {

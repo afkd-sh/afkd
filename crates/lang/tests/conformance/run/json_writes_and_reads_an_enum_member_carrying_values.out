@@ -1,0 +1,15 @@
+"queued" true
+{"running":2} true
+{"failed":{"0":"clippy is \"red\" — 日本","1":101}} true
+{"done":{"sha":"6ac7e1f","took":95}} true
+{"changes":["rename x","line one\nline two ✓"]} true
+{
+  "failed": {
+    "0": "clippy is \"red\" — 日本",
+    "1": 101
+  }
+}
+path= the document is "merge", not "queued", or an object keyed by "running", "failed", "done" or "changes"
+path=failed.1 failed.1 is missing, not an int
+path= the document holds 2 keys, not one member of Build
+path=queued queued is not a member of Build that carries values; those are "running", "failed", "done" and "changes"

@@ -678,6 +678,7 @@ counter :: claude.agent[int](
             shown: "int".to_owned(),
             root: Shape::Int,
             structs: Vec::new(),
+            enums: Vec::new(),
         })
     );
 }

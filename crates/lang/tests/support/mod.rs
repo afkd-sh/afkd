@@ -276,7 +276,20 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
             );
         }
         DeclValue::Enum(decl) => {
-            let members: Vec<&str> = decl.members.iter().map(|m| m.name.name.as_str()).collect();
+            let members: Vec<String> = decl
+                .members
+                .iter()
+                .map(|member| {
+                    let values: Vec<String> = member.values.iter().map(|v| ty(&v.ty)).collect();
+                    let values = if values.is_empty() {
+                        String::new()
+                    } else {
+                        format!("({})", values.join(", "))
+                    };
+                    let doc = described(member.description.as_deref());
+                    format!("{}{values}{doc}", member.name.name)
+                })
+                .collect();
             let doc = described(decl.description.as_deref());
             line(
                 out,
@@ -444,7 +457,14 @@ fn pattern(pattern: &Pattern) -> String {
     match &pattern.kind {
         PatternKind::Ok(name) => format!("Ok({})", bound(name)),
         PatternKind::Err(name) => format!("Err({})", bound(name)),
-        PatternKind::Member(member) => format!(".{}", member.name),
+        PatternKind::Member { name, places: None } => format!(".{}", name.name),
+        PatternKind::Member {
+            name,
+            places: Some(places),
+        } => {
+            let places: Vec<String> = places.iter().map(|p| bound(&p.name)).collect();
+            format!(".{}({})", name.name, places.join(", "))
+        }
         PatternKind::Any => "_".to_owned(),
         PatternKind::Error => "<error>".to_owned(),
     }
@@ -884,7 +904,7 @@ fn hold_decl<'a>(decl: &'a Decl, out: &mut Vec<Holder<'a>>) {
         }
         DeclValue::Enum(decl) => {
             for member in &decl.members {
-                hold(out, member.name.span, Held::Node, &member.trivia);
+                hold(out, member.span, Held::Node, &member.trivia);
             }
             hold(out, decl.span, Held::End, &decl.end);
         }

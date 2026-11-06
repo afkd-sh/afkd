@@ -6,11 +6,13 @@
 //! tokens around it: the one before it on its line, the one after it, or the closer it
 //! sits before. Attachment is total: every comment lands on exactly one node or `end`,
 //! the file's own if nothing else fits, so a broken file loses none either. Last, each
-//! struct, enum and struct field takes its description from the comments leading it.
+//! struct, enum, struct field and enum member takes its description from the comments
+//! leading it.
 
 use crate::ast::{
     Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
-    IfStmt, Item, MatchStmt, ParallelBody, Setting, SettingValue, Stmt, StmtKind, Trivia,
+    IfStmt, Item, MatchStmt, ParallelBody, PatternKind, Setting, SettingValue, Stmt, StmtKind,
+    Trivia,
 };
 use crate::diag::Span;
 use crate::lexer::{Token, TokenKind};
@@ -136,7 +138,10 @@ impl<'t> Tree<'t> {
             }
             DeclValue::Enum(decl) => {
                 for member in &mut decl.members {
-                    self.node(member.name.span, &mut member.trivia);
+                    self.described(member.span, &mut member.trivia, &mut member.description);
+                    for value in &mut member.values {
+                        self.node(value.ty.span, &mut value.trivia);
+                    }
                 }
                 self.end(decl.span, &mut decl.end);
                 return Some(&mut decl.description);
@@ -247,6 +252,15 @@ impl<'t> Tree<'t> {
         self.expr(&mut stmt.value);
         for arm in &mut stmt.arms {
             self.node(arm.span, &mut arm.trivia);
+            if let PatternKind::Member {
+                places: Some(places),
+                ..
+            } = &mut arm.pattern.kind
+            {
+                for place in places {
+                    self.node(place.span, &mut place.trivia);
+                }
+            }
             self.stmt(&mut arm.body);
         }
         self.end(stmt.span, &mut stmt.end);

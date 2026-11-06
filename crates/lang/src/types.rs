@@ -186,6 +186,7 @@ impl Type {
             name: Some((kind.to_owned(), format!("{kind}.{EFFORT_TYPE}"))),
             local: None,
             members: members.clone(),
+            carries: false,
         })))
     }
 
@@ -331,12 +332,11 @@ impl Type {
                 | Self::Float
                 | Self::Bool
                 | Self::String
-                | Self::Enum(_)
                 | Self::Duration
                 | Self::Time
                 | Self::Never
                 | Self::Unknown
-        )
+        ) || matches!(self, Self::Enum(e) if !e.carries)
     }
 
     /// Whether this is a string.
@@ -561,6 +561,10 @@ pub struct EnumType {
     pub local: Option<(FileId, usize)>,
     /// The members, in declaration order.
     pub members: Vec<String>,
+    /// Whether a member carries values, `failed(string, int)` (§5.2): such an enum's
+    /// values are no words, so they neither interpolate nor key a map. Never for afkd's or
+    /// a plugin's set of words.
+    pub carries: bool,
 }
 
 impl EnumType {
@@ -968,6 +972,7 @@ mod tests {
             name: Some((pkg.into(), name.into())),
             local: None,
             members: members.iter().map(ToString::to_string).collect(),
+            carries: false,
         }))
     }
 
@@ -976,6 +981,7 @@ mod tests {
             name: None,
             local: None,
             members: members.iter().map(ToString::to_string).collect(),
+            carries: false,
         }))
     }
 

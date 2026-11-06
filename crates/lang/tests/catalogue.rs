@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the twelve sources, so a new one cannot land without its case.
+//! diagnostic sites in the thirteen sources, so a new one cannot land without its case.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -516,6 +516,16 @@ fn cases() -> Vec<Case> {
             "parser/empty_enum",
             "an enum declares at least one member",
             "Target :: enum { }\n",
+        ),
+        main_case(
+            "parser/a_member_names_its_values",
+            "the values a member carries have no names",
+            "Build :: enum { queued, failed(why: string, code: int) }\n",
+        ),
+        main_case(
+            "parser/a_member_with_empty_parentheses",
+            "a member's ( ) hold at least one type",
+            "Build :: enum { queued, failed() }\n",
         ),
         main_case(
             "parser/lowercase_builtin_type",
@@ -1196,6 +1206,11 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  for key, key in {a: 1} {\n  }\n}\n",
         ),
         main_case(
+            "resolve/a_pattern_binds_a_name_twice",
+            "\"why\" is already declared",
+            "Build :: enum { queued, running(int), failed(string, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    .failed(why, why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
+        ),
+        main_case(
             "resolve/shadowing",
             "\"path\" is already declared",
             "go :: proc(path: string) {\n  if true {\n    path := \"x\"\n  }\n}\n",
@@ -1670,6 +1685,41 @@ fn cases() -> Vec<Case> {
             "check/enum_value_without_its_type",
             "cannot tell which enum .staging belongs to",
             "Target :: enum { staging, production }\n\ngo :: proc() {\n  t := .staging\n}\n",
+        ),
+        main_case(
+            "check/a_member_build_without_its_enum",
+            "cannot tell which enum .running belongs to",
+            "Build :: enum { queued, running(int), failed(string, int) }\n\ngo :: proc() {\n  $ echo #{.running(2)} 走行\n}\n",
+        ),
+        main_case(
+            "check/a_member_build_as_an_untyped_default",
+            "cannot tell which enum .running belongs to",
+            "Build :: enum { queued, running(int), failed(string, int) }\n\ngo :: proc(b := .running(1)) {\n}\n",
+        ),
+        main_case(
+            "check/a_member_build_of_a_plain_member",
+            "Build.queued takes no values",
+            "Build :: enum { queued, running(int), failed(string, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.queued(1))\n}\n",
+        ),
+        main_case(
+            "check/a_member_build_names_its_values",
+            "the values a member carries have no names",
+            "Build :: enum { queued, running(int), failed(string, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.failed(why=\"clippy は赤\", code=101))\n}\n",
+        ),
+        main_case(
+            "check/a_member_build_with_too_few_values",
+            "Build.failed takes 2 values, found 1",
+            "Build :: enum { queued, running(int), failed(string, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(Build.failed(\"clippy は赤\"))\n}\n",
+        ),
+        main_case(
+            "check/a_member_without_its_values",
+            "Build.failed takes 2 values",
+            "Build :: enum { queued, running(int), failed(string, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.failed)\n}\n",
+        ),
+        main_case(
+            "check/an_enum_carrying_values_keys_no_map",
+            "a Build cannot key a map",
+            "Build :: enum { queued, running(int), failed(string, int) }\n\ngo :: proc(b: Build, counts: map[int]) -> int {\n  return counts[b] ?? 0\n}\n",
         ),
         main_case(
             "check/bare_enum_word",
@@ -2148,6 +2198,11 @@ fn cases() -> Vec<Case> {
             "check/a_match_missing_a_case",
             "match does not cover .medium and .high",
             "Level :: enum { low, medium, high }\n\ngo :: proc(level: Level) {\n  match level {\n    .low => $ echo 日本\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_member_pattern_with_too_few_places",
+            ".failed carries 2 values, found 1",
+            "Build :: enum { queued, running(int), failed(string, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    .failed(why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "check/a_match_on_an_optional",
@@ -2755,7 +2810,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the twelve in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the thirteen in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -2772,7 +2827,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 371;
+const SITES: usize = 381;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -2785,6 +2840,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/naming.rs"),
         include_str!("../src/consts.rs"),
         include_str!("../src/check.rs"),
+        include_str!("../src/check/members.rs"),
         include_str!("../src/check/reply.rs"),
         include_str!("../src/check/settings.rs"),
         include_str!("../src/check/value.rs"),

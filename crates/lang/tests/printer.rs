@@ -1610,6 +1610,120 @@ ship :: proc(target: Target, locales: list[Locale]) -> Target {
     assert_format_keeps_values(before, after);
 }
 
+#[test]
+fn enum_members_that_carry_values_keep_their_types_descriptions_and_places() {
+    // A member's types print after its name, its description stays above it, and a
+    // build and a pattern print their values and places glued to the member.
+    let before = r#"/// Where a build stands.
+Build :: enum {
+  queued,
+  /// It builds, on the lane it was given.
+  running( int ),
+  /// The gate said no — 赤: why, and the exit code.
+  failed(string,int),
+  changes(list[string]), // one line each
+}
+Short :: enum {idle,ran(int,map[string])}
+
+report :: proc(b: Build = .running( 7 )) -> int {
+  match b {
+    .queued => $ echo waits
+    .running( lane ) => $ echo #{lane}
+    .failed(why,_) => $ echo #{why}
+    .changes(_) => $ echo changes
+  }
+  if b==Build.failed("red",101) {
+    return 1
+  }
+  0
+}
+"#;
+    let after = r#"/// Where a build stands.
+Build :: enum {
+  queued,
+  /// It builds, on the lane it was given.
+  running(int),
+  /// The gate said no — 赤: why, and the exit code.
+  failed(string, int),
+  changes(list[string]), // one line each
+}
+Short :: enum { idle, ran(int, map[string]) }
+
+report :: proc(b: Build = .running(7)) -> int {
+  match b {
+    .queued => $ echo waits
+    .running(lane) => $ echo #{lane}
+    .failed(why, _) => $ echo #{why}
+    .changes(_) => $ echo changes
+  }
+  if b == Build.failed("red", 101) {
+    return 1
+  }
+  0
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_comment_inside_a_members_types_stays_on_the_type_it_was_written_by() {
+    // A member's type list with a comment in it breaks one type per line, as an argument
+    // list does, each comment kept before or after its type.
+    let before = "Build :: enum {
+  queued,
+  failed( // opens
+    // why it failed
+    string,
+    /* the code */ int , // the exit code, 終了
+    // closes
+  ), // after the member
+}
+";
+    let after = "Build :: enum {
+  queued,
+  failed(
+    // opens
+    // why it failed
+    string,
+    /* the code */ int, // the exit code, 終了
+    // closes
+  ), // after the member
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_comment_inside_a_patterns_places_stays_on_the_place_it_was_written_by() {
+    // A pattern's place list with a comment in it breaks one place per line, each comment
+    // kept before or after its place, and the arm's statement follows the `)`.
+    let before = "Build :: enum { queued, failed(string, int) }
+
+go :: proc(b: Build) {
+  match b {
+    .failed(
+      why , // the reason, 理由
+      /* the code */ _,
+    ) => $ echo #{why}
+    _ => $ echo rest
+  }
+}
+";
+    let after = "Build :: enum { queued, failed(string, int) }
+
+go :: proc(b: Build) {
+  match b {
+    .failed(
+      why, // the reason, 理由
+      /* the code */ _,
+    ) => $ echo #{why}
+    _ => $ echo rest
+  }
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
 // --- The two spellings -----------------------------------------------------------------
 
 #[test]

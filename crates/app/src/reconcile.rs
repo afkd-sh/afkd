@@ -363,7 +363,11 @@ fn expr_refs<'a>(
             op: _,
             operand: inner,
         } => expr_refs(inner, config, refs, seen_workflows),
-        ir::Expr::List(items) => {
+        ir::Expr::List(items)
+        | ir::Expr::Member {
+            name: _,
+            values: items,
+        } => {
             for item in items {
                 expr_refs(item, config, refs, seen_workflows);
             }
@@ -484,7 +488,8 @@ fn part_refs<'a>(
     }
 }
 
-/// Walks a value known at load for the procs it holds, in a list, map, struct or instance.
+/// Walks a value known at load for the procs it holds, in a list, map, struct, enum member
+/// or instance.
 #[expect(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
@@ -499,7 +504,11 @@ fn value_refs<'a>(
         Value::Proc(ProcRef::Named(identity)) => {
             reach_workflow(identity, config, refs, seen_workflows);
         }
-        Value::List(items) => {
+        Value::List(items)
+        | Value::Member {
+            name: _,
+            values: items,
+        } => {
             for item in items {
                 value_refs(item, config, refs, seen_workflows);
             }

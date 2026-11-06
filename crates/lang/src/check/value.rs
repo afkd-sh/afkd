@@ -159,7 +159,8 @@ impl<'a> Checker<'a> {
     }
 
     /// An expression as a block's last statement: any value stands there, a call that
-    /// returns nothing gives none, and `fail(…)` gives `never`.
+    /// returns nothing gives none, and `fail(…)` gives `never`. A member build is checked
+    /// as a value, against the type the context expects.
     fn tail_value(
         &mut self,
         sc: &mut Scope<'a>,
@@ -168,7 +169,9 @@ impl<'a> Checker<'a> {
     ) -> Gives<'a> {
         let inner = strip_parens(value);
         let ty = match &inner.kind {
-            ExprKind::Call { callee, args } if built_result(inner).is_none() => {
+            ExprKind::Call { callee, args }
+                if built_result(inner).is_none() && self.member_callee(sc, callee).is_none() =>
+            {
                 let rets = self.unpathed(sc, |this, sc| this.call(sc, inner, callee, args, VALUE));
                 if rets.is_empty() {
                     return Gives::Nothing;

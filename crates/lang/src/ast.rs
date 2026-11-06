@@ -363,7 +363,8 @@ pub struct FieldDecl {
     pub description: Option<String>,
 }
 
-/// `enum { member, … }` (lang-v2 §5.2).
+/// `enum { member, … }` (lang-v2 §5.2): each member a name alone, or a name with the
+/// types of the values it carries, `failed(string, int)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDecl {
     /// The members, in order; the parser reports an empty list.
@@ -376,13 +377,47 @@ pub struct EnumDecl {
     pub description: Option<String>,
 }
 
-/// One member of an enum.
+/// One member of an enum: `queued`, or `failed(string, int)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumMember {
     /// The member's name.
     pub name: Ident,
+    /// The values it carries, in order; empty for a member that carries none.
+    pub values: Vec<MemberValue>,
+    /// From the name to the closing `)`, or the name alone.
+    pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
+    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    pub description: Option<String>,
+}
+
+impl EnumMember {
+    /// The member as a hint writes it built: `queued`, or `failed(…, …)`, one `…` per value
+    /// it carries.
+    #[must_use]
+    pub fn built(&self) -> String {
+        built_member(&self.name.name, self.values.len())
+    }
+}
+
+/// One value an enum member carries: `string` of `failed(string, int)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberValue {
+    /// The value's type.
+    pub ty: Type,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
+}
+
+/// Member `name` built with `values` values, as a hint writes it: `queued`, or
+/// `failed(…, …)`, one `…` per value.
+#[must_use]
+pub fn built_member(name: &str, values: usize) -> String {
+    if values == 0 {
+        return name.to_owned();
+    }
+    format!("{name}({})", vec!["…"; values].join(", "))
 }
 
 /// `schema { field: type, … }` (lang-v2 §5.11).
@@ -947,12 +982,22 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// The name the pattern binds: `v` of `Ok(v)` or `Err(v)`.
+    /// The names the pattern binds, in order: `v` of `Ok(v)` or `Err(v)`, `why` and `code`
+    /// of `.failed(why, code)`; a `_` binds nothing.
     #[must_use]
-    pub fn binding(&self) -> Option<&Ident> {
+    pub fn bindings(&self) -> Vec<&Ident> {
         match &self.kind {
-            PatternKind::Ok(name) | PatternKind::Err(name) => name.as_ref(),
-            PatternKind::Member(_) | PatternKind::Any | PatternKind::Error => None,
+            PatternKind::Ok(name) | PatternKind::Err(name) => name.iter().collect(),
+            PatternKind::Member {
+                places: Some(places),
+                ..
+            } => places
+                .iter()
+                .filter_map(|place| place.name.as_ref())
+                .collect(),
+            PatternKind::Member { places: None, .. } | PatternKind::Any | PatternKind::Error => {
+                Vec::new()
+            }
         }
     }
 }
@@ -964,13 +1009,30 @@ pub enum PatternKind {
     Ok(Option<Ident>),
     /// `Err(e)`: a result that did not, its error bound to `e`; `None` for `Err(_)`.
     Err(Option<Ident>),
-    /// `.member`: an enum value.
-    Member(Ident),
+    /// `.member`, an enum value, or `.member(a, _)`, one that carries values, each bound by
+    /// its place.
+    Member {
+        /// The member's name.
+        name: Ident,
+        /// The places, `None` for `.member` alone.
+        places: Option<Vec<PatternPlace>>,
+    },
     /// `_`: every case no arm above it takes.
     Any,
     /// Stands in for an arm that could not be read; the error is already reported, and
     /// it takes every case, so none is reported missing.
     Error,
+}
+
+/// One place of a member pattern: `why` or `_` of `.failed(why, _)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternPlace {
+    /// The name it binds; `None` for `_`.
+    pub name: Option<Ident>,
+    /// The place's span.
+    pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// `with scope { }` where a value stands; as a statement it is [`StmtKind::With`].

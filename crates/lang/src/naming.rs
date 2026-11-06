@@ -269,7 +269,7 @@ fn expr_names(diags: &mut Vec<Diagnostic>, expr: &Expr) {
 
 fn match_names(diags: &mut Vec<Diagnostic>, stmt: &MatchStmt) {
     for arm in &stmt.arms {
-        if let Some(name) = arm.pattern.binding() {
+        for name in arm.pattern.bindings() {
             misnamed(diags, name, "local", Case::Lower);
         }
         stmt_names(diags, &arm.body);

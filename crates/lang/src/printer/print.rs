@@ -11,8 +11,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::doc::{render, Doc, Fence, Shift, INDENT};
 use crate::ast::{
-    Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, Expr, ExprKind, File, ForHead,
-    ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, MatchArm, MatchStmt, Member,
+    Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumMember, Expr, ExprKind, File,
+    ForHead, ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, MatchArm, MatchStmt, Member,
     ParallelBody, Param, PatternKind, QName, SchemaField, Setting, SettingValue, SlotParam, Stmt,
     StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
 };
@@ -411,8 +411,8 @@ impl<'s> Printer<'s> {
                     decl.span,
                     &decl.end,
                     &decl.members,
-                    |member| (member.name.span, &member.trivia),
-                    |_, member| Doc::text(&member.name.name),
+                    |member| (member.span, &member.trivia),
+                    Self::member,
                 );
                 Code::new(Doc::Concat(vec![name, Doc::text(" :: enum "), members]))
             }
@@ -730,16 +730,33 @@ impl<'s> Printer<'s> {
     /// `pattern => statement`.
     fn arm(&mut self, arm: &MatchArm) -> Doc {
         let pattern = match &arm.pattern.kind {
-            PatternKind::Ok(bound) => format!("Ok({})", bound_name(bound.as_ref())),
-            PatternKind::Err(bound) => format!("Err({})", bound_name(bound.as_ref())),
-            PatternKind::Member(member) => format!(".{}", member.name),
-            PatternKind::Any => "_".to_owned(),
+            PatternKind::Ok(bound) => Doc::text(format!("Ok({})", bound_name(bound.as_ref()))),
+            PatternKind::Err(bound) => Doc::text(format!("Err({})", bound_name(bound.as_ref()))),
+            PatternKind::Member { name, places: None } => Doc::text(format!(".{}", name.name)),
+            PatternKind::Member {
+                name,
+                places: Some(places),
+            } => {
+                let places = places
+                    .iter()
+                    .map(|place| {
+                        let name = Doc::text(bound_name(place.name.as_ref()));
+                        self.list_item(&place.trivia, name)
+                    })
+                    .collect();
+                Doc::Concat(vec![
+                    Doc::text(format!(".{}", name.name)),
+                    comma_group("(", ")", "()", places, false),
+                ])
+            }
+            PatternKind::Any => Doc::text("_"),
             // A file that does not parse is never printed.
-            PatternKind::Error => self.slice(arm.pattern.span).to_owned(),
+            PatternKind::Error => Doc::text(self.slice(arm.pattern.span)),
         };
         let body = self.stmt(&arm.body);
         Doc::Concat(vec![
-            Doc::text(format!("{pattern} => ")),
+            pattern,
+            Doc::text(" => "),
             self.with_trivia(arm.body.span, &arm.body.trivia, body),
         ])
     }
@@ -873,6 +890,20 @@ impl<'s> Printer<'s> {
     fn slot_param(&self, param: &SlotParam) -> ListItem {
         let text = self.typed(&param.name, param.ty.as_ref());
         self.list_item(&param.trivia, Doc::text(text))
+    }
+
+    /// An enum's member: `queued`, or `failed(string, int)`.
+    fn member(&mut self, member: &EnumMember) -> Doc {
+        let name = Doc::text(&member.name.name);
+        if member.values.is_empty() {
+            return name;
+        }
+        let values = member
+            .values
+            .iter()
+            .map(|value| self.list_item(&value.trivia, Doc::text(self.ty(&value.ty))))
+            .collect();
+        Doc::Concat(vec![name, comma_group("(", ")", "()", values, false)])
     }
 
     /// `name: type`, or the bare name when it has no type.

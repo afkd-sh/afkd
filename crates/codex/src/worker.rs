@@ -1065,6 +1065,7 @@ mod tests {
                 ],
                 description: None,
             }],
+            enums: Vec::new(),
         }
     }
 

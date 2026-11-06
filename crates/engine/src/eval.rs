@@ -620,17 +620,26 @@ impl Evaluator<'_, '_> {
             (Pattern::Ok(_), Val::Ok(_)) | (Pattern::Err(_), Val::Err(_)) | (Pattern::Any, _) => {
                 true
             }
-            (Pattern::Member(member), Val::Str(word)) => member == word,
+            (Pattern::Member { name, binds }, Val::Str(word)) => binds.is_empty() && name == word,
+            (Pattern::Member { name, .. }, Val::Member(member)) => *name == member.name,
             _ => false,
         };
         let Some(arm) = arms.iter().find(|arm| takes(&arm.pattern)) else {
             return Err(frame.fault(format!("no arm of the match takes {}", value.describe())));
         };
         frame.push();
-        if let (Pattern::Ok(Some(name)), Val::Ok(inner))
-        | (Pattern::Err(Some(name)), Val::Err(inner)) = (&arm.pattern, value)
-        {
-            frame.declare(name, *inner);
+        match (&arm.pattern, value) {
+            (Pattern::Ok(Some(name)), Val::Ok(inner))
+            | (Pattern::Err(Some(name)), Val::Err(inner)) => frame.declare(name, *inner),
+            // Each place binds the value it stands for, in order.
+            (Pattern::Member { binds, .. }, Val::Member(member)) => {
+                for (bind, value) in binds.iter().zip(member.values) {
+                    if let Some(name) = bind {
+                        frame.declare(name, value);
+                    }
+                }
+            }
+            _ => {}
         }
         Ok(arm)
     }

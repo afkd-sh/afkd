@@ -3,13 +3,15 @@
 //! answers in that shape. Vendor-blind: a provider picks the [`SchemaForm`] its CLI
 //! takes, and the engine decodes every reply against the one shape.
 
+use std::fmt::Write as _;
+
 use serde_json::{json, Map, Value as Json};
 
 /// The key of the object a typed reply is: `{"value": …}`. A schema's root is an object
 /// on both forms, so the type sits under this key, and a misfit's path starts with it.
 pub const REPLY_KEY: &str = "value";
 
-/// The type of an agent's reply as JSON data, with the structs it names.
+/// The type of an agent's reply as JSON data, with the structs and enums it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyShape {
     /// The type as a message writes it: `list[Bad_File]`.
@@ -19,6 +21,9 @@ pub struct ReplyShape {
     /// The structs the shape names, each once, recursive ones included; a
     /// [`Shape::Struct`] is an index into it.
     pub structs: Vec<ReplyStruct>,
+    /// The enums with a member that carries values the shape names, each once, recursive
+    /// ones included; a [`Shape::Tagged`] is an index into it.
+    pub enums: Vec<ReplyEnum>,
 }
 
 /// One struct of a [`ReplyShape`].
@@ -44,6 +49,51 @@ pub struct ShapeField {
     pub shape: Shape,
     /// Its description, from the `///` lines above it (lang-v2 §2.2).
     pub description: Option<String>,
+}
+
+/// One enum of a [`ReplyShape`] with a member that carries values (lang-v2 §5.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyEnum {
+    /// Its name as a message writes it: `Build`.
+    pub name: String,
+    /// Its name in the schema's `$defs`, which it shares with the structs: its name, with
+    /// `_2`, `_3`… after it when two types share one.
+    pub def: String,
+    /// Its members, in declaration order.
+    pub members: Vec<ShapeMember>,
+    /// Its description, from the `///` lines above its declaration (lang-v2 §2.2).
+    pub description: Option<String>,
+}
+
+impl ReplyEnum {
+    /// The member named `name`, which carries values; `None` for a member that carries
+    /// none, and for a name that is no member.
+    #[must_use]
+    pub fn carrying(&self, name: &str) -> Option<&ShapeMember> {
+        self.members
+            .iter()
+            .find(|member| member.name == name && !member.values.is_empty())
+    }
+}
+
+/// One member of a [`ReplyEnum`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShapeMember {
+    /// Its name.
+    pub name: String,
+    /// The shapes of the values it carries, in order; none for a member that carries none.
+    pub values: Vec<Shape>,
+    /// Its description, from the `///` lines above it (lang-v2 §2.2).
+    pub description: Option<String>,
+}
+
+impl ShapeMember {
+    /// The key of value `place` in the object a member that carries several holds:
+    /// `"0"`, `"1"` and on.
+    #[must_use]
+    pub fn key(place: usize) -> String {
+        place.to_string()
+    }
 }
 
 /// One position of a [`ReplyShape`].
@@ -72,6 +122,10 @@ pub enum Shape {
     Optional(Box<Self>),
     /// A struct, by its index in [`ReplyShape::structs`].
     Struct(usize),
+    /// An enum with a member that carries values, by its index in [`ReplyShape::enums`]: a
+    /// member that carries none is its name, and one that carries values an object of its
+    /// one key, holding its one value or an object of its values keyed by position.
+    Tagged(usize),
 }
 
 /// The form of JSON schema a CLI takes.
@@ -91,38 +145,88 @@ impl ReplyShape {
     /// struct, enum or field has its text as `"description"` on its `$defs` entry, its
     /// schema or its property, beside the `$ref` of a struct-typed field. A field whose
     /// type is a described enum has the two joined by a blank line, the field's first.
+    ///
+    /// An enum with a member that carries values is a `$defs` entry too, an `anyOf` of its
+    /// members: those that carry none as one `enum` of strings, whose description is a
+    /// `name: text` line for each described one, then each that carries values as an object
+    /// of its one key, carrying its description. That key holds the member's one value, or
+    /// an object of its values keyed `"0"`, `"1"` and on, each required, since a CLI's
+    /// structured output takes no tuple arrays.
     #[must_use]
     pub fn schema(&self, form: SchemaForm) -> Json {
         let mut root = object(vec![(
             REPLY_KEY.to_owned(),
             self.position(&self.root, form),
         )]);
-        if !self.structs.is_empty() {
-            let defs: Map<String, Json> = self
-                .structs
+        let structs = self.structs.iter().map(|s| {
+            let fields = s
+                .fields
                 .iter()
-                .map(|s| {
-                    let fields = s
-                        .fields
-                        .iter()
-                        .map(|field| {
-                            let mut property = self.position(&field.shape, form);
-                            if let Some(text) = &field.description {
-                                describe(&mut property, text);
-                            }
-                            (field.name.clone(), property)
-                        })
-                        .collect();
-                    let mut def = object(fields);
-                    if let Some(text) = &s.description {
-                        describe(&mut def, text);
+                .map(|field| {
+                    let mut property = self.position(&field.shape, form);
+                    if let Some(text) = &field.description {
+                        describe(&mut property, text);
                     }
-                    (s.def.clone(), def)
+                    (field.name.clone(), property)
                 })
                 .collect();
+            let mut def = object(fields);
+            if let Some(text) = &s.description {
+                describe(&mut def, text);
+            }
+            (s.def.clone(), def)
+        });
+        let enums = self.enums.iter().map(|e| {
+            let mut def = json!({"anyOf": self.members(e, form)});
+            if let Some(text) = &e.description {
+                describe(&mut def, text);
+            }
+            (e.def.clone(), def)
+        });
+        let defs: Map<String, Json> = structs.chain(enums).collect();
+        if !defs.is_empty() {
             root["$defs"] = Json::Object(defs);
         }
         root
+    }
+
+    /// The cases of the `anyOf` enum `e` is: its members that carry nothing as one, then
+    /// each that carries values.
+    fn members(&self, e: &ReplyEnum, form: SchemaForm) -> Vec<Json> {
+        let (plain, carrying): (Vec<&ShapeMember>, Vec<&ShapeMember>) = e
+            .members
+            .iter()
+            .partition(|member| member.values.is_empty());
+        let mut cases = Vec::with_capacity(carrying.len() + 1);
+        if !plain.is_empty() {
+            let names: Vec<&str> = plain.iter().map(|member| member.name.as_str()).collect();
+            let mut case = json!({"type": "string", "enum": names});
+            let described = plain
+                .iter()
+                .map(|member| (member.name.as_str(), member.description.as_deref()));
+            if let Some(text) = member_lines(described) {
+                describe(&mut case, &text);
+            }
+            cases.push(case);
+        }
+        for member in carrying {
+            let held = match member.values.as_slice() {
+                [one] => self.position(one, form),
+                values => object(
+                    values
+                        .iter()
+                        .enumerate()
+                        .map(|(place, value)| (ShapeMember::key(place), self.position(value, form)))
+                        .collect(),
+                ),
+            };
+            let mut case = object(vec![(member.name.clone(), held)]);
+            if let Some(text) = &member.description {
+                describe(&mut case, text);
+            }
+            cases.push(case);
+        }
+        cases
     }
 
     fn position(&self, shape: &Shape, form: SchemaForm) -> Json {
@@ -158,6 +262,7 @@ impl ReplyShape {
                 json!({"anyOf": [self.position(inner, form), {"type": "null"}]})
             }
             Shape::Struct(i) => json!({"$ref": format!("#/$defs/{}", self.structs[*i].def)}),
+            Shape::Tagged(i) => json!({"$ref": format!("#/$defs/{}", self.enums[*i].def)}),
         }
     }
 
@@ -205,6 +310,25 @@ impl ReplyShape {
                     }
                 }
             }
+            (Shape::Tagged(i), Json::Object(map)) if map.len() == 1 => {
+                let Some((name, held)) = map.iter_mut().next() else {
+                    return;
+                };
+                let Some(member) = self.enums[*i].carrying(name) else {
+                    return;
+                };
+                match (member.values.as_slice(), held) {
+                    ([one], held) => self.unpair_at(one, held, depth + 1),
+                    (values, Json::Object(places)) => {
+                        for (place, value) in values.iter().enumerate() {
+                            if let Some(json) = places.get_mut(&ShapeMember::key(place)) {
+                                self.unpair_at(value, json, depth + 2);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -223,6 +347,25 @@ fn object(fields: Vec<(String, Json)>) -> Json {
         "required": required,
         "additionalProperties": false,
     })
+}
+
+/// The description of an enum's members that carry nothing, from their own, `members`
+/// with each one's name: a `name: text` line for each described one, or `None` when none
+/// is.
+pub(crate) fn member_lines<'m>(
+    members: impl Iterator<Item = (&'m str, Option<&'m str>)>,
+) -> Option<String> {
+    let mut lines = String::new();
+    for (name, text) in members {
+        let Some(text) = text else {
+            continue;
+        };
+        if !lines.is_empty() {
+            lines.push('\n');
+        }
+        let _ = write!(lines, "{name}: {text}");
+    }
+    (!lines.is_empty()).then_some(lines)
 }
 
 /// Gives `schema` the description `text`, ahead of the one it has, which only an enum's
@@ -298,6 +441,7 @@ mod tests {
                     description: None,
                 },
             ],
+            enums: Vec::new(),
         }
     }
 
@@ -477,11 +621,263 @@ finder :: claude.agent[list[Bad_File]](
     }
 
     #[test]
+    fn an_enum_carrying_values_is_an_any_of_its_members() {
+        // Members that carry nothing are one string case, each that carries values an
+        // object of its one key: one value as its own schema, several keyed by position.
+        // The enum's description is on its `$defs` entry, a member's on its case, and the
+        // plain members' as `name: text` lines on theirs.
+        let src = "import \"agent:claude\"
+
+/// What the reviewer decided.
+Verdict :: enum {
+  approve,
+  /// It goes in once these change, one line each.
+  change(list[string]),
+  /// It can never go in, and why.
+  reject(string),
+}
+
+Ran :: struct { sha: string, took: int }
+
+/// Where an issue's build stands — 日本 ✓.
+Build :: enum {
+  /// It waits for a lane.
+  ///   Nothing has run.
+  queued,
+  /// It builds, on the lane it was given.
+  running(int),
+  /// The gate said no: why, and the exit code.
+  failed(string, int),
+  done(Ran),
+}
+
+reviewer :: claude.agent[Verdict](model=\"sonnet\")
+builder :: claude.agent[Build](model=\"sonnet\")
+
+review :: proc(diff: string) -> int {
+  verdict := reviewer(\"Review this diff:\\n#{diff}\") ?? fail(\"no verdict\")
+  match verdict {
+    .approve => 0
+    .change(items) => len(items)
+    .reject(why) => fail(\"rejected: #{why}\")
+  }
+}
+";
+        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let reply = |name: &str| {
+            let agent = config.agents.iter().find(|a| a.name == name);
+            agent
+                .and_then(|a| a.reply.clone())
+                .unwrap_or_else(|| panic!("{name}'s reply shape"))
+        };
+        let with_defs = |root: &str, defs: Json| {
+            let mut want = strict_object(
+                &json!({"value": {"$ref": format!("#/$defs/{root}")}}),
+                &["value"],
+            );
+            want["$defs"] = defs;
+            want
+        };
+        let described = |mut case: Json, text: &str| {
+            case["description"] = json!(text);
+            case
+        };
+        let verdict = with_defs(
+            "Verdict",
+            json!({"Verdict": {
+                "anyOf": [
+                    {"type": "string", "enum": ["approve"]},
+                    described(
+                        strict_object(
+                            &json!({"change": {"type": "array", "items": {"type": "string"}}}),
+                            &["change"],
+                        ),
+                        "It goes in once these change, one line each.",
+                    ),
+                    described(
+                        strict_object(&json!({"reject": {"type": "string"}}), &["reject"]),
+                        "It can never go in, and why.",
+                    ),
+                ],
+                "description": "What the reviewer decided.",
+            }}),
+        );
+        let build = with_defs(
+            "Build",
+            json!({
+                "Build": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "enum": ["queued"],
+                            "description": "queued: It waits for a lane.\n  Nothing has run.",
+                        },
+                        described(
+                            strict_object(&json!({"running": {"type": "integer"}}), &["running"]),
+                            "It builds, on the lane it was given.",
+                        ),
+                        described(
+                            strict_object(
+                                &json!({"failed": strict_object(
+                                    &json!({"0": {"type": "string"}, "1": {"type": "integer"}}),
+                                    &["0", "1"],
+                                )}),
+                                &["failed"],
+                            ),
+                            "The gate said no: why, and the exit code.",
+                        ),
+                        strict_object(&json!({"done": {"$ref": "#/$defs/Ran"}}), &["done"]),
+                    ],
+                    "description": "Where an issue's build stands — 日本 ✓.",
+                },
+                "Ran": strict_object(
+                    &json!({"sha": {"type": "string"}, "took": {"type": "integer"}}),
+                    &["sha", "took"],
+                ),
+            }),
+        );
+        for form in [SchemaForm::Open, SchemaForm::Strict] {
+            assert_eq!(reply("reviewer").schema(form), verdict, "Verdict, {form:?}");
+            assert_eq!(reply("builder").schema(form), build, "Build, {form:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_enums_member_descriptions_follow_its_own() {
+        let src = "import \"agent:claude\"
+
+/// How bad a finding is.
+Level :: enum {
+  /// It can wait.
+  low,
+  high,
+}
+
+Mood :: enum {
+  glad,
+  /// Nothing went right.
+  sad,
+  /// It could go either way.
+  meh,
+}
+
+leveler :: claude.agent[Level]()
+mooder :: claude.agent[Mood]()
+";
+        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let value = |name: &str| {
+            let agent = config.agents.iter().find(|a| a.name == name);
+            let reply = agent.and_then(|a| a.reply.as_ref()).expect("a reply shape");
+            reply.schema(SchemaForm::Open)["properties"]["value"].clone()
+        };
+        assert_eq!(
+            value("leveler"),
+            json!({
+                "type": "string",
+                "enum": ["low", "high"],
+                "description": "How bad a finding is.\n\nlow: It can wait.",
+            }),
+            "the enum's text, then its members'"
+        );
+        assert_eq!(
+            value("mooder"),
+            json!({
+                "type": "string",
+                "enum": ["glad", "sad", "meh"],
+                "description": "sad: Nothing went right.\nmeh: It could go either way.",
+            }),
+            "the members' text alone"
+        );
+    }
+
+    #[test]
+    fn an_enum_that_carries_itself_refers_to_its_own_def() {
+        let src = "import \"agent:codex\"
+
+Expr :: enum { lit(int), add(list[Expr]), neg(Expr?, string) }
+
+parser :: codex.agent[map[Expr]]()
+";
+        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let parser = config.agents.iter().find(|a| a.name == "parser");
+        let reply = parser
+            .and_then(|a| a.reply.as_ref())
+            .expect("parser's reply shape");
+        let expr = json!({"$ref": "#/$defs/Expr"});
+        let mut want = strict_object(
+            &json!({"value": {"type": "object", "additionalProperties": expr}}),
+            &["value"],
+        );
+        want["$defs"] = json!({"Expr": {"anyOf": [
+            strict_object(&json!({"lit": {"type": "integer"}}), &["lit"]),
+            strict_object(&json!({"add": {"type": "array", "items": expr}}), &["add"]),
+            strict_object(
+                &json!({"neg": strict_object(
+                    &json!({"0": {"anyOf": [expr, {"type": "null"}]}, "1": {"type": "string"}}),
+                    &["0", "1"],
+                )}),
+                &["neg"],
+            ),
+        ]}});
+        assert_eq!(
+            reply.schema(SchemaForm::Open),
+            want,
+            "one $defs entry, referred to"
+        );
+    }
+
+    #[test]
+    fn unpair_folds_the_pairs_inside_a_members_values() {
+        // `Found :: enum { none, lines(map[int]), pair(string, map[int]) }`.
+        let ints = || Shape::Map(Box::new(Shape::Int));
+        let member = |name: &str, values| ShapeMember {
+            name: name.into(),
+            values,
+            description: None,
+        };
+        let shape = ReplyShape {
+            shown: "list[Found]".into(),
+            root: Shape::List(Box::new(Shape::Tagged(0))),
+            structs: Vec::new(),
+            enums: vec![ReplyEnum {
+                name: "Found".into(),
+                def: "Found".into(),
+                members: vec![
+                    member("none", Vec::new()),
+                    member("lines", vec![ints()]),
+                    member("pair", vec![Shape::String, ints()]),
+                ],
+                description: None,
+            }],
+        };
+        let mut reply = json!({"value": [
+            "none",
+            {"lines": [{"key": "日本", "value": 7}]},
+            {"pair": {"0": "a", "1": [{"key": "ünï", "value": 1}]}},
+            {"none": [{"key": "a", "value": 1}]},
+            {"lines": [], "pair": []},
+        ]});
+        shape.unpair(&mut reply);
+        let want = json!({"value": [
+            "none",
+            {"lines": {"日本": 7}},
+            {"pair": {"0": "a", "1": {"ünï": 1}}},
+            {"none": [{"key": "a", "value": 1}]},
+            {"lines": [], "pair": []},
+        ]});
+        assert_eq!(
+            reply, want,
+            "pairs folded inside the members that carry a map"
+        );
+    }
+
+    #[test]
     fn a_shape_without_structs_has_no_defs() {
         let shape = ReplyShape {
             shown: "map[string?]".into(),
             root: Shape::Map(Box::new(Shape::Optional(Box::new(Shape::String)))),
             structs: Vec::new(),
+            enums: Vec::new(),
         };
         let want = strict_object(
             &json!({"value": {
@@ -522,6 +918,7 @@ finder :: claude.agent[list[Bad_File]](
             shown: "list[map[int]]".into(),
             root: Shape::List(Box::new(Shape::Map(Box::new(Shape::Int)))),
             structs: Vec::new(),
+            enums: Vec::new(),
         };
         let written = json!({"value": [
             [{"key": "a", "value": 1, "extra": 2}],
