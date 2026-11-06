@@ -1,4 +1,4 @@
-//! The daemon calls a run cannot serve in its own process (lang-v2 §14.6, §14.7, §18.4): a
+//! The daemon calls a run cannot serve in its own process (reference §14.6, §14.7, §18.4): a
 //! script's, sent to its daemon over the control socket, and any call made with a `daemon`,
 //! sent over TCP as `afkd @host` sends it, each with the frames the CLI's verbs send. A
 //! lifecycle call goes through the control client's send and read halves, a lane's capacity

@@ -6336,8 +6336,9 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 ### 18.4 Daemon calls
 
 - Every `afkd` call with no `daemon` asks the local daemon, over the control socket the CLI's verbs use, and sends what `afkd stop`, `afkd queue` and `afkd reload` send.
-- **A call with a `daemon` asks that daemon**, on this machine or another, over TCP as `afkd @host stop` does, with the password the call wrote or the one `top.afkd` holds (§14.7, §15.2). So a script steers a daemon on another machine as it steers its own:
 - **A script names a service or a lane by a string**, as a daemon config does (§14.6, §14.7): `afkd.stop("lunchbox.develop")`, `afkd.set_capacity("ops.heavy", 1)`. No load checks the name, since the daemon a script reaches has its own config: the daemon judges it when the call runs. Code outside a script's services cannot name one as a value (§18.1).
+- **A call with a `daemon` asks that daemon**, on this machine or another, over TCP as `afkd @host stop` does, with the password the call wrote or the one `top.afkd` holds (§14.7, §15.2). So a script steers a daemon on another machine as it steers its own:
+
 ```afkd
 import "afkd"
 import "std:io"

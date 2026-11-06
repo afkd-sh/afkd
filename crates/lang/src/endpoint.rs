@@ -1,4 +1,4 @@
-//! The endpoint `afkd.connect` names a daemon by (lang-v2 §14.7), read as the CLI reads an
+//! The endpoint `afkd.connect` names a daemon by (reference §14.7), read as the CLI reads an
 //! `@host[:port]` target: `host`, `host:port` or `[v6]:port`, the port [`DEFAULT_PORT`]
 //! unless written. The checker refuses a literal that is not one at load, and the interpreter
 //! a computed one when the call that dials it runs.

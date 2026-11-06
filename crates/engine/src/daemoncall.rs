@@ -1,4 +1,4 @@
-//! A daemon call a run cannot serve in its own process (lang-v2 §14.6, §14.7): a script's,
+//! A daemon call a run cannot serve in its own process (reference §14.6, §14.7): a script's,
 //! which has no supervisor, and any call made with a `daemon`, so it reaches that daemon
 //! over its control endpoint, as the CLI's verbs do. The interpreter says what to ask and of
 //! which daemon, and the run's [`Reporter`](crate::report::Reporter) serves it.
