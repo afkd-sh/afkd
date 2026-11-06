@@ -11,6 +11,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use afkd_engine::filesystem::{DirEntry, EntryKind, FileLock, FileStat, FileSystem, TransferError};
 
+/// A forked child that holds a copy of its parent's open fds until it is let go, for tests
+/// here and downstream (the `testutil` feature) that put a lock under the fork-to-exec window
+/// a parallel spawn opens.
+#[cfg(any(test, feature = "testutil"))]
+pub mod fork_hold;
+
 /// A [`FileSystem`] backed by the local filesystem.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealFileSystem;
@@ -442,8 +448,30 @@ fn widen(n: impl Into<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::fork_hold::ForkedHolder;
     use super::*;
+    use std::thread;
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
+
+    /// How long a test waits for a released lock to lock again. Generous, since the wait ends
+    /// as soon as the lock is taken and only has to be finite: a loaded machine can be slow to
+    /// run the forked child that holds it.
+    const RELOCK_BOUND: Duration = Duration::from_secs(10);
+
+    /// Tries to lock `path` every millisecond until it locks or `bound` passes. A lock this
+    /// process dropped can stay held a moment longer: another test's spawn forks a child that
+    /// holds a copy of the open file description until it execs.
+    fn lock_within(path: &Path, bound: Duration) -> Option<FileLock> {
+        let deadline = Instant::now() + bound;
+        loop {
+            let lock = RealFileSystem.try_lock(path).unwrap();
+            if lock.is_some() || Instant::now() >= deadline {
+                return lock;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
 
     /// What a write leaves: multi-line, wide, quoted, with a `$` and a backtick.
     const NOTES: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n";
@@ -788,7 +816,7 @@ mod tests {
         let not_dir = fs.read_dir(&notes).unwrap_err();
         assert_eq!(not_dir.kind(), io::ErrorKind::NotADirectory);
 
-        let stamp = UNIX_EPOCH + std::time::Duration::from_millis(1_760_015_760_900);
+        let stamp = UNIX_EPOCH + Duration::from_millis(1_760_015_760_900);
         File::options()
             .write(true)
             .open(&notes)
@@ -824,10 +852,10 @@ mod tests {
 
     #[test]
     fn a_time_before_the_epoch_rounds_down_to_negative_seconds() {
-        let secs = std::time::Duration::from_secs;
+        let secs = Duration::from_secs;
         assert_eq!(unix_seconds(UNIX_EPOCH + secs(7)), 7);
         assert_eq!(unix_seconds(UNIX_EPOCH - secs(7)), -7);
-        let a_bit = std::time::Duration::from_millis(1_500);
+        let a_bit = Duration::from_millis(1_500);
         assert_eq!(unix_seconds(UNIX_EPOCH - a_bit), -2);
     }
 
@@ -1060,11 +1088,34 @@ mod tests {
         assert!(fs.try_lock(&path).unwrap().is_none(), "a held one does not");
         drop(first);
         fs::write(&path, "pid 42\n").unwrap();
-        let again = fs.try_lock(&path).unwrap();
-        assert!(again.is_some(), "a released one locks again");
+        let again = lock_within(&path, RELOCK_BOUND);
+        assert!(
+            again.is_some(),
+            "a released one locks again within {RELOCK_BOUND:?}"
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "pid 42\n");
         let orphan = fs.try_lock(&dir.path().join("gone/x.lock")).unwrap_err();
         assert_eq!(orphan.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_forked_childs_copy_holds_a_dropped_lock_until_it_lets_go() {
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem;
+        let path = dir.path().join("ビルド — 長い名前のロック.lock");
+        let first = fs.try_lock(&path).unwrap();
+        assert!(first.is_some(), "a free file locks");
+        let mut holder = ForkedHolder::fork().unwrap();
+        drop(first);
+        assert!(
+            fs.try_lock(&path).unwrap().is_none(),
+            "the child's copy keeps the dropped lock held"
+        );
+        holder.let_go();
+        assert!(
+            lock_within(&path, RELOCK_BOUND).is_some(),
+            "the relock is reached within {RELOCK_BOUND:?} once the child lets go"
+        );
     }
 
     #[test]

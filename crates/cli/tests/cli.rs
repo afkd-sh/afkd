@@ -413,7 +413,7 @@ fn a_second_headless_run_in_the_same_home_refuses() {
     let skills = config_dir_in(home.path()).join("skills");
     std::fs::create_dir_all(&skills).expect("plant the tier by hand");
     std::fs::remove_dir_all(&skills).expect("remove it again");
-    // The second must refuse immediately rather than start a rival supervisor.
+    // The second must refuse rather than start a rival supervisor.
     let second = spawn_bare(&home, &[]);
     let second_out = reap(second, Duration::from_secs(10));
     kill_with(&first, libc::SIGINT);

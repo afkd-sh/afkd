@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
@@ -1737,22 +1738,35 @@ impl std::fmt::Display for InstanceLockError {
 
 impl std::error::Error for InstanceLockError {}
 
+/// How long [`acquire_instance_lock`] tries a held run-lock again before it refuses. A lock
+/// is held for an instant without a daemon behind it: a holder's child keeps a copy of the
+/// lock between its `fork` and its `exec`, and another afkd's probe takes and drops it.
+const INSTANCE_LOCK_WAIT: Duration = Duration::from_millis(500);
+
+/// How often a held run-lock is tried again within [`INSTANCE_LOCK_WAIT`].
+const INSTANCE_LOCK_POLL: Duration = Duration::from_millis(10);
+
 /// Acquires the single-instance run-lock for the process lifetime and stamps this pid. The
-/// `flock`, not the pid bytes, is the truth, so a crash leaves nothing to clean up.
+/// `flock`, not the pid bytes, is the truth, so a crash leaves nothing to clean up. A held
+/// lock is tried again for up to [`INSTANCE_LOCK_WAIT`] before it refuses.
 ///
 /// # Errors
 ///
-/// Returns [`InstanceLockError::AlreadyRunning`] when another afkd holds the lock,
-/// [`InstanceLockError::HomeUnset`] when the state directory cannot be named, and
+/// Returns [`InstanceLockError::AlreadyRunning`] when another afkd still holds the lock after
+/// that wait, [`InstanceLockError::HomeUnset`] when the state directory cannot be named, and
 /// [`InstanceLockError::Io`] when the lock file cannot be created or locked.
 pub fn acquire_instance_lock() -> Result<InstanceLock, InstanceLockError> {
     let state = paths::state_dir().ok_or(InstanceLockError::HomeUnset)?;
-    acquire_instance_lock_at(&state)
+    acquire_instance_lock_at(&state, INSTANCE_LOCK_WAIT)
 }
 
-/// The env-free core of [`acquire_instance_lock`]. Its `create_dir_all` is what brings
-/// the state directory into existence; nothing else creates that family.
-fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockError> {
+/// The env-free core of [`acquire_instance_lock`], which tries a held lock again for up to
+/// `wait`; a zero `wait` is a single try. Its `create_dir_all` is what brings the state
+/// directory into existence; nothing else creates that family.
+fn acquire_instance_lock_at(
+    home: &Path,
+    wait: Duration,
+) -> Result<InstanceLock, InstanceLockError> {
     use std::io::Write;
 
     std::fs::create_dir_all(home).map_err(InstanceLockError::Io)?;
@@ -1764,20 +1778,27 @@ fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockErr
         .truncate(false)
         .open(&lock_path)
         .map_err(InstanceLockError::Io)?;
-    match file.try_lock() {
-        Ok(()) => {
-            // Best-effort: a write fault does not void the lock already held.
-            let _ = file.set_len(0);
-            let _ = (&file).write_all(format!("{}\n", std::process::id()).as_bytes());
-            let _ = (&file).flush();
-            Ok(InstanceLock { _file: file })
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(INSTANCE_LOCK_POLL);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(InstanceLockError::AlreadyRunning {
+                    pid: read_lock_pid(&lock_path),
+                    path: lock_path,
+                })
+            }
+            Err(std::fs::TryLockError::Error(err)) => return Err(InstanceLockError::Io(err)),
         }
-        Err(std::fs::TryLockError::WouldBlock) => Err(InstanceLockError::AlreadyRunning {
-            pid: read_lock_pid(&lock_path),
-            path: lock_path,
-        }),
-        Err(std::fs::TryLockError::Error(err)) => Err(InstanceLockError::Io(err)),
     }
+    // Best-effort: a write fault does not void the lock already held.
+    let _ = file.set_len(0);
+    let _ = (&file).write_all(format!("{}\n", std::process::id()).as_bytes());
+    let _ = (&file).flush();
+    Ok(InstanceLock { _file: file })
 }
 
 /// The pid of the `afkd` supervising this state directory, or `None`: probes the `flock`
@@ -4041,6 +4062,50 @@ from . import helper
             .contains(" to resolve a run under its runs/"));
     }
 
+    #[test]
+    fn the_run_lock_waits_out_a_forked_childs_hold_and_refuses_a_held_one() {
+        use afkd_system::fs::fork_hold::ForkedHolder;
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let home = dir.path().join("状態 — afkd's state");
+        let lock_path = home.join(paths::RUN_LOCK_FILENAME);
+        let own = Some(std::process::id());
+        let first = acquire_instance_lock_at(&home, Duration::ZERO).expect("a free lock locks");
+        assert_eq!(read_lock_pid(&lock_path), own, "the holder stamps its pid");
+
+        // A spawn's child between `fork` and `exec` holds a copy of the dropped lock.
+        let mut holder = ForkedHolder::fork().unwrap();
+        drop(first);
+        match acquire_instance_lock_at(&home, Duration::ZERO) {
+            Err(InstanceLockError::AlreadyRunning { path, pid }) => {
+                assert_eq!(path, lock_path);
+                assert_eq!(pid, own, "the stamp still names the last holder");
+            }
+            other => panic!("a single try refuses while the child holds the copy: {other:?}"),
+        }
+        holder.let_go();
+        let bound = Duration::from_secs(10);
+        let second = acquire_instance_lock_at(&home, bound);
+        assert!(
+            second.is_ok(),
+            "the relock is reached within {bound:?} once the child lets go: {second:?}"
+        );
+
+        // A lock that stays held still refuses, and only once its wait has passed.
+        let wait = Duration::from_millis(100);
+        let started = Instant::now();
+        let rival = acquire_instance_lock_at(&home, wait);
+        let waited = started.elapsed();
+        assert!(
+            matches!(rival, Err(InstanceLockError::AlreadyRunning { pid, .. }) if pid == own),
+            "a held lock refuses: {rival:?}"
+        );
+        assert!(
+            waited >= wait,
+            "it refuses after its {wait:?} wait, not {waited:?}"
+        );
+    }
+
     // --- ADR-0020 §3/§4: the first-run bootstrap --------------------------------
 
     #[test]
@@ -4668,7 +4733,7 @@ role = "worker"
             line: 2,
             file: PathBuf::new(),
             worker_kind: "claude".to_owned(),
-            timeout: std::time::Duration::from_secs(1),
+            timeout: Duration::from_secs(1),
             skills: Vec::new(),
             settings: SettingsTree::from_entries(vec![SettingsEntry {
                 key: "session".to_owned(),
