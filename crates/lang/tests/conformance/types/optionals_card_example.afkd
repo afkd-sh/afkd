@@ -1,6 +1,6 @@
 // case: check
 // spec: 5.7
-import "core:env"; import "core:fs"
+import "std:env"; import "std:fs"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 HOME  :: env.get("HOME") ?? "/root"
 

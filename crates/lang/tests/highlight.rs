@@ -540,11 +540,11 @@ fn as_after_an_import_path_is_structure() {
     // `as` after an import's path is the keyword, the path keeps its own colour, and the
     // name it binds is plain, as is an `as` anywhere else.
     use Role::*;
-    let src = "import \"core:fs\" as files\nimport \"@afkd/x\" as y\nimport \"shared\"\nimport \"@acme/kanban\"\nimport \"clients/acme\"   as   acme\nimport \"a\\\\b\" as c\nas := 1 // 日本\n";
+    let src = "import \"std:fs\" as files\nimport \"@afkd/x\" as y\nimport \"shared\"\nimport \"@acme/kanban\"\nimport \"clients/acme\"   as   acme\nimport \"a\\\\b\" as c\nas := 1 // 日本\n";
     assert_roles(
         src,
         &[
-            ("\"core:fs\"", 0, String),
+            ("\"std:fs\"", 0, String),
             ("as", 0, Structure),
             ("files", 0, Plain),
             ("\"@afkd/x\"", 0, Identity),

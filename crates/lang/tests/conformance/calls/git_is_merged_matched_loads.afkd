@@ -2,7 +2,7 @@
 // spec: 14, 5.4, 14.5
 // Matched, read with `??`, held in a typed local or dropped whole with `_ =`, the result is
 // read like any, and its `Err` holds a `git.Error` like any package's (§5.4).
-import "core:git"
+import "std:git"
 
 pushed :: proc(branch: string, e: git.Error?) -> bool {
   match git.is_merged("HEAD", into="origin/master") {

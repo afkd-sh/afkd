@@ -2,7 +2,7 @@
 // spec: 7.1, 7.8
 // A `with` gives its block's value (§7.8), the last line of the block once the lines
 // above it have run inside the scope: a local's value, an argument, and a typed local's.
-import "core:fs"; import "core:git"; import "core:io"
+import "std:fs"; import "std:git"; import "std:io"
 
 version :: proc() -> string {
   v := with git.worktree("origin/master") { fs.read_file("VERSION") ?? "0.0.0" }

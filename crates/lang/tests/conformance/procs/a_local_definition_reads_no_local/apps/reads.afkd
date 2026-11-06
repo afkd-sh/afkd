@@ -1,4 +1,4 @@
-import "core"; import "core:env"; import "agent:claude"
+import "core"; import "std:env"; import "agent:claude"
 
 ship :: proc(model: string, paths: list[string]) {
   tag := "v1 — ünï"

@@ -2,7 +2,7 @@
 // spec: 5.1
 // A read may be unset, so it is a `string?` wherever it is written: a `string` asks
 // for a fallback or a nil check, and the name it reads is a string.
-import "core:env"
+import "std:env"
 
 TOKEN :: env.get("GH_TOKEN")
 NEEDS :: TOKEN + "/x" // error: cannot apply + to string? and string // hint: TOKEN may be nil: check it first with if TOKEN != nil { … }, or give a fallback: TOKEN ?? …

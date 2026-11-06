@@ -3,7 +3,7 @@
 // `os.platform` is the system afkd was built for, `os.hostname` the name `uname -n` gives,
 // and `os.which` the path of a program on `PATH`, one that runs; a missing program, an
 // empty name and a path are `nil`.
-import "core"; import "service:manual"; import "core:os"
+import "core"; import "service:manual"; import "std:os"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

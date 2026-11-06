@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.7, 6.4
-import "core:env"; import "core:fs"
+import "std:env"; import "std:fs"
 takes :: proc(s: string) {
   $ echo #{s}
 }

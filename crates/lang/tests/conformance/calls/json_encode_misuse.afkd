@@ -3,7 +3,7 @@
 // json.encode cannot fail, so it returns one value and destructures into one name;
 // `indent` is a named-only bool; the value is required, and a nil or a misspelt member is
 // reported as anywhere else.
-import "core:json"
+import "std:json"
 
 Row :: struct { name: string }
 

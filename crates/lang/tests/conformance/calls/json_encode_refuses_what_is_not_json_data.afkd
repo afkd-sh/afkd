@@ -4,8 +4,8 @@
 // is not data, a proc, an agent, a handle, a core value, a time, a schema instance and an
 // optional duration are each refused at the value, and a fail(…) has no value to write.
 import "core"
-import "core:json"
-import "core:time"
+import "std:json"
+import "std:time"
 import "agent:claude"
 import "@test/kanban"
 

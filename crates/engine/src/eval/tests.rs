@@ -262,22 +262,22 @@ fn service(body: &str, rest: &str) -> String {
         ("service:daily", &["service(daily)"]),
         ("service:hourly", &["service(hourly)"]),
         ("service:monthly", &["service(monthly)"]),
-        ("core:fs", &["fs."]),
-        ("core:git", &["git."]),
-        ("core:env", &["env."]),
+        ("std:fs", &["fs."]),
+        ("std:git", &["git."]),
+        ("std:env", &["env."]),
         ("core:daemon", &["daemon."]),
-        ("core:time", &["time."]),
-        ("core:strconv", &["strconv."]),
-        ("core:json", &["json."]),
-        ("core:io", &["io."]),
-        ("core:os", &["os."]),
-        ("core:hash", &["hash."]),
-        ("core:re", &["re."]),
-        ("core:math", &["math."]),
-        ("core:csv", &["csv."]),
-        ("core:http", &["http."]),
-        ("core:path", &["path."]),
-        ("core:str", &["str."]),
+        ("std:time", &["time."]),
+        ("std:strconv", &["strconv."]),
+        ("std:json", &["json."]),
+        ("std:io", &["io."]),
+        ("std:os", &["os."]),
+        ("std:hash", &["hash."]),
+        ("std:re", &["re."]),
+        ("std:math", &["math."]),
+        ("std:csv", &["csv."]),
+        ("std:http", &["http."]),
+        ("std:path", &["path."]),
+        ("std:str", &["str."]),
         ("agent:claude", &["claude."]),
         ("agent:codex", &["codex."]),
     ] {
@@ -1400,7 +1400,7 @@ fn every_scope_tears_down_however_its_block_ends() {
     }
 }
 
-/// [`kanban_run`], importing `core:git` when the code uses it. Code taking a lane runs
+/// [`kanban_run`], importing `std:git` when the code uses it. Code taking a lane runs
 /// something after its block, since a whole `on_run` inside one `queue(…)` belongs on the
 /// service, and declares the lane `heavy`.
 fn scoped_run(body: &str, rest: &str) -> String {
@@ -1415,7 +1415,7 @@ fn scoped_run(body: &str, rest: &str) -> String {
     if body.contains("git.") || rest.contains("git.") {
         program.replace(
             "import \"@test/kanban\"",
-            "import \"@test/kanban\"\n\nimport \"core:git\"",
+            "import \"@test/kanban\"\n\nimport \"std:git\"",
         )
     } else {
         program
@@ -4212,7 +4212,7 @@ fn a_plugin_reply_holds_its_value_and_declared_fields() {
 /// The std imports card's example (lang-v2 §3.4), its service named `site` as the harness
 /// runs it.
 const STD_IMPORTS_EXAMPLE: &str = r##"import "core"
-import "core:fs"
+import "std:fs"
 import "service:daily"
 
 site :: service(daily) {
@@ -4231,7 +4231,7 @@ fn the_std_imports_example_runs() {
     // (the conformance case `packages/a_std_alias_reaches_the_same_function` only checks
     // it, and every other `fs` test is the plain spelling).
     let aliased = STD_IMPORTS_EXAMPLE
-        .replace("import \"core:fs\"", "import \"core:fs\" as std_fs")
+        .replace("import \"std:fs\"", "import \"std:fs\" as std_fs")
         .replace("fs.read_file(", "std_fs.read_file(");
     let h = Harness::files(&[("daemon.afkd", &aliased)]);
     h.fs.put("/scratch/run1/notes.md", "夜間 — ünï's notes\nline two");
@@ -5580,7 +5580,7 @@ fn a_scripts_read_line_asks_its_reporter() {
     // A script's reporter reads the terminal: each call shows its prompt, `""` when left
     // out, and once the typed lines run out it is end of input. An empty line is `""`.
     let mut h = Harness::case(
-        "import \"core:io\"\n\nmain :: proc() {\n  a := io.read_line(\"branch: \")\n  b := io.read_line()\n  c := io.read_line(\"x\")\n  $ echo [#{a ?? \"nil\"}] [#{b ?? \"nil\"}] #{c == nil}\n}\n",
+        "import \"std:io\"\n\nmain :: proc() {\n  a := io.read_line(\"branch: \")\n  b := io.read_line()\n  c := io.read_line(\"x\")\n  $ echo [#{a ?? \"nil\"}] [#{b ?? \"nil\"}] #{c == nil}\n}\n",
     );
     h.reporter = Arc::new(RecordingReporter::new().typing(&["feature/日本 ✓", ""]));
     assert_eq!(run_script(&h, &[]), Signal::Proceed);
@@ -6327,7 +6327,7 @@ $ echo #{show_replaced("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] $1:")} #{show_rep
         SHOW_RE,
     );
     h.commands.push_shell(ShellOutcome {
-        stdout: "feat(lang): PROJ-41 core:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n".into(),
+        stdout: "feat(lang): PROJ-41 std:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n".into(),
         ..ShellOutcome::ok()
     });
     assert_eq!(h.run(), Signal::Proceed);
@@ -6342,7 +6342,7 @@ $ echo #{show_replaced("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] $1:")} #{show_rep
                 unclosed("(")
             ),
             format!(
-                "echo '[lang] feat: PROJ-41 core:re — 日本 ✓\n[app] fix: proj-7 and PROJ-12\n' \
+                "echo '[lang] feat: PROJ-41 std:re — 日本 ✓\n[app] fix: proj-7 and PROJ-12\n' \
                  'Err: {}'",
                 unclosed("(")
             ),

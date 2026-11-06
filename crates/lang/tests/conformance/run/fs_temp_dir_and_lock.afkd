@@ -4,7 +4,7 @@
 // free, and removes it after, a `return` out of the block included. `with fs.lock(…)` runs
 // its block holding the lock; one inside it on the same file goes straight through, and the
 // lock file is left.
-import "core"; import "service:manual"; import "core:fs"; import "core:path"
+import "core"; import "service:manual"; import "std:fs"; import "std:path"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

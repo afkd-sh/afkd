@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.4, 2.5, 7.2, 7.3
-import "core:fs"; import "agent:claude"
+import "std:fs"; import "agent:claude"
 import "shared"
 import "@test/kanban"
 

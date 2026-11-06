@@ -1,7 +1,7 @@
 // case: fail
 // spec: 14, 14.2
 // Two strings in, an `fs.Error?` out, and a run-time call: no constant holds one.
-import "core:fs"
+import "std:fs"
 
 W :: fs.write_file("ノート/計画 ✓.md", "日本\n") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 

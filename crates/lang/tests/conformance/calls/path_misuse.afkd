@@ -4,7 +4,7 @@
 // takes no argument and returns a `string?`, which reads as a `string` only through `??`. A
 // misspelt member is the std namespace's no-member error, near a member or not, and a
 // function is called, not read.
-import "core"; import "service:manual"; import "core:path"
+import "core"; import "service:manual"; import "std:path"
 
 archive :: service(manual) {
   on_run proc(run: core.Run) {

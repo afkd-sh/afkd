@@ -1,4 +1,4 @@
-import "core:env"
+import "std:env"
 
 HOME_DIR :: env["HOME"] ?? "/root" // error: env[…] is now env.get(…) // hint: write env.get("HOME")
 

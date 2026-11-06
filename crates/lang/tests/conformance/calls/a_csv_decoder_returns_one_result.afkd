@@ -2,7 +2,7 @@
 // spec: 14.16, 5.4
 // A csv decoder returns one result: where its rows are expected it is a mismatch, it does not
 // destructure into rows and an error, and `== nil` cannot compare it; `??` reads its rows.
-import "core:csv"
+import "std:csv"
 
 first :: proc(text: string) -> int {
   maps: list[map[string]] = csv.decode(text) // error: expected list[map[string]], found result[list[map[string]], csv.Error] // note: local maps is declared here (daemon.afkd:8)

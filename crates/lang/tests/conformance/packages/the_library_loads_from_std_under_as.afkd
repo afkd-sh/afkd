@@ -1,0 +1,68 @@
+// case: check
+// spec: 3.4, 14
+// Each of the library's fifteen packages loads from its `std:` path under an `as` name,
+// which reads the package's functions and names its types as its own name would.
+import "std:csv" as sheet
+import "std:env" as environ
+import "std:fs" as files
+import "std:git" as repo
+import "std:hash" as digest
+import "std:http" as web
+import "std:io" as term
+import "std:json" as js
+import "std:math" as num
+import "std:os" as host
+import "std:path" as paths
+import "std:re" as regex
+import "std:str" as text
+import "std:strconv" as conv
+import "std:time" as clock
+
+Errors :: struct {
+  files: files.Error?,
+  repo:  repo.Error?,
+  clock: clock.Error?,
+  conv:  conv.Error?,
+  js:    js.Error?,
+  hash:  digest.Error?,
+  regex: regex.Error?,
+  sheet: sheet.Error?,
+  web:   web.Error?,
+}
+
+stat_of :: proc(p: string) -> result[files.Stat, files.Error] {
+  files.stat(p)
+}
+
+status_of :: proc(url: string) -> result[web.Response, web.Error] {
+  web.get(url)
+}
+
+when :: proc(t: string) -> result[clock.Time, clock.Error] {
+  clock.parse(t, "%Y-%m-%d")
+}
+
+main :: proc() {
+  dir := paths.join([environ.get("HOME") ?? "/srv", "キャッシュ ✓"])
+  term.println(text.upper("hej — 日本 #{dir}"))
+  term.println(host.platform())
+  term.println(digest.sha256("日本 ✓"))
+  term.println(regex.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
+  term.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
+  term.println(js.encode(["日本", "✓"]))
+  n := conv.parse_int("42") ?? 0
+  term.println("#{num.abs(n)} #{files.is_file(dir)} #{clock.now()}")
+  term.println(repo.rev_parse("HEAD") ?? "")
+  errors := Errors{
+    files: nil,
+    repo:  nil,
+    clock: nil,
+    conv:  nil,
+    js:    nil,
+    hash:  nil,
+    regex: nil,
+    sheet: nil,
+    web:   nil,
+  }
+  term.println("#{errors.files == nil && errors.web == nil}")
+}

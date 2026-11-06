@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.9
-import "core:strconv"
+import "std:strconv"
 import "agent:claude"
 
 budget :: proc(input: string, judge: claude.Agent) -> (int, float) {

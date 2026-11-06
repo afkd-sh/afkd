@@ -4,9 +4,9 @@
 // at the std import, and either import's `as` is the fix. A top-level name is the §3.5
 // clash, and a local the shadowing error.
 import "core" as fs
-import "core:fs" // error: "fs" is also a std package imported in this file // note: the std package import is here (daemon.afkd:6) // hint: import one of them under another name: import "core:fs" as std_fs or import "core" as std_core
-import "core:git" as kanban // error: "kanban" is also a plugin imported in this file // note: the plugin import is here (daemon.afkd:12) // hint: import one of them under another name: import "core:git" as std_git or import "@test/kanban" as test_kanban
-import "core:env" as tools // error: "tools" is also a package imported in this file // note: the package import is here (daemon.afkd:11) // hint: import one of them under another name: import "core:env" as std_env or import "tools" as tools_pkg
+import "std:fs" // error: "fs" is also a std package imported in this file // note: the std package import is here (daemon.afkd:6) // hint: import one of them under another name: import "std:fs" as std_fs or import "core" as std_core
+import "std:git" as kanban // error: "kanban" is also a plugin imported in this file // note: the plugin import is here (daemon.afkd:12) // hint: import one of them under another name: import "std:git" as std_git or import "@test/kanban" as test_kanban
+import "std:env" as tools // error: "tools" is also a package imported in this file // note: the package import is here (daemon.afkd:11) // hint: import one of them under another name: import "std:env" as std_env or import "tools" as tools_pkg
 import "apps"
 import "tools"
 import "@test/kanban"

@@ -1249,7 +1249,7 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Whether `callee` is `env.get`, through whatever name the file binds `core:env` as.
+    /// Whether `callee` is `env.get`, through whatever name the file binds `std:env` as.
     fn is_env_get(&mut self, cx: Cx, callee: &Expr) -> bool {
         let ExprKind::Field {
             base,

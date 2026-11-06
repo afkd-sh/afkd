@@ -11,9 +11,9 @@
 //@ env: CARGO_TERM_COLOR RUSTFLAGS
 
 import "core"
-import "core:env"
-import "core:git"
 import "service:interval"
+import "std:env"
+import "std:git"
 
 build_box :: sandbox {
   network    off

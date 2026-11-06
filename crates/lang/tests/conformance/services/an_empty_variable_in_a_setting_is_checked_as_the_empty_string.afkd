@@ -1,7 +1,7 @@
 // case: fail
 // spec: 13.6, 14.6
 // env: HOOK_SECRET=
-import "core"; import "core:env"; import "service:webhook"
+import "core"; import "std:env"; import "service:webhook"
 hook :: service(webhook) {
   secret env.get("HOOK_SECRET") ?? "unset" // error: Invalid webhook setting `secret`: setting `secret` must not be empty (an empty secret is an open door any request runs) // hint: set a random secret of at least 32 characters
   on_run proc(run: core.Run, request: webhook.Request) {

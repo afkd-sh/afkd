@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.1, 5.3
-import "core:env"
+import "std:env"
 
 NONE :: { } // error: cannot infer the value type of an empty map // hint: write it where its type is known, such as an argument or an assignment to a typed local
 

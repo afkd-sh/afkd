@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.11
 // A field's default is a load-time value of its field's type.
-import "core:time"
+import "std:time"
 
 Target :: schema {
   retries: int = "three", // error: expected int, found string // note: field retries is declared here (daemon.afkd:7)

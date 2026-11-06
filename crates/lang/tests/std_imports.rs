@@ -18,10 +18,10 @@ use support::{
 
 mod support;
 
-/// A daily service over `core:fs`, with `at [ "02:00" ]` and the blank line `afkd fmt` puts before
+/// A daily service over `std:fs`, with `at [ "02:00" ]` and the blank line `afkd fmt` puts before
 /// the slot.
 const EXAMPLE: &str = r##"import "core"
-import "core:fs"
+import "std:fs"
 import "service:daily"
 
 nightly :: service(daily) {
@@ -387,7 +387,7 @@ again :: service(hourly) {
     assert_eq!(errors.matches(": error: ").count(), 1, "{errors}");
 }
 
-/// A service that polls for a file in `core:time`'s rhythm, the file's std imports
+/// A service that polls for a file in `std:time`'s rhythm, the file's std imports
 /// `imports` and its wait written `wait(…)`.
 fn poller(imports: &str, wait: &str) -> String {
     format!(
@@ -423,26 +423,26 @@ fn std_calls(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)>
 }
 
 #[test]
-fn time_sleep_is_core_time() {
-    // `time.sleep` is `core:time`'s one function (§14.8), read off the name the file
+fn time_sleep_is_std_time() {
+    // `time.sleep` is `std:time`'s one function (§14.8), read off the name the file
     // binds. Without the import it is an error: `packages/time_not_imported`.
     let sleep = [(Some("time"), "sleep")];
     let imported = config_dir(&[(
         "daemon.afkd",
-        &poller("; import \"core:time\"", "time.sleep"),
+        &poller("; import \"std:time\"", "time.sleep"),
     )]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_calls(imported.path()), sleep);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &poller("; import \"core:time\" as clock", "clock.sleep"),
+        &poller("; import \"std:time\" as clock", "clock.sleep"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_calls(aliased.path()), sleep);
 }
 
-/// A service that reads the clock and the calendar with `core:time` beside procs that take
+/// A service that reads the clock and the calendar with `std:time` beside procs that take
 /// a time and a `time.Error?`, the file's std imports `imports` and the package read off
 /// `ns`.
 fn stopwatch(imports: &str, ns: &str) -> String {
@@ -480,8 +480,8 @@ stopwatch :: service(manual) {{
 }
 
 #[test]
-fn time_reads_are_core_time() {
-    // `time`'s calls, `time.Time` and `time.Error` are `core:time`'s (§14.8), read off the
+fn time_reads_are_std_time() {
+    // `time`'s calls, `time.Time` and `time.Error` are `std:time`'s (§14.8), read off the
     // name the file binds. Without the import they are an error:
     // `packages/time_now_without_its_import`.
     let reads = [
@@ -495,13 +495,13 @@ fn time_reads_are_core_time() {
         (Some("time"), "format"),
         (Some("time"), "parse"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &stopwatch("; import \"core:time\"", "time"))]);
+    let imported = config_dir(&[("daemon.afkd", &stopwatch("; import \"std:time\"", "time"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &stopwatch("; import \"core:time\" as clock", "clock"),
+        &stopwatch("; import \"std:time\" as clock", "clock"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
@@ -546,7 +546,7 @@ fn the_spec_s_std_examples_are_conformance_cases() {
     }
 }
 
-/// A service that reads numbers out of text with `core:strconv`, the file's std imports
+/// A service that reads numbers out of text with `std:strconv`, the file's std imports
 /// `imports` and the package read off `ns`.
 fn tally(imports: &str, ns: &str) -> String {
     format!(
@@ -592,30 +592,27 @@ fn std_lets(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> 
 }
 
 #[test]
-fn strconv_is_core_strconv() {
-    // `strconv.parse_int` and `strconv.parse_float` are `core:strconv`'s (§14.9), read
+fn strconv_is_std_strconv() {
+    // `strconv.parse_int` and `strconv.parse_float` are `std:strconv`'s (§14.9), read
     // off the name the file binds. Without the import they are an error, and a misspelt
     // member another: `packages/strconv_not_imported` and `packages/strconv_has_no_member`.
     let parses = [
         (Some("strconv"), "parse_int"),
         (Some("strconv"), "parse_float"),
     ];
-    let imported = config_dir(&[(
-        "daemon.afkd",
-        &tally("; import \"core:strconv\"", "strconv"),
-    )]);
+    let imported = config_dir(&[("daemon.afkd", &tally("; import \"std:strconv\"", "strconv"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), parses);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &tally("; import \"core:strconv\" as conv", "conv"),
+        &tally("; import \"std:strconv\" as conv", "conv"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), parses);
 }
 
-/// A service that reads a catalog's answer with `core:json`, the file's std imports
+/// A service that reads a catalog's answer with `std:json`, the file's std imports
 /// `imports` and the package read off `ns`.
 fn catalog(imports: &str, ns: &str) -> String {
     format!(
@@ -635,8 +632,8 @@ catalog :: service(manual) {{
 }
 
 #[test]
-fn json_is_core_json() {
-    // `json.strings`, `json.int` and the other getters are `core:json`'s (§14.10), read
+fn json_is_std_json() {
+    // `json.strings`, `json.int` and the other getters are `std:json`'s (§14.10), read
     // off the name the file binds. Without the import they are an error, and a misspelt
     // member another: `packages/json_not_imported` and `packages/json_has_no_member`.
     let getters = [
@@ -645,19 +642,19 @@ fn json_is_core_json() {
         (Some("json"), "int"),
         (Some("json"), "string"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &catalog("; import \"core:json\"", "json"))]);
+    let imported = config_dir(&[("daemon.afkd", &catalog("; import \"std:json\"", "json"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), getters);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &catalog("; import \"core:json\" as api", "api"),
+        &catalog("; import \"std:json\" as api", "api"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), getters);
 }
 
-/// A service that asks for a line with `core:io` and answers it, the file's std imports
+/// A service that asks for a line with `std:io` and answers it, the file's std imports
 /// `imports` and the package read off `ns`.
 fn asker(imports: &str, ns: &str) -> String {
     format!(
@@ -677,8 +674,8 @@ asker :: service(manual) {{
 }
 
 #[test]
-fn io_is_core_io() {
-    // `io.read_line` and the prints are `core:io`'s (§14.11), read off the name the file
+fn io_is_std_io() {
+    // `io.read_line` and the prints are `std:io`'s (§14.11), read off the name the file
     // binds, the prompt and `println`'s text optional. Without the import it is an error,
     // and so is a bare `read_line` or `println`: `packages/io_not_imported`.
     let reads = [
@@ -688,19 +685,16 @@ fn io_is_core_io() {
         (Some("io"), "println"),
         (Some("io"), "eprintln"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &asker("; import \"core:io\"", "io"))]);
+    let imported = config_dir(&[("daemon.afkd", &asker("; import \"std:io\"", "io"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
-    let aliased = config_dir(&[(
-        "daemon.afkd",
-        &asker("; import \"core:io\" as term", "term"),
-    )]);
+    let aliased = config_dir(&[("daemon.afkd", &asker("; import \"std:io\" as term", "term"))]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that checks the host with `core:os` before it deploys, the file's std imports
+/// A service that checks the host with `std:os` before it deploys, the file's std imports
 /// `imports` and the package read off `ns`.
 fn deployer(imports: &str, ns: &str) -> String {
     format!(
@@ -720,8 +714,8 @@ deployer :: service(manual) {{
 }
 
 #[test]
-fn os_is_core_os() {
-    // `os.platform`, `os.hostname` and `os.which` are `core:os`'s (§14.12), read off the
+fn os_is_std_os() {
+    // `os.platform`, `os.hostname` and `os.which` are `std:os`'s (§14.12), read off the
     // name the file binds. Without the import it is an error, and so is a bare `hostname`
     // or `which`: `packages/os_not_imported`.
     let reads = [
@@ -729,19 +723,19 @@ fn os_is_core_os() {
         (Some("os"), "hostname"),
         (Some("os"), "which"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &deployer("; import \"core:os\"", "os"))]);
+    let imported = config_dir(&[("daemon.afkd", &deployer("; import \"std:os\"", "os"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &deployer("; import \"core:os\" as machine", "machine"),
+        &deployer("; import \"std:os\" as machine", "machine"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that fingerprints a diff and an archive with `core:hash`, the file's std imports
+/// A service that fingerprints a diff and an archive with `std:hash`, the file's std imports
 /// `imports` and the package read off `ns`.
 fn fingerprinter(imports: &str, ns: &str) -> String {
     format!(
@@ -763,27 +757,27 @@ fingerprint :: service(manual) {{
 }
 
 #[test]
-fn hash_is_core_hash() {
-    // `hash.sha256` and `hash.sha256_file` are `core:hash`'s (§14.13), read off the name the
+fn hash_is_std_hash() {
+    // `hash.sha256` and `hash.sha256_file` are `std:hash`'s (§14.13), read off the name the
     // file binds. Without the import it is an error, and so is a bare `sha256` or
     // `sha256_file`: `packages/hash_not_imported`.
     let reads = [(Some("hash"), "sha256"), (Some("hash"), "sha256_file")];
     let imported = config_dir(&[(
         "daemon.afkd",
-        &fingerprinter("; import \"core:hash\"", "hash"),
+        &fingerprinter("; import \"std:hash\"", "hash"),
     )]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &fingerprinter("; import \"core:hash\" as digests", "digests"),
+        &fingerprinter("; import \"std:hash\" as digests", "digests"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that reads its commit subjects with `core:re`, the file's std imports `imports`
+/// A service that reads its commit subjects with `std:re`, the file's std imports `imports`
 /// and the package read off `ns`.
 fn subjects(imports: &str, ns: &str) -> String {
     format!(
@@ -803,8 +797,8 @@ subjects :: service(manual) {{
 }
 
 #[test]
-fn re_is_core_re() {
-    // `re.match`, `re.find_all` and `re.replace` are `core:re`'s (§14.14), read off the name
+fn re_is_std_re() {
+    // `re.match`, `re.find_all` and `re.replace` are `std:re`'s (§14.14), read off the name
     // the file binds. Without the import it is an error, and so is a bare `find_all`:
     // `packages/re_not_imported`.
     let reads = [
@@ -812,19 +806,19 @@ fn re_is_core_re() {
         (Some("re"), "find_all"),
         (Some("re"), "replace"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &subjects("; import \"core:re\"", "re"))]);
+    let imported = config_dir(&[("daemon.afkd", &subjects("; import \"std:re\"", "re"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &subjects("; import \"core:re\" as regex", "regex"),
+        &subjects("; import \"std:re\" as regex", "regex"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that totals and rounds its runs' cost with `core:math`, the file's std imports
+/// A service that totals and rounds its runs' cost with `std:math`, the file's std imports
 /// `imports` and the package read off `ns`.
 fn ledger(imports: &str, ns: &str) -> String {
     format!(
@@ -850,27 +844,27 @@ ledger :: service(manual) {{
 }
 
 #[test]
-fn math_is_core_math() {
-    // The eight math functions are `core:math`'s (§14.15), read off the name the file binds.
+fn math_is_std_math() {
+    // The eight math functions are `std:math`'s (§14.15), read off the name the file binds.
     // Without the import it is an error, and so is a bare `round` or `sum`:
     // `packages/math_not_imported`.
     let reads = ["sum", "round", "floor", "ceil", "abs", "pow", "min", "max"]
         .map(|name| (Some("math"), name));
-    let imported = config_dir(&[("daemon.afkd", &ledger("; import \"core:math\"", "math"))]);
+    let imported = config_dir(&[("daemon.afkd", &ledger("; import \"std:math\"", "math"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &ledger("; import \"core:math\" as numbers", "numbers"),
+        &ledger("; import \"std:math\" as numbers", "numbers"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
 #[test]
-fn csv_is_core_csv() {
-    // The three csv functions are `core:csv`'s (§14.16), read off the name the file binds.
+fn csv_is_std_csv() {
+    // The three csv functions are `std:csv`'s (§14.16), read off the name the file binds.
     // Without the import it is an error, and so is a bare `decode` or `encode`:
     // `packages/csv_not_imported`.
     let reads = [
@@ -878,19 +872,19 @@ fn csv_is_core_csv() {
         (Some("csv"), "decode_rows"),
         (Some("csv"), "encode"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &price_list("; import \"core:csv\"", "csv"))]);
+    let imported = config_dir(&[("daemon.afkd", &price_list("; import \"std:csv\"", "csv"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &price_list("; import \"core:csv\" as table", "table"),
+        &price_list("; import \"std:csv\" as table", "table"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that reads a price list and writes a report with `core:csv`, the file's std
+/// A service that reads a price list and writes a report with `std:csv`, the file's std
 /// imports `imports` and the package read off `ns`.
 fn price_list(imports: &str, ns: &str) -> String {
     format!(
@@ -909,8 +903,8 @@ prices :: service(manual) {{
 }
 
 #[test]
-fn http_is_core_http() {
-    // The three http functions are `core:http`'s (§14.17), read off the name the file binds.
+fn http_is_std_http() {
+    // The three http functions are `std:http`'s (§14.17), read off the name the file binds.
     // Without the import it is an error, and so is a bare `post` or `request`:
     // `packages/http_not_imported`.
     let reads = [
@@ -918,19 +912,19 @@ fn http_is_core_http() {
         (Some("http"), "post"),
         (Some("http"), "request"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &api_caller("; import \"core:http\"", "http"))]);
+    let imported = config_dir(&[("daemon.afkd", &api_caller("; import \"std:http\"", "http"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &api_caller("; import \"core:http\" as web", "web"),
+        &api_caller("; import \"std:http\" as web", "web"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that reads an API and writes back to it with `core:http`, the file's std imports
+/// A service that reads an API and writes back to it with `std:http`, the file's std imports
 /// `imports` and the package read off `ns`.
 fn api_caller(imports: &str, ns: &str) -> String {
     format!(
@@ -959,8 +953,8 @@ pinger :: service(manual) {{
 }
 
 #[test]
-fn path_is_core_path() {
-    // The six path functions are `core:path`'s (§14.18), read off the name the file binds.
+fn path_is_std_path() {
+    // The six path functions are `std:path`'s (§14.18), read off the name the file binds.
     // Without the import it is an error, and so is a bare `join` or `home`:
     // `packages/path_not_imported`.
     let reads = [
@@ -971,19 +965,19 @@ fn path_is_core_path() {
         (Some("path"), "abs"),
         (Some("path"), "home"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &archiver("; import \"core:path\"", "path"))]);
+    let imported = config_dir(&[("daemon.afkd", &archiver("; import \"std:path\"", "path"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &archiver("; import \"core:path\" as paths", "paths"),
+        &archiver("; import \"std:path\" as paths", "paths"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that files a report under its directory with `core:path`, the file's std
+/// A service that files a report under its directory with `std:path`, the file's std
 /// imports `imports` and the package read off `ns`.
 fn archiver(imports: &str, ns: &str) -> String {
     format!(
@@ -1005,8 +999,8 @@ archive :: service(manual) {{
 }
 
 #[test]
-fn str_is_core_str() {
-    // The ten str functions are `core:str`'s (§14.19), read off the name the file binds.
+fn str_is_std_str() {
+    // The ten str functions are `std:str`'s (§14.19), read off the name the file binds.
     // Without the import it is an error, and so is a bare `split` or `trim`:
     // `packages/str_not_imported`.
     let reads = [
@@ -1021,19 +1015,19 @@ fn str_is_core_str() {
         (Some("str"), "lower"),
         (Some("str"), "upper"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &tidier("; import \"core:str\"", "str"))]);
+    let imported = config_dir(&[("daemon.afkd", &tidier("; import \"std:str\"", "str"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &tidier("; import \"core:str\" as text", "text"),
+        &tidier("; import \"std:str\" as text", "text"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that tidies a command's output with `core:str`, the file's std imports
+/// A service that tidies a command's output with `std:str`, the file's std imports
 /// `imports` and the package read off `ns`.
 fn tidier(imports: &str, ns: &str) -> String {
     format!(
@@ -1063,7 +1057,7 @@ fn a_list_function_given_no_string_takes_no_str_hint() {
     // A bare `contains` given a string hints `str.contains()`, the case
     // `calls/a_bare_contains_on_a_string_hints_str_contains`. A list of the wrong item type,
     // and `reverse`, which `str` has no twin of, keep their errors without it.
-    let src = r#"import "core:str"
+    let src = r#"import "std:str"
 
 go :: proc(xs: list[string]) {
   a := contains([ 1, 2 ], "日本")

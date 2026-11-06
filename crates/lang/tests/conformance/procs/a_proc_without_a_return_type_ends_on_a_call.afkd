@@ -3,7 +3,7 @@
 // Only a proc that declares a return type returns its last expression. One without ends
 // on a statement as any block does: a call there is a statement, and a call whose value
 // goes unused is warned of as anywhere else (§7.9).
-import "core:fs"; import "core:io"
+import "std:fs"; import "std:io"
 
 announce :: proc(name: string) {
   io.println("shipped #{name} — 出荷 ✓")

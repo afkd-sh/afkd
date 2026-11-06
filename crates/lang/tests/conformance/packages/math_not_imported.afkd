@@ -1,13 +1,13 @@
 // case: fail
 // spec: 3.4, 14.15
-// `math` is `core:math`'s (§14.15): without the import it is an error like every `core:`
+// `math` is `std:math`'s (§14.15): without the import it is an error like every `core:`
 // namespace's, and a bare `round` or `sum` is an unknown name whose hint is the std one.
 import "core"; import "service:manual"
 
 ledger :: service(manual) {
   on_run proc(run: core.Run) {
     oere := [ 1250, 87, 3 ]
-    k := math.sum(oere) // error: math is not imported in this file // hint: add import "core:math" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    k := math.sum(oere) // error: math is not imported in this file // hint: add import "std:math" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     r := round(2.5) // error: unknown name "round" // hint: did you mean "math.round()"?
     t := sum(oere) // error: unknown name "sum" // hint: did you mean "math.sum()"?
     $ echo #{k} #{r} #{t} 日本 ✓

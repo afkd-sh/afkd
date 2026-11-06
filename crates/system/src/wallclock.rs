@@ -1,7 +1,7 @@
 //! The real [`WallClock`] and [`UnixClock`] adapter over `jiff`, one of the two places
 //! afkd names a timezone library. On Unix jiff reads the host's IANA database, which also
 //! lists the names a `timezone` setting is judged against at load; an empty or unknown
-//! name falls back to the system-local zone. `core:time`'s calendar is jiff's strftime and
+//! name falls back to the system-local zone. `std:time`'s calendar is jiff's strftime and
 //! strptime in the system zone. The pure projections are tested against a fixed instant and
 //! fixed zones, and [`FAKE_NOW_ENV`] lets an e2e test pin the binary's "now".
 

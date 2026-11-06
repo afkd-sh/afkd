@@ -13,8 +13,8 @@
 // than failing deep inside the ingest.
 
 import "core"
-import "core:fs"
 import "service:interval"
+import "std:fs"
 
 ingest :: service(interval) {
   every 15m

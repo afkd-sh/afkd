@@ -16,9 +16,9 @@
 // back, but a sandboxed detached child dies with its own step's sandbox anyway.
 
 import "core"
-import "core:fs"
-import "core:time"
 import "service:interval"
+import "std:fs"
+import "std:time"
 
 dev_server :: service(interval) {
   every 5m

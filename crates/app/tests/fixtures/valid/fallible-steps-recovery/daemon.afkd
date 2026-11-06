@@ -6,8 +6,8 @@
 //@ triggers: interval
 
 import "core"
-import "core:fs"
 import "service:interval"
+import "std:fs"
 
 nightly_job :: service(interval) {
   every 12h

@@ -1,4 +1,4 @@
-//! `core:re`'s calls (lang-v2 §14.14): a match, every match, and a replacement, each over a
+//! `std:re`'s calls (lang-v2 §14.14): a match, every match, and a replacement, each over a
 //! pattern [`afkd_lang::re::compile`] compiles on every call, so a run reads the same message
 //! for a bad pattern that the checker gives a literal one at load. Matching is linear in the
 //! text whatever the pattern.

@@ -7,7 +7,7 @@
 // a zero-width space U+200B, which is not whitespace and stays), `replace` replaces every
 // match left to right, the predicates match exactly, and the case calls map by Unicode. A
 // string literal has no `\r`, so the CRs come from `printf`.
-import "core"; import "service:manual"; import "core:str"
+import "core"; import "service:manual"; import "std:str"
 
 tidy :: service(manual) {
   on_run proc(run: core.Run) {

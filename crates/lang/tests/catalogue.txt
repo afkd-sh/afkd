@@ -480,13 +480,19 @@ X :: "#{A B}"
 daemon.afkd:1:8: error: unknown collection "acme"
 import "acme:claude"
        ^^^^^^^^^^^^^
-  hint: std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"
+  hint: the library comes from std, as in import "std:fs", the runtime's own packages from core, as in import "core", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"
 == package/unknown_std_package ==
-daemon.afkd:1:8: error: unknown std package "core:filesystem"
-import "core:filesystem"
-       ^^^^^^^^^^^^^^^^^
+daemon.afkd:1:8: error: unknown std package "std:filesystem"
+import "std:filesystem"
+       ^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str
+  note: the std packages are std:fs, std:git, std:env, std:time, std:strconv, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
+== package/unknown_core_package ==
+daemon.afkd:1:8: error: unknown core package "core:daemn"
+import "core:daemn"
+       ^^^^^^^^^^^^
+  hint: did you mean import "core:daemon"?
+  note: the core packages are core, core:daemon
 == package/unknown_agent_package ==
 daemon.afkd:1:8: error: unknown agent package "agent:gemini"
 import "agent:gemini"
@@ -509,6 +515,11 @@ daemon.afkd:1:1: error: "vendor:claude" is "agent:claude" now
 import "vendor:claude" as cl
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "agent:claude" as cl
+== package/library_package_from_core ==
+daemon.afkd:1:1: error: "core:fs" is "std:fs" now
+import "core:fs" as files
+^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write import "std:fs" as files
 == package/not_utf8 ==
 apps/bad.afkd:1:1: error: the file is not UTF-8 text
 
@@ -707,14 +718,14 @@ import "tools" as util
   hint: import one of them under another name: import "tools" as tools_pkg or import "shared" as shared_pkg
 == resolve/std_named_like_a_plugin ==
 daemon.afkd:2:8: error: "git" is also a plugin imported in this file
-import "core:git"
-       ^^^^^^^^^^
-  note: the plugin import is here (daemon.afkd:1)
-  hint: import one of them under another name: import "core:git" as std_git or import "@test/git" as test_git
-== resolve/std_imported_twice ==
-daemon.afkd:2:8: error: "core:fs" is imported twice in this file
-import "core:fs"
+import "std:git"
        ^^^^^^^^^
+  note: the plugin import is here (daemon.afkd:1)
+  hint: import one of them under another name: import "std:git" as std_git or import "@test/git" as test_git
+== resolve/std_imported_twice ==
+daemon.afkd:2:8: error: "std:fs" is imported twice in this file
+import "std:fs"
+       ^^^^^^^^
   note: the first is here (daemon.afkd:1)
   hint: delete this import
 == resolve/std_schedule_split ==
@@ -727,7 +738,7 @@ import "core:schedule"
 daemon.afkd:2:7: error: fs is not imported in this file
   _ = fs.exists("/srv/日本")
       ^^
-  hint: add import "core:fs" at the top of the file
+  hint: add import "std:fs" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/std_old_spelling ==
 daemon.afkd:1:17: error: afkd.Run is now core.Run
@@ -846,7 +857,7 @@ daemon.afkd:2:3: error: unknown name "svc"
 daemon.afkd:2:3: error: sleep is time.sleep
   sleep(30s)
   ^^^^^
-  hint: write time.sleep(30s), and add import "core:time" at the top of the file
+  hint: write time.sleep(30s), and add import "std:time" at the top of the file
 == resolve/unknown_package_member ==
 daemon.afkd:3:13: error: package shared has no name "REPOO"
 X :: shared.REPOO

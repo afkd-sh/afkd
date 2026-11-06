@@ -2,7 +2,7 @@
 // spec: 7.1, 7.4
 // An `if` value laid out over lines inside a map literal or a call's arguments reads its
 // blocks' line breaks as statement ends, as it does on a line of its own.
-import "core:io"
+import "std:io"
 
 summary :: proc(name: string, urgent: bool) -> map[string] {
   io.println(

@@ -1,4 +1,4 @@
-//! `core:csv`'s separators (lang-v2 §14.16): the one place a separator is judged and its fault
+//! `std:csv`'s separators (lang-v2 §14.16): the one place a separator is judged and its fault
 //! worded, so a literal the checker refuses at load reads the same message a computed separator
 //! fails the run with when the call runs.
 

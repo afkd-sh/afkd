@@ -15,8 +15,8 @@
 
 import "agent:claude"
 import "core"
-import "core:fs"
 import "service:interval"
+import "std:fs"
 
 coder :: claude.agent(
   timeout=30m,

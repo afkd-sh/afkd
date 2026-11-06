@@ -139,7 +139,7 @@ done
 /// `note` of its own, once, behind a sentinel.
 fn config(home: &Path) -> String {
     format!(
-        r#"import "core"; import "core:fs"; import "service:interval"
+        r#"import "core"; import "std:fs"; import "service:interval"
 
 import "@test/kanban"
 

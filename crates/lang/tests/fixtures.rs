@@ -102,9 +102,9 @@ fn the_complete_example_parses_clean() {
         [
             ("agent:claude", ImportKind::Std, false),
             ("core", ImportKind::Std, false),
-            ("core:env", ImportKind::Std, false),
-            ("core:fs", ImportKind::Std, false),
-            ("core:git", ImportKind::Std, false),
+            ("std:env", ImportKind::Std, false),
+            ("std:fs", ImportKind::Std, false),
+            ("std:git", ImportKind::Std, false),
             ("shared", ImportKind::Package, false),
             ("@test/kanban", ImportKind::Plugin, false),
         ]

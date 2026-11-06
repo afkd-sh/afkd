@@ -3,7 +3,7 @@
 // §12's nightly service: trigger settings, then every service setting, then its three
 // code slots; `keep_runs on_fail`, `stop_on_fail`, an icon and a description beside
 // them.
-import "core"; import "service:daily"; import "core:fs"
+import "core"; import "service:daily"; import "std:fs"
 
 REPO :: "/home/user/Projects/webshop"
 

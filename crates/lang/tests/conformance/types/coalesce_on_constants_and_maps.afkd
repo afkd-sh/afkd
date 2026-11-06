@@ -3,7 +3,7 @@
 // `PORTS["shop"]` and `(PORTS)["api"]` are constant reads, checked at load and never
 // nil, whatever their parentheses. `m["blog"] ?? m["api"]` is a `string?`, which
 // chains.
-import "core:env"
+import "std:env"
 
 PORTS :: { blog: 8788, api: 8789 }
 API   :: env.get("HOOK_API") ?? "dev-hook"

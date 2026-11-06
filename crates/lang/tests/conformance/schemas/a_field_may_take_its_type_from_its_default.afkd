@@ -4,7 +4,7 @@
 // instance sets it as that type takes it, a lone item for a list, a bare word for an
 // enum, and code reads it as a value of that type. An instance may come before its
 // schema, and a default may read a constant declared after it.
-import "core:env"
+import "std:env"
 
 staging :: Target {
   host   "staging.example.com"

@@ -1,7 +1,7 @@
 import "agent:claude"
 import "core"
-import "core:fs"
 import "service:interval"
+import "std:fs"
 
 REPO :: "/srv/widgets"
 

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 8
-import "core:fs"; import "core:git"
+import "std:fs"; import "std:git"
 
 pick :: proc(ok: bool) -> string {
   if ok { return "yes" }

@@ -1,4 +1,4 @@
-//! `core:math`'s functions (lang-v2 §14.15), over the run's `i64` and [`Float`]. None hands
+//! `std:math`'s functions (lang-v2 §14.15), over the run's `i64` and [`Float`]. None hands
 //! back an error: each failure is a fault, returned here as its reason, which the caller
 //! prefixes with the function's name. A rounding gives no `-0.0`, since its result is for
 //! display, where a sign on zero only misleads.

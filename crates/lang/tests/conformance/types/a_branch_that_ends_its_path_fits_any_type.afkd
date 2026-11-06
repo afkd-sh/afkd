@@ -3,7 +3,7 @@
 // A branch that ends its path with `return`, `break` or `fail(…)` gives no value, so it
 // fits beside a branch of any type: `Err(e) => fail(…)` beside `Ok(v) => v`, a `return`
 // that leaves the proc from inside a value, and a `break` that leaves the loop.
-import "core:io"
+import "std:io"
 
 lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {

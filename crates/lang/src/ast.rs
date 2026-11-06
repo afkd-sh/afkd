@@ -41,7 +41,7 @@ pub struct File {
     pub end: Trivia,
 }
 
-/// `import "name"`, `import "core:fs" [as alias]` or `import "@scope/name" [as alias]`.
+/// `import "name"`, `import "std:fs" [as alias]` or `import "@scope/name" [as alias]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
     /// The path as written, without quotes.
@@ -65,7 +65,7 @@ pub enum ImportKind {
     Package,
     /// An installed plugin: `import "@scope/name"`.
     Plugin,
-    /// A std package: `import "core"`, `import "core:fs"`, `import "agent:claude"`.
+    /// A std package: `import "core"`, `import "std:fs"`, `import "agent:claude"`.
     Std,
 }
 

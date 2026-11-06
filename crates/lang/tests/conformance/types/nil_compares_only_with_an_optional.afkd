@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.7, 6.3
-import "core:fs"
+import "std:fs"
 Node :: struct { name: string, next: Node? }
 
 compare :: proc(s: string, maybe: string?, a: Node, b: Node) {

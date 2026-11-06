@@ -2,7 +2,7 @@
 // spec: 14.17, 5.4
 // An `http.Response`'s `status` is an int, its `headers` a `map[string]` and its `body` a
 // string; it has no other field. An `http.Error` has its `message` alone.
-import "core:http"
+import "std:http"
 
 fetch :: proc(url: string) -> string {
   match http.get(url) {

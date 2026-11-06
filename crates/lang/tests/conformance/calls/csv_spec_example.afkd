@@ -1,9 +1,9 @@
 // case: check
 // spec: 14.16, 3.7
-import "core:csv"
-import "core:fs"
-import "core:io"
-import "core:strconv"
+import "std:csv"
+import "std:fs"
+import "std:io"
+import "std:strconv"
 
 main :: proc(args: list[string]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")

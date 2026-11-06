@@ -4,7 +4,7 @@
 // setting does not govern, so a script that only opens a session with a per_claim agent
 // does not use it.
 import "agent:claude"
-import "core:io"
+import "std:io"
 
 coder :: claude.agent(
   session=.per_claim,

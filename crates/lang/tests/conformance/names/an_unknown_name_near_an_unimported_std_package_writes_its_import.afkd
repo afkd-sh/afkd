@@ -5,9 +5,9 @@
 import "core"; import "service:manual"
 
 go :: service(manual) {
-  autostart strr // error: unknown name "strr" // hint: did you mean "str"? add import "core:str"
+  autostart strr // error: unknown name "strr" // hint: did you mean "str"? add import "std:str"
   on_run proc(run: core.Run) {
-    x := strr // error: unknown name "strr" // hint: did you mean "str"? add import "core:str"
+    x := strr // error: unknown name "strr" // hint: did you mean "str"? add import "std:str"
     y := fasle // error: unknown name "fasle" // hint: did you mean "false"?
     $ echo "#{x} #{y}"
   }

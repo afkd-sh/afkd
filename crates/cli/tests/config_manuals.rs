@@ -2038,6 +2038,19 @@ fn no_repo_afkd_file_or_fence_imports_a_service_kind_from_core() {
 }
 
 #[test]
+fn no_repo_afkd_file_or_fence_imports_the_library_from_core() {
+    // The library is the `std` collection (lang-v2 §3.4, §14): no fence of a snippet page and
+    // no package file the repo ships or tests with imports one of its packages from `core`.
+    let moved = found_in_repo(afkd_lang::imports_the_library_from_core);
+    assert!(
+        moved.is_empty(),
+        "{} library import(s) name core: write import \"std:<name>\":\n\n{}",
+        moved.len(),
+        moved.join("\n")
+    );
+}
+
+#[test]
 fn no_repo_afkd_file_or_fence_writes_a_retired_agent_spelling() {
     // The agent kinds are the `agent` collection, a reply type is written in brackets and a
     // conversation is made by `claude.session` (lang-v2 §3.4, §9.3, §9.5): no fence of a
@@ -2524,7 +2537,7 @@ const DEFINE_BEFORE_USE_FIXTURE: &str = r#"// Adversarial fixture for the define
 // api_server and nightwatch, both declared below, is not a use of either.
 import "core"
 import "core:daemon"
-import "core:fs"
+import "std:fs"
 import "service:interval"
 import "agent:claude"
 

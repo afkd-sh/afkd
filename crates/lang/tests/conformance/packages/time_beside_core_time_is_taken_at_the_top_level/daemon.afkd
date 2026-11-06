@@ -1,4 +1,0 @@
-// case: fail
-// spec: 3.4, 3.5, 14.8
-// Where a file imports `core:time`, a top-level name `time` is the §3.5 clash.
-import "apps"

@@ -1,4 +1,4 @@
-//! `core:hash`'s digests (lang-v2 §14.13): the SHA-256 of a text's UTF-8 bytes or of a
+//! `std:hash`'s digests (lang-v2 §14.13): the SHA-256 of a text's UTF-8 bytes or of a
 //! reader's bytes, as the 64 lowercase hex digits `sha256sum` prints. A reader is hashed
 //! in pieces, through `io::copy`'s fixed buffer, so its bytes are never held whole.
 

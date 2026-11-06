@@ -1,8 +1,8 @@
 // case: fail
 // spec: 3.4, 14.17
-// `get` is a member of `env` and of `http`; in a file that imports `core:http` alone, the std
+// `get` is a member of `env` and of `http`; in a file that imports `std:http` alone, the std
 // hint for a bare `get` names the one it imports.
-import "core"; import "service:manual"; import "core:http"
+import "core"; import "service:manual"; import "std:http"
 
 pinger :: service(manual) {
   on_run proc(run: core.Run) {

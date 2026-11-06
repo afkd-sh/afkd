@@ -3,7 +3,7 @@
 // json.decode reads JSON data, as a typed reply does: a duration, a struct with a field
 // that is not data, a schema, a core type and an agent type are each refused at the type.
 import "core"
-import "core:json"
+import "std:json"
 import "agent:claude"
 
 Row :: struct { name: string, when: duration }

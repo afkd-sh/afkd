@@ -1791,7 +1791,7 @@ impl<'a> Builder<'a> {
         Expr::Call { callee, args }
     }
 
-    /// Whether `callee` is `env.get`, through whatever name the file binds `core:env` as.
+    /// Whether `callee` is `env.get`, through whatever name the file binds `std:env` as.
     fn is_env_get(&self, cx: &Cx<'_>, callee: &ast::Expr) -> bool {
         let ExprKind::Field {
             base,

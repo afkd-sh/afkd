@@ -7,7 +7,7 @@
 // before `-0.0`; `keys` and `values` read a map in its byte-wise key order, an enum key
 // by its member's name. A `math` sum of what `sort` or `slice` gives is of its item type,
 // so an empty `list[float]` sums to `0.0`.
-import "core"; import "service:manual"; import "core:math"
+import "core"; import "service:manual"; import "std:math"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

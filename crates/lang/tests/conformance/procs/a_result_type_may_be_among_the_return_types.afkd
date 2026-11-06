@@ -1,6 +1,6 @@
 // case: fail
 // spec: 8.1
-import "core"; import "core:fs"
+import "core"; import "std:fs"
 fetch :: proc() -> (int, fs.Error?) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }

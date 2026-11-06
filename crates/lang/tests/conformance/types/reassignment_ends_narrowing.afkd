@@ -3,7 +3,7 @@
 // `x = …` ends it from there on, a loop that assigns `n` ends it in the whole loop, and
 // `n += 1` keeps it; a field written through a narrowed local is fine, and one through
 // an unchecked one is the nil error, not "read-only".
-import "core:fs"
+import "std:fs"
 Box :: struct { label: string }
 
 maybe :: proc() -> string? {

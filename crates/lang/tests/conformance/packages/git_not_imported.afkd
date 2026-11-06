@@ -1,13 +1,13 @@
 // case: fail
 // spec: 3.4, 14.5
-// `git` is `core:git`'s (§14.5): without the import it is an error like every `core:`
+// `git` is `std:git`'s (§14.5): without the import it is an error like every `core:`
 // namespace's, and a bare `checkout` or `rev_parse` is an unknown name whose hint is the std
 // one, which names `time.add` too for an `add` when neither package is imported.
 import "core"; import "service:manual"
 
 ship :: service(manual) {
   on_run proc(run: core.Run) {
-    e := git.checkout("feat/日本 it's") // error: git is not imported in this file // hint: add import "core:git" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    e := git.checkout("feat/日本 it's") // error: git is not imported in this file // hint: add import "std:git" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     f := checkout("main") // error: unknown name "checkout" // hint: did you mean "git.checkout()"?
     g := add([ "notes — メモ.md" ]) // error: unknown name "add" // hint: did you mean "git.add()" or "time.add()"?
     h, _ := rev_parse("HEAD") // error: unknown name "rev_parse" // hint: did you mean "git.rev_parse()"?

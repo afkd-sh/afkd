@@ -1,4 +1,4 @@
-//! `core:git`'s calls but the withable `git.worktree` (lang-v2 §14.5). Each runs one git
+//! `std:git`'s calls but the withable `git.worktree` (lang-v2 §14.5). Each runs one git
 //! command line through `/bin/sh` in the current directory, as `$ git` does: captured, bounded
 //! at 10m, as one `Cmd` node labelled with the line. Every argument is one quoted word. In
 //! every call but `fetch` and `is_merged`, a revision, ref, remote or url follows

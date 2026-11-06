@@ -4,7 +4,7 @@
 // literal with the message the call would give, its character counted in characters: a
 // syntax error, a backreference or look-around the linear-time engine cannot run, an unknown
 // Unicode class and a pattern past the size limit. A pattern made at run time is not judged.
-import "core:re"
+import "std:re"
 
 scan :: proc(text: string) -> string {
   a := re.match("日本(語", text) ?? false // error: invalid pattern "日本(語" at character 3: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (

@@ -145,7 +145,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:env"; import "service:interval"
+        r#"import "core"; import "std:env"; import "service:interval"
 
 locked :: sandbox {
   network   off

@@ -4,7 +4,7 @@
 // digest is a result, which a string cannot stand for and `== nil` cannot compare, and `??`
 // reads the digest. A misspelt member is the std namespace's no-member error, near a
 // member or not, and a function is called, not read.
-import "core"; import "service:manual"; import "core:hash"
+import "core"; import "service:manual"; import "std:hash"
 
 fingerprint :: service(manual) {
   on_run proc(run: core.Run) {

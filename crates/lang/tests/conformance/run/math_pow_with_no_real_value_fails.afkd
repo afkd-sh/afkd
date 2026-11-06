@@ -2,7 +2,7 @@
 // spec: 14.15, 7.9
 // A float is never NaN, so a negative base to a fractional power fails the run, its
 // operands written as floats are.
-import "core"; import "service:manual"; import "core:math"
+import "core"; import "service:manual"; import "std:math"
 
 ledger :: service(manual) {
   on_run proc(run: core.Run) {

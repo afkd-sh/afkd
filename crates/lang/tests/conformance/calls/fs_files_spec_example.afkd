@@ -1,8 +1,8 @@
 // case: check
 // spec: 14.2, 15.2
-import "core:fs"
-import "core:io"
-import "core:path"
+import "std:fs"
+import "std:io"
+import "std:path"
 
 main :: proc(args: list[string]) {
   site := path.abs("site — 日本")

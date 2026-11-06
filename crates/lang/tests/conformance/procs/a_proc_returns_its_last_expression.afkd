@@ -4,7 +4,7 @@
 // `return` above it leaves early. A last `if`/`else`, `match` or `with` returns the value
 // of the block that runs, and a last `Ok(…)`, `nil` or `.member` takes the return type as
 // its context, as a `return`'s value does.
-import "core:fs"; import "core:git"
+import "std:fs"; import "std:git"
 
 Lane :: enum { fast, slow }
 

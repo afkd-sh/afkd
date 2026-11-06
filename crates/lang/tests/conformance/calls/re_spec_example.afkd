@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.14, 3.7
-import "core:re"
+import "std:re"
 
 main :: proc(args: list[string]) {
   log := $ git log --format=%s origin/main..HEAD

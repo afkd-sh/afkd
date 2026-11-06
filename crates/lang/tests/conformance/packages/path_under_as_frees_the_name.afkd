@@ -1,8 +1,8 @@
 // case: check
 // spec: 3.4, 14.18
-// Under `import "core:path" as paths`, the name `path` is free again: a local, a parameter,
+// Under `import "std:path" as paths`, the name `path` is free again: a local, a parameter,
 // a struct's field and a webhook request's `path` all read as written.
-import "core"; import "service:webhook"; import "core:path" as paths
+import "core"; import "service:webhook"; import "std:path" as paths
 
 Upload :: struct {
   path: string,

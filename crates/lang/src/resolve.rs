@@ -353,7 +353,7 @@ impl FileNames<'_> {
     /// The path and bound name of the import that binds `name` by default, when the file
     /// imports it under another name: `acme` beside `import "clients/acme" as
     /// acme_client`, `kanban` beside `import "@test/kanban" as board`, `fs` beside
-    /// `import "core:fs" as std_fs`. Of two such imports, the earlier in the file.
+    /// `import "std:fs" as std_fs`. Of two such imports, the earlier in the file.
     fn renamed(&self, name: &str) -> Option<(&str, &str)> {
         let package = self
             .packages
@@ -3081,7 +3081,7 @@ pub(crate) enum Origin<'a> {
     /// An import, an imported std namespace, a prelude function or a literal.
     Visible,
     /// The leaf of this installed plugin, or the default name of this std package, which
-    /// the file does not import (`@local/inbox`, `core:str`).
+    /// the file does not import (`@local/inbox`, `std:str`).
     Unimported(&'a str),
 }
 
@@ -3170,15 +3170,15 @@ pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String>
 
 /// A did-you-mean for the prelude function `name` given a string where it takes a list,
 /// naming the `str` function of that name as a file with std imports `std` writes it, and the
-/// import to add where the file lacks `core:str`: `contains("abc", "b")` is `str.contains()`.
+/// import to add where the file lacks `std:str`: `contains("abc", "b")` is `str.contains()`.
 /// `None` where `str` has no function `name`, as for `reverse`.
 pub(crate) fn str_twin_hint(name: &str, std: &StdBindings) -> Option<String> {
     stdlib::lookup(Some("str"), name)?;
     let call = format!("did you mean \"{}.{name}()\"?", std.namespace_name("str"));
-    Some(if std.imports("core:str") {
+    Some(if std.imports("std:str") {
         call
     } else {
-        format!("{call} add import \"core:str\" at the top of the file")
+        format!("{call} add import \"std:str\" at the top of the file")
     })
 }
 
@@ -3191,10 +3191,10 @@ fn sleep_moved(span: Span, args: &str, std: &StdBindings) -> Diagnostic {
         args => shortened(args),
     };
     let call = format!("{}.sleep{args}", std.namespace_name("time"));
-    let hint = if std.imports("core:time") {
+    let hint = if std.imports("std:time") {
         format!("write {call}")
     } else {
-        format!("write {call}, and add import \"core:time\" at the top of the file")
+        format!("write {call}, and add import \"std:time\" at the top of the file")
     };
     Diagnostic::error(span, "sleep is time.sleep").hint(hint)
 }

@@ -624,9 +624,9 @@ trigger's first, a blank line, the service's, then the slots.
 
 ```conf
 import "core"
-import "core:env"
-import "core:fs"
 import "service:daily"
+import "std:env"
+import "std:fs"
 
 REPO :: "/home/user/Projects/widgets"
 
@@ -1413,7 +1413,7 @@ under the name it imports it `as`:
   or not: beside `import "@afkd/trello" as board` the file writes `service(board)` and
   `board.move_to(…)`, and the leaf names nothing there.
 - In one file, a plugin's name may not equal an imported package's or a std import's.
-  Rename either import with `as`: `import "core:git" as std_git` or
+  Rename either import with `as`: `import "std:git" as std_git` or
   `import "@acme/git" as acme_git`.
 
 | A plugin provides              | Written as                                 | Example                                   |
@@ -1687,7 +1687,7 @@ the dashboard client's in `top.afkd`. See [ADR-0060](adr/0060-client-server-spli
 for the transport itself.
 
 ```conf
-import "core:env"
+import "std:env"
 
 daemon {
   runs_dir "/srv/afkd/runs"

@@ -3,7 +3,7 @@
 // A `match` gives the value of the arm that runs (§7.12): each arm's `=> v`, or the last
 // line of its `=> { … }` block, all of one type, one arm per line or separated by `;`. A
 // block arm may declare what it uses, a local proc among them.
-import "core:io"
+import "std:io"
 
 Level :: enum { low, medium, high }
 

@@ -1,8 +1,8 @@
 // case: check
 // spec: 14, 14.9
 // A parse returns a result holding the number or a `strconv.Error` (§14.9): the error is a
-// package error under whatever name the file imports `core:strconv` as.
-import "core:strconv"
+// package error under whatever name the file imports `std:strconv` as.
+import "std:strconv"
 
 total :: proc(text: string, e: strconv.Error?) -> int {
   sure := 0

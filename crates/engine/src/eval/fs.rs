@@ -1,4 +1,4 @@
-//! `core:fs`'s listing, copying and linking calls (lang-v2 §14.2), over the file seam. The
+//! `std:fs`'s listing, copying and linking calls (lang-v2 §14.2), over the file seam. The
 //! reads, `list_dir`, `glob` and `stat`, return a result, `Ok` of their value or `Err` of an
 //! `fs.Error`, and open no node. The writes, `copy`, `move`, `append_file` and `symlink`,
 //! each open one `Fs` node labelled with the verb and the paths as the call gave them, and hand

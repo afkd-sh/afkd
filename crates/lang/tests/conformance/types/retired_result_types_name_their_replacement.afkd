@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.10
-import "core"; import "core:fs"
+import "core"; import "std:fs"
 import "@test/kanban"
 
 keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[string, fs.Error]

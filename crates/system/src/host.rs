@@ -1,6 +1,6 @@
 //! The real [`Host`] adapter: the machine's name from `gethostname(2)` and a program's path
-//! off a `PATH`, which `core:os` reads (lang-v2 §14.12), and the daemon's home directory,
-//! which `core:path` reads (lang-v2 §14.18).
+//! off a `PATH`, which `std:os` reads (lang-v2 §14.12), and the daemon's home directory,
+//! which `std:path` reads (lang-v2 §14.18).
 
 use std::ffi::{OsStr, OsString};
 

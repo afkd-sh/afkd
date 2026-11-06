@@ -1,6 +1,6 @@
 // case: fail
 // spec: 14.1, 14.8
 // `sleep` left the prelude (§14.1, §14.8): a bare one that names nothing is one error
-// whose hint writes the call over, under the name the file reads `core:time` by and
+// whose hint writes the call over, under the name the file reads `std:time` by and
 // with the import it lacks. A read that is no call gets the call's shape.
 import "apps"

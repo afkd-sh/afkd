@@ -5419,7 +5419,7 @@ impl<'a> Checker<'a> {
         rets
     }
 
-    /// Whether `callee` is `env.get`, through whatever name the file binds `core:env` as.
+    /// Whether `callee` is `env.get`, through whatever name the file binds `std:env` as.
     fn is_env_get(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
         self.std_callee(sc, callee)
             .is_some_and(|f| f.ns == Some("env") && f.name == "get")
@@ -6883,7 +6883,7 @@ pub(crate) fn mismatch_hint(
 }
 
 /// The error on `env.NAME`, read at `span` through `env`, the name the file binds
-/// `core:env` as (§14.6). The note says why the rewrite may need a `??`.
+/// `std:env` as (§14.6). The note says why the rewrite may need a `??`.
 pub(crate) fn env_field(span: Span, env: &str, var: &str) -> Diagnostic {
     Diagnostic::error(span, format!("{env}.{var} is now {env}.get(\"{var}\")"))
         .hint(format!("write {env}.get(\"{var}\")"))

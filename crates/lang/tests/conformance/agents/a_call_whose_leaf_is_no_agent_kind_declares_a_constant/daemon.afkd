@@ -4,7 +4,7 @@
 // declares an agent only where its leaf can be an agent kind. Where the leaf is a package, a
 // conf pack, a std package that provides no agent kind, a parameter or a local, the call is a
 // call like any other, so the declaration is a constant, and a call is not known at load.
-import "core"; import "core:fs"; import "service:manual"
+import "core"; import "std:fs"; import "service:manual"
 import "team"
 import "@local/notes"
 

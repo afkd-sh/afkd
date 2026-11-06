@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.7
-import "core:fs"
+import "std:fs"
 Inner :: struct { c: string }
 Outer :: struct { b: Inner? }
 

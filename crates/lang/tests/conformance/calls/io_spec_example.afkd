@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.11, 3.7
-import "core:io"
+import "std:io"
 
 main :: proc(args: list[string]) {
   name := io.read_line("branch to review: ") ?? ""

@@ -1,7 +1,7 @@
 // case: check
 // spec: 14.13, 3.7
-import "core:fs"
-import "core:hash"
+import "std:fs"
+import "std:hash"
 
 main :: proc(args: list[string]) {
   diff := $ git diff origin/master

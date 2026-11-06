@@ -4,7 +4,7 @@
 // not one character other than a quote or a line break is an error at the literal, for each
 // function. A tab and a character past ASCII are separators, and one made at run time, from a
 // constant, a local or an interpolation, is judged when the call runs.
-import "core:csv"
+import "std:csv"
 
 SEP :: ";;"
 

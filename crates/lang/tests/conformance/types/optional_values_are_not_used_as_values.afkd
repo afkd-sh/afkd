@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.7
-import "agent:claude"; import "core:fs"
+import "agent:claude"; import "std:fs"
 coder :: claude.agent(
   model="opus",
 )

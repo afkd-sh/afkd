@@ -211,8 +211,8 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 ```conf
 import "agent:claude"
 import "core"
-import "core:git"
 import "service:daily"
+import "std:git"
 
 upgrader :: claude.agent(permission_mode=.auto)
 

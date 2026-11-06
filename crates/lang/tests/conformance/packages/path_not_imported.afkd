@@ -1,13 +1,13 @@
 // case: fail
 // spec: 3.4, 14.18
-// `path` is `core:path`'s (§14.18): without the import it is an error like every `core:`
+// `path` is `std:path`'s (§14.18): without the import it is an error like every `core:`
 // namespace's, and a bare `home` is an unknown name whose hint is the std one. A bare `abs`
 // or `join` names both packages that hold one.
 import "core"; import "service:manual"
 
 archive :: service(manual) {
   on_run proc(run: core.Run) {
-    p := path.join([ "logs", "rapport — 日本.md" ]) // error: path is not imported in this file // hint: add import "core:path" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    p := path.join([ "logs", "rapport — 日本.md" ]) // error: path is not imported in this file // hint: add import "std:path" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     j := join(["logs", "✓"]) // error: unknown name "join" // hint: did you mean "path.join()" or "str.join()"?
     h := home() // error: unknown name "home" // hint: did you mean "path.home()"?
     a := abs("notes/今日.md") // error: unknown name "abs" // hint: did you mean "math.abs()" or "path.abs()"?

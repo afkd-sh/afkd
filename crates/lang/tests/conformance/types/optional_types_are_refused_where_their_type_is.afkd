@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.7
-import "core"; import "core:fs"
+import "core"; import "std:fs"
 bad :: proc(r: fs.Error?) -> core.Scope? { // error: core.Scope cannot be a parameter or return type // hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
   nil
 }

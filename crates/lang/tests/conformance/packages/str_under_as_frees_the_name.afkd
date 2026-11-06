@@ -1,8 +1,8 @@
 // case: check
 // spec: 3.4, 14.19
-// Under `import "core:str" as text`, the name `str` is free again: a local, a parameter and
+// Under `import "std:str" as text`, the name `str` is free again: a local, a parameter and
 // a struct's field all read as written.
-import "core"; import "service:manual"; import "core:str" as text
+import "core"; import "service:manual"; import "std:str" as text
 
 Label :: struct {
   str: string,

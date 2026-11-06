@@ -1,4 +1,4 @@
-import "core:time"
+import "std:time"
 
 settle :: proc(base: duration) {
   sleep( // error: sleep is time.sleep // hint: write time.sleep(…)

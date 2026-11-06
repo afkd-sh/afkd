@@ -4,7 +4,7 @@
 // value, an argument and an interpolation, through an `else if` chain, and from a block
 // whose last line is its value, the lines above it run first. A typed local gives its
 // type to each branch, so one branch's `nil` fits a `T?`.
-import "core:io"
+import "std:io"
 
 sign :: proc(n: int) -> string {
   word := if n < 0 { "minus" } else if n == 0 { "zero" } else { "plus" }

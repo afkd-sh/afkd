@@ -1,4 +1,4 @@
-import "core:daemon"; import "core:time"
+import "core:daemon"; import "std:time"
 LIMIT :: "3"
 
 greet :: proc(name: string) {

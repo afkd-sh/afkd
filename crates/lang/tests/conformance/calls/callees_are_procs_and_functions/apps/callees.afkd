@@ -1,4 +1,4 @@
-import "core:fs"; import "core:git"; import "agent:claude"
+import "std:fs"; import "std:git"; import "agent:claude"
 
 LIMIT :: 3
 critic :: claude.agent(model="opus")

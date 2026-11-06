@@ -423,7 +423,7 @@ fn a_quoted_none_password_lowers_to_the_literal() {
 fn password_is_open_only_for_the_literal_nil() {
     let bind = |password: &str, vars: &[(&str, &str)]| {
         let src = format!(
-            "import \"core:env\"\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
+            "import \"std:env\"\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
         );
         v2(&src, vars).bind.expect("a bind")
     };
@@ -909,7 +909,7 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "import \"core\"; import \"core:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "import \"core\"; import \"std:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");
@@ -921,7 +921,7 @@ fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
 
 #[test]
 fn a_comment_or_reflow_inside_a_value_branch_does_not_restart_a_service() {
-    let body = "import \"core\"; import \"core:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: core.Run) {\n    word := if fs.exists(\"Makefile\") {\n      $ make all\n      \"built — 日本\"\n    } else {\n      \"skipped\"\n    }\n    $ echo #{word}\n  }\n}\n";
+    let body = "import \"core\"; import \"std:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: core.Run) {\n    word := if fs.exists(\"Makefile\") {\n      $ make all\n      \"built — 日本\"\n    } else {\n      \"skipped\"\n    }\n    $ echo #{word}\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");

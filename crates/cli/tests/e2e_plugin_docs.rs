@@ -863,8 +863,8 @@ fn one_run_worker_config() -> String {
     let config = example("worker-config")
         .replace("every    1h", "every    200ms\n  keep_runs always")
         .replace(
-            "import \"core:env\"\n",
-            "import \"core:env\"\nimport \"core:fs\"\n",
+            "import \"std:env\"\n",
+            "import \"std:env\"\nimport \"std:fs\"\n",
         )
         .replace(
             "    match reviewer(\"review the デプロイ notes\") {",
@@ -876,7 +876,7 @@ fn one_run_worker_config() -> String {
         config.contains("every    200ms")
             && config.contains("keep_runs always")
             && config.contains("ran.marker")
-            && config.contains("import \"core:fs\""),
+            && config.contains("import \"std:fs\""),
         "the worker config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config
@@ -892,8 +892,8 @@ fn one_run_digest_config() -> String {
     let config = example("command-config")
         .replace("every    1h", "every    200ms")
         .replace(
-            "import \"core:env\"\n",
-            "import \"core:env\"\nimport \"core:fs\"\n",
+            "import \"std:env\"\n",
+            "import \"std:env\"\nimport \"std:fs\"\n",
         )
         .replace(
             "  on_run proc(run: core.Run) {\n",
@@ -904,7 +904,7 @@ fn one_run_digest_config() -> String {
     assert!(
         config.contains("every    200ms")
             && config.contains("ran.marker")
-            && config.contains("import \"core:fs\""),
+            && config.contains("import \"std:fs\""),
         "the any-slot config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config

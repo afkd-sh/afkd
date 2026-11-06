@@ -1,12 +1,12 @@
 // case: fail
 // spec: 3.4, 14.9
-// `strconv` is `core:strconv`'s (§14.9): without the import it is an error like every
+// `strconv` is `std:strconv`'s (§14.9): without the import it is an error like every
 // `core:` namespace's, once, at the file's first use.
 import "core"; import "service:manual"
 
 tally :: service(manual) {
   on_run proc(run: core.Run) {
-    n := strconv.parse_int(" 42\n") ?? 0 // error: strconv is not imported in this file // hint: add import "core:strconv" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    n := strconv.parse_int(" 42\n") ?? 0 // error: strconv is not imported in this file // hint: add import "std:strconv" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     f := strconv.parse_float("日本 — 0.5 ✓") ?? 0.0
     $ echo "#{n} #{f}"
   }

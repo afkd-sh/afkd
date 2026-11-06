@@ -130,7 +130,7 @@ lock and no config tree: the folder around the script is never read.
 ```afkd
 #!/usr/bin/env afkd
 import "agent:claude"
-import "core:git"
+import "std:git"
 import "@afkd/trello"
 
 reviewer :: claude.agent(model="opus")

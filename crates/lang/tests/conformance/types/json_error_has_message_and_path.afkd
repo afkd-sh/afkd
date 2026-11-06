@@ -2,7 +2,7 @@
 // spec: 5.4, 14.10
 // A `json.Error` has an `fs.Error`'s two fields: the `message` and the `path` the call
 // was given.
-import "core"; import "service:manual"; import "core:json"
+import "core"; import "service:manual"; import "std:json"
 
 catalog :: service(manual) {
   on_run proc(run: core.Run) {

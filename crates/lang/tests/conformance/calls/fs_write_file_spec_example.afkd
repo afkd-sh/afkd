@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.2
-import "core:fs"
+import "std:fs"
 
 save :: proc(dir: string, notes: string) {
   err := fs.write_file("#{dir}/notes.md", notes)

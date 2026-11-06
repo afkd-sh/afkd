@@ -31,7 +31,7 @@ const MODEL: &str = "claude-sonnet-5\n";
 fn config(work: &Path) -> String {
     format!(
         r#"import "core"; import "service:interval"; import "agent:claude"
-import "core:fs"; import "core:str"
+import "std:fs"; import "std:str"
 
 worker :: service(interval) {{
   every     100ms

@@ -3,7 +3,7 @@
 // Nothing reserves `fs`, so a package of your own takes it, and the std package comes
 // in under another name.
 import "core"
-import "core:fs" as std_fs
+import "std:fs" as std_fs
 import "service:daily"
 import "fs"
 

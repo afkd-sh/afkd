@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.4, 14.8
 // A `time.Error` has one field, its `message`, as a `strconv.Error` has.
-import "core"; import "service:manual"; import "core:time"
+import "core"; import "service:manual"; import "std:time"
 
 stamp :: service(manual) {
   on_run proc(run: core.Run) {

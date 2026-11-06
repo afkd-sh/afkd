@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.10
-import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "service:manual"; import "agent:claude"
+import "core"; import "core:daemon"; import "std:fs"; import "std:git"; import "service:manual"; import "agent:claude"
 
 builder :: claude.agent(model="opus")
 

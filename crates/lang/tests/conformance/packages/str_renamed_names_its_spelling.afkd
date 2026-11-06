@@ -1,16 +1,16 @@
 // case: fail
 // spec: 3.4, 14.19
 // Under `as`, the std hint for a bare `trim` names the file's own spelling, and the default
-// name is no longer bound. The file imports `core:str` and not `core:path`, so a bare `join`
+// name is no longer bound. The file imports `std:str` and not `std:path`, so a bare `join`
 // names only the imported package's, and a bare `contains` given a string names
 // `text.contains()` too.
-import "core"; import "service:manual"; import "core:str" as text
+import "core"; import "service:manual"; import "std:str" as text
 
 tidy :: service(manual) {
   on_run proc(run: core.Run) {
     t := trim("  rapport — 日本 ") // error: unknown name "trim" // hint: did you mean "text.trim()"?
     j := join([ "a", "✓" ], ", ") // error: unknown name "join" // hint: did you mean "text.join()"?
-    u := str.trim("  ü ") // error: unknown name "str" // hint: this file imports "core:str" as text: write text.trim
+    u := str.trim("  ü ") // error: unknown name "str" // hint: this file imports "std:str" as text: write text.trim
     c := contains("rapport — 日本", "日本") // error: expected a list, found string // hint: did you mean "text.contains()"?
     $ echo #{t} #{j} #{u} #{c}
   }

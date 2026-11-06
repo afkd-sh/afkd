@@ -1,4 +1,4 @@
-import "core:fs"
+import "std:fs"
 
 review :: proc() {
   if !fs.is_file("plan.ok") {

@@ -108,7 +108,7 @@ A config is a tree of `.afkd` files. The entry file is `daemon.afkd`; its direct
 
 `import "shared"` loads the package in `shared/`, by its path from the config root, and its names are then read as `shared.name`. Every top-level name in a package is visible to all of its files and to every file that imports it. `import "@scope/name"` imports an installed plugin instead.
 
-`import "core"` and `import "core:fs"` import a std package, from afkd's own `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without one: `core` holds the runtime's types, such as `core.Run`; `core:fs`, `core:git`, `core:env`, `core:daemon`, `core:time`, `core:strconv`, `core:json`, `core:io`, `core:os`, `core:hash`, `core:re`, `core:math`, `core:csv`, `core:http`, `core:path` and `core:str` hold `fs.read_file`, `git.fetch`, `env.get`, `daemon.start`, `time.sleep`, `strconv.parse_int`, `json.string`, `io.read_line`, `os.which`, `hash.sha256`, `re.match`, `math.round`, `csv.decode`, `http.get`, `path.join` and `str.split`; and each service kind comes from its own package of the `service` collection: `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch` and `service:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "core:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
+`import "std:fs"` imports a package of the library, afkd's `std` collection, and `import "core"` the runtime's types from its `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without an import: `core` holds the runtime's types, such as `core.Run`; `std:fs`, `std:git`, `std:env`, `core:daemon`, `std:time`, `std:strconv`, `std:json`, `std:io`, `std:os`, `std:hash`, `std:re`, `std:math`, `std:csv`, `std:http`, `std:path` and `std:str` hold `fs.read_file`, `git.fetch`, `env.get`, `daemon.start`, `time.sleep`, `strconv.parse_int`, `json.string`, `io.read_line`, `os.which`, `hash.sha256`, `re.match`, `math.round`, `csv.decode`, `http.get`, `path.join` and `str.split`; and each service kind comes from its own package of the `service` collection: `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch` and `service:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "std:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
 
 <!-- validate: file daemon.afkd -->
 ```afkd
@@ -350,8 +350,8 @@ Constants take their type from the value and are never annotated. A local takes 
 
 ```afkd
 import "core"
-import "core:time"
 import "service:manual"
+import "std:time"
 
 RETRIES :: 3
 
@@ -583,8 +583,8 @@ Reading a map key gives a `T?`, since the key may be missing, and so does `env.g
 
 ```afkd
 import "core"
-import "core:env"
 import "service:manual"
+import "std:env"
 
 HOOK  :: env.get("HOOK_URL") ?? "http://localhost:8788"
 PORTS :: { web: 8080, api: 9090 }
@@ -714,8 +714,8 @@ Braces are required and parentheses are not. `else` and `else if` go on the same
 
 ```afkd
 import "core"
-import "core:fs"
 import "service:manual"
+import "std:fs"
 
 TARGET :: "staging"
 
@@ -742,8 +742,8 @@ Full rules: [`if`](../lang-v2.md#74-if), [conditions](../lang-v2.md#55-condition
 
 ```afkd
 import "core"
-import "core:time"
 import "service:daily"
+import "std:time"
 
 CHECKS :: [ "build", "clippy", "test" ]
 SITES  :: { blog: "/srv/blog", shop: "/srv/shop" }
@@ -816,8 +816,8 @@ A bare `return` ends a slot early, and the run succeeds. In a proc that returns 
 
 ```afkd
 import "core"
-import "core:fs"
 import "service:daily"
+import "std:fs"
 
 LOGS :: [ "/var/log/app/web.log", "/var/log/app/worker.log" ]
 
@@ -1103,8 +1103,8 @@ A run that fails stops where it failed, and the run tree marks it failed.
 
 ```afkd
 import "core"
-import "core:fs"
 import "service:manual"
+import "std:fs"
 
 REPOS    :: [ "/srv/web", "/srv/api" ]
 BRANCHES :: { "/srv/web": "main", "/srv/api": "release" }
@@ -1136,9 +1136,9 @@ A call whose value is never used, standing alone as a statement, is a load warni
 
 ```afkd
 import "core"
-import "core:fs"
-import "core:git"
 import "service:manual"
+import "std:fs"
+import "std:git"
 
 check :: proc(r: core.Process_Result) -> bool {
   if r.error != nil {
@@ -1186,8 +1186,8 @@ Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results an
 
 ```afkd
 import "core"
-import "core:fs"
 import "service:manual"
+import "std:fs"
 
 NOTES :: "/srv/app/RELEASE_NOTES.md"
 
@@ -1385,8 +1385,8 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 ```afkd
 import "agent:claude"
 import "core"
-import "core:fs"
 import "service:manual"
+import "std:fs"
 
 PROMPTS :: "/srv/prompts"
 
@@ -1655,8 +1655,8 @@ Full rules: [`with`](../lang-v2.md#78-with), [`with` and withables](../lang-v2.m
 ```afkd
 import "agent:claude"
 import "core"
-import "core:git"
 import "service:manual"
+import "std:git"
 
 REPO :: "/srv/app"
 
@@ -1690,8 +1690,8 @@ Full rules: [`git`](../lang-v2.md#145-git), [withables](../lang-v2.md#152-withab
 
 ```afkd
 import "core"
-import "core:env"
 import "service:manual"
+import "std:env"
 
 deploy :: service(manual) {
   work_dir "/srv/app"
@@ -1719,10 +1719,10 @@ A scope's teardown runs whenever its block ends: on success, `return`, `break`, 
 
 ```afkd
 import "core"
-import "core:env"
-import "core:fs"
-import "core:git"
 import "service:manual"
+import "std:env"
+import "std:fs"
+import "std:git"
 
 REPO :: "/srv/app"
 
@@ -1865,8 +1865,8 @@ A service is a supervised unit: one trigger, named in its header, and up to thre
 
 ```afkd
 import "core"
-import "core:fs"
 import "service:interval"
+import "std:fs"
 
 CACHE :: "/srv/app/.cache/preview"
 
@@ -1929,9 +1929,9 @@ The trigger kind supplies the parameters after `run`: an `fswatch` run gets `cha
 
 ```afkd
 import "core"
-import "core:env"
 import "service:fswatch"
 import "service:webhook"
+import "std:env"
 
 push_hook :: service(webhook) {
   secret env.get("PUSH_HOOK_SECRET") ?? "8d1f4c2e9b7a4e05a3c6d2f1b0e9c8a7"
@@ -1970,8 +1970,8 @@ The trigger kind is the argument of `service(...)`, and its settings sit flat in
 
 ```afkd
 import "core"
-import "core:git"
 import "service:interval"
+import "std:git"
 
 mirror :: service(interval) {
   every    4m~6m
@@ -2099,8 +2099,8 @@ A request to `/hook/<secret>` on the `listen` address, `127.0.0.1:8787` by defau
 
 ```afkd
 import "core"
-import "core:env"
 import "service:webhook"
+import "std:env"
 
 HOOKS :: "127.0.0.1:9000"
 
@@ -2166,7 +2166,7 @@ A tracker's trigger kinds come from a plugin, not from the binary: the plugin po
 
 ```afkd
 import "core"
-import "core:env"
+import "std:env"
 import "@acme/kanban"
 
 triage :: service(kanban) {
@@ -2192,7 +2192,7 @@ The plugin checks the tracker when the service starts and then once per `every`,
 ```afkd
 import "agent:claude"
 import "core"
-import "core:fs"
+import "std:fs"
 import "@acme/kanban"
 
 coder :: claude.agent(timeout=2h, session=.per_claim)
@@ -2418,9 +2418,9 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 ```afkd
 import "core"
 import "core:daemon"
-import "core:fs"
 import "service:interval"
 import "service:manual"
+import "std:fs"
 
 web :: service(manual) {
   work_dir "/srv/app"
@@ -2530,9 +2530,9 @@ Full rules: [runtime capacity](../lang-v2.md#113-runtime-capacity), [`daemon`: r
 ```afkd
 import "core"
 import "core:daemon"
-import "core:env"
 import "service:fswatch"
 import "service:manual"
+import "std:env"
 
 HOME :: env.get("HOME") ?? "/root"
 

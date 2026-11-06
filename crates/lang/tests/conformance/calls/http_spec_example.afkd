@@ -1,9 +1,9 @@
 // case: check
 // spec: 14.17, 14.10
-import "core:env"
-import "core:http"
-import "core:io"
-import "core:json"
+import "std:env"
+import "std:http"
+import "std:io"
+import "std:json"
 
 API :: "https://api.acme.example"
 

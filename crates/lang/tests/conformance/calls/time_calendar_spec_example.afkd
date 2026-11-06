@@ -1,8 +1,8 @@
 // case: check
 // spec: 14.8, 3.7
-import "core:env"
-import "core:strconv"
-import "core:time"
+import "std:env"
+import "std:strconv"
+import "std:time"
 
 main :: proc(args: list[string]) {
   now := time.now()

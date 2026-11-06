@@ -311,7 +311,7 @@ over its socket.
 ```conf
 #!/usr/bin/env afkd
 import "agent:claude"
-import "core:git"
+import "std:git"
 import "@afkd/trello"
 
 reviewer :: claude.agent(model="opus")
@@ -846,9 +846,9 @@ in code and `$AFKD_SCRATCH_DIR` in a command or a prompt.
 ```conf
 import "agent:claude"
 import "core"
-import "core:env"
-import "core:fs"
 import "service:daily"
+import "std:env"
+import "std:fs"
 
 REPO :: "/home/user/Projects/widgets"
 
@@ -1000,7 +1000,6 @@ a scheduled run.
 
 ```conf
 import "core"
-import "core:env"
 import "service:daily"
 import "service:fswatch"
 import "service:hourly"
@@ -1008,6 +1007,7 @@ import "service:interval"
 import "service:manual"
 import "service:monthly"
 import "service:webhook"
+import "std:env"
 
 HOOK_SECRET :: env.get("DEPLOY_HOOK_SECRET") ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
 
@@ -1193,7 +1193,7 @@ a reserved word. A file importing two plugins that share a leaf renames all but 
 `as` — `import "@acme/trello" as acme_trello` — and any plugin import may take `as`, clash
 or not: beside `import "@afkd/trello" as board`, the file writes `service(board)` and
 `board.move_to(…)`. A plugin's name may not equal a package or std import the file makes
-under that name; either import may be renamed with `as`: `import "core:git" as std_git`
+under that name; either import may be renamed with `as`: `import "std:git" as std_git`
 or `import "@acme/git" as acme_git`.
 
 | Provides              | Written as                                 | Example                     |
@@ -1295,7 +1295,7 @@ the file `top.afkd`.
   falls back to `ansi` rather than refusing to start.
 
 ```conf
-import "core:env"
+import "std:env"
 
 daemon {
   runs_dir "/srv/afkd/runs"
@@ -1507,8 +1507,8 @@ hello :: service(interval) {
 
 ```conf
 import "core"
-import "core:fs"
 import "service:daily"
+import "std:fs"
 
 backup :: service(daily) {
   at       "03:30"
@@ -1535,9 +1535,9 @@ backup :: service(daily) {
 
 ```conf
 import "core"
-import "core:fs"
-import "core:time"
 import "service:interval"
+import "std:fs"
+import "std:time"
 
 vite :: service(interval) {
   every 5m
@@ -1627,8 +1627,8 @@ critic :: claude.agent(
 <!-- validate: file selfdev/pipeline.afkd -->
 ```conf
 import "core"
-import "core:fs"
 import "service:interval"
+import "std:fs"
 
 // Builds, then critiques, up to three times.
 task :: proc(run: core.Run) {
@@ -1682,7 +1682,7 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
    `on_run proc(run: core.Run) { … }`.
 2. **A plugin or std package used but not imported in that file.** Imports are per file:
    `service(trello)` in a file with no `import "@afkd/trello"` is an unknown kind, even
-   when a sibling file imports it, and `fs.read_file` or `core.Run` wants `import "core:fs"`
+   when a sibling file imports it, and `fs.read_file` or `core.Run` wants `import "std:fs"`
    or `import "core"` in each file that writes it.
 3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
    `"."` is an error — and under a sandbox it must also be bound, or the commands start

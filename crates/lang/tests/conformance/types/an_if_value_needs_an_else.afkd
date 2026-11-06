@@ -4,7 +4,7 @@
 // stands, and as the last line of a branch whose value is used when its block ends on a
 // value. A last `if` whose block gives nothing is a statement, and the branch around it
 // gives nothing.
-import "core:io"
+import "std:io"
 
 label :: proc(name: string, urgent: bool) -> string {
   tag := if urgent { "!" } // error: an if used as a value needs an else // hint: add an else that gives a value: if urgent { … } else { … }

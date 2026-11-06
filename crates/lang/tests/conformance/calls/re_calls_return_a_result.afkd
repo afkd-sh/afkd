@@ -3,7 +3,7 @@
 // Each call returns a result holding its value, a `bool`, a `list[string]` or a `string`, or an
 // `re.Error` read as every package error is, by its `message`. A pattern made at run time, from
 // a constant, a local or an interpolation, is not checked at load: its error is the call's.
-import "core:re"
+import "std:re"
 
 OPEN :: "("
 

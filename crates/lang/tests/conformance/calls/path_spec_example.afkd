@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.18, 3.7
-import "core:path"
+import "std:path"
 
 main :: proc(args: list[string]) {
   report := path.join([ path.home() ?? "/tmp", "reports", "rapport — 日本.md" ])

@@ -1,4 +1,4 @@
-//! `core:csv`'s codec (lang-v2 §14.16): comma-separated values read and written as RFC 4180
+//! `std:csv`'s codec (lang-v2 §14.16): comma-separated values read and written as RFC 4180
 //! has them, over a separator [`afkd_lang::csv::separator`] has judged.
 //!
 //! - **Reading.** A field is quoted or not. A quoted one may hold the separator, a line break

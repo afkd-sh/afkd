@@ -2,7 +2,7 @@
 // spec: 14.10, 5.4
 // A getter returns one result: where its value is expected it is a mismatch, it does not
 // destructure into a value and an error, and `== nil` cannot compare it; `??` reads its value.
-import "core:json"
+import "std:json"
 
 first :: proc(text: string) -> string {
   x: string? = json.string(text, "items[0].id") // error: expected string?, found result[string?, json.Error] // note: local x is declared here (daemon.afkd:8)

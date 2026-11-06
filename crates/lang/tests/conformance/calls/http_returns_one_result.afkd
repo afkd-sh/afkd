@@ -3,7 +3,7 @@
 // An http call returns one result: where its response is expected it is a mismatch, it does
 // not destructure into a response and an error, and `== nil` cannot compare it; `??` reads its
 // response.
-import "core:http"
+import "std:http"
 
 status :: proc(url: string) -> int {
   resp: http.Response = http.get(url) // error: expected http.Response, found result[http.Response, http.Error] // note: local resp is declared here (daemon.afkd:9)

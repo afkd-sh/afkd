@@ -1,0 +1,70 @@
+// case: fail
+// spec: 3.4, 14
+// A library package imported from `core` is one error at the whole import, whose hint is
+// the `std` import to write in its place, `as` and all. The import still binds the
+// package, so its functions and types, under its own name or the `as` name, report
+// nothing more.
+import "core:csv" as sheet // error: "core:csv" is "std:csv" now // hint: write import "std:csv" as sheet
+import "core:env" // error: "core:env" is "std:env" now // hint: write import "std:env"
+import "core:fs" as files // error: "core:fs" is "std:fs" now // hint: write import "std:fs" as files
+import "core:git" // error: "core:git" is "std:git" now // hint: write import "std:git"
+import "core:hash" as digest // error: "core:hash" is "std:hash" now // hint: write import "std:hash" as digest
+import "core:http" // error: "core:http" is "std:http" now // hint: write import "std:http"
+import "core:io" // error: "core:io" is "std:io" now // hint: write import "std:io"
+import "core:json" as js // error: "core:json" is "std:json" now // hint: write import "std:json" as js
+import "core:math" // error: "core:math" is "std:math" now // hint: write import "std:math"
+import "core:os" as host // error: "core:os" is "std:os" now // hint: write import "std:os" as host
+import "core:path" // error: "core:path" is "std:path" now // hint: write import "std:path"
+import "core:re" as regex // error: "core:re" is "std:re" now // hint: write import "std:re" as regex
+import "core:str" // error: "core:str" is "std:str" now // hint: write import "std:str"
+import "core:strconv" as conv // error: "core:strconv" is "std:strconv" now // hint: write import "std:strconv" as conv
+import "core:time" // error: "core:time" is "std:time" now // hint: write import "std:time"
+
+Errors :: struct {
+  files: files.Error?,
+  git:   git.Error?,
+  time:  time.Error?,
+  conv:  conv.Error?,
+  js:    js.Error?,
+  hash:  digest.Error?,
+  regex: regex.Error?,
+  sheet: sheet.Error?,
+  http:  http.Error?,
+}
+
+stat_of :: proc(p: string) -> result[files.Stat, files.Error] {
+  files.stat(p)
+}
+
+status_of :: proc(url: string) -> result[http.Response, http.Error] {
+  http.get(url)
+}
+
+when :: proc(t: string) -> result[time.Time, time.Error] {
+  time.parse(t, "%Y-%m-%d")
+}
+
+main :: proc() {
+  dir := path.join([env.get("HOME") ?? "/srv", "キャッシュ ✓"])
+  io.println(str.upper("hej — 日本 #{dir}"))
+  io.println(host.platform())
+  io.println(digest.sha256("日本 ✓"))
+  io.println(regex.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
+  io.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
+  io.println(js.encode(["日本", "✓"]))
+  n := conv.parse_int("42") ?? 0
+  io.println("#{math.abs(n)} #{files.is_file(dir)} #{time.now()}")
+  io.println(git.rev_parse("HEAD") ?? "")
+  errors := Errors{
+    files: nil,
+    git:   nil,
+    time:  nil,
+    conv:  nil,
+    js:    nil,
+    hash:  nil,
+    regex: nil,
+    sheet: nil,
+    http:  nil,
+  }
+  io.println("#{errors.files == nil && errors.http == nil}")
+}

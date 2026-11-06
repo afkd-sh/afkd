@@ -2,12 +2,12 @@
 // spec: 3.4, 14.14
 // Under `as`, the std hint for a bare `find_all` names the file's own spelling, and the
 // default name is no longer bound.
-import "core"; import "service:manual"; import "core:re" as regex
+import "core"; import "service:manual"; import "std:re" as regex
 
 scanner :: service(manual) {
   on_run proc(run: core.Run) {
     f, _ := find_all("\\d+", "1 2") // error: unknown name "find_all" // hint: did you mean "regex.find_all()"?
-    m := re.match("^fix", "fix: 日本") ?? false // error: unknown name "re" // hint: this file imports "core:re" as regex: write regex.match
+    m := re.match("^fix", "fix: 日本") ?? false // error: unknown name "re" // hint: this file imports "std:re" as regex: write regex.match
     $ echo #{len(f)} #{m}
   }
 }

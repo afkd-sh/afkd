@@ -1,4 +1,4 @@
-//! `core:json`'s getters (lang-v2 §14.10): one value, or one list of values, read out of
+//! `std:json`'s getters (lang-v2 §14.10): one value, or one list of values, read out of
 //! JSON text by a path. Each call parses its text again; nothing here holds a document.
 //!
 //! - **The text** is RFC 8259 JSON, refused past [`MAX_TEXT`] bytes before it is read,

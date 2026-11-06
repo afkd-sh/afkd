@@ -2,7 +2,7 @@
 // spec: 5.7
 // `else`, `&&`, `||`, `!` and an `if` that returns or fails all narrow; only the read
 // after an `if` that does not end, and the one after the checked block, are errors.
-import "core:fs"
+import "std:fs"
 narrow :: proc(a: string?, b: string?, c: string?, d: bool?) {
   if a == nil {
     $ echo none

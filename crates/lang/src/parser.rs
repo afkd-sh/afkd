@@ -950,7 +950,7 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `import "path" [as alias]`: a package, `core:fs` or `@scope/name` (§3.4).
+    /// `import "path" [as alias]`: a package, `std:fs` or `@scope/name` (§3.4).
     fn import(&mut self) -> PResult<Import> {
         let start = self.bump().start;
         if !matches!(self.peek_kind(), TokenKind::Str(_)) {

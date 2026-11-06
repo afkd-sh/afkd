@@ -1,6 +1,6 @@
 //! The wall-clock seams: [`WallClock`], the engine's only calendar time source for the
 //! schedules, and [`UnixClock`], the real-time clock and the system zone's calendar
-//! `core:time` reads. Both are satisfied in `afkd-system` and faked in tests, so the engine
+//! `std:time` reads. Both are satisfied in `afkd-system` and faked in tests, so the engine
 //! names no tz library and does no calendar rendering itself.
 
 use std::ops::RangeInclusive;
@@ -90,7 +90,7 @@ pub trait WallClock {
 /// the range a [`UnixClock`]'s calendar reads.
 pub const UNIX_SECONDS: RangeInclusive<i64> = -377_705_023_201..=253_402_207_200;
 
-/// One reading of the real-time clock for `time.now`, or a second `core:time` made: whole
+/// One reading of the real-time clock for `time.now`, or a second `std:time` made: whole
 /// seconds since the epoch, and the same second as RFC 3339 in the system zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnixTime {
@@ -102,7 +102,7 @@ pub struct UnixTime {
 }
 
 /// A fakeable real-time clock, what `time.now` reads, and the system zone's calendar the
-/// other `core:time` calls read. Each `seconds` a method takes lies in [`UNIX_SECONDS`].
+/// other `std:time` calls read. Each `seconds` a method takes lies in [`UNIX_SECONDS`].
 pub trait UnixClock {
     /// The current instant.
     fn unix_now(&self) -> UnixTime;

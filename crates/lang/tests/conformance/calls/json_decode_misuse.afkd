@@ -4,9 +4,9 @@
 // function or a namespace there is a value, reported beside its own error where it has
 // one; a missing one is named; and the call returns a result, as every getter does. A type
 // anywhere else is no value.
-import "core:env"
-import "core:io"
-import "core:json"
+import "std:env"
+import "std:io"
+import "std:json"
 
 Row :: struct { name: string }
 LIMIT :: 3

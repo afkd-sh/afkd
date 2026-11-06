@@ -678,7 +678,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "package/unknown_std_package",
             "unknown std package",
-            "import \"core:filesystem\"\n",
+            "import \"std:filesystem\"\n",
+        ),
+        main_case(
+            "package/unknown_core_package",
+            "unknown core package",
+            "import \"core:daemn\"\n",
         ),
         main_case(
             "package/unknown_agent_package",
@@ -699,6 +704,11 @@ fn cases() -> Vec<Case> {
             "package/agent_kind_from_vendor",
             "is \"agent:claude\" now",
             "import \"vendor:claude\" as cl\n\nfinder :: cl.agent()\n",
+        ),
+        main_case(
+            "package/library_package_from_core",
+            "is \"std:fs\" now",
+            "import \"core:fs\" as files\n\ngo :: proc() -> bool {\n  return files.is_file(\"/srv/キャッシュ ✓\")\n}\n",
         ),
         main_case("package/not_utf8", "not UTF-8", "import \"apps\"\n")
             .raw("apps/bad.afkd", b"X :: 1\n// caf\xe9\n"),
@@ -929,13 +939,13 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/std_named_like_a_plugin",
             "is also a plugin imported",
-            "import \"@test/git\"\nimport \"core:git\"\n",
+            "import \"@test/git\"\nimport \"std:git\"\n",
         )
         .installed(&[("@test/git", Provider)]),
         main_case(
             "resolve/std_imported_twice",
             "is imported twice",
-            "import \"core:fs\"\nimport \"core:fs\"\n",
+            "import \"std:fs\"\nimport \"std:fs\"\n",
         ),
         main_case(
             "resolve/std_schedule_split",
@@ -1343,7 +1353,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/mismatch_duration_unit",
             "expected duration, found int",
-            "import \"core:time\"\n\ngo :: proc() {\n  time.sleep(30)\n}\n",
+            "import \"std:time\"\n\ngo :: proc() {\n  time.sleep(30)\n}\n",
         ),
         main_case(
             "check/mismatch_one_item_list",
@@ -1363,13 +1373,13 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/mismatch_return",
             "expected bool, found fs.Error?",
-            "import \"core:fs\"\nmade :: proc() -> bool {\n  return fs.make_dir(\"/srv/キャッシュ\")\n}\n",
+            "import \"std:fs\"\nmade :: proc() -> bool {\n  return fs.make_dir(\"/srv/キャッシュ\")\n}\n",
         )
         .bare("the message names both types; no one change turns one into the other"),
         main_case(
             "check/error_has_no_ok",
             "fs.Error? has no field \"ok\"",
-            "import \"core:fs\"\ngo :: proc() {\n  made := fs.make_dir(\"/srv/キャッシュ ✓\")\n  if made.ok {\n    $ echo made\n  }\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  made := fs.make_dir(\"/srv/キャッシュ ✓\")\n  if made.ok {\n    $ echo made\n  }\n}\n",
         ),
         main_case(
             "check/ok_on_a_result",
@@ -1449,7 +1459,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/proc_last_line_gives_nothing",
             "proc \"report\" returns int, but its last line gives nothing",
-            "import \"core:io\"\n\nreport :: proc(n: int) -> int {\n  io.println(\"✓ 完了 #{n}\")\n}\n",
+            "import \"std:io\"\n\nreport :: proc(n: int) -> int {\n  io.println(\"✓ 完了 #{n}\")\n}\n",
         ),
         main_case(
             "check/recursive_call",
@@ -1509,7 +1519,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/value_branch_gives_nothing",
             "but this branch's last line gives nothing",
-            "import \"core:io\"\n\ngo :: proc(urgent: bool) -> string {\n  word := if urgent { io.println(\"日本\") } else { \"calm\" }\n  return word\n}\n",
+            "import \"std:io\"\n\ngo :: proc(urgent: bool) -> string {\n  word := if urgent { io.println(\"日本\") } else { \"calm\" }\n  return word\n}\n",
         ),
         main_case(
             "check/branch_assigns_outer",
@@ -1564,7 +1574,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_result_as_a_condition",
             "a condition is a bool, found result[bool, git.Error]",
-            "import \"core:git\"\ngo :: proc() {\n  if !git.is_merged(\"feat/ünï — 日本\", into=\"origin/master\") {\n    fail(\"not merged\")\n  }\n}\n",
+            "import \"std:git\"\ngo :: proc() {\n  if !git.is_merged(\"feat/ünï — 日本\", into=\"origin/master\") {\n    fail(\"not merged\")\n  }\n}\n",
         ),
         main_case(
             "check/slot_returns_no_value",
@@ -1630,7 +1640,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/unknown_bare_word",
             "unknown name \"yes\"",
-            "import \"core:fs\"\ngo :: proc() {\n  _ = fs.make_dir(\"/srv/キャッシュ\", parents=yes)\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  _ = fs.make_dir(\"/srv/キャッシュ\", parents=yes)\n}\n",
         ),
         main_case(
             "check/unknown_bare_word_near_a_local",
@@ -1717,17 +1727,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/destructured_result_call",
             "gives one result[float, strconv.Error], not 2 values",
-            "import \"core:strconv\"\ngo :: proc(reply: string) {\n  ratio, err := strconv.parse_float(reply)\n  $ echo \"比率 — #{ratio} ✓\"\n}\n",
+            "import \"std:strconv\"\ngo :: proc(reply: string) {\n  ratio, err := strconv.parse_float(reply)\n  $ echo \"比率 — #{ratio} ✓\"\n}\n",
         ),
         main_case(
             "check/env_index",
             "env[…] is now env.get(…)",
-            "import \"core:env\"\nhook :: proc(repo: string) {\n  h := env[\"HOOK_#{repo}\"] ?? \"\"\n  $ echo #{h}\n}\n",
+            "import \"std:env\"\nhook :: proc(repo: string) {\n  h := env[\"HOOK_#{repo}\"] ?? \"\"\n  $ echo #{h}\n}\n",
         ),
         main_case(
             "check/env_field",
             "env.HOME is now env.get(\"HOME\")",
-            "import \"core:env\"\nX :: env.HOME ?? \"/root\"\n",
+            "import \"std:env\"\nX :: env.HOME ?? \"/root\"\n",
         ),
         main_case(
             "check/nil_has_no_type",
@@ -1787,17 +1797,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/std_namespace_not_a_value",
             "std namespace fs is not a value",
-            "import \"core:fs\"\ngo :: proc() {\n  s := fs[\"read_file\"]\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  s := fs[\"read_file\"]\n}\n",
         ),
         main_case(
             "check/std_namespace_has_no_member",
             "std namespace fs has no member",
-            "import \"core:fs\"\ngo :: proc() {\n  dir := fs.scrtch_dir\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  dir := fs.scrtch_dir\n}\n",
         ),
         main_case(
             "check/fs_read_is_renamed",
             "fs.read is now fs.read_file",
-            "import \"core:fs\"\ngo :: proc() {\n  notes, err := fs.read(\"/srv/メモ — notes ✓.md\")\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  notes, err := fs.read(\"/srv/メモ — notes ✓.md\")\n}\n",
         ),
         main_case(
             "check/set_slots_is_renamed",
@@ -1807,7 +1817,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/std_function_not_a_value",
             "fs.read_file is a function",
-            "import \"core:fs\"\ngo :: proc() {\n  read := fs.read_file\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  read := fs.read_file\n}\n",
         ),
         main_case(
             "check/std_package_not_a_value",
@@ -1838,7 +1848,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/scope_outside_with",
             "valid only directly after with",
-            "import \"core:git\"\ngo :: proc() {\n  git.worktree(\"origin/master\")\n}\n",
+            "import \"std:git\"\ngo :: proc() {\n  git.worktree(\"origin/master\")\n}\n",
         ),
         main_case(
             "check/run_outside_a_run",
@@ -1863,7 +1873,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/too_many_positional",
             "takes 1 positional argument",
-            "import \"core:fs\"\ngo :: proc() {\n  text := fs.read_file(\"a.md\", \"b.md\") ?? \"\"\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  text := fs.read_file(\"a.md\", \"b.md\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/no_parameter",
@@ -1932,34 +1942,34 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/invalid_pattern",
             "invalid pattern \"日本(語\" at character 3: unclosed group",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  return re.match(\"日本(語\", text) ?? false\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: string) -> bool {\n  return re.match(\"日本(語\", text) ?? false\n}\n",
         ),
         main_case(
             "check/unsupported_pattern",
             "backreferences are not supported",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> list[string] {\n  return re.find_all(\"(\\\\w+) \\\\1\", text) ?? [ ]\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: string) -> list[string] {\n  return re.find_all(\"(\\\\w+) \\\\1\", text) ?? [ ]\n}\n",
         ),
         main_case(
             "check/pattern_class_not_found",
             "Unicode property not found",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  return re.match(\"\\\\p{Klingon}\", text) ?? false\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: string) -> bool {\n  return re.match(\"\\\\p{Klingon}\", text) ?? false\n}\n",
         )
         .bare("the message names the class and where it stands"),
         main_case(
             "check/pattern_flag_repeated",
             "duplicate flag",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> bool {\n  return re.match(\"(?ii)x\", text) ?? false\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: string) -> bool {\n  return re.match(\"(?ii)x\", text) ?? false\n}\n",
         )
         .bare("the message names the repeated flag"),
         main_case(
             "check/pattern_too_big",
             "the pattern compiles past the 10 MiB size limit",
-            "import \"core:re\"\n\ngo :: proc(text: string) -> string {\n  return re.replace(\"\\\\w{1000}{1000}\", text, \"—\") ?? text\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: string) -> string {\n  return re.replace(\"\\\\w{1000}{1000}\", text, \"—\") ?? text\n}\n",
         ),
         main_case(
             "check/invalid_separator",
             "invalid separator \";;\": the separator is one character other than a quote or a line break",
-            "import \"core:csv\"\n\ngo :: proc(text: string) -> int {\n  return len(csv.decode_rows(text, sep=\";;\") ?? [ ])\n}\n",
+            "import \"std:csv\"\n\ngo :: proc(text: string) -> int {\n  return len(csv.decode_rows(text, sep=\";;\") ?? [ ])\n}\n",
         ),
         case(
             "check/type_argument_is_a_value",
@@ -1967,7 +1977,7 @@ fn cases() -> Vec<Case> {
             &[
                 (
                     D,
-                    "import \"core:json\"\nimport \"shared\"\n\ngo :: proc(text: string, n: int) {\n  a := json.decode(text, n)\n  b := json.decode(text, len)\n  c := json.decode(text, shared.LIMIT)\n}\n",
+                    "import \"std:json\"\nimport \"shared\"\n\ngo :: proc(text: string, n: int) {\n  a := json.decode(text, n)\n  b := json.decode(text, len)\n  c := json.decode(text, shared.LIMIT)\n}\n",
                 ),
                 ("shared/shared.afkd", "LIMIT :: 50\n"),
             ],
@@ -1980,12 +1990,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/decode_not_json_data",
             "json.decode reads JSON data, and Row.when is a duration",
-            "import \"core:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(text: string) {\n  rows := json.decode(text, list[Row])\n  d := json.decode(text, duration)\n}\n",
+            "import \"std:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(text: string) {\n  rows := json.decode(text, list[Row])\n  d := json.decode(text, duration)\n}\n",
         ),
         main_case(
             "check/encode_not_json_data",
             "json.encode writes JSON data, and Row.when is a duration",
-            "import \"core:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(rows: list[Row], wait: duration) -> string {\n  return json.encode(rows) + json.encode(wait, indent=true)\n}\n",
+            "import \"std:json\"\n\nRow :: struct { name: string, when: duration }\n\ngo :: proc(rows: list[Row], wait: duration) -> string {\n  return json.encode(rows) + json.encode(wait, indent=true)\n}\n",
         ),
         main_case(
             "check/reply_type_not_json_data",
@@ -2405,12 +2415,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/password_nil_fallback",
             "a computed password cannot be nil",
-            "import \"core:env\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.get(\"AFKD_PASSWORD\") ?? nil\n}\n",
+            "import \"std:env\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.get(\"AFKD_PASSWORD\") ?? nil\n}\n",
         ),
         main_case(
             "settings/password_nil_at_load",
             "password is nil: AFKD_PASSWORD is unset",
-            "import \"core:env\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.get(\"AFKD_PASSWORD\")\n}\n",
+            "import \"std:env\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.get(\"AFKD_PASSWORD\")\n}\n",
         ),
         main_case(
             "settings/password_empty",
@@ -2597,7 +2607,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/unused_value",
             "is never used",
-            "import \"core:git\"\ngo :: proc() {\n  git.fetch(\"origin\", \"日本/master\")\n}\n",
+            "import \"std:git\"\ngo :: proc() {\n  git.fetch(\"origin\", \"日本/master\")\n}\n",
         ),
         main_case(
             "warn/sh_duplicates_std",
@@ -2724,7 +2734,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 363;
+const SITES: usize = 364;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -2,7 +2,7 @@
 // spec: 5.1, 6.2
 // Nothing converts: a mixed `+` hints one interpolated string, a `string?` side
 // its nil check, and a list side what `+` takes (§6.2).
-import "core:env"
+import "std:env"
 
 mixed :: proc(count: int, n: int, ok: bool, xs: list[string]) {
   a := "n=" + 3 // error: cannot apply + to string and int // hint: write "n=3"

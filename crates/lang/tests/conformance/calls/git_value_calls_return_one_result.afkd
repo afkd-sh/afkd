@@ -3,7 +3,7 @@
 // `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files` each return
 // one result (§14.5): where their value is expected it is a mismatch, a condition or an
 // interpolation, and `== nil` cannot compare it; `??` reads the value.
-import "core:git"
+import "std:git"
 
 landed :: proc(base: string) -> bool {
   if git.is_clean() { return true } // error: a condition is a bool, found result[bool, git.Error] // hint: read it with match, or give a fallback: git.is_clean() ?? …

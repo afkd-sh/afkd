@@ -1378,10 +1378,10 @@ fn no_color_suppresses_colour_on_a_tty_stdout() {
 
 /// A script whose type error carries a note and a hint.
 const TYPE_ERROR_SCRIPT: &str =
-    "import \"core:io\"\n\nmain :: proc(args: list[string]) {\n  f := 1\n  io.println(f)\n}\n";
+    "import \"std:io\"\n\nmain :: proc(args: list[string]) {\n  f := 1\n  io.println(f)\n}\n";
 
 /// A script beside a service, which it skips with a warning; it prints on stdout only.
-const SKIPPING_SCRIPT: &str = "import \"core\"; import \"core:io\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n\nmain :: proc(args: list[string]) {\n  io.println(\"日本 ✓\")\n}\n";
+const SKIPPING_SCRIPT: &str = "import \"core\"; import \"std:io\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n\nmain :: proc(args: list[string]) {\n  io.println(\"日本 ✓\")\n}\n";
 
 /// A file `afkd fmt` refuses: a dangling operator, then an unterminated string with a hint.
 const SYNTAX_ERRORS: &str = "x :: 1 +\ny :: \"媒体 open\n";

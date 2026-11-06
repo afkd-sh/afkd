@@ -1,7 +1,7 @@
 // case: check
 // spec: 14.8
 import "core"
-import "core:time"
+import "std:time"
 import "service:manual"
 import "agent:claude"
 

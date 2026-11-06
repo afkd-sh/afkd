@@ -285,7 +285,7 @@ m :: service(monthly) {
 fn only_a_literal_nil_is_the_open_password() {
     let daemon = |password: &str, vars: &[(&str, &str)]| {
         let src = format!(
-            "import \"core:env\"\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
+            "import \"std:env\"\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
         );
         ir_of(&src, vars).daemon.expect("a daemon block").settings
     };
@@ -319,7 +319,7 @@ fn code_resolves_words_absence_and_instance_copies() {
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:daemon"; import "core:env"; import "service:manual"
+        r#"import "core"; import "core:daemon"; import "std:env"; import "service:manual"
 
 import "@test/kanban"
 
@@ -721,10 +721,10 @@ fn a_settings_file_reads_set_empty_and_unset_variables() {
 fn math_sum_lowers_with_its_zero() {
     // A list at run time carries no item type, so each `math.sum` is lowered with the zero
     // an empty list sums to, `0.0` for a `list[float]`, through whatever name the file
-    // binds `core:math` as (§14.15). `math.min` takes no zero: an empty list fails it.
+    // binds `std:math` as (§14.15). `math.min` takes no zero: an empty list fails it.
     for (import, ns) in [("", "math"), (" as numbers", "numbers")] {
         let src = format!(
-            r#"import "core:math"{import}
+            r#"import "std:math"{import}
 
 totals :: proc(oere: list[int], kronor: list[float]) {{
   a := {ns}.sum(oere)
@@ -839,10 +839,10 @@ fn levels() -> Shape {
 fn json_decode_lowers_to_its_shape() {
     // The IR builder has no types, so a `json.decode` lowers to its text and the shape of
     // the type it names, which the checker kept, through whatever name the file binds
-    // `core:json` as (§14.10). No expression stands for the type.
+    // `std:json` as (§14.10). No expression stands for the type.
     for (import, ns) in [("", "json"), (" as j", "j")] {
         let src = format!(
-            r#"import "core:json"{import}
+            r#"import "std:json"{import}
 
 Level :: enum {{ low, high }}
 Row :: struct {{ name: string, level: Level, note: string?, tags: map[int] }}
@@ -905,7 +905,7 @@ fn a_local_described_struct_lowers_with_its_descriptions() {
     // A struct and an enum declared in a proc's body (§4.4) are described by the `///`
     // lines above them as a top-level one is, and the shape a `json.decode` lowers to
     // carries the descriptions; a `//` comment over a field gives it none.
-    let src = r#"import "core:json"
+    let src = r#"import "std:json"
 
 read :: proc(text: string) {
   /// How bad a row is.
@@ -973,11 +973,11 @@ read :: proc(text: string) {
 fn json_encode_lowers_to_its_shape() {
     // The IR builder has no types, so a `json.encode` lowers to its value, its `indent` as
     // passed and the shape of the value's type, which the checker kept, through whatever
-    // name the file binds `core:json` as (§14.10). The struct's fields keep their declared
+    // name the file binds `std:json` as (§14.10). The struct's fields keep their declared
     // order, which is not byte-wise.
     for (import, ns) in [("", "json"), (" as j", "j")] {
         let src = format!(
-            r#"import "core:json"{import}
+            r#"import "std:json"{import}
 
 Level :: enum {{ low, high }}
 Row :: struct {{ title: string, id: int, level: Level, note: string? }}
@@ -1047,7 +1047,7 @@ write :: proc(row: Row) {{
 fn env_get_folds_in_a_setting_and_stays_a_read_in_code() {
     // A setting and a parameter default are evaluated at load, so `env.get` reads then;
     // in code it is read when the line runs.
-    let src = r#"import "core"; import "core:env"; import "service:manual"
+    let src = r#"import "core"; import "std:env"; import "service:manual"
 
 notify :: proc(repo: string, p := env.get("AFKD_U") ?? "x") {
   h := env.get("HOOK_#{repo}")
@@ -1206,7 +1206,7 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"import "core"; import "core:env"; import "service:manual"; import "agent:claude"
+        r#"import "core"; import "std:env"; import "service:manual"; import "agent:claude"
 
 big :: queue { capacity 9223372036854775807 + 1 }
 

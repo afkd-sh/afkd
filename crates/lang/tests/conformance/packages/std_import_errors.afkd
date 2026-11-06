@@ -1,8 +1,9 @@
 // case: fail
 // spec: 3.4
-import "core:gti" // error: unknown std package "core:gti" // hint: did you mean import "core:git"? // note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str
-import "core:filesystem" // error: unknown std package "core:filesystem" // hint: import one of the packages the note lists // note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str
-import "core:fs"
-import "core:fs" // error: "core:fs" is imported twice in this file // note: the first is here (daemon.afkd:5) // hint: delete this import
+import "std:gti" // error: unknown std package "std:gti" // hint: did you mean import "std:git"? // note: the std packages are std:fs, std:git, std:env, std:time, std:strconv, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
+import "std:filesystem" // error: unknown std package "std:filesystem" // hint: import one of the packages the note lists // note: the std packages are std:fs, std:git, std:env, std:time, std:strconv, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
+import "core:daemn" // error: unknown core package "core:daemn" // hint: did you mean import "core:daemon"? // note: the core packages are core, core:daemon
+import "std:fs"
+import "std:fs" // error: "std:fs" is imported twice in this file // note: the first is here (daemon.afkd:6) // hint: delete this import
 import "service:daily" as clock
-import "core:git" as StdGit // error: std package name "StdGit" is not lower_snake // hint: rename it to "std_git"
+import "std:git" as StdGit // error: std package name "StdGit" is not lower_snake // hint: rename it to "std_git"

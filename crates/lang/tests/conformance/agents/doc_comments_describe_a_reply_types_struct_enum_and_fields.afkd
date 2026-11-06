@@ -4,7 +4,7 @@
 // schema a typed agent is handed carries the text, for claude and codex alike. A local
 // struct or enum is described as a top-level one is. A `//` comment describes nothing,
 // and `///` above a proc, a constant or an enum member is a plain comment.
-import "core"; import "core:json"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "core"; import "std:json"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 /// How bad a finding is.
 Severity :: enum {

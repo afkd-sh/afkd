@@ -2,7 +2,7 @@
 // spec: 14.15, 7.9
 // `math.min` of an empty list has no value, so it fails the run at its statement; a list
 // made empty at run time is no load error.
-import "core"; import "service:manual"; import "core:math"
+import "core"; import "service:manual"; import "std:math"
 
 cheapest :: proc(costs: list[int]) -> int {
   math.min(costs)

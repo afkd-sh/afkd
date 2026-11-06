@@ -4,7 +4,7 @@
 // escaped, an unknown flag is one of the flags the syntax knows, a group name keeps to its
 // letters and is not repeated, a count range runs low to high, and an unknown escape is a
 // backslash written twice or an escape the syntax knows.
-import "core:re"
+import "std:re"
 
 scan :: proc(text: string) -> string {
   a := re.match("(ab", text) ?? false // error: invalid pattern "(ab" at character 1: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (

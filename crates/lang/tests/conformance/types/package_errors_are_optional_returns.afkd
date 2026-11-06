@@ -3,7 +3,7 @@
 // A program with `@test/kanban` standing in for the tracker: each call that can fail returns its
 // package's error, nil when it worked, which a proc may return and a struct may hold, and `_ =`
 // drops on purpose.
-import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "service:manual"
+import "core"; import "core:daemon"; import "std:fs"; import "std:git"; import "service:manual"
 import "@test/kanban"
 
 NOTES :: "notes/今日 — draft.md"

@@ -214,13 +214,13 @@ fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
 fn fmt_keeps_a_type_argument_as_written() {
     // A type passed as an argument (§3.7) prints as the type it is, and an expression that
     // spells one prints as the expression, either way a type once more when read again.
-    let before = "import \"core:json\" as j\n\nmain :: proc(args: list[string]) {\n  \
+    let before = "import \"std:json\" as j\n\nmain :: proc(args: list[string]) {\n  \
                   a := j.decode(args[0],list[ Row? ])\n  \
                   b := j.decode(args[0], map[ int ])\n  \
                   c := j.decode(args[0], shared.Repo)\n  \
                   d := j.decode(args[0], ( Row )?)\n  \
                   e := j.decode(args[0], T = map[list[Row]]?)\n}\n";
-    let after = "import \"core:json\" as j\n\nmain :: proc(args: list[string]) {\n  \
+    let after = "import \"std:json\" as j\n\nmain :: proc(args: list[string]) {\n  \
                  a := j.decode(args[0], list[Row?])\n  \
                  b := j.decode(args[0], map[int])\n  \
                  c := j.decode(args[0], shared.Repo)\n  \
@@ -502,18 +502,18 @@ RELEASE :: "v1.2.0"
 
 #[test]
 fn std_imports_sort_first_then_packages_then_plugins() {
-    // A std import keeps its `as`; `core` sorts before `core:fs`, as its path does, and
-    // two imports on one line split onto their own.
+    // A std import keeps its `as`; `core` sorts before `service:webhook` and that before
+    // `std:fs`, as their paths do, and two imports on one line split onto their own.
     let before = r#"import "@acme/kanban"; import "shared"
 import "service:webhook" as hook
 import "lib/日本" // vendored
-import "core:fs" as std_fs
+import "std:fs" as std_fs
 import "core"
 RELEASE :: "v1.2.0"
 "#;
     let after = r#"import "core"
-import "core:fs" as std_fs
 import "service:webhook" as hook
+import "std:fs" as std_fs
 import "lib/日本" // vendored
 import "shared"
 import "@acme/kanban"
@@ -1651,7 +1651,7 @@ poll :: proc(cmd: string, limit := shared.TRIES, home := env.get("HOME"), tries 
 #[test]
 fn the_fail_expression_form_round_trips() {
     // `fail(…)` inside an expression (lang-v2 §7.10) prints as written.
-    let src = r##"import "core:env"
+    let src = r##"import "std:env"
 
 greet :: proc(name: string) { }
 
@@ -1702,9 +1702,9 @@ fn a_comment_beside_a_dropped_annotation_survives() {
 #[test]
 fn dropping_an_annotation_keeps_the_program_checking_clean() {
     let retry = r#"import "core"
-import "core:env"
+import "std:env"
 import "service:manual"
-import "core:time"
+import "std:time"
 
 TRIES :: 3
 
@@ -2186,8 +2186,8 @@ fn fmt_prints_if_match_and_with_values() {
 #[test]
 fn fmt_drops_a_trailing_return_and_keeps_an_early_one() {
     let before = r##"import "core"
-import "core:fs"
-import "core:io"
+import "std:fs"
+import "std:io"
 
 Repo :: struct { name: string, stars: int }
 
@@ -2274,8 +2274,8 @@ staging :: Target {
 }
 "##;
     let after = r##"import "core"
-import "core:fs"
-import "core:io"
+import "std:fs"
+import "std:io"
 
 Repo :: struct { name: string, stars: int }
 

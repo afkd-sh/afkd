@@ -2,7 +2,7 @@
 // spec: 7.4, 7.8, 8.1
 // An `if` or a `with` opens its body with a brace, and a `with` takes one scope, so a
 // second one after a comma is not a header; a proc's parameters stand in parentheses.
-import "core:fs"; import "core:env"
+import "std:fs"; import "std:env"
 
 a :: proc(ok: bool) {
   if ok return // error: expected `{`, found `return`

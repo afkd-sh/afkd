@@ -3,7 +3,7 @@
 // `csv.decode` returns a result holding a `list[map[string]]` and `csv.decode_rows` one holding
 // a `list[list[string]]`, or a `csv.Error` whose `line` and `column` are ints; `csv.encode`
 // gives a `string` alone.
-import "core:csv"
+import "std:csv"
 
 COMMA :: ","
 

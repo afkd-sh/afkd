@@ -340,12 +340,12 @@ The five services in one file. A constant, `NOTES`, holds the path they share. A
 
 ```afkd
 import "core"
-import "core:env"
 import "service:daily"
 import "service:fswatch"
 import "service:interval"
 import "service:manual"
 import "service:webhook"
+import "std:env"
 
 NOTES :: "/home/you/notes"
 
@@ -849,7 +849,7 @@ nightly :: service(daily) {
 - A default is fixed when the config loads: a literal, a constant, `env.get(…)`, a named proc or a schema instance, never another call or a local.
 - A parameter is a local of the proc's body. The proc may assign it, and only its own copy changes.
 
-`0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "core:time"`.
+`0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "std:time"`.
 
 A loop can also stop on the clock. This one calls the researcher with one row of a catalogue at a time, and stops after half an hour even if rows remain:
 
@@ -874,7 +874,7 @@ for _ in 0..<50 {
 $ echo stopped after #{time.since(start)}, started #{start}
 ```
 
-- `time.now()` reads the clock, and `time.since(start)` says how long ago that was, as a duration. Both come from `import "core:time"`.
+- `time.now()` reads the clock, and `time.since(start)` says how long ago that was, as a duration. Both come from `import "std:time"`.
 - A reading interpolates as the date and time in the daemon's zone: `2026-10-09T15:16:00+02:00`.
 
 Full rules: [parameters](reference.md#62-parameters), [`for`](reference.md#46-for), [`time`](reference.md#148-time).
@@ -986,7 +986,7 @@ nightly :: service(daily) {
 - **A proc has no run of its own.** One that needs the run's data takes it as a parameter, `run: core.Run`, and the slot passes its own.
 - **A proc's failure is its caller's.** A proc whose body fails, as at its `fail(…)`, fails its caller, which cannot catch it, and so the run. Chapter 10 covers what fails a run.
 
-`fs.write_file(path, text)` writes a file, here the test output into the run's directory, from `import "core:fs"`. It returns `nil`, or an error that says why it could not write, which chapter 10 covers too.
+`fs.write_file(path, text)` writes a file, here the test output into the run's directory, from `import "std:fs"`. It returns `nil`, or an error that says why it could not write, which chapter 10 covers too.
 
 A named proc is also a value, which can be passed to another proc or kept in a struct's field. The reference covers procs as values.
 
@@ -999,9 +999,9 @@ Chapter 4's config with its steps in procs. A second service, `verify`, runs the
 ```afkd
 import "agent:claude"
 import "core"
-import "core:fs"
 import "service:daily"
 import "service:manual"
+import "std:fs"
 
 REPO :: "/home/you/src/app"
 
@@ -1209,9 +1209,9 @@ Full rules: [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.
 ```afkd
 import "agent:claude"
 import "core"
-import "core:fs"
 import "service:daily"
 import "service:manual"
+import "std:fs"
 
 REPO :: "/home/you/src/app"
 
@@ -1422,9 +1422,9 @@ Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [`with`](r
 ```afkd
 import "agent:claude"
 import "core"
-import "core:fs"
 import "service:daily"
 import "service:manual"
+import "std:fs"
 
 REPO :: "/home/you/src/app"
 
@@ -1536,7 +1536,7 @@ with git.worktree("HEAD") {
 }
 ```
 
-- `git.worktree(rev)` checks `rev` out into a new worktree of the current directory's repository, under its `.afkd/worktrees/`, on a branch of its own. It moves the current directory there for the block, so the block's commands and agents start in the worktree. It comes from `import "core:git"`.
+- `git.worktree(rev)` checks `rev` out into a new worktree of the current directory's repository, under its `.afkd/worktrees/`, on a branch of its own. It moves the current directory there for the block, so the block's commands and agents start in the worktree. It comes from `import "std:git"`.
 - The fixer edits a copy, and the checkout stays as it was. Its work leaves as a branch pushed to `origin`.
 - At teardown the worktree is removed and its branch deleted, however the block ended. The pushed branch stays on `origin`.
 - A `with` is a value too, its block's last line, given once the teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }` reads the file in the worktree and keeps the text after it is gone.
@@ -1555,7 +1555,7 @@ with env.vars({ CARGO_TERM_COLOR: "never", RUST_BACKTRACE: "1" }) {
 }
 ```
 
-- `env.vars(vars)` overlays `vars` on the environment of the block's commands and agents, which read them as `$NAME`. Leaving the block removes them. It comes from `import "core:env"`.
+- `env.vars(vars)` overlays `vars` on the environment of the block's commands and agents, which read them as `$NAME`. Leaving the block removes them. It comes from `import "std:env"`.
 - Here the test output stays free of colour codes, and a panic prints its backtrace.
 - A service's `env` setting sets variables for every slot. Wrapping every slot in the same `with env.vars(…)` is a load error, as for a sandbox.
 - `env.get(name)` reads the daemon's own environment only, never an overlay.
@@ -1594,11 +1594,11 @@ For each check that failed, the fixer now works in a worktree. The check runs ag
 ```afkd
 import "agent:claude"
 import "core"
-import "core:env"
-import "core:fs"
-import "core:git"
 import "service:daily"
 import "service:manual"
+import "std:env"
+import "std:fs"
+import "std:git"
 
 REPO :: "/home/you/src/app"
 
@@ -1830,11 +1830,11 @@ The checks run two at a time inside `build_jail`, each with colour codes off. Th
 ```afkd
 import "agent:claude"
 import "core"
-import "core:env"
-import "core:fs"
-import "core:git"
 import "service:daily"
 import "service:manual"
+import "std:env"
+import "std:fs"
+import "std:git"
 
 REPO :: "/home/you/src/app"
 
@@ -2054,7 +2054,7 @@ match git.is_merged("HEAD", into="origin/master") {
 - `fs.read_file` returns a `result[string, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `Ok(text)` names the text, `Err(err)` the error. `strconv.parse_int` works the same way.
 - To go on after an error, assign a fallback in the `Err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
-**Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `core:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afkd:
+**Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `std:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afkd:
 
 <!-- validate: steps -->
 ```afkd
@@ -2113,11 +2113,11 @@ The finished nightly build. `fix` now quotes the failing check's output to the f
 ```afkd
 import "agent:claude"
 import "core"
-import "core:env"
-import "core:fs"
-import "core:git"
 import "service:daily"
 import "service:manual"
+import "std:env"
+import "std:fs"
+import "std:git"
 
 REPO :: "/home/you/src/app"
 
@@ -2364,7 +2364,7 @@ heavy :: queue { capacity 2 }
 ```afkd
 // build/checks.afkd: the checks and how to run one
 import "core"
-import "core:fs"
+import "std:fs"
 
 REPO :: "/home/you/src/app"
 
@@ -2409,11 +2409,11 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
 import "agent:claude"
 // build/services.afkd: the fixer, nightly and verify
 import "core"
-import "core:env"
-import "core:fs"
-import "core:git"
 import "service:daily"
 import "service:manual"
+import "std:env"
+import "std:fs"
+import "std:git"
 import "shared"
 
 fixer :: claude.agent(
@@ -2720,8 +2720,8 @@ critic :: claude.agent(
 ```afkd
 // pipeline/develop.afkd: the gate and the tracker service
 import "core"
-import "core:env"
-import "core:fs"
+import "std:env"
+import "std:fs"
 import "@afkd/trello"
 
 BOARD :: "https://trello.com/b/BOARDID/app"
@@ -3079,9 +3079,9 @@ An uptime check. Every ten minutes it checks each site that is not muted, checks
 
 ```afkd
 import "core"
-import "core:fs"
-import "core:time"
 import "service:interval"
+import "std:fs"
+import "std:time"
 
 Tier :: enum { critical, best_effort }
 
@@ -3185,7 +3185,7 @@ Not every job needs a daemon. A script is one `.afkd` file run once in the termi
 A file with a `main` proc is a script when you run it. Save this as `hello.afkd`:
 
 ```afkd
-import "core:io"
+import "std:io"
 
 main :: proc() {
   io.println("hello from a script")
@@ -3199,7 +3199,7 @@ A script that takes arguments names them as `main`'s one parameter. Save this as
 ```afkd
 #!/usr/bin/env afkd
 import "agent:claude"
-import "core:git"
+import "std:git"
 import "@afkd/trello"
 
 reviewer :: claude.agent(model="opus")
@@ -3250,12 +3250,12 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - It declares constants, structs, enums, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, with a warning naming it, so a service's own errors are still reported.
 - `daemon.reload()` asks your running daemon to reload its config, and returns an error when none is running.
 - `daemon.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does. A script names none of the daemon's services or lanes: it declares no queue and skips its services, so `daemon.stop`, `daemon.set_capacity` and the other calls that take a service or a lane belong in a service's code.
-- It can ask you for input through the `io` package, `import "core:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afkd review.afkd` answers it too. A service has no one to ask, so there it is always `nil`.
+- It can ask you for input through the `io` package, `import "std:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afkd review.afkd` answers it too. A service has no one to ask, so there it is always `nil`.
 
 This script asks for the branch instead of taking it as an argument:
 
 ```afkd
-import "core:io"
+import "std:io"
 
 main :: proc() {
   name := io.read_line("branch to review: ") ?? ""
@@ -3267,7 +3267,7 @@ main :: proc() {
 - It prints with the same package: `io.println("text")` writes a line to stdout, `io.print` writes its text with no newline, and `io.eprintln` writes a line to stderr. Unlike `$ echo`, nothing goes through a shell, so `$HOME` or a backtick in the text is printed as written. Piped into `head`, the script stops quietly with exit code 0 once `head` has its lines. In a service the same calls write to the run's log, beside the output of its `$` lines.
 
 ```afkd
-import "core:io"
+import "std:io"
 
 main :: proc(args: list[string]) {
   io.println("reviewing #{len(args)} branches")
@@ -3278,21 +3278,21 @@ main :: proc(args: list[string]) {
 }
 ```
 
-- It can look at the machine it runs on through the `os` package, `import "core:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
-- It can tell whether something changed through the `hash` package, `import "core:hash"`: `hash.sha256(text)` and `hash.sha256_file(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `hash.sha256_file` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns a result, the checksum or its error: `digest := hash.sha256_file("dist/site.tar") ?? ""`.
-- It reads and writes dates without `date` through the `time` package, `import "core:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `time.weekday(time.now()) >= 6` is the weekend, Monday being 1, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { Ok(t) => …; Err(err) => … }`.
+- It can look at the machine it runs on through the `os` package, `import "std:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
+- It can tell whether something changed through the `hash` package, `import "std:hash"`: `hash.sha256(text)` and `hash.sha256_file(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `hash.sha256_file` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns a result, the checksum or its error: `digest := hash.sha256_file("dist/site.tar") ?? ""`.
+- It reads and writes dates without `date` through the `time` package, `import "std:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `time.weekday(time.now()) >= 6` is the weekend, Monday being 1, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { Ok(t) => …; Err(err) => … }`.
 
-- It matches text without `grep` or `sed` through the `re` package, `import "core:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns a result of its answer or an `re.Error`, so `ids := re.find_all("PROJ-(\\d+)", log) ?? [ ]`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
+- It matches text without `grep` or `sed` through the `re` package, `import "std:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns a result of its answer or an `re.Error`, so `ids := re.find_all("PROJ-(\\d+)", log) ?? [ ]`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
 
-- It adds up and rounds numbers through the `math` package, `import "core:math"`: `math.sum(oere)` totals a list, `math.min` and `math.max` pick its least and greatest item, and `math.round(float(total) / 100.0, places=2)` shows öre as kronor, rounding half away from zero. Money is best kept as whole öre in an `int` and rounded only to show it, since `0.1 + 0.2` is `0.30000000000000004` in a float. `math.floor`, `math.ceil`, `math.abs` and `math.pow` are there too. None returns an error: `math.min` of an empty list, for one, fails the run.
+- It adds up and rounds numbers through the `math` package, `import "std:math"`: `math.sum(oere)` totals a list, `math.min` and `math.max` pick its least and greatest item, and `math.round(float(total) / 100.0, places=2)` shows öre as kronor, rounding half away from zero. Money is best kept as whole öre in an `int` and rounded only to show it, since `0.1 + 0.2` is `0.30000000000000004` in a float. `math.floor`, `math.ceil`, `math.abs` and `math.pow` are there too. None returns an error: `math.min` of an empty list, for one, fails the run.
 
-- It reads and writes comma-separated values through the `csv` package, `import "core:csv"`: `csv.decode(text, sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `Err` whose error's `line` and `column` say where, and its `message` says so too, so `Err(err) => fail(err.message)` is enough.
+- It reads and writes comma-separated values through the `csv` package, `import "std:csv"`: `csv.decode(text, sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `Err` whose error's `line` and `column` say where, and its `message` says so too, so `Err(err) => fail(err.message)` is enough.
 
-- It calls an API without `curl` through the `http` package, `import "core:http"`: `http.get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.string(resp.body, "name")` reads a field out of it. `http.post(url, body)` sends a body, as JSON when it is JSON, and `http.request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `Err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network is `off` or `loopback`, nothing is sent and the error says which sandbox stopped it.
+- It calls an API without `curl` through the `http` package, `import "std:http"`: `http.get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.string(resp.body, "name")` reads a field out of it. `http.post(url, body)` sends a body, as JSON when it is JSON, and `http.request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `Err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network is `off` or `loopback`, nothing is sent and the error says which sandbox stopped it.
 
-- It builds paths through the `path` package, `import "core:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `core:path` cannot have a local called `path`; write `import "core:path" as paths` to keep the name.
+- It builds paths through the `path` package, `import "std:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `std:path` cannot have a local called `path`; write `import "std:path" as paths` to keep the name.
 
-- It works on text without `sed`, `cut`, `tr` or `grep` through the `str` package, `import "core:str"`: `str.lines(out)` gives a command's output as its lines, without the `\n` or `\r\n` that ends each one, `str.trim(line)` drops the spaces around one, `str.split(line, ",")` cuts it at every comma and `str.join(fields, " ")` puts the pieces back together. `str.replace(s, "*", "")` replaces every match, `str.contains`, `str.starts_with` and `str.ends_with` look for text, and `str.lower` and `str.upper` change case for any language, `straße` too. None returns an error. A file that imports `core:str` cannot have a local called `str`; write `import "core:str" as text` to keep the name.
+- It works on text without `sed`, `cut`, `tr` or `grep` through the `str` package, `import "std:str"`: `str.lines(out)` gives a command's output as its lines, without the `\n` or `\r\n` that ends each one, `str.trim(line)` drops the spaces around one, `str.split(line, ",")` cuts it at every comma and `str.join(fields, " ")` puts the pieces back together. `str.replace(s, "*", "")` replaces every match, `str.contains`, `str.starts_with` and `str.ends_with` look for text, and `str.lower` and `str.upper` change case for any language, `straße` too. None returns an error. A file that imports `std:str` cannot have a local called `str`; write `import "std:str" as text` to keep the name.
 
 ### 14.4 Handing its services to the daemon
 

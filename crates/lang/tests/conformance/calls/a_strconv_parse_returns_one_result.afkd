@@ -3,7 +3,7 @@
 // A parse returns one result: where its number is expected it is a mismatch, it does not
 // destructure into a number and an error, and one never used is a warning. The error an `Err`
 // holds is read as every package error is (§5.4).
-import "core:strconv"
+import "std:strconv"
 
 total :: proc(text: string, e: strconv.Eror) -> int { // error: unknown type "strconv.Eror" // hint: strconv's only type is strconv.Error
   sure: int = strconv.parse_int(text) // error: expected int, found result[int, strconv.Error] // note: local sure is declared here (daemon.afkd:9)

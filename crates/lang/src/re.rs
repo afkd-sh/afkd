@@ -1,4 +1,4 @@
-//! `core:re`'s patterns (lang-v2 §14.14): the one place a pattern is judged and its error
+//! `std:re`'s patterns (lang-v2 §14.14): the one place a pattern is judged and its error
 //! worded, so a literal the checker refuses at load reads the same message a computed pattern
 //! hands back as its `re.Error` when the call runs.
 //!
@@ -16,7 +16,7 @@ use regex_syntax::hir::translate::Translator;
 /// The most a pattern may compile to, 10 MiB, past which it is refused.
 pub const SIZE_LIMIT: usize = 10 << 20;
 
-/// A pattern `core:re` refuses: its message, as the load error and the `re.Error` word it.
+/// A pattern `std:re` refuses: its message, as the load error and the `re.Error` word it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct PatternError {

@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.19, 3.7
-import "core:str"
+import "std:str"
 
 main :: proc(args: list[string]) {
   for line in str.lines(sh("git branch --list --no-color").stdout) {

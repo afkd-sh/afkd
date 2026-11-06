@@ -2,7 +2,7 @@
 // spec: 6.4, 5.4
 // `??` on a result gives the `Ok` value, or its right side on `Err`, a proc's result and a
 // std call's alike; a `fail(…)` there runs only on `Err`, and ends the run.
-import "core"; import "service:manual"; import "core:fs"; import "core:strconv"
+import "core"; import "service:manual"; import "std:fs"; import "std:strconv"
 
 lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {

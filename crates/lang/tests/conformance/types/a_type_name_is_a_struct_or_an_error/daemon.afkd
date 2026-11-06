@@ -2,7 +2,7 @@
 // spec: 5.8
 // Unknown bare and qualified type names, core.Scope as a field's type, and
 // literals of what is not a struct.
-import "core"; import "core:fs"; import "service:daily"
+import "core"; import "std:fs"; import "service:daily"
 import "shared"
 
 Repo :: struct { path: string }

@@ -5,7 +5,7 @@
 // items, a string from a string, and a list of the map's value type, `keys` a list of
 // strings. They nest, feed a `for`, take enum and struct items, and a `math` sum or max
 // of one is of its item type.
-import "core:math"
+import "std:math"
 
 Target :: enum { staging, production }
 

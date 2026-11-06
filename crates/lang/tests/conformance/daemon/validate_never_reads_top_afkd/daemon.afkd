@@ -2,7 +2,7 @@
 // spec: 17.2, 18.2
 // §17.2 and §18.2: only `afkd top` reads and checks `top.afkd`, so `afkd validate` never
 // reports its faults, and a clean `daemon` block beside a faulty one checks clean.
-import "core:env"
+import "std:env"
 
 daemon {
   listen   "0.0.0.0:8788"

@@ -2,7 +2,7 @@
 // spec: 7.4, 7.7
 // A `return` or `break` inside an `if` used as a value leaves the statement around it,
 // so inside a `parallel` branch it is the error it is on a line of its own (§7.7).
-import "core:io"
+import "std:io"
 
 fan :: proc(names: list[string]) -> int {
   parallel for name in names {

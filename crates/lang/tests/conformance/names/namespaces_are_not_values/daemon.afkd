@@ -1,6 +1,6 @@
 // case: fail
 // spec: 3.4, 3.5, 16.1
-import "core:fs"
+import "std:fs"
 import "shared"
 import "@test/kanban"
 

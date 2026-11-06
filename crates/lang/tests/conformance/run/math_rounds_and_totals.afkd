@@ -4,7 +4,7 @@
 // the float shows, no negative zero from a rounding, `abs` of its argument's type, `pow`
 // down to `0.0`, and `min`, `max` and `sum` of a list's item type, an empty one summing to
 // the zero of the type it was declared with.
-import "core"; import "service:manual"; import "core:math"
+import "core"; import "service:manual"; import "std:math"
 
 ledger :: service(manual) {
   on_run proc(run: core.Run) {

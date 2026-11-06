@@ -3,7 +3,7 @@
 // Each call takes its pattern and its text as strings, and `re.replace` its replacement too;
 // a misspelt member is the std namespace's no-member error, near a member or not, and a
 // function is called, not read.
-import "core"; import "service:manual"; import "core:re"
+import "core"; import "service:manual"; import "std:re"
 
 scanner :: service(manual) {
   on_run proc(run: core.Run) {

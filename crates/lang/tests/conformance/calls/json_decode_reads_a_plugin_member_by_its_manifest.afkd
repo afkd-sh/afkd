@@ -3,7 +3,7 @@
 // A plugin's member passed for json.decode's type is read by the plugin's manifest: an
 // action is a value, a handle type is a type that is not JSON data, and a name the
 // manifest does not declare is its undeclared handle type.
-import "core:json"
+import "std:json"
 import "@test/kanban"
 
 main :: proc(args: list[string]) {

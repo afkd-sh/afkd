@@ -210,7 +210,7 @@ _ = $ ./notify.sh #{notes}
 
 - `` invalid identifier `<text>` ``. Hint: ``an identifier is ASCII letters, digits and `_` ``.
 - `"<name>" and "<name>" differ only in case`, with a note at the earlier one. Hint: `names are case-sensitive but must not differ only in case; rename one`.
-- `unknown name "<name>"`. Its hint names the nearest visible name and where it is declared, as in `did you mean "verdict" (daemon.afkd:5)?`. The literals `true` and `false` are candidates too, so `treu` gets `did you mean "true"?`. A name that an installed plugin or a std package the file does not import would bind gets its import, as in `did you mean "inbox"? add import "@local/inbox"` or `did you mean "str"? add import "core:str"`.
+- `unknown name "<name>"`. Its hint names the nearest visible name and where it is declared, as in `did you mean "verdict" (daemon.afkd:5)?`. The literals `true` and `false` are candidates too, so `treu` gets `did you mean "true"?`. A name that an installed plugin or a std package the file does not import would bind gets its import, as in `did you mean "inbox"? add import "@local/inbox"` or `did you mean "str"? add import "std:str"`.
 - `"_" cannot be read`. Hint: `give the value a name to read it`.
 - `"_" discards a value and declares nothing`, at `_ := …` or `_ :: …`. Hint: ``drop the value with `_ = …`, or give it a name``.
 - `a destructuring of only _ keeps nothing`. Hint: ``drop every value with `_ = …` ``.
@@ -796,7 +796,7 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
 
 ### 2.8 Core and agent types
 
-The runtime's own values have types in `import "core"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "core:time"`, an answer to a request in `import "core:http"`, and each compiled-in agent kind's in its agent package, `import "agent:claude"` and `import "agent:codex"`.
+The runtime's own values have types in `import "core"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "std:time"`, an answer to a request in `import "std:http"`, and each compiled-in agent kind's in its agent package, `import "agent:claude"` and `import "agent:codex"`.
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -1354,7 +1354,7 @@ nightly :: proc() {
 - `expected string, found int`, for an argument of the wrong type, with a note at the parameter.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, agents, sessions, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
 - `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`.
-- `json.decode's second argument is a type, as in json.decode(text, list[Row])`, for a value there, the callee written as the file calls it, `j.decode` under `import "core:json" as j`. It stands beside the value's own error where it has one, such as `prelude function "len" is not a value`. Hint: `write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?`.
+- `json.decode's second argument is a type, as in json.decode(text, list[Row])`, for a value there, the callee written as the file calls it, `j.decode` under `import "std:json" as j`. It stands beside the value's own error where it has one, such as `prelude function "len" is not a value`. Hint: `write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?`.
 - `a type is not a value`, for a type where a value goes, as in `len(list[int]?)`. Hint: `only json.decode takes a type, as its second argument: json.decode(text, list[Row])`, and for a `T?` ``?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes``.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
 - `plugin kanban has no action "<name>"`. Hint: `its actions are add_label, add_member, comment or move_to`, or the nearest.
@@ -1865,9 +1865,9 @@ with_stmt = 'with' expr block
 
 ```afkd
 import "core"
-import "core:env"
-import "core:git"
 import "service:manual"
+import "std:env"
+import "std:git"
 
 repo_jail :: sandbox {
   read_write "/srv/app"
@@ -2200,8 +2200,8 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 
 ```afkd
 import "core"
-import "core:env"
 import "service:fswatch"
+import "std:env"
 
 TOKEN     :: env.get("GH_TOKEN") ?? ""
 DOC_PATHS :: [ "docs", "README.md" ]
@@ -3309,8 +3309,8 @@ A service is a supervised unit of work: one trigger kind, named in its header, d
 
 ```afkd
 import "core"
-import "core:fs"
 import "service:daily"
+import "std:fs"
 
 REPO :: "/srv/afkd"
 
@@ -3459,9 +3459,9 @@ daemon.afkd:7:39: error: parameter "changes" of on_run is list[string] under ser
 
 ```afkd
 import "core"
-import "core:fs"
-import "core:time"
 import "service:interval"
+import "std:fs"
+import "std:time"
 
 preview :: service(interval) {
   every 5m
@@ -3778,8 +3778,8 @@ reconcile :: service(monthly) {
 
 ```afkd
 import "core"
-import "core:env"
 import "service:fswatch"
+import "std:env"
 
 HOME :: env.get("HOME") ?? "/root"
 
@@ -3832,8 +3832,8 @@ notes :: service(fswatch) {
 
 ```afkd
 import "core"
-import "core:env"
 import "service:webhook"
+import "std:env"
 
 deploy :: service(webhook) {
   secret env.get("DEPLOY_HOOK_SECRET") ?? "0123456789abcdef0123456789abcdef"
@@ -4081,7 +4081,8 @@ An import names a package directory, an installed plugin or a std package:
 | `import "shared"` | the package in `shared/` | `shared` |
 | `import "clients/acme"` | the package in `clients/acme/` | `acme` |
 | `import "@acme/kanban"` | an installed plugin (chapter 13) | its leaf, `kanban` |
-| `import "core"`, `import "core:fs"` | a std package of afkd's `core` collection (§12.5) | `core`, `fs` |
+| `import "core"` | a std package of afkd's `core` collection, the runtime's own (§12.5) | `core` |
+| `import "std:fs"` | a std package of its `std` collection, the library | `fs` |
 | `import "service:daily"` | a std package of its `service` collection | `daily` |
 | `import "agent:claude"` | a std package of its `agent` collection | `claude` |
 
@@ -4110,7 +4111,7 @@ An import names a package directory, an installed plugin or a std package:
 - `` `main` cannot be imported ``. Hint: `package main is the entry file's directory; move what others need into a package of its own`.
 - `import cycle: apps -> shared -> apps`. Hint: `move what the packages share into one that each of them imports`. For a package that imports itself it is `import cycle: apps -> apps`, hint `a package sees its own names without importing itself`.
 - `import chain deeper than 64: main -> p1 -> … -> p65`. Hint: `import the package from one nearer daemon.afkd`.
-- `package "<path>" is imported twice in this file`, and `"@acme/kanban" is imported twice in this file` for a plugin or `"core:fs" …` for a std package, with the note `the first is here (daemon.afkd:1)`. Hint: `delete this import`.
+- `package "<path>" is imported twice in this file`, and `"@acme/kanban" is imported twice in this file` for a plugin or `"std:fs" …` for a std package, with the note `the first is here (daemon.afkd:1)`. Hint: `delete this import`.
 - `two packages imported in this file are both named <name>`, with the note `the first is here (daemon.afkd:1)`. Hint: `import one of them under another name: import "tools" as tools_pkg or import "shared" as shared_pkg`.
 - `<what> "<name>" is not lower_snake`, for an `as` name, where `<what>` is `package name`, `plugin name` or `std package name`: `std package name "Rt" is not lower_snake`. Hint: `rename it to "rt"`.
 - `"<word>" is a reserved word and cannot be a name`, for `as queue` (§1.6).
@@ -4118,27 +4119,27 @@ An import names a package directory, an installed plugin or a std package:
 
 ### 12.5 Std imports
 
-Everything the language provides beyond its keywords and the prelude comes from afkd's three collections, `core`, the runtime's own packages, `service`, the compiled-in service kinds, and `agent`, the compiled-in agent kinds, imported per file as a package is:
+Everything the language provides beyond its keywords and the prelude comes from afkd's four collections, `core`, the runtime's own packages, `std`, the library, `service`, the compiled-in service kinds, and `agent`, the compiled-in agent kinds, imported per file as a package is:
 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
 | `import "core"` | `core` | the runtime's types: `core.Run`, `core.Outcome`, `core.Scope`, `core.Service`, `core.Sandbox`, `core.Queue`, `core.Process_Result`, `core.Process_Error`, `core.Error` | §2.8, §2.9 |
-| `import "core:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3 |
-| `import "core:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
-| `import "core:env"` | `env` | `env.get`, `env.vars` | §14.5 |
+| `import "std:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3 |
+| `import "std:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
+| `import "std:env"` | `env` | `env.get`, `env.vars` | §14.5 |
 | `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.get_capacity`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
-| `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Error` | §14.8 |
-| `import "core:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
-| `import "core:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.decode`, `json.encode`, `json.Error` | §14.10 |
-| `import "core:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
-| `import "core:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
-| `import "core:hash"` | `hash` | `hash.sha256`, `hash.sha256_file`, `hash.Error` | §14.13 |
-| `import "core:re"` | `re` | `re.match`, `re.find_all`, `re.replace`, `re.Error` | §14.14 |
-| `import "core:math"` | `math` | `math.round`, `math.floor`, `math.ceil`, `math.abs`, `math.pow`, `math.min`, `math.max`, `math.sum` | §14.15 |
-| `import "core:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
-| `import "core:http"` | `http` | `http.get`, `http.post`, `http.request`, `http.Response`, `http.Error` | §14.17 |
-| `import "core:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
-| `import "core:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper` | §14.19 |
+| `import "std:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Error` | §14.8 |
+| `import "std:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
+| `import "std:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.decode`, `json.encode`, `json.Error` | §14.10 |
+| `import "std:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
+| `import "std:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
+| `import "std:hash"` | `hash` | `hash.sha256`, `hash.sha256_file`, `hash.Error` | §14.13 |
+| `import "std:re"` | `re` | `re.match`, `re.find_all`, `re.replace`, `re.Error` | §14.14 |
+| `import "std:math"` | `math` | `math.round`, `math.floor`, `math.ceil`, `math.abs`, `math.pow`, `math.min`, `math.max`, `math.sum` | §14.15 |
+| `import "std:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
+| `import "std:http"` | `http` | `http.get`, `http.post`, `http.request`, `http.Response`, `http.Error` | §14.17 |
+| `import "std:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
+| `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper` | §14.19 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -4149,25 +4150,26 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "agent:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Session`, `claude.Error`, `claude.session` | §7, §14.21 |
 | `import "agent:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Session`, `codex.Error`, `codex.session` | §7, §14.21 |
 
-- **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "agent:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
-- **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
+- **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "std:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "agent:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
+- **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "std:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
 - **Built in.** The keywords and the prelude (§14.2) need no import. A value of a `core` type that arrives without the import, such as a slot's `run` or `sh`'s result, is usable: only writing the type's name, `core.Run`, needs `import "core"`.
 - **Settings files.** `top.afkd` and a plugin's config file take no imports, and read `env.get(…)` without one (§13.9, §15.2).
-- **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "core:fs"`, and `claude.agent(…)` without `import "agent:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "core:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
+- **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "std:fs"`, and `claude.agent(…)` without `import "agent:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "std:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
 - **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: `afkd.Run` and its siblings are `core.Run`, the bare `Process_Result` is `core.Process_Result`, and `afkd.Webhook_Request` is `webhook.Request`. The kind-neutral `core.Agent` is gone (§2.8), and so is every reply type of a compiled-in kind, `core.Reply` and `core.Claude_Reply` included: each is its package's unknown type, since a call's reply is its result's value (§7.4).
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
+- **The library is the `std` collection.** `import "core:fs"`, or any other of the fifteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it. `core` and `core:daemon` stay the runtime's own.
 - **A service kind is not a `core` package.** `import "core:daily"`, or any other of the seven kinds imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `service` import in its place, `as` and all: `write import "service:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afkd
 import "agent:claude" as claude_agent
 import "core" as rt
-import "core:fs" as std_fs
-import "core:strconv"
 import "service:webhook" as hook
+import "std:fs" as std_fs
+import "std:strconv"
 
 reviewer :: claude_agent.agent(model="opus")
 
-// `fs` is a free name here: this file binds core:fs as std_fs.
+// `fs` is a free name here: this file binds std:fs as std_fs.
 fs :: proc(path: string) -> bool {
   std_fs.is_file(path)
 }
@@ -4190,12 +4192,13 @@ triage :: service(hook) {
 
 **Errors**
 
-- `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, core:http, core:path, core:str`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `the library comes from std, as in import "std:fs", the runtime's own packages from core, as in import "core", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"`.
+- `unknown std package "<path>"`, `unknown core package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:strconv, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str`, `the core packages are core, core:daemon`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
-- `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
+- `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
-- `unknown name "fs"`, beside `import "core:fs" as std_fs`. Hint: `this file imports "core:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`.
+- `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`.
+- `"core:fs" is "std:fs" now`, and the same for each of the fifteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `"core:daily" is not a core package: service kind daily is in the service collection`, for any of the seven kinds imported from `core`. Hint: `write import "service:daily"`, with the import's `as` when it has one.
 - `"vendor:claude" is "agent:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `agent` import. Hint: `write import "agent:claude"`, with the import's `as` when it has one, as in `write import "agent:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
@@ -4271,7 +4274,7 @@ A plugin is a program installed beside afkd that adds to the language: trigger a
 - A plugin's **leaf** is the last segment of its install name: `kanban` for `@acme/kanban`, `web_ui` for `@examples/web_ui`. A file uses the plugin under its leaf, or under its `as` name: beside `import "@acme/kanban" as board`, the file writes `service(board)`, `board.Card` and `board.move_to(…)`, and `kanban` names nothing there.
 - A leaf is an identifier and not a reserved word; `afkd install` refuses a plugin whose leaf is not. A leaf may be a std package's name, such as `git`.
 - Several installed plugins may share a leaf, `@acme/kanban` and `@corp/kanban`. A file that imports two of them renames all but one with `as`.
-- Within a file, a plugin's name, its leaf or its `as` name, is never also a package's or a std import's (§12.5). Renaming either import fixes it: `import "core:git" as std_git` or `import "@acme/git" as acme_git`.
+- Within a file, a plugin's name, its leaf or its `as` name, is never also a package's or a std import's (§12.5). Renaming either import fixes it: `import "std:git" as std_git` or `import "@acme/git" as acme_git`.
 - A plugin's identity is its install name, whatever a file imports it as.
 
 **Errors**
@@ -4360,8 +4363,8 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 
 ```afkd
 import "core"
-import "core:env"
 import "service:interval"
+import "std:env"
 import "@local/inbox"
 
 QUEUE :: "#{env.get("HOME") ?? "/root"}/inbox/queue"
@@ -4502,7 +4505,7 @@ import "@local/notes"   in a file of the config: notes.triage is the pack's agen
 
 ## 14. Standard library
 
-The prelude is built in. Everything else is a std package of the `core`, `service` or `agent` collection, imported in each file that uses it under its default or `as` name (§12.5). In every signature here, `~` marks a named-only parameter (§6.2), and a default is written as a parameter's is.
+The prelude is built in. Everything else is a std package of the `std`, `core`, `service` or `agent` collection, imported in each file that uses it under its default or `as` name (§12.5). In every signature here, `~` marks a named-only parameter (§6.2), and a default is written as a parameter's is.
 
 ### 14.1 The std packages
 
@@ -4510,22 +4513,22 @@ The prelude is built in. Everything else is a std package of the `core`, `servic
 | --- | --- | --- | --- |
 | the prelude | nothing: built in | `sh`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
 | `core` | `core` | the runtime's types | §2.8 |
-| `core:fs` | `fs` | files and directories | §14.3 |
-| `core:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
-| `core:env` | `env` | the daemon's environment, and overlays for child processes | §14.5 |
+| `std:fs` | `fs` | files and directories | §14.3 |
+| `std:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
+| `std:env` | `env` | the daemon's environment, and overlays for child processes | §14.5 |
 | `core:daemon` | `daemon` | the running daemon: its services, itself and its lanes | §14.6, §14.7 |
-| `core:time` | `time` | the clock, waiting, and dates: formatting, parsing and arithmetic | §14.8 |
-| `core:strconv` | `strconv` | text to numbers | §14.9 |
-| `core:json` | `json` | values out of JSON text, and JSON text of values | §14.10 |
-| `core:io` | `io` | the terminal: reading a line, printing | §14.11 |
-| `core:os` | `os` | the host: its platform, its name and the programs on its `PATH` | §14.12 |
-| `core:hash` | `hash` | checksums of text and files | §14.13 |
-| `core:re` | `re` | text: matching and replacing by regular expression | §14.14 |
-| `core:math` | `math` | numbers: rounding, absolute values, powers, and a list's least, greatest and total | §14.15 |
-| `core:csv` | `csv` | text: comma-separated values, read and written | §14.16 |
-| `core:http` | `http` | the web: requests to HTTP APIs | §14.17 |
-| `core:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
-| `core:str` | `str` | text: splitting, joining, trimming, replacing, searching and changing case | §14.19 |
+| `std:time` | `time` | the clock, waiting, and dates: formatting, parsing and arithmetic | §14.8 |
+| `std:strconv` | `strconv` | text to numbers | §14.9 |
+| `std:json` | `json` | values out of JSON text, and JSON text of values | §14.10 |
+| `std:io` | `io` | the terminal: reading a line, printing | §14.11 |
+| `std:os` | `os` | the host: its platform, its name and the programs on its `PATH` | §14.12 |
+| `std:hash` | `hash` | checksums of text and files | §14.13 |
+| `std:re` | `re` | text: matching and replacing by regular expression | §14.14 |
+| `std:math` | `math` | numbers: rounding, absolute values, powers, and a list's least, greatest and total | §14.15 |
+| `std:csv` | `csv` | text: comma-separated values, read and written | §14.16 |
+| `std:http` | `http` | the web: requests to HTTP APIs | §14.17 |
+| `std:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
+| `std:str` | `str` | text: splitting, joining, trimming, replacing, searching and changing case | §14.19 |
 | `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.20 |
 | `agent:claude`, `agent:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.21 |
 
@@ -4613,7 +4616,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - `detached=true cannot take a timeout`. Hint: `drop the timeout, or set detached=false`.
 - `timeout is named-only` (§3.7), and the other errors of binding an argument.
 - `expected a list, map or string, found int`, for `len(3)`; `expected a list, found string`, for `reverse("abc")` or `unique("abc")`, with no hint; `expected a map, found list[int]`, for `keys([ 1 ])` or `values([ 1 ])`.
-- `expected a list, found string`, for `contains("abc", "b")`. Hint: `did you mean "str.contains()"?`, with the file's `as` name for `core:str`, and in a file that does not import `core:str`, `did you mean "str.contains()"? add import "core:str" at the top of the file` (§14.19). A list of the wrong item type is §3.3's `cannot compare` error, with no such hint.
+- `expected a list, found string`, for `contains("abc", "b")`. Hint: `did you mean "str.contains()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file` (§14.19). A list of the wrong item type is §3.3's `cannot compare` error, with no such hint.
 - `expected a list of strings or numbers, found list[bool]`, for `sort([ true ])`.
 - `expected a list or string, found int`, for `slice(3, 0)`.
 - `proc() values cannot be compared`, for `unique` over a list of procs, and the same for any item `==` cannot compare (§3.3).
@@ -4685,9 +4688,9 @@ _ = fs.remove_file("#{dir}/stale.lock", force=true)
 A deploy script that packs its pages in a scratch directory and keeps the build under a lock, so two runs never write it at once:
 
 ```afkd
-import "core:fs"
-import "core:io"
-import "core:path"
+import "std:fs"
+import "std:io"
+import "std:path"
 
 main :: proc(args: list[string]) {
   site := path.abs("site — 日本")
@@ -4777,9 +4780,9 @@ main :: proc(args: list[string]) {
 
 ```afkd
 import "core"
-import "core:fs"
-import "core:git"
 import "service:manual"
+import "std:fs"
+import "std:git"
 
 release_notes :: service(manual) {
   work_dir "/srv/afkd"
@@ -4803,9 +4806,9 @@ A build that commits and pushes with no `$ git`:
 
 ```afkd
 import "core"
-import "core:fs"
-import "core:git"
 import "service:manual"
+import "std:fs"
+import "std:git"
 
 changelog :: service(manual) {
   work_dir "/srv/afkd"
@@ -4876,8 +4879,8 @@ changelog :: service(manual) {
 
 ```afkd
 import "core"
-import "core:env"
 import "service:interval"
+import "std:env"
 
 HOME  :: env.get("HOME") ?? "/root"
 TOKEN :: env.get("GH_TOKEN")
@@ -5063,9 +5066,9 @@ wait_for :: proc(path: string, tries := 10, ~pause := 30s) -> bool {
 A release script stamps its build with the date and reads its last commit's:
 
 ```afkd
-import "core:env"
-import "core:strconv"
-import "core:time"
+import "std:env"
+import "std:strconv"
+import "std:time"
 
 main :: proc(args: list[string]) {
   now := time.now()
@@ -5093,7 +5096,7 @@ main :: proc(args: list[string]) {
 
 **Errors**
 
-- `sleep is time.sleep`. Hint: `write time.sleep(30s), and add import "core:time" at the top of the file`, or `write time.sleep(30s)` where the file imports it.
+- `sleep is time.sleep`. Hint: `write time.sleep(30s), and add import "std:time" at the top of the file`, or `write time.sleep(30s)` where the file imports it.
 - `time.sleep returns nothing, so it is a statement only` (§3.7).
 - `time.now takes 0 positional arguments`, and `time.today` the same. Hint: `remove the extra argument`.
 - `missing argument layout of time.format`, for `time.format(t)`, and the same for each argument left out, such as `missing argument seconds of time.from_unix`.
@@ -5277,8 +5280,8 @@ A row read whole, its optional seats `nil` where the answer leaves them out:
 ```afkd
 import "agent:claude"
 import "core"
-import "core:json"
 import "service:manual"
+import "std:json"
 
 Level :: enum { low, high }
 
@@ -5311,8 +5314,8 @@ A row posted as JSON, its unset seats written `null`; the body is one argument o
 
 ```afkd
 import "core"
-import "core:json"
 import "service:manual"
+import "std:json"
 
 Level :: enum { low, high }
 
@@ -5369,7 +5372,7 @@ catalog :: service(manual) {
 - It opens no node in the run tree and narrates nothing, so no step's line lands inside its prompt.
 
 ```afkd
-import "core:io"
+import "std:io"
 
 main :: proc(args: list[string]) {
   name := io.read_line("branch to review: ") ?? ""
@@ -5389,7 +5392,7 @@ main :: proc(args: list[string]) {
 - They open no node in the run tree and narrate nothing.
 
 ```afkd
-import "core:io"
+import "std:io"
 
 main :: proc(args: list[string]) {
   io.println("reviewing #{len(args)} branches")
@@ -5409,7 +5412,7 @@ main :: proc(args: list[string]) {
 - `io.println returns nothing, so it is a statement only`, for `x := io.println("a")`. Hint: `call it on a line of its own`.
 - `io.eprintln takes 1 positional argument`, for a second argument. Hint: `remove the extra argument`.
 - `std namespace io has no member "<name>"`. Hint: the member it is close to, `did you mean "read_line"?` for `io.readline` and `did you mean "println"?` for `io.printline`, or else `its members are read_line, print, println and eprintln`.
-- `unknown name "read_line"`, for a bare `read_line(…)`. Hint: `did you mean "io.read_line()"?`, with the file's `as` name for `core:io`. A bare `print`, `println` or `eprintln` reads the same, its hint naming it: `unknown name "println"`, hint `did you mean "io.println()"?`.
+- `unknown name "read_line"`, for a bare `read_line(…)`. Hint: `did you mean "io.read_line()"?`, with the file's `as` name for `std:io`. A bare `print`, `println` or `eprintln` reads the same, its hint naming it: `unknown name "println"`, hint `did you mean "io.println()"?`.
 - `io is not imported in this file` (§12.5).
 
 ### 14.12 `os`
@@ -5428,7 +5431,7 @@ main :: proc(args: list[string]) {
 - **None of the three can fail**, so none returns an error. They read the host the daemon runs on, the same in services, procs and scripts and inside a sandbox, and they open no node in the run tree.
 
 ```afkd
-import "core:os"
+import "std:os"
 
 main :: proc(args: list[string]) {
   if os.which("rsync") == nil {
@@ -5449,7 +5452,7 @@ main :: proc(args: list[string]) {
 - `<function> takes 0 positional arguments`, for an argument to `os.platform` or `os.hostname`: `os.platform takes 0 positional arguments` and `os.hostname takes 0 positional arguments`. Hint: `remove the extra argument`.
 - `std namespace os has no member "<name>"`. Hint: the member it is close to, `did you mean "hostname"?` for `os.hostnme`, or else `its members are platform, hostname and which`.
 - `os.platform is a function`, for `os.platform` read without a call. Hint: `call it: os.platform(…)`.
-- `unknown name "hostname"`, for a bare `hostname()`. Hint: `did you mean "os.hostname()"?`, with the file's `as` name for `core:os`. A bare `platform` or `which` reads the same, its hint naming it.
+- `unknown name "hostname"`, for a bare `hostname()`. Hint: `did you mean "os.hostname()"?`, with the file's `as` name for `std:os`. A bare `platform` or `which` reads the same, its hint naming it.
 - `os is not imported in this file` (§12.5).
 
 ### 14.13 `hash`
@@ -5468,8 +5471,8 @@ main :: proc(args: list[string]) {
 - **`hash.sha256` cannot fail**, so it returns no error. `hash.sha256_file` returns a result, read with `match` or `??` (§4.13). Neither opens a node in the run tree.
 
 ```afkd
-import "core:fs"
-import "core:hash"
+import "std:fs"
+import "std:hash"
 
 main :: proc(args: list[string]) {
   diff := $ git diff origin/master
@@ -5493,7 +5496,7 @@ main :: proc(args: list[string]) {
 - `std namespace hash has no member "<name>"`. Hint: the member it is close to, `did you mean "sha256"?` for `hash.sha265` and `did you mean "sha256_file"?` for `hash.sha256file`, or else `its members are sha256 and sha256_file`.
 - `hash.sha256 is a function`, for `hash.sha256` read without a call. Hint: `call it: hash.sha256(…)`.
 - `hash.Error has no field "code"`. Hint: `its fields are message and path`.
-- `unknown name "sha256"`, for a bare `sha256(…)`. Hint: `did you mean "hash.sha256()"?`, with the file's `as` name for `core:hash`. A bare `sha256_file` reads the same, its hint naming it.
+- `unknown name "sha256"`, for a bare `sha256(…)`. Hint: `did you mean "hash.sha256()"?`, with the file's `as` name for `std:hash`. A bare `sha256_file` reads the same, its hint naming it.
 - `hash is not imported in this file` (§12.5).
 
 ### 14.14 `re`
@@ -5515,7 +5518,7 @@ main :: proc(args: list[string]) {
 - A pattern is compiled on every call, and nothing is kept between calls. A call opens no node in the run tree.
 
 ```afkd
-import "core:re"
+import "std:re"
 
 main :: proc(args: list[string]) {
   log := $ git log --format=%s origin/main..HEAD
@@ -5547,7 +5550,7 @@ main :: proc(args: list[string]) {
 - `re.Error has no field "<field>"`. Hint: `its fields are message`.
 - `std namespace re has no member "<name>"`. Hint: the member it is close to, `did you mean "match"?` for `re.matches`, or else `its members are match, find_all and replace`.
 - `re.match is a function`, for `re.match` read without a call. Hint: `call it: re.match(…)`.
-- `unknown name "find_all"`, for a bare `find_all(…)`. Hint: `did you mean "re.find_all()"?`, with the file's `as` name for `core:re`. A bare `match` reads the same, its hint naming it. A bare `replace(…)` hints `did you mean "re.replace()"?` in a file that imports `core:re` and not `core:str`, `did you mean "str.replace()"?` in one that imports only `core:str`, and `did you mean "re.replace()" or "str.replace()"?` in one that imports neither.
+- `unknown name "find_all"`, for a bare `find_all(…)`. Hint: `did you mean "re.find_all()"?`, with the file's `as` name for `std:re`. A bare `match` reads the same, its hint naming it. A bare `replace(…)` hints `did you mean "re.replace()"?` in a file that imports `std:re` and not `std:str`, `did you mean "str.replace()"?` in one that imports only `std:str`, and `did you mean "re.replace()" or "str.replace()"?` in one that imports neither.
 - `re is not imported in this file` (§12.5).
 
 ### 14.15 `math`
@@ -5572,7 +5575,7 @@ main :: proc(args: list[string]) {
 - **No math function returns an error.** Each failure fails the run (§4.13), with the messages below. A result too small for a float is `0.0`, which is no failure. A call opens no node in the run tree.
 
 ```afkd
-import "core:math"
+import "std:math"
 
 main :: proc(args: list[string]) {
   oere := [ 1250, 87, 3, 4999 ]
@@ -5596,7 +5599,7 @@ main :: proc(args: list[string]) {
 - `math.pow takes 2 positional arguments`, for a third argument. Hint: `remove the extra argument`.
 - `std namespace math has no member "<name>"`. Hint: the member it is close to, `did you mean "round"?` for `math.rond` and `did you mean "sum"?` for `math.summ`, or else `its members are round, floor, ceil, abs, pow, min, max and sum`.
 - `math.abs is a function`, for `math.abs` read without a call. Hint: `call it: math.abs(…)`.
-- `unknown name "round"`, for a bare `round(…)`. Hint: `did you mean "math.round()"?`, with the file's `as` name for `core:math`. A bare `sum` or any other member reads the same, its hint naming it.
+- `unknown name "round"`, for a bare `round(…)`. Hint: `did you mean "math.round()"?`, with the file's `as` name for `std:math`. A bare `sum` or any other member reads the same, its hint naming it.
 - `math is not imported in this file` (§12.5).
 - Fails the run: `math.min: the list is empty` and `math.max: the list is empty`; `math.sum: integer overflow` and `math.sum: float overflow`; `math.abs: integer overflow`, for `-9223372036854775808`; `math.pow: <x> to the power <y> is not a real number`, for a negative `x` and a fractional `y`, such as `math.pow: -8.0 to the power 0.5 is not a real number`; `math.pow: float overflow`, for a result too large for a float; `math.pow: division by zero`, for a zero `x` and a negative `y`; and `math.round: places cannot be negative, found <n>`.
 
@@ -5621,10 +5624,10 @@ main :: proc(args: list[string]) {
 - **Each decoder returns a result**, read with `match` or `??` (§4.13). A call opens no node in the run tree.
 
 ```afkd
-import "core:csv"
-import "core:fs"
-import "core:io"
-import "core:strconv"
+import "std:csv"
+import "std:fs"
+import "std:io"
+import "std:strconv"
 
 main :: proc(args: list[string]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
@@ -5668,7 +5671,7 @@ main :: proc(args: list[string]) {
 - `expected string, found int`, for `column: string = err.column`. Hint: `interpolate it: "#{err.column}"`.
 - `std namespace csv has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `csv.decod`, or else `its members are decode, decode_rows and encode`.
 - `csv.decode is a function`, for `csv.decode` read without a call. Hint: `call it: csv.decode(…)`.
-- `unknown name "decode"`, for a bare `decode(…)`. Hint: `did you mean "csv.decode()"?`, with the file's `as` name for `core:csv`, or `did you mean "json.decode()" or "csv.decode()"?` in a file that imports neither `core:csv` nor `core:json`. A bare `encode` reads the same, its hint `did you mean "json.encode()" or "csv.encode()"?` in a file that imports neither, and a bare `decode_rows` names `csv.decode_rows()` alone.
+- `unknown name "decode"`, for a bare `decode(…)`. Hint: `did you mean "csv.decode()"?`, with the file's `as` name for `std:csv`, or `did you mean "json.decode()" or "csv.decode()"?` in a file that imports neither `std:csv` nor `std:json`. A bare `encode` reads the same, its hint `did you mean "json.encode()" or "csv.encode()"?` in a file that imports neither, and a bare `decode_rows` names `csv.decode_rows()` alone.
 - `csv is not imported in this file` (§12.5).
 - The call's error, a `csv.Error` whose `message` starts with where: `line 3, column 7: a quoted field is not closed`, at the opening quote; `line 2, column 3: a stray " in an unquoted field; quote the whole field and write "" for each "`; `line 2, column 4: a stray " in a quoted field; write "" for a " inside it`, for a closing quote followed by anything but the separator, a line break or the end; `line 4, column 1: the row has 2 fields, where the first row has 3`; and, from `csv.decode` only, `line 1, column 5: header field 2 is empty` and `line 1, column 9: header field 3 repeats "id" from line 1, column 1`. A text over 16 MiB is `the text is <n> bytes, over the 16 MiB limit`, at line 1, column 1.
 - Fails the run: `csv.decode: invalid separator ";;": the separator is one character other than a quote or a line break`, for a separator made at run time, and the same for `csv.decode_rows` and `csv.encode`.
@@ -5699,10 +5702,10 @@ main :: proc(args: list[string]) {
 A script that lists a ticket API's open tickets and comments on one with the count:
 
 ```afkd
-import "core:env"
-import "core:http"
-import "core:io"
-import "core:json"
+import "std:env"
+import "std:http"
+import "std:io"
+import "std:json"
 
 API :: "https://api.acme.example"
 
@@ -5744,7 +5747,7 @@ main :: proc(args: list[string]) {
 - `http.Error has no field "<field>"`. Hint: `its fields are message`.
 - `std namespace http has no member "<name>"`. Hint: the member it is close to, `did you mean "get"?` for `http.gett`, or else `its members are get, post and request`.
 - `http.get is a function`, for `http.get` read without a call. Hint: `call it: http.get(…)`.
-- `unknown name "post"`, for a bare `post(…)`. Hint: `did you mean "http.post()"?`, with the file's `as` name for `core:http`, and the same for `request`. A bare `get(…)` hints `did you mean "http.get()"?` in a file that imports `core:http` and not `core:env`, `did you mean "env.get()"?` in one that imports only `core:env`, and `did you mean "env.get()" or "http.get()"?` in one that imports neither.
+- `unknown name "post"`, for a bare `post(…)`. Hint: `did you mean "http.post()"?`, with the file's `as` name for `std:http`, and the same for `request`. A bare `get(…)` hints `did you mean "http.get()"?` in a file that imports `std:http` and not `std:env`, `did you mean "env.get()"?` in one that imports only `std:env`, and `did you mean "env.get()" or "http.get()"?` in one that imports neither.
 - `http is not imported in this file` (§12.5).
 - The call's error, an `http.Error` whose `message` says why no answer came: `not sent: sandbox "offline" has network off`; `not sent: sandbox "lab" has network loopback, which reaches only the sandbox's own loopback`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
 - Fails the run: `http.get's timeout cannot be negative`, and the same for `http.post` and `http.request`.
@@ -5767,10 +5770,10 @@ main :: proc(args: list[string]) {
 - **`path.abs` joins `p` onto the current directory** (§17.3), as `path.join` does: the service's `work_dir`, the worktree inside `with git.worktree(…)`, or afkd's own working directory when the service sets none, made absolute as a command's is. So `path.abs("x")` is the `$(pwd)/x` a `$` line in the same place prints. An absolute `p` comes back as written, and a `..` in it is kept.
 - **`path.home` reads `HOME`**, or `USERPROFILE` on Windows, from the daemon's environment, as `env.get` reads it (§14.5). It is `nil` when the variable is unset or empty, and when its value is not UTF-8, as `os.which` gives `nil` for absence (§14.12).
 - **None of the six can fail**, so none returns an error and there is no `path.Error`. They open no node in the run tree.
-- **A file that imports `core:path` cannot also name a local, a parameter or a local definition `path`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "core:path" as paths`, and call `paths.join(…)`.
+- **A file that imports `std:path` cannot also name a local, a parameter or a local definition `path`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:path" as paths`, and call `paths.join(…)`.
 
 ```afkd
-import "core:path"
+import "std:path"
 
 main :: proc(args: list[string]) {
   report := path.join([ path.home() ?? "/tmp", "reports", "rapport — 日本.md" ])
@@ -5789,8 +5792,8 @@ main :: proc(args: list[string]) {
 - `expected string, found string?`, for `s: string = path.home()`. Hint: `path.home() may be nil: give a fallback with path.home() ?? …, or copy it into a local and check that: x := path.home(), then if x != nil { … }`.
 - `std namespace path has no member "<name>"`. Hint: the member it is close to, `did you mean "home"?` for `path.hom`, or else `its members are join, base, dir, ext, abs and home`.
 - `path.home is a function`, for `path.home` read without a call. Hint: `call it: path.home(…)`.
-- `"path" is already declared`, for a local or a parameter named `path` in a file that imports `core:path`, with the note `the imported std package path is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
-- `unknown name "home"`, for a bare `home()`. Hint: `did you mean "path.home()"?`, with the file's `as` name for `core:path`. A bare `base`, `dir` or `ext` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "path.join()"?` in a file that imports `core:path` and not `core:str`, `did you mean "str.join()"?` in one that imports only `core:str`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither. A bare `abs(…)` hints `did you mean "path.abs()"?` in a file that imports `core:path` and not `core:math`, `did you mean "math.abs()"?` in one that imports only `core:math`, and `did you mean "math.abs()" or "path.abs()"?` in one that imports neither.
+- `"path" is already declared`, for a local or a parameter named `path` in a file that imports `std:path`, with the note `the imported std package path is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
+- `unknown name "home"`, for a bare `home()`. Hint: `did you mean "path.home()"?`, with the file's `as` name for `std:path`. A bare `base`, `dir` or `ext` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "path.join()"?` in a file that imports `std:path` and not `std:str`, `did you mean "str.join()"?` in one that imports only `std:str`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither. A bare `abs(…)` hints `did you mean "path.abs()"?` in a file that imports `std:path` and not `std:math`, `did you mean "math.abs()"?` in one that imports only `std:math`, and `did you mean "math.abs()" or "path.abs()"?` in one that imports neither.
 - `path is not imported in this file` (§12.5).
 
 ### 14.19 `str`
@@ -5817,10 +5820,10 @@ main :: proc(args: list[string]) {
 - **`str.contains`, `str.starts_with` and `str.ends_with` find an empty `sub`, `prefix` or `suffix`** in every string, `""` included.
 - **`str.lower` and `str.upper` use Unicode's default case mapping**, with no locale's: `str.upper("straße")` is `"STRASSE"`, longer than what it was given, `str.lower("ΟΔΟΣ")` is `"οδος"` with a final sigma, and `str.lower("İ")` is `"i̇"`, an `i` and a combining dot.
 - **None of the ten can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
-- **A file that imports `core:str` cannot also name a local, a parameter or a local definition `str`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "core:str" as text`, and call `text.trim(…)`.
+- **A file that imports `std:str` cannot also name a local, a parameter or a local definition `str`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
 
 ```afkd
-import "core:str"
+import "std:str"
 
 main :: proc(args: list[string]) {
   for line in str.lines(sh("git branch --list --no-color").stdout) {
@@ -5843,10 +5846,10 @@ main :: proc(args: list[string]) {
 - `expected int, found list[string]`, for `n: int = str.lines(s)`, with the note `local n is declared here (<file>:<line>)`.
 - `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, replace, contains, starts_with, ends_with, lower and upper`.
 - `str.trim is a function`, for `str.trim` read without a call. Hint: `call it: str.trim(…)`.
-- `"str" is already declared`, for a local or a parameter named `str` in a file that imports `core:str`, with the note `the imported std package str is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
-- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `core:str`. A bare `lines`, `trim`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `core:str` and not `core:path`, `did you mean "path.join()"?` in one that imports only `core:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `core:re`, `did you mean "re.replace()" or "str.replace()"?`.
-- `expected a list, found string`, for a bare `contains(…)` given a string, such as `contains("abc", "b")`: a bare `contains` is the prelude's, which tests a list's items (§14.2). Hint: `did you mean "str.contains()"?`, with the file's `as` name for `core:str`, and in a file that does not import `core:str`, `did you mean "str.contains()"? add import "core:str" at the top of the file`.
-- `unknown name "str"`, for `str.trim(…)` in a file that imports `core:str` under another name. Hint: `this file imports "core:str" as text: write text.trim`.
+- `"str" is already declared`, for a local or a parameter named `str` in a file that imports `std:str`, with the note `the imported std package str is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
+- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `std:str` and not `std:path`, `did you mean "path.join()"?` in one that imports only `std:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `did you mean "re.replace()" or "str.replace()"?`.
+- `expected a list, found string`, for a bare `contains(…)` given a string, such as `contains("abc", "b")`: a bare `contains` is the prelude's, which tests a list's items (§14.2). Hint: `did you mean "str.contains()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file`.
+- `unknown name "str"`, for `str.trim(…)` in a file that imports `std:str` under another name. Hint: `this file imports "std:str" as text: write text.trim`.
 - `str is not imported in this file` (§12.5).
 
 ### 14.20 Trigger packages
@@ -5920,7 +5923,7 @@ daemon_block = 'daemon' body                                 (§5.3)
 - **`runs_dir`** moves every service's runs. After a reload that changes it, a stopped service writes its next run under the new root, and a running one adopts it when it is restarted.
 
 ```afkd
-import "core:env"
+import "std:env"
 
 daemon {
   runs_dir "/srv/afkd/runs"
@@ -6132,9 +6135,9 @@ A command or an agent gets the daemon's environment with layers on top, a later 
 
 ```afkd
 import "core"
-import "core:env"
-import "core:git"
 import "service:manual"
+import "std:env"
+import "std:git"
 
 deploy :: service(manual) {
   work_dir "/srv/app"
@@ -6175,8 +6178,8 @@ deploy :: service(manual) {
 ```afkd
 import "core"
 import "core:daemon"
-import "core:time"
 import "service:interval"
+import "std:time"
 
 watcher :: service(interval) {
   every 1m
@@ -6244,7 +6247,7 @@ A script is a `.afkd` file run once in the terminal, with no daemon and no confi
 ```afkd
 #!/usr/bin/env afkd
 import "agent:claude"
-import "core:git"
+import "std:git"
 import "@afkd/trello"
 
 reviewer :: claude.agent(model="opus")

@@ -1,4 +1,4 @@
-import "core:strconv" as conv
+import "std:strconv" as conv
 
 count :: proc(s: string) -> int {
   conv.parse_int(s) ?? 0

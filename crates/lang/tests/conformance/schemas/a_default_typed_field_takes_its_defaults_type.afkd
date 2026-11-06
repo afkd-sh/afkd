@@ -2,7 +2,7 @@
 // spec: 5.11
 // A field written `name := default` is of its default's type, which an instance and code
 // are held to as they are to a written type, and its default is a load-time value.
-import "core:time"
+import "std:time"
 
 Mode :: enum { fast, safe }
 

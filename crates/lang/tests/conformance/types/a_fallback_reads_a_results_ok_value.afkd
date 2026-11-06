@@ -3,10 +3,10 @@
 // `??` on a result gives the `Ok` value, or the right side on `Err`: a value of the
 // result's `T`, a `fail(…)`, or a `T?` that chains on to another `??`, a proc's result and a
 // std call's alike.
-import "core:fs"
-import "core:io"
-import "core:json"
-import "core:strconv"
+import "std:fs"
+import "std:io"
+import "std:json"
+import "std:strconv"
 
 lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {

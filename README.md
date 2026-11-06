@@ -67,8 +67,8 @@ tests and opens a pull request once they pass; a week with nothing to bump ends 
 ```conf
 import "agent:claude"
 import "core"
-import "core:git"
 import "service:daily"
+import "std:git"
 
 upgrader :: claude.agent(permission_mode=.auto)
 

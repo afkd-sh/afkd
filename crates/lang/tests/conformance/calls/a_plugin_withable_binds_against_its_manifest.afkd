@@ -4,7 +4,7 @@
 // ~mode: shared|exclusive = exclusive)` and the action `release(name: string)`: a call
 // of each that fits its manifest is valid, a withable's directly after `with`.
 import "core"
-import "core:git"
+import "std:git"
 import "service:manual"
 import "@test/locker"
 

@@ -3,7 +3,7 @@
 // A result is a parameter, a return, a struct field, a local, a list item and a `T?`. Its
 // error type is any type, a string or a package's error type among them, and `Ok` and
 // `Err` take their other type from a typed local, a return, an argument and a field.
-import "core:fs"; import "core:io"
+import "std:fs"; import "std:io"
 
 Lookup :: struct {
   name: string,

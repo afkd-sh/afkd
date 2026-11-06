@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.12, 3.7
-import "core:os"
+import "std:os"
 
 main :: proc(args: list[string]) {
   if os.which("rsync") == nil {

@@ -3,7 +3,7 @@
 // The reads return a result, read with `match` or `??`, held in a typed local or dropped whole
 // with `_ =`; the writes return the `git.Error?` alone, which a typed local holds like any
 // package's error (§5.4).
-import "core:git"
+import "std:git"
 
 ship :: proc(branch: string, notes: list[string]) -> string {
   sha := ""

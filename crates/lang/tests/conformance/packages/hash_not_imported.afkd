@@ -1,13 +1,13 @@
 // case: fail
 // spec: 3.4, 14.13
-// `hash` is `core:hash`'s (§14.13): without the import it is an error like every `core:`
+// `hash` is `std:hash`'s (§14.13): without the import it is an error like every `core:`
 // namespace's, and a bare `sha256` or `sha256_file` is an unknown name whose hint is the
 // std one.
 import "core"; import "service:manual"
 
 fingerprint :: service(manual) {
   on_run proc(run: core.Run) {
-    k := hash.sha256("日本 ✓") // error: hash is not imported in this file // hint: add import "core:hash" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    k := hash.sha256("日本 ✓") // error: hash is not imported in this file // hint: add import "std:hash" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     t := sha256("diff") // error: unknown name "sha256" // hint: did you mean "hash.sha256()"?
     f, err := sha256_file("dist/site.tar") // error: unknown name "sha256_file" // hint: did you mean "hash.sha256_file()"?
     $ echo #{k} #{t} #{f}

@@ -1,5 +1,5 @@
 //! End to end through the real daemon: a service lists, globs, copies, moves, appends,
-//! links and stats with `core:fs` (lang-v2 §14.2), and runs blocks in a temp dir and under a
+//! links and stats with `std:fs` (lang-v2 §14.2), and runs blocks in a temp dir and under a
 //! lock (§15.2), on a work dir seeded with unicode names. The results land on disk, and each
 //! write and each scope is an `fs` node of the run's `trace.jsonl`, a scope holding its
 //! block's nodes.
@@ -60,7 +60,7 @@ fn read(dir: &Path, name: &str) -> String {
 #[test]
 fn a_service_lists_copies_moves_links_and_locks_with_fs() {
     let dir = dir_with_config(
-        r#"import "core"; import "service:interval"; import "core:fs"; import "core:path"
+        r#"import "core"; import "service:interval"; import "std:fs"; import "std:path"
 
 keeper :: service(interval) {
   every     100ms

@@ -159,7 +159,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:env"; import "core:git"; import "service:interval"
+        r#"import "core"; import "std:env"; import "std:git"; import "service:interval"
 
 locked :: sandbox {
   network   off

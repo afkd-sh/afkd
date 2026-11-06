@@ -1,7 +1,7 @@
 // case: run
 // spec: 14.10
 // Arrays nested 129 deep are one level past the limit: the error names the 129th `[`.
-import "core"; import "service:manual"; import "core:json"
+import "core"; import "service:manual"; import "std:json"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

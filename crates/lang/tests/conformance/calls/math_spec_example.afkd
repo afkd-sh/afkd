@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.15, 3.7
-import "core:math"
+import "std:math"
 
 main :: proc(args: list[string]) {
   oere := [ 1250, 87, 3, 4999 ]

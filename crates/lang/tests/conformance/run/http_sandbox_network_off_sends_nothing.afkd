@@ -4,7 +4,7 @@
 // under `off` or `loopback` nothing is sent, and the error names the sandbox whose own
 // setting decided, an inner one that tightens an outer `host` included. A sandbox's loopback
 // is its own, so the host's port is never reached. The call is an `Err`, and the run goes on.
-import "core"; import "service:manual"; import "core:http"
+import "core"; import "service:manual"; import "std:http"
 
 offline :: sandbox {
   network off

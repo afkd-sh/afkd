@@ -4,7 +4,7 @@
 // it worked. Reading `ok` is an error whose hint writes the test, the value's own text in
 // it. An agent call's result has none either, and its hint writes the `match`; a manifest
 // can never give a reply one.
-import "core"; import "core:git"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "core"; import "std:git"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
 

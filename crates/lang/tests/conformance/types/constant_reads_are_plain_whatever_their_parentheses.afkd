@@ -4,7 +4,7 @@
 // parentheses wrap it, its keys checked at load by the IR builder (`ir.rs`). A
 // computed key, a key taken from a name, a local's map and a map literal are read at
 // run time, so they are `V?`.
-import "core:fs"
+import "std:fs"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 KEY :: "blog"
 DIR :: SITES["blog"]["dir"]

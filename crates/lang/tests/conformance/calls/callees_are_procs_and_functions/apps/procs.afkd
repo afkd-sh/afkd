@@ -1,4 +1,4 @@
-import "core:time"
+import "std:time"
 
 retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {

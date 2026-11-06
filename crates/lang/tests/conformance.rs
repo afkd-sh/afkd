@@ -441,7 +441,7 @@ fn a_check_case_with_a_diagnostic_or_a_marker_and_a_bad_header_fail() {
 fn an_env_line_sets_a_variable_for_its_case() {
     let daemon = |password_line: &str| {
         format!(
-            "import \"core:env\"\n\ndaemon {{\n  listen   \"0.0.0.0:8788\"\n  {password_line}\n}}\n"
+            "import \"std:env\"\n\ndaemon {{\n  listen   \"0.0.0.0:8788\"\n  {password_line}\n}}\n"
         )
     };
     let read = "password env.get(\"P\")";

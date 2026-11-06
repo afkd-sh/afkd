@@ -3,7 +3,7 @@
 // json.encode writes every type a typed reply takes: a primitive, an enum, a struct, and a
 // list, map or optional of them, at the root and in a field, nested and recursive. It
 // returns one string and no error, and `indent` is a bool, written or computed.
-import "core:json"
+import "std:json"
 
 Level :: enum { low, high }
 Row :: struct { name: string, level: Level, seats: int?, tags: map[float] }

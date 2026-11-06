@@ -3,7 +3,7 @@
 // Every pattern: `Ok(v)`, `Err(e)`, each with `_` for its name, an enum's members and `_`
 // alone. Arms stand one per line or after a `;`, a `{ … }` holds several statements, and
 // a `$` line is the statement of an arm that starts its line.
-import "core:io"
+import "std:io"
 
 Level :: enum { low, medium, high }
 

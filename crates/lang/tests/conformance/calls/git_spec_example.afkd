@@ -1,8 +1,8 @@
 // case: check
 // spec: 14.5
-import "core:fs"
-import "core:git"
-import "core:io"
+import "std:fs"
+import "std:git"
+import "std:io"
 
 main :: proc(args: list[string]) {
   on := ""

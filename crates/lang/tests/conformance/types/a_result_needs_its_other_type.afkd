@@ -3,7 +3,7 @@
 // `Ok` and `Err` with nothing to say their other type, one where no result is expected,
 // one with no value, and a result compared, interpolated, tested as a condition, read
 // for a field and dropped: each is the one error, or the one warning.
-import "core:io"
+import "std:io"
 
 lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {

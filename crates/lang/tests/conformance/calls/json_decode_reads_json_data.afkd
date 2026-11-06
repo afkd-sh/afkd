@@ -4,7 +4,7 @@
 // the prelude converts by its name, an enum, a struct, and a list, map or optional of them,
 // nested and recursive. It returns a result holding the type as written, read with `match`
 // or `??`.
-import "core:json"
+import "std:json"
 
 Level :: enum { low, high }
 Row :: struct { name: string, level: Level, seats: int?, tags: map[float] }

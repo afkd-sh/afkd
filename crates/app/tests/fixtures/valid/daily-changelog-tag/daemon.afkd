@@ -6,8 +6,8 @@
 //@ triggers: daily
 
 import "core"
-import "core:fs"
 import "service:daily"
+import "std:fs"
 
 changelog_tag :: service(daily) {
   at       "18:00"

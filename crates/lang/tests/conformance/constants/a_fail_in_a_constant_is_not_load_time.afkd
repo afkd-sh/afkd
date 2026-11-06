@@ -3,7 +3,7 @@
 // A constant is computed at load, before any run exists to fail (lang-v2 §7.10), and
 // both sides of `??` are evaluated, so a `fail(…)` fallback is the call error even
 // when the variable is set. The code reading them adds nothing.
-import "core:env"
+import "std:env"
 
 CHANNEL :: env.get("HOME") ?? fail("HOME is unset — 日本 ✓") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 NOTHING :: fail() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals

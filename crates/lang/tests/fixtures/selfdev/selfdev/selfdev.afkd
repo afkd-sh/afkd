@@ -3,9 +3,9 @@
 
 import "agent:claude"
 import "core"
-import "core:env"
-import "core:fs"
-import "core:git"
+import "std:env"
+import "std:fs"
+import "std:git"
 import "shared"
 import "@test/kanban"
 

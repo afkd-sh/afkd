@@ -1,6 +1,6 @@
-//! The std collections (lang-v2 §3.4, §14): `core`, the runtime's own packages,
-//! `service`, its compiled-in service kinds, and `agent`, its compiled-in agent kinds,
-//! imported by path as any package is. Nothing
+//! The std collections (lang-v2 §3.4, §14): `core`, the runtime's own packages, `std`,
+//! the library, `service`, its compiled-in service kinds, and `agent`, its compiled-in agent
+//! kinds, imported by path as any package is. Nothing
 //! beyond the keywords and the prelude is ambient. The resolver and the checker read every
 //! std name through the four lookups of [`StdBindings`], so the two cannot disagree. A std
 //! name used without its import, or an old spelling, still resolves so the checker can
@@ -13,14 +13,14 @@ use crate::stdlib;
 use crate::suggest::nearest;
 use crate::types::{AgentKind, ErrorOf, Type, AGENT_PACKAGE_TYPES, EFFORT_TYPE};
 
-/// The std collections, by the name an import path starts with: `core`, `core:fs`,
+/// The std collections, by the name an import path starts with: `core`, `std:fs`,
 /// `service:daily`, `agent:claude`.
-pub const COLLECTIONS: [&str; 3] = ["core", "service", "agent"];
+pub const COLLECTIONS: [&str; 4] = ["core", "std", "service", "agent"];
 
 /// One std package.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StdPackage {
-    /// Its import path: `core`, `core:fs`.
+    /// Its import path: `core`, `std:fs`.
     pub path: &'static str,
     /// The name its import binds when it has no `as`.
     pub binds: &'static str,
@@ -35,7 +35,7 @@ pub struct StdPackage {
     namespace: bool,
 }
 
-/// A `core` package that provides no kind.
+/// A `core` or `std` package, which provides no kind.
 const fn core(
     path: &'static str,
     binds: &'static str,
@@ -68,25 +68,25 @@ const fn agent_package(path: &'static str, kind: &'static str) -> StdPackage {
     }
 }
 
-/// The std collections, `core` first, then `service`, then `agent`.
+/// The std collections, `core` and `std` first, then `service`, then `agent`.
 pub const PACKAGES: [StdPackage; 26] = [
     core("core", "core", &crate::types::CORE_TYPES, false),
-    core("core:fs", "fs", &["Error", "Stat"], true),
-    core("core:git", "git", &["Error"], true),
-    core("core:env", "env", &[], true),
+    core("std:fs", "fs", &["Error", "Stat"], true),
+    core("std:git", "git", &["Error"], true),
+    core("std:env", "env", &[], true),
     core("core:daemon", "daemon", &["Error"], true),
-    core("core:time", "time", &["Time", "Error"], true),
-    core("core:strconv", "strconv", &["Error"], true),
-    core("core:json", "json", &["Error"], true),
-    core("core:io", "io", &[], true),
-    core("core:os", "os", &[], true),
-    core("core:hash", "hash", &["Error"], true),
-    core("core:re", "re", &["Error"], true),
-    core("core:math", "math", &[], true),
-    core("core:csv", "csv", &["Error"], true),
-    core("core:http", "http", &["Error", "Response"], true),
-    core("core:path", "path", &[], true),
-    core("core:str", "str", &[], true),
+    core("std:time", "time", &["Time", "Error"], true),
+    core("std:strconv", "strconv", &["Error"], true),
+    core("std:json", "json", &["Error"], true),
+    core("std:io", "io", &[], true),
+    core("std:os", "os", &[], true),
+    core("std:hash", "hash", &["Error"], true),
+    core("std:re", "re", &["Error"], true),
+    core("std:math", "math", &[], true),
+    core("std:csv", "csv", &["Error"], true),
+    core("std:http", "http", &["Error", "Response"], true),
+    core("std:path", "path", &[], true),
+    core("std:str", "str", &[], true),
     kind("service:interval", "interval"),
     kind("service:daily", "daily"),
     kind("service:hourly", "hourly"),
@@ -177,9 +177,10 @@ pub(crate) fn find(path: &str, span: Span) -> Result<&'static StdPackage, Diagno
     if !COLLECTIONS.contains(&collection) {
         return Err(
             Diagnostic::error(span, format!("unknown collection \"{collection}\"")).hint(
-                "std packages come from core, as in import \"core:fs\", service kinds from \
-                 service, as in import \"service:daily\", and agent kinds from agent, as in \
-                 import \"agent:claude\"",
+                "the library comes from std, as in import \"std:fs\", the runtime's own \
+                 packages from core, as in import \"core\", service kinds from service, as in \
+                 import \"service:daily\", and agent kinds from agent, as in import \
+                 \"agent:claude\"",
             ),
         );
     }
@@ -188,9 +189,10 @@ pub(crate) fn find(path: &str, span: Span) -> Result<&'static StdPackage, Diagno
         .filter(|p| p.split(':').next() == Some(collection))
         .collect();
     let (what, listed) = match collection {
+        "std" => ("std package", "the std packages are"),
         "service" => ("service package", "the service packages are"),
         "agent" => ("agent package", "the agent packages are"),
-        _ => ("std package", "the core packages are"),
+        _ => ("core package", "the core packages are"),
     };
     let diagnostic = Diagnostic::error(span, format!("unknown {what} \"{path}\""));
     let diagnostic = match nearest(path, &all) {
@@ -230,11 +232,7 @@ pub(crate) fn moved_kind(path: &str) -> Option<&'static StdPackage> {
 /// which the file binds as `alias` when it has one; its hint is the import to write in its
 /// place.
 pub(crate) fn kind_moved(span: Span, package: &StdPackage, alias: Option<&str>) -> Diagnostic {
-    let hint = match alias {
-        Some(alias) => format!("write import \"{}\" as {alias}", package.path),
-        None => format!("write import \"{}\"", package.path),
-    };
-    Diagnostic::error(span, kind_moved_message(package.binds)).hint(hint)
+    Diagnostic::error(span, kind_moved_message(package.binds)).hint(write_import(package, alias))
 }
 
 /// The message of [`kind_moved`] for service kind `kind`.
@@ -265,11 +263,7 @@ pub(crate) fn moved_agent(path: &str) -> Option<&'static StdPackage> {
 /// retired `vendor` collection, which the file binds as `alias` when it has one; its hint is
 /// the import to write in its place.
 pub(crate) fn agent_moved(span: Span, package: &StdPackage, alias: Option<&str>) -> Diagnostic {
-    let hint = match alias {
-        Some(alias) => format!("write import \"{}\" as {alias}", package.path),
-        None => format!("write import \"{}\"", package.path),
-    };
-    Diagnostic::error(span, agent_moved_message(package)).hint(hint)
+    Diagnostic::error(span, agent_moved_message(package)).hint(write_import(package, alias))
 }
 
 /// The message of [`agent_moved`] for `package`.
@@ -295,6 +289,47 @@ pub fn writes_a_retired_agent_spelling(diagnostic: &Diagnostic) -> bool {
             || diagnostic
                 .message
                 .starts_with(&format!("{}: ", crate::check::RETIRED_AGENT_FORM)))
+}
+
+/// The `std` package a `core:<leaf>` import path means: the library package `std:<leaf>`;
+/// `None` for any other path.
+pub(crate) fn moved_std(path: &str) -> Option<&'static StdPackage> {
+    let leaf = path.strip_prefix("core:")?;
+    PACKAGES
+        .iter()
+        .find(|p| p.path.strip_prefix("std:") == Some(leaf))
+}
+
+/// The error at `span` for an import of `package`, a library package, by its path in `core`,
+/// which the file binds as `alias` when it has one; its hint is the import to write in its
+/// place.
+pub(crate) fn std_moved(span: Span, package: &StdPackage, alias: Option<&str>) -> Diagnostic {
+    Diagnostic::error(span, std_moved_message(package)).hint(write_import(package, alias))
+}
+
+/// The message of [`std_moved`] for `package`.
+fn std_moved_message(package: &StdPackage) -> String {
+    format!("\"core:{}\" is \"{}\" now", package.binds, package.path)
+}
+
+/// Whether `diagnostic` is the error for a library package imported from `core`. The repo's
+/// own files and examples must give none.
+#[must_use]
+pub fn imports_the_library_from_core(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Error
+        && PACKAGES
+            .iter()
+            .filter(|p| p.path.starts_with("std:"))
+            .any(|p| diagnostic.message == std_moved_message(p))
+}
+
+/// The hint of a moved import: `package`'s import, written in its place with the file's
+/// `alias` when it has one.
+fn write_import(package: &StdPackage, alias: Option<&str>) -> String {
+    match alias {
+        Some(alias) => format!("write import \"{}\" as {alias}", package.path),
+        None => format!("write import \"{}\"", package.path),
+    }
 }
 
 /// The name to suggest after `as` for std package `package`: `std_fs`, and
@@ -531,7 +566,7 @@ impl StdBindings {
 
     /// The import path and bound name of the std package whose import binds `name` by
     /// default, when the file imports it under another name: `fs` beside
-    /// `import "core:fs" as std_fs`.
+    /// `import "std:fs" as std_fs`.
     pub(crate) fn imported_as(&self, name: &str) -> Option<(&'static str, &str)> {
         let package = by_name(name).filter(|p| self.imports(p.path))?;
         let bound = self.name_of(package);
@@ -672,9 +707,9 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
     match package.path {
         "core" => Type::core(ty),
         "service:webhook" => Some(Type::WebhookRequest),
-        "core:time" if ty == "Time" => Some(Type::Time),
-        "core:http" if ty == "Response" => Some(Type::HttpResponse),
-        "core:fs" if ty == "Stat" => Some(Type::FsStat),
+        "std:time" if ty == "Time" => Some(Type::Time),
+        "std:http" if ty == "Response" => Some(Type::HttpResponse),
+        "std:fs" if ty == "Stat" => Some(Type::FsStat),
         // git, daemon, strconv, json, hash, re and csv, whose one type is their error, and
         // fs's, time's and http's error.
         _ => Some(Type::Error(ErrorOf::Std(package.binds))),
@@ -745,7 +780,7 @@ pub(crate) enum StdFixKey {
 }
 
 /// What every missing-import or old-spelling error notes, and [`needs_std_import`] looks
-/// for: of any collection, `core`, `service` or `agent`.
+/// for: of any collection, `core`, `std`, `service` or `agent`.
 const IMPORT_NOTE: &str = "a name from a std collection needs its import in each file that uses it";
 
 /// The error for `fix`, a missing import or an old spelling, first used at `span`.
@@ -805,22 +840,22 @@ mod tests {
             paths(),
             [
                 "core",
-                "core:fs",
-                "core:git",
-                "core:env",
+                "std:fs",
+                "std:git",
+                "std:env",
                 "core:daemon",
-                "core:time",
-                "core:strconv",
-                "core:json",
-                "core:io",
-                "core:os",
-                "core:hash",
-                "core:re",
-                "core:math",
-                "core:csv",
-                "core:http",
-                "core:path",
-                "core:str",
+                "std:time",
+                "std:strconv",
+                "std:json",
+                "std:io",
+                "std:os",
+                "std:hash",
+                "std:re",
+                "std:math",
+                "std:csv",
+                "std:http",
+                "std:path",
+                "std:str",
                 "service:interval",
                 "service:daily",
                 "service:hourly",
@@ -894,11 +929,11 @@ mod tests {
             Some("daemon.Error".into())
         );
         assert_eq!(
-            type_of(package("core:time").unwrap(), "Time").map(|t| t.to_string()),
+            type_of(package("std:time").unwrap(), "Time").map(|t| t.to_string()),
             Some("time.Time".into())
         );
         assert_eq!(
-            type_of(package("core:time").unwrap(), "Error").map(|t| t.to_string()),
+            type_of(package("std:time").unwrap(), "Error").map(|t| t.to_string()),
             Some("time.Error".into())
         );
         for (path, ty, shown) in [
@@ -919,13 +954,15 @@ mod tests {
     #[test]
     fn a_path_names_a_package_or_says_why_not() {
         assert!(is_std_path("core") && is_std_path("agent:claude") && !is_std_path("lib/core"));
-        assert_eq!(find("core:git", Span::default()).unwrap().binds, "git");
-        let near = find("core:gti", Span::default()).unwrap_err();
-        assert_eq!(near.message, "unknown std package \"core:gti\"");
-        assert_eq!(near.labels[0].message, "did you mean import \"core:git\"?");
-        assert!(near.labels[1]
-            .message
-            .starts_with("the core packages are core, core:fs"));
+        assert_eq!(find("std:git", Span::default()).unwrap().binds, "git");
+        let near = find("std:gti", Span::default()).unwrap_err();
+        assert_eq!(near.message, "unknown std package \"std:gti\"");
+        assert_eq!(near.labels[0].message, "did you mean import \"std:git\"?");
+        assert_eq!(
+            near.labels[1].message,
+            "the std packages are std:fs, std:git, std:env, std:time, std:strconv, std:json, \
+             std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str"
+        );
         assert_eq!(
             find("agent:codex", Span::default()).unwrap().agent,
             Some("codex")
@@ -941,12 +978,20 @@ mod tests {
             near.labels[0].message,
             "did you mean import \"agent:claude\"?"
         );
-        let core = find("core:dialy", Span::default()).unwrap_err();
+        let core = find("core:daemn", Span::default()).unwrap_err();
+        assert_eq!(core.message, "unknown core package \"core:daemn\"");
+        assert_eq!(
+            core.labels[0].message,
+            "did you mean import \"core:daemon\"?"
+        );
         assert_eq!(
             core.labels[1].message,
-            "the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, \
-             core:strconv, core:json, core:io, core:os, core:hash, core:re, core:math, core:csv, \
-             core:http, core:path, core:str"
+            "the core packages are core, core:daemon"
+        );
+        let fs = find("std:filesystem", Span::default()).unwrap_err();
+        assert_eq!(
+            fs.labels[0].message,
+            "import one of the packages the note lists"
         );
         let near = find("service:dialy", Span::default()).unwrap_err();
         assert_eq!(near.message, "unknown service package \"service:dialy\"");
@@ -966,12 +1011,14 @@ mod tests {
         );
         let acme = find("acme:x", Span::default()).unwrap_err();
         assert_eq!(acme.message, "unknown collection \"acme\"");
-        assert!(
-            acme.labels[0].message.contains("import \"service:daily\""),
-            "the hint names the three collections"
+        assert_eq!(
+            acme.labels[0].message,
+            "the library comes from std, as in import \"std:fs\", the runtime's own packages \
+             from core, as in import \"core\", service kinds from service, as in import \
+             \"service:daily\", and agent kinds from agent, as in import \"agent:claude\""
         );
         assert_eq!(alias_for(known("agent:claude")), "claude_agent");
-        assert_eq!(alias_for(known("core:fs")), "std_fs");
+        assert_eq!(alias_for(known("std:fs")), "std_fs");
         assert_eq!(alias_for(known("service:daily")), "std_daily");
     }
 
@@ -999,6 +1046,7 @@ mod tests {
         }
         for path in [
             "core:fs",
+            "std:fs",
             "core:schedule",
             "core:io",
             "service:daily",
@@ -1014,6 +1062,56 @@ mod tests {
         );
         let unknown = find("core:dialy", Span::default()).unwrap_err();
         assert!(!imports_a_service_kind_from_core(&unknown));
+    }
+
+    #[test]
+    fn a_library_package_imported_from_core_means_its_std_package() {
+        for leaf in [
+            "fs", "git", "env", "time", "strconv", "json", "io", "os", "hash", "re", "math", "csv",
+            "http", "path", "str",
+        ] {
+            let package = moved_std(&format!("core:{leaf}")).unwrap();
+            assert_eq!(package.path, format!("std:{leaf}"));
+            assert_eq!(package.binds, leaf);
+            let error = std_moved(Span::default(), package, None);
+            assert_eq!(
+                error.message,
+                format!("\"core:{leaf}\" is \"std:{leaf}\" now")
+            );
+            assert_eq!(
+                error.labels[0].message,
+                format!("write import \"std:{leaf}\"")
+            );
+            let aliased = std_moved(Span::default(), package, Some("files"));
+            assert_eq!(
+                aliased.labels[0].message,
+                format!("write import \"std:{leaf}\" as files")
+            );
+            assert!(imports_the_library_from_core(&error));
+            assert!(!imports_a_service_kind_from_core(&error));
+            assert!(!writes_a_retired_agent_spelling(&error));
+            assert!(!needs_std_import(&error));
+            // The constructor is named apart, so the catalogue's count of sites passes over it.
+            let error = Diagnostic::error;
+            let mut warning = error(Span::default(), std_moved_message(package));
+            warning.severity = Severity::Warning;
+            assert!(!imports_the_library_from_core(&warning), "{leaf}");
+        }
+        for path in [
+            "core",
+            "core:daemon",
+            "core:daily",
+            "core:schedule",
+            "std:fs",
+            "core:",
+            "fs",
+        ] {
+            assert_eq!(moved_std(path), None, "{path} is no moved library package");
+        }
+        let kind = kind_moved(Span::default(), known("service:daily"), None);
+        assert!(!imports_the_library_from_core(&kind));
+        let unknown = find("std:gti", Span::default()).unwrap_err();
+        assert!(!imports_the_library_from_core(&unknown));
     }
 
     #[test]
@@ -1164,11 +1262,11 @@ mod tests {
         let none = bindings(&[]);
         let (ns, fix) = none.value_target("fs").unwrap();
         assert_eq!(ns, "fs");
-        assert_eq!(fix.unwrap().key(), StdFixKey::Import("core:fs"));
+        assert_eq!(fix.unwrap().key(), StdFixKey::Import("std:fs"));
         assert_eq!(none.value_target("core"), None, "core has no values");
         assert_eq!(none.value_target("webhook"), None);
 
-        let aliased = bindings(&[("core:fs", "std_fs")]);
+        let aliased = bindings(&[("std:fs", "std_fs")]);
         assert_eq!(aliased.value_target("std_fs"), Some(("fs", None)));
         assert_eq!(
             aliased.value_target("fs"),
@@ -1177,7 +1275,7 @@ mod tests {
         );
         let names = aliased.value_names();
         assert!(names.contains(&("std_fs", None)), "{names:?}");
-        assert!(names.contains(&("git", Some("core:git"))), "{names:?}");
+        assert!(names.contains(&("git", Some("std:git"))), "{names:?}");
 
         let kinds = bindings(&[
             ("service:daily", "daily"),

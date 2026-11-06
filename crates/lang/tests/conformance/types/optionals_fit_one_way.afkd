@@ -2,7 +2,7 @@
 // spec: 5.7
 // A `T` fits a `T?` (`branch: s`); a `T?` fits no `T`, as a field, a list item, an
 // argument and a return. A `map[string?]`'s read is a `string?`, never `string??`.
-import "core:fs"
+import "std:fs"
 Repo :: struct { path: string, branch: string? }
 
 names :: proc(xs: list[string]) {

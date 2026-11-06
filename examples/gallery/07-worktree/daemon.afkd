@@ -12,8 +12,8 @@
 
 import "agent:claude"
 import "core"
-import "core:git"
 import "service:interval"
+import "std:git"
 
 // The agent the service below calls. Minimal, so this file validates on its own.
 fixer :: claude.agent(timeout=30m, model="sonnet", permission_mode=.accept_edits)

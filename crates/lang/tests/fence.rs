@@ -49,13 +49,13 @@ fn rendered(found: &[Found]) -> String {
 }
 
 /// The std imports a partial block's frame opens with when the block clashes with none.
-const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:git\"\n\
-                             import \"core:env\"\nimport \"core:daemon\"\n\
-                             import \"core:time\"\nimport \"core:strconv\"\n\
-                             import \"core:json\"\nimport \"core:io\"\nimport \"core:os\"\n\
-                             import \"core:hash\"\n\
-                             import \"core:re\"\nimport \"core:math\"\nimport \"core:csv\"\n\
-                             import \"core:http\"\nimport \"core:path\"\nimport \"core:str\"\n\
+const FRAME_IMPORTS: &str = "import \"core\"\nimport \"std:fs\"\nimport \"std:git\"\n\
+                             import \"std:env\"\nimport \"core:daemon\"\n\
+                             import \"std:time\"\nimport \"std:strconv\"\n\
+                             import \"std:json\"\nimport \"std:io\"\nimport \"std:os\"\n\
+                             import \"std:hash\"\n\
+                             import \"std:re\"\nimport \"std:math\"\nimport \"std:csv\"\n\
+                             import \"std:http\"\nimport \"std:path\"\nimport \"std:str\"\n\
                              import \"service:interval\"\nimport \"service:daily\"\n\
                              import \"service:hourly\"\nimport \"service:monthly\"\n\
                              import \"service:manual\"\nimport \"service:fswatch\"\n\
@@ -248,11 +248,11 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
         assert!(imports.contains(kept), "{kept} in {imports}");
     }
     for dropped in [
-        "core:git",
-        "core:env",
-        "core:fs\"",
+        "std:git",
+        "std:env",
+        "std:fs\"",
         "service:webhook",
-        "core:time",
+        "std:time",
         "service:hourly",
         "agent:codex",
     ] {
@@ -411,7 +411,7 @@ fn every_finding_of_one_file_shares_its_one_source() {
 #[test]
 fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
     // Unset, `HOME` falls back to a relative path, which `work_dir` refuses.
-    let home = "import \"core\"\nimport \"core:env\"\nimport \"service:manual\"\n\n\
+    let home = "import \"core\"\nimport \"std:env\"\nimport \"service:manual\"\n\n\
                 HOME :: env.get(\"HOME\") ?? \".\"\n\n\
                 work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run proc(run: core.Run) { }\n}\n";
     let found = block(Shape::Complete, home);

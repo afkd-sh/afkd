@@ -3,7 +3,7 @@
 // An `re` call returns one result: where its value is expected it is a mismatch, it does not
 // destructure into a value and an error, it does not interpolate, and `== nil` cannot compare
 // it; `??` reads its value.
-import "core:re"
+import "std:re"
 
 first :: proc(text: string) -> string {
   m: bool = re.match("^fix", text) // error: expected bool, found result[bool, re.Error] // note: local m is declared here (daemon.afkd:9)

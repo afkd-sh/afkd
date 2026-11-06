@@ -2,7 +2,7 @@
 // spec: 14.16, 5.4
 // A `csv.Error`'s `line` and `column` are ints and its `message` a string; it has no other
 // field.
-import "core:csv"
+import "std:csv"
 
 where :: proc(text: string) -> string {
   match csv.decode_rows(text) {

@@ -1,4 +1,4 @@
-import "core:time" as clock
+import "std:time" as clock
 
 backoff :: proc(tries: int) {
   for i in 0..<tries {

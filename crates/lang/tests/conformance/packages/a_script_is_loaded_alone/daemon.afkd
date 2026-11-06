@@ -5,7 +5,7 @@
 // `main` and a service, nor a stray `plugins/@x/y.afkd` for a plugin that is not
 // installed, nor the `shared/` package, touches it. It imports std packages, a vendor
 // kind and an installed plugin as usual.
-import "core:git"
+import "std:git"
 import "agent:claude"
 import "@test/kanban"
 

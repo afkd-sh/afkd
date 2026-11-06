@@ -7,12 +7,12 @@
 // and keymap) live in `top.afkd`, which the daemon never reads.
 
 import "core"
-import "core:fs"
-import "core:git"
 import "service:daily"
 import "service:fswatch"
 import "service:hourly"
 import "service:interval"
+import "std:fs"
+import "std:git"
 import "agents"
 
 // ---- The daemon itself --------------------------------------------------------

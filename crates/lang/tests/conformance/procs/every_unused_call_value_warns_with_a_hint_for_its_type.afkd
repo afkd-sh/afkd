@@ -5,7 +5,7 @@
 // checked through its `.error`, an error against `nil`, a result matched, several values are
 // destructured, anything else is used. A call of no value, of an unknown one, and a withable (the
 // scope error's) do not warn; an expression that is not a call is an error.
-import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:time"; import "agent:claude"
+import "core"; import "core:daemon"; import "std:fs"; import "std:git"; import "std:time"; import "agent:claude"
 import "@test/kanban"
 
 critic :: claude.agent(model="opus")

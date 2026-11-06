@@ -1,4 +1,4 @@
-import "core:fs"; import "core:git"
+import "std:fs"; import "std:git"
 
 calls :: proc() {
   ok := false

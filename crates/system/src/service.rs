@@ -1573,9 +1573,9 @@ mod tests {
     fn v2_site(body: &str) -> String {
         let mut imports = vec!["core", "service:manual"];
         for (path, uses) in [
-            ("core:env", ["env."].as_slice()),
-            ("core:fs", &["fs."]),
-            ("core:git", &["git."]),
+            ("std:env", ["env."].as_slice()),
+            ("std:fs", &["fs."]),
+            ("std:git", &["git."]),
         ] {
             if uses.iter().any(|u| body.contains(u)) {
                 imports.push(path);

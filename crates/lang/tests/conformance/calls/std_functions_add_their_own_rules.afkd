@@ -1,6 +1,6 @@
 // case: fail
 // spec: 6.6, 19.6
-import "core"; import "core:daemon"; import "core:fs"; import "service:manual"
+import "core"; import "core:daemon"; import "std:fs"; import "service:manual"
 import "@test/kanban"
 
 MAX  :: 40

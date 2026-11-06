@@ -1,0 +1,6 @@
+// case: fail
+// spec: 3.4, 3.5, 14.8
+// Where a file imports `std:time`, `time` is the std package's, as `fs` is beside
+// `std:fs`: a local named so is the shadowing error. Where it is not imported the
+// name is free (`std_names_are_free_names`).
+import "apps"

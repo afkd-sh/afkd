@@ -3,7 +3,7 @@
 // A key read off a local map is a `V?`: missing is `nil`, a literal key or a computed one,
 // and `nil` compares equal only to `nil`, deep inside a struct too. An unset variable
 // reads as `nil`.
-import "core"; import "service:manual"; import "core:env"
+import "core"; import "service:manual"; import "std:env"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

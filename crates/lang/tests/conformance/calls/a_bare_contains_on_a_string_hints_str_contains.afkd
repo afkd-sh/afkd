@@ -3,7 +3,7 @@
 // A bare `contains` is the prelude's, over a list: given a string, it keeps the prelude's
 // error and hints the `str` call. A list, of any item type, takes no such hint, nor does a
 // `string?`, whose nil hint is the fix, nor `reverse`, which `str` has no twin of.
-import "core:str"
+import "std:str"
 
 go :: proc(name: string, maybe: string?, xs: list[string]) {
   a := contains("rapport — 日本", "日本") // error: expected a list, found string // hint: did you mean "str.contains()"?

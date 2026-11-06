@@ -2,7 +2,7 @@
 // spec: 14.10, 5.4
 // Each getter returns a result holding its value, a `T?` for the single ones and a list for
 // the list ones, or a `json.Error` read as every package error is: `message` and `path`.
-import "core:json"
+import "std:json"
 
 ROW :: "{ \"KIA|Ceed\": { \"名前\": \"Ceed — 日本 ✓\" }, \"seats\": 5 }"
 

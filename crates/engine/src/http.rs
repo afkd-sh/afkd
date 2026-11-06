@@ -1,4 +1,4 @@
-//! The http seam: [`HttpClient`], which sends the requests `core:http` makes (lang-v2
+//! The http seam: [`HttpClient`], which sends the requests `std:http` makes (lang-v2
 //! §14.17). Satisfied in `afkd-system` and faked in tests, so the engine never opens a
 //! socket itself. A request is afkd's own, sent from the daemon rather than from a confined
 //! child, so the client is handed the run's [`SandboxStack`] and applies its network rule
@@ -86,7 +86,7 @@ pub enum HttpError {
     Failed(String),
 }
 
-/// Sends the requests `core:http` makes (§14.17): satisfied in `afkd-system`, faked in tests.
+/// Sends the requests `std:http` makes (§14.17): satisfied in `afkd-system`, faked in tests.
 pub trait HttpClient {
     /// Sends `request` from a run confined by `sandbox`, outermost attachment first, and
     /// returns the response, whatever its status.

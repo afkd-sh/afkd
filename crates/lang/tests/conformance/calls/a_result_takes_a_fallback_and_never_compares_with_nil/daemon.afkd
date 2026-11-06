@@ -3,8 +3,8 @@
 // `??` reads a result's `Ok` value, and its right side on an `Err`, on `fs.read_file` and the
 // parses alike, and through an alias; a fallback of the wrong type is its own error. A result
 // is never nil, so `== nil` and `!= nil` cannot compare it.
-import "core:fs"
-import "core:strconv"
+import "std:fs"
+import "std:strconv"
 
 spell :: proc(s: string, p: string) -> int {
   a := strconv.parse_int(s) ?? 0

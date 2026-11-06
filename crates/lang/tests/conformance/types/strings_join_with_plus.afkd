@@ -2,7 +2,7 @@
 // spec: 5.1, 6.2, 7.3
 // `+` joins two strings and `+=` appends to any string place (§6.2, §7.3); `+`
 // binds tighter than `==`, and `+=` keeps a narrowed local a `string`.
-import "core:env"
+import "std:env"
 
 BASE :: "/srv/日本"
 URL  :: BASE + "/api"

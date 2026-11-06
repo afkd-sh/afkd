@@ -769,7 +769,7 @@ executable, and the operator's config is an ordinary service that imports it:
 <!-- example: trigger-config -->
 ```conf
 import "core"
-import "core:env"
+import "std:env"
 import "@local/inbox"
 
 HOME :: env.get("HOME") ?? "/root"
@@ -956,8 +956,8 @@ the reply's `value` and the `words` your manifest declares:
 <!-- example: worker-config -->
 ```conf
 import "core"
-import "core:env"
 import "service:interval"
+import "std:env"
 import "@local/echoer"
 
 reviewer :: echoer.agent(model="fast")
@@ -1099,8 +1099,8 @@ its slots, `on_run` included — here a nightly digest with no item to act on:
 <!-- example: command-config -->
 ```conf
 import "core"
-import "core:env"
 import "service:interval"
+import "std:env"
 import "@local/inbox"
 
 QUEUE :: "#{env.get("HOME") ?? "/root"}/inbox/queue"

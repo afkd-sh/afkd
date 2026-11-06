@@ -2,7 +2,7 @@
 // spec: 14.10, 3.4
 // Under `as`, json.encode is called by the file's own name for its package, which leads its
 // error, and a struct of another package is written as any struct is.
-import "core"; import "service:manual"; import "core:json" as j
+import "core"; import "service:manual"; import "std:json" as j
 import "shared"
 
 stars :: service(manual) {

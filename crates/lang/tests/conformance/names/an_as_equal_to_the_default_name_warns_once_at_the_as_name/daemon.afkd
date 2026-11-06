@@ -4,7 +4,7 @@
 // `as` name, and the import binds as it would without it.
 import "shared" as shared // warning: "as shared" renames nothing: the import binds shared without it // hint: drop `as shared`
 import "@test/kanban" as kanban // warning: "as kanban" renames nothing: the import binds kanban without it // hint: drop `as kanban`
-import "core:fs" as fs // warning: "as fs" renames nothing: the import binds fs without it // hint: drop `as fs`
+import "std:fs" as fs // warning: "as fs" renames nothing: the import binds fs without it // hint: drop `as fs`
 
 LIMIT :: shared.QUOTA
 

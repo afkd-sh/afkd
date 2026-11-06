@@ -15,9 +15,9 @@
 // a release with no channel set.
 
 import "core"
-import "core:env"
-import "core:fs"
 import "service:interval"
+import "std:env"
+import "std:fs"
 
 gated_release :: service(interval) {
   every 1h

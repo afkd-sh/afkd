@@ -3,7 +3,7 @@
 // `git.is_merged` returns one result (§14.5): where the answer is expected it is a mismatch,
 // it does not destructure into the answer and an error, `== nil` cannot compare it, and one
 // never used is a warning; `??` reads the answer.
-import "core:git"
+import "std:git"
 
 landed :: proc(branch: string) -> bool {
   if !git.is_merged("HEAD", into="origin/master") { fail("the push did not land") } // error: a condition is a bool, found result[bool, git.Error] // hint: read it with match, or give a fallback: git.is_merged("HEAD", into="origin/master") ?? …

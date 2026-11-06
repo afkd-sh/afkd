@@ -4,7 +4,7 @@ nightly :: service(daily) { // error: service kind daily is not imported in this
   at [ "02:00" ]
 
   on_run proc(run: core.Run) { // error: core is not imported in this file // hint: add import "core" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-    notes := fs.read_file("#{run.scratch_dir}/notes.md") ?? "" // error: fs is not imported in this file // hint: add import "core:fs" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    notes := fs.read_file("#{run.scratch_dir}/notes.md") ?? "" // error: fs is not imported in this file // hint: add import "std:fs" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     $ echo #{notes}
   }
 }

@@ -32,7 +32,7 @@ fn constants_evaluate() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"import "core:env"
+            r##"import "std:env"
 import "shared"
 import "@test/notes"
 
@@ -148,7 +148,7 @@ fn strings_join_in_a_constant() {
     // `+` on two strings folds at load like any other constant operator (§6.2).
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core:env"
+        r#"import "std:env"
 
 BASE  :: "/srv/日本"
 URL   :: BASE + "/api"
@@ -203,7 +203,7 @@ fn env_get_reads_set_empty_and_unset_in_a_constant() {
     // computed.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core:env"
+        r##"import "std:env"
 
 PREFIX :: "AFKD_"
 SET    :: env.get("AFKD_A")
@@ -301,7 +301,7 @@ fn env_empty_is_the_empty_string() {
     // Only an unset variable is absent: an empty one is a value, so `??` keeps it.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core:env"
+        r#"import "std:env"
 
 EMPTY   :: env.get("EMPTY_VAR")
 FALLS   :: env.get("EMPTY_VAR") ?? "x"
@@ -435,7 +435,7 @@ fn an_optional_list_or_map_field_written_nil_is_nil_and_a_lone_value_is_still_a_
     // a `list[list[int]?]` may be `nil` alike.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core:env"
+        r#"import "std:env"
 
 TAGS  :: [ "日本 ✓", "b" ]
 SET   :: env.get("LANG_SET")

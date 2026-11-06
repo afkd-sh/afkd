@@ -2,7 +2,7 @@
 // spec: 4.1, 7.4, 8.1
 // An `if`, `match` or `with` value holds statements, so it is code: a constant and a
 // parameter's default, known at load, take none (§4.1, §8.1).
-import "core:fs"
+import "std:fs"
 
 Level :: enum { low, high }
 

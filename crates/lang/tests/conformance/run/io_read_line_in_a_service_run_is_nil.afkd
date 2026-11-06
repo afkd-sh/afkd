@@ -2,7 +2,7 @@
 // spec: 14.11
 // A service run has no user: `io.read_line` is `nil` at once, as at end of input, and the
 // run goes on.
-import "core"; import "service:manual"; import "core:io"
+import "core"; import "service:manual"; import "std:io"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

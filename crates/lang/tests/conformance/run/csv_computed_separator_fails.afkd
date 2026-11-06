@@ -2,7 +2,7 @@
 // spec: 14.16, 7.9
 // A separator made at run time is judged when the call runs, so one that is not one character
 // other than a quote or a line break fails the run at its statement; it is no load error.
-import "core"; import "service:manual"; import "core:csv"
+import "core"; import "service:manual"; import "std:csv"
 
 count :: proc(text: string, sep: string) -> int {
   len(csv.decode_rows(text, sep=sep) ?? [ ])

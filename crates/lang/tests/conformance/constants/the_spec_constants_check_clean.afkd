@@ -2,7 +2,7 @@
 // spec: 4, 4.1
 // The constants of §4.1, verbatim, and one used above its declaration: top-level
 // names are order-independent within a package.
-import "core:env"
+import "std:env"
 
 REPO       :: "/home/user/Projects/webshop"
 TRIES      :: 3

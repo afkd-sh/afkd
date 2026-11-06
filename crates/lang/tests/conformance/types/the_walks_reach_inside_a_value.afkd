@@ -3,7 +3,7 @@
 // The blocks of an `if`, `match` or `with` value are code like any other: a local
 // declared in one is named as one, an assignment in one inside a loop ends narrowing in
 // the whole loop, and a name declared in one is out of scope after it.
-import "core:env"; import "core:io"
+import "std:env"; import "std:io"
 
 again :: proc(n: int?, names: list[string]) -> int {
   if n == nil {

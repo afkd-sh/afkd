@@ -229,7 +229,7 @@ fn a_script_whose_main_takes_nothing_refuses_arguments() {
     let place = Place::new();
     let script = place.write(
         "hello.afkd",
-        "import \"core:io\"\n\nmain :: proc() {\n  io.println(\"hi ✓\")\n}\n",
+        "import \"std:io\"\n\nmain :: proc() {\n  io.println(\"hi ✓\")\n}\n",
     );
     let path = script.to_str().unwrap();
     let out = place.run(&[path]);
@@ -275,7 +275,7 @@ fn ctrl_c_stops_the_script_after_teardown() {
     git(&["commit", "-q", "--allow-empty", "-m", "init"]);
     let script = place.write(
         "wedge.afkd",
-        r#"import "core:git"
+        r#"import "std:git"
 
 main :: proc(args: list[string]) {
   with git.worktree("HEAD") {
@@ -385,7 +385,7 @@ fn a_broken_script_prints_what_validate_prints() {
         ),
         (
             "re.afkd",
-            "import \"core:re\"\n\nmain :: proc(args: list[string]) {\n  hit := re.match(\"(日本\", args[0]) ?? false\n  $ echo #{hit}\n}\n",
+            "import \"std:re\"\n\nmain :: proc(args: list[string]) {\n  hit := re.match(\"(日本\", args[0]) ?? false\n  $ echo #{hit}\n}\n",
             "invalid pattern \"(日本\" at character 1: unclosed group",
         ),
     ];
@@ -804,7 +804,7 @@ fn a_script_after_a_flag_is_refused_with_a_hint() {
 }
 
 /// The §14.11 example: ask for a branch, refuse none, fetch the one typed.
-const REVIEW: &str = r#"import "core:io"
+const REVIEW: &str = r#"import "std:io"
 
 main :: proc(args: list[string]) {
   name := io.read_line("branch to review: ") ?? ""
@@ -920,7 +920,7 @@ fn piped_lines_are_read_then_nil() {
     let place = Place::new();
     let script = place.write(
         "lines.afkd",
-        r#"import "core:io"
+        r#"import "std:io"
 
 main :: proc(args: list[string]) {
   for _ in 0..<10 {
@@ -948,7 +948,7 @@ main :: proc(args: list[string]) {
     // A read takes its line and no more: a command after it reads the rest of the pipe.
     let script = place.write(
         "then_cat.afkd",
-        "import \"core:io\"\n\nmain :: proc(args: list[string]) {\n  $ printf '[%s]\\n' #{io.read_line() ?? \"nil\"}\n  $ cat\n}\n",
+        "import \"std:io\"\n\nmain :: proc(args: list[string]) {\n  $ printf '[%s]\\n' #{io.read_line() ?? \"nil\"}\n  $ cat\n}\n",
     );
     let out = place.run_piped(&script, b"one\ntwo\nthree\n");
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
@@ -963,7 +963,7 @@ fn a_service_run_reads_nil_and_goes_on() {
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
     let asker = format!(
-        "import \"core\"; import \"core:io\"; import \"service:manual\"\n\nasker :: service(manual) {{\n  on_run proc(run: core.Run) {{\n    line := io.read_line(\"branch to review: \")\n    $ echo #{{line == nil}} #{{line ?? \"none\"}} > {answer}\n    $ touch {after}\n  }}\n}}\n",
+        "import \"core\"; import \"std:io\"; import \"service:manual\"\n\nasker :: service(manual) {{\n  on_run proc(run: core.Run) {{\n    line := io.read_line(\"branch to review: \")\n    $ echo #{{line == nil}} #{{line ?? \"none\"}} > {answer}\n    $ touch {after}\n  }}\n}}\n",
         answer = home.join("answer").display(),
         after = home.join("after").display(),
     );
@@ -1019,7 +1019,7 @@ fn ctrl_c_while_reading_stops_the_script() {
     let place = Place::new();
     let script = place.write(
         "wait.afkd",
-        "import \"core:io\"\n\nmain :: proc(args: list[string]) {\n  line := io.read_line(\"waiting: \")\n  $ echo never #{line ?? \"nil\"}\n}\n",
+        "import \"std:io\"\n\nmain :: proc(args: list[string]) {\n  line := io.read_line(\"waiting: \")\n  $ echo never #{line ?? \"nil\"}\n}\n",
     );
     let mut child = place
         .command(place.files.path(), &[script.to_str().unwrap()], &[])
@@ -1064,7 +1064,7 @@ fn ctrl_c_while_reading_stops_the_script() {
 }
 
 /// The §14.11 `io.println` example, verbatim.
-const PRINTS: &str = r#"import "core:io"
+const PRINTS: &str = r#"import "std:io"
 
 main :: proc(args: list[string]) {
   io.println("reviewing #{len(args)} branches")
@@ -1090,7 +1090,7 @@ fn the_io_print_example_writes_stdout_and_stderr() {
     // `$` line's output, and `println()` alone is an empty line.
     let script = place.write(
         "verbatim.afkd",
-        "import \"core:io\"\n\nmain :: proc(args: list[string]) {\n  io.println(\"$HOME `id` 'q' * ; ls\")\n  io.print(\"a: \")\n  $ echo b\n  io.println(\"c\\n日本 ✓\")\n  io.println()\n  io.print(\"\")\n}\n",
+        "import \"std:io\"\n\nmain :: proc(args: list[string]) {\n  io.println(\"$HOME `id` 'q' * ; ls\")\n  io.print(\"a: \")\n  $ echo b\n  io.println(\"c\\n日本 ✓\")\n  io.println()\n  io.print(\"\")\n}\n",
     );
     let out = place.run(&[script.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
@@ -1108,13 +1108,13 @@ fn re_matches_finds_and_replaces_in_a_script() {
     let place = Place::new();
     place.write(
         "log — 日本.txt",
-        "feat(lang): PROJ-41 core:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n",
+        "feat(lang): PROJ-41 std:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n",
     );
     let script = place.write(
         "subjects.afkd",
-        r##"import "core:fs"
-import "core:io"
-import "core:re"
+        r##"import "std:fs"
+import "std:io"
+import "std:re"
 
 main :: proc(args: list[string]) {
   log := fs.read_file("log — 日本.txt") ?? ""
@@ -1136,7 +1136,7 @@ main :: proc(args: list[string]) {
     assert_eq!(
         text(&out.stdout),
         "true 3 41 12\n\
-         [lang] feat: PROJ-41 core:re — 日本 ✓\n\
+         [lang] feat: PROJ-41 std:re — 日本 ✓\n\
          [app] fix: proj-7 and PROJ-12\n\
          Err: invalid pattern \"(日本\" at character 1: unclosed group\n\
          still running\n"
@@ -1151,9 +1151,9 @@ fn math_totals_and_rounds_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "ledger — 日本.afkd",
-        r#"import "core:io"
-import "core:math"
-import "core:strconv"
+        r#"import "std:io"
+import "std:math"
+import "std:strconv"
 
 main :: proc(args: list[string]) {
   oere: list[int] = []
@@ -1212,9 +1212,9 @@ fn http_calls_an_api_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "api — 日本.afkd",
-        r##"import "core:http"
-import "core:io"
-import "core:json"
+        r##"import "std:http"
+import "std:io"
+import "std:json"
 
 main :: proc(args: list[string]) {
   base := args[0]
@@ -1283,10 +1283,10 @@ fn csv_totals_a_price_list_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "priser — 日本.afkd",
-        r##"import "core:csv"
-import "core:fs"
-import "core:io"
-import "core:strconv"
+        r##"import "std:csv"
+import "std:fs"
+import "std:io"
+import "std:strconv"
 
 main :: proc(args: list[string]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
@@ -1362,9 +1362,9 @@ fn json_decode_reads_rows_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "rader — 日本.afkd",
-        r##"import "core:fs"
-import "core:io"
-import "core:json"
+        r##"import "std:fs"
+import "std:io"
+import "std:json"
 
 Level :: enum { low, high }
 
@@ -1429,9 +1429,9 @@ fn json_encode_writes_rows_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "skriv — 日本.afkd",
-        r##"import "core:fs"
-import "core:io"
-import "core:json"
+        r##"import "std:fs"
+import "std:io"
+import "std:json"
 
 Level :: enum { low, high }
 
@@ -1526,8 +1526,8 @@ fn git_calls_build_commit_and_push_through_a_script() {
 
     let clone = place.write(
         "clone — 日本.afkd",
-        r#"import "core:git"
-import "core:io"
+        r#"import "std:git"
+import "std:io"
 
 main :: proc(args: list[string]) {
   first := git.clone(args[0], "work — 日本")
@@ -1553,10 +1553,10 @@ main :: proc(args: list[string]) {
     git_in(&work, &["config", "user.email", "t@t.example"]);
     let build = place.write(
         "build — 日本.afkd",
-        r#"import "core:fs"
-import "core:git"
-import "core:io"
-import "core:re"
+        r#"import "std:fs"
+import "std:git"
+import "std:io"
+import "std:re"
 
 main :: proc(args: list[string]) {
   on := git.current_branch() ?? nil
@@ -1693,8 +1693,8 @@ fn git_rebase_leaves_a_rebase_already_in_progress_alone() {
 
     let fresh = place.write(
         "fresh — 日本.afkd",
-        r#"import "core:git"
-import "core:io"
+        r#"import "std:git"
+import "std:io"
 
 main :: proc(args: list[string]) {
   stopped := git.rebase("main")
@@ -1724,9 +1724,9 @@ main :: proc(args: list[string]) {
 
     let stop = place.write(
         "stop — 日本.afkd",
-        r#"import "core:fs"
-import "core:git"
-import "core:io"
+        r#"import "std:fs"
+import "std:git"
+import "std:io"
 
 main :: proc(args: list[string]) {
   stopped := sh([ "git", "rebase", args[0], "main" ])
@@ -1790,9 +1790,9 @@ fn os_reads_the_platform_the_host_and_the_path() {
     let extra = place.write_executable("more bin/extra-tool", "#!/bin/sh\n");
     let script = place.write(
         "host.afkd",
-        r#"import "core:env"
-import "core:io"
-import "core:os"
+        r#"import "std:env"
+import "std:io"
+import "std:os"
 
 main :: proc(args: list[string]) {
   io.println(os.platform())
@@ -1841,8 +1841,8 @@ fn path_joins_splits_and_anchors_at_the_scripts_directory() {
     let place = Place::new();
     let script = place.write(
         "paths.afkd",
-        r#"import "core:io"
-import "core:path"
+        r#"import "std:io"
+import "std:path"
 
 main :: proc(args: list[string]) {
   io.println(path.abs("notes/今日.md"))
@@ -1907,9 +1907,9 @@ fn str_tidies_a_file_s_lines_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "tidy.afkd",
-        r##"import "core:fs"
-import "core:io"
-import "core:str"
+        r##"import "std:fs"
+import "std:io"
+import "std:str"
 
 main :: proc(args: list[string]) {
   text := ""
@@ -1980,8 +1980,8 @@ fn hash_digests_text_and_files_off_the_disk() {
     }
     let script = place.write(
         "digests.afkd",
-        r##"import "core:hash"
-import "core:io"
+        r##"import "std:hash"
+import "std:io"
 
 main :: proc(args: list[string]) {
   io.println(hash.sha256("日本 ✓"))
@@ -2047,8 +2047,8 @@ fn time_formats_parses_and_adds_in_the_zone_the_daemon_runs_in() {
     let place = Place::new();
     let script = place.write(
         "stamp.afkd",
-        r##"import "core:io"
-import "core:time"
+        r##"import "std:io"
+import "std:time"
 
 main :: proc(args: list[string]) {
   now := time.now()
@@ -2100,7 +2100,7 @@ main :: proc(args: list[string]) {
     // A second past the calendar's range fails the run, naming the range.
     let script = place.write(
         "far.afkd",
-        "import \"core:time\"\n\nmain :: proc(args: list[string]) {\n  $ echo #{time.from_unix(999999999999999)}\n}\n",
+        "import \"std:time\"\n\nmain :: proc(args: list[string]) {\n  $ echo #{time.from_unix(999999999999999)}\n}\n",
     );
     let out = place.run_with_env(&[script.to_str().unwrap()], &pinned);
     assert_ne!(out.status.code(), Some(0), "stdout=\n{}", text(&out.stdout));
@@ -2123,7 +2123,7 @@ fn a_closed_stdout_ends_the_script_quietly() {
     let script = place.write(
         "flood.afkd",
         &format!(
-            "import \"core:io\"\n\nmain :: proc(args: list[string]) {{\n  for i in 0..<10000000 {{\n    io.println(\"line #{{i}} 日本 ✓\")\n  }}\n  $ touch {}\n}}\n",
+            "import \"std:io\"\n\nmain :: proc(args: list[string]) {{\n  for i in 0..<10000000 {{\n    io.println(\"line #{{i}} 日本 ✓\")\n  }}\n  $ touch {}\n}}\n",
             after.display()
         ),
     );
@@ -2149,7 +2149,7 @@ fn a_closed_stdout_ends_the_script_quietly() {
     let script = place.write(
         "warn.afkd",
         &format!(
-            "import \"core:io\"\n\nmain :: proc(args: list[string]) {{\n  _ = io.read_line()\n  io.eprintln(\"warned 日本 ✓\")\n  $ touch {}\n  io.println(\"still here\")\n}}\n",
+            "import \"std:io\"\n\nmain :: proc(args: list[string]) {{\n  _ = io.read_line()\n  io.eprintln(\"warned 日本 ✓\")\n  $ touch {}\n  io.println(\"still here\")\n}}\n",
             after.display()
         ),
     );
@@ -2176,7 +2176,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
     let speaker = format!(
-        "import \"core\"; import \"core:io\"; import \"service:manual\"\n\nspeaker :: service(manual) {{\n  keep_runs always\n  on_run proc(run: core.Run) {{\n    io.println(\"日本 ✓ $HOME `id`\")\n    $ echo between\n    io.print(\"名前: \")\n    io.eprintln(\"warned\")\n    $ touch {after}\n  }}\n}}\n",
+        "import \"core\"; import \"std:io\"; import \"service:manual\"\n\nspeaker :: service(manual) {{\n  keep_runs always\n  on_run proc(run: core.Run) {{\n    io.println(\"日本 ✓ $HOME `id`\")\n    $ echo between\n    io.print(\"名前: \")\n    io.eprintln(\"warned\")\n    $ touch {after}\n  }}\n}}\n",
         after = home.join("after").display(),
     );
     write_tree(home, "", &[("lunchbox", &speaker)]);
@@ -2310,7 +2310,7 @@ fn a_scripts_per_claim_agent_is_refused_before_it_runs() {
     let place = Place::new();
     let file = place.write(
         "kiwi.afkd",
-        "import \"agent:claude\"\nimport \"core:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_claim,\n)\n\nmain :: proc(args: list[string]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
+        "import \"agent:claude\"\nimport \"std:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_claim,\n)\n\nmain :: proc(args: list[string]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
     );
     let path = file.to_str().unwrap();
     for argv in [vec![path], vec!["validate", path]] {
@@ -2635,8 +2635,8 @@ fn two_scripts_take_an_fs_lock_one_after_the_other() {
     let place = Place::new();
     let script = place.write(
         "locked.afkd",
-        r##"import "core:fs"
-import "core:time"
+        r##"import "std:fs"
+import "std:time"
 
 main :: proc(args: list[string]) {
   who := args[0]

@@ -4,7 +4,7 @@
 // it is an error, whose hint writes the call when it is the whole value; a call that
 // returns nothing keeps its own.
 
-import "core:time"
+import "std:time"
 
 go :: proc(m: map[string], reason: string) {
   x := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
