@@ -100,8 +100,8 @@ fn the_complete_example_parses_clean() {
     assert_eq!(
         imports,
         [
+            ("afkd", ImportKind::Std, false),
             ("agent:claude", ImportKind::Std, false),
-            ("core", ImportKind::Std, false),
             ("std:env", ImportKind::Std, false),
             ("std:fs", ImportKind::Std, false),
             ("std:git", ImportKind::Std, false),
@@ -222,7 +222,7 @@ fn the_complete_example_parses_clean() {
     let run: Vec<_> = run.segments.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         (proc.params[0].name.name.as_str(), run),
-        ("run", vec!["core", "Run"])
+        ("run", vec!["afkd", "Run"])
     );
     let [ret] = proc.rets.as_slice() else {
         panic!("gate returns one value")
@@ -256,7 +256,7 @@ fn the_complete_example_reads_as_written() {
     // paths, early returns and the enum return type.
     assert_eq!(
         excerpt(SELFDEV, "gate"),
-        r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict
+        r##"gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> Verdict
   for _ in 0..<3
     match builder(prompt(build))
       Ok(_) =>
@@ -320,18 +320,18 @@ fn the_complete_example_reads_as_written() {
     moved := kanban.move_to(card, "In Progress", at=.top)
     if (moved != nil)
       fail("kanban.move_to: #{moved.message}")
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome)
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     moved := kanban.move_to(card, "Review", at=.top)
     if (moved != nil)
       fail("kanban.move_to: #{moved.message}")
     commented := kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
     if (commented != nil)
       fail("kanban.comment: #{commented.message}")
-  on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome)
+  on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     commented := kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
     if (commented != nil)
       fail("kanban.comment: #{commented.message}")
-  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome)
+  on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     moved := kanban.move_to(card, "Backlog", at=.bottom)
     if (moved != nil)
       fail("kanban.move_to: #{moved.message}")
@@ -341,7 +341,7 @@ fn the_complete_example_reads_as_written() {
 "#
     );
     assert!(
-        develop.ends_with("  on_run(run: core.Run, card: kanban.Card)\n    task(run)\n"),
+        develop.ends_with("  on_run(run: afkd.Run, card: kanban.Card)\n    task(run)\n"),
         "{develop}"
     );
 }
@@ -398,7 +398,7 @@ fn the_before_and_after_example_parses_clean() {
     assert!(matches!(&on_run.value, SettingValue::Slot(slot) if slot.params.len() == 1));
     assert_eq!(
         excerpt(BEFORE_AFTER, "task"),
-        r##"task :: proc(run: core.Run)
+        r##"task :: proc(run: afkd.Run)
   for _ in 0..<3
     match builder("Implement the next item in TODO.md.")
       Ok(_) =>
@@ -429,7 +429,7 @@ fn the_before_and_after_example_type_checks_clean() {
 fn the_complete_example_checks_clean_against_the_kanban_double() {
     // §24 as a tree, the tracker renamed `kanban`: every agent, sandbox, lane and
     // service setting, the plugin's main kind and hooks with their parameters, procs
-    // taking the run as `core.Run`, `session per_claim` on an agent only claiming
+    // taking the run as `afkd.Run`, `session per_claim` on an agent only claiming
     // services use, and the outcome in post-run hooks.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];

@@ -3,7 +3,7 @@
 // Constants infer their type; a local infers its or carries an annotation its value
 // fits; a parameter has a type, a default or both, an enum or optional one annotated;
 // a proc that returns declares it. Conditions are bools, written out.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 TRIES :: 3
 
@@ -34,7 +34,7 @@ pick :: proc(name: string, tries := TRIES, target: Target = .staging, hint: stri
 }
 
 pick_one :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     chosen := pick("Zoë", 2, .production, "ヒント")
     if sh("test -n '#{chosen}'").error == nil {
       $ echo #{chosen}

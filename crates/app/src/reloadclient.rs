@@ -51,7 +51,7 @@ pub fn run_reload(
 }
 
 /// Dials `target`, sends it one reload, and reads back its verdict and the daemon's warnings:
-/// the round trip `afkd reload` and a script's `daemon.reload()` share. `Err` is why the
+/// the round trip `afkd reload` and a script's `afkd.reload()` share. `Err` is why the
 /// command never reached the daemon.
 pub(crate) fn request_reload(target: &mut Target) -> Result<(Report, Vec<String>), String> {
     let Attached {

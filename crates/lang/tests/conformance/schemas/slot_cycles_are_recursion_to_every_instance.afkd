@@ -2,7 +2,7 @@
 // spec: 5.11, 8.2
 // Conservative: `production` writes no slot, but `deploy`'s call reaches every
 // instance's `on_done`, `staging`'s among them.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

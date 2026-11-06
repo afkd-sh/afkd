@@ -1,0 +1,17 @@
+// case: fail
+// spec: 3.4, 14
+// `afkd` is a namespace that declares types too: one of its types written as a value says
+// it is a type, a member it lacks is named as any namespace's is, and the namespace itself
+// is not a value.
+import "afkd"
+import "service:manual"
+
+DEFAULT_RUN :: afkd.Run // error: afkd.Run is a type, not a value // hint: write it where a type goes, as in p: afkd.Run
+
+upkeep :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    afkd.wait(1) // error: std namespace afkd has no member "wait"
+    all := afkd // error: std namespace afkd is not a value // hint: name one of its members, as in afkd.<name>
+    $ echo "夜の点検 #{run.id}"
+  }
+}

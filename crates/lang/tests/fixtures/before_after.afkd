@@ -1,5 +1,5 @@
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:interval"
 import "std:fs"
 
@@ -20,7 +20,7 @@ critic :: claude.agent(
   deny=[ "Edit", "Write", "Bash(git push *)" ],
 )
 
-task :: proc(run: core.Run) {
+task :: proc(run: afkd.Run) {
   for _ in 0..<3 {
     match builder("Implement the next item in TODO.md.") {
       Ok(_) => { }
@@ -44,5 +44,5 @@ roadmap :: service(interval) {
   work_dir REPO
   sandbox  repo_only
 
-  on_run proc(run: core.Run) { task(run) }
+  on_run proc(run: afkd.Run) { task(run) }
 }

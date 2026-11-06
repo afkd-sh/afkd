@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.4, 12.6
-import "core"; import "service:daily"; import "service:hourly"; import "agent:claude"
+import "afkd"; import "service:daily"; import "service:hourly"; import "agent:claude"
 import "@test/kanban"
 
 groomer :: claude.agent(
@@ -25,7 +25,7 @@ ask :: proc() {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     ask()
     shared_bot("summarise") // warning: the result[string, claude.Error] that shared_bot(…) returns is never used // hint: match it, as in match shared_bot(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = shared_bot(…)
     quiet("summarise") // warning: the result[string, claude.Error] that quiet(…) returns is never used // hint: match it, as in match quiet(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = quiet(…)
@@ -34,14 +34,14 @@ nightly :: service(daily) {
 
 chime :: service(hourly) {
   at [ ":15" ]
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     groomer("again") // warning: the result[string, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = groomer(…)
   }
 }
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     ask()
     odd("x") // warning: the result[string, claude.Error] that odd(…) returns is never used // hint: match it, as in match odd(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = odd(…)
   }

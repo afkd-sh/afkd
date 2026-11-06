@@ -30,7 +30,7 @@ const MODEL: &str = "claude-sonnet-5\n";
 /// sends it one prompt.
 fn config(work: &Path) -> String {
     format!(
-        r#"import "core"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "agent:claude"
 import "std:fs"; import "std:str"
 
 worker :: service(interval) {{
@@ -38,7 +38,7 @@ worker :: service(interval) {{
   work_dir  "{work}"
   keep_runs always
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f {DONE}").error == nil {{
       m := fs.read_file("model.txt") ?? fail("cannot read model.txt")
       writer := claude.agent(model=str.trim(m), timeout=5m)

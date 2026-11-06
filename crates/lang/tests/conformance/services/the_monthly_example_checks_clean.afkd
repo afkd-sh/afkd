@@ -1,14 +1,14 @@
 // case: check
 // spec: 13.4
 // §13.4's reconcile, and a monthly service on the ordinal-weekday tokens.
-import "core"; import "service:monthly"
+import "afkd"; import "service:monthly"
 
 reconcile :: service(monthly) {
   day      1, 15, last, last_weekday
   at       "18:00"
   timezone "UTC"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./reconcile.sh
   }
 }
@@ -18,7 +18,7 @@ review :: service(monthly) {
   at       "09:00", "16:00"
   catch_up true
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "月次 ✓"
   }
 }

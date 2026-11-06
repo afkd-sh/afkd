@@ -1,10 +1,10 @@
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 main :: proc(args: list[string]) {
 }
 
 hello :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo hi
   }
 }

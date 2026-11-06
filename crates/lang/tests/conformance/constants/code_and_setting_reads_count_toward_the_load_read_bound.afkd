@@ -6,7 +6,7 @@
 // The read in at_bound makes it exactly 400,000, which loads. The first read in over
 // is one more, one error at that read, and the reads after it, in over and in tick's
 // instances setting, fail without a message.
-import "core"
+import "afkd"
 import "service:interval"
 
 A1  :: [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
@@ -35,7 +35,7 @@ tick :: service(interval) {
   every     1h
   instances ONE
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo hi
   }
 }

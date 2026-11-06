@@ -1,4 +1,4 @@
-import "core"; import "service:daily"; import "agent:claude"
+import "afkd"; import "service:daily"; import "agent:claude"
 
 likes :: proc() {
   max_tries :: 3 // error: constant "max_tries" is not UPPER_SNAKE // hint: rename it to "MAX_TRIES"
@@ -7,7 +7,7 @@ likes :: proc() {
   B :: A
   CALLED :: len("x") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
   helper :: proc() {
-    s := self // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: core.Service, and the slot passes self
+    s := self // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
     helper() // error: recursive call: helper -> helper // hint: a proc cannot call itself, directly or through other procs
   }
   Repo :: struct { path: string, tries: int }
@@ -25,7 +25,7 @@ likes :: proc() {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     groomer :: claude.agent(
       session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (apps/likes.afkd:26), and service(daily) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
     )

@@ -2,7 +2,7 @@
 // spec: 9.3, 9.5
 // An agent or a session has only the fields its kind spends: no `cost` on a codex one, and no
 // `turns` on an agent of a plugin's worker kind. The hint names the fields the kind has.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/scribe"
 
@@ -11,7 +11,7 @@ rev :: codex.agent(model="gpt-5.1-codex")
 writer :: scribe.agent(model="scribe-2")
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // error-next: codex.Agent has no field "cost" // hint: its fields are turns and duration
     $ echo "#{rev.cost}"
     pair := codex.session(rev, key="pair — ペア")

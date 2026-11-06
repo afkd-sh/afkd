@@ -1354,19 +1354,19 @@ name = "lock"
             (
                 claiming(&slot("on_claim", "pre", &[card, run])),
                 "declares slot `on_claim` on kind `card` taking (card: kanban.Card, run: \
-                 core.Run); afkd passes a slot run before the run of a claiming kind (its \
+                 afkd.Run); afkd passes a slot run before the run of a claiming kind (its \
                  item's handle), and no run: none exists yet",
             ),
             (
                 claiming(&slot("on_claim", "pre", &[run, card])),
-                "declares slot `on_claim` on kind `card` taking (run: core.Run, card: \
+                "declares slot `on_claim` on kind `card` taking (run: afkd.Run, card: \
                  kanban.Card); afkd passes a slot run before the run of a claiming kind (its \
                  item's handle), and no run: none exists yet",
             ),
             (
                 claiming(&slot("on_claim", "pre", &[run, card, outcome])),
-                "declares slot `on_claim` on kind `card` taking (run: core.Run, card: \
-                 kanban.Card, outcome: core.Outcome); afkd passes a slot run before the run of \
+                "declares slot `on_claim` on kind `card` taking (run: afkd.Run, card: \
+                 kanban.Card, outcome: afkd.Outcome); afkd passes a slot run before the run of \
                  a claiming kind (its item's handle), and no run: none exists yet",
             ),
             (
@@ -1377,7 +1377,7 @@ name = "lock"
             ),
             (
                 unclaiming(&slot("on_check", "pre", &[run])),
-                "declares slot `on_check` on kind `check` taking (run: core.Run); afkd passes \
+                "declares slot `on_check` on kind `check` taking (run: afkd.Run); afkd passes \
                  no parameters to a slot run before the run of a kind that claims nothing: no \
                  run exists yet",
             ),
@@ -1389,14 +1389,14 @@ name = "lock"
             ),
             (
                 claiming(&slot("on_done", "post", &[run, card])),
-                "declares slot `on_done` on kind `card` taking (run: core.Run, card: \
+                "declares slot `on_done` on kind `card` taking (run: afkd.Run, card: \
                  kanban.Card); afkd passes a slot run after the run of a claiming kind \
-                 (core.Run, its item's handle, core.Outcome)",
+                 (afkd.Run, its item's handle, afkd.Outcome)",
             ),
             (
                 kind("check", "trigger", &slot("on_run", "", &[run, card])),
-                "declares slot `on_run` on kind `check` taking (run: core.Run, card: \
-                 kanban.Card); afkd passes `on_run` of a kind that claims nothing (core.Run)",
+                "declares slot `on_run` on kind `check` taking (run: afkd.Run, card: \
+                 kanban.Card); afkd passes `on_run` of a kind that claims nothing (afkd.Run)",
             ),
             (
                 kind(
@@ -1404,8 +1404,8 @@ name = "lock"
                     "trigger",
                     &format!("claims = true\n{}", slot("on_run", "", &[run])),
                 ),
-                "declares slot `on_run` on kind `card` taking (run: core.Run); afkd passes \
-                 `on_run` of a claiming kind (core.Run, its item's handle)",
+                "declares slot `on_run` on kind `card` taking (run: afkd.Run); afkd passes \
+                 `on_run` of a claiming kind (afkd.Run, its item's handle)",
             ),
             (
                 kind(
@@ -1414,7 +1414,7 @@ name = "lock"
                     &format!("claims = true\n{}", slot("on_run", "", &[])),
                 ),
                 "declares slot `on_run` on kind `card` taking no parameters; afkd passes \
-                 `on_run` of a claiming kind (core.Run, its item's handle)",
+                 `on_run` of a claiming kind (afkd.Run, its item's handle)",
             ),
             (
                 claiming(&slot(

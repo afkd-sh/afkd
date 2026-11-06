@@ -4,7 +4,7 @@
 // name is an argument error, a plugin kind's `effort` noted as claude's and codex's, and an
 // effort word the kind has not, the other kind's effort, a timeout of no time and a second
 // positional argument are each an error.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/scribe"
 
@@ -15,7 +15,7 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
 writer :: scribe.agent(model="scribe-2")
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = critic("p", modle="opus") // error: critic has no parameter "modle" // hint: did you mean "model"?
     _ = critic("p", tools=[ "Bash" ]) // error: critic has no parameter "tools" // hint: its parameters are prompt, timeout, model and effort
     chat := claude.session(critic)

@@ -2,11 +2,11 @@
 // spec: 14.10, 3.4
 // Under `as`, json.decode is called by the file's own name for its package, and its type
 // argument names a struct of another package as a parameter's type does.
-import "core"; import "service:manual"; import "std:json" as j
+import "afkd"; import "service:manual"; import "std:json" as j
 import "shared"
 
 stars :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     page := sh("printf '[]'")
     match j.decode(page.stdout, list[shared.Repo]) {
       Ok(repos) => {

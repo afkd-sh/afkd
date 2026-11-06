@@ -3,7 +3,7 @@
 // An agent's enum setting takes its member with a dot, which no std package of that name
 // shadows: `permission_mode=.manual` beside `import "service:manual"` is the member. A bare
 // `manual` is the std package, which is no value, wherever it stands.
-import "core"
+import "afkd"
 import "service:manual"
 import "agent:claude"
 
@@ -18,7 +18,7 @@ confused :: claude.agent(
 )
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := careful("デプロイを確認 — check the deploy ✓")
     s := confused("again")
     $ echo #{r ?? ""} #{s ?? ""}

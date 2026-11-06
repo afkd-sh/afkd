@@ -2,10 +2,10 @@
 // spec: 14.10
 // A text of exactly 16 MiB, 16 777 216 bytes, is within the limit: `1` and the spaces
 // after it parse.
-import "core"; import "service:manual"; import "std:json"
+import "afkd"; import "service:manual"; import "std:json"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     text := "1"
     pad := " "
     for _ in 0..<24 {

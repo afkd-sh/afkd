@@ -1,11 +1,11 @@
 // case: fail
 // spec: 7.10
-import "core"
+import "afkd"
 
 // The keyword form fail was: a string or nothing after `fail` is one error each, whose
 // hint writes the call, and it still reads as that call, so the checker reports
 // nothing more.
-p :: proc(run: core.Run) {
+p :: proc(run: afkd.Run) {
   // error-next: `fail` is a call, not a keyword // hint: write fail("失敗 ✗ #{run.id}")
   fail "失敗 ✗ #{run.id}"
   // error-next: `fail` is a call, not a keyword // hint: write fail(`…`), its `)` on the line after the closing backtick

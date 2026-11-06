@@ -216,7 +216,7 @@ fn word_role(
 ) -> Role {
     match name {
         "match" if !after_dot && starts_match(rest) => Role::Structure,
-        "daemon" | "time" | "strconv" | "json" | "io" | "os" | "hash" | "re" | "math" | "csv"
+        "afkd" | "time" | "strconv" | "json" | "io" | "os" | "hash" | "re" | "math" | "csv"
         | "http" | "path" | "str" | "claude" | "codex" | "webhook"
             if next(TokenKind::Dot) =>
         {
@@ -226,9 +226,9 @@ fn word_role(
         "int" | "float" if after_dot && !next(TokenKind::LParen) => Role::Plain,
         "bool" | "string" | "duration" if !after_dot => Role::Identity,
         "list" | "map" | "result" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
-        "core" | "fs" | "git" | "env" | "int" | "float" | "sh" | "len" | "delete_key"
-        | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
-        | "fail" | "Ok" | "Err" => Role::Identity,
+        "fs" | "git" | "env" | "int" | "float" | "sh" | "len" | "delete_key" | "has_key"
+        | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values" | "fail"
+        | "Ok" | "Err" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         name if is_constant_name(name) || is_type_name(name) => Role::Identity,

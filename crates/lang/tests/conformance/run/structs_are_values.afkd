@@ -2,10 +2,10 @@
 // spec: 5.8
 // A struct is copied on assignment, call and return, compares by its fields, and reads
 // and writes its fields as a map's keys.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     local := AFKD_REPO
     local.branch = "日本/next"
     rename(local)

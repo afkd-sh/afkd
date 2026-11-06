@@ -1,0 +1,34 @@
+// case: check
+// spec: 3.7, 14.3, 14.4
+// A script imports the runtime's own package under an as name: every type a
+// parameter can take, every call of the running daemon with its wait, a lane's capacity
+// read with match, and a daemon error's fields.
+import "afkd" as rt
+import "std:io"
+
+halt :: proc(s: rt.Service, q: rt.Queue, r: rt.Run, o: rt.Outcome, sb: rt.Sandbox, pr: rt.Process_Result, pe: rt.Process_Error, e: rt.Error) {
+  _ = rt.start(s)
+  _ = rt.stop(s)
+  _ = rt.restart(s)
+  _ = rt.run(s)
+  _ = rt.stop(s, wait=true, timeout=1m)
+  _ = rt.set_capacity(q, 2)
+  _ = rt.reset_capacity(q)
+  match rt.get_capacity(q) {
+    Ok(n) => io.println("容量 #{n}")
+    Err(err) => show(err)
+  }
+  io.println("#{r.id} #{o.duration} #{pr.code} — #{pe.message} / #{e.message}")
+}
+
+show :: proc(err: rt.Daemon_Error) {
+  io.println("デーモン: #{err.message} (#{err.service})")
+}
+
+main :: proc(args: list[string]) {
+  reloaded := rt.reload()
+  if reloaded != nil {
+    show(reloaded)
+  }
+  _ = rt.quit()
+}

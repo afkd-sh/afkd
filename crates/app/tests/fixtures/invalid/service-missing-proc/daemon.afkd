@@ -4,7 +4,7 @@
 //@ message: unknown name "nightly_depoly"
 //@ span: 20:5-20:19
 
-import "core"
+import "afkd"
 import "service:daily"
 
 nightly_deploy :: proc() {
@@ -16,7 +16,7 @@ acme :: service(daily) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     nightly_depoly()
   }
 }

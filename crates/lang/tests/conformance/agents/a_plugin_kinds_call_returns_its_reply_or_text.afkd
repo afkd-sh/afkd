@@ -3,7 +3,7 @@
 // A call to an agent of a plugin's worker kind returns `result[<leaf>.Reply, <leaf>.Error]`
 // when the manifest declares reply fields, the reply holding its `value` and those fields,
 // and `result[string, <leaf>.Error]` when it declares none.
-import "core"; import "service:manual"; import "@test/scribe"
+import "afkd"; import "service:manual"; import "@test/scribe"
 
 writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)
@@ -13,7 +13,7 @@ kept :: proc(r: scribe.Reply) -> string {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r: result[scribe.Reply, scribe.Error] = writer(`
       Draft the release notes for #{run.id} — リリースノート ✓
         - keep it under 40 words

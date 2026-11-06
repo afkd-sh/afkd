@@ -2,14 +2,14 @@
 // spec: 4.3, 7.4
 // A setting's value is known at load (§4.3), so an `if`, `match` or `with` value, which is
 // code, cannot be one.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 URGENT :: true
 
 site :: service(manual) {
   work_dir if URGENT { "/srv/日本" } else { "/srv/ops" } // error: if URGENT { "/srv/日本" } else { "/srv/ops" } cannot be evaluated at load
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo 日本
   }
 }

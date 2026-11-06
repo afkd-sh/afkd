@@ -2,11 +2,11 @@
 // spec: 3.4, 3.5
 // A name nearest to a std package the file does not import is offered it with its import,
 // as an unimported plugin is; `false` is offered like `true`.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 go :: service(manual) {
   autostart strr // error: unknown name "strr" // hint: did you mean "str"? add import "std:str"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     x := strr // error: unknown name "strr" // hint: did you mean "str"? add import "std:str"
     y := fasle // error: unknown name "fasle" // hint: did you mean "false"?
     $ echo "#{x} #{y}"

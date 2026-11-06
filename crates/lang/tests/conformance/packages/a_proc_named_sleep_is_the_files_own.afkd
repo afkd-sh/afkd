@@ -1,14 +1,14 @@
 // case: check
 // spec: 14.1, 14.8
 // `sleep` is not reserved: a proc a config names so is called like any other.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 sleep :: proc(d: duration) {
   $ sleep #{d}
 }
 
 nightly :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     sleep(5s)
     $ echo "起きた — awake ✓"
   }

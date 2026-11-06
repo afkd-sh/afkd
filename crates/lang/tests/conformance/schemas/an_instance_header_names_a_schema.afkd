@@ -2,7 +2,7 @@
 // spec: 5.11
 // An instance's header names a schema: not a struct, an enum, a misspelt name or a
 // plugin's type.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,
@@ -27,5 +27,5 @@ staging :: Targte { // error: unknown type "Targte" // hint: did you mean "Targe
   host "staging.example.com"
 }
 
-run_data :: core.Run { // error: "core.Run" is not a schema // hint: an instance fills in a schema, declared with Name :: schema { field: type, … }
+run_data :: afkd.Run { // error: "afkd.Run" is not a schema // hint: an instance fills in a schema, declared with Name :: schema { field: type, … }
 }

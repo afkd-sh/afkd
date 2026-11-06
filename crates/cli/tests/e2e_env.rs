@@ -18,7 +18,7 @@ use common::*;
 #[test]
 fn env_get_reads_the_daemons_environment_in_a_constant_a_setting_and_code() {
     let dir = dir_with_config(
-        r##"import "core"; import "std:env"; import "service:interval"
+        r##"import "afkd"; import "std:env"; import "service:interval"
 
 C :: env.get("AFKD_E2E_SET") ?? "-"
 
@@ -26,7 +26,7 @@ worker :: service(interval) {
   every 100ms
   env   { GREETING: env.get("AFKD_E2E_UNSET_9D2B") ?? "fallback" }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f done.marker").error == nil {
       e := env.get("AFKD_E2E_EMPTY")
       prefix := "AFKD_E2E_"
@@ -70,13 +70,13 @@ fn os_which_searches_the_path_the_service_env_sets() {
     let deploy = bin.join("deploy-tool");
     write_executable(&deploy, "#!/bin/sh\n");
     let dir = dir_with_config(&format!(
-        r#"import "core"; import "std:os"; import "service:interval"
+        r#"import "afkd"; import "std:os"; import "service:interval"
 
 worker :: service(interval) {{
   every 100ms
   env   {{ PATH: "{bin}:/usr/bin:/bin" }}
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f done.marker").error == nil {{
       found := os.which("deploy-tool") ?? "none"
       missing := os.which("afkd-no-such-program") ?? "none"

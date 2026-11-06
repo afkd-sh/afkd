@@ -1,12 +1,12 @@
 // case: fail
 // spec: 5.8
-// Unknown bare and qualified type names, core.Scope as a field's type, and
+// Unknown bare and qualified type names, afkd.Scope as a field's type, and
 // literals of what is not a struct.
-import "core"; import "std:fs"; import "service:daily"
+import "afkd"; import "std:fs"; import "service:daily"
 import "shared"
 
 Repo :: struct { path: string }
-Wrap :: struct { result: fs.Error?, scopes: map[core.Scope] } // error: core.Scope cannot be a struct field's type // hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+Wrap :: struct { result: fs.Error?, scopes: map[afkd.Scope] } // error: afkd.Scope cannot be a struct field's type // hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 
 a :: proc(x: decimal) { } // error: unknown type "decimal" // hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
 b :: proc(x: strng) { } // error: unknown type "strng" // hint: did you mean "string"?
@@ -16,7 +16,7 @@ e :: proc(x: list[repo]) { } // error: unknown type "repo" // hint: did you mean
 
 F :: Rpo{ path: "/srv" } // error: unknown type "Rpo" // hint: did you mean "Repo"?
 G :: int{ x: 1 } // error: int is not a struct // hint: a literal Name{ field: value } builds a struct, declared with Name :: struct { … }
-H :: core.Run{ id: "r-1" } // error: a core.Run cannot be built from a literal // hint: built-in values come from slot parameters and calls
+H :: afkd.Run{ id: "r-1" } // error: an afkd.Run cannot be built from a literal // hint: built-in values come from slot parameters and calls
 
 site :: service(daily) {
   at [ "09:00" ]

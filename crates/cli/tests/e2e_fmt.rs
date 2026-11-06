@@ -39,7 +39,7 @@ build :: service(interval) {
     LABEL:      "媒体 ✓ ingest",
   }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./scripts/build.sh #{BRANCH}
     nightly(`
       Fix the build on #{BRANCH} 🚀.
@@ -237,7 +237,7 @@ fn fmt_refuses_an_old_form_slot_and_leaves_the_file() {
     // that writes the proc in, rather than rewrite the file: every byte stays as written.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let old = "import \"core\"; import \"service:manual\"\n\n// 毎晩 ✓ 夜間ビルド\ngo :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
+    let old = "import \"afkd\"; import \"service:manual\"\n\n// 毎晩 ✓ 夜間ビルド\ngo :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
     write(root, "d/old.afkd", old);
     let (code, out, err) = afkd(root, &["fmt", "d/old.afkd"]);
     assert_eq!((code, out.as_str()), (Some(1), ""), "stderr=\n{err}");
@@ -248,7 +248,7 @@ fn fmt_refuses_an_old_form_slot_and_leaves_the_file() {
         "{err}"
     );
     assert!(
-        err.contains("  hint: write on_run proc(run: core.Run) { … }\n"),
+        err.contains("  hint: write on_run proc(run: afkd.Run) { … }\n"),
         "{err}"
     );
     assert_eq!(read(root, "d/old.afkd"), old);

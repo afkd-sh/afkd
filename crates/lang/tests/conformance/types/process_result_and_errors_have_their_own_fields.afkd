@@ -1,9 +1,9 @@
 // case: fail
 // spec: 5.10
-import "core"; import "core:daemon"; import "std:fs"; import "std:git"; import "service:manual"
+import "afkd"; import "std:fs"; import "std:git"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := sh("cargo test")
     $ echo "#{r.error == nil} #{r.code} #{r.stdout} #{r.stderr} #{r.duration}"
     if r.error != nil {
@@ -17,10 +17,10 @@ site :: service(manual) {
     }
     f := git.fetch("origin", "main")
     $ echo #{f.stdout}
-    s := daemon.reload()
+    s := afkd.reload()
     if s != nil {
       $ echo "#{s.message} #{s.service}"
-      // error-next: daemon.Error has no field "path" // hint: its fields are message and service
+      // error-next: afkd.Daemon_Error has no field "path" // hint: its fields are message and service
       $ echo #{s.path}
     }
     q := fs.remove_file("x")

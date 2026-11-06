@@ -1,4 +1,4 @@
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 TOKEN :: null // error: unknown name "null" // hint: afkd spells "no value" nil, and only a T? holds it
 
 check :: proc(name: string) {
@@ -10,7 +10,7 @@ check :: proc(name: string) {
 
 site :: service(manual) {
   work_dir None // error: unknown name "None" // hint: afkd spells "no value" nil, and only a T? holds it
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }

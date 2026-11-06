@@ -247,7 +247,7 @@ fn adversary(case: cases::Case) -> Result<Adversary, String> {
 /// The `on_run` of a manual service around `body`'s lines, which start on line 5.
 fn on_run(body: &str) -> String {
     format!(
-        "import \"core\"; import \"service:manual\"\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n"
+        "import \"afkd\"; import \"service:manual\"\n\nsite :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n"
     )
 }
 
@@ -513,14 +513,14 @@ fn expansion() -> Vec<Adversary> {
     // read 131,098, then 1,000 eight-line services from line 19 whose `ignore` setting
     // each reads `S0`, on the third line of each.
     let in_settings = {
-        let mut text = "import \"core\"\nimport \"service:fswatch\"\n".to_owned();
+        let mut text = "import \"afkd\"\nimport \"service:fswatch\"\n".to_owned();
         text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
         text.push_str("S15 :: [ \"a\", \"a\" ]\n");
         for i in 0..1_000 {
             let _ = writeln!(
                 text,
                 "w{i} :: service(fswatch) {{\n  paths \"src\"\n  ignore S0\n  work_dir \"/srv/w\"\n  \
-                 on_run proc(run: core.Run, changes: list[string]) {{\n    $ echo hi\n  }}\n}}"
+                 on_run proc(run: afkd.Run, changes: list[string]) {{\n    $ echo hi\n  }}\n}}"
             );
         }
         let spent: usize = (1..16).map(|j| 2 * ((1 << j) + 1)).sum();
@@ -531,14 +531,14 @@ fn expansion() -> Vec<Adversary> {
     // services from line 20 that each use it, their `work_dir` on the fourth line of
     // each, outside every bind.
     let shared_sandbox = {
-        let mut text = "import \"core\"\nimport \"service:interval\"\n".to_owned();
+        let mut text = "import \"afkd\"\nimport \"service:interval\"\n".to_owned();
         text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
         text.push_str("S15 :: [ \"/srv/a\", \"/srv/a\" ]\njail :: sandbox { read_only S0 }\n");
         for i in 0..1_000 {
             let _ = writeln!(
                 text,
                 "w{i} :: service(interval) {{\n  every 1h\n  sandbox jail\n  work_dir \"/srv/w\"\n  \
-                 on_run proc(run: core.Run) {{\n    $ echo hi\n  }}\n}}"
+                 on_run proc(run: afkd.Run) {{\n    $ echo hi\n  }}\n}}"
             );
         }
         let unbound = "work_dir \"/srv/w\" is not under a path the sandbox binds";
@@ -911,12 +911,12 @@ fn size() -> Vec<Adversary> {
         Adversary::new(
             "size/6000_services",
             entry(format!(
-                "import \"core\"\nimport \"service:interval\"\n{}",
+                "import \"afkd\"\nimport \"service:interval\"\n{}",
                 (0..6_000).fold(String::new(), |mut out, i| {
                     let _ = writeln!(
                         out,
                         "w{i} :: service(interval) {{\n  every 1h\n  \
-                         on_run proc(run: core.Run) {{\n    $ echo hi\n  }}\n}}"
+                         on_run proc(run: afkd.Run) {{\n    $ echo hi\n  }}\n}}"
                     );
                     out
                 })

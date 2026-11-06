@@ -1,14 +1,14 @@
 // case: fail
 // spec: 9.5
 // No plugin worker kind has sessions, and a plugin has no `session` action.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 import "@test/scribe"; import "@test/kanban"; import "@test/plain"
 
 writer :: scribe.agent(model="scribe-2")
 quick :: kanban.fast_agent()
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := scribe.session(writer) // error: plugin scribe has no sessions // note: its worker kinds deep and scribe declare no session support // hint: call the agent itself: <agent>(prompt), which its session setting governs
     b := kanban.session(quick, key="card ✓") // error: plugin kanban has no sessions // note: its worker kind fast declares no session support // hint: call the agent itself: <agent>(prompt), which its session setting governs
     c := claude.session(writer) // error: expected claude.Agent, found scribe.Agent // note: parameter agent of claude.session takes a claude.Agent

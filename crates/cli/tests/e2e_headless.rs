@@ -33,7 +33,7 @@ fn guarded_service(name: &str) -> String {
         r#"{name} :: service(interval) {{
   every 100ms
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f {name}.marker").error == nil {{
       $ touch {name}.marker
     }}
@@ -52,7 +52,7 @@ fn counting_service(name: &str, file: &str) -> String {
         r"{name} :: service(interval) {{
   every 100ms
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     $ echo ran >> {file}
   }}
 }}
@@ -259,14 +259,14 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     // lands complete in `run.log` and never reaches the piped (daemon) console.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 fixer :: claude.agent()
 
 demo :: service(interval) {
   every     150ms
   keep_runs always
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     fixer("fix the bug")
     $ touch ran.marker
   }
@@ -674,20 +674,20 @@ fn daemon_log_honors_json_format() {
 
 #[test]
 fn a_daemon_quit_call_drains_and_exits_zero() {
-    // `daemon.quit()` (ADR-0049) on the headless path drains the supervisor and exits 0 —
+    // `afkd.quit()` (ADR-0049) on the headless path drains the supervisor and exits 0 —
     // the same clean-shutdown path a `systemctl stop` takes; the process manager
     // (`Restart=always`) owns the re-launch. No signal is needed: the call itself ends the
     // run.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:daemon"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 r :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f ran.marker").error == nil {
       $ touch ran.marker
-      daemon.quit()
+      afkd.quit()
     }
   }
 }
@@ -698,7 +698,7 @@ r :: service(interval) {
     assert_eq!(
         out.status.code(),
         Some(0),
-        "daemon.quit() drains then exits 0; stderr=\n{}",
+        "afkd.quit() drains then exits 0; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -753,11 +753,11 @@ fn dropping_the_guard_takes_the_daemons_children_with_it() {
     // guard (no manual signals) and assert the grandchild is gone.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 worker :: service(interval) {
   every 200ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f started.marker").error == nil {
       $ touch started.marker
       $ echo $$ > child.pid; exec sleep 300

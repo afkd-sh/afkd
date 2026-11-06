@@ -1,4 +1,4 @@
-import "core"; import "service:interval"
+import "afkd"; import "service:interval"
 
 deploy :: proc() {
   lane :: queue // error: a queue is declared at the top level, not inside a proc or slot // hint: move "lane" to the top level of the file: the daemon finds services, queues and the daemon block only there
@@ -9,7 +9,7 @@ deploy :: proc() {
 
 site :: service(interval) {
   every 30m
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     jobs :: queue { capacity 2 } // error: a queue is declared at the top level, not inside a proc or slot // hint: move "jobs" to the top level of the file: the daemon finds services, queues and the daemon block only there
     watcher :: service(interval) { // error: a service is declared at the top level, not inside a proc or slot // hint: move "watcher" to the top level of the file: the daemon finds services, queues and the daemon block only there
       every 5m

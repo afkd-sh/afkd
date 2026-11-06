@@ -1,4 +1,4 @@
-import "core"
+import "afkd"
 import "shared"
 import "@test/kanban"
 
@@ -9,5 +9,5 @@ develop :: service(kanban) {
   pick_from "Up for Grabs — 募集中"
   queue shared.develop
   on_claim proc(card: kanban.Card) { _ = kanban.move_to(card, "In Progress", at=.top) }
-  on_run proc(run: core.Run, card: kanban.Card) { }
+  on_run proc(run: afkd.Run, card: kanban.Card) { }
 }

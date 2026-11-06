@@ -3,14 +3,14 @@
 //@ message: "acme" is declared twice in package main
 //@ span: 18:1-18:5
 
-import "core"
+import "afkd"
 import "service:interval"
 
 acme :: service(interval) {
   every    1h
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo first
   }
 }
@@ -19,7 +19,7 @@ acme :: service(interval) {
   every    2h
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo second
   }
 }

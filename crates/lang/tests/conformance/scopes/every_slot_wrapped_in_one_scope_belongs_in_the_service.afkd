@@ -1,6 +1,6 @@
 // case: fail
 // spec: 15.1
-import "core"; import "std:env"; import "service:manual"
+import "afkd"; import "std:env"; import "service:manual"
 import "@test/kanban"
 
 jail  :: sandbox { network off }
@@ -12,7 +12,7 @@ wrapped :: service(manual) { // error: every slot of service "wrapped" runs insi
       $ make setup
     }
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with sandbox(jail) {
       $ make
     }
@@ -26,12 +26,12 @@ overlaid :: service(kanban) { // error: every slot of service "overlaid" runs in
       $ make setup
     }
   }
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make
     }
   }
-  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make report
     }
@@ -42,7 +42,7 @@ partial :: service(manual) {
   on_start proc() {
     $ make setup
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with sandbox(jail) {
       $ make
     }
@@ -55,7 +55,7 @@ different :: service(manual) {
       $ make setup
     }
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with sandbox(cage) {
       $ make
     }

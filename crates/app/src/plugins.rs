@@ -1574,8 +1574,8 @@ settings = ["port"]
         // discovery neither reads nor validates them.
         std::fs::write(
             tmp.path().join("notes").join("20_services.afkd"),
-            "import \"core\"; import \"service:manual\"\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
-             on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
+             on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )
         .expect("fragment");
         let (plugins, faults) = load(tmp.path());

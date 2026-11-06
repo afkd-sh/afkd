@@ -2,21 +2,21 @@
 // spec: 10, 10.2
 // A sandbox is applied by its name, as a service setting or with `with sandbox(…)`:
 // a queue is not one, nor is an undeclared name.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 lane :: queue
 
 misplaced :: service(manual) {
-  sandbox lane // error: expected core.Sandbox, found core.Queue
-  on_run proc(run: core.Run) {
+  sandbox lane // error: expected afkd.Sandbox, found afkd.Queue
+  on_run proc(run: afkd.Run) {
     $ echo "日本"
   }
 }
 
 scoped :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo start
-    with sandbox(lane) { // error: expected core.Sandbox, found core.Queue
+    with sandbox(lane) { // error: expected afkd.Sandbox, found afkd.Queue
       $ make
     }
     with sandbox(nojail) { // error: unknown name "nojail"

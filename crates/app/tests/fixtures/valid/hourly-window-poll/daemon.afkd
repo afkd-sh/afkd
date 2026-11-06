@@ -4,7 +4,7 @@
 //@ services: 1
 //@ triggers: hourly
 
-import "core"
+import "afkd"
 import "service:hourly"
 
 window_poll :: service(hourly) {
@@ -15,7 +15,7 @@ window_poll :: service(hourly) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./scripts/check-inbox.sh
   }
 }

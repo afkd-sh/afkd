@@ -2,7 +2,7 @@
 // spec: 6.4, 5.4
 // `??` on a `result[T, E]?` gives its right side on `nil` alone: an `Err` and an `Ok` are
 // kept whole, for a `match` or a second `??` to read, a map read's result too.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 lane_of :: proc(name: string) -> result[int, string]? {
   if name == "ops" {
@@ -15,7 +15,7 @@ lane_of :: proc(name: string) -> result[int, string]? {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     for name in [ "ops", "ウェブ", "none" ] {
       match lane_of(name) ?? Err("nil for #{name}") {
         Ok(v) => $ echo ok #{v}

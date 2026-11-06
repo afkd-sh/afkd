@@ -67,7 +67,7 @@ const BAD_FILE_DESCRIPTION: &str =
 fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
     let prompts: Vec<String> = prompts.iter().map(|p| format!("\"{p}\"")).collect();
     format!(
-        r#"import "core"; import "service:interval"; import "agent:{kind}"
+        r#"import "afkd"; import "service:interval"; import "agent:{kind}"
 
 {BAD_FILE}
 
@@ -78,7 +78,7 @@ worker :: service(interval) {{
   work_dir  "{root}"
   keep_runs always
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f done.marker").error == nil {{
       for ask in [ {prompts} ] {{
         match finder(ask) {{
@@ -270,7 +270,7 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
     let dir = dir_with_config("");
     let stub = claude_stub(dir.path());
     let config = format!(
-        r#"import "core"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "agent:claude"
 
 {BAD_FILE}
 
@@ -285,7 +285,7 @@ worker :: service(interval) {{
   work_dir  "{root}"
   keep_runs always
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f done.marker").error == nil {{
       ask := "right"
       match relay(finder, ask) {{

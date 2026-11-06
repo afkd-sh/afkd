@@ -4,10 +4,10 @@
 // `?` and `**`, never a hidden name; `copy` takes a file or a tree, `move` renames, and
 // `append_file` adds to a file it makes; `symlink` re-points a link; `stat` reads a file, a
 // directory and a link itself. Each failure is an `fs.Error` naming the path it concerns.
-import "core"; import "service:manual"; import "std:fs"; import "std:time"
+import "afkd"; import "service:manual"; import "std:fs"; import "std:time"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = fs.make_dir("docs — 日本/深い", parents=true)
     _ = fs.make_dir(".git")
     for file in [

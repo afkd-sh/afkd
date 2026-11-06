@@ -1,15 +1,15 @@
 // case: fail
 // spec: 9.2
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 builder :: claude.agent(model="opus")
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     ratio: float = 1 // error: expected float, found int // note: local ratio is declared here (daemon.afkd:9) // hint: write 1.0
     home: string? = nil
     dir := home ?? "/srv/ホーム"
-    status: core.Process_Result = $ git status --short
+    status: afkd.Process_Result = $ git status --short
     if status.error == nil { reply: result[string, claude.Error] = builder("summarise #{dir}") }
     count: int = 1
     count := 2 // error: "count" is already declared in this block // note: the first is here (daemon.afkd:14) // hint: use `=` to reassign

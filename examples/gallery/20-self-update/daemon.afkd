@@ -9,7 +9,7 @@
 //   afkd_selfupdate   polls upstream on a coarse interval and does the slow pull +
 //                     re-install, but ONLY on a real new commit.
 //   afkd_selfrestart  watches the install dir; when a new binary is swapped in (an
-//                     atomic rename, a fresh inode the watch sees), `daemon.quit()`
+//                     atomic rename, a fresh inode the watch sees), `afkd.quit()`
 //                     drains the daemon and exits 0.
 //
 // It is loop-free: the new-commit guard means a restart relaunches a binary whose
@@ -18,8 +18,7 @@
 // This auto-runs upstream code from the tracked branch: an accepted risk for the
 // self-hosting clone+toolchain audience.
 
-import "core"
-import "core:daemon"
+import "afkd"
 import "service:fswatch"
 import "service:interval"
 import "std:env"
@@ -33,7 +32,7 @@ afkd_selfupdate :: service(interval) {
 
   work_dir "/path/to/afkd-clone"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // Only pull when the tracked branch actually moved: compare local HEAD against
     // the remote tip first, so a no-op poll never pulls, installs, or restarts.
     moved := $ test "$(git rev-parse HEAD)" != "$(git ls-remote origin master | cut -f1)"
@@ -54,8 +53,8 @@ afkd_selfrestart :: service(fswatch) {
 
   // Daemon-wide quit: drains every service on the same path `q` uses, then exits 0. The
   // process manager (`Restart=always`) relaunches afkd into the new binary.
-  on_run proc(run: core.Run, changes: list[string]) {
-    err := daemon.quit()
-    if err != nil { fail("daemon.quit: #{err.message}") }
+  on_run proc(run: afkd.Run, changes: list[string]) {
+    err := afkd.quit()
+    if err != nil { fail("afkd.quit: #{err.message}") }
   }
 }

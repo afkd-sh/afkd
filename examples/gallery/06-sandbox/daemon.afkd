@@ -16,7 +16,7 @@
 // probe from (it must find a confinement backend). The probe is DERIVED from this
 // usage; there is no `needs`/`requires` keyword to declare it.
 
-import "core"
+import "afkd"
 import "service:interval"
 
 repo_only :: sandbox {
@@ -31,7 +31,7 @@ build_release :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // A `$` line stops at 10m, so the build and the upload write their own timeouts.
     with sandbox(repo_only) {
       built := sh("cargo build --release", timeout=30m)
@@ -54,7 +54,7 @@ audit_deps :: service(interval) {
     $ cargo fetch
   }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ cargo audit
   }
 }

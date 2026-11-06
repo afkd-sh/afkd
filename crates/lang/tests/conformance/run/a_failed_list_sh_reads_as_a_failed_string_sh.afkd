@@ -2,10 +2,10 @@
 // spec: 14.1, 7.9
 // Both of `sh`'s forms hand a missing command back the same failed result: assigned or
 // bare, neither fails the run.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := sh("afkd-conformance-no-such-command")
     b := sh([ "afkd-conformance-no-such-command" ])
     sh("afkd-conformance-no-such-command") // warning: never used

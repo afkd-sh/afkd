@@ -27,7 +27,7 @@ pub(super) fn slot_args(ctx: &RunContext, passed_run: bool) -> Vec<Val> {
     args
 }
 
-/// A `core.Run`: its scratch dir, and its id, the dir's name — the same leaf
+/// An `afkd.Run`: its scratch dir, and its id, the dir's name — the same leaf
 /// `@{run:name}` renders and `afkd runs` lists.
 fn run(scratch_dir: &Path) -> Val {
     let id = scratch_dir
@@ -95,7 +95,7 @@ fn noun(name: &str) -> String {
     name.to_lowercase().replace('_', " ")
 }
 
-/// A `core.Outcome`: its `error` a `core.Error` holding the run's fault, `nil` when the
+/// An `afkd.Outcome`: its `error` an `afkd.Error` holding the run's fault, `nil` when the
 /// run worked.
 fn outcome(post_run: &PostRun) -> Val {
     let error = if post_run.ok {

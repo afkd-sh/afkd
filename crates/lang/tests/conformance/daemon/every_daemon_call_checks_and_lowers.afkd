@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.3, 14.4, 19.6
-import "core"; import "core:daemon"; import "service:manual"
+import "afkd"; import "service:manual"
 
 daemon {
   runs_dir "/srv/afkd/runs"
@@ -12,22 +12,22 @@ heavy :: queue {
 
 web :: service(manual) {
   queue heavy
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo 起動
   }
 }
 
 upkeep :: service(manual) {
-  on_run proc(run: core.Run) {
-    r := daemon.start(web)
-    _ = daemon.stop(self)
-    _ = daemon.restart(web, wait=true, timeout=5m)
-    _ = daemon.run(web, wait=false)
-    n := daemon.get_capacity(heavy)
-    _ = daemon.set_capacity(heavy, 1)
-    _ = daemon.reset_capacity(heavy)
-    q := daemon.reload()
-    _ = daemon.quit()
+  on_run proc(run: afkd.Run) {
+    r := afkd.start(web)
+    _ = afkd.stop(self)
+    _ = afkd.restart(web, wait=true, timeout=5m)
+    _ = afkd.run(web, wait=false)
+    n := afkd.get_capacity(heavy)
+    _ = afkd.set_capacity(heavy, 1)
+    _ = afkd.reset_capacity(heavy)
+    q := afkd.reload()
+    _ = afkd.quit()
     $ echo "#{r == nil} — 再起動: #{q == nil} 容量 #{n ?? 0}"
     if q != nil {
       $ echo "#{q.message} #{q.service}"

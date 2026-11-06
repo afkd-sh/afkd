@@ -1,7 +1,7 @@
 // case: fail
 // spec: 3.7
 // A script's main that takes only the run takes nothing instead.
-import "core"
+import "afkd"
 
-main :: proc(run: core.Run) { // error: a script's main takes no run // note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line // hint: write main :: proc()
+main :: proc(run: afkd.Run) { // error: a script's main takes no run // note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line // hint: write main :: proc()
 }

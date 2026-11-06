@@ -3,7 +3,7 @@
 // A proc returns its body's last expression: a `return` above it leaves early with its own
 // value, and a last `if`/`else`, `match` or `with` returns the value of the block that
 // runs, the `with`'s once its scope is torn down.
-import "core"; import "std:fs"; import "std:path"; import "service:manual"
+import "afkd"; import "std:fs"; import "std:path"; import "service:manual"
 
 first_big :: proc(xs: list[int]) -> int {
   for x in xs {
@@ -43,7 +43,7 @@ scratch_note :: proc() -> string {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo #{first_big([ 3, 12, 40 ])} #{first_big([ 1 ])}
     $ echo #{sign(-3)}, #{sign(0)}, #{sign(12)}
     $ echo ops on #{lane("ops")}, ウェブ on #{lane("ウェブ")}

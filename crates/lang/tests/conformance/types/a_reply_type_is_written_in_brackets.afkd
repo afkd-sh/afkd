@@ -3,7 +3,7 @@
 // A reply type after an arrow is an error from the arrow to the type's end, whose hint
 // writes the brackets: the name and the reply type as written, an optional one included.
 // It still reads as the brackets would, so the uses report nothing more.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 Bad_File :: struct { path: string, reason: string }
 
@@ -19,7 +19,7 @@ tally :: proc() -> codex.Session -> int? { // error: a reply type is written in 
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     first := files(finder)
     again := tally()
     n := again("count") ?? nil

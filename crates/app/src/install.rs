@@ -1443,7 +1443,7 @@ role = "worker"
     /// A v2 config that holds `@acme/kanban` twice over: `cards` runs on its main trigger
     /// kind, and reaches an agent on its worker kind only through a proc its slot calls.
     /// Beside it, `quiet` sends to a `claude` agent and holds nothing — the control.
-    const KANBAN_HOLDING_CONFIG: &str = r#"import "core"; import "service:manual"; import "agent:claude"
+    const KANBAN_HOLDING_CONFIG: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
 
 import "@acme/kanban"
 
@@ -1457,27 +1457,27 @@ scribe :: claude.agent(
   model="haiku",
 )
 
-deep :: proc(run: core.Run) {
+deep :: proc(run: afkd.Run) {
   fast("groom the board — 看板を整理して")
 }
 
 cards :: service(kanban) {
   board "https://kanban.example/b/42/看板"
 
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     deep(run)
   }
 }
 
 quiet :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     scribe("記録: note it")
   }
 }
 "#;
 
     /// [`KANBAN_HOLDING_CONFIG`]'s control alone: nothing on the plugin's kinds.
-    const QUIET_CONFIG: &str = r#"import "core"; import "service:manual"; import "agent:claude"
+    const QUIET_CONFIG: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
 
 scribe :: claude.agent(
   timeout=5m,
@@ -1485,7 +1485,7 @@ scribe :: claude.agent(
 )
 
 quiet :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     scribe("記録: note it")
   }
 }
@@ -1550,8 +1550,8 @@ quiet :: service(manual) {
     fn an_import_still_reports_through_an_unrelated_config_fault() {
         // Edges, not validity: a config broken elsewhere still imports what it imports —
         // and a host that has written no config at all is not nagged about one.
-        let entry = "import \"core\"; import \"service:manual\"\n\nimport \"@local/notes\"\n\n\
-                     standup :: service(manual) {\n  on_run proc(run: core.Run) {\n    \
+        let entry = "import \"afkd\"; import \"service:manual\"\n\nimport \"@local/notes\"\n\n\
+                     standup :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
                      undefined_proc(run)\n  }\n}\n";
         let mut all = V2_CONF_PACK.to_vec();
         all.push(("daemon.afkd", entry));

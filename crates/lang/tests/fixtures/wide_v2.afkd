@@ -1,9 +1,9 @@
 // The declarative surface lang-v2 §20.2 maps: `tests/lower_v2.rs` lowers this and checks
 // each construct landed in the model under the names §20.2 gives it.
 
+import "afkd"
 import "agent:claude"
 import "agent:codex"
-import "core"
 import "service:fswatch"
 import "service:interval"
 import "service:manual"
@@ -62,7 +62,7 @@ nightly :: service(monthly) {
   description  "Nightly rebuild · 夜間ビルド — ünïcödé"
   env          { OUT: "/srv/runs/nightly/出力", STAMP: "run-#{NIGHTLY_LABEL}", LANG: "ja_JP.UTF-8" }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make all
   }
 }
@@ -77,7 +77,7 @@ watch :: service(fswatch) {
   queue     light
   instances 3
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ cargo check
   }
 }
@@ -88,7 +88,7 @@ hook :: service(webhook) {
 
   instances auto
 
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     $ ./deploy.sh
   }
 }
@@ -97,13 +97,13 @@ poll :: service(interval) {
   every    2m~3m
   catch_up true
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./poll.sh
   }
 }
 
 by_hand :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./release.sh
   }
 }

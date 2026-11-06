@@ -3,12 +3,12 @@
 // `@test/locker` declares the withable `lock(name: string, ~wait: duration = 30s,
 // ~mode: shared|exclusive = exclusive)`: its call is bound as an action's is, so a
 // required parameter left out is reported.
-import "core"
+import "afkd"
 import "service:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with locker.lock() { // error: missing argument name of locker.lock
       $ ./deploy.sh
     }

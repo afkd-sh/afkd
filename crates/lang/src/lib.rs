@@ -45,7 +45,7 @@ pub use canon::{canonicalize_durations, SettingsSchema};
 pub use check::{check, is_code_that_never_runs, CheckOptions, Checked};
 pub use collection::{
     imports_a_service_kind_from_core, imports_the_library_from_core, needs_std_import, std_names,
-    writes_a_retired_agent_spelling, StdBindings,
+    writes_a_retired_agent_spelling, writes_core, StdBindings,
 };
 pub use consts::{Entries, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};

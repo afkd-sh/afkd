@@ -116,7 +116,7 @@ jail   :: sandbox {
 open   :: sandbox
 coder  :: claude.agent(model="opus", effort=.high)
 board  :: service(kanban.pr) {
-  on_run proc(run: core.Run, pr: kanban.Pull_Request) { task(run, pr) }
+  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
 ship   :: sandbox(jail)
 retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool {
@@ -131,7 +131,7 @@ Verdict :: enum {
   no,
 }
 gate   :: proc(target: Target) -> Verdict { return .ok }
-task   :: proc(run: core.Run, pr: kanban.Pull_Request) { }
+task   :: proc(run: afkd.Run, pr: kanban.Pull_Request) { }
 daemon {
   runs_dir "/srv/afkd/runs"
   password nil
@@ -150,7 +150,7 @@ jail :: sandbox
 open :: sandbox
 coder :: claude.agent(model="opus", effort=.high)
 board :: service(kanban.pr)
-  on_run(run: core.Run, pr: kanban.Pull_Request)
+  on_run(run: afkd.Run, pr: kanban.Pull_Request)
     task(run, pr)
 ship :: sandbox(jail)
 retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool
@@ -163,7 +163,7 @@ Target :: enum { staging, production }
 Verdict :: enum { ok, no }
 gate :: proc(target: Target) -> Verdict
   return .ok
-task :: proc(run: core.Run, pr: kanban.Pull_Request)
+task :: proc(run: afkd.Run, pr: kanban.Pull_Request)
 daemon
   runs_dir "/srv/afkd/runs"
   password nil
@@ -196,7 +196,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   }
   extra { paths [ "/x" ] + TRUST }
   unset { }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -222,7 +222,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   extra {body}
     paths (["/x"] + TRUST)
   unset {code}
-  on_run(run: core.Run)
+  on_run(run: afkd.Run)
     $ make
 "##,
     );
@@ -296,10 +296,10 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
   on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "進行中 🚧", at=.top)
   }
-  on_done proc(_, card, outcome: core.Outcome) { kanban.comment(card, "#{outcome.duration}") }
+  on_done proc(_, card, outcome: afkd.Outcome) { kanban.comment(card, "#{outcome.duration}") }
   on_run proc() { }
   on_fail proc(
-    run: core.Run,
+    run: afkd.Run,
     card,
     outcome,
   ) {
@@ -308,21 +308,21 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
   timeout (1m)
   env ({ A: "b" })
 }
-t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card] { fail() }
+t :: proc(run: afkd.Run, request: webhook.Request) -> list[kanban.Card] { fail() }
 "##;
     assert_tree(
         src,
         r##"s :: service(kanban)
   on_claim(card: kanban.Card)
     kanban.move_to(card, "進行中 🚧", at=.top)
-  on_done(_, card, outcome: core.Outcome)
+  on_done(_, card, outcome: afkd.Outcome)
     kanban.comment(card, "#{outcome.duration}")
   on_run()
-  on_fail(run: core.Run, card, outcome)
+  on_fail(run: afkd.Run, card, outcome)
     $ echo #{run.id}
   timeout (1m)
   env ({A: "b"})
-t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card]
+t :: proc(run: afkd.Run, request: webhook.Request) -> list[kanban.Card]
   fail()
 "##,
     );
@@ -463,9 +463,9 @@ fn fail_written_as_a_keyword_reads_as_the_call() {
     // The keyword form fail was (lang-v2 §7.10) is an error each time, whose hint writes
     // the call (`conformance/syntax/fail_is_a_call.afkd`), and it still reads as that
     // call, so the checker reports nothing more; `fmt` refuses it.
-    let keyword = r#"import "core"
+    let keyword = r#"import "afkd"
 
-p :: proc(run: core.Run) {
+p :: proc(run: afkd.Run) {
   fail "失敗 ✗ #{run.id}"
   fail `
     日本 — the critic said no
@@ -475,9 +475,9 @@ p :: proc(run: core.Run) {
   fail
 }
 "#;
-    let call = r#"import "core"
+    let call = r#"import "afkd"
 
-p :: proc(run: core.Run) {
+p :: proc(run: afkd.Run) {
   fail("失敗 ✗ #{run.id}")
   fail(`
     日本 — the critic said no
@@ -837,7 +837,7 @@ fn a_typed_local_names_its_type_and_its_braces_are_a_block() {
     `
 )
 home: string? = nil
-status: core.Process_Result = $ git status --short
+status: afkd.Process_Result = $ git status --short
 if ok { r: claude.Reply = a("go #{n}") }
 for x in xs { n: list[int] = [ len(x) ] }
 if r == Repo{ path: p } {
@@ -851,7 +851,7 @@ m := Repo{
         body,
         r#"reply: claude.Reply = coder(`Review the café diff — 差分を確認.`)
 home: string? = nil
-status: core.Process_Result = $ git status --short
+status: afkd.Process_Result = $ git status --short
 if ok
   r: claude.Reply = a("go #{n}")
 for x in xs

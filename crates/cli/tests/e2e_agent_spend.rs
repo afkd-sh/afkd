@@ -23,7 +23,7 @@ const DONE: &str = "done.marker";
 /// the agent has spent after each.
 fn config(work: &Path) -> String {
     format!(
-        r#"import "core"; import "std:io"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "std:io"; import "service:interval"; import "agent:claude"
 
 adder :: claude.agent[int](timeout=5m)
 
@@ -38,7 +38,7 @@ worker :: service(interval) {{
   work_dir  "{work}"
   keep_runs always
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f {DONE}").error == nil {{
       a := double(2)
       b := double(3)

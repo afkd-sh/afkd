@@ -193,10 +193,10 @@ fn every_shipped_example_passes_the_real_validate_binary() {
 /// spelled once.
 fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     let on_run = match kind {
-        "fswatch" => "on_run proc(run: core.Run, changes: list[string])",
-        "linear" => "on_run proc(run: core.Run, issue: linear.Issue)",
-        "webhook" => "on_run proc(run: core.Run, request: webhook.Request)",
-        _ => "on_run proc(run: core.Run)",
+        "fswatch" => "on_run proc(run: afkd.Run, changes: list[string])",
+        "linear" => "on_run proc(run: afkd.Run, issue: linear.Issue)",
+        "webhook" => "on_run proc(run: afkd.Run, request: webhook.Request)",
+        _ => "on_run proc(run: afkd.Run)",
     };
     format!("{name} :: service({kind}) {{\n{settings}\n  {on_run} {{\n{body}  }}\n}}\n")
 }
@@ -293,7 +293,7 @@ fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
         "  at \"02:00\"\n",
         "    $ echo \"夜間ビルド — nightly ✓\"\n",
     );
-    let config = |import: &str| format!("import \"core\"\n{import}\n\n{nightly}");
+    let config = |import: &str| format!("import \"afkd\"\n{import}\n\n{nightly}");
 
     let dir = dir_with_config(&config("import \"core:daily\""));
     let (stdout, stderr, code) = validate(dir.path());

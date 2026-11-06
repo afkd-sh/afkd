@@ -542,11 +542,16 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
         rows.push((source.to_owned(), words(reserved)));
     }
     rows.extend([
-        // lang-v2 §3.4: the names the std imports bind (`core`, `fs`, `daemon`, …), which are
+        // lang-v2 §3.4: the names the std imports bind (`afkd`, `fs`, `git`, …), which are
         // not reserved but are the language's own words.
         (
             "lang-v2 §3.4: std package names".to_owned(),
             words(&afkd_lang::std_names()),
+        ),
+        // lang-v2 §17.1: the word that opens the daemon's settings block, which no schema keys.
+        (
+            "lang-v2 §17.1: the daemon block".to_owned(),
+            words(&["daemon"]),
         ),
         // lang-v2 §5.1: the primitive type words, which a type position reads bare.
         (
@@ -651,7 +656,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "main",
     "as",
     // The binary itself, `afkd`, which the prose names bare; it names nothing in the
-    // language since the runtime's types moved to `import "core"` (§3.4).
+    // language since the runtime's types moved to `import "afkd"` (§3.4).
     "afkd",
     // `password`'s refused bare word (lang-v2 §17.1, §17.2), which the manuals name where they
     // list the password errors; no schema takes it as a word.
@@ -748,18 +753,18 @@ fn denial_unit(shape: Shape) -> Unit {
     };
     match shape {
         Shape::Complete => Unit::Fence(fence(
-            "doc :: service(manual) {\n  on_run proc(run: core.Run) {\n    frobnicate()\n  }\n}\n",
+            "doc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
             None,
         )),
         Shape::Decl => Unit::Fence(fence(
-            "doc :: service(manual) {\n  frobnicate true\n  on_run proc(run: core.Run) { }\n}\n",
+            "doc :: service(manual) {\n  frobnicate true\n  on_run proc(run: afkd.Run) { }\n}\n",
             None,
         )),
         Shape::Steps => Unit::Fence(fence("frobnicate()\n", None)),
         Shape::File => Unit::Tree(vec![
             fence("import \"tools\"\n", Some(ENTRY_FILE)),
             fence(
-                "nightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    frobnicate()\n  }\n}\n",
+                "nightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
                 Some("tools/tools.afkd"),
             ),
         ]),
@@ -2051,6 +2056,21 @@ fn no_repo_afkd_file_or_fence_imports_the_library_from_core() {
 }
 
 #[test]
+fn no_repo_afkd_file_or_fence_writes_core() {
+    // The runtime's own package is `afkd` (lang-v2 §3.4, §14): no fence of a snippet page and
+    // no package file the repo ships or tests with imports `core` or `core:daemon`, writes a
+    // `core.<Type>` or reads a daemon call off `daemon`.
+    let retired = found_in_repo(afkd_lang::writes_core);
+    assert!(
+        retired.is_empty(),
+        "{} retired core spelling(s): write import \"afkd\", afkd.<Type> and afkd.<call>(…), \
+         as each hint says:\n\n{}",
+        retired.len(),
+        retired.join("\n")
+    );
+}
+
+#[test]
 fn no_repo_afkd_file_or_fence_writes_a_retired_agent_spelling() {
     // The agent kinds are the `agent` collection, a reply type is written in brackets and a
     // conversation is made by `claude.session` (lang-v2 §3.4, §9.3, §9.5): no fence of a
@@ -2329,7 +2349,7 @@ fn the_known_error_fence_reads_the_same_in_validate_and_in_process() {
 
 /// A complete tracker fence, its settings run left as `{settings}`. `@acme/kanban` is the
 /// tracker stand-in under a name this crate may spell.
-const TRACKER_FENCE: &str = r##"import "core"
+const TRACKER_FENCE: &str = r##"import "afkd"
 import "@acme/kanban"
 
 develop :: service(kanban) {
@@ -2340,7 +2360,7 @@ develop :: service(kanban) {
     if err != nil { fail(err.message) }
   }
 
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ echo "#{card.title}" > "#{run.scratch_dir}/task.md"
   }
 }
@@ -2535,8 +2555,7 @@ fn every_shipped_example_defines_a_name_before_it_uses_it() {
 /// lang-v2 §2.4), and exactly one genuine violation.
 const DEFINE_BEFORE_USE_FIXTURE: &str = r#"// Adversarial fixture for the define-before-use scan. A comment that names
 // api_server and nightwatch, both declared below, is not a use of either.
-import "core"
-import "core:daemon"
+import "afkd"
 import "std:fs"
 import "service:interval"
 import "agent:claude"
@@ -2560,7 +2579,7 @@ repo_only :: sandbox {
 
 heavy :: queue { capacity 2 }
 
-ship_task :: proc(run: core.Run) {
+ship_task :: proc(run: afkd.Run) {
   with sandbox(repo_only) {
     scribe(`
       Prose, never config: do not send to nightwatch or enter
@@ -2579,12 +2598,12 @@ watchdog :: service(interval) {
   sandbox  repo_only
   queue    heavy
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     ship_task(run)
     dest := Target{ heavy: "媒体", path: REPO }
     $ echo #{dest.path}
-    daemon.stop(self)
-    daemon.restart(api_server)       // …but this one is declared BELOW: the violation
+    afkd.stop(self)
+    afkd.restart(api_server)       // …but this one is declared BELOW: the violation
   }
   on_stop proc() {
     fs.remove_dir("/srv/web/cache", recursive=true, force=true)
@@ -2593,7 +2612,7 @@ watchdog :: service(interval) {
 
 api_server :: service(interval) {
   every 30s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ curl -fsS http://localhost:8080/health
   }
 }
@@ -2623,11 +2642,11 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
 
     assert_eq!(
         found.violations,
-        [(52, "api_server".to_owned(), 59)],
-        "exactly one violation, named with both line numbers: `daemon.restart(api_server)` \
-         at :52 against `api_server ::` at :59. Anything else means the comment on :1-2, the \
-         prompt on :31-34, the `$` line on :38, the map key on :10, the struct field on :13 or \
-         the named argument on :55 leaked into the scan."
+        [(51, "api_server".to_owned(), 58)],
+        "exactly one violation, named with both line numbers: `afkd.restart(api_server)` \
+         at :51 against `api_server ::` at :58. Anything else means the comment on :1-2, the \
+         prompt on :30-33, the `$` line on :37, the map key on :9, the struct field on :12 or \
+         the named argument on :54 leaked into the scan."
     );
     // REPO ×3 (the sandbox list, the `$` line's `#{REPO}`, the struct literal), Target,
     // scribe, repo_only ×2, heavy, ship_task and api_server: ten uses, and none of the
@@ -2699,12 +2718,12 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // qualified name (defined by its own package), and a repeat of a name already framed.
     let partial = "reviewer(`\n  Review the diff — 差分を確認して.\n  Then enter \
                    sandbox(nothing): this is prose.\n  `\n)\n\
-                   // daemon.run(ghost) in a comment frames nothing\n\
+                   // afkd.run(ghost) in a comment frames nothing\n\
                    with sandbox(repo_only) {\n  $ cargo test -- sandbox(nothing)\n}\n\
-                   daemon.set_capacity(heavy, 1)\n\
-                   daemon.run(cleanup_pass)\n\
-                   daemon.stop(self)\n\
-                   daemon.run(shared.nightly)\n\
+                   afkd.set_capacity(heavy, 1)\n\
+                   afkd.run(cleanup_pass)\n\
+                   afkd.stop(self)\n\
+                   afkd.run(shared.nightly)\n\
                    _ = reviewer(\"again, #{run.id}\") ?? fail(\"no review\")\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
@@ -2733,7 +2752,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     assert_eq!(frame_definitions(bound), "");
 
     // The qualified name is not framed, so this half validates without it.
-    let local = text.replace("daemon.run(shared.nightly)\n", "");
+    let local = text.replace("afkd.run(shared.nightly)\n", "");
     let (ok, output) = validate_files(&[(ENTRY_FILE, &local)]);
     assert!(
         ok,
@@ -2743,7 +2762,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
 
     // The same kind of reference inside a complete fence gets nothing — the fence stands
     // alone.
-    let complete = "doc :: service(manual) {\n  on_run proc(run: core.Run) {\n    ghost(\"p\")\n  \
+    let complete = "doc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    ghost(\"p\")\n  \
                     }\n}\n";
     let text = wrapped(Shape::Complete, complete);
     assert_eq!(
@@ -2766,7 +2785,7 @@ Prose above the fence, mentioning `service` so a token scan has something to che
 
 ```conf
 // a complete file: unicode, a wide line, and a blank line in the middle
-import "core"
+import "afkd"
 import "service:interval"
 
 GREETING :: "héllo — 世界 ✓"
@@ -2774,7 +2793,7 @@ GREETING :: "héllo — 世界 ✓"
 ingest_from_a_very_long_service_name_that_runs_well_past_eighty_columns :: service(interval) {
   every 1h
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo #{GREETING}
   }
 }
@@ -2788,8 +2807,8 @@ name :: service(<kind>) { <settings and slots> }
 
 <!-- validate: decl each -->
 ```conf
-nightly :: service(interval) { every 24h; catch_up true; on_run proc(run: core.Run) { } }
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run proc(run: core.Run) { } }
+nightly :: service(interval) { every 24h; catch_up true; on_run proc(run: afkd.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run proc(run: afkd.Run) { } }
 ```
 
 ```conf
@@ -2953,7 +2972,7 @@ fn the_fence_scanner_refuses_every_malformed_page() {
     // as fragments it rejects for the wrong reason.
     rows.push((
         "Prose.\n\n<!-- validate: decl each -->\n```conf\nnightly :: service(interval) {\n  \
-         every 1h; on_run proc(run: core.Run) { }\n}\n```\n"
+         every 1h; on_run proc(run: afkd.Run) { }\n}\n```\n"
             .to_owned(),
         "page.md:4:",
         "line 1 of an `each` fence is not brace-balanced",
@@ -3121,12 +3140,12 @@ The `tools` package is a directory of its own:
 <!-- validate: file tools/tools.afkd -->
 ```conf
 // ツール: a nightly job in its own package.
-import "core"
+import "afkd"
 import "service:interval"
 
 nightly :: service(interval) {
   every 24h
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo tools ran
   }
 }
@@ -3178,7 +3197,7 @@ const UNFORMATTED_PAGE: &str = r#"# Out of style
 nightly :: service(interval) {
   every 24h // once a day — 毎晩
   catch_up   true // a missed night is made up ✓
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "résumé"
   }
 }
@@ -3188,7 +3207,7 @@ nightly :: service(interval) {
 ```conf
 TASK :: "Implement task.md — ünïcode and all"
 LIMIT ::   3
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run proc(run: core.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run proc(run: afkd.Run) { } }
 ```
 
 ```conf
@@ -4910,9 +4929,9 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
 
     // 0 — a valid config validates, and says so on stdout.
     let good = dir_with_config(
-        "import \"core\"\nimport \"service:interval\"\n\n\
+        "import \"afkd\"\nimport \"service:interval\"\n\n\
          nightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+         on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
     );
     let out = run_subcommand(good.path(), "validate");
     assert!(
@@ -4934,7 +4953,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 1 — a config that does not construct, and a daemon that is not there.
     let bad = dir_with_config(
         "broken :: service(interval) {\n  every     1h\n  autostart mabye\n\n  \
-         on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+         on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
     );
     record(
         run_subcommand(bad.path(), "validate").status.code(),
@@ -4962,10 +4981,10 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
-        "import \"core\"\nimport \"service:interval\"\nimport \"agent:claude\"\n\n\
+        "import \"afkd\"\nimport \"service:interval\"\nimport \"agent:claude\"\n\n\
          reviewer :: claude.agent(model=\"opus\")\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run proc(run: core.Run) {\n    reviewer(\"review\")\n  }\n}\n",
+         on_run proc(run: afkd.Run) {\n    reviewer(\"review\")\n  }\n}\n",
     );
     let empty_path = tempfile::TempDir::new().expect("tempdir");
     let out = run_subcommand_with_env(
@@ -4986,13 +5005,13 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // statement boundary, so an interrupt sent on the marker must find the run already
     // inside its sleep.
     let wedged = dir_with_config(
-        r#"import "core"
+        r#"import "afkd"
 import "service:interval"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f started.marker").error == nil {
       $ touch started.marker; sleep 30
     }

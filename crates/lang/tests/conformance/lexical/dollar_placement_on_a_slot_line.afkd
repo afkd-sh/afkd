@@ -1,10 +1,10 @@
 // case: fail
 // spec: 7.11
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 // The command takes the slot's `}`, so the service's goes to the slot and the service
 // is left open.
 s :: service(manual) { // error: unclosed `{`
   // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
-  on_run proc(run: core.Run) { $ make }
+  on_run proc(run: afkd.Run) { $ make }
 }

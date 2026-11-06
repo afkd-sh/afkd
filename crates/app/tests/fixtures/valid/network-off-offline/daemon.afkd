@@ -9,7 +9,7 @@
 //@ sandbox-rw: offline /home/user/Projects/acme
 //@ sandbox-ro: offline /usr /etc/ssl
 
-import "core"
+import "afkd"
 import "service:interval"
 
 offline :: sandbox {
@@ -23,7 +23,7 @@ offline_build :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with sandbox(offline) {
       $ cargo build --release --offline
     }

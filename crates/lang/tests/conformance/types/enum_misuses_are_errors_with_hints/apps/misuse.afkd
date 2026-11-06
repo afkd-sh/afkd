@@ -1,4 +1,4 @@
-import "core"; import "agent:claude"
+import "afkd"; import "agent:claude"
 import "shared"
 import "@test/kanban"
 
@@ -57,7 +57,7 @@ develop :: service(kanban) {
     Target = t // error: cannot assign to enum "Target" // hint: an enum is a type
   }
 
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }

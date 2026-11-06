@@ -1,0 +1,31 @@
+// case: fail
+// spec: 14.3, 14.4
+import "afkd"; import "service:manual"
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+}
+
+heavy :: queue {
+  capacity 2
+}
+
+web :: service(manual) {
+  queue heavy
+  on_run proc(run: afkd.Run) {
+    $ echo 起動
+  }
+}
+
+upkeep :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    svc.start(web) // error: unknown name "svc" // hint: did you mean "afkd.start()"?
+    svc.stop(web) // error: unknown name "svc" // hint: did you mean "afkd.stop()"?
+    svc.restart(web) // error: unknown name "svc" // hint: did you mean "afkd.restart()"?
+    svc.run(web) // error: unknown name "svc" // hint: did you mean "afkd.run()"?
+    queue.set_capacity(heavy, 1) // error: prelude function "queue" is not a value // hint: did you mean "afkd.set_capacity()"?
+    queue.reset_capacity(heavy) // error: prelude function "queue" is not a value // hint: did you mean "afkd.reset_capacity()"?
+    daemon.reload() // error: unknown name "daemon" // hint: did you mean "afkd.reload()"?
+    core.quit() // error: unknown name "core" // hint: did you mean "afkd.quit()"?
+  }
+}

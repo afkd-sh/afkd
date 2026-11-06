@@ -2,7 +2,7 @@
 // spec: 5.11
 // A schema's slot is called from code, as a proc is: it has no running service, so no
 // `self`.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,
@@ -15,7 +15,7 @@ Target :: schema {
 staging :: Target {
   host "staging.example.com"
   on_done proc() {
-    // error-next: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: core.Service, and the slot passes self
+    // error-next: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
     $ echo #{self.name}
   }
   pick proc(xs: list[string]) {

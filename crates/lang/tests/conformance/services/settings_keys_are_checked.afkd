@@ -1,6 +1,6 @@
 // case: fail
 // spec: 4.3, 10.1, 11.1, 12.1, 13.1, 13.2, 13.3, 13.5
-import "core"; import "service:fswatch"; import "service:interval"; import "service:daily"; import "service:hourly"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:fswatch"; import "service:interval"; import "service:daily"; import "service:hourly"; import "service:manual"; import "agent:claude"
 
 REPO    :: "/srv/afkd"
 SCRATCH :: "/srv/afkd/cache"
@@ -25,7 +25,7 @@ nightly :: service(daily) {
   queue    lnae // error: unknown name "lnae" // hint: did you mean "lane" (daemon.afkd:15)?
   work_dir "." // error: work_dir takes an absolute path, not "." // hint: start it with /; a relative path, "." included, is an error here
   description "the nightly build ✓ 日本"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -33,7 +33,7 @@ nightly :: service(daily) {
 hourly_job :: service(hourly) { // error: missing required setting "at" for service(hourly) // hint: add at "…"
   between [ "08:00", "18:00" ]
   days    [ mon ] // error: unknown setting "days" for service(hourly) // hint: did you mean "day"?
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -42,7 +42,7 @@ watcher :: service(fswatch) {
   paths    [ "~/src", "src", "/srv/afkd/docs" ] // error: a path in paths cannot start with ~ // hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
   debounce 1s~2s // error: debounce takes no jitter range // hint: write one duration
   events   [ create, modfy ] // error: events has no value "modfy" // hint: did you mean "modify"? // note: events takes create, modify or delete
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ make
   }
 }
@@ -51,14 +51,14 @@ ticker :: service(interval) {
   every     3m~2m // error: a jitter range runs from low to high // hint: write 2m~3m
   catch_up  yes // error: unknown name "yes" // hint: did you mean "true"?
   autostart { } // error: autostart takes a value, not a { … } block // hint: write autostart true
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 poller :: service(interval) {
   every  2m~2m // error: a jitter range needs two different durations // hint: write one duration for a fixed value
-  on_run "make" // error: on_run is a code slot // hint: write on_run proc(run: core.Run) { statements }
+  on_run "make" // error: on_run is a code slot // hint: write on_run proc(run: afkd.Run) { statements }
 }
 
 tuned :: claude.agent(
@@ -73,7 +73,7 @@ envs :: service(manual) {
     CACHE_DIR:  "/srv/afkd/cache",
     CARD:       "カード",
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }

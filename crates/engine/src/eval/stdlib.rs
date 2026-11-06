@@ -1,10 +1,10 @@
 //! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.19) and `float`, `int`, `has_key`,
 //! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
 //! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
-//! package's error, or a `core.Process_Result`; and the agent packages' `session`
+//! package's error, or an `afkd.Process_Result`; and the agent packages' `session`
 //! (§9.5), which only makes a value. `time.now` reads both clocks, and it, the other `time`
 //! calls but `time.sleep`, the json getters, `json.decode` and `json.encode`,
-//! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
+//! `afkd.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
 //! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
 //! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
 //! `hash.sha256_file`, which reads through the file seam, the `re`, `math`, `csv` and `str`
@@ -41,7 +41,7 @@ use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus, OutSize};
 use crate::wallclock::UNIX_SECONDS;
 
-/// `daemon.*`'s default `timeout` (§14.3): it bounds a wait only.
+/// `afkd.*`'s default `timeout` (§14.3): it bounds a wait only.
 const WAIT_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// `sh`'s default `timeout` (§14.1), which bounds a `$` line and the `git.*` calls too.
@@ -786,29 +786,29 @@ impl Evaluator<'_, '_> {
                 let fault = self.seams.delete_dir(&path, recursive, force, ctx);
                 Ok(fs_error(path, fault))
             }
-            (Some("daemon"), "start") => {
+            (Some("afkd"), "start") => {
                 self.service_action(frame, LifecycleAction::Start, name, args, ctx)
             }
-            (Some("daemon"), "stop") => {
+            (Some("afkd"), "stop") => {
                 self.service_action(frame, LifecycleAction::Stop, name, args, ctx)
             }
-            (Some("daemon"), "restart") => {
+            (Some("afkd"), "restart") => {
                 self.service_action(frame, LifecycleAction::Restart, name, args, ctx)
             }
-            (Some("daemon"), "run") => {
+            (Some("afkd"), "run") => {
                 self.service_action(frame, LifecycleAction::Trigger, name, args, ctx)
             }
-            (Some("daemon"), "reload") => {
+            (Some("afkd"), "reload") => {
                 self.bind(frame, args, [], ctx)?;
                 let fault = Interpreter::reload(ctx);
                 Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
             }
-            (Some("daemon"), "quit") => {
+            (Some("afkd"), "quit") => {
                 self.bind(frame, args, [], ctx)?;
                 let fault = Interpreter::quit(ctx);
                 Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
             }
-            (Some("daemon"), "set_capacity") => {
+            (Some("afkd"), "set_capacity") => {
                 let [queue, capacity] = self.bind(frame, args, ["q", "capacity"], ctx)?;
                 let queue = def(frame, queue, DefKind::Queue)?;
                 let capacity = match capacity {
@@ -817,12 +817,12 @@ impl Evaluator<'_, '_> {
                 };
                 Ok(self.set_capacity(&queue, capacity, ctx))
             }
-            (Some("daemon"), "get_capacity") => {
+            (Some("afkd"), "get_capacity") => {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
                 let queue = def(frame, queue, DefKind::Queue)?;
                 Ok(self.get_capacity(&queue))
             }
-            (Some("daemon"), "reset_capacity") => {
+            (Some("afkd"), "reset_capacity") => {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
                 let queue = def(frame, queue, DefKind::Queue)?;
                 let declared = self.seams.queues.iter().find(|q| q.name == queue);
@@ -855,7 +855,7 @@ impl Evaluator<'_, '_> {
             }
             // The withables are values only `with` takes, which reads them itself.
             (None, "sandbox" | "queue") | (Some("git"), "worktree") | (Some("env"), "vars") => {
-                Err(frame.fault("a core.Scope is only valid directly after with (lang-v2 §15.1)"))
+                Err(frame.fault("an afkd.Scope is only valid directly after with (lang-v2 §15.1)"))
             }
             (ns, name) => Err(cannot_run_yet(frame, ns, name)),
         }
@@ -937,7 +937,7 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `daemon.<verb>(s, ~wait = nil, ~timeout = 10m)` (§14.3): the lifecycle send as a
+    /// `afkd.<verb>(s, ~wait = nil, ~timeout = 10m)` (§14.3): the lifecycle send as a
     /// `Lifecycle` node, or, on the running service, the action deferred until the code ends.
     fn service_action(
         &self,
@@ -958,17 +958,15 @@ impl Evaluator<'_, '_> {
             None => WAIT_TIMEOUT,
             Some(Val::Duration(ms)) => {
                 Duration::from_millis(u64::try_from(ms).map_err(|_| {
-                    frame.fault(format!("daemon.{verb}'s timeout cannot be negative"))
+                    frame.fault(format!("afkd.{verb}'s timeout cannot be negative"))
                 })?)
             }
             Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
         };
-        let label = format!("daemon.{verb} {name}");
+        let label = format!("afkd.{verb} {name}");
         if targets_self(ctx, &name) {
             if wait == Some(true) {
-                return Err(
-                    frame.fault(format!("daemon.{verb} cannot wait on the running service"))
-                );
+                return Err(frame.fault(format!("afkd.{verb} cannot wait on the running service")));
             }
             let id = ctx.trace.opened(
                 ctx.trace_node,
@@ -998,7 +996,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Closes the `Lifecycle` node `id` opened at `started`, failed when the call returns
-    /// `error`, and returns the call's value: `nil`, or the `daemon.Error` naming `name`.
+    /// `error`, and returns the call's value: `nil`, or the `afkd.Daemon_Error` naming `name`.
     fn closed_lifecycle(
         &self,
         id: u64,
@@ -1018,10 +1016,10 @@ impl Evaluator<'_, '_> {
         error.map_or(Val::Nil, |error| daemon_error(name, error))
     }
 
-    /// `daemon.get_capacity(q)`'s result (§14.4): `Ok` of `queue`'s capacity as it is now, the
-    /// declared one or the one last set on its lane; or `Err` of a `daemon.Error` when no lane
-    /// of that name is declared. Without the daemon's lanes nothing can have
-    /// changed a lane, so the declared capacity is the one it has.
+    /// `afkd.get_capacity(q)`'s result (§14.4): `Ok` of `queue`'s capacity as it is now, the
+    /// declared one or the one last set on its lane; or `Err` of an `afkd.Daemon_Error` when no
+    /// lane of that name is declared. Without the daemon's lanes nothing can have changed a
+    /// lane, so the declared capacity is the one it has.
     fn get_capacity(&self, queue: &str) -> Val {
         let Some(declared) = self.seams.queues.iter().find(|q| q.name == queue) else {
             let error = format!("no queue {queue} is declared");
@@ -1036,7 +1034,7 @@ impl Evaluator<'_, '_> {
         Val::Ok(Box::new(Val::Int(capacity)))
     }
 
-    /// Sets `queue`'s capacity to `capacity`, or returns a `daemon.Error` outside
+    /// Sets `queue`'s capacity to `capacity`, or returns an `afkd.Daemon_Error` outside
     /// `0..=MAX_QUEUE_CAPACITY` (§14.4).
     fn set_capacity(&self, queue: &str, capacity: i64, ctx: &RunContext) -> Val {
         let Some(places) = usize::try_from(capacity)
@@ -1093,7 +1091,7 @@ fn fs_error(path: String, fault: Option<String>) -> Val {
     }
 }
 
-/// The `daemon.Error` message of how a lifecycle send's wait ended, `None` for the outcomes
+/// The `afkd.Daemon_Error` message of how a lifecycle send's wait ended, `None` for the outcomes
 /// that return `nil`: a bounded wait that ran out, or a quitting daemon refusing to start
 /// work.
 fn outcome_error(outcome: Option<LifecycleOutcome>, timeout: Duration) -> Option<String> {
@@ -1104,7 +1102,7 @@ fn outcome_error(outcome: Option<LifecycleOutcome>, timeout: Duration) -> Option
     }
 }
 
-/// A `daemon.Error` naming `service` (empty for a call on no service), whose `message`
+/// An `afkd.Daemon_Error` naming `service` (empty for a call on no service), whose `message`
 /// is `message`.
 fn daemon_error(service: &str, message: String) -> Val {
     Val::Error(Box::new(
@@ -1351,8 +1349,8 @@ pub(super) fn cannot_run_yet(frame: &Frame, ns: Option<&str>, name: &str) -> Fau
 fn std_section(ns: &str, name: &str) -> &'static str {
     match (ns, name) {
         ("fs", _) => "14.2",
-        ("daemon", "start" | "stop" | "restart" | "run") => "14.3",
-        ("daemon", _) => "14.4",
+        ("afkd", "start" | "stop" | "restart" | "run") => "14.3",
+        ("afkd", _) => "14.4",
         ("git", _) => "14.5",
         ("env", _) => "14.6",
         ("time", _) => "14.8",

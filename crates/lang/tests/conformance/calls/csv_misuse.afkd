@@ -3,10 +3,10 @@
 // The decoders take their text and `encode` its rows, each with a named-only separator; a
 // misspelt member is the std namespace's no-member error, near a member or not, and a function
 // is called, not read.
-import "core"; import "service:manual"; import "std:csv"
+import "afkd"; import "service:manual"; import "std:csv"
 
 prices :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = csv.decode() // error: missing argument text of csv.decode
     a := csv.encode() // error: missing argument rows of csv.encode
     names := [ "vara", "öre" ]

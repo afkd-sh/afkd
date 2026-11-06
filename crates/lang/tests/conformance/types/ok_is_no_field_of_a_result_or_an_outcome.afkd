@@ -4,7 +4,7 @@
 // it worked. Reading `ok` is an error whose hint writes the test, the value's own text in
 // it. An agent call's result has none either, and its hint writes the `match`; a manifest
 // can never give a reply one.
-import "core"; import "std:git"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "std:git"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
 
@@ -14,23 +14,23 @@ reviewer :: codex.agent()
 built :: proc() -> bool {
   r := sh("cargo build — 日本")
   if r.error != nil { fail(r.error.message) }
-  r.ok // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test r.error != nil, or r.error == nil for a success
+  r.ok // error: afkd.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test r.error != nil, or r.error == nil for a success
 }
 
 called :: proc() {
-  if !sh("exit 1").ok { fail("exit 1") } // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test sh("exit 1").error != nil, or sh("exit 1").error == nil for a success
+  if !sh("exit 1").ok { fail("exit 1") } // error: afkd.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test sh("exit 1").error != nil, or sh("exit 1").error == nil for a success
 }
 
 fetched :: proc() -> bool {
   d := $ git diff --quiet
   f := git.fetch("origin", "master")
-  // error-next: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test d.error != nil, or d.error == nil for a success
+  // error-next: afkd.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test d.error != nil, or d.error == nil for a success
   d.ok && f.error == nil
 }
 
 fetched_too :: proc() -> bool {
   f := git.fetch("origin", "ünï")
-  f.ok // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test f.error != nil, or f.error == nil for a success
+  f.ok // error: afkd.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test f.error != nil, or f.error == nil for a success
 }
 
 asked :: proc(fast: kanban.Fast_Agent) {
@@ -47,15 +47,15 @@ asked :: proc(fast: kanban.Fast_Agent) {
   }
 }
 
-landed :: proc(outcome: core.Outcome) -> bool {
+landed :: proc(outcome: afkd.Outcome) -> bool {
   if outcome.error != nil {
     $ echo "failed: #{outcome.error.message}"
   }
-  outcome.ok // error: core.Outcome has no field "ok" // hint: a failure is its error, nil when it worked: test outcome.error != nil, or outcome.error == nil for a success
+  outcome.ok // error: afkd.Outcome has no field "ok" // hint: a failure is its error, nil when it worked: test outcome.error != nil, or outcome.error == nil for a success
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = built()
     called()
     _ = fetched()

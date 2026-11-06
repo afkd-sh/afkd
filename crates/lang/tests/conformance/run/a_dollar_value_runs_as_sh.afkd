@@ -3,10 +3,10 @@
 // A `$` value is `sh`'s captured call, each `#{…}` one quoted word and a `//` the shell's;
 // assigned, discarded or returned, its failure is used rather than failing the run. Its
 // stdout is printed as it runs and kept in the result too.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     p := "a b;c"
     r := $ printf '[%s]\n' #{p} "it's // the shell's" && exit 2
     _ = $ false
@@ -17,7 +17,7 @@ site :: service(manual) {
   }
 }
 
-tests :: proc() -> core.Process_Result {
+tests :: proc() -> afkd.Process_Result {
   return $ printf '%s\n' "日本 ✓" \
     --workspace
 }

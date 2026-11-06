@@ -2,25 +2,25 @@
 // spec: 12.6
 // A slot written without its proc, `key(params) { … }`, is an error, not a warning,
 // and its hint writes the proc in, a parameter list over several lines on one.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 import "@test/kanban"
 
 warm :: service(manual) {
   on_start() { // error: slot "on_start" needs proc before its parameters // hint: write on_start proc() { … }
     $ mkdir -p cache/日本
   }
-  on_run(run: core.Run) { // error: slot "on_run" needs proc before its parameters // hint: write on_run proc(run: core.Run) { … }
+  on_run(run: afkd.Run) { // error: slot "on_run" needs proc before its parameters // hint: write on_run proc(run: afkd.Run) { … }
     $ echo #{run.id}
   }
 }
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: core.Run, card: kanban.Card) { }
-  on_done( // error: slot "on_done" needs proc before its parameters // hint: write on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) { … }
-    run: core.Run,
+  on_run proc(run: afkd.Run, card: kanban.Card) { }
+  on_done( // error: slot "on_done" needs proc before its parameters // hint: write on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) { … }
+    run: afkd.Run,
     card: kanban.Card,
-    outcome: core.Outcome,
+    outcome: afkd.Outcome,
   ) {
     _ = kanban.comment(card, "landed in #{outcome.duration} ✓")
   }

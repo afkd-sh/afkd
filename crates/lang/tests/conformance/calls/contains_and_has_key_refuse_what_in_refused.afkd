@@ -14,5 +14,5 @@ go :: proc(name: string, xs: list[string], m: map[int], maybe: list[string]?) {
   d := has_key(m, 3) // error: expected string, found int // hint: write "3"
   e := contains(TARGETS, .stagng) // error: Target has no member "stagng" // hint: did you mean .staging?
   f := contains(maybe, name) // error: expected a list, found list[string]? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
-  g := contains([ sh("true") ], sh("false")) // error: core.Process_Result values cannot be compared // hint: compare their fields one by one
+  g := contains([ sh("true") ], sh("false")) // error: afkd.Process_Result values cannot be compared // hint: compare their fields one by one
 }

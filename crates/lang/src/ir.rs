@@ -655,7 +655,7 @@ pub enum Expr {
         settings: Vec<MadeArg>,
     },
     /// A `$` command as a value (§7.11): each `#{…}` quoted as one shell word, its
-    /// outcome a `core.Process_Result`.
+    /// outcome an `afkd.Process_Result`.
     Shell(Vec<Part>),
     /// `fail(…)` reached inside an expression (§7.10): it never gives a value, and ends
     /// the run as the statement does; `None` for `fail()`.

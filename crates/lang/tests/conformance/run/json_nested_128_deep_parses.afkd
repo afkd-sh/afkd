@@ -2,10 +2,10 @@
 // spec: 14.10
 // Arrays nested 128 deep, the most a getter reads, parse, and a path of 128 indices
 // reaches the value inside them.
-import "core"; import "service:manual"; import "std:json"
+import "afkd"; import "service:manual"; import "std:json"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     deep := "\"日本 ✓\""
     path := ""
     for _ in 0..<128 {

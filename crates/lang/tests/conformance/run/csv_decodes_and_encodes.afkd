@@ -4,10 +4,10 @@
 // doubled quotes decodes by its header into maps, and row by row; written back with another
 // separator it decodes to the same rows. A text that is not CSV is an `Err` of an error whose
 // `line` and `column` are where the fault starts, and the run goes on.
-import "core"; import "service:manual"; import "std:csv"; import "std:fs"
+import "afkd"; import "service:manual"; import "std:csv"; import "std:fs"
 
 prices :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ printf '\357\273\277vara;öre;not\r\nkaffe — 日本;1250;"a; ""b"""\r\nte;87;\r\n' > priser.csv
     text := fs.read_file("priser.csv") ?? ""
     maps := csv.decode(text, sep=";") ?? fail("priser.csv is not CSV")

@@ -2,7 +2,7 @@
 // spec: 9.2
 // Parity: a call straight to the definition and one through a `claude.Agent`
 // parameter read the same type, as the checker reports each.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 builder :: claude.agent(model="opus")
 
@@ -15,7 +15,7 @@ through :: proc(a: claude.Agent) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     prompt := `
       Straight to the definition — 定義へ直接.
       `

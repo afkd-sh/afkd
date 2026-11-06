@@ -3,10 +3,10 @@
 // `+` joins two strings and `+=` appends, on a local, a parameter and a map or list item.
 // `URL` is folded at load and `BASE + "/api"` at run time, by the one operator, so they
 // agree. A `+` in a `$` line is shell text.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     first := "Zoë"
     last := "日本 🦀"
     full := first + " " + last

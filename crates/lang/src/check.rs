@@ -136,7 +136,7 @@ pub fn check<'p>(
 
 /// What is wrong with a script's `main` signature (§3.7), with the form its hint writes.
 enum MainFault {
-    /// A parameter is a `core.Run`, which a script's `main` is never passed.
+    /// A parameter is an `afkd.Run`, which a script's `main` is never passed.
     TakesRun(&'static str),
     /// Any other signature than `()` or `(list[string])`.
     Other(&'static str),
@@ -2483,7 +2483,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `with`'s scope, which must be a `core.Scope` (§7.8).
+    /// `with`'s scope, which must be an `afkd.Scope` (§7.8).
     fn with_scope(&mut self, sc: &mut Scope<'a>, scope: &'a Expr) {
         let pos = Pos {
             with_operand: true,
@@ -2493,7 +2493,7 @@ impl<'a> Checker<'a> {
         if !ty.fits(&Type::Scope) {
             self.push(
                 sc.file,
-                Diagnostic::error(scope.span, format!("with takes a core.Scope, found {ty}"))
+                Diagnostic::error(scope.span, format!("with takes an afkd.Scope, found {ty}"))
                     .hint(format!("with enters a scope, such as {}", scopes())),
             );
         }
@@ -5409,7 +5409,7 @@ impl<'a> Checker<'a> {
         if sig.rets == [Type::Scope] && !pos.with_operand {
             self.push(
                 sc.file,
-                Diagnostic::error(expr.span, "a core.Scope is valid only directly after with")
+                Diagnostic::error(expr.span, "an afkd.Scope is valid only directly after with")
                     .hint(format!(
                         "enter it: with {} {{ … }}",
                         self.text(sc.file, expr.span)
@@ -5683,7 +5683,7 @@ impl<'a> Checker<'a> {
 
     /// What a call of member `member` of the plugin `root` names binds against (§16.3):
     /// an action or withable the manifest declares binds as declared (a withable returning
-    /// a `core.Scope`); any other member is reported. A plugin with no schema is open.
+    /// an `afkd.Scope`); any other member is reported. A plugin with no schema is open.
     fn plugin_call(&mut self, sc: &Scope<'a>, root: &'a Expr, member: &'a Ident) -> Callee<'a> {
         let ExprKind::Name(name) = &root.kind else {
             return Callee::Open;
@@ -5965,13 +5965,13 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// §12.6: a proc taking a `core.Run`, called at `callee` in runless slot `slot`.
+    /// §12.6: a proc taking an `afkd.Run`, called at `callee` in runless slot `slot`.
     fn run_outside_a_run(&mut self, sc: &Scope<'a>, callee: &'a Expr, slot: usize) {
         let shown = self.text(sc.file, callee.span);
         let key = &self.slots[slot].key;
         let diag = Diagnostic::error(
             callee.span,
-            format!("proc \"{shown}\" takes a core.Run, and {key} has no run"),
+            format!("proc \"{shown}\" takes an afkd.Run, and {key} has no run"),
         )
         .note(
             "on_start, on_stop and a hook run before the run, such as on_claim, are not \
@@ -6498,7 +6498,7 @@ impl<'a> Checker<'a> {
                     self.sh_duplicate(sc, &cmd.value);
                 }
             }
-            (Some("daemon"), name @ ("start" | "stop" | "restart" | "run")) => {
+            (Some("afkd"), name @ ("start" | "stop" | "restart" | "run")) => {
                 let service = arg("s");
                 let running = service.is_some_and(|s| self.is_running(sc, &s.value));
                 // A written `nil` is the omitted `wait` (§14.3).
@@ -6510,7 +6510,7 @@ impl<'a> Checker<'a> {
                             service.span,
                             "a service cannot start itself: it is already running",
                         )
-                        .hint("restart it with daemon.restart(self)"),
+                        .hint("restart it with afkd.restart(self)"),
                     );
                 }
                 let waits = match wait.map(|w| literal_bool(&w.value)) {
@@ -6542,7 +6542,7 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            (Some("daemon"), "set_capacity") => {
+            (Some("afkd"), "set_capacity") => {
                 if let Some(capacity) = arg("capacity") {
                     if let Some(n) = self
                         .load_int(sc, &capacity.value)

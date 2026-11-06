@@ -2,11 +2,11 @@
 // spec: 3.1, 3.7
 // Each file of package main may declare its own `main`, local to that file: another
 // file of main that names it is told where it is.
-import "core"
+import "afkd"
 import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     main() // error: this file cannot name "main" // note: a main is declared here (tools.afkd:2) // hint: main is local to its file: move what it runs into a proc of its own, and call that
   }
 }

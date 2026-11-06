@@ -5,10 +5,10 @@
 // multi-line text. A pattern made at run time gives an `Err` of its error, with the message a
 // literal one gets at load, and the run goes on. A pattern that
 // would hang a backtracking engine finishes at once.
-import "core"; import "service:manual"; import "std:re"
+import "afkd"; import "service:manual"; import "std:re"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     log := "feat(lang): PROJ-41 std:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n"
     a := re.match("(?m)^fix\\(", log) ?? false
     b := re.match("^fix\\(", log) ?? true

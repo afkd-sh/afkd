@@ -1,7 +1,7 @@
 // case: fail
 // spec: 9.4, 9.5, 12.6
 // Opening a session is no use of the agent, but a call to the agent in the same slot still is.
-import "core"; import "service:daily"; import "agent:claude"
+import "afkd"; import "service:daily"; import "agent:claude"
 
 groomer :: claude.agent(
   session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afkd:10), and service(daily) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
@@ -9,7 +9,7 @@ groomer :: claude.agent(
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     chat := claude.session(groomer)
     _ = chat("groom the board — 日本")
     _ = groomer("and once more, plainly")

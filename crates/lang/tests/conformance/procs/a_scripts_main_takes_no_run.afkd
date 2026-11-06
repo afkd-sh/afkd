@@ -2,8 +2,8 @@
 // spec: 3.7
 // A script's main takes no run beside its arguments: its scratch directory is
 // $AFKD_SCRATCH_DIR, which every command and agent of the script sees.
-import "core"
+import "afkd"
 
-main :: proc(run: core.Run, args: list[string]) { // error: a script's main takes no run // note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line // hint: write main :: proc(args: list[string])
+main :: proc(run: afkd.Run, args: list[string]) { // error: a script's main takes no run // note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line // hint: write main :: proc(args: list[string])
   $ echo "#{run.id} — 日本 ✓" > "#{run.scratch_dir}/review.md"
 }

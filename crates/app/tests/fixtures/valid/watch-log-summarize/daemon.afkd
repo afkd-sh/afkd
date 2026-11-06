@@ -5,8 +5,8 @@
 //@ triggers: fswatch
 //@ agents: summarizer
 
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:fswatch"
 
 summarizer :: claude.agent(timeout=10m, model="sonnet")
@@ -20,7 +20,7 @@ summarize_logs :: service(fswatch) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     summarizer("Summarize the new log entries and flag any errors or warnings.")
   }
 }

@@ -3,7 +3,7 @@
 // A parameter's default may name a proc or a schema instance, written with its type or
 // with `:=`: a call that leaves it out gets the default, and one that passes it gets its
 // own.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 lint :: proc(dir: string) -> bool { dir != "" }
 
@@ -24,7 +24,7 @@ host :: proc(t: Target = staging) -> string { t.host }
 host2 :: proc(t := staging) -> string { t.host }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo #{check("日本")} #{check("日本", strict)} #{check2("")}
     $ echo #{host()} #{host2()} #{host(prod)}
   }

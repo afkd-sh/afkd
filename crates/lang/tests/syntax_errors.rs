@@ -104,7 +104,7 @@ fn a_package_line_in_any_line_position_leaves_the_rest_parsed() {
     assert_eq!(support::tree(src), "p :: proc()\n  x := 1\n");
 
     // A definition body's setting line.
-    let src = "s :: service(manual) {\n  package main\n  on_run proc(run: core.Run) { }\n}\n";
+    let src = "s :: service(manual) {\n  package main\n  on_run proc(run: afkd.Run) { }\n}\n";
     let Item::Decl(decl) = &parse(src).file.items[0] else {
         panic!("a declaration");
     };
@@ -144,7 +144,7 @@ fn a_top_level_for_is_skipped_and_the_file_goes_on() {
 for repo, dir in REPOS {
   hooks[repo] :: service(webhook) {
     secret "s"
-    on_run proc(run: core.Run) {
+    on_run proc(run: afkd.Run) {
       $ echo #{dir}
     }
   }
@@ -268,14 +268,14 @@ fn a_settings_list_ending_in_a_comma_keeps_its_item_and_the_settings_after_it() 
   paths    "docs",
   debounce 500ms
   match    "**/*.md",
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ make docs
   }
 }
 "#;
     assert_eq!(
         support::tree(src),
-        "w :: service(fswatch)\n  paths [\"docs\"]\n  debounce 500ms\n  match [\"**/*.md\"]\n  on_run(run: core.Run, changes: list[string])\n    $ make docs\n"
+        "w :: service(fswatch)\n  paths [\"docs\"]\n  debounce 500ms\n  match [\"**/*.md\"]\n  on_run(run: afkd.Run, changes: list[string])\n    $ make docs\n"
     );
     // A next setting whose value is braced would read as a struct literal item.
     let src = "w :: service(fswatch) {\n  paths \"docs\",\n  env { FOO: \"ß 日本\" }\n  events create, modify\n}\n";

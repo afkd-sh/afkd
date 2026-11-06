@@ -8,7 +8,7 @@ pub enum Interrupt {
     /// An OS interrupt: SIGINT or SIGTERM (`q`, Ctrl-C, `systemctl stop`). A second one
     /// during the quit is the force quit.
     Signal,
-    /// A graceful quit request: `daemon.quit()`, a self-update, the nightly update. A
+    /// A graceful quit request: `afkd.quit()`, a self-update, the nightly update. A
     /// second one during the quit changes nothing — the quit it asks for is under way.
     Request,
 }

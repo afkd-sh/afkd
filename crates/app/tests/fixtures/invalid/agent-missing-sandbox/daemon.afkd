@@ -3,7 +3,7 @@
 //@ message: unknown name "missing"
 //@ span: 15:18-15:25
 
-import "core"
+import "afkd"
 import "service:interval"
 
 acme :: service(interval) {
@@ -11,7 +11,7 @@ acme :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with sandbox(missing) {
       $ cargo build
     }

@@ -4,10 +4,10 @@
 // free, and removes it after, a `return` out of the block included. `with fs.lock(…)` runs
 // its block holding the lock; one inside it on the same file goes straight through, and the
 // lock file is left.
-import "core"; import "service:manual"; import "std:fs"; import "std:path"
+import "afkd"; import "service:manual"; import "std:fs"; import "std:path"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     keep := path.abs("kept — 日本.txt")
     with fs.temp_dir() {
       $ test "$(pwd)" = #{path.join([ run.scratch_dir, "temp-1" ])} && echo in temp-1

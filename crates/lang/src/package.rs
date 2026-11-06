@@ -239,6 +239,7 @@ impl FileImports {
                     path_span: import.path_span,
                     span: import.span,
                     package: collection::package(&import.path)
+                        .or_else(|| collection::moved_runtime(&import.path))
                         .or_else(|| collection::moved_kind(&import.path))
                         .or_else(|| collection::moved_agent(&import.path))
                         .or_else(|| collection::moved_std(&import.path))
@@ -314,10 +315,10 @@ pub struct PluginImport {
     pub span: Span,
 }
 
-/// `import "core"` or `import "<collection>:<name>" [as alias]`.
+/// `import "afkd"` or `import "<collection>:<name>" [as alias]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StdImport {
-    /// The path as written: `core`, `std:fs`.
+    /// The path as written: `afkd`, `std:fs`.
     pub path: String,
     /// The `as` name.
     pub alias: Option<ast::Ident>,
@@ -325,10 +326,10 @@ pub struct StdImport {
     pub path_span: Span,
     /// The `import` line.
     pub span: Span,
-    /// The package it names, or, for a moved package's old path (`core:<kind>`,
-    /// `vendor:<kind>`, `core:fs`), the package it means, whose error the loader reported;
-    /// `None` when it names none, which the loader reported, or is the retired
-    /// `core:schedule`, which the resolver reports.
+    /// The package it names, or, for a moved package's old path (`core`, `core:daemon`,
+    /// `core:<kind>`, `vendor:<kind>`, `core:fs`), the package it means, whose error the
+    /// loader reported; `None` when it names none, which the loader reported, or is the
+    /// retired `core:schedule`, which the resolver reports.
     pub package: Option<&'static StdPackage>,
 }
 
@@ -706,12 +707,19 @@ impl<'a> Loader<'a> {
     }
 
     /// Reads every other package file directly in the root into `main`, but the client's
-    /// `top.afkd`; `entry_name` is the entry file's name, read already.
+    /// `top.afkd`; `entry_name` is the entry file's name, read already. An `afkd/` package
+    /// directory beside them is reported, since its import would be the runtime's package.
     fn root_files(&mut self, entry_name: Option<&OsStr>) {
         let root = self.root.clone();
         let Some(entries) = self.list(&root) else {
             return;
         };
+        if let Some(dir) = entries
+            .iter()
+            .find(|e| e.kind == EntryKind::Dir && e.name == collection::RUNTIME)
+        {
+            self.runtime_dir(&dir.path);
+        }
         let paths = entries
             .into_iter()
             .filter(|f| f.is_package_file() && f.name != TOP_FILE && Some(&*f.name) != entry_name)
@@ -720,6 +728,30 @@ impl<'a> Loader<'a> {
         let files = self.read_package(paths);
         let main = self.tree.get_mut(MAIN).expect("the entry file made main");
         main.files.extend(files);
+    }
+
+    /// Reports `dir`, an `afkd/` directly under the root, at its first package file, when it
+    /// holds one: `import "afkd"` is always the runtime's package, so its services would
+    /// vanish without a word. The file is read for its text alone.
+    fn runtime_dir(&mut self, dir: &Path) {
+        let Ok(entries) = self.files.list(dir) else {
+            return;
+        };
+        let Some(first) = entries.into_iter().find(Entry::is_package_file) else {
+            return;
+        };
+        if let Some((id, _)) = self.read(&first.path) {
+            let diagnostic = Diagnostic::error(
+                Span::default(),
+                format!(
+                    "{} is not read, since \"{}\" is the runtime's package",
+                    self.display_dir(dir),
+                    collection::RUNTIME
+                ),
+            )
+            .hint("rename the directory, and import it by its new name");
+            self.push(id, diagnostic);
+        }
     }
 
     fn found(&self, node: &Node) -> &Found {
@@ -876,7 +908,11 @@ impl<'a> Loader<'a> {
         };
         entries
             .into_iter()
-            .filter(|entry| entry.kind == EntryKind::Dir && entry.name != PLUGINS_DIR)
+            .filter(|entry| {
+                entry.kind == EntryKind::Dir
+                    && entry.name != PLUGINS_DIR
+                    && entry.name != collection::RUNTIME
+            })
             .filter_map(|entry| {
                 let name = entry.name.to_str().filter(|name| is_package_name(name))?;
                 let files = self.files.list(&entry.path).ok()?;
@@ -924,15 +960,24 @@ impl<'a> Loader<'a> {
         }))
     }
 
-    /// Checks that a std import names a package of the collections (§3.4), and reports a
-    /// service kind imported from `core`, an agent kind from `vendor` and a library package
-    /// from `core`; it reads nothing.
+    /// Checks that a std import names `afkd` or a package of the collections (§3.4), and
+    /// reports the runtime's own package imported as `core` or `core:daemon`, a service kind
+    /// imported from `core`, an agent kind from `vendor` and a library package from `core`; it
+    /// reads nothing.
     fn import_std(&mut self, id: FileId, import: &ast::Import) {
         // The resolver reports it, once it knows the file's services.
         if import.path == collection::SCHEDULE {
             return;
         }
         // Each moved import still binds its package, so its uses report nothing more.
+        if collection::moved_runtime(&import.path).is_some() {
+            let alias = import.alias.as_ref().map(|a| a.name.as_str());
+            self.push(
+                id,
+                collection::runtime_moved(import.span, &import.path, alias),
+            );
+            return;
+        }
         if let Some(package) = collection::moved_kind(&import.path) {
             let alias = import.alias.as_ref().map(|a| a.name.as_str());
             self.push(id, collection::kind_moved(import.span, package, alias));

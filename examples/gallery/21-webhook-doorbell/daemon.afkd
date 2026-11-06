@@ -17,7 +17,7 @@
 // reverse proxy (nginx/caddy) in front to terminate TLS before exposing it publicly,
 // and turn off access logging for the hook path so the secret never lands in a log.
 
-import "core"
+import "afkd"
 import "service:webhook"
 
 deploy :: service(webhook) {
@@ -27,7 +27,7 @@ deploy :: service(webhook) {
   work_dir "/path/to/repo"
 
   // Ring it from CI:  curl -X POST https://your-proxy.example/hook/3f8a…3e69
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     deployed := sh("./scripts/deploy.sh", timeout=30m) // past a `$` line's 10m
     if deployed.error != nil { fail("deploy: #{deployed.error.message}") }
   }

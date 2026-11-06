@@ -5,7 +5,7 @@
 //@ services: 1
 //@ triggers: interval
 
-import "core"
+import "afkd"
 import "service:interval"
 
 publish_or_fail :: service(interval) {
@@ -13,7 +13,7 @@ publish_or_fail :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test -f build/report.json").error == nil {
       $ ./scripts/publish.sh build/report.json
     } else {

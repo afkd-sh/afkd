@@ -2,10 +2,10 @@
 // spec: 3.5, 18.1
 // Two adjacent letters swapped are one edit: a two-letter name gets its hint, and a local
 // one swap away wins over a top-level name one substitution away.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 go :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     ok := true
     id := "a"
     msg := "b"

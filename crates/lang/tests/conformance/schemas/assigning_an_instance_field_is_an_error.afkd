@@ -2,7 +2,7 @@
 // spec: 5.11
 // Instances are fixed at load, like constants: through the instance's name or any value
 // of its schema's type.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

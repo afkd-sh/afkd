@@ -3,10 +3,10 @@
 // Each `#{…}` in a `$` line is one quoted word, whatever it holds: a space, a `;`, a
 // quote, a line break, nothing. The rest of the line is the shell's: its positional
 // arguments, its `"$@"` and its globs.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     path := "x/a b;c'd"
     note := "line one\nline two 日本"
     empty := ""

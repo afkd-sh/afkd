@@ -1,9 +1,9 @@
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 import "shared"
 
 develop :: service(manual) {
   queue shared.develp // error: package shared has no name "develp" // hint: did you mean "develop" (shared/queues.afkd:1)?
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // error-next: package shared has no name "REPO" // hint: did you mean "REPOS" (shared/queues.afkd:2)?
     $ echo #{shared.REPOS["blog"]} #{shared.REPO}
   }

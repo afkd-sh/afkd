@@ -3,10 +3,10 @@
 // `os.which` takes one string name and returns a `string?`, which reads as a `string` only
 // through `??`; `os.platform` and `os.hostname` take no argument, a misspelt member is the std
 // namespace's no-member error, near a member or not, and a function is called, not read.
-import "core"; import "service:manual"; import "std:os"
+import "afkd"; import "service:manual"; import "std:os"
 
 finder :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := os.which() // error: missing argument name of os.which
     b := os.which(42) // error: expected string, found int // note: parameter name of os.which takes a string // hint: write "42"
     s: string = os.which("git") // error: expected string, found string? // note: local s is declared here (daemon.afkd:12) // hint: os.which("git") may be nil: give a fallback with os.which("git") ?? …, or copy it into a local and check that: x := os.which("git"), then if x != nil { … }

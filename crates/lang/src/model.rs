@@ -107,7 +107,7 @@ pub struct Workflow {
     pub code: Arc<crate::ir::Code>,
 }
 
-/// Which per-service lifecycle verb a `daemon.*` service action sends.
+/// Which per-service lifecycle verb a `afkd.*` service action sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleAction {
     /// Re-arms a stopped service; a no-op if it is running.
@@ -184,7 +184,7 @@ pub struct Service {
     /// Read on every run, so a reload that flips it marks the running service stale.
     pub persist_runs: bool,
     /// Whether the first faulted run stops the service, parking it `Stopped` as
-    /// `daemon.stop(self)` would. Only the run body: `init` keeps its crash gate and a
+    /// `afkd.stop(self)` would. Only the run body: `init` keeps its crash gate and a
     /// `cleanup` fault stays best-effort. Baked into the retained runner, so flipping it
     /// marks the running service stale.
     pub stop_on_error: bool,

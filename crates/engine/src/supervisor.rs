@@ -2601,7 +2601,7 @@ mod tests {
             self.raise(Interrupt::Signal);
         }
 
-        /// Releases one graceful quit request (a `daemon.quit()`, a self-update).
+        /// Releases one graceful quit request (an `afkd.quit()`, a self-update).
         fn request(&self) {
             self.raise(Interrupt::Request);
         }
@@ -4639,7 +4639,7 @@ mod tests {
 
     #[test]
     fn a_second_quit_request_changes_nothing() {
-        // A second graceful request — another `daemon.quit()`, a second self-update, the
+        // A second graceful request — another `afkd.quit()`, a second self-update, the
         // nightly update — mid-quit is not a force: the order and the outcome hold.
         let log = Arc::new(Mutex::new(Vec::new()));
         let active_runs = ActiveRuns::new();
@@ -7239,7 +7239,7 @@ mod tests {
         // `Stop(self)` on `ctx.control`, the supervisor's internal forwarder delivers it to
         // the same `dispatch_control` a dashboard would reach, and the service parks. This
         // is what ADR-0052 §5 means by "a lifecycle step works identically under `run` and
-        // `run -i`". A test double writes the handle, as `daemon.stop(self)` does when a
+        // `run -i`". A test double writes the handle, as `afkd.stop(self)` does when a
         // slot's code ends.
         struct SelfStoppingRunner;
         impl StepsRunner for SelfStoppingRunner {
@@ -7738,7 +7738,7 @@ mod tests {
         )
     }
 
-    /// `daemon.<verb>(<target>)` naming the service `target`, with `wait` left to the
+    /// `afkd.<verb>(<target>)` naming the service `target`, with `wait` left to the
     /// default when `None`.
     fn lifecycle(action: afkd_lang::LifecycleAction, target: &str, wait: Option<bool>) -> ir::Stmt {
         use afkd_lang::LifecycleAction::{Restart, Start, Stop, Trigger};
@@ -7761,7 +7761,7 @@ mod tests {
                 value: ir::Expr::Value(Value::Bool(wait)),
             });
         }
-        call_stmt("daemon", verb, args)
+        call_stmt("afkd", verb, args)
     }
 
     /// The marker names recorded so far, in order.

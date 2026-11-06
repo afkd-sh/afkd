@@ -1,10 +1,10 @@
 // case: run
 // spec: 7.9
 // Storing a result in a list, a struct or a map is a use.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     rs := [ sh("false") ]
     ran := Ran{ result: sh("exit 2") }
     by := { lint: sh("exit 2") }
@@ -15,4 +15,4 @@ site :: service(manual) {
   }
 }
 
-Ran :: struct { result: core.Process_Result }
+Ran :: struct { result: afkd.Process_Result }

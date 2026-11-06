@@ -2,10 +2,10 @@
 // spec: 7.9, 7.10
 // A failing proc's fault reaches its caller unchanged, naming the proc's line, and the
 // caller stops there.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     boom()
     $ echo after
   }

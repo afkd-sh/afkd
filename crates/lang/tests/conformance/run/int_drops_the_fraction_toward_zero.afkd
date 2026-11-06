@@ -2,10 +2,10 @@
 // spec: 6.7
 // `int` drops a float's fraction toward zero, down to the least int, and `float` gives an
 // int's float.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     f := -2.9
     least := -9223372036854775808.0
     $ echo #{int(f)} #{int(least)} #{float(-3)}

@@ -2,13 +2,13 @@
 // spec: 3.4, 13
 // Beside a renamed import the kind's own name is unknown, with the hint the renamed
 // `service:webhook` gets (`kinds_come_from_their_imports`).
-import "core"
+import "afkd"
 import "service:interval" as every
 
 beat :: service(interval) { // error: unknown service kind "interval" // hint: this file imports "service:interval" as every: write service(every)
   every 30m
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo alive
   }
 }

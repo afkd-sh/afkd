@@ -1,6 +1,6 @@
-//! The std collections (lang-v2 §3.4, §14): `core`, the runtime's own packages, `std`,
-//! the library, `service`, its compiled-in service kinds, and `agent`, its compiled-in agent
-//! kinds, imported by path as any package is. Nothing
+//! The std collections (lang-v2 §3.4, §14): `std`, the library, `service`, its compiled-in
+//! service kinds, and `agent`, its compiled-in agent kinds, beside `afkd`, the runtime's own
+//! package, each imported by path as any package is. Nothing
 //! beyond the keywords and the prelude is ambient. The resolver and the checker read every
 //! std name through the four lookups of [`StdBindings`], so the two cannot disagree. A std
 //! name used without its import, or an old spelling, still resolves so the checker can
@@ -13,14 +13,20 @@ use crate::stdlib;
 use crate::suggest::nearest;
 use crate::types::{AgentKind, ErrorOf, Type, AGENT_PACKAGE_TYPES, EFFORT_TYPE};
 
-/// The std collections, by the name an import path starts with: `core`, `std:fs`,
-/// `service:daily`, `agent:claude`.
-pub const COLLECTIONS: [&str; 4] = ["core", "std", "service", "agent"];
+/// The std collections, by the name an import path starts with: `std:fs`, `service:daily`,
+/// `agent:claude`.
+pub const COLLECTIONS: [&str; 3] = ["std", "service", "agent"];
+
+/// The import path of the runtime's own package, which is in no collection: `afkd`.
+pub(crate) const RUNTIME: &str = "afkd";
+
+/// The retired import paths of the runtime's own package, each the [`runtime_moved`] error.
+const RETIRED_RUNTIME: [&str; 2] = ["core", "core:daemon"];
 
 /// One std package.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StdPackage {
-    /// Its import path: `core`, `std:fs`.
+    /// Its import path: `afkd`, `std:fs`.
     pub path: &'static str,
     /// The name its import binds when it has no `as`.
     pub binds: &'static str,
@@ -35,8 +41,8 @@ pub struct StdPackage {
     namespace: bool,
 }
 
-/// A `core` or `std` package, which provides no kind.
-const fn core(
+/// An `afkd` or `std` package, which provides no kind.
+const fn std_package(
     path: &'static str,
     binds: &'static str,
     types: &'static [&'static str],
@@ -56,7 +62,7 @@ const fn core(
 const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
     StdPackage {
         kind: Some(binds),
-        ..core(path, binds, &[], false)
+        ..std_package(path, binds, &[], false)
     }
 }
 
@@ -64,29 +70,28 @@ const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
 const fn agent_package(path: &'static str, kind: &'static str) -> StdPackage {
     StdPackage {
         agent: Some(kind),
-        ..core(path, kind, &AGENT_PACKAGE_TYPES, false)
+        ..std_package(path, kind, &AGENT_PACKAGE_TYPES, false)
     }
 }
 
-/// The std collections, `core` and `std` first, then `service`, then `agent`.
-pub const PACKAGES: [StdPackage; 26] = [
-    core("core", "core", &crate::types::CORE_TYPES, false),
-    core("std:fs", "fs", &["Error", "Stat"], true),
-    core("std:git", "git", &["Error"], true),
-    core("std:env", "env", &[], true),
-    core("core:daemon", "daemon", &["Error"], true),
-    core("std:time", "time", &["Time", "Error"], true),
-    core("std:strconv", "strconv", &["Error"], true),
-    core("std:json", "json", &["Error"], true),
-    core("std:io", "io", &[], true),
-    core("std:os", "os", &[], true),
-    core("std:hash", "hash", &["Error"], true),
-    core("std:re", "re", &["Error"], true),
-    core("std:math", "math", &[], true),
-    core("std:csv", "csv", &["Error"], true),
-    core("std:http", "http", &["Error", "Response"], true),
-    core("std:path", "path", &[], true),
-    core("std:str", "str", &[], true),
+/// The std packages, `afkd` and `std` first, then `service`, then `agent`.
+pub const PACKAGES: [StdPackage; 25] = [
+    std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
+    std_package("std:fs", "fs", &["Error", "Stat"], true),
+    std_package("std:git", "git", &["Error"], true),
+    std_package("std:env", "env", &[], true),
+    std_package("std:time", "time", &["Time", "Error"], true),
+    std_package("std:strconv", "strconv", &["Error"], true),
+    std_package("std:json", "json", &["Error"], true),
+    std_package("std:io", "io", &[], true),
+    std_package("std:os", "os", &[], true),
+    std_package("std:hash", "hash", &["Error"], true),
+    std_package("std:re", "re", &["Error"], true),
+    std_package("std:math", "math", &[], true),
+    std_package("std:csv", "csv", &["Error"], true),
+    std_package("std:http", "http", &["Error", "Response"], true),
+    std_package("std:path", "path", &[], true),
+    std_package("std:str", "str", &[], true),
     kind("service:interval", "interval"),
     kind("service:daily", "daily"),
     kind("service:hourly", "hourly"),
@@ -146,8 +151,8 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
     PACKAGES.iter().find(|p| p.agent == Some(kind))
 }
 
-/// The names the std imports bind by default, in the collections' order: `core`, `fs`,
-/// `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`,
+/// The names the std imports bind by default, in the collections' order: `afkd`, `fs`,
+/// `git`, `env`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`,
 /// `http`, `path`, `str`, `interval`, `daily`, `hourly`, `monthly`, `manual`, `fswatch`,
 /// `webhook`, `claude`, `codex`.
 #[must_use]
@@ -161,10 +166,10 @@ pub fn paths() -> Vec<&'static str> {
     PACKAGES.iter().map(|p| p.path).collect()
 }
 
-/// Whether an import path names a std package rather than a config package: `core`,
-/// or any path with a `:`, which a directory's never has.
+/// Whether an import path names a std package rather than a config package: `afkd`, its
+/// retired name `core`, or any path with a `:`, which a directory's never has.
 pub(crate) fn is_std_path(path: &str) -> bool {
-    path == COLLECTIONS[0] || path.contains(':')
+    path == RUNTIME || path == RETIRED_RUNTIME[0] || path.contains(':')
 }
 
 /// The std package import path `path` names, or the error at `span` saying why it names
@@ -177,10 +182,9 @@ pub(crate) fn find(path: &str, span: Span) -> Result<&'static StdPackage, Diagno
     if !COLLECTIONS.contains(&collection) {
         return Err(
             Diagnostic::error(span, format!("unknown collection \"{collection}\"")).hint(
-                "the library comes from std, as in import \"std:fs\", the runtime's own \
-                 packages from core, as in import \"core\", service kinds from service, as in \
-                 import \"service:daily\", and agent kinds from agent, as in import \
-                 \"agent:claude\"",
+                "the library comes from std, as in import \"std:fs\", service kinds from \
+                 service, as in import \"service:daily\", and agent kinds from agent, as in \
+                 import \"agent:claude\"; the runtime's own package is import \"afkd\"",
             ),
         );
     }
@@ -189,10 +193,9 @@ pub(crate) fn find(path: &str, span: Span) -> Result<&'static StdPackage, Diagno
         .filter(|p| p.split(':').next() == Some(collection))
         .collect();
     let (what, listed) = match collection {
-        "std" => ("std package", "the std packages are"),
         "service" => ("service package", "the service packages are"),
         "agent" => ("agent package", "the agent packages are"),
-        _ => ("core package", "the core packages are"),
+        _ => ("std package", "the std packages are"),
     };
     let diagnostic = Diagnostic::error(span, format!("unknown {what} \"{path}\""));
     let diagnostic = match nearest(path, &all) {
@@ -323,6 +326,38 @@ pub fn imports_the_library_from_core(diagnostic: &Diagnostic) -> bool {
             .any(|p| diagnostic.message == std_moved_message(p))
 }
 
+/// The `afkd` package a retired path of it means, `core` or `core:daemon`; `None` for any
+/// other path.
+pub(crate) fn moved_runtime(path: &str) -> Option<&'static StdPackage> {
+    RETIRED_RUNTIME.contains(&path).then(|| known(RUNTIME))
+}
+
+/// The error at `span` for an import of the runtime's own package by `path`, a retired path
+/// of it, which the file binds as `alias` when it has one; its hint is the import to write in
+/// its place.
+pub(crate) fn runtime_moved(span: Span, path: &str, alias: Option<&str>) -> Diagnostic {
+    Diagnostic::error(span, runtime_moved_message(path)).hint(write_import(known(RUNTIME), alias))
+}
+
+/// The message of [`runtime_moved`] for retired path `path`.
+fn runtime_moved_message(path: &str) -> String {
+    format!("\"{path}\" is \"{RUNTIME}\" now")
+}
+
+/// Whether `diagnostic` is the error for a retired spelling of the runtime's own package: an
+/// import of `core` or `core:daemon`, a `core.<Type>`, or a daemon call read off `daemon`. The
+/// repo's own files and examples must give none.
+#[must_use]
+pub fn writes_core(diagnostic: &Diagnostic) -> bool {
+    let message = diagnostic.message.as_str();
+    diagnostic.severity == Severity::Error
+        && (RETIRED_RUNTIME
+            .iter()
+            .any(|path| message == runtime_moved_message(path))
+            || (message.starts_with("core.") && message.contains(" is now "))
+            || message == "unknown name \"daemon\"")
+}
+
 /// The hint of a moved import: `package`'s import, written in its place with the file's
 /// `alias` when it has one.
 fn write_import(package: &StdPackage, alias: Option<&str>) -> String {
@@ -361,8 +396,9 @@ pub(crate) fn not_a_value(span: Span, ns: &str, name: &str) -> Diagnostic {
 }
 
 /// The error for `member`, read at `at` (the whole read at `whole`), off the std package
-/// a value target `ns` names, which the file binds as `name`, when that package declares
-/// no values; `None` for a namespace, whose members are its functions.
+/// a value target `ns` names, which the file binds as `name`, when it is a type of that
+/// package or the package declares no values; `None` for any other member of a namespace,
+/// whose members are its functions.
 pub(crate) fn no_value(
     whole: Span,
     at: Span,
@@ -370,13 +406,16 @@ pub(crate) fn no_value(
     name: &str,
     member: &str,
 ) -> Option<Diagnostic> {
-    let package = by_name(ns).filter(|p| !p.namespace)?;
+    let package = by_name(ns)?;
     if package.types.contains(&member) {
         return Some(
             Diagnostic::error(whole, format!("{name}.{member} is a type, not a value")).hint(
                 format!("write it where a type goes, as in p: {name}.{member}"),
             ),
         );
+    }
+    if package.namespace {
+        return None;
     }
     let hint = match nearest(member, &stdlib::members(ns)) {
         Some(near) => format!("did you mean \"{name}.{near}\"?"),
@@ -386,8 +425,8 @@ pub(crate) fn no_value(
 }
 
 /// What `package`, which declares no values and which the file binds as `name`, declares
-/// instead: `core declares only types, such as core.Run`, or for an agent package its
-/// kind, its types and its procs.
+/// instead: `webhook declares only service kind webhook and type webhook.Request`, or for an
+/// agent package its kind, its types and its procs.
 fn declares_only(package: &StdPackage, name: &str) -> String {
     // A package with a name binds it to its one kind.
     let kinds = if package.agent.is_some() {
@@ -616,8 +655,8 @@ impl StdBindings {
                 if let Some(package) = self.bound(name) {
                     return type_in(package, name, ty, None);
                 }
-                if *name == "afkd" {
-                    return self.afkd_type(ty);
+                if *name == RETIRED_RUNTIME[0] {
+                    return self.core_type(ty);
                 }
                 match by_name(name).filter(|p| !self.imports(p.path)) {
                     Some(package) => {
@@ -630,25 +669,18 @@ impl StdBindings {
                     None => StdType::NotStd,
                 }
             }
-            ["Process_Result"] => self.renamed("Process_Result", known("core"), "Process_Result"),
+            ["Process_Result"] => self.renamed("Process_Result", known(RUNTIME), "Process_Result"),
             _ => StdType::NotStd,
         }
     }
 
-    /// `afkd.<ty>`, the old spelling of a `core` type or of `webhook.Request`.
-    fn afkd_type(&self, ty: &str) -> StdType {
-        let old = format!("afkd.{ty}");
-        if let Some(found) = agent_type(ty) {
-            return found;
+    /// `core.<ty>`, the retired spelling of an `afkd` type; [`StdType::NotStd`] for any
+    /// other `ty`.
+    fn core_type(&self, ty: &str) -> StdType {
+        if Type::afkd(ty).is_none() {
+            return StdType::NotStd;
         }
-        match ty {
-            "Result" => {
-                StdType::Unknown("write result[T, E], as in result[string, fs.Error]".to_owned())
-            }
-            "Webhook_Request" => self.renamed(&old, known("service:webhook"), "Request"),
-            _ if Type::core(ty).is_some() => self.renamed(&old, known("core"), ty),
-            _ => StdType::Unknown(types_hint(known("core"), "core", ty)),
-        }
+        self.renamed(&format!("{}.{ty}", RETIRED_RUNTIME[0]), known(RUNTIME), ty)
     }
 
     /// `old`, now type `ty` of `package`.
@@ -664,30 +696,16 @@ impl StdBindings {
     }
 }
 
-/// Type `ty` of `package`, which the file names `name`, with `fix` when it has one; a
-/// retired agent type of `core` is the error [`agent_type`] says.
+/// Type `ty` of `package`, which the file names `name`, with `fix` when it has one;
+/// `afkd.Result` is the error that writes a `result[T, E]` (§2.9).
 fn type_in(package: &StdPackage, name: &str, ty: &str, fix: Option<StdFix>) -> StdType {
-    if package.path == "core" {
-        if let Some(found) = agent_type(ty) {
-            return found;
-        }
+    if package.path == RUNTIME && ty == "Result" {
+        return StdType::Unknown("write result[T, E], as in result[string, fs.Error]".to_owned());
     }
     match type_of(package, ty) {
         Some(found) => StdType::Found(found, fix),
         None => StdType::Unknown(types_hint(package, name, ty)),
     }
-}
-
-/// `core.Agent` or `afkd.Agent`, written as `ty`: an agent type names its kind, so the
-/// one that named none is gone. `None` for any other type.
-fn agent_type(ty: &str) -> Option<StdType> {
-    (ty == "Agent").then(|| {
-        StdType::Unknown(
-            "an agent's type names its kind: claude.Agent from import \"agent:claude\", \
-             codex.Agent from import \"agent:codex\", or a plugin worker kind's <leaf>.Agent"
-                .to_owned(),
-        )
-    })
 }
 
 /// The checked type of `package`'s type `ty`.
@@ -705,12 +723,12 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
         };
     }
     match package.path {
-        "core" => Type::core(ty),
+        RUNTIME => Type::afkd(ty),
         "service:webhook" => Some(Type::WebhookRequest),
         "std:time" if ty == "Time" => Some(Type::Time),
         "std:http" if ty == "Response" => Some(Type::HttpResponse),
         "std:fs" if ty == "Stat" => Some(Type::FsStat),
-        // git, daemon, strconv, json, hash, re and csv, whose one type is their error, and
+        // git, strconv, json, hash, re and csv, whose one type is their error, and
         // fs's, time's and http's error.
         _ => Some(Type::Error(ErrorOf::Std(package.binds))),
     }
@@ -780,7 +798,8 @@ pub(crate) enum StdFixKey {
 }
 
 /// What every missing-import or old-spelling error notes, and [`needs_std_import`] looks
-/// for: of any collection, `core`, `std`, `service` or `agent`.
+/// for: of the runtime's own package `afkd` or of any collection, `std`, `service` or
+/// `agent`.
 const IMPORT_NOTE: &str = "a name from a std collection needs its import in each file that uses it";
 
 /// The error for `fix`, a missing import or an old spelling, first used at `span`.
@@ -821,7 +840,7 @@ pub fn needs_std_import(diagnostic: &Diagnostic) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{AgentKind, CORE_TYPES};
+    use crate::types::{AgentKind, AFKD_TYPES};
 
     fn bindings(imports: &[(&'static str, &str)]) -> StdBindings {
         let mut std = StdBindings::default();
@@ -839,11 +858,10 @@ mod tests {
         assert_eq!(
             paths(),
             [
-                "core",
+                "afkd",
                 "std:fs",
                 "std:git",
                 "std:env",
-                "core:daemon",
                 "std:time",
                 "std:strconv",
                 "std:json",
@@ -870,9 +888,9 @@ mod tests {
         assert_eq!(
             std_names(),
             [
-                "core", "fs", "git", "env", "daemon", "time", "strconv", "json", "io", "os",
-                "hash", "re", "math", "csv", "http", "path", "str", "interval", "daily", "hourly",
-                "monthly", "manual", "fswatch", "webhook", "claude", "codex"
+                "afkd", "fs", "git", "env", "time", "strconv", "json", "io", "os", "hash", "re",
+                "math", "csv", "http", "path", "str", "interval", "daily", "hourly", "monthly",
+                "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
         let agents: Vec<&str> = PACKAGES.iter().filter_map(|p| p.agent).collect();
@@ -919,14 +937,21 @@ mod tests {
                 assert!(type_of(package, ty).is_some(), "{}.{ty}", package.path);
             }
         }
-        assert_eq!(PACKAGES[0].types, CORE_TYPES);
+        assert_eq!(PACKAGES[0].types, AFKD_TYPES);
+        for retired in RETIRED_RUNTIME {
+            assert_eq!(package(retired), None, "{retired} names no package");
+        }
         assert_eq!(
             type_of(package("service:webhook").unwrap(), "Request").map(|t| t.to_string()),
             Some("webhook.Request".into())
         );
         assert_eq!(
-            type_of(package("core:daemon").unwrap(), "Error").map(|t| t.to_string()),
-            Some("daemon.Error".into())
+            type_of(known(RUNTIME), "Daemon_Error").map(|t| t.to_string()),
+            Some("afkd.Daemon_Error".into())
+        );
+        assert_eq!(
+            type_of(known(RUNTIME), "Error").map(|t| t.to_string()),
+            Some("afkd.Error".into())
         );
         assert_eq!(
             type_of(package("std:time").unwrap(), "Time").map(|t| t.to_string()),
@@ -953,7 +978,9 @@ mod tests {
 
     #[test]
     fn a_path_names_a_package_or_says_why_not() {
-        assert!(is_std_path("core") && is_std_path("agent:claude") && !is_std_path("lib/core"));
+        assert!(is_std_path("afkd") && is_std_path("core") && is_std_path("agent:claude"));
+        assert!(!is_std_path("lib/core") && !is_std_path("lib/afkd") && !is_std_path("daemon"));
+        assert_eq!(find("afkd", Span::default()).unwrap().binds, "afkd");
         assert_eq!(find("std:git", Span::default()).unwrap().binds, "git");
         let near = find("std:gti", Span::default()).unwrap_err();
         assert_eq!(near.message, "unknown std package \"std:gti\"");
@@ -979,15 +1006,7 @@ mod tests {
             "did you mean import \"agent:claude\"?"
         );
         let core = find("core:daemn", Span::default()).unwrap_err();
-        assert_eq!(core.message, "unknown core package \"core:daemn\"");
-        assert_eq!(
-            core.labels[0].message,
-            "did you mean import \"core:daemon\"?"
-        );
-        assert_eq!(
-            core.labels[1].message,
-            "the core packages are core, core:daemon"
-        );
+        assert_eq!(core.message, "unknown collection \"core\"");
         let fs = find("std:filesystem", Span::default()).unwrap_err();
         assert_eq!(
             fs.labels[0].message,
@@ -1013,10 +1032,11 @@ mod tests {
         assert_eq!(acme.message, "unknown collection \"acme\"");
         assert_eq!(
             acme.labels[0].message,
-            "the library comes from std, as in import \"std:fs\", the runtime's own packages \
-             from core, as in import \"core\", service kinds from service, as in import \
-             \"service:daily\", and agent kinds from agent, as in import \"agent:claude\""
+            "the library comes from std, as in import \"std:fs\", service kinds from service, \
+             as in import \"service:daily\", and agent kinds from agent, as in import \
+             \"agent:claude\"; the runtime's own package is import \"afkd\""
         );
+        assert_eq!(core.labels[0].message, acme.labels[0].message);
         assert_eq!(alias_for(known("agent:claude")), "claude_agent");
         assert_eq!(alias_for(known("std:fs")), "std_fs");
         assert_eq!(alias_for(known("service:daily")), "std_daily");
@@ -1112,6 +1132,55 @@ mod tests {
         assert!(!imports_the_library_from_core(&kind));
         let unknown = find("std:gti", Span::default()).unwrap_err();
         assert!(!imports_the_library_from_core(&unknown));
+    }
+
+    #[test]
+    fn core_and_core_daemon_are_afkd_now() {
+        for path in ["core", "core:daemon"] {
+            assert_eq!(moved_runtime(path), Some(known(RUNTIME)), "{path}");
+            let error = runtime_moved(Span::default(), path, None);
+            assert_eq!(error.message, format!("\"{path}\" is \"afkd\" now"));
+            assert_eq!(error.labels[0].message, "write import \"afkd\"");
+            let aliased = runtime_moved(Span::default(), path, Some("rt"));
+            assert_eq!(aliased.labels[0].message, "write import \"afkd\" as rt");
+            assert!(writes_core(&error), "{path}");
+            assert!(!imports_the_library_from_core(&error));
+            assert!(!needs_std_import(&error));
+            let mut warning = error;
+            warning.severity = Severity::Warning;
+            assert!(!writes_core(&warning), "{path}");
+        }
+        for path in [
+            "core:fs",
+            "afkd",
+            "core:",
+            "daemon",
+            "core:daily",
+            "lib/core",
+        ] {
+            assert_eq!(
+                moved_runtime(path),
+                None,
+                "{path} is no retired path of afkd"
+            );
+        }
+        // The constructor is named apart, so the catalogue's count of sites passes over it.
+        let error = Diagnostic::error;
+        for (message, retired) in [
+            ("core.Run is now afkd.Run", true),
+            ("core.Process_Error is now afkd.Process_Error", true),
+            ("unknown name \"daemon\"", true),
+            ("\"core:fs\" is \"std:fs\" now", false),
+            ("unknown name \"fs\"", false),
+            ("Process_Result is now afkd.Process_Result", false),
+            ("unknown type \"core.Agent\"", false),
+        ] {
+            assert_eq!(
+                writes_core(&error(Span::default(), message)),
+                retired,
+                "{message}"
+            );
+        }
     }
 
     #[test]
@@ -1231,39 +1300,19 @@ mod tests {
     }
 
     #[test]
-    fn retired_core_agent_types_are_removed() {
-        // The reply renames went with the reply types: each is core's unknown type.
-        for (imports, written) in [
-            (&[][..], ["core", "Claude_Reply"]),
-            (&[("core", "c")][..], ["c", "Claude_Reply"]),
-            (&[][..], ["afkd", "Codex_Reply"]),
-            (&[("core", "core")][..], ["core", "Reply"]),
-            (&[][..], ["afkd", "Reply"]),
-        ] {
-            let found = bindings(imports).std_type(&written);
-            assert!(
-                matches!(&found, StdType::Unknown(hint) if !hint.contains("Reply")),
-                "{written:?}: {found:?}"
-            );
-        }
-        for written in [["core", "Agent"], ["afkd", "Agent"]] {
-            let StdType::Unknown(hint) = bindings(&[("core", "core")]).std_type(&written) else {
-                panic!("{written:?} is removed");
-            };
-            assert!(
-                hint.contains("claude.") && hint.contains("<leaf>."),
-                "{hint}"
-            );
-        }
-    }
-
-    #[test]
     fn names_resolve_through_their_import_or_need_it() {
         let none = bindings(&[]);
         let (ns, fix) = none.value_target("fs").unwrap();
         assert_eq!(ns, "fs");
         assert_eq!(fix.unwrap().key(), StdFixKey::Import("std:fs"));
-        assert_eq!(none.value_target("core"), None, "core has no values");
+        assert_eq!(none.value_target("core"), None, "core names no package");
+        assert_eq!(none.value_target("daemon"), None, "daemon names no package");
+        let (ns, fix) = none.value_target("afkd").unwrap();
+        assert_eq!(ns, "afkd");
+        assert_eq!(fix.unwrap().key(), StdFixKey::Import("afkd"));
+        let runtime = bindings(&[("afkd", "rt")]);
+        assert_eq!(runtime.value_target("rt"), Some(("afkd", None)));
+        assert_eq!(runtime.namespace_name("afkd"), "rt");
         assert_eq!(none.value_target("webhook"), None);
 
         let aliased = bindings(&[("std:fs", "std_fs")]);
@@ -1367,50 +1416,100 @@ mod tests {
     }
 
     #[test]
-    fn types_resolve_through_their_import_and_old_spellings_are_renamed() {
+    fn types_resolve_through_their_import_or_need_it() {
         let none = bindings(&[]);
-        let StdType::Found(
-            run,
-            Some(StdFix::Rename {
-                new, add_import, ..
-            }),
-        ) = none.std_type(&["afkd", "Run"])
-        else {
-            panic!("afkd.Run is renamed");
-        };
+        let runtime = bindings(&[("afkd", "rt"), ("service:webhook", "webhook")]);
         assert_eq!(
-            (run, new.as_str(), add_import),
-            (Type::Run, "core.Run", true)
-        );
-        let core = bindings(&[("core", "c"), ("service:webhook", "webhook")]);
-        assert_eq!(
-            core.std_type(&["c", "Run"]),
+            runtime.std_type(&["rt", "Run"]),
             StdType::Found(Type::Run, None)
         );
-        let StdType::Found(
-            _,
-            Some(StdFix::Rename {
-                new, add_import, ..
-            }),
-        ) = core.std_type(&["afkd", "Webhook_Request"])
-        else {
-            panic!("afkd.Webhook_Request is renamed");
-        };
-        assert_eq!((new.as_str(), add_import), ("webhook.Request", false));
+        assert_eq!(
+            runtime.std_type(&["rt", "Daemon_Error"]),
+            StdType::Found(Type::Error(ErrorOf::Daemon), None)
+        );
         assert!(matches!(
-            core.std_type(&["Process_Result"]),
+            none.std_type(&["afkd", "Run"]),
+            StdType::Found(Type::Run, Some(StdFix::Import { path: "afkd", .. }))
+        ));
+        assert!(matches!(
+            runtime.std_type(&["Process_Result"]),
             StdType::Found(Type::ProcessResult, Some(StdFix::Rename { .. }))
         ));
-        assert_eq!(core.std_type(&["core", "Run"]), StdType::NotStd);
         assert_eq!(
             none.std_type(&["fs", "Eror"]),
             StdType::Unknown("did you mean \"fs.Error\"?".into())
         );
-        assert!(matches!(
-            none.std_type(&["afkd", "Result"]),
-            StdType::Unknown(_)
-        ));
         assert_eq!(none.std_type(&["kanban", "Card"]), StdType::NotStd);
+        // The webhook's request and the agent and reply types were never the runtime's.
+        for ty in ["Webhook_Request", "Agent", "Reply", "Claude_Reply"] {
+            assert!(
+                matches!(none.std_type(&["afkd", ty]), StdType::Unknown(_)),
+                "afkd.{ty}"
+            );
+        }
+        assert_eq!(
+            none.std_type(&["afkd", "Result"]),
+            StdType::Unknown("write result[T, E], as in result[string, fs.Error]".into())
+        );
+    }
+
+    #[test]
+    fn core_types_rename_to_afkd() {
+        let rename = |std: &StdBindings, ty: &str| match std.std_type(&["core", ty]) {
+            StdType::Found(
+                found,
+                Some(StdFix::Rename {
+                    old,
+                    new,
+                    path,
+                    add_import,
+                }),
+            ) => {
+                assert_eq!((old, path), (format!("core.{ty}"), "afkd"));
+                (found, new, add_import)
+            }
+            other => panic!("core.{ty} is renamed: {other:?}"),
+        };
+        let none = bindings(&[]);
+        assert_eq!(rename(&none, "Run"), (Type::Run, "afkd.Run".into(), true));
+        assert_eq!(
+            rename(&none, "Process_Error"),
+            (
+                Type::Error(ErrorOf::Process),
+                "afkd.Process_Error".into(),
+                true
+            )
+        );
+        let imported = bindings(&[("afkd", "afkd")]);
+        assert_eq!(
+            rename(&imported, "Outcome"),
+            (Type::Outcome, "afkd.Outcome".into(), false)
+        );
+        let aliased = bindings(&[("afkd", "rt")]);
+        assert_eq!(rename(&aliased, "Run"), (Type::Run, "rt.Run".into(), false));
+        let fix = StdFix::Rename {
+            old: "core.Run".into(),
+            new: "afkd.Run".into(),
+            path: "afkd",
+            add_import: true,
+        };
+        let error = std_fix_error(Span::default(), &fix);
+        assert_eq!(error.message, "core.Run is now afkd.Run");
+        assert_eq!(
+            error.labels[0].message,
+            "write afkd.Run, and add import \"afkd\" at the top of the file"
+        );
+        assert!(writes_core(&error) && needs_std_import(&error));
+        // A type the runtime never had is no std spelling at all.
+        for ty in [
+            "Agent",
+            "Reply",
+            "Claude_Reply",
+            "Webhook_Request",
+            "Servce",
+        ] {
+            assert_eq!(none.std_type(&["core", ty]), StdType::NotStd, "core.{ty}");
+        }
     }
 
     #[test]

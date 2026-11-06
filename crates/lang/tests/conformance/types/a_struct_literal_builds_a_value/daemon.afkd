@@ -2,7 +2,7 @@
 // spec: 5.8
 // A struct literal builds a value: constants hold one and read its fields, compare
 // it, list it and build another package's, and a local copy changes field by field.
-import "core"; import "service:daily"
+import "afkd"; import "service:daily"
 import "shared"
 
 MASTER :: "master"
@@ -25,7 +25,7 @@ MIRROR    :: REPOS[1].path
 site :: service(daily) {
   at [ "09:00" ]
   work_dir AFKD_REPO.path
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     local := AFKD_REPO
     local.checks += [ "cargo doc" ]
     $ echo #{local.path} #{ORIGIN.url} #{MIRROR}

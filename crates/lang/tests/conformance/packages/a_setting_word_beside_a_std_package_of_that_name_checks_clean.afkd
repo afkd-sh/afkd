@@ -2,7 +2,7 @@
 // spec: 3.4, 5.2
 // `permission_mode manual` beside `import "service:manual"` is the setting's word, and
 // the program lowers.
-import "core"
+import "afkd"
 import "service:manual"
 import "agent:claude"
 
@@ -11,7 +11,7 @@ careful :: claude.agent(
 )
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = careful("デプロイを確認 — check the deploy ✓")
   }
 }

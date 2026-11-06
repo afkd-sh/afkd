@@ -1,10 +1,10 @@
 // case: run
 // spec: 7.7
 // Under `max=1` the branches of a `parallel for` run one at a time, in the order written.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     parallel(max=1) for n in [ 3, 1, 2 ] {
       $ echo #{n}
     }

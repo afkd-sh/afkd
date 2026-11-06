@@ -1,0 +1,6 @@
+// case: fail
+// spec: 3.4
+// A std path's collection is std, service or agent, and the runtime's own package is the
+// path afkd; any other collection, core among them, is an unknown collection.
+import "acme:tools" // error: unknown collection "acme" // hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"
+import "core:lanes" // error: unknown collection "core" // hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"

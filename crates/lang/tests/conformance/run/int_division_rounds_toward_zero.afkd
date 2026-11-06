@@ -2,10 +2,10 @@
 // spec: 6.2
 // An int `/` drops the fraction toward zero on either sign, and a float `/` is true
 // division.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     done := 7
     total := 9
     $ echo #{-7 / 2} #{7 / -2} #{-7 / -2} #{done * 100 / total} #{7.0 / 2.0}

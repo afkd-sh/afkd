@@ -1,10 +1,10 @@
 // case: run
 // spec: 6.2
 // An int sum past the 64-bit range fails the run.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     big := 9223372036854775807
     $ echo #{big + 1}
   }

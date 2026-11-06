@@ -1,4 +1,0 @@
-// case: fail
-// spec: 3.4
-// A std path's collection is core, std, service or agent; any other is an unknown collection.
-import "acme:tools" // error: unknown collection "acme" // hint: the library comes from std, as in import "std:fs", the runtime's own packages from core, as in import "core", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"

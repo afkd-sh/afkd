@@ -1,4 +1,4 @@
-import "core"; import "std:env"; import "service:manual"
+import "afkd"; import "std:env"; import "service:manual"
 
 HOME_DIR :: env.HOME // error: env.HOME is now env.get("HOME") // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 CARGO    :: "#{env.HOME}/.cargo/ — 日本 ✓" // error: env.HOME is now env.get("HOME") // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
@@ -7,7 +7,7 @@ CHAINED  :: env.get("A") ?? env.B ?? "x" // error: env.B is now env.get("B") // 
 
 work :: service(manual) {
   work_dir env.HOME // error: env.HOME is now env.get("HOME") // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     h := env.HOME // error: env.HOME is now env.get("HOME") // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
     LOCAL :: env.HOME // error: env.HOME is now env.get("HOME") // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
     $ echo #{h} #{LOCAL} #{HOME_DIR} #{CARGO} #{FALLBACK} #{CHAINED}

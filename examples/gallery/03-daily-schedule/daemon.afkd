@@ -8,8 +8,8 @@
 // here for clarity. `catch_up` is off by default: with it on, a 09:00 instant the
 // host slept through is made up **once** the next time afkd starts.
 
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:daily"
 
 // The agent the service below calls. Minimal, so this file validates on its own.
@@ -23,7 +23,7 @@ standup_digest :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // A call returns a result; `match` reads it here, so a failed one fails the run.
     match reviewer("Summarize what changed since yesterday and flag anything urgent.") {
       Ok(_) => { }

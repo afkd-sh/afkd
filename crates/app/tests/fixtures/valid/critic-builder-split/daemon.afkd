@@ -7,8 +7,8 @@
 //@ agents: builder critic
 //@ agent-tools: builder Read Edit Bash Grep Glob
 
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:interval"
 
 builder :: claude.agent(
@@ -31,7 +31,7 @@ build_and_critique :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     builder("Implement the next item in TODO.md. Keep changes minimal and tested.")
     critic("Review the diff for correctness and clarity. Do not modify anything.")
   }

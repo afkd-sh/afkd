@@ -1,13 +1,13 @@
 // case: fail
 // spec: 3.4, 14.19
-// `str` is `std:str`'s (§14.19): without the import it is an error like every `core:`
+// `str` is `std:str`'s (§14.19): without the import it is an error like every std
 // namespace's, and a bare `split`, `trim` or another of its calls is an unknown name whose
 // hint is the std one. A bare `join` or `replace` names both packages that hold one. A bare
 // `contains` over a string keeps the prelude's error, and its hint adds the import.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 tidy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := str.split("a,b", ",") // error: str is not imported in this file // hint: add import "std:str" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     b := split("a,b", ",") // error: unknown name "split" // hint: did you mean "str.split()"?
     c := trim("  ü ") // error: unknown name "trim" // hint: did you mean "str.trim()"?

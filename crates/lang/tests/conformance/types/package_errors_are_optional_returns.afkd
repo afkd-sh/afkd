@@ -3,13 +3,13 @@
 // A program with `@test/kanban` standing in for the tracker: each call that can fail returns its
 // package's error, nil when it worked, which a proc may return and a struct may hold, and `_ =`
 // drops on purpose.
-import "core"; import "core:daemon"; import "std:fs"; import "std:git"; import "service:manual"
+import "afkd"; import "std:fs"; import "std:git"; import "service:manual"
 import "@test/kanban"
 
 NOTES :: "notes/今日 — draft.md"
 
 Tried :: struct {
-  last: daemon.Error?,
+  last: afkd.Daemon_Error?,
   moved: kanban.Error?,
   fetched: git.Error?,
 }
@@ -18,13 +18,13 @@ make :: proc(p: string) -> fs.Error? {
   fs.make_dir(p, parents=true)
 }
 
-exited :: proc(r: core.Process_Result) -> int {
+exited :: proc(r: afkd.Process_Result) -> int {
   r.code
 }
 
 develop :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     err := fs.make_dir("cache ünï", parents=true)
     if err != nil {
       fail("cannot make cache: #{err.message} at #{err.path}")
@@ -38,7 +38,7 @@ develop :: service(kanban) {
     if move_err != nil {
       $ echo "cannot move #{card.title}: #{move_err.message}"
     }
-    tried := Tried{ last: daemon.stop(site), moved: move_err, fetched: nil }
+    tried := Tried{ last: afkd.stop(site), moved: move_err, fetched: nil }
     _ = make("out/日本")
     code := exited(sh("make"))
     $ echo "#{text} #{code} #{tried.moved == nil} #{tried.last == nil}"
@@ -46,8 +46,8 @@ develop :: service(kanban) {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
-    stop_err := daemon.stop(develop)
+  on_run proc(run: afkd.Run) {
+    stop_err := afkd.stop(develop)
     if stop_err != nil {
       $ echo "#{stop_err.service}: #{stop_err.message}"
     }

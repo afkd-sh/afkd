@@ -3,7 +3,7 @@
 // `std_fs.read_file` and `std_fs.Error` type as `fs.read_file` and `fs.Error` do; a typo
 // is the std package's own no-member error, under the name the file wrote. `fs` itself is
 // unknown, and its hint names the import's `as` name, never `fs` again.
-import "core:daemon" as std_daemon
+import "afkd" as std_daemon
 import "std:fs" as std_fs
 
 load :: proc(path: string) -> (string, std_fs.Error?) {

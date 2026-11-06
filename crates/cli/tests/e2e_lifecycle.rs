@@ -1,6 +1,6 @@
 //! End-to-end **service-lifecycle** tests through the real `afkd` binary: the cleanup that
 //! runs under a winding-down token. One interrupt runs every service's `on_stop` once; a
-//! waiting `daemon.stop` orders the target's `on_stop` (a whole instance family's, for a
+//! waiting `afkd.stop` orders the target's `on_stop` (a whole instance family's, for a
 //! base name) before the driver's next statement, and a timed-out wait faults the run while
 //! the daemon drains clean; and a service with no `keep_runs` keeps only its failed run, which
 //! a restarted daemon does not count as the service's runs.
@@ -27,13 +27,13 @@ mod common;
 #[test]
 fn one_interrupt_runs_every_services_on_stop_once() {
     let dir = dir_with_config(
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 alpha :: service(interval) {
   every     100ms
   keep_runs always
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f alpha.done").error == nil {
       $ touch alpha.done
     }
@@ -47,7 +47,7 @@ alpha :: service(interval) {
 beta :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f beta.done").error == nil {
       $ touch beta.done
     }
@@ -108,14 +108,14 @@ beta :: service(interval) {
 // --- the per-service lifecycle verbs (ADR-0052, lang-v2 §14.3) ----------------
 //
 // Each of these drives one verb through the **whole** chain — load → the evaluator's
-// `daemon.*` call → the supervisor's `dispatch_control` → the by-name registry — with
+// `afkd.*` call → the supervisor's `dispatch_control` → the by-name registry — with
 // the real binary, and reads the result off disk. A driver service does the verb once
 // (guarded by a marker, so the interval's reruns are harmless) against a target service
 // that could not have produced the artifact on its own.
 
 /// ADR-0052 §4/§5a, lang-v2 §14.3: a waiting stop (the default when the operand names
 /// *another* service) blocks until the supervisor confirms the target reached its terminal
-/// state — drained and `on_stop` done. So `daemon.stop(db)` followed by another statement
+/// state — drained and `on_stop` done. So `afkd.stop(db)` followed by another statement
 /// **orders** `db`'s `on_stop` before that statement — the whole point of the wait, and
 /// the thing fire-and-forget cannot promise.
 ///
@@ -126,10 +126,10 @@ beta :: service(interval) {
 #[test]
 fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "service:interval"; import "service:manual"
+        r#"import "afkd"; import "service:interval"; import "service:manual"
 
 db :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 
@@ -141,10 +141,10 @@ db :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      daemon.stop(db)
+      afkd.stop(db)
       $ echo driver-after >> order.log
     }
   }
@@ -187,7 +187,7 @@ driver :: service(interval) {
 }
 
 /// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so a
-/// `daemon.stop(bosse)` in another service parks **all four** copies of
+/// `afkd.stop(bosse)` in another service parks **all four** copies of
 /// `bosse :: service(interval) { instances 4 … }`, not one copy while the other three run
 /// on, silently, under a satisfied narration.
 ///
@@ -198,14 +198,14 @@ driver :: service(interval) {
 #[test]
 fn daemon_stop_of_a_base_parks_every_instance_copy() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 bosse :: service(interval) {
   every 100ms
 
   instances 4
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 
@@ -217,10 +217,10 @@ bosse :: service(interval) {
 deploy :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      daemon.stop(bosse)
+      afkd.stop(bosse)
       $ echo after >> parked.log
     }
   }
@@ -262,7 +262,7 @@ deploy :: service(interval) {
     assert_eq!(
         copies,
         ["parked-0", "parked-1", "parked-2", "parked-3"],
-        "one `daemon.stop(bosse)` must park every copy of it; log=\n{body}",
+        "one `afkd.stop(bosse)` must park every copy of it; log=\n{body}",
     );
     assert_eq!(
         tail,
@@ -272,7 +272,7 @@ deploy :: service(interval) {
 }
 
 /// ADR-0052 §4, lang-v2 §14.3: `timeout` bounds the wait, and on expiry the call
-/// **fails**: it returns a `daemon.Error`, which the driver checks and fails the run with
+/// **fails**: it returns an `afkd.Daemon_Error`, which the driver checks and fails the run with
 /// (lang-v2 §7.9). `wait=true` is spelled out because a `timeout` with no wait to bound is
 /// a load error. The target's `on_stop` outlives the bound, so the driver's check fails the
 /// run; the run ends there (`never.marker` is not written) and the daemon stays up and
@@ -280,10 +280,10 @@ deploy :: service(interval) {
 #[test]
 fn a_checked_wait_that_times_out_faults_the_run_and_the_daemon_survives() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daemon"; import "service:interval"; import "service:manual"
+        r#"import "afkd"; import "service:interval"; import "service:manual"
 
 db :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 
@@ -295,11 +295,11 @@ db :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      err := daemon.stop(db, wait=true, timeout=300ms)
-      if err != nil { fail("daemon.stop: #{err.message}") }
+      err := afkd.stop(db, wait=true, timeout=300ms)
+      if err != nil { fail("afkd.stop: #{err.message}") }
       $ touch never.marker
     }
   }
@@ -341,7 +341,7 @@ driver :: service(interval) {
 #[test]
 fn a_service_with_no_keep_runs_keeps_only_its_failed_run() {
     let dir = dir_with_config(
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 probe :: service(interval) {
   every 100ms
@@ -350,7 +350,7 @@ probe :: service(interval) {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test -f clean.marker -a ! -f done.marker").error == nil {
       $ echo probed
       $ touch done.marker
@@ -365,7 +365,7 @@ probe :: service(interval) {
 flaky :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f failed.marker").error == nil {
       $ touch failed.marker
       $ echo "failing on purpose 日本"
@@ -380,7 +380,7 @@ keeper :: service(interval) {
   every     100ms
   keep_runs always
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "kept ✓"
   }
 }
@@ -489,10 +489,10 @@ fn snapshot_history(home: &std::path::Path, service: &str) -> (u64, u64, u64, u6
 #[test]
 fn a_restarted_daemon_does_not_count_kept_failures_as_every_run() {
     let dir = dir_with_config(
-        r#"import "core"; import "service:manual"
+        r#"import "afkd"; import "service:manual"
 
 flaky :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f flaky.failed").error == nil {
       $ touch flaky.failed
       $ echo "failing on purpose 日本"
@@ -505,7 +505,7 @@ flaky :: service(manual) {
 keeper :: service(manual) {
   keep_runs always
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f keeper.failed").error == nil {
       $ touch keeper.failed
       $ echo "failing on purpose 日本"

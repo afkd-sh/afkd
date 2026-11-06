@@ -3618,8 +3618,8 @@ mod tests {
     /// packaged identities (`gamla.清理`) are names this config does not spell.
     fn stop_edge(stashed: &[&str]) -> StopEdge {
         let config = crate::testconfig::load_src(
-            "import \"core\"; import \"service:interval\"\n\nrutin :: service(interval) {\n  \
-             every 1h\n\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"afkd\"; import \"service:interval\"\n\nrutin :: service(interval) {\n  \
+             every 1h\n\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         let def = crate::reconcile::effective_def(&config, &config.services[0]);
         let defs = stashed
@@ -5588,7 +5588,7 @@ mod tests {
     fn probeless_config() -> (tempfile::TempDir, PathBuf) {
         crate::testconfig::write_tree(&[(
             "daemon.afkd",
-            "import \"core\"; import \"service:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )])
     }
 
@@ -6443,7 +6443,7 @@ mod tests {
 
     #[test]
     fn a_quit_command_runs_the_quit_trigger_and_is_audited() {
-        // A script's `daemon.quit()` reaches the daemon as a wire `quit`, which raises the
+        // A script's `afkd.quit()` reaches the daemon as a wire `quit`, which raises the
         // same request a SIGTERM's drain answers. It is a control, so the transcript records
         // it as it does a reload, and a quit already under way serves a second one too,
         // with no refusal: it changes nothing, and the drain's own `Quitting` answers it.

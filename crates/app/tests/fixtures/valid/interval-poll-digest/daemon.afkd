@@ -4,7 +4,7 @@
 //@ services: 1
 //@ triggers: interval
 
-import "core"
+import "afkd"
 import "service:interval"
 
 poll_digest :: service(interval) {
@@ -12,7 +12,7 @@ poll_digest :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./scripts/poll-feed.sh
     $ ./scripts/build-digest.sh
   }

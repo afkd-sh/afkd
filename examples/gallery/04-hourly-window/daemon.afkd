@@ -7,7 +7,7 @@
 //
 // Here: poll an inbox at :15 and :45 past the hour, only 08:00–20:00 on weekdays.
 
-import "core"
+import "afkd"
 import "service:hourly"
 
 poll_inbox :: service(hourly) {
@@ -18,7 +18,7 @@ poll_inbox :: service(hourly) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./scripts/check-inbox.sh
   }
 }

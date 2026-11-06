@@ -3,12 +3,12 @@
 // An instance and its schema are exported as any definition is: a slot of another
 // package's instance is called by its qualified name, and a local instance of that
 // package's schema passes as its type.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 import "deploy"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     deploy.staging.on_done()
     ship(local_target)
     $ echo #{deploy.staging.host}

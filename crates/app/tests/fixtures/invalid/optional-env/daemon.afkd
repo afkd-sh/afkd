@@ -6,7 +6,7 @@
 //@ message: expected string, found string?
 //@ span: 14:10-14:45
 
-import "core"
+import "afkd"
 import "service:webhook"
 import "std:env"
 
@@ -15,7 +15,7 @@ acme :: service(webhook) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     $ echo hi
   }
 }

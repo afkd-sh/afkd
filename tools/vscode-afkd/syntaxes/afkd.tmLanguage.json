@@ -251,8 +251,8 @@
     "namespace": {
       "comment": "Painted by the word and the next character only, so a struct field or a package proc that reuses one of these words is not told apart.",
       "patterns": [
-        { "match": "\\b(core|fs|git|env)\\b", "name": "support.type.namespace.afkd" },
-        { "match": "\\b(daemon|time|strconv|json|io|os|hash|re|math|csv|http|path|str|claude|codex|webhook)(?=\\s*\\.)", "name": "support.type.namespace.afkd" }
+        { "match": "\\b(fs|git|env)\\b", "name": "support.type.namespace.afkd" },
+        { "match": "\\b(afkd|time|strconv|json|io|os|hash|re|math|csv|http|path|str|claude|codex|webhook)(?=\\s*\\.)", "name": "support.type.namespace.afkd" }
       ]
     },
 

@@ -1,23 +1,23 @@
 // case: fail
 // spec: 18.3, 9.6, 10.1, 12.5, 13.4
-import "core"; import "std:env"; import "service:interval"; import "service:monthly"; import "service:manual"; import "service:webhook"; import "agent:claude"
+import "afkd"; import "std:env"; import "service:interval"; import "service:monthly"; import "service:manual"; import "service:webhook"; import "agent:claude"
 
 import "@test/kanban"
 
-paused :: queue { capacity 0 } // warning: queue "paused" is paused at capacity 0 // note: every run on it waits until the lane gets capacity // hint: give it capacity, or open it at run time with daemon.set_capacity
+paused :: queue { capacity 0 } // warning: queue "paused" is paused at capacity 0 // note: every run on it waits until the lane gets capacity // hint: give it capacity, or open it at run time with afkd.set_capacity
 single :: queue
 wide   :: queue { capacity 3 }
 
 short_hook :: service(webhook) {
   secret "deploy-hook" // warning: webhook secret is shorter than 32 characters // note: the secret is the only credential the trigger has
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     $ make
   }
 }
 
 long_hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     $ make
   }
 }
@@ -25,7 +25,7 @@ long_hook :: service(webhook) {
 pool :: service(interval) {
   every     5m
   instances auto // warning: instances auto behind service(interval) adds runs, not capacity // note: an auto pool grows with claimed work, and service(interval) claims nothing
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -34,7 +34,7 @@ narrow :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     single
   instances auto // warning: instances auto on a lane of capacity 1 never grows // note: queue "single" (daemon.afkd:8) admits one run at a time // hint: give the lane more capacity, or drop instances auto
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -43,7 +43,7 @@ held :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     paused
   instances auto
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -52,7 +52,7 @@ roomy :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     wide
   instances auto
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -60,7 +60,7 @@ roomy :: service(kanban) {
 month_end :: service(monthly) {
   day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ] // warning: day 29 never runs in a month shorter than 29 days // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month // warning: day 31 never runs in a month shorter than 31 days // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month // warning: fifth_mon never runs in a month with only four Mondays // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month
   at  [ "18:00" ]
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -77,7 +77,7 @@ cage :: sandbox {
 outside :: service(manual) {
   work_dir "/srv/elsewhere" // warning: work_dir "/srv/elsewhere" is not under a path the sandbox binds // note: sandbox "cage" is declared here (daemon.afkd:73) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   sandbox  cage
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -85,7 +85,7 @@ outside :: service(manual) {
 inside :: service(manual) {
   work_dir "#{HOME}/src/app"
   sandbox  cage
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -94,14 +94,14 @@ reviewer :: claude.agent(
   skills=[ "@test/kanban/kanban", "house-style" ], // warning: skill "house-style" is not bundled or provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
 )
 
-tidy :: proc(run: core.Run) {
-  sh("git fetch origin master") // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.fetch // hint: call git.fetch(…), which needs no shell
-  sh("rm -rf #{run.scratch_dir}/cache") // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates fs.remove_dir // hint: call fs.remove_dir(…), which needs no shell
-  sh("mkdir -p build/日本") // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates fs.make_dir // hint: call fs.make_dir(…), which needs no shell
-  sh("git merge-base --is-ancestor HEAD origin/master") // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.is_merged // hint: call git.is_merged(…), which needs no shell
-  sh("rm -f $AFKD_SCRATCH_DIR/*.ok") // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
-  sh("rm build/*.o") // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
-  sh("git fetch origin master && git status") // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
+tidy :: proc(run: afkd.Run) {
+  sh("git fetch origin master") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.fetch // hint: call git.fetch(…), which needs no shell
+  sh("rm -rf #{run.scratch_dir}/cache") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates fs.remove_dir // hint: call fs.remove_dir(…), which needs no shell
+  sh("mkdir -p build/日本") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates fs.make_dir // hint: call fs.make_dir(…), which needs no shell
+  sh("git merge-base --is-ancestor HEAD origin/master") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.is_merged // hint: call git.is_merged(…), which needs no shell
+  sh("rm -f $AFKD_SCRATCH_DIR/*.ok") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
+  sh("rm build/*.o") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
+  sh("git fetch origin master && git status") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
   $ git fetch origin master
 }
 

@@ -2,20 +2,20 @@
 // spec: 3.4, 13
 // A kind the file already imports, under any name, is not written again, and `as` on
 // the retired import changes nothing.
-import "core"
+import "afkd"
 import "core:schedule" as sched // error: "core:schedule" was split so that each schedule kind is its own package // hint: write import "service:daily" // note: the schedule kinds' packages are service:interval, service:daily, service:hourly, service:monthly, service:manual
 import "service:manual"
 
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo 夜 — #{run.id}
   }
 }
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./deploy.sh
   }
 }

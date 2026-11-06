@@ -2,7 +2,7 @@
 // spec: 3.7, 9.4
 // A main beside a service is a proc nobody calls in a daemon config, so a per_claim agent
 // it calls is judged by the services alone, here one that claims work.
-import "core"; import "agent:claude"
+import "afkd"; import "agent:claude"
 import "@test/kanban"
 
 coder :: claude.agent(
@@ -15,7 +15,7 @@ main :: proc(args: list[string]) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     _ = coder("groom «#{card.title}» 日本")
   }
 }

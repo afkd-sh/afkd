@@ -1,10 +1,10 @@
 // case: run
 // spec: 7.3
 // `+=` on a map key that is not there fails the run, as every other `+=` does.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     m := { a: "x" }
     k := "gone"
     m[k] += "y"

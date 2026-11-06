@@ -1,11 +1,11 @@
 // case: fail
 // spec: 2.6, 3.5
 // A typo of a boolean literal is offered the literal, on the setting path and in code.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 go :: service(manual) {
   autostart treu // error: unknown name "treu" // hint: did you mean "true"?
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     x := treu // error: unknown name "treu" // hint: did you mean "true"?
     $ echo "#{x}"
   }

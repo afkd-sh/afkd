@@ -1,7 +1,7 @@
 // case: fail
 // spec: 9.2
 // A `scribe.Deep_Agent` does not fit a `scribe.Agent` parameter.
-import "core"; import "service:manual"; import "@test/scribe"
+import "afkd"; import "service:manual"; import "@test/scribe"
 
 writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)
@@ -20,7 +20,7 @@ ponder :: proc(a: scribe.Deep_Agent) -> bool {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     notes := draft(thinker, run.id) ?? fail("no notes") // error: expected scribe.Agent, found scribe.Deep_Agent // note: parameter a of draft is declared here (daemon.afkd:9)
     $ echo "#{notes.value} #{notes.score}"
   }

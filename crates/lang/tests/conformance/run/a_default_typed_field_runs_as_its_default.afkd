@@ -4,10 +4,10 @@
 // field left out is its default, one set is the value written, a lone tag is a list of
 // it, and a bare word is the enum's member even where a proc or an instance of the same
 // name is declared.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     for t in [ staging, production ] {
       $ echo #{t.host} #{t.retries} #{t.pause} #{t.label} #{t.mode} #{t.stage} #{len(t.tags)} #{t.tags[0]}
     }

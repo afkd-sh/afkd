@@ -2,7 +2,7 @@
 // spec: 5.11, 12.6
 // A slot writes the schema's whole signature (§12.6): every parameter, in order, each of
 // its type; the names are free, and the return type is the schema's.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

@@ -3,7 +3,7 @@
 // A call's answer is its result's value; neither the result nor a plugin kind's reply has a
 // `text`. A typed agent's call gives a result, so it does not stand where the type is
 // wanted.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 import "@test/scribe"
 
 Bad_File :: struct { path: string, reason: string }
@@ -17,7 +17,7 @@ keep :: proc(files: list[Bad_File]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := finder("find them")
     s := reviewer("review it")
     w := writer("draft it") ?? fail("no draft")

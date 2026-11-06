@@ -2,12 +2,12 @@
 // spec: 9.5, 3.7
 // `claude.session`'s key is named-only: a second positional argument is the argument error
 // every named-only parameter gives.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 coder :: claude.agent(model="opus")
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     notes := claude.session(coder, "notes — メモ ✓") // error: key is named-only // hint: pass it by name: key="notes — メモ ✓"
     _ = notes("go")
   }

@@ -43,7 +43,7 @@ fn a_realistic_config_validates_and_plans_every_service_in_order() {
     // `work_dir` still plans: its working location is the default (the process CWD), a
     // concrete path, never a hard error.
     let (_dir, path) = config_dir(
-        r#"import "core"; import "service:daily"; import "service:fswatch"; import "service:hourly"
+        r#"import "afkd"; import "service:daily"; import "service:fswatch"; import "service:hourly"
 import "service:interval"; import "service:webhook"
 
 locked :: sandbox {
@@ -55,7 +55,7 @@ doorbell :: service(webhook) {
   secret "a-long-enough-webhook-id-000000000"; listen "127.0.0.1:8789"
   work_dir "/repo"
   sandbox  locked
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     $ true
   }
 }
@@ -63,7 +63,7 @@ doorbell :: service(webhook) {
 ticker :: service(interval) {
   every 5s
   work_dir "/a"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -72,7 +72,7 @@ by_daily :: service(daily) {
   at  [ "09:00" ]
   day [ sat, sun ]
   work_dir "/b"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -80,7 +80,7 @@ by_daily :: service(daily) {
 by_hourly :: service(hourly) {
   at [ ":15" ]
   work_dir "/c"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -88,14 +88,14 @@ by_hourly :: service(hourly) {
 watcher :: service(fswatch) {
   paths [ "src" ]; events [ create, modify, delete ]
   work_dir "/repo"
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ true
   }
 }
 
 rootless :: service(interval) {
   every 1s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -142,25 +142,25 @@ rootless :: service(interval) {
 #[test]
 fn an_imported_package_is_spliced_into_the_plan() {
     let plan = plan_of(
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 import "extra"
 
 main_svc :: service(interval) {
   every 1s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
 "#,
         &[(
             "extra/extra.afkd",
-            r#"import "core"; import "service:interval"
+            r#"import "afkd"; import "service:interval"
 
 included_svc :: service(interval) {
   every 2s
   work_dir "/inc"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -186,18 +186,18 @@ fn plan_run_describes_every_service_and_refuses_a_proc_only_config() {
     );
 
     let (_dir, path) = config_dir(
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 one :: service(interval) {
   every 1s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
 
 two :: service(interval) {
   every 1s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }

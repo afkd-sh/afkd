@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.11
 // An instance and a schema are declared at the top level only.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

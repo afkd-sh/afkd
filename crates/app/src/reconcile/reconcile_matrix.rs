@@ -130,7 +130,7 @@ fn names(v: &[&str]) -> Vec<String> {
 /// the proc `wa`, `al` through a local and `ap` as an argument to `ask`; `bystander`
 /// reaches `sb` by its `sandbox` key, `ab` by a send and `wb` by a call; nothing reaches
 /// `au`.
-const A3_V2: &str = r#"import "core"; import "service:manual"; import "agent:claude"
+const A3_V2: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
 
 sa :: sandbox { network off }
 sb :: sandbox { network host }
@@ -156,7 +156,7 @@ ask :: proc(a: claude.Agent) {
 }
 
 reacher :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     wa()
     l := al
     _ = l("summarise\nthe thread")
@@ -166,7 +166,7 @@ reacher :: service(manual) {
 
 bystander :: service(manual) {
   sandbox sb
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     wb()
     _ = ab("triage")
   }
@@ -191,7 +191,7 @@ fn drifts(src: &str, edit: &str, replacement: &str, expected: &[&str]) {
 }
 
 /// A proc held in a constant, called through a loop variable — a reach edge of its own.
-const PROC_VALUE: &str = r#"import "core"; import "service:manual"; import "agent:claude"
+const PROC_VALUE: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
 
 g :: claude.agent(model="opus")
 o :: claude.agent(model="opus")
@@ -203,7 +203,7 @@ groom :: proc() {
 HOOKS :: [ groom ]
 
 nightly :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     for hook in HOOKS {
       hook()
     }
@@ -211,14 +211,14 @@ nightly :: service(manual) {
 }
 
 other :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = o("x")
   }
 }
 "#;
 
 /// A schema instance's slot, called through the instance.
-const INSTANCE_SLOT: &str = r#"import "core"; import "service:manual"; import "agent:claude"
+const INSTANCE_SLOT: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
 
 s :: claude.agent(model="opus")
 o :: claude.agent(model="opus")
@@ -236,13 +236,13 @@ staging :: Target {
 }
 
 deployer :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     staging.on_done()
   }
 }
 
 other :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = o("x")
   }
 }
@@ -325,7 +325,7 @@ fn a_v2_proc_cycle_terminates_and_still_drifts() {
     // The checker refuses every recursive call, through a proc value too, so no loaded
     // program holds a cycle: splice `q → p` and `q → q` into the IR by hand, as a guard
     // against the walk ever recursing forever.
-    let src = r#"import "core"; import "service:manual"; import "agent:claude"
+    let src = r#"import "afkd"; import "service:manual"; import "agent:claude"
 
 c :: claude.agent(model="opus")
 
@@ -339,7 +339,7 @@ q :: proc() {
 }
 
 reacher :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     p()
   }
 }

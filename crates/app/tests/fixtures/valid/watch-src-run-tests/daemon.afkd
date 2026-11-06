@@ -4,7 +4,7 @@
 //@ services: 1
 //@ triggers: fswatch
 
-import "core"
+import "afkd"
 import "service:fswatch"
 
 test_on_change :: service(fswatch) {
@@ -15,7 +15,7 @@ test_on_change :: service(fswatch) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ cargo test
   }
 }

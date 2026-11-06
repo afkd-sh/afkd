@@ -2,7 +2,7 @@
 // spec: 5.11, 8.2
 // A written slot is a node of the acyclic call graph (§8.2): called through its
 // instance, it is one edge.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

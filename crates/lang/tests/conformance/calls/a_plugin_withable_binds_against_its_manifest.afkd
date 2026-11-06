@@ -3,13 +3,13 @@
 // `@test/locker` declares the withable `lock(name: string, ~wait: duration = 30s,
 // ~mode: shared|exclusive = exclusive)` and the action `release(name: string)`: a call
 // of each that fits its manifest is valid, a withable's directly after `with`.
-import "core"
+import "afkd"
 import "std:git"
 import "service:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with locker.lock("deploy", wait=1m) {
       $ ./deploy.sh
     }

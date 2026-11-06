@@ -1,0 +1,5 @@
+import "core" as rt // error: "core" is "afkd" now // hint: write import "afkd" as rt
+
+label :: proc(run: rt.Run) -> string {
+  "実行 #{run.id}"
+}

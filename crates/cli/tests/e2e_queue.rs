@@ -42,8 +42,8 @@ fn ops(capacity: u32) -> String {
 /// boundary as the operator writes it.
 fn holder(body: &str) -> String {
     format!(
-        "import \"ops\"; import \"core\"; import \"service:manual\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
-         on_run proc(run: core.Run) {{\n{body}  }}\n}}\n"
+        "import \"ops\"; import \"afkd\"; import \"service:manual\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
+         on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n"
     )
 }
 
@@ -143,11 +143,11 @@ fn free_loopback_port() -> u16 {
 #[test]
 fn queue_widen_admits_the_waiting_run_and_records_the_change() {
     let (dir, daemon) = daemon_with(
-        r#"import "core"; import "service:manual"
+        r#"import "afkd"; import "service:manual"
 waiter :: service(manual) {
   queue ops.heavy
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ touch admitted.marker
   }
 }
@@ -333,14 +333,14 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_run() {
         &[
             (
                 "lun",
-                r#"import "ops"; import "core"; import "service:interval"
+                r#"import "ops"; import "afkd"; import "service:interval"
 
 media_ingest :: service(interval) {
   every       1s
   queue       ops.heavy
   description "媒体 — ingest"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ touch ran.marker
   }
 }
@@ -397,9 +397,9 @@ media_ingest :: service(interval) {
 /// The no-lane service whose run takes [`LANE`] for its one middle block, between markers. It
 /// keeps only a failed run, the default, so its run in flight lives in the live base under
 /// `TMPDIR`.
-const BLOCKER: &str = r#"import "core"; import "service:manual"
+const BLOCKER: &str = r#"import "afkd"; import "service:manual"
 blocker :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ touch before.marker
     with queue(ops.heavy) {
       $ touch "inside 重い.marker"
@@ -610,7 +610,7 @@ fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
 }
 
 /// A block on a paused lane waits though nobody holds the lane, and `afkd queue` lets it in:
-/// the same capacity call `daemon.set_capacity` ends in.
+/// the same capacity call `afkd.set_capacity` ends in.
 #[test]
 fn a_with_queue_block_on_a_paused_lane_waits_for_afkd_queue() {
     let (dir, daemon) = daemon_with(BLOCKER, &[("lun", holder("    $ true\n")), ("ops", ops(0))]);
@@ -697,21 +697,21 @@ fn a_with_queue_block_on_the_services_own_lane_takes_no_second_place() {
 /// The card's config: two lanes declared in the main package, `heavy` held by a member's run
 /// and `gpu` reached by nothing but a `with queue(gpu)` block, and a run on no lane whose
 /// block waits on `heavy`.
-const TWO_LANES: &str = r#"import "core"; import "service:manual"
+const TWO_LANES: &str = r#"import "afkd"; import "service:manual"
 
 heavy :: queue
 gpu :: queue
 
 holder :: service(manual) {
   queue heavy
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ touch held.marker
     $ for _ in $(seq 200); do [ -f release.marker ] && break; sleep 0.05; done
   }
 }
 
 blocker :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
     with queue(heavy) {
       $ touch "inside 重い.marker"
@@ -848,15 +848,15 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
 /// A manual service off the lane that reads [`LANE`]'s capacity, sets it from code, reads it,
 /// restores the declared one and reads it again, then writes the three reads, each `-1` where
 /// it came back an `Err`, to `capacity.marker`.
-const PROBE: &str = r#"import "core"; import "core:daemon"; import "service:manual"
+const PROBE: &str = r#"import "afkd"; import "service:manual"
 
 probe :: service(manual) {
-  on_run proc(run: core.Run) {
-    before := daemon.get_capacity(ops.heavy) ?? -1
-    _ = daemon.set_capacity(ops.heavy, 3)
-    during := daemon.get_capacity(ops.heavy) ?? -1
-    _ = daemon.reset_capacity(ops.heavy)
-    after := daemon.get_capacity(ops.heavy) ?? -1
+  on_run proc(run: afkd.Run) {
+    before := afkd.get_capacity(ops.heavy) ?? -1
+    _ = afkd.set_capacity(ops.heavy, 3)
+    during := afkd.get_capacity(ops.heavy) ?? -1
+    _ = afkd.reset_capacity(ops.heavy)
+    after := afkd.get_capacity(ops.heavy) ?? -1
     $ echo #{before} #{during} #{after} > capacity.marker
   }
 }
@@ -878,9 +878,9 @@ fn wait_for_capacity(dir: &std::path::Path, want: &str) -> bool {
     }
 }
 
-/// `daemon.get_capacity` reads the lane the daemon runs on, through the real daemon: first the
-/// declared capacity, the one a code `daemon.set_capacity` set and the declared one
-/// `daemon.reset_capacity` put back; then, after `afkd queue ops.heavy 2`, the capacity the
+/// `afkd.get_capacity` reads the lane the daemon runs on, through the real daemon: first the
+/// declared capacity, the one a code `afkd.set_capacity` set and the declared one
+/// `afkd.reset_capacity` put back; then, after `afkd queue ops.heavy 2`, the capacity the
 /// CLI set.
 #[test]
 fn get_capacity_reads_the_declared_the_set_and_the_reset_capacity() {

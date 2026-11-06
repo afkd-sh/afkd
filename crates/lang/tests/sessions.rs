@@ -121,7 +121,7 @@ notes :: proc() -> {name}.Session {{
 #[test]
 fn a_script_run_by_hand_takes_a_per_claim_agent_only_its_services_use() {
     let (dir, installed) = tree(
-        r#"import "core"; import "agent:claude"
+        r#"import "afkd"; import "agent:claude"
 import "@test/kanban"
 
 coder :: claude.agent(
@@ -138,7 +138,7 @@ main :: proc(args: list[string]) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     _ = coder("groom «#{card.title}» 日本")
   }
 }
@@ -156,7 +156,7 @@ cards :: service(kanban) {
 #[test]
 fn a_per_claim_agent_main_and_a_claimless_service_reach_is_reported_once_for_main() {
     let (dir, installed) = tree(
-        r#"import "core"; import "service:daily"; import "agent:claude"
+        r#"import "afkd"; import "service:daily"; import "agent:claude"
 
 coder :: claude.agent(
   session=.per_claim,
@@ -172,7 +172,7 @@ main :: proc(args: list[string]) {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     ask("日本")
   }
 }

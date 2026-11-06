@@ -27,8 +27,8 @@ enum StdTy {
     Sandbox,
     Service,
     Queue,
-    /// The std package's `<name>.Error?`: `fs.Error?`.
-    Error(&'static str),
+    /// A std error, optional: `fs.Error?`.
+    Error(StdError),
     /// `string?`
     OptStr,
     /// `bool?`
@@ -125,7 +125,7 @@ impl StdTy {
             Self::Sandbox => Type::Sandbox,
             Self::Service => Type::Service,
             Self::Queue => Type::Queue,
-            Self::Error(ns) => Type::optional(Type::Error(ErrorOf::Std(ns))),
+            Self::Error(error) => Type::optional(error.ty()),
             Self::OptStr => Type::optional(Type::String),
             Self::OptBool => Type::optional(Type::Bool),
             Self::OptInt => Type::optional(Type::Int),
@@ -161,6 +161,25 @@ impl StdTy {
     }
 }
 
+/// The error a std function gives when it fails (§5.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StdError {
+    /// The `Error` of the std package bound as the name: `fs` for `fs.Error`.
+    Of(&'static str),
+    /// `afkd.Daemon_Error`, what a call of the running daemon gives.
+    Daemon,
+}
+
+impl StdError {
+    /// Its type: `fs.Error`, `afkd.Daemon_Error`.
+    fn ty(self) -> Type {
+        Type::Error(match self {
+            Self::Of(ns) => ErrorOf::Std(ns),
+            Self::Daemon => ErrorOf::Daemon,
+        })
+    }
+}
+
 /// One parameter of a std function.
 #[derive(Debug)]
 struct StdParam {
@@ -183,9 +202,9 @@ pub(crate) struct StdFn {
     ret: Option<StdTy>,
     /// What it does, in one line, as the reference's §14 words it.
     description: &'static str,
-    /// The std package whose `Error` it returns in a `result[T, E]` when it fails (§5.4,
-    /// §7.9): `fs` for `fs.read_file`'s `result[string, fs.Error]`.
-    pub(crate) error: Option<&'static str>,
+    /// The error it returns in a `result[T, E]` when it fails (§5.4, §7.9): `fs.Error` for
+    /// `fs.read_file`'s `result[string, fs.Error]`.
+    pub(crate) error: Option<StdError>,
 }
 
 impl StdFn {
@@ -207,7 +226,7 @@ impl StdFn {
             })
             .collect();
         let rets = self.ret.map(StdTy::ty).map(|ret| match self.error {
-            Some(ns) => Type::Result(Box::new(ret), Box::new(Type::Error(ErrorOf::Std(ns)))),
+            Some(error) => Type::Result(Box::new(ret), Box::new(error.ty())),
             None => ret,
         });
         Signature {
@@ -299,7 +318,7 @@ const fn named_default(name: &'static str, ty: StdTy, value: &'static str) -> St
     }
 }
 
-/// `daemon.start/stop/restart/run`'s parameters: the service, then `wait`, which defaults to
+/// `afkd.start/stop/restart/run`'s parameters: the service, then `wait`, which defaults to
 /// `nil` (the automatic choice), and `timeout`, which defaults to 10m (§14.3).
 const SERVICE_ACTION: &[StdParam] = &[
     pos("s", StdTy::Service),
@@ -473,7 +492,7 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.2
     StdFn {
-        error: Some("fs"),
+        error: Some(StdError::Of("fs")),
         ..fun(
             Some("fs"),
             "read_file",
@@ -486,7 +505,7 @@ static FUNCTIONS: &[StdFn] = &[
         Some("fs"),
         "write_file",
         &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
-        Some(StdTy::Error("fs")),
+        Some(StdTy::Error(StdError::Of("fs"))),
         "writes `text` as the file's whole content",
     ),
     fun(
@@ -517,7 +536,7 @@ static FUNCTIONS: &[StdFn] = &[
             pos("path", StdTy::Str),
             named_default("parents", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error("fs")),
+        Some(StdTy::Error(StdError::Of("fs"))),
         "creates a directory; `parents=true` creates its missing parents and accepts one that \
          exists",
     ),
@@ -528,7 +547,7 @@ static FUNCTIONS: &[StdFn] = &[
             pos("path", StdTy::Str),
             named_default("force", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error("fs")),
+        Some(StdTy::Error(StdError::Of("fs"))),
         "deletes a file; `force=true` accepts one that is missing",
     ),
     fun(
@@ -539,12 +558,12 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("recursive", StdTy::Bool, "false"),
             named_default("force", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error("fs")),
+        Some(StdTy::Error(StdError::Of("fs"))),
         "deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one \
          that is missing",
     ),
     StdFn {
-        error: Some("fs"),
+        error: Some(StdError::Of("fs")),
         ..fun(
             Some("fs"),
             "list_dir",
@@ -554,7 +573,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("fs"),
+        error: Some(StdError::Of("fs")),
         ..fun(
             Some("fs"),
             "glob",
@@ -568,25 +587,25 @@ static FUNCTIONS: &[StdFn] = &[
         Some("fs"),
         "copy",
         &[pos("from", StdTy::Str), pos("to", StdTy::Str)],
-        Some(StdTy::Error("fs")),
+        Some(StdTy::Error(StdError::Of("fs"))),
         "copies a file, or a directory whole, to `to`",
     ),
     fun(
         Some("fs"),
         "move",
         &[pos("from", StdTy::Str), pos("to", StdTy::Str)],
-        Some(StdTy::Error("fs")),
+        Some(StdTy::Error(StdError::Of("fs"))),
         "moves a file or a directory to `to`",
     ),
     fun(
         Some("fs"),
         "append_file",
         &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
-        Some(StdTy::Error("fs")),
+        Some(StdTy::Error(StdError::Of("fs"))),
         "adds `text` at the file's end, creating a missing file",
     ),
     StdFn {
-        error: Some("fs"),
+        error: Some(StdError::Of("fs")),
         ..fun(
             Some("fs"),
             "stat",
@@ -599,7 +618,7 @@ static FUNCTIONS: &[StdFn] = &[
         Some("fs"),
         "symlink",
         &[pos("target", StdTy::Str), pos("link", StdTy::Str)],
-        Some(StdTy::Error("fs")),
+        Some(StdTy::Error(StdError::Of("fs"))),
         "makes `link` a symbolic link to `target`, replacing a link already there",
     ),
     fun(
@@ -618,52 +637,52 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.3
     fun(
-        Some("daemon"),
+        Some("afkd"),
         "start",
         SERVICE_ACTION,
-        Some(StdTy::Error("daemon")),
+        Some(StdTy::Error(StdError::Daemon)),
         "starts service `s`; completes when it is started",
     ),
     fun(
-        Some("daemon"),
+        Some("afkd"),
         "stop",
         SERVICE_ACTION,
-        Some(StdTy::Error("daemon")),
+        Some(StdTy::Error(StdError::Daemon)),
         "stops service `s`; completes when it is drained and its `on_stop` is done",
     ),
     fun(
-        Some("daemon"),
+        Some("afkd"),
         "restart",
         SERVICE_ACTION,
-        Some(StdTy::Error("daemon")),
+        Some(StdTy::Error(StdError::Daemon)),
         "restarts service `s`; completes when it is started again",
     ),
     fun(
-        Some("daemon"),
+        Some("afkd"),
         "run",
         SERVICE_ACTION,
-        Some(StdTy::Error("daemon")),
+        Some(StdTy::Error(StdError::Daemon)),
         "delivers a run of service `s`; completes when the run is delivered, not finished",
     ),
     // §14.4
     fun(
-        Some("daemon"),
+        Some("afkd"),
         "reload",
         &[],
-        Some(StdTy::Error("daemon")),
+        Some(StdTy::Error(StdError::Daemon)),
         "re-reads the config and applies it between runs",
     ),
     fun(
-        Some("daemon"),
+        Some("afkd"),
         "quit",
         &[],
-        Some(StdTy::Error("daemon")),
+        Some(StdTy::Error(StdError::Daemon)),
         "quits afkd, which exits 0 for its process manager to start it again",
     ),
     StdFn {
-        error: Some("daemon"),
+        error: Some(StdError::Daemon),
         ..fun(
-            Some("daemon"),
+            Some("afkd"),
             "get_capacity",
             &[pos("q", StdTy::Queue)],
             Some(StdTy::Int),
@@ -671,17 +690,17 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     fun(
-        Some("daemon"),
+        Some("afkd"),
         "set_capacity",
         &[pos("q", StdTy::Queue), pos("capacity", StdTy::Int)],
-        Some(StdTy::Error("daemon")),
+        Some(StdTy::Error(StdError::Daemon)),
         "sets lane `q`'s capacity, 0 to 32, in memory (§9.3)",
     ),
     fun(
-        Some("daemon"),
+        Some("afkd"),
         "reset_capacity",
         &[pos("q", StdTy::Queue)],
-        Some(StdTy::Error("daemon")),
+        Some(StdTy::Error(StdError::Daemon)),
         "restores lane `q`'s declared capacity",
     ),
     // §14.5
@@ -693,7 +712,7 @@ static FUNCTIONS: &[StdFn] = &[
         "`git fetch <remote> <ref>`",
     ),
     StdFn {
-        error: Some("git"),
+        error: Some(StdError::Of("git")),
         ..fun(
             Some("git"),
             "is_merged",
@@ -710,7 +729,7 @@ static FUNCTIONS: &[StdFn] = &[
         "a withable: a throwaway worktree cut from `rev`",
     ),
     StdFn {
-        error: Some("git"),
+        error: Some(StdError::Of("git")),
         ..fun(
             Some("git"),
             "rev_parse",
@@ -720,7 +739,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("git"),
+        error: Some(StdError::Of("git")),
         ..fun(
             Some("git"),
             "current_branch",
@@ -731,7 +750,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("git"),
+        error: Some(StdError::Of("git")),
         ..fun(
             Some("git"),
             "is_clean",
@@ -742,7 +761,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("git"),
+        error: Some(StdError::Of("git")),
         ..fun(
             Some("git"),
             "changed_files",
@@ -759,7 +778,7 @@ static FUNCTIONS: &[StdFn] = &[
         Some("git"),
         "checkout",
         &[pos("rev", StdTy::Str)],
-        Some(StdTy::Error("git")),
+        Some(StdTy::Error(StdError::Of("git"))),
         "checks out `rev`: its branch, or a detached head at it",
     ),
     fun(
@@ -769,28 +788,28 @@ static FUNCTIONS: &[StdFn] = &[
             pos("rev", StdTy::Str),
             named_default("hard", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error("git")),
+        Some(StdTy::Error(StdError::Of("git"))),
         "moves the current branch and the index to `rev`; `hard=true` the working tree too",
     ),
     fun(
         Some("git"),
         "rebase",
         &[pos("onto", StdTy::Str)],
-        Some(StdTy::Error("git")),
+        Some(StdTy::Error(StdError::Of("git"))),
         "replays the current branch's commits onto `onto`; a rebase that stops is aborted",
     ),
     fun(
         Some("git"),
         "add",
         &[pos("paths", StdTy::StrList)],
-        Some(StdTy::Error("git")),
+        Some(StdTy::Error(StdError::Of("git"))),
         "stages `paths`, their removals included",
     ),
     fun(
         Some("git"),
         "commit",
         &[pos("message", StdTy::Str)],
-        Some(StdTy::Error("git")),
+        Some(StdTy::Error(StdError::Of("git"))),
         "commits what is staged with `message`",
     ),
     fun(
@@ -801,14 +820,14 @@ static FUNCTIONS: &[StdFn] = &[
             pos("ref", StdTy::Str),
             named_default("force", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error("git")),
+        Some(StdTy::Error(StdError::Of("git"))),
         "pushes `ref` to `remote`; `force=true` overwrites what is there",
     ),
     fun(
         Some("git"),
         "clone",
         &[pos("url", StdTy::Str), pos("dir", StdTy::Str)],
-        Some(StdTy::Error("git")),
+        Some(StdTy::Error(StdError::Of("git"))),
         "clones `url` into the new directory `dir`",
     ),
     // §14.6
@@ -891,7 +910,7 @@ static FUNCTIONS: &[StdFn] = &[
         "`t` written by the strftime `layout` in the daemon's zone",
     ),
     StdFn {
-        error: Some("time"),
+        error: Some(StdError::Of("time")),
         ..fun(
             Some("time"),
             "parse",
@@ -903,7 +922,7 @@ static FUNCTIONS: &[StdFn] = &[
     },
     // §14.9
     StdFn {
-        error: Some("strconv"),
+        error: Some(StdError::Of("strconv")),
         ..fun(
             Some("strconv"),
             "parse_int",
@@ -913,7 +932,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("strconv"),
+        error: Some(StdError::Of("strconv")),
         ..fun(
             Some("strconv"),
             "parse_float",
@@ -924,7 +943,7 @@ static FUNCTIONS: &[StdFn] = &[
     },
     // §14.10
     StdFn {
-        error: Some("json"),
+        error: Some(StdError::Of("json")),
         ..fun(
             Some("json"),
             "string",
@@ -935,7 +954,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("json"),
+        error: Some(StdError::Of("json")),
         ..fun(
             Some("json"),
             "int",
@@ -945,7 +964,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("json"),
+        error: Some(StdError::Of("json")),
         ..fun(
             Some("json"),
             "float",
@@ -955,7 +974,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("json"),
+        error: Some(StdError::Of("json")),
         ..fun(
             Some("json"),
             "bool",
@@ -965,7 +984,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("json"),
+        error: Some(StdError::Of("json")),
         ..fun(
             Some("json"),
             "strings",
@@ -976,7 +995,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("json"),
+        error: Some(StdError::Of("json")),
         ..fun(
             Some("json"),
             "ints",
@@ -986,7 +1005,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("json"),
+        error: Some(StdError::Of("json")),
         ..fun(
             Some("json"),
             "decode",
@@ -1067,7 +1086,7 @@ static FUNCTIONS: &[StdFn] = &[
         "the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits",
     ),
     StdFn {
-        error: Some("hash"),
+        error: Some(StdError::Of("hash")),
         ..fun(
             Some("hash"),
             "sha256_file",
@@ -1078,7 +1097,7 @@ static FUNCTIONS: &[StdFn] = &[
     },
     // §14.14
     StdFn {
-        error: Some("re"),
+        error: Some(StdError::Of("re")),
         ..fun(
             Some("re"),
             "match",
@@ -1089,7 +1108,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("re"),
+        error: Some(StdError::Of("re")),
         ..fun(
             Some("re"),
             "find_all",
@@ -1100,7 +1119,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("re"),
+        error: Some(StdError::Of("re")),
         ..fun(
             Some("re"),
             "replace",
@@ -1177,7 +1196,7 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.16
     StdFn {
-        error: Some("csv"),
+        error: Some(StdError::Of("csv")),
         ..fun(
             Some("csv"),
             "decode",
@@ -1188,7 +1207,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("csv"),
+        error: Some(StdError::Of("csv")),
         ..fun(
             Some("csv"),
             "decode_rows",
@@ -1211,7 +1230,7 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.17
     StdFn {
-        error: Some("http"),
+        error: Some(StdError::Of("http")),
         ..fun(
             Some("http"),
             "get",
@@ -1225,7 +1244,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("http"),
+        error: Some(StdError::Of("http")),
         ..fun(
             Some("http"),
             "post",
@@ -1241,7 +1260,7 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some("http"),
+        error: Some(StdError::Of("http")),
         ..fun(
             Some("http"),
             "request",
@@ -1404,8 +1423,8 @@ static FUNCTIONS: &[StdFn] = &[
 /// `(namespace, old name, new name)`.
 const RENAMED: &[(&str, &str, &str)] = &[
     ("fs", "read", "read_file"),
-    ("daemon", "set_slots", "set_capacity"),
-    ("daemon", "reset_slots", "reset_capacity"),
+    ("afkd", "set_slots", "set_capacity"),
+    ("afkd", "reset_slots", "reset_capacity"),
 ];
 
 /// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`.
@@ -1494,7 +1513,7 @@ mod tests {
     #[test]
     fn service_actions_and_session_write_their_defaults() {
         for verb in ["start", "stop", "restart", "run"] {
-            let sig = lookup(Some("daemon"), verb).unwrap().signature();
+            let sig = lookup(Some("afkd"), verb).unwrap().signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(
                 shapes[1..],
@@ -1507,7 +1526,7 @@ mod tests {
                     ),
                     ("timeout", Some(&Type::Duration), true, Presence::Default),
                 ],
-                "daemon.{verb}"
+                "afkd.{verb}"
             );
         }
         for kind in ["claude", "codex"] {
@@ -1571,7 +1590,7 @@ mod tests {
     #[test]
     fn namespaces_list_their_members() {
         assert_eq!(
-            members("daemon"),
+            members("afkd"),
             [
                 "start",
                 "stop",
@@ -1584,11 +1603,11 @@ mod tests {
                 "reset_capacity"
             ]
         );
-        assert!(lookup(Some("daemon"), "set_slots").is_none());
-        assert_eq!(renamed("daemon", "set_slots"), Some("set_capacity"));
-        assert!(!members("daemon").contains(&"set_slots"));
-        assert_eq!(renamed("daemon", "reset_slots"), Some("reset_capacity"));
-        assert!(lookup(Some("daemon"), "reset_slots").is_none());
+        assert!(lookup(Some("afkd"), "set_slots").is_none());
+        assert_eq!(renamed("afkd", "set_slots"), Some("set_capacity"));
+        assert!(!members("afkd").contains(&"set_slots"));
+        assert_eq!(renamed("afkd", "reset_slots"), Some("reset_capacity"));
+        assert!(lookup(Some("afkd"), "reset_slots").is_none());
         assert_eq!(
             members("git"),
             [
@@ -1720,10 +1739,11 @@ mod tests {
         assert_eq!(namespaces_of("get"), ["env", "http"]);
         assert_eq!(members("svc"), Vec::<&str>::new());
         assert_eq!(members("queue"), Vec::<&str>::new());
-        assert_eq!(members("afkd"), Vec::<&str>::new());
-        assert_eq!(namespaces_of("reload"), ["daemon"]);
-        assert_eq!(namespaces_of("run"), ["daemon"]);
-        assert_eq!(namespaces_of("set_capacity"), ["daemon"]);
+        assert_eq!(members("daemon"), Vec::<&str>::new());
+        assert_eq!(members("core"), Vec::<&str>::new());
+        assert_eq!(namespaces_of("reload"), ["afkd"]);
+        assert_eq!(namespaces_of("run"), ["afkd"]);
+        assert_eq!(namespaces_of("set_capacity"), ["afkd"]);
         assert_eq!(namespaces_of("session"), ["claude", "codex"]);
         assert_eq!(members("claude"), ["session"]);
         assert!(
@@ -1846,11 +1866,9 @@ mod tests {
         assert_eq!(write.params.len(), 2);
         let remove_dir = lookup(Some("fs"), "remove_dir").unwrap().signature();
         assert_eq!(remove_dir.rets, std::slice::from_ref(&fs_error));
-        let reload = lookup(Some("daemon"), "reload").unwrap().signature();
-        assert_eq!(
-            reload.rets,
-            [Type::optional(Type::Error(ErrorOf::Std("daemon")))]
-        );
+        let reload = lookup(Some("afkd"), "reload").unwrap().signature();
+        assert_eq!(reload.rets, [Type::optional(Type::Error(ErrorOf::Daemon))]);
+        assert_eq!(reload.rets[0].to_string(), "afkd.Daemon_Error?");
         let erring: Vec<_> = FUNCTIONS
             .iter()
             .filter_map(|f| Some((f.ns, f.name, f.error?)))
@@ -1858,35 +1876,35 @@ mod tests {
         assert_eq!(
             erring,
             [
-                (Some("fs"), "read_file", "fs"),
-                (Some("fs"), "list_dir", "fs"),
-                (Some("fs"), "glob", "fs"),
-                (Some("fs"), "stat", "fs"),
-                (Some("daemon"), "get_capacity", "daemon"),
-                (Some("git"), "is_merged", "git"),
-                (Some("git"), "rev_parse", "git"),
-                (Some("git"), "current_branch", "git"),
-                (Some("git"), "is_clean", "git"),
-                (Some("git"), "changed_files", "git"),
-                (Some("time"), "parse", "time"),
-                (Some("strconv"), "parse_int", "strconv"),
-                (Some("strconv"), "parse_float", "strconv"),
-                (Some("json"), "string", "json"),
-                (Some("json"), "int", "json"),
-                (Some("json"), "float", "json"),
-                (Some("json"), "bool", "json"),
-                (Some("json"), "strings", "json"),
-                (Some("json"), "ints", "json"),
-                (Some("json"), "decode", "json"),
-                (Some("hash"), "sha256_file", "hash"),
-                (Some("re"), "match", "re"),
-                (Some("re"), "find_all", "re"),
-                (Some("re"), "replace", "re"),
-                (Some("csv"), "decode", "csv"),
-                (Some("csv"), "decode_rows", "csv"),
-                (Some("http"), "get", "http"),
-                (Some("http"), "post", "http"),
-                (Some("http"), "request", "http")
+                (Some("fs"), "read_file", StdError::Of("fs")),
+                (Some("fs"), "list_dir", StdError::Of("fs")),
+                (Some("fs"), "glob", StdError::Of("fs")),
+                (Some("fs"), "stat", StdError::Of("fs")),
+                (Some("afkd"), "get_capacity", StdError::Daemon),
+                (Some("git"), "is_merged", StdError::Of("git")),
+                (Some("git"), "rev_parse", StdError::Of("git")),
+                (Some("git"), "current_branch", StdError::Of("git")),
+                (Some("git"), "is_clean", StdError::Of("git")),
+                (Some("git"), "changed_files", StdError::Of("git")),
+                (Some("time"), "parse", StdError::Of("time")),
+                (Some("strconv"), "parse_int", StdError::Of("strconv")),
+                (Some("strconv"), "parse_float", StdError::Of("strconv")),
+                (Some("json"), "string", StdError::Of("json")),
+                (Some("json"), "int", StdError::Of("json")),
+                (Some("json"), "float", StdError::Of("json")),
+                (Some("json"), "bool", StdError::Of("json")),
+                (Some("json"), "strings", StdError::Of("json")),
+                (Some("json"), "ints", StdError::Of("json")),
+                (Some("json"), "decode", StdError::Of("json")),
+                (Some("hash"), "sha256_file", StdError::Of("hash")),
+                (Some("re"), "match", StdError::Of("re")),
+                (Some("re"), "find_all", StdError::Of("re")),
+                (Some("re"), "replace", StdError::Of("re")),
+                (Some("csv"), "decode", StdError::Of("csv")),
+                (Some("csv"), "decode_rows", StdError::Of("csv")),
+                (Some("http"), "get", StdError::Of("http")),
+                (Some("http"), "post", StdError::Of("http")),
+                (Some("http"), "request", StdError::Of("http"))
             ]
         );
         assert!(lookup(Some("fs"), "read").is_none());
@@ -1898,8 +1916,14 @@ mod tests {
 
     #[test]
     fn daemon_get_capacity_returns_a_result_of_an_int() {
-        let get = lookup(Some("daemon"), "get_capacity").unwrap().signature();
-        assert_eq!(get.rets, [result(Type::Int, "daemon")]);
+        let get = lookup(Some("afkd"), "get_capacity").unwrap().signature();
+        assert_eq!(
+            get.rets,
+            [Type::Result(
+                Box::new(Type::Int),
+                Box::new(Type::Error(ErrorOf::Daemon))
+            )]
+        );
         assert_eq!(get.params.len(), 1);
         assert_eq!(get.params[0].name, "q");
         assert!(
@@ -1932,7 +1956,7 @@ mod tests {
     fn strconv_parses_return_a_result_of_a_number() {
         for (name, ty) in [("parse_int", Type::Int), ("parse_float", Type::Float)] {
             let parse = lookup(Some("strconv"), name).unwrap();
-            assert_eq!(parse.error, Some("strconv"), "{name}");
+            assert_eq!(parse.error, Some(StdError::Of("strconv")), "{name}");
             let sig = parse.signature();
             assert_eq!(sig.rets, [result(ty, "strconv")], "{name}");
             let [s] = sig.params.as_slice() else {
@@ -2085,7 +2109,7 @@ mod tests {
         // `hash.Error`, as `fs.read_file` does (§14.13).
         for (name, param, error) in [
             ("sha256", "text", None),
-            ("sha256_file", "path", Some("hash")),
+            ("sha256_file", "path", Some(StdError::Of("hash"))),
         ] {
             let digest = lookup(Some("hash"), name).unwrap();
             assert_eq!(digest.error, error, "{name}");
@@ -2164,7 +2188,7 @@ mod tests {
             ("decode_rows", Type::List(Box::new(strings.clone()))),
         ] {
             let decode = lookup(Some("csv"), name).unwrap();
-            assert_eq!(decode.error, Some("csv"), "{name}");
+            assert_eq!(decode.error, Some(StdError::Of("csv")), "{name}");
             let sig = decode.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(
@@ -2209,7 +2233,7 @@ mod tests {
             ("request", vec![method, url, named_body]),
         ] {
             let call = lookup(Some("http"), name).unwrap();
-            assert_eq!(call.error, Some("http"), "{name}");
+            assert_eq!(call.error, Some(StdError::Of("http")), "{name}");
             let sig = call.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             let want: Vec<_> = params.into_iter().chain(named).collect();
@@ -2303,7 +2327,7 @@ mod tests {
             ),
         ] {
             let read = lookup(Some("git"), name).unwrap();
-            assert_eq!(read.error, Some("git"), "{name}");
+            assert_eq!(read.error, Some(StdError::Of("git")), "{name}");
             let sig = read.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(shapes, params, "git.{name}");
@@ -2394,7 +2418,7 @@ mod tests {
             let read = lookup(Some("time"), name).unwrap();
             assert_eq!(
                 read.error,
-                (name == "parse").then_some("time"),
+                (name == "parse").then_some(StdError::Of("time")),
                 "time.{name}"
             );
             let sig = read.signature();

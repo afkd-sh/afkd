@@ -160,7 +160,7 @@ fn a_package_imported_under_as_runs_under_its_identity() {
                 1,
             );
         format!(
-            "{s}\nrelay :: service(interval) {{\n  every     100ms\n  keep_runs always\n\n  on_run proc(run: core.Run) {{\n    kit.say(\"main 日本 — relay ✓\")\n    seen := $ test -f {DONE}\n    if seen.error == nil {{\n      $ touch relay.marker\n    }}\n  }}\n}}\n"
+            "{s}\nrelay :: service(interval) {{\n  every     100ms\n  keep_runs always\n\n  on_run proc(run: afkd.Run) {{\n    kit.say(\"main 日本 — relay ✓\")\n    seen := $ test -f {DONE}\n    if seen.error == nil {{\n      $ touch relay.marker\n    }}\n  }}\n}}\n"
         )
     });
     let validate = run_subcommand(home.path(), "validate");
@@ -215,7 +215,7 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
         for i in 0..links {
             let _ = writeln!(s, "C{i} :: C{} + 1", i + 1);
         }
-        let _ = writeln!(s, "C{links} :: 0\n\nchained :: service(manual) {{\n  on_run proc(run: core.Run) {{\n    $ echo #{{C0}} ✓ 日本 > chained.txt\n  }}\n}}");
+        let _ = writeln!(s, "C{links} :: 0\n\nchained :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo #{{C0}} ✓ 日本 > chained.txt\n  }}\n}}");
         s
     });
     let out = run_subcommand(home.path(), "reload");
@@ -312,7 +312,7 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
             let _ = write!(s, "X{i} :: {line}");
         }
         let _ = writeln!(s, "DEEP :: X4999{}", r#"["a"]"#.repeat(100));
-        s += "\nmapped :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo #{DEEP} ✓ 日本 > mapped.txt\n  }\n}\n";
+        s += "\nmapped :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo #{DEEP} ✓ 日本 > mapped.txt\n  }\n}\n";
         s
     });
     let out = run_subcommand(home.path(), "reload");

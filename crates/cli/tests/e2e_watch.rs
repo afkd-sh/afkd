@@ -26,14 +26,14 @@ mod common;
 #[test]
 fn watch_trigger_runs_when_a_watched_path_changes() {
     let dir = dir_with_config(
-        r#"import "core"; import "service:fswatch"
+        r#"import "afkd"; import "service:fswatch"
 
 worker :: service(fswatch) {
   paths    [ "watched" ]
   events   [ create, modify ]
   debounce 50ms
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     if sh("test ! -f done.marker").error == nil {
       $ echo ran > result.txt
       $ touch done.marker

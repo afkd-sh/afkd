@@ -1,11 +1,11 @@
 // case: fail
 // spec: 7.11
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 // A `$` inside a condition takes the rest of the line, `{` too, so the `}` that closed
 // the `if` closes the slot, and the last one opens nothing.
 s :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
     if $ test -f x {
     }

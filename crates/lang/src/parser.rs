@@ -162,7 +162,7 @@ const SLOT_WITHOUT_PARENS: &str = "needs parentheses after proc";
 pub(crate) const REPLY_ARROW: &str = "a reply type is written in brackets";
 
 /// Whether `diagnostic` is the error for a slot written without its `proc`,
-/// `on_run(run: core.Run) { … }` (§10.3). The repo's own files and examples must give
+/// `on_run(run: afkd.Run) { … }` (§10.3). The repo's own files and examples must give
 /// none.
 #[must_use]
 pub fn writes_a_slot_without_proc(diagnostic: &Diagnostic) -> bool {
@@ -3814,9 +3814,9 @@ fn is_place(expr: &Expr) -> bool {
 }
 
 /// The hint for a lowercase word that names a built-in type, for the error that reports
-/// it (§5.1): its `core.` spelling, or for an agent, its kind's.
+/// it (§5.1): its `afkd.` spelling, or for an agent, its kind's.
 fn lowercase_builtin(word: &str) -> Option<String> {
-    let core = match word {
+    let afkd = match word {
         "agent" => {
             return Some(
                 "an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a \
@@ -3824,11 +3824,11 @@ fn lowercase_builtin(word: &str) -> Option<String> {
                     .to_owned(),
             );
         }
-        "sandbox" => "core.Sandbox",
-        "queue" => "core.Queue",
-        "service" => "core.Service",
-        "scope" => "core.Scope",
+        "sandbox" => "afkd.Sandbox",
+        "queue" => "afkd.Queue",
+        "service" => "afkd.Service",
+        "scope" => "afkd.Scope",
         _ => return None,
     };
-    Some(format!("built-in types live in core: write `{core}`"))
+    Some(format!("built-in types live in afkd: write `{afkd}`"))
 }

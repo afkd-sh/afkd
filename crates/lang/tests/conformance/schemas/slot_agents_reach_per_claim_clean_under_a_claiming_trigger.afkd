@@ -1,7 +1,7 @@
 // case: check
 // spec: 5.11, 9.4
 // Under a claiming trigger only, an agent a schema slot calls is clean (§9.4).
-import "core"; import "service:daily"; import "agent:claude"
+import "afkd"; import "service:daily"; import "agent:claude"
 import "@test/kanban"
 
 groomer :: claude.agent(
@@ -26,7 +26,7 @@ deploy :: proc(t: Target) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     deploy(staging)
     staging.on_done()
   }

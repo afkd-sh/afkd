@@ -4,13 +4,13 @@
 // `queue` setting, or already is there. A wrap on another lane holds two lanes for the
 // whole run, and a part of a run or an `on_start` takes no place of the service's, so
 // those stay.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 heavy :: queue { capacity 2 }
 light :: queue
 
 nightly :: service(manual) { // error: every run of service "nightly" runs inside queue(heavy) // hint: write queue heavy on the service, which puts every run on the lane
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with queue(heavy) {
       $ ./build.sh "重い ✓"
     }
@@ -19,7 +19,7 @@ nightly :: service(manual) { // error: every run of service "nightly" runs insid
 
 doubled :: service(manual) { // error: every run of service "doubled" runs inside queue(heavy) // hint: remove the with: the service's queue setting already puts every run on heavy
   queue heavy
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with (queue(heavy)) {
       $ ./build.sh
     }
@@ -28,7 +28,7 @@ doubled :: service(manual) { // error: every run of service "doubled" runs insid
 
 both :: service(manual) {
   queue light
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with queue(heavy) {
       $ ./build.sh
     }
@@ -36,7 +36,7 @@ both :: service(manual) {
 }
 
 partial :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./fetch.sh
     with queue(heavy) {
       $ ./build.sh
@@ -51,7 +51,7 @@ warmup :: service(manual) {
       $ ./warm.sh
     }
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./run.sh
   }
 }

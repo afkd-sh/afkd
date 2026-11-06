@@ -1,6 +1,6 @@
 // case: fail
 // spec: 6.6, 12.3
-import "core"
+import "afkd"
 
 bad :: proc(ints: list[int], maybe: string?) {
   _ = sh([]) // error: the command list is empty // hint: name the program as its first item, as in sh([ "make", "test" ])

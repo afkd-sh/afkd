@@ -721,7 +721,7 @@ ops.heavy: capacity 3
 
 The change lives in the daemon's **memory**. Nothing is written to the config, so a
 restart — or any reload — puts the declared capacity back. That is what makes it the
-right instrument for a temporary decision, and what `daemon.set_capacity(...)` does from
+right instrument for a temporary decision, and what `afkd.set_capacity(...)` does from
 a service's own code:
 
 ```sh

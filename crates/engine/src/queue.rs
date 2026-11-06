@@ -384,7 +384,7 @@ impl From<Arc<QueueSlot>> for Lane {
 pub struct QueueRegistry {
     slots: Mutex<HashMap<String, Arc<QueueSlot>>>,
     /// The lanes the last [`apply_capacity`](Self::apply_capacity) declared, which
-    /// `daemon.reset_capacity` restores from.
+    /// `afkd.reset_capacity` restores from.
     declared: Mutex<Vec<afkd_lang::Queue>>,
 }
 

@@ -3,10 +3,10 @@
 // Assignment writes through the name that holds the value: a map key, a list item, a
 // nested item, `+=` and `-=` on an int and a duration, and `delete_key`, which ignores a
 // missing key.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     m := { k: "a", keep: "z" }
     name := "web-ui"
     m["k"] = "b"

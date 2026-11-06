@@ -1,10 +1,10 @@
 // case: run
 // spec: 14.10
 // A text one byte over 16 MiB is refused before it is read, as an error, not a crash.
-import "core"; import "service:manual"; import "std:json"
+import "afkd"; import "service:manual"; import "std:json"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     text := "1 "
     pad := " "
     for _ in 0..<24 {

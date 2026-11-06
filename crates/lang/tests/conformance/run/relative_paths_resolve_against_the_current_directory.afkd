@@ -3,10 +3,10 @@
 // A run starts in its working directory, and `sh`, `$` lines and `fs.*` resolve a
 // relative path against it; `fs.read_file` reads when its line runs, so it sees what
 // the run wrote before it.
-import "core"; import "std:fs"; import "service:manual"
+import "afkd"; import "std:fs"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     err := fs.make_dir("ノート", parents=true)
     if err != nil { fail(err.message) }
     err = fs.write_file("ノート/note.txt", "日本 ✓\nsecond line\n")

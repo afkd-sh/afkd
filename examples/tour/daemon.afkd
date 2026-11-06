@@ -6,7 +6,7 @@
 // definitions are then `agents.<name>`. The client's settings (`afkd top`'s endpoint
 // and keymap) live in `top.afkd`, which the daemon never reads.
 
-import "core"
+import "afkd"
 import "service:daily"
 import "service:fswatch"
 import "service:hourly"
@@ -97,7 +97,7 @@ acme :: service(interval) {
 
   // An issue tracker (a card on a board becomes a run) is a plugin: install it,
   // import it, and name its kind in the header in place of `interval`.
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     ship_task()
   }
 }
@@ -118,7 +118,7 @@ nightly_docs :: service(interval) {
     }
   }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match agents.codexer("Scan the docs/ folder for anything stale and list the fixes.") {
       Ok(_) => { }
       Err(e) => fail("codexer: #{e.message}")
@@ -145,7 +145,7 @@ standup_prep :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match agents.reviewer("Summarize what changed since the last run and flag anything urgent.") {
       Ok(_) => { }
       Err(e) => fail("reviewer: #{e.message}")
@@ -164,7 +164,7 @@ poll_inbox :: service(hourly) {
 
   work_dir REPO
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./scripts/check-inbox.sh
   }
 }
@@ -184,7 +184,7 @@ rebuild_docs :: service(fswatch) {
   work_dir REPO
 
   // `changes` is the list of paths that started this run.
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     docs := sh("make docs", timeout=30m)
     if docs.error != nil { fail("make docs: #{docs.error.message}") }
   }

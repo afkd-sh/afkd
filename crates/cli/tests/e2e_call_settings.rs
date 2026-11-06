@@ -29,7 +29,7 @@ const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 /// without, and fails on any call's `Err`.
 fn config(work: &Path) -> String {
     format!(
-        r#"import "core"; import "service:interval"; import "agent:claude"; import "agent:codex"
+        r#"import "afkd"; import "service:interval"; import "agent:claude"; import "agent:codex"
 
 coder :: claude.agent(model="sonnet", effort=.medium, timeout=5m)
 reviewer :: codex.agent(model="gpt-5.1-codex", effort=.low, timeout=5m)
@@ -39,7 +39,7 @@ worker :: service(interval) {{
   work_dir  "{work}"
   keep_runs always
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f {DONE}").error == nil {{
       chat := claude.session(coder)
       match chat("first — 一 ✓", model="opus", effort=.high) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}

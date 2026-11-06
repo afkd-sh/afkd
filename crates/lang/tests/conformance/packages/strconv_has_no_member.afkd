@@ -2,10 +2,10 @@
 // spec: 3.4, 14.9
 // A misspelt member of `std:strconv` is the std namespace's no-member error, whose
 // hint lists its members.
-import "core"; import "service:manual"; import "std:strconv"
+import "afkd"; import "service:manual"; import "std:strconv"
 
 tally :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     n := strconv.parse_int(" 42\n") ?? 0
     f := strconv.parse_number("日本 — 0.5 ✓") ?? fail() // error: std namespace strconv has no member "parse_number" // hint: its members are parse_int and parse_float
     $ echo "#{n} #{f}"

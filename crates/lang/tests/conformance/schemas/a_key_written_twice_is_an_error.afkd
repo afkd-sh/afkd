@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.11
 // A key written twice is an error.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

@@ -2,7 +2,7 @@
 // spec: 16.2
 // Two installed plugins share the leaf `kanban`: a file importing both renames one
 // with `as`, and reaches each by its own name.
-import "core"
+import "afkd"
 import "@test/kanban"
 import "@acme/kanban" as acme_kanban
 
@@ -11,7 +11,7 @@ develop :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ echo "#{card.key} — 日本"
   }
 }
@@ -21,7 +21,7 @@ triage :: service(acme_kanban) {
   api_key   "acme-k"
   token     "acme-t"
   pick_from "Triage — 選別"
-  on_run proc(run: core.Run, card: acme_kanban.Card) {
+  on_run proc(run: afkd.Run, card: acme_kanban.Card) {
     $ echo "#{card.key} ✓"
   }
 }

@@ -139,7 +139,7 @@ done
 /// `note` of its own, once, behind a sentinel.
 fn config(home: &Path) -> String {
     format!(
-        r#"import "core"; import "std:fs"; import "service:interval"
+        r#"import "afkd"; import "std:fs"; import "service:interval"
 
 import "@test/kanban"
 
@@ -148,7 +148,7 @@ develop :: service(kanban) {{
   every        100ms
   max_attempts 1
 
-  on_run proc(run: core.Run, card: kanban.Card) {{
+  on_run proc(run: afkd.Run, card: kanban.Card) {{
     with kanban.lock(card) {{
       kanban.note("inside the lock — 鍵 ✓", labels=["in_lock"])
     }}
@@ -158,7 +158,7 @@ develop :: service(kanban) {{
 digest :: service(interval) {{
   every 200ms
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
     with kanban.hold("{HOLD}") {{

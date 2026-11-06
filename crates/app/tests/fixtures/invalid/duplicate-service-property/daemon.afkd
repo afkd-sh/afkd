@@ -4,7 +4,7 @@
 //@ message: setting "env" is set twice
 //@ span: 15:3-15:6
 
-import "core"
+import "afkd"
 import "service:interval"
 
 media_ingest :: service(interval) {
@@ -14,7 +14,7 @@ media_ingest :: service(interval) {
   env      { MEDIA_ROOT: "/srv/media" }
   env      { MEDIA_LABEL: "媒体 ✓ ingest" }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make ingest
   }
 }

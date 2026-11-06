@@ -2,14 +2,14 @@
 // spec: 13.2
 // `day` takes the weekday words, bare: a misspelt one is told the words, and a quoted
 // one to drop its quotes.
-import "core"
+import "afkd"
 import "service:daily"
 
 standup :: service(daily) {
   at  "09:00"
   day mnday // error: day has no value "mnday" // hint: write one of its words, such as day mon // note: day takes mon, tue, wed, thu, fri, sat or sun
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo standup
   }
 }
@@ -18,7 +18,7 @@ review :: service(daily) {
   at  "17:00"
   day "tue" // error: tue is a bare word here // hint: write tue, without quotes
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo review
   }
 }

@@ -2,7 +2,7 @@
 // spec: 3.4, 13, 16
 // A plugin's service kind comes from importing the plugin, beside a std kind from its
 // `service` import: no `service:` import names the plugin's kind.
-import "core"
+import "afkd"
 import "service:daily"
 import "@test/kanban"
 
@@ -11,7 +11,7 @@ develop :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs — 待办 ✓"
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ echo "#{card.key}"
   }
 }
@@ -19,7 +19,7 @@ develop :: service(kanban) {
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make nightly
   }
 }

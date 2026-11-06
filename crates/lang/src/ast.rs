@@ -18,7 +18,7 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// A dotted name in a kind or type position: `claude`, `kanban.pr`, `core.Run`,
+/// A dotted name in a kind or type position: `claude`, `kanban.pr`, `afkd.Run`,
 /// `shared.Repo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QName {
@@ -65,7 +65,7 @@ pub enum ImportKind {
     Package,
     /// An installed plugin: `import "@scope/name"`.
     Plugin,
-    /// A std package: `import "core"`, `import "std:fs"`, `import "agent:claude"`.
+    /// A std package: `import "afkd"`, `import "std:fs"`, `import "agent:claude"`.
     Std,
 }
 
@@ -495,7 +495,7 @@ pub enum TypeKind {
     Result(Box<Type>, Box<Type>),
     /// `T?`, a `T` or `nil` (lang-v2 §5.7).
     Optional(Box<Type>),
-    /// A named type: a std type such as `core.Run` or `claude.Agent`, a plugin's
+    /// A named type: a std type such as `afkd.Run` or `claude.Agent`, a plugin's
     /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
     /// another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
@@ -617,7 +617,7 @@ pub enum SettingValue {
     /// block too, so the checker takes an empty `Block` for an empty map or body where
     /// its schema wants one; a code slot written this way lacks its proc.
     Block(Block),
-    /// A code slot: `on_run proc(run: core.Run, card: kanban.Card) { … }` (lang-v2 §12.6).
+    /// A code slot: `on_run proc(run: afkd.Run, card: kanban.Card) { … }` (lang-v2 §12.6).
     Slot(Slot),
     /// A nested settings body: `keys { global { quit "ctrl-q" } }`.
     Body(Body),
@@ -1258,7 +1258,7 @@ pub enum ExprKind {
         args: Vec<Arg>,
     },
     /// A `$` command as a value (lang-v2 §7.11): the whole right side of a `:=`, `=`
-    /// or `return`; a `core.Process_Result`.
+    /// or `return`; an `afkd.Process_Result`.
     Shell(StrLit),
     /// A type written as a call's argument where it is not also an expression (lang-v2
     /// §3.7): `list[Row?]`.

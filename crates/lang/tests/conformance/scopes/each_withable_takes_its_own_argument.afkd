@@ -1,7 +1,7 @@
 // case: fail
 // spec: 15.2
 // Each withable takes its own argument: a sandbox, a revision, a map of variables, a lane.
-import "core"; import "std:env"; import "std:git"; import "service:manual"
+import "afkd"; import "std:env"; import "std:git"; import "service:manual"
 
 REPO :: "/srv/afkd"
 
@@ -12,7 +12,7 @@ jail :: sandbox {
 heavy :: queue
 
 ship :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "出荷 ✓"
     with env.vars(1) { // error: expected map[string], found int // note: parameter vars of env.vars takes a map[string]
       $ ./deploy.sh
@@ -20,13 +20,13 @@ ship :: service(manual) {
     with git.worktree(3) { // error: expected string, found int // note: parameter rev of git.worktree takes a string // hint: write "3"
       $ cargo test
     }
-    with sandbox("jail") { // error: expected core.Sandbox, found string // note: parameter s of sandbox takes a core.Sandbox
+    with sandbox("jail") { // error: expected afkd.Sandbox, found string // note: parameter s of sandbox takes an afkd.Sandbox
       $ make
     }
-    with queue(jail) { // error: expected core.Queue, found core.Sandbox // note: parameter q of queue takes a core.Queue
+    with queue(jail) { // error: expected afkd.Queue, found afkd.Sandbox // note: parameter q of queue takes an afkd.Queue
       $ make
     }
-    lane := queue(heavy) // error: a core.Scope is valid only directly after with // hint: enter it: with queue(heavy) { … }
+    lane := queue(heavy) // error: an afkd.Scope is valid only directly after with // hint: enter it: with queue(heavy) { … }
     with git.worktree("origin/master") {
       with env.vars({ DEPLOY_ENV: "日本" }) {
         with sandbox(jail) {

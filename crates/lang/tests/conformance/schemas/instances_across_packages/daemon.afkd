@@ -2,7 +2,7 @@
 // spec: 5.11
 // A schema and its instances are exported like any definition: `deploy.Target` is a type
 // and an instance header, `deploy.staging` a value and the receiver of a slot call.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 import "deploy"
 
 ship :: proc(t: deploy.Target) {
@@ -18,7 +18,7 @@ local_target :: deploy.Target {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     deploy.staging.on_done()
     ship(local_target)
     ship(deploy.staging)

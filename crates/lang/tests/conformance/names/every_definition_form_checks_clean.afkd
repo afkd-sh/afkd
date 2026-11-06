@@ -3,7 +3,7 @@
 // Every definition form of §4.2's table, each used, with a struct type beside them:
 // a queue bare and with a body, a sandbox, an agent, a proc, a service, a schema and
 // an instance of it.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 light :: queue
 heavy :: queue {
@@ -41,7 +41,7 @@ describe :: proc(t: Target, n: Note) -> string {
 publish :: service(manual) {
   queue   heavy
   sandbox jail
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match writer(describe(staging, Note{ title: "日本 ✓", tries: 2 })) {
       Ok(_) => { }
       Err(e) => fail(e.message)
@@ -51,7 +51,7 @@ publish :: service(manual) {
 
 tidy :: service(manual) {
   queue light
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "整頓"
   }
 }

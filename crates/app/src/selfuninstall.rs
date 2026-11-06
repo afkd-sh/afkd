@@ -1801,7 +1801,7 @@ mod tests {
         let mut layout = layout(root.path());
         layout.config_dir = home.clone();
         layout.state_dir = home.clone();
-        write(&home.join("daemon.afkd"), "import \"core\"\n");
+        write(&home.join("daemon.afkd"), "import \"afkd\"\n");
         write(&home.join("skills/review/SKILL.md"), "# review\n");
         write(&home.join("plugins/@a/b.afkd"), "token \"…\"\n");
         write(
@@ -2065,8 +2065,8 @@ mod tests {
     #[test]
     fn a_pool_service_names_every_copys_segment() {
         let config = crate::testconfig::load_src(
-            "import \"core\"; import \"service:manual\"\n\n\
-             develop :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\n\n\
+             develop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         let segments = service_segments(&config);
         assert!(segments.contains_key("develop"), "{segments:?}");

@@ -10,7 +10,7 @@
 //! moment and each failure rule is read off one run.
 //!
 //! The rest stop the daemon or the service while a run is in flight. A graceful quit
-//! (SIGINT) and a service stop (`afkd stop`, or `daemon.stop` from another service) both
+//! (SIGINT) and a service stop (`afkd stop`, or `afkd.stop` from another service) both
 //! drain: the run and its post-run hook finish, no further attempt or poll starts, and a
 //! stop's `on_stop` runs in full. Only an abandon (`e2e_control.rs`) cuts a run, and only a
 //! second interrupt cuts a hook.
@@ -175,7 +175,7 @@ fn config(home: &Path, on_claim: bool) -> String {
         ""
     };
     format!(
-        r#"import "core"
+        r#"import "afkd"
 
 import "@acme/kanban"
 
@@ -184,21 +184,21 @@ develop :: service(kanban) {{
   every        100ms
   max_attempts 1
 
-{claim}  on_run proc(run: core.Run, card: kanban.Card) {{
+{claim}  on_run proc(run: afkd.Run, card: kanban.Card) {{
     $ echo ran $KANBAN_KEY #{{card.id}} >> '{ran}'
     $ test "$KANBAN_FATE" != fail
   }}
-  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
     err := kanban.comment(card, "landed ✓ — 着地 #{{card.key}} ok=#{{outcome.error == nil}}")
     if err != nil {{ fail("@acme/kanban.comment: #{{err.message}}") }}
   }}
-  on_fail proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {{
+  on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
     why := ""
     if outcome.error != nil {{ why = outcome.error.message }}
     err := kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.error == nil}}: #{{why}}")
     if err != nil {{ fail("@acme/kanban.comment: #{{err.message}}") }}
   }}
-  on_park proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
+  on_park proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
     why := ""
     if outcome.error != nil {{ why = outcome.error.message }}
     err := kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.error == nil}} error=#{{why}}")
@@ -572,7 +572,7 @@ develop :: service(kanban) {{
   every        100ms
   max_attempts {max_attempts}
 
-  on_run proc(run: core.Run, card: kanban.Card) {{
+  on_run proc(run: afkd.Run, card: kanban.Card) {{
     {block}
 {tail}  }}
 {hooks}}}
@@ -596,7 +596,7 @@ fn run_to_end_tail(home: &Path) -> String {
 /// `done.marker` in the plugin).
 fn on_done_hook(home: &Path) -> String {
     format!(
-        "  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n",
+        "  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n",
         on_done = at(home, "on_done.txt"),
     )
 }
@@ -608,7 +608,7 @@ fn on_done_hook(home: &Path) -> String {
 /// which can land between the plugin's reply and its touch.
 fn on_fail_hook(home: &Path) -> String {
     format!(
-        "  on_fail proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    if outcome.error != nil {{\n      $ echo #{{outcome.error.message}} > '{on_fail}'\n    }}\n    kanban.move_to(card, \"Backlog\", at=.bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
+        "  on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    if outcome.error != nil {{\n      $ echo #{{outcome.error.message}} > '{on_fail}'\n    }}\n    kanban.move_to(card, \"Backlog\", at=.bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
         on_fail = at(home, "on_fail.txt"),
         done = at(home, "on_fail.done"),
     )
@@ -793,10 +793,10 @@ fn stopper(home: &Path, key: &str, release: &str) -> String {
         r#"stopper :: service(interval) {{
   every 100ms
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if fs.is_file("{key}") && !fs.is_file("{sent}") {{
       $ touch '{sent}'
-      r := daemon.stop(develop, wait=true, timeout=1s)
+      r := afkd.stop(develop, wait=true, timeout=1s)
       $ echo #{{r == nil}} > '{release}'
     }}
   }}
@@ -890,7 +890,7 @@ fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
 fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let hooks = format!(
-            "  on_claim proc(card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.top)\n  }}\n  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
+            "  on_claim proc(card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.top)\n  }}\n  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
             on_done = at(home, "on_done.txt"),
             on_stop = on_stop_hook(home),
         );
@@ -992,7 +992,7 @@ fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
 fn a_force_quit_still_kills_a_running_hook() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         format!(
-            r#"import "core"
+            r#"import "afkd"
 
 import "@acme/kanban"
 
@@ -1001,10 +1001,10 @@ develop :: service(kanban) {{
   every        100ms
   max_attempts 1
 
-  on_run proc(run: core.Run, card: kanban.Card) {{
+  on_run proc(run: afkd.Run, card: kanban.Card) {{
     $ echo ran #{{card.key}} >> '{ran}'
   }}
-  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
     $ touch '{hook_started}'; sleep 30
     $ touch '{hook_end}'
   }}

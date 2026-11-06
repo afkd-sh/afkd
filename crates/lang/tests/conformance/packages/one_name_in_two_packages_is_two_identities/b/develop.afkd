@@ -1,7 +1,7 @@
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 develop :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "b.develop ✓"
   }
 }

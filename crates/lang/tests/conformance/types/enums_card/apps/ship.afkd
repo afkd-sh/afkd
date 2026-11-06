@@ -1,4 +1,4 @@
-import "core"
+import "afkd"
 import "shared"
 import "@test/kanban"
 
@@ -76,7 +76,7 @@ develop :: service(kanban) {
     }
   }
 
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }

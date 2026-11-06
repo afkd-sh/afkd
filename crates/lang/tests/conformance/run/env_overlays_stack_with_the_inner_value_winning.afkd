@@ -2,10 +2,10 @@
 // spec: 14.6, 15.2, 19.4
 // `env.vars` scopes stack, the inner value winning, and an `sh` call's own `env` wins
 // over both; each is gone once its block ends. A value may hold a line break.
-import "core"; import "service:manual"; import "std:env"
+import "afkd"; import "service:manual"; import "std:env"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with env.vars({ CASE_A: "outer", CASE_B: "outer" }) {
       with env.vars({ CASE_B: "ünï 日本\nsecond line" }) {
         $ printf '[%s]\n' "$CASE_A" "$CASE_B"

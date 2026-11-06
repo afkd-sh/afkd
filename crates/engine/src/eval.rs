@@ -84,7 +84,7 @@ pub struct Interpreter<'a> {
     /// Kills the process group of a send cut short on its deadline, and of a
     /// `parallel`'s cancelled branches.
     process: &'a (dyn ProcessGroups + Sync),
-    /// The clock `time.sleep`, a `daemon.*` wait, proc calls and sends are timed on.
+    /// The clock `time.sleep`, a `afkd.*` wait, proc calls and sends are timed on.
     clock: &'a (dyn Clock + Sync),
     /// `time.now`'s wall reading (§14.8), beside the monotonic one `clock` gives.
     unix: &'a (dyn UnixClock + Sync),
@@ -101,11 +101,11 @@ pub struct Interpreter<'a> {
     sandboxes: &'a [(String, SandboxPolicy)],
     /// The skill-preparation config a send stages an agent's skills through.
     skill_prep: &'a SkillPrep,
-    /// The declared queue lanes, the ones `daemon.get_capacity` finds and whose capacity
-    /// `daemon.reset_capacity` restores.
+    /// The declared queue lanes, the ones `afkd.get_capacity` finds and whose capacity
+    /// `afkd.reset_capacity` restores.
     queues: &'a [Queue],
     /// The daemon's lanes a `with queue(…)` block takes its place on and
-    /// `daemon.get_capacity` reads a lane's capacity off; `None` outside the daemon, where no
+    /// `afkd.get_capacity` reads a lane's capacity off; `None` outside the daemon, where no
     /// lane exists.
     lanes: Option<&'a QueueRegistry>,
     /// The level a `with queue(…)` block waits at: the service's own lane's, `normal` when
@@ -246,7 +246,7 @@ impl Usage {
     }
 }
 
-/// A `daemon.*` service action on the running service, sent when its code ends (§19.6).
+/// A `afkd.*` service action on the running service, sent when its code ends (§19.6).
 struct SelfAction {
     command: ServiceControl,
     /// Addressed to the family base the running copy belongs to, so every copy.
@@ -744,7 +744,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// A `$` command as a value (§7.11): its [command line](Self::command_line) run as
-    /// `sh` runs one with its defaults, its outcome a `core.Process_Result` that the
+    /// `sh` runs one with its defaults, its outcome an `afkd.Process_Result` that the
     /// statement holding it uses (§7.9).
     fn dollar_value(
         &self,
@@ -851,7 +851,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `sh(cmd, ~timeout, ~detached, ~capture, ~cwd, ~env)` (§14.1): a `Cmd` node
-    /// whose outcome is a `core.Process_Result` (§5.4), never a fault of its own.
+    /// whose outcome is an `afkd.Process_Result` (§5.4), never a fault of its own.
     fn sh(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [cmd, timeout, detached, capture, cwd, env] = self.bind(
             frame,
@@ -908,7 +908,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Runs `req` with `vars` overlaid as a `Cmd` node labelled with its command, and
-    /// its outcome as a `core.Process_Result`.
+    /// its outcome as an `afkd.Process_Result`.
     fn shell(
         &self,
         req: &ShellRequest,

@@ -174,9 +174,9 @@ daemon.afkd:3:9: error: a jitter range is written lo~hi, not lo to hi
   hint: write 4m~7m
 == parser/slot_without_proc ==
 daemon.afkd:3:9: error: slot "on_run" needs proc before its parameters
-  on_run(run: core.Run) {
+  on_run(run: afkd.Run) {
         ^^^^^^^^^^^^^^^
-  hint: write on_run proc(run: core.Run) { … }
+  hint: write on_run proc(run: afkd.Run) { … }
 == parser/slot_proc_without_parentheses ==
 daemon.afkd:3:12: error: slot "on_start" needs parentheses after proc
   on_start proc {
@@ -480,19 +480,28 @@ X :: "#{A B}"
 daemon.afkd:1:8: error: unknown collection "acme"
 import "acme:claude"
        ^^^^^^^^^^^^^
-  hint: the library comes from std, as in import "std:fs", the runtime's own packages from core, as in import "core", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"
+  hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"
 == package/unknown_std_package ==
 daemon.afkd:1:8: error: unknown std package "std:filesystem"
 import "std:filesystem"
        ^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
   note: the std packages are std:fs, std:git, std:env, std:time, std:strconv, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
-== package/unknown_core_package ==
-daemon.afkd:1:8: error: unknown core package "core:daemn"
+== package/unknown_collection_core ==
+daemon.afkd:1:8: error: unknown collection "core"
 import "core:daemn"
        ^^^^^^^^^^^^
-  hint: did you mean import "core:daemon"?
-  note: the core packages are core, core:daemon
+  hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"
+== package/core_is_afkd_now ==
+daemon.afkd:1:1: error: "core" is "afkd" now
+import "core" as rt
+^^^^^^^^^^^^^^^^^^^
+  hint: write import "afkd" as rt
+== package/afkd_directory_under_the_root ==
+afkd/jobs.afkd:1:1: error: afkd/ is not read, since "afkd" is the runtime's package
+nightly :: proc() { }
+^
+  hint: rename the directory, and import it by its new name
 == package/unknown_agent_package ==
 daemon.afkd:1:8: error: unknown agent package "agent:gemini"
 import "agent:gemini"
@@ -741,10 +750,10 @@ daemon.afkd:2:7: error: fs is not imported in this file
   hint: add import "std:fs" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/std_old_spelling ==
-daemon.afkd:1:17: error: afkd.Run is now core.Run
-go :: proc(run: afkd.Run) { }
+daemon.afkd:1:17: error: core.Run is now afkd.Run
+go :: proc(run: core.Run) { }
                 ^^^^^^^^
-  hint: write core.Run, and add import "core" at the top of the file
+  hint: write afkd.Run, and add import "afkd" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/agent_kind_not_imported ==
 daemon.afkd:1:13: error: agent kind claude is not imported in this file
@@ -758,10 +767,10 @@ reviewer :: claude.agent()
             ^^^^^^^^^^^^
   hint: this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)
 == resolve/kind_neutral_agent_type ==
-daemon.afkd:3:16: error: unknown type "core.Agent"
-ask :: proc(a: core.Agent) { }
+daemon.afkd:3:16: error: unknown type "afkd.Agent"
+ask :: proc(a: afkd.Agent) { }
                ^^^^^^^^^^
-  hint: an agent's type names its kind: claude.Agent from import "agent:claude", codex.Agent from import "agent:codex", or a plugin worker kind's <leaf>.Agent
+  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 == resolve/plugin_named_like_a_package ==
 daemon.afkd:2:8: error: plugin name "tools" is also a package imported in this file
 import "@test/tools"
@@ -852,7 +861,7 @@ X :: apps.Y
 daemon.afkd:2:3: error: unknown name "svc"
   svc.stop()
   ^^^
-  hint: did you mean "daemon.stop()"?
+  hint: did you mean "afkd.stop()"?
 == resolve/sleep_is_time_sleep ==
 daemon.afkd:2:3: error: sleep is time.sleep
   sleep(30s)
@@ -901,10 +910,10 @@ X :: int{ a: 1 }
      ^^^
   hint: a literal Name{ field: value } builds a struct, declared with Name :: struct { … }
 == resolve/scope_type_as_a_parameter ==
-daemon.afkd:2:15: error: core.Scope cannot be a parameter or return type
-go :: proc(s: core.Scope) {
+daemon.afkd:2:15: error: afkd.Scope cannot be a parameter or return type
+go :: proc(s: afkd.Scope) {
               ^^^^^^^^^^
-  hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 == resolve/unknown_type ==
 daemon.afkd:1:15: error: unknown type "Rpo"
 go :: proc(r: Rpo) {
@@ -963,7 +972,7 @@ X :: Repo
 daemon.afkd:2:12: error: unknown name "run"
   $ echo #{run.id}
            ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: core.Run) { … }, and a proc takes it as run: core.Run
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
 == resolve/run_at_load ==
 daemon.afkd:1:6: error: unknown name "run"
 X :: run.id
@@ -1149,7 +1158,7 @@ daemon.afkd:4:11: error: fs.Error? has no field "ok"
           ^^
   hint: a call that can fail returns its error, nil when it worked: test made == nil, and read made.message once made != nil
 == check/ok_on_a_result ==
-daemon.afkd:4:16: error: core.Process_Result has no field "ok"
+daemon.afkd:4:16: error: afkd.Process_Result has no field "ok"
   return built.ok
                ^^
   hint: a failure is its error, nil when it worked: test built.error != nil, or built.error == nil for a success
@@ -1197,7 +1206,7 @@ daemon.afkd:2:13: error: prelude function "sh" is not a value
 daemon.afkd:5:3: error: prelude function "queue" is not a value
   queue.set_capacity(heavy, 2)
   ^^^^^
-  hint: did you mean "daemon.set_capacity()"?
+  hint: did you mean "afkd.set_capacity()"?
 == check/range_binds_one_name ==
 daemon.afkd:2:10: error: a range binds one name
   for i, j in 0..<3 {
@@ -1254,7 +1263,7 @@ daemon.afkd:4:13: error: "on_done" is a slot of Target, called rather than read
             ^^^^^^^
   hint: call it: t.on_done(…)
 == check/with_takes_a_scope ==
-daemon.afkd:2:8: error: with takes a core.Scope, found core.Process_Result
+daemon.afkd:2:8: error: with takes an afkd.Scope, found afkd.Process_Result
   with sh("make") {
        ^^^^^^^^^^
   hint: with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
@@ -1301,7 +1310,7 @@ daemon.afkd:3:3: error: += needs an int, float, duration, string or list, found 
   ^^^^
   hint: use = to replace the value
 == check/read_only_fields ==
-daemon.afkd:3:3: error: fields of core.Run are read-only
+daemon.afkd:3:3: error: fields of afkd.Run are read-only
   r.id = "x"
   ^^^^
   hint: copy it into a local with :=
@@ -1376,8 +1385,8 @@ daemon.afkd:4:22: error: a kanban.Card cannot be built from a literal
                      ^^^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
 == check/afkd_value_from_a_literal ==
-daemon.afkd:3:8: error: a core.Run cannot be built from a literal
-  r := core.Run{ id: "1" }
+daemon.afkd:3:8: error: an afkd.Run cannot be built from a literal
+  r := afkd.Run{ id: "1" }
        ^^^^^^^^^^^^^^^^^^^
   hint: built-in values come from slot parameters and calls
 == check/field_set_twice ==
@@ -1397,7 +1406,7 @@ MAIN_REPO :: Repo{ url: "/srv/リポ", branch: "main", zzz: 1 }
                                                      ^^^
   hint: its fields are url and branch
 == check/no_builtin_field ==
-daemon.afkd:3:16: error: core.Run has no field "cost"
+daemon.afkd:3:16: error: afkd.Run has no field "cost"
   $ echo #{run.cost}
                ^^^^
   hint: its fields are id and scratch_dir
@@ -1470,7 +1479,7 @@ daemon.afkd:2:11: error: cannot compare int with string
           ^^^^^^^^^
   hint: compare values of one type
 == check/values_cannot_be_compared ==
-daemon.afkd:2:11: error: core.Process_Result values cannot be compared
+daemon.afkd:2:11: error: afkd.Process_Result values cannot be compared
   same := sh("true") == sh("false")
           ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: compare their fields one by one
@@ -1583,25 +1592,25 @@ daemon.afkd:3:17: error: fs.read is now fs.read_file
                 ^^^^^^^
   hint: write fs.read_file
 == check/set_slots_is_renamed ==
-daemon.afkd:6:3: error: daemon.set_slots is now daemon.set_capacity
-  daemon.set_slots(heavy, 1)
-  ^^^^^^^^^^^^^^^^
-  hint: write daemon.set_capacity
+daemon.afkd:6:3: error: afkd.set_slots is now afkd.set_capacity
+  afkd.set_slots(heavy, 1)
+  ^^^^^^^^^^^^^^
+  hint: write afkd.set_capacity
 == check/std_function_not_a_value ==
 daemon.afkd:3:11: error: fs.read_file is a function
   read := fs.read_file
           ^^^^^^^^^^^^
   hint: call it: fs.read_file(…)
 == check/std_package_not_a_value ==
-daemon.afkd:3:8: error: std package core is not a value
-  c := core["Run"]
+daemon.afkd:3:8: error: std package hook is not a value
+  c := hook["Request"]
        ^^^^
-  hint: core declares only types, such as core.Run
+  hint: hook declares only service kind hook and type hook.Request
 == check/std_type_not_a_value ==
-daemon.afkd:3:10: error: core.Run is a type, not a value
-  run := core.Run
+daemon.afkd:3:10: error: afkd.Run is a type, not a value
+  run := afkd.Run
          ^^^^^^^^
-  hint: write it where a type goes, as in p: core.Run
+  hint: write it where a type goes, as in p: afkd.Run
 == check/std_package_has_no_value ==
 daemon.afkd:3:21: error: std package webhook has no value "secret"
   secret := webhook.secret
@@ -1618,12 +1627,12 @@ daemon.afkd:2:11: error: a map key is read with brackets
           ^^^^^^
   hint: write m["blog"]
 == check/scope_outside_with ==
-daemon.afkd:3:3: error: a core.Scope is valid only directly after with
+daemon.afkd:3:3: error: an afkd.Scope is valid only directly after with
   git.worktree("origin/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: enter it: with git.worktree("origin/master") { … }
 == check/run_outside_a_run ==
-daemon.afkd:9:5: error: proc "keep" takes a core.Run, and on_start has no run
+daemon.afkd:9:5: error: proc "keep" takes an afkd.Run, and on_start has no run
     keep(LABEL, LABEL)
     ^^^^
   note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
@@ -1689,24 +1698,24 @@ daemon.afkd:2:49: error: detached=true cannot take a timeout
                                                 ^^^^^^^^^^
   hint: drop the timeout, or set detached=false
 == check/service_starts_itself ==
-daemon.afkd:4:22: error: a service cannot start itself: it is already running
-    _ = daemon.start(self)
-                     ^^^^
-  hint: restart it with daemon.restart(self)
+daemon.afkd:4:20: error: a service cannot start itself: it is already running
+    _ = afkd.start(self)
+                   ^^^^
+  hint: restart it with afkd.restart(self)
 == check/service_waits_on_itself ==
-daemon.afkd:4:27: error: a service cannot wait on itself
-    _ = daemon.stop(self, wait=true)
-                          ^^^^^^^^^
+daemon.afkd:4:25: error: a service cannot wait on itself
+    _ = afkd.stop(self, wait=true)
+                        ^^^^^^^^^
   hint: drop wait=true: the call happens after this slot returns
 == check/timeout_without_a_wait ==
-daemon.afkd:10:40: error: timeout bounds a wait, and this call does not wait
-    _ = daemon.stop(other, wait=false, timeout=1m)
-                                       ^^^^^^^^^^
+daemon.afkd:10:38: error: timeout bounds a wait, and this call does not wait
+    _ = afkd.stop(other, wait=false, timeout=1m)
+                                     ^^^^^^^^^^
   hint: drop the timeout, or wait=true
 == check/set_capacity_range ==
-daemon.afkd:5:34: error: capacity must be 0 to 32, not 33
-  _ = daemon.set_capacity(heavy, 33)
-                                 ^^
+daemon.afkd:5:32: error: capacity must be 0 to 32, not 33
+  _ = afkd.set_capacity(heavy, 33)
+                               ^^
 == check/invalid_pattern ==
 daemon.afkd:4:19: error: invalid pattern "日本(語" at character 3: unclosed group
   return re.match("日本(語", text) ?? false
@@ -1786,7 +1795,7 @@ finder :: claude.agent[list[Bad_File]](model="sonnet")
   hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_on_a_type_without_replies ==
 daemon.afkd:3:20: error: only a claude or codex agent or session type has a reply type
-count :: proc(run: core.Run[int]) -> int {
+count :: proc(run: afkd.Run[int]) -> int {
                    ^^^^^^^^^^^^^
   hint: drop the brackets and their type
 == check/plugin_has_no_action ==
@@ -1868,14 +1877,14 @@ main :: proc(args: list[int]) {
   hint: write main :: proc(args: list[string])
 == check/a_scripts_main_takes_no_run ==
 daemon.afkd:3:1: error: a script's main takes no run
-main :: proc(run: core.Run, args: list[string]) {
+main :: proc(run: afkd.Run, args: list[string]) {
 ^^^^
   note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line
   hint: write main :: proc(args: list[string])
 == check/a_script_names_no_skipped_service ==
-daemon.afkd:4:18: error: a script cannot name the service tick, which it skips
-  _ = daemon.run(tick)
-                 ^^^^
+daemon.afkd:4:16: error: a script cannot name the service tick, which it skips
+  _ = afkd.run(tick)
+               ^^^^
   hint: name it from a service's code, or delete main to make this file a daemon config
 daemon.afkd:7:1: warning: tick is a service and is skipped when the file runs as a script
 tick :: service(manual) {
@@ -1982,12 +1991,12 @@ reviewer :: codex.agent(model="gpt-5.1-codex", tools=[ "Bash" ])
 daemon.afkd:3:3: error: slot "on_run" needs proc and its parameters
   on_run {
   ^^^^^^
-  hint: write on_run proc(run: core.Run) { … }
+  hint: write on_run proc(run: afkd.Run) { … }
 == settings/value_for_a_slot ==
 daemon.afkd:3:10: error: on_run is a code slot
   on_run "make"
          ^^^^^^
-  hint: write on_run proc(run: core.Run) { statements }
+  hint: write on_run proc(run: afkd.Run) { statements }
 == settings/parameters_on_a_value ==
 daemon.afkd:3:7: error: "env" is not a code slot: only a slot takes a proc
   env proc(run) {
@@ -2223,33 +2232,33 @@ site :: service(kanban.prs) {
   hint: did you mean "kanban.pr"?
 == settings/slot_gives_no_parameters ==
 daemon.afkd:3:17: error: too many parameters: on_start gives none
-  on_start proc(run: core.Run) {
+  on_start proc(run: afkd.Run) {
                 ^^^^^^^^^^^^^
   note: on_start and on_stop are not part of a run
   hint: write on_start proc()
 == settings/slot_too_many_parameters ==
-daemon.afkd:3:30: error: too many parameters: on_run under service(manual) gives (run: core.Run)
-  on_run proc(run: core.Run, item: string) {
+daemon.afkd:3:30: error: too many parameters: on_run under service(manual) gives (run: afkd.Run)
+  on_run proc(run: afkd.Run, item: string) {
                              ^^^^^^^^^^^^
-  hint: write on_run proc(run: core.Run)
+  hint: write on_run proc(run: afkd.Run)
 == settings/slot_parameter_without_a_type ==
 daemon.afkd:3:15: error: parameter "run" of on_run under service(manual) has no type
   on_run proc(run) {
               ^^^
-  hint: write on_run proc(run: core.Run)
+  hint: write on_run proc(run: afkd.Run)
 == settings/slot_parameter_type ==
-daemon.afkd:3:20: error: parameter "run" of on_run is core.Run under service(manual), not string
+daemon.afkd:3:20: error: parameter "run" of on_run is afkd.Run under service(manual), not string
   on_run proc(run: string) {
                    ^^^^^^
-  hint: write on_run proc(run: core.Run)
+  hint: write on_run proc(run: afkd.Run)
 == settings/slot_missing_parameters ==
 daemon.afkd:8:14: error: on_run under service(kanban) is missing parameter "card"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
              ^^^^^^^^^^^^^^^
-  hint: write on_run proc(run: core.Run, card: kanban.Card)
+  hint: write on_run proc(run: afkd.Run, card: kanban.Card)
 == settings/slot_run_before_the_run ==
 daemon.afkd:8:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
-  on_claim proc(run: core.Run, card: kanban.Card) {
+  on_claim proc(run: afkd.Run, card: kanban.Card) {
                 ^^^^^^^^^^^^^
   hint: write on_claim proc(card: kanban.Card)
 == settings/session_per_claim ==
@@ -2332,7 +2341,7 @@ daemon.afkd:2:12: warning: queue "heavy" is paused at capacity 0
   capacity 0
            ^
   note: every run on it waits until the lane gets capacity
-  hint: give it capacity, or open it at run time with daemon.set_capacity
+  hint: give it capacity, or open it at run time with afkd.set_capacity
 == warn/unresolved_skill ==
 daemon.afkd:3:12: warning: skill "review-日本" is not bundled or provided by an installed plugin
   skills=[ "review-日本" ],
@@ -2373,7 +2382,7 @@ daemon.afkd:3:12: warning: password nil binds the TCP endpoint unauthenticated
   note: anyone who reaches the listen address controls afkd
   hint: restrict listen to a trusted address, or set a password
 == warn/unused_value ==
-daemon.afkd:3:3: warning: the core.Process_Result that git.fetch returns is never used
+daemon.afkd:3:3: warning: the afkd.Process_Result that git.fetch returns is never used
   git.fetch("origin", "日本/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: check it, as in r := git.fetch(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = git.fetch(…)

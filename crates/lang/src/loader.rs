@@ -71,10 +71,10 @@ impl std::fmt::Debug for V2Options<'_> {
 ///
 /// let dir = tempfile::tempdir()?;
 /// let entry = dir.path().join("daemon.afkd");
-/// std::fs::write(&entry, r#"import "core"; import "service:manual"
+/// std::fs::write(&entry, r#"import "afkd"; import "service:manual"
 ///
 /// hello :: service(manual) {
-///   on_run proc(run: core.Run) {
+///   on_run proc(run: afkd.Run) {
 ///     $ echo hello
 ///   }
 /// }

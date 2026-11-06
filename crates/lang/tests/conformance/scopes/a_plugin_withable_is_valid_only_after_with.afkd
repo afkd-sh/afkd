@@ -1,15 +1,15 @@
 // case: fail
 // spec: 15.1, 15.2
-// A plugin withable's call returns a core.Scope, as `git.worktree(…)` does, so it stands
+// A plugin withable's call returns an afkd.Scope, as `git.worktree(…)` does, so it stands
 // only directly after `with`; parentheses around the operand are transparent.
-import "core"
+import "afkd"
 import "service:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
-    lease := locker.lock("x") // error: a core.Scope is valid only directly after with // hint: enter it: with locker.lock("x") { … }
-    locker.lock("y") // error: a core.Scope is valid only directly after with // hint: enter it: with locker.lock("y") { … }
+  on_run proc(run: afkd.Run) {
+    lease := locker.lock("x") // error: an afkd.Scope is valid only directly after with // hint: enter it: with locker.lock("x") { … }
+    locker.lock("y") // error: an afkd.Scope is valid only directly after with // hint: enter it: with locker.lock("y") { … }
     with (locker.lock("deploy — 配備")) {
       $ ./deploy.sh
     }

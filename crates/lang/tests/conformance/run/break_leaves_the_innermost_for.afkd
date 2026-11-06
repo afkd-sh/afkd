@@ -1,10 +1,10 @@
 // case: run
 // spec: 7.5
 // `break` leaves the innermost `for` alone.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     for i in 0..<2 {
       for j in 0..<5 {
         if j == 1 {

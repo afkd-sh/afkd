@@ -1,18 +1,18 @@
 // case: fail
 // spec: 12.6
-import "core"; import "service:fswatch"; import "service:interval"; import "service:daily"; import "service:manual"; import "service:webhook"
+import "afkd"; import "service:fswatch"; import "service:interval"; import "service:daily"; import "service:manual"; import "service:webhook"
 import "@test/kanban"
 
 tick :: service(interval) {
   every 1h
-  on_run proc() { // error: on_run under service(interval) is missing parameter "run" // hint: write on_run proc(run: core.Run)
+  on_run proc() { // error: on_run under service(interval) is missing parameter "run" // hint: write on_run proc(run: afkd.Run)
     $ echo tick
   }
 }
 
 nightly :: service(daily) {
   at [ "02:30" ]
-  on_run proc(run) { // error: parameter "run" of on_run under service(daily) has no type // hint: write on_run proc(run: core.Run)
+  on_run proc(run) { // error: parameter "run" of on_run under service(daily) has no type // hint: write on_run proc(run: afkd.Run)
     $ echo #{run.id} → 本番 ✓
   }
 }
@@ -22,26 +22,26 @@ cards :: service(kanban) {
   on_claim proc() { // error: on_claim under service(kanban) is missing parameter "card" // hint: write on_claim proc(card: kanban.Card)
     $ echo claimed
   }
-  on_done proc(run: core.Run) { // error: on_done under service(kanban) is missing parameters "card" and "outcome" // hint: write on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome)
+  on_done proc(run: afkd.Run) { // error: on_done under service(kanban) is missing parameters "card" and "outcome" // hint: write on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     $ echo done #{run.id}
   }
-  on_park proc(run, card: kanban.Card) { // error: parameter "run" of on_park under service(kanban) has no type // hint: write on_park proc(run: core.Run, card: kanban.Card, outcome: core.Outcome)
+  on_park proc(run, card: kanban.Card) { // error: parameter "run" of on_park under service(kanban) has no type // hint: write on_park proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     $ echo parked #{card.title}
   }
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ echo #{card.title}
   }
 }
 
 by_hand :: service(manual) {
-  on_run proc(run: string) { // error: parameter "run" of on_run is core.Run under service(manual), not string // hint: write on_run proc(run: core.Run)
+  on_run proc(run: string) { // error: parameter "run" of on_run is afkd.Run under service(manual), not string // hint: write on_run proc(run: afkd.Run)
     $ echo #{run.id}
   }
 }
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本 ノート" ]
-  on_run proc(_, changes: list[string]) { // error: parameter "_" of on_run under service(fswatch) has no type // hint: write on_run proc(run: core.Run, changes: list[string])
+  on_run proc(_, changes: list[string]) { // error: parameter "_" of on_run under service(fswatch) has no type // hint: write on_run proc(run: afkd.Run, changes: list[string])
     for c in changes {
       $ echo changed #{c}
     }
@@ -50,7 +50,7 @@ watch :: service(fswatch) {
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run proc(_: core.Run, req: webhook.Request) {
+  on_run proc(_: afkd.Run, req: webhook.Request) {
     $ echo #{req.method} #{req.path}
   }
 }

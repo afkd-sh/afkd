@@ -1,4 +1,4 @@
-import "core:daemon"
+import "afkd"
 LIMIT :: "3"
 
 heavy :: queue {
@@ -10,5 +10,5 @@ light :: queue {
 }
 
 widen :: proc() {
-  daemon.set_capacity(heavy, LIMIT) // warning: the daemon.Error? that daemon.set_capacity returns is never used // hint: check it, as in err := daemon.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.set_capacity(…)
+  afkd.set_capacity(heavy, LIMIT) // warning: the afkd.Daemon_Error? that afkd.set_capacity returns is never used // hint: check it, as in err := afkd.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = afkd.set_capacity(…)
 }

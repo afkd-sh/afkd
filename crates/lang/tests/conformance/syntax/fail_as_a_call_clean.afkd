@@ -1,8 +1,8 @@
 // case: check
 // spec: 7.10
-import "core"
+import "afkd"
 
-p :: proc(run: core.Run) {
+p :: proc(run: afkd.Run) {
   if run.id == "a" { fail("失敗 ✗ #{run.id}") }
   if run.id == "b" {
     fail(`

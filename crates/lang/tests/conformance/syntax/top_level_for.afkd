@@ -1,6 +1,6 @@
 // case: fail
 // spec: 7.5, 4
-import "core"; import "service:webhook"
+import "afkd"; import "service:webhook"
 
 REPOS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
 
@@ -9,7 +9,7 @@ REPOS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
 for repo, dir in REPOS { // error: a `for` runs only inside a proc or a slot // hint: write each definition out, and put the part they repeat in a proc they call
   hooks[repo] :: service(webhook) {
     secret "s"
-    on_run proc(run: core.Run) {
+    on_run proc(run: afkd.Run) {
       $ echo #{dir}
     }
   }

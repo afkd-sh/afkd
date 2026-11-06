@@ -1,5 +1,5 @@
 //! The interpreter's leaves the std namespaces run (lang-v2 §14.2-§14.4, §14.8): the
-//! `fs` writes, `time.sleep` and the `daemon.*` controls, each as its own trace node
+//! `fs` writes, `time.sleep` and the `afkd.*` controls, each as its own trace node
 //! with its `[RUN]`/`[OK]`/`[ERR]` narration, its fault the caller's error `message`.
 
 use std::time::Duration;
@@ -195,19 +195,19 @@ impl Interpreter<'_> {
         });
     }
 
-    /// `daemon.quit()` (§14.3): raise daemon-wide quit intent and return. Draining inline
+    /// `afkd.quit()` (§14.3): raise daemon-wide quit intent and return. Draining inline
     /// would deadlock, since this service is itself in the drain set. The fault, or `None`.
     pub(super) fn quit(ctx: &RunContext) -> Option<String> {
         match ctx.report.quit_requested() {
             Ok(()) => None,
             Err(reason) => {
                 Self::narrate(ctx, "ERR", &format!("afkd_quit (refused: {reason})"));
-                Some(format!("daemon.quit: {reason}"))
+                Some(format!("afkd.quit: {reason}"))
             }
         }
     }
 
-    /// `daemon.reload()` (§14.3): queue a reload and return. Reconciling inline would swap
+    /// `afkd.reload()` (§14.3): queue a reload and return. Reconciling inline would swap
     /// the config under the running service; the main loop applies it between runs. A
     /// quitting daemon queues nothing and says why. The fault, or `None`.
     pub(super) fn reload(ctx: &RunContext) -> Option<String> {
@@ -215,12 +215,12 @@ impl Interpreter<'_> {
             Ok(()) => None,
             Err(reason) => {
                 Self::narrate(ctx, "ERR", &format!("afkd_reload (refused: {reason})"));
-                Some(format!("daemon.reload: {reason}"))
+                Some(format!("afkd.reload: {reason}"))
             }
         }
     }
 
-    /// `daemon.set_capacity` (§14.4): retune the lane `queue` to `capacity` inline, unlike
+    /// `afkd.set_capacity` (§14.4): retune the lane `queue` to `capacity` inline, unlike
     /// quit and reload. It only takes the slot's state lock while this code holds a guard,
     /// so narrowing its own lane cannot deadlock, and the held guard is untouched.
     pub(super) fn set_queue_capacity(&self, queue: &str, capacity: usize, ctx: &RunContext) {

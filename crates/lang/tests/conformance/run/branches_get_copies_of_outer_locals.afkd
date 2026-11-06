@@ -2,10 +2,10 @@
 // spec: 7.7, 5.6, 19.5
 // Each branch gets its own copy of the outer locals: growing one changes neither the
 // other branch's nor the outer one.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     xs := [ "ünï" ]
     parallel(max=1) {
       {

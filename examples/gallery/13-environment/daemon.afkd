@@ -10,7 +10,7 @@
 // Here the baseline marks the whole run as staging, and one block overrides
 // DEPLOY_ENV to production just around the deploy, so only that command sees it.
 
-import "core"
+import "afkd"
 import "service:interval"
 import "std:env"
 
@@ -20,7 +20,7 @@ deploy :: service(interval) {
   work_dir "/path/to/repo"
   env      { DEPLOY_ENV: "staging", LOG_LEVEL: "info" }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // A `$` line stops at 10m, so the build and the deploy write their own timeouts.
     built := sh("./scripts/build.sh", timeout=30m)
     if built.error != nil { fail("build: #{built.error.message}") }

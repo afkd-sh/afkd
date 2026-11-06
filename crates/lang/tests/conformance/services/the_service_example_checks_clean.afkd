@@ -3,7 +3,7 @@
 // §12's nightly service: trigger settings, then every service setting, then its three
 // code slots; `keep_runs on_fail`, `stop_on_fail`, an icon and a description beside
 // them.
-import "core"; import "service:daily"; import "std:fs"
+import "afkd"; import "service:daily"; import "std:fs"
 
 REPO :: "/home/user/Projects/webshop"
 
@@ -39,7 +39,7 @@ nightly :: service(daily) {
     err := fs.make_dir("cache/tmp", parents=true)
     if err != nil { fail(err.message) }
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./ship.sh production
   }
   on_stop proc() {

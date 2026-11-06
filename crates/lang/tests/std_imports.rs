@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use afkd_lang::ir::{Callee, Expr, Kind, SettingValue, StmtKind};
 use afkd_lang::{
     check_top, imports_a_service_kind_from_core, needs_std_import, parse_settings, resolve,
-    SettingsFile, Severity, SourceFile,
+    writes_core, SettingsFile, Severity, SourceFile,
 };
 use support::{
     assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck, with_env,
@@ -20,14 +20,14 @@ mod support;
 
 /// A daily service over `std:fs`, with `at [ "02:00" ]` and the blank line `afkd fmt` puts before
 /// the slot.
-const EXAMPLE: &str = r##"import "core"
+const EXAMPLE: &str = r##"import "afkd"
 import "std:fs"
 import "service:daily"
 
 nightly :: service(daily) {
   at [ "02:00" ]
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     notes := fs.read_file("#{run.scratch_dir}/notes.md") ?? ""
     $ echo #{notes}
   }
@@ -68,13 +68,13 @@ fn a_renamed_kind_lowers_as_its_own() {
     // stays `webhook`. What the file reports is `packages/kinds_come_from_their_imports`.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core"
+        r#"import "afkd"
 import "service:webhook" as hook
 
 deploy :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run proc(run: core.Run, request: hook.Request) {
+  on_run proc(run: afkd.Run, request: hook.Request) {
     $ echo #{request.path}
   }
 }
@@ -86,7 +86,7 @@ deploy :: service(hook) {
 
 /// One service of each schedule kind, `service(<kind>)` written under the name each
 /// import binds: `interval` as `every`, `monthly` as `mo`, the rest by their own.
-const SCHEDULE_KINDS: &str = r#"import "core"
+const SCHEDULE_KINDS: &str = r#"import "afkd"
 import "service:daily"
 import "service:hourly"
 import "service:interval" as every
@@ -96,7 +96,7 @@ import "service:monthly" as mo
 beat :: service(every) {
   every 30m
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo alive — 生存確認 ✓
   }
 }
@@ -104,7 +104,7 @@ beat :: service(every) {
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make nightly
   }
 }
@@ -112,7 +112,7 @@ nightly :: service(daily) {
 chime :: service(hourly) {
   at ":15"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo #{run.id}
   }
 }
@@ -121,13 +121,13 @@ report :: service(mo) {
   day 28
   at  "09:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make report
   }
 }
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -164,19 +164,19 @@ fn the_retired_schedule_import_s_hint_checks_clean_written_over_it() {
     // imports of the schedule kinds the file's services write bare, in place of it: written
     // over the import, the file checks clean. The error and its hints, with `as`, twice and
     // with no schedule kind, are `packages/the_retired_schedule_import_*`.
-    let src = r#"import "core"
+    let src = r#"import "afkd"
 import "core:schedule"
 
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo 夜 — #{run.id}
   }
 }
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -202,7 +202,7 @@ deploy :: service(manual) {
 
 /// One service of each of the seven kinds, each from its `service` package: `interval` as
 /// `every` and `webhook` as `hook`, whose slot takes a `hook.Request`.
-const SERVICE_KINDS: &str = r#"import "core"
+const SERVICE_KINDS: &str = r#"import "afkd"
 import "service:daily"
 import "service:fswatch"
 import "service:hourly"
@@ -214,7 +214,7 @@ import "service:webhook" as hook
 beat :: service(every) {
   every 30m
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo alive — 生存確認 ✓
   }
 }
@@ -222,7 +222,7 @@ beat :: service(every) {
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make nightly
   }
 }
@@ -230,7 +230,7 @@ nightly :: service(daily) {
 chime :: service(hourly) {
   at ":15"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo 鐘 #{run.id}
   }
 }
@@ -239,13 +239,13 @@ report :: service(monthly) {
   day 28
   at  "09:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make report
   }
 }
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -253,7 +253,7 @@ deploy :: service(manual) {
 rebuild :: service(fswatch) {
   paths [ "src/", "docs/日本語/" ]
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ make #{changes[0]}
   }
 }
@@ -261,7 +261,7 @@ rebuild :: service(fswatch) {
 doorbell :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run proc(run: core.Run, request: hook.Request) {
+  on_run proc(run: afkd.Run, request: hook.Request) {
     $ echo #{request.method} #{request.headers["x-kanban-event"] ?? "—"}
   }
 }
@@ -284,7 +284,7 @@ fn the_service_collection_gives_every_service_kind() {
     );
 }
 
-/// A file whose std imports are `core` and `import`, and whose one service is of the
+/// A file whose std imports are `afkd` and `import`, and whose one service is of the
 /// kind the file names `name`, compiled-in kind `kind`.
 fn one_service(import: &str, kind: &str, name: &str) -> String {
     let settings = match kind {
@@ -302,8 +302,8 @@ fn one_service(import: &str, kind: &str, name: &str) -> String {
         _ => String::new(),
     };
     format!(
-        "import \"core\"\n{import}\n\njob :: service({name}) {{\n{settings}  on_run \
-         proc(run: core.Run{params}) {{\n    $ echo 夜 — #{{run.id}}\n  }}\n}}\n"
+        "import \"afkd\"\n{import}\n\njob :: service({name}) {{\n{settings}  on_run \
+         proc(run: afkd.Run{params}) {{\n    $ echo 夜 — #{{run.id}}\n  }}\n}}\n"
     )
 }
 
@@ -357,6 +357,71 @@ fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
     }
 }
 
+/// A file over the runtime's own package whose import line is `import`, which writes its
+/// run's type `<ty>.Run` and calls `<call>.reload()`.
+fn runtime_user(import: &str, ty: &str, call: &str) -> String {
+    format!(
+        "{import}\nimport \"service:manual\"\n\nnightly :: service(manual) {{\n  on_run \
+         proc(run: {ty}.Run) {{\n    err := {call}.reload()\n    if err != nil {{\n      \
+         $ echo \"再読込 #{{run.id}}: #{{err.message}}\"\n    }}\n  }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_core_import_s_hints_check_clean_written_over_it() {
+    // `import "core"` and `import "core:daemon"` are each one error at the whole import,
+    // which binds `afkd` under the name its hint writes, so a `core.Run` reports its own
+    // rename and nothing else is reported: every hint written over its span gives the file
+    // that checks clean. The errors are the case `packages/core_is_afkd_now`.
+    for (import, alias, ty) in [
+        ("core", None, "core"),
+        ("core", Some("rt"), "rt"),
+        ("core:daemon", None, "afkd"),
+        ("core:daemon", Some("d"), "d"),
+    ] {
+        let as_alias = alias.map(|a| format!(" as {a}")).unwrap_or_default();
+        let name = alias.unwrap_or("afkd");
+        let src = runtime_user(&format!("import \"{import}\"{as_alias}"), ty, name);
+        let dir = config_dir(&[("daemon.afkd", &src)]);
+        let program = load_dir(dir.path(), &[]);
+        let [moved] = program.diagnostics.as_slice() else {
+            panic!(
+                "one load error for {import}{as_alias}: {:?}",
+                program.diagnostics
+            );
+        };
+        let moved = &moved.diagnostic;
+        assert!(writes_core(moved), "{moved:?}");
+        let mut hints = vec![(
+            moved.span.start..moved.span.end,
+            moved.labels[0]
+                .message
+                .strip_prefix("write ")
+                .expect("a write hint"),
+        )];
+        let report = diagnostics_of(&src);
+        let renamed = report.contains("error: core.Run is now afkd.Run");
+        assert_eq!(renamed, ty == "core", "{import}{as_alias}:\n{report}");
+        assert_eq!(
+            report.matches(": error: ").count(),
+            1 + usize::from(renamed),
+            "{import}{as_alias}:\n{report}"
+        );
+        if renamed {
+            let at = src.find("core.Run").expect("the retired type");
+            hints.push((at..at + "core.Run".len(), "afkd.Run"));
+        }
+        hints.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+        let mut fixed = src.clone();
+        for (range, text) in hints {
+            fixed.replace_range(range, text);
+        }
+        let written = format!("import \"afkd\"{as_alias}");
+        assert_eq!(fixed, runtime_user(&written, name, name));
+        assert_text(&diagnostics_of(&fixed), "");
+    }
+}
+
 #[test]
 fn a_bare_hourly_service_does_not_lower() {
     // A schedule kind written with no import is one error, at its first use, and the
@@ -364,12 +429,12 @@ fn a_bare_hourly_service_does_not_lower() {
     // `packages/a_bare_hourly_service_is_an_error_naming_service_hourly`.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core"
+        r#"import "afkd"
 
 chime :: service(hourly) {
   at ":15"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo 鐘
   }
 }
@@ -377,7 +442,7 @@ chime :: service(hourly) {
 again :: service(hourly) {
   at ":45"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo 鐘
   }
 }
@@ -391,10 +456,10 @@ again :: service(hourly) {
 /// `imports` and its wait written `wait(…)`.
 fn poller(imports: &str, wait: &str) -> String {
     format!(
-        r##"import "core"; import "service:manual"{imports}
+        r##"import "afkd"; import "service:manual"{imports}
 
 poll :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     {wait}(90s)
     $ test -f "#{{run.scratch_dir}}/準備完了 — ready ✓"
   }}
@@ -447,7 +512,7 @@ fn time_sleep_is_std_time() {
 /// `ns`.
 fn stopwatch(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "core"; import "service:manual"{imports}
+        r##"import "afkd"; import "service:manual"{imports}
 
 later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
   return a < b
@@ -459,7 +524,7 @@ why :: proc(err: {ns}.Error?) -> string {{
 }}
 
 stopwatch :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     start := {ns}.now()
     took := {ns}.since(start)
     unix := {ns}.to_unix(start)
@@ -550,10 +615,10 @@ fn the_spec_s_std_examples_are_conformance_cases() {
 /// `imports` and the package read off `ns`.
 fn tally(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "core"; import "service:manual"{imports}
+        r##"import "afkd"; import "service:manual"{imports}
 
 tally :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     n := {ns}.parse_int(" 42\n")
     f := {ns}.parse_float("日本 — 0.5 ✓")
     $ echo "#{{n ?? 0}} #{{f ?? 0.0}}"
@@ -616,10 +681,10 @@ fn strconv_is_std_strconv() {
 /// `imports` and the package read off `ns`.
 fn catalog(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "core"; import "service:manual"{imports}
+        r##"import "afkd"; import "service:manual"{imports}
 
 catalog :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     page := sh("printf '%s' '{{\"items\":[{{\"id\":\"6ac7…\"}}],\"total\":690}}'")
     ids := {ns}.strings(page.stdout, "items[].id")
     total := {ns}.int(page.stdout, "total")
@@ -658,10 +723,10 @@ fn json_is_std_json() {
 /// `imports` and the package read off `ns`.
 fn asker(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "core"; import "service:manual"{imports}
+        r##"import "afkd"; import "service:manual"{imports}
 
 asker :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     name := {ns}.read_line("名前 — branch to review: ")
     rest := {ns}.read_line()
     {ns}.print("got: ")
@@ -698,10 +763,10 @@ fn io_is_std_io() {
 /// `imports` and the package read off `ns`.
 fn deployer(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "service:manual"{imports}
+        r#"import "afkd"; import "service:manual"{imports}
 
 deployer :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     platform := {ns}.platform()
     host := {ns}.hostname()
     rsync := {ns}.which("rsync")
@@ -739,10 +804,10 @@ fn os_is_std_os() {
 /// `imports` and the package read off `ns`.
 fn fingerprinter(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "service:manual"{imports}
+        r#"import "afkd"; import "service:manual"{imports}
 
 fingerprint :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     diff := $ git diff origin/master
     key := {ns}.sha256(diff.stdout)
     archive := {ns}.sha256_file("dist/site — 日本.tar")
@@ -781,10 +846,10 @@ fn hash_is_std_hash() {
 /// and the package read off `ns`.
 fn subjects(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "service:manual"{imports}
+        r#"import "afkd"; import "service:manual"{imports}
 
 subjects :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     log := $ git log --format=%s
     breaking := {ns}.match("(?m)^\\w+!:", log.stdout)
     ids := {ns}.find_all("(?i)proj-(\\d+)", log.stdout)
@@ -822,10 +887,10 @@ fn re_is_std_re() {
 /// `imports` and the package read off `ns`.
 fn ledger(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "service:manual"{imports}
+        r#"import "afkd"; import "service:manual"{imports}
 
 ledger :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     oere := [ 1250, 87, 3, 4999 ]
     costs := [ 0.42, 1.5, 0.08 ]
     total := {ns}.sum(oere)
@@ -888,10 +953,10 @@ fn csv_is_std_csv() {
 /// imports `imports` and the package read off `ns`.
 fn price_list(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "service:manual"{imports}
+        r#"import "afkd"; import "service:manual"{imports}
 
 prices :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     maps := {ns}.decode("vara;öre\nkaffe — 日本;1250\n", sep=";")
     rows := {ns}.decode_rows("\"a, b\",✓\n")
     report := {ns}.encode(rows ?? [ ], sep="\t")
@@ -928,10 +993,10 @@ fn http_is_std_http() {
 /// `imports` and the package read off `ns`.
 fn api_caller(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "service:manual"{imports}
+        r#"import "afkd"; import "service:manual"{imports}
 
 pinger :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     resp := {ns}.get("https://api.example.com/v1/日本", headers={{ accept: "✓" }})
     sent := {ns}.post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
     gone := {ns}.request("delete", "https://api.example.com/v1/1", body="")
@@ -981,10 +1046,10 @@ fn path_is_std_path() {
 /// imports `imports` and the package read off `ns`.
 fn archiver(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "service:manual"{imports}
+        r#"import "afkd"; import "service:manual"{imports}
 
 archive :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     report := {ns}.join([ "reports", "日本", "rapport — ü.md" ])
     name := {ns}.base(report)
     parent := {ns}.dir(report)
@@ -1031,10 +1096,10 @@ fn str_is_std_str() {
 /// `imports` and the package read off `ns`.
 fn tidier(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "service:manual"{imports}
+        r#"import "afkd"; import "service:manual"{imports}
 
 tidy :: service(manual) {{
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     rows := {ns}.lines(sh("git branch --list").stdout)
     first := {ns}.trim(rows[0])
     words := {ns}.split(first, "-")

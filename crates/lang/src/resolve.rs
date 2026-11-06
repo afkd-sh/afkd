@@ -1613,10 +1613,10 @@ impl<'p> Resolver<'p, '_> {
     /// of the file's package or of a package it imports; a handle type of a plugin the
     /// file imports, whose names the plugin's manifest gives, its `<leaf>.Error`, or a worker
     /// kind's agent or reply type, which the checker judges; or a std package's type,
-    /// `core.Run`, `fs.Error` or `claude.Session`, refused as a signature or field type
-    /// only when it is `core.Scope`. A std type the file does not import, and the old
-    /// spellings `afkd.Run` and `Process_Result`, are errors; the retired `afkd.Result`
-    /// and `core.Agent` name their replacements.
+    /// `afkd.Run`, `fs.Error` or `claude.Session`, refused as a signature or field type
+    /// only when it is `afkd.Scope`. A std type the file does not import, and the old
+    /// spellings `core.Run` and `Process_Result`, are errors; the retired `afkd.Result`
+    /// names its replacement.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
         if let [ty, ..] = name.segments.as_slice() {
             self.record_use(file, &ty.name, ty.span);
@@ -1674,7 +1674,7 @@ impl<'p> Resolver<'p, '_> {
                 self.push(
                     file,
                     Diagnostic::error(name.span, message).hint(
-                        "a core.Scope is valid only directly after with: call the withable \
+                        "an afkd.Scope is valid only directly after with: call the withable \
                          there, as in with git.worktree(rev) { … }",
                     ),
                 );
@@ -1731,7 +1731,7 @@ impl<'p> Resolver<'p, '_> {
                     .map(|p| p.name.as_str())
                     .collect();
                 if installs.is_empty() {
-                    "a qualified type is a std package's type such as core.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_owned()
+                    "a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_owned()
                 } else {
                     import_hint(first, &installs)
                 }
@@ -3129,7 +3129,7 @@ pub(crate) fn and_list(items: &[&str]) -> String {
 /// `unknown name "run"` at `span`, in code or in what is read at load (§14.7).
 pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
     let hint = if in_code {
-        "there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: core.Run) { … }, and a proc takes it as run: core.Run"
+        "there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run"
     } else {
         "settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR"
     };
@@ -3138,7 +3138,7 @@ pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
 
 /// A did-you-mean naming the std functions called `member`, as a file with std imports
 /// `std` reads them, for an unknown name read as `name.member` or a bare unknown `member`:
-/// `svc.stop()` is `daemon.stop()`, and `read_line()` is `io.read_line()`. Where several
+/// `svc.stop()` is `afkd.stop()`, and `read_line()` is `io.read_line()`. Where several
 /// namespaces hold one, the one the file imports is meant; where it imports none of them,
 /// each is named: `decode()` is `csv.decode()` or `json.decode()`.
 pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
@@ -3203,7 +3203,7 @@ fn sleep_moved(span: Span, args: &str, std: &StdBindings) -> Diagnostic {
 /// or setting.
 pub(crate) fn self_outside(span: Span, in_proc: bool) -> Diagnostic {
     let hint = if in_proc {
-        "a proc takes the service as a parameter, such as s: core.Service, and the slot passes self"
+        "a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self"
     } else {
         "name the service instead"
     };

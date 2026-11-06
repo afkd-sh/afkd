@@ -2,7 +2,7 @@
 // spec: 5.11
 // A value field takes no parameters, a slot is not written as a value, and a slot's
 // parentheses are not left out.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

@@ -47,7 +47,7 @@ fn an_http_call_sends_only_where_the_sandbox_network_lets_it() {
     let server = Loopback::builder().route("GET", "/ping", 200, PONG).start();
     let url = format!("{}/ping", server.base_url());
     let dir = dir_with_config(&format!(
-        r##"import "core"; import "service:interval"; import "std:fs"; import "std:http"
+        r##"import "afkd"; import "service:interval"; import "std:fs"; import "std:http"
 
 URL :: "{url}"
 
@@ -74,7 +74,7 @@ caller :: service(interval) {{
   every     100ms
   keep_runs always
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test -f done.marker").error != nil {{
       lines: list[string] = [ ]
       with sandbox(off_box) {{

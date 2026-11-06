@@ -2,12 +2,12 @@
 // spec: 6.3
 // `==` compares lists and maps item by item and structs field by field, `-0.0` equals
 // `0.0`, a duration is its length however it is written, and strings order byte-wise.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 Repo :: struct { path: string, checks: list[string] }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo #{"Z" < "a"} #{"é" > "z"} #{"release/1.9" < "release/2.0"} #{"日本" >= "日"}
     $ echo #{[ 1, 2 ] == [ 1, 2 ]} #{[ 1, 2 ] != [ 2, 1 ]} #{{ a: 1, b: 2 } == { b: 2, a: 1 }}
     $ echo #{-0.0 == 0.0} #{90m == 1h30m} #{7d == 168h} #{1s500ms > 1s}

@@ -2,10 +2,10 @@
 // spec: 7.7
 // A `parallel for` binds each item, its index or key, in a branch of its own: over a
 // list, a map and a range.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     parallel(max=1) for i, v in [ "ünï 日本", "two\nlines" ] {
       $ printf '[%s] [%s]\n' #{i} #{v}
     }

@@ -14,7 +14,7 @@
 // Here: refuse to proceed on a dirty tree, then run the suite, branch on it, and refuse
 // a release with no channel set.
 
-import "core"
+import "afkd"
 import "service:interval"
 import "std:env"
 import "std:fs"
@@ -24,7 +24,7 @@ gated_release :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // A dirty tree means uncommitted work: refuse rather than release it.
     if sh("git diff --quiet").error != nil {
       fail("working tree is dirty; commit or stash before releasing")

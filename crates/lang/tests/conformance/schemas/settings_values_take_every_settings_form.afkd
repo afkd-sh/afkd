@@ -3,7 +3,7 @@
 // env: HOME=/home/ünï
 // A value is written as in any settings body: an enum field's bare word, a list field's
 // lone item, an instance by name, `nil`, a struct literal, a constant and `env.get(…)`.
-import "core"; import "std:env"
+import "afkd"; import "std:env"
 
 Stage :: enum { canary, stable }
 

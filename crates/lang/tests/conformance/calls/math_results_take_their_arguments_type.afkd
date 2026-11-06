@@ -3,10 +3,10 @@
 // `round`, `floor`, `ceil` and `pow` give a float; `abs` gives the type it takes, and
 // `min`, `max` and `sum` their list's item type, so each result is assigned where that type
 // is wanted.
-import "core"; import "service:manual"; import "std:math"
+import "afkd"; import "service:manual"; import "std:math"
 
 ledger :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     oere: list[int] = [ 1250, 87, 3, 4999 ]
     costs: list[float] = [ 0.42, 1.5, 0.08 ]
     r: float = math.round(2.675, places=2)

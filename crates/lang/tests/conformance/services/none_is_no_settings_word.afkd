@@ -2,7 +2,7 @@
 // spec: 9.1, 9.4, 10.1
 // No setting takes none: a sandbox's no network is off, an agent's cold start is .fresh,
 // and the hint names that word or member.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 jail :: sandbox {
   network    none // error: network has no value "none" // hint: write network off // note: network takes off, loopback or host
@@ -19,7 +19,7 @@ dotted :: codex.agent(
 )
 
 develop :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with sandbox(jail) {
       $ make
     }

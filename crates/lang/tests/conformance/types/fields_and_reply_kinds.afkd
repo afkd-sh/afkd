@@ -1,15 +1,15 @@
 // case: fail
 // spec: 5.1
-import "core"; import "std:fs"; import "service:manual"; import "agent:codex"
+import "afkd"; import "std:fs"; import "service:manual"; import "agent:codex"
 
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
 develop :: service(manual) {
   instances 2
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ notify "#{self.name} as #{develop.1.name}"
     r := sh("cargo test")
-    code := r.code + r.exit // error: core.Process_Result has no field "exit" // hint: its fields are code, stdout, stderr, error and duration
+    code := r.code + r.exit // error: afkd.Process_Result has no field "exit" // hint: its fields are code, stdout, stderr, error and duration
     reply := reviewer("review the diff")
     cost := reviewer.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
     turns := reviewer.turns + 1
@@ -17,7 +17,7 @@ develop :: service(manual) {
     dir := fs.scrtch_dir // error: std namespace fs has no member "scrtch_dir" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock
     read := fs.read_file // error: fs.read_file is a function // hint: call it: fs.read_file(…)
     copy := develop.1
-    other := self.names // error: core.Service has no field "names" // hint: did you mean "name"?
+    other := self.names // error: afkd.Service has no field "names" // hint: did you mean "name"?
   }
 }
 

@@ -178,7 +178,7 @@ mod tests {
     /// `runs_dir`, a sandbox, a queue with a capacity, an agent with settings and
     /// skills, a proc, services behind three trigger kinds with `instances`, `env` and
     /// every code slot, and an imported package's service.
-    const KITCHEN_SINK: &str = r#"import "core"
+    const KITCHEN_SINK: &str = r#"import "afkd"
 import "service:daily"
 import "service:fswatch"
 import "service:interval"
@@ -225,7 +225,7 @@ svc :: service(interval) {
     $ mkdir -p /tmp/x
   }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     helper()
   }
 
@@ -238,7 +238,7 @@ nightly :: service(daily) {
   at       "09:00"
   work_dir "/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo nightly
   }
 }
@@ -248,14 +248,14 @@ watch :: service(fswatch) {
   debounce 500ms
   work_dir "/repo"
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ make docs
   }
 }
 "#;
 
     /// The imported package of [`KITCHEN_SINK`]: a service whose group is its package.
-    const WORKERS: &str = "import \"core\"\nimport \"service:interval\"\n\nbeat :: service(interval) {\n  every 1h\n\n  on_run proc(run: core.Run) {\n    $ echo 監視\n  }\n}\n";
+    const WORKERS: &str = "import \"afkd\"\nimport \"service:interval\"\n\nbeat :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    $ echo 監視\n  }\n}\n";
 
     fn kitchen_sink() -> Config {
         testload::v2(&[
@@ -336,7 +336,7 @@ watch :: service(fswatch) {
         assert_eq!(once, twice);
     }
 
-    const ONE_SERVICE: &str = "import \"core\"\nimport \"service:interval\"\n\na :: service(interval) {\n  every 1m\n\n  on_run proc(run: core.Run) {\n    $ echo x\n  }\n}\n";
+    const ONE_SERVICE: &str = "import \"afkd\"\nimport \"service:interval\"\n\na :: service(interval) {\n  every 1m\n\n  on_run proc(run: afkd.Run) {\n    $ echo x\n  }\n}\n";
 
     /// The whole point: a comment inserted above a definition moves every line below
     /// it, so the derived `PartialEq` says "different" while `semantically_eq` says

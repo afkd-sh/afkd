@@ -3,12 +3,12 @@
 //@ message: unknown service kind "bogus"
 //@ span: 8:17-8:22
 
-import "core"
+import "afkd"
 
 acme :: service(bogus) {
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo hi
   }
 }

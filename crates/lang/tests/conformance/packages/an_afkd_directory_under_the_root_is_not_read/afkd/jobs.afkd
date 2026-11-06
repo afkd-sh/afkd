@@ -1,0 +1,2 @@
+// error: afkd/ is not read, since "afkd" is the runtime's package // hint: rename the directory, and import it by its new name
+this is not afkd {

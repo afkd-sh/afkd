@@ -3,7 +3,7 @@
 // A sandbox's `memory` and `swap` are size strings counted in 1024s, a constant's too.
 // Each is a ceiling: an inner `with sandbox(…)` can only lower the service's, and `swap
 // "0"` allows no swap at all.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 TIGHT :: "512M"
 
@@ -25,7 +25,7 @@ build :: service(manual) {
   work_dir "/home/user/Projects/webshop"
   sandbox  repo_jail
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ cargo build
     with sandbox(probe) {
       $ cargo test -p afkd-lang -- "大きな入力"

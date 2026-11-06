@@ -2,13 +2,13 @@
 // spec: 9.5
 // A session does not interpolate, has only the fields its kind spends, and one opened and left
 // unused warns.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 coder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     chat := claude.session(coder)
     // error-next: cannot interpolate a claude.Session // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
     $ echo "#{chat}"

@@ -305,7 +305,7 @@ the run, and a `main` that takes nothing refuses arguments. Each run gets a fres
 under the temp dir, `$AFKD_SCRATCH_DIR` to its commands and agents, removed on success and
 kept, its path printed, on failure. The exit code is 0 when `main` returns, 1
 when the run fails or the file does not load, and 130 on Ctrl-C, after the running command
-is stopped and every `with` scope has torn down. `daemon.reload()` asks the local daemon
+is stopped and every `with` scope has torn down. `afkd.reload()` asks the local daemon
 over its socket.
 
 ```conf
@@ -451,9 +451,9 @@ so your own `~/.codex` configuration does not apply; an `OPENAI_API_KEY` (or
 symlinked in — prefer the key for a confined service.
 
 ```conf
+import "afkd"
 import "agent:claude"
 import "agent:codex"
-import "core"
 import "service:daily"
 
 reviewer :: claude.agent(
@@ -473,7 +473,7 @@ nightly_review :: service(daily) {
 
   work_dir "/srv/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     found := reviewer(`
       Review everything that landed today.
       Flag anything that looks unsafe; answer "clean" if nothing does.
@@ -559,8 +559,8 @@ process — or by `with sandbox(name) { … }` around one block. Nested sandboxe
 confinement carries into every proc called and every agent called inside.
 
 ```conf
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:interval"
 
 REPO  :: "/srv/widgets"
@@ -585,7 +585,7 @@ fix_flaky :: service(interval) {
   work_dir REPO
   sandbox  repo_only
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     for _ in 0..<3 {
       _ = fixer("Make `cargo test` pass. Keep changes minimal.")
       if sh("cargo test", timeout=20m).error == nil {
@@ -628,8 +628,8 @@ lane **waits**; nothing is dropped.
   service on a busy lane. The lane is process-local: two daemons share nothing.
 - `instances` copies inherit their base's lane and level.
 
-The capacity is also a runtime lever: `daemon.get_capacity(heavy)` reads it from code, and
-`daemon.set_capacity(heavy, 1)` and `daemon.reset_capacity(heavy)` change it there,
+The capacity is also a runtime lever: `afkd.get_capacity(heavy)` reads it from code, and
+`afkd.set_capacity(heavy, 1)` and `afkd.reset_capacity(heavy)` change it there,
 `afkd queue heavy 3` from a script, and `+`/`-` (on a service row) or `l`/`h` (on a lane
 row) in `afkd top`. The change is immediate — widening admits a waiter at once, narrowing
 never interrupts a run — and in memory only: a restart or any reload puts the declared
@@ -675,8 +675,7 @@ of the run and counts as run time. A stop during it fails the run at the `with`,
 not run.
 
 ```conf
-import "core"
-import "core:daemon"
+import "afkd"
 import "service:daily"
 import "service:fswatch"
 import "service:interval"
@@ -691,7 +690,7 @@ builder :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ ./build.sh
   }
 }
@@ -703,7 +702,7 @@ reindexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./reindex.sh
   }
 }
@@ -713,11 +712,11 @@ hotfix :: service(manual) {
   queue    heavy
   priority high
 
-  on_run proc(run: core.Run) {
-    err := daemon.set_capacity(heavy, 1) // hold the lane down for the swap
-    if err != nil { fail("daemon.set_capacity: #{err.message}") }
+  on_run proc(run: afkd.Run) {
+    err := afkd.set_capacity(heavy, 1) // hold the lane down for the swap
+    if err != nil { fail("afkd.set_capacity: #{err.message}") }
     $ ./ship-hotfix.sh
-    _ = daemon.reset_capacity(heavy)     // and put it back
+    _ = afkd.reset_capacity(heavy)     // and put it back
   }
 }
 
@@ -726,7 +725,7 @@ docs :: service(daily) {
 
   queue light
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make -C /srv/app docs
   }
 }
@@ -766,7 +765,7 @@ kind's (§8), and an unknown key is an error with a did-you-mean over both sets.
   agents of every slot, hooks included.
 - `autostart false` boots the service stopped: it waits for `s`.
 - `stop_on_fail true` stops the service after its **first** faulted run: that run
-  finishes, `on_stop` runs, and the service stops as `daemon.stop(self)` would.
+  finishes, `on_stop` runs, and the service stops as `afkd.stop(self)` would.
 - `icon` sets the `afkd top` icon, `<icon> <name>`. Omitted, it is 🔹, shown as 🔸 while
   the service has failed or crashed since it started and ◾ while it is stopped.
 - `description` says in one sentence what the service is for, shown as the `About` band
@@ -813,7 +812,7 @@ and a copy waiting at a lane's door is never counted as capacity. A copy waiting
 before it has claimed anything counts as idle, its clock still running, so surplus waiters
 retire the same way and a paused lane shrinks the pool to `develop.0`; a copy waiting with a
 run already due is never retired for age. The plain name
-addresses every copy (`daemon.stop(develop)`), `develop.1` one, `develop[i]` a computed
+addresses every copy (`afkd.stop(develop)`), `develop.1` one, `develop[i]` a computed
 one. `afkd top` shows the copies as one row, `develop ×3`, whose keys reach every copy.
 
 **Slots and payloads.** The base service owns `on_start proc()` and `on_stop proc()`, passed
@@ -823,19 +822,19 @@ each is passed:
 | Kind                 | Slot                  | Parameters                                |
 |----------------------|-----------------------|-------------------------------------------|
 | every kind           | `on_start`, `on_stop` | none                                      |
-| the clocks, `manual` | `on_run`              | `run: core.Run`                           |
-| `fswatch`            | `on_run`              | `run: core.Run, changes: list[string]`    |
-| `webhook`            | `on_run`              | `run: core.Run, request: webhook.Request` |
-| a tracker            | `on_run`              | `run: core.Run`, then its handle          |
-| a tracker            | its post-run hooks    | those, then `outcome: core.Outcome`       |
+| the clocks, `manual` | `on_run`              | `run: afkd.Run`                           |
+| `fswatch`            | `on_run`              | `run: afkd.Run, changes: list[string]`    |
+| `webhook`            | `on_run`              | `run: afkd.Run, request: webhook.Request` |
+| a tracker            | `on_run`              | `run: afkd.Run`, then its handle          |
+| a tracker            | its post-run hooks    | those, then `outcome: afkd.Outcome`       |
 | a tracker            | `on_claim`            | its handle alone: no run exists yet       |
 
 A tracker's post-run hooks are `on_done`, `on_park` and `on_fail`. Every slot is a setting
 whose value is a proc, `on_start proc() { … }`, and writes its whole signature like a proc: every
 parameter the kind passes, in order, each with exactly the kind's type —
-`on_run proc(run: core.Run, card: trello.Card)`. Names are free; an unread parameter is simply
+`on_run proc(run: afkd.Run, card: trello.Card)`. Names are free; an unread parameter is simply
 unused. A missing type, a missing or extra parameter, or another type is a load error whose
-hint writes the signature to copy. The run comes first, as a `core.Run` (`on_claim` gets
+hint writes the signature to copy. The run comes first, as an `afkd.Run` (`on_claim` gets
 none): `run.id` is the run directory's name, what `afkd runs` lists, and `run.scratch_dir`
 its scratch directory.
 **There is no ambient run**: code reads run data from this parameter, and procs take it as
@@ -844,8 +843,8 @@ environment variable the shell or the agent expands, never afkd — so write `ru
 in code and `$AFKD_SCRATCH_DIR` in a command or a prompt.
 
 ```conf
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:daily"
 import "std:env"
 import "std:fs"
@@ -864,7 +863,7 @@ architect :: claude.agent(model="opus")
 
 Target :: enum { staging, production }
 
-ship :: proc(run: core.Run, target: Target) {
+ship :: proc(run: afkd.Run, target: Target) {
   match architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.") {
     Ok(_) => { }
     Err(e) => fail("architect: #{e.message}")
@@ -896,7 +895,7 @@ nightly :: service(daily) {
 
   on_start proc() { fs.make_dir("cache/tmp", parents=true) }
 
-  on_run proc(run: core.Run) { ship(run, .production) }
+  on_run proc(run: afkd.Run) { ship(run, .production) }
 
   on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
@@ -945,7 +944,7 @@ overlap.
 
 **`interval`.** `every` is the **gap between runs**, not a rate: the next wait starts
 when a run ends, and the **first run is after one full period** — to act at startup, use
-`on_start proc()`. A run asked for by hand (`t`, `afkd run`, `daemon.run(…)`) starts a fresh
+`on_start proc()`. A run asked for by hand (`t`, `afkd run`, `afkd.run(…)`) starts a fresh
 period from that run.
 
 **Jitter.** `every`, on `interval` and on a tracker, takes a range `lo~hi` that is
@@ -979,7 +978,7 @@ Depth is the glob's job (`*.md` is top level, `**/*.md` any depth); there is no
 `recursive` key. An entry may name a single
 file, which afkd watches through its directory so an atomic save keeps working. A path
 that cannot be watched when the service starts **crashes** it with the reason, rather
-than leaving it idle. `on_run proc(run: core.Run, changes: list[string])` gets every path that
+than leaving it idle. `on_run proc(run: afkd.Run, changes: list[string])` gets every path that
 passed the filters, relative to `work_dir` when under it, each once, sorted; a run asked
 for by hand gets `[ ]`.
 
@@ -989,17 +988,17 @@ The secret is the whole authentication, so make it long and random
 (`openssl rand -hex 32`) — one under 32 characters warns — and keep it in the environment.
 afkd speaks plain HTTP on `listen` (loopback by default): put a TLS-terminating proxy in
 front that does not log the hook path. Services sharing a `listen` share one server,
-routed by secret. `on_run proc(run: core.Run, request: webhook.Request)` gets the
+routed by secret. `on_run proc(run: afkd.Run, request: webhook.Request)` gets the
 request: `method`, `path` with the secret replaced by `***`, `headers` by lower-cased name,
 and `body` as text (over 64 KiB is refused with `413`). The body is untrusted text; a run
 asked for by hand gets an empty request.
 
 **`manual`.** No keys: the service runs only on demand — the dashboard's `t`, `afkd run`,
-or `daemon.run(…)`. The `t` key runs **any** started, idle service now, without dropping
+or `afkd.run(…)`. The `t` key runs **any** started, idle service now, without dropping
 a scheduled run.
 
 ```conf
-import "core"
+import "afkd"
 import "service:daily"
 import "service:fswatch"
 import "service:hourly"
@@ -1015,7 +1014,7 @@ heartbeat :: service(interval) {
   every    30m~40m
   catch_up true
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo still alive
   }
 }
@@ -1026,7 +1025,7 @@ sweep :: service(hourly) {
   day      mon, tue, wed, thu, fri
   timezone "Europe/Lisbon"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./sweep.sh
   }
 }
@@ -1039,7 +1038,7 @@ reports :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./digest.sh
   }
 }
@@ -1049,7 +1048,7 @@ reconcile :: service(monthly) {
   at       "18:00"
   timezone "UTC"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./reconcile.sh
   }
 }
@@ -1063,7 +1062,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/srv/repo"
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1076,7 +1075,7 @@ doorbell :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     if request.method == "POST" {
       $ ./rebuild.sh
     }
@@ -1086,7 +1085,7 @@ doorbell :: service(webhook) {
 deploy :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -1120,7 +1119,7 @@ the claim itself stays the plugin's. A failing `on_claim` releases the claim and
 run, so `on_run` never starts; a failing `on_done`, `on_park` or `on_fail` is logged and
 never changes the outcome. `on_park` runs when a run ends parked, waiting for a human's
 reply. `on_claim` runs before the run exists, so it is passed only the card, and a proc
-that takes a `core.Run` cannot be called from it.
+that takes an `afkd.Run` cannot be called from it.
 
 A tracker's item is untrusted input: afkd writes it into the run's scratch as `task.md`,
 under a header marking everything below its `---` rule as data, not instruction. That is
@@ -1129,15 +1128,15 @@ it and the permissions you give it. A poller claims nothing while the filesystem
 its runs tree has less than 2 GiB free.
 
 ```conf
+import "afkd"
 import "agent:claude"
-import "core"
 import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 
 coder :: claude.agent(timeout=2h, model="opus", session=.per_claim)
 
-task :: proc(run: core.Run, card: trello.Card) {
+task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
     Ok(_) => { }
     Err(e) => fail("coder: #{e.message}")
@@ -1162,15 +1161,15 @@ develop :: service(trello) {
     if moved != nil { fail("trello.move_to: #{moved.message}") }
   }
 
-  on_run proc(run: core.Run, card: trello.Card) { task(run, card) }
+  on_run proc(run: afkd.Run, card: trello.Card) { task(run, card) }
 
-  on_done proc(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+  on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     moved := trello.move_to(card, "Review", at=.top)
     if moved != nil { fail("trello.move_to: #{moved.message}") }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
-  on_fail proc(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+  on_fail proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     _ = trello.move_to(card, "Backlog", at=.bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")
@@ -1460,7 +1459,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   a value, a `proc(…)?` called unchecked.
 - **procs and calls**: a path missing its `return`, recursion, an expression statement
   that is not a call, unknown or repeated arguments, a named-only parameter
-  passed positionally, `sh` with `detached=true` and a `timeout`, `daemon.start(self)`,
+  passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`,
   `wait=true` on the running service, a handle of the wrong type, a run-reading proc
   called from `on_start proc()` or `on_stop proc()`.
 - **settings and services**: unknown and duplicate keys, missing required ones, enum
@@ -1491,13 +1490,13 @@ value is never used, and an `as` that renames nothing.
 ### The smallest service
 
 ```conf
-import "core"
+import "afkd"
 import "service:interval"
 
 hello :: service(interval) {
   every 1h
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo hello
   }
 }
@@ -1506,7 +1505,7 @@ hello :: service(interval) {
 ### A periodic command with a deadline
 
 ```conf
-import "core"
+import "afkd"
 import "service:daily"
 import "std:fs"
 
@@ -1517,7 +1516,7 @@ backup :: service(daily) {
   work_dir "/srv/data"
   env      { BACKUP_DEST: "/srv/backups" }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     made := fs.make_dir("/srv/backups/daily", parents=true)
     if made != nil {
       fail("cannot make the backup dir: #{made.message}")
@@ -1534,7 +1533,7 @@ backup :: service(daily) {
 ### A long-running keep-alive process
 
 ```conf
-import "core"
+import "afkd"
 import "service:interval"
 import "std:fs"
 import "std:time"
@@ -1551,7 +1550,7 @@ vite :: service(interval) {
     time.sleep(2s)
   }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("curl -fsS http://localhost:5173/", timeout=10s).error != nil {
       fail("vite stopped answering")
     }
@@ -1626,12 +1625,12 @@ critic :: claude.agent(
 
 <!-- validate: file selfdev/pipeline.afkd -->
 ```conf
-import "core"
+import "afkd"
 import "service:interval"
 import "std:fs"
 
 // Builds, then critiques, up to three times.
-task :: proc(run: core.Run) {
+task :: proc(run: afkd.Run) {
   for _ in 0..<3 {
     match builder(`
       Implement the next item in TODO.md, and send a Telegram message when done.
@@ -1663,7 +1662,7 @@ roadmap :: service(interval) {
   work_dir REPO
   sandbox  repo_only
 
-  on_run proc(run: core.Run) { task(run) }
+  on_run proc(run: afkd.Run) { task(run) }
 }
 ```
 
@@ -1679,11 +1678,11 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 ## 13. Common mistakes
 
 1. **A slot without `()`.** `on_run { … }` is an error: write the kind's whole signature,
-   `on_run proc(run: core.Run) { … }`.
+   `on_run proc(run: afkd.Run) { … }`.
 2. **A plugin or std package used but not imported in that file.** Imports are per file:
    `service(trello)` in a file with no `import "@afkd/trello"` is an unknown kind, even
-   when a sibling file imports it, and `fs.read_file` or `core.Run` wants `import "std:fs"`
-   or `import "core"` in each file that writes it.
+   when a sibling file imports it, and `fs.read_file` or `afkd.Run` wants `import "std:fs"`
+   or `import "afkd"` in each file that writes it.
 3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
    `"."` is an error — and under a sandbox it must also be bound, or the commands start
    somewhere that does not exist in the box (a validate warning).

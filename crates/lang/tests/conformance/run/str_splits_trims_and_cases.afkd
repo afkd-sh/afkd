@@ -7,10 +7,10 @@
 // a zero-width space U+200B, which is not whitespace and stays), `replace` replaces every
 // match left to right, the predicates match exactly, and the case calls map by Unicode. A
 // string literal has no `\r`, so the CRs come from `printf`.
-import "core"; import "service:manual"; import "std:str"
+import "afkd"; import "service:manual"; import "std:str"
 
 tidy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     out := sh("printf 'ünï — 日本\\r\\n  b ✓\\t\\n\\nc\\n'").stdout
     $ echo #{len(str.lines(out))} #{str.join(str.lines(out), "|")}
     $ echo #{str.join(str.split("a,b,,c", ","), "|")} #{len(str.split("", ","))} #{str.join(str.split("日本ü", ""), "|")} #{len(str.split("", ""))}

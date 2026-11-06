@@ -1,6 +1,6 @@
 // case: fail
 // spec: 6.6
-import "core"
+import "afkd"
 
 tidy :: proc(dir: string, a: string, b: string, prog: string) {
   _ = sh(["git", "fetch", "origin", "master"]) // warning: this sh command duplicates git.fetch // hint: call git.fetch(…), which needs no shell

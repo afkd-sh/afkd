@@ -1,9 +1,9 @@
 // case: check
 // spec: 14.3
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 upkeep :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     svc := "web — ウェブ"
     $ echo #{svc}
   }

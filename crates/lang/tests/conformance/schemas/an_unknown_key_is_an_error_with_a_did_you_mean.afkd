@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.11
 // An unknown key is an error, with a did-you-mean.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

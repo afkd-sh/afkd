@@ -1,9 +1,9 @@
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 GREETING :: "#{PREFIX} — ノート ✓"
 
 triage :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo #{GREETING}
   }
 }

@@ -2,10 +2,10 @@
 // spec: 7.3
 // `-=` on a map key that is there subtracts, and on one that is not there fails the run,
 // as `+=` does.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     m := { a: 3 }
     m["a"] -= 1
     $ echo #{m["a"] ?? 0}

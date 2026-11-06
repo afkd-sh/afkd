@@ -1,7 +1,7 @@
 // case: fail
 // spec: 9.5
 // A misspelt or misused name of `claude` points at what the package declares.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 coder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")
@@ -9,7 +9,7 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
 ask :: proc(s: claude.Sesion) { } // error: unknown type "claude.Sesion" // hint: did you mean "claude.Session"?
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := claude.sesion(coder) // error: std package claude has no value "sesion" // hint: did you mean "claude.session"?
     b := claude.session // error: claude.session is a function // hint: call it: claude.session(…)
     c := claude.Session // error: claude.Session is a type, not a value // hint: write it where a type goes, as in p: claude.Session

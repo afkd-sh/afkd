@@ -46,7 +46,7 @@ pub const DOC_HOME: &str = "/home/you";
 
 /// The text before a `steps` block in its frame: a service whose `on_run` slot the
 /// block's statements are.
-const STEPS_OPEN: &str = "doc :: service(manual) {\n  on_run proc(run: core.Run) {\n";
+const STEPS_OPEN: &str = "doc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n";
 
 /// The text after a `steps` block in its frame.
 const STEPS_CLOSE: &str = "\n  }\n}\n";

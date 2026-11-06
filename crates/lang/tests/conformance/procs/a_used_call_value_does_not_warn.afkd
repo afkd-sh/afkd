@@ -2,16 +2,16 @@
 // spec: 8, 7.9
 // Assigned, to a name or to `_`, read in a condition, passed, returned or stored: each
 // is a use, so none warns (§7.9).
-import "core"; import "std:fs"; import "std:git"; import "agent:claude"
+import "afkd"; import "std:fs"; import "std:git"; import "agent:claude"
 import "@test/kanban"
 
 critic :: claude.agent(model="opus")
 
-report :: proc(r: core.Process_Result) {
+report :: proc(r: afkd.Process_Result) {
   $ echo #{r.code}
 }
 
-uses :: proc(p: string, card: kanban.Card) -> core.Process_Result {
+uses :: proc(p: string, card: kanban.Card) -> afkd.Process_Result {
   _ = sh("make lint — 日本")
   _ = critic("review ✓")
   _ = git.is_merged("HEAD", into="origin/master")

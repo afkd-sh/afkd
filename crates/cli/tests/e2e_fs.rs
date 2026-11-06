@@ -60,13 +60,13 @@ fn read(dir: &Path, name: &str) -> String {
 #[test]
 fn a_service_lists_copies_moves_links_and_locks_with_fs() {
     let dir = dir_with_config(
-        r#"import "core"; import "service:interval"; import "std:fs"; import "std:path"
+        r#"import "afkd"; import "service:interval"; import "std:fs"; import "std:path"
 
 keeper :: service(interval) {
   every     100ms
   keep_runs always
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if !fs.exists("done.marker") {
       out := ""
       match fs.list_dir("site — 日本") {

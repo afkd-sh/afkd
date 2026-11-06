@@ -361,7 +361,7 @@ pub enum Command {
         #[serde(rename = "parallelism")]
         capacity: u32,
     },
-    /// Drains and exits as a SIGTERM does, a script's `daemon.quit()`. Announced with
+    /// Drains and exits as a SIGTERM does, a script's `afkd.quit()`. Announced with
     /// [`Meta::Quitting`]; during a quit it changes nothing.
     Quit,
     /// An unrecognised command tag, ignored.

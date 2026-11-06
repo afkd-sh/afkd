@@ -5,7 +5,7 @@
 // AT 99,999, R1 and R2 100,000 each, R3 77,777, R4 8,888, R5 999, R6 5, and cage's
 // read_write 2: 400,000, which loads. The read in over is one more: before is judged
 // and warns, after is not.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 A1  :: [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
 A2  :: [ A1, A1, A1, A1, A1, A1, A1, A1, A1, A1 ]
@@ -28,7 +28,7 @@ cage :: sandbox {
 before :: service(manual) {
   work_dir "/opt/app" // warning: work_dir "/opt/app" is not under a path the sandbox binds // note: sandbox "cage" is declared here (daemon.afkd:24) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   sandbox  cage
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo hi
   }
 }
@@ -41,7 +41,7 @@ over :: proc() -> int {
 after :: service(manual) {
   work_dir "/opt/app"
   sandbox  cage
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo hi
   }
 }

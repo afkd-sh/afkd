@@ -1,0 +1,40 @@
+import "afkd" as rt
+
+Held :: struct {
+  run: rt.Run,
+  outcome: rt.Outcome,
+  service: rt.Service,
+  sandbox: rt.Sandbox,
+  queue: rt.Queue,
+  result: rt.Process_Result,
+  failure: rt.Process_Error,
+  error: rt.Error,
+  daemon_error: rt.Daemon_Error,
+}
+
+Ran :: struct {
+  run: rt.Run,
+  label: string,
+}
+
+restart_all :: proc(s: rt.Service, q: rt.Queue) {
+  _ = rt.start(s)
+  _ = rt.stop(s, wait=true, timeout=1m)
+  _ = rt.restart(s, wait=true, timeout=1m)
+  _ = rt.run(s, wait=false)
+  match rt.get_capacity(q) {
+    Ok(n) => $ echo "容量 #{n}"
+    Err(err) => show(err)
+  }
+  _ = rt.set_capacity(q, 3)
+  _ = rt.reset_capacity(q)
+  reloaded := rt.reload()
+  if reloaded != nil {
+    show(reloaded)
+  }
+  _ = rt.quit()
+}
+
+show :: proc(err: rt.Daemon_Error) {
+  $ echo "再読込: #{err.message} — #{err.service}"
+}

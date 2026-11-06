@@ -39,7 +39,7 @@ const PASSWORD: &str = "s3cret";
 /// skill's own host tool. Realistic rather than minimal: three probes across two kinds means
 /// the compared bytes carry the renderer's aligned label/target/detail columns — rows of
 /// unequal label width, one with a `→` target and two without — rather than one trivial line.
-const LUNCHBOX: &str = r#"import "core"; import "service:interval"
+const LUNCHBOX: &str = r#"import "afkd"; import "service:interval"
 poster :: claude.agent(
   model="opus",
   skills=[ "telegram" ],
@@ -48,7 +48,7 @@ poster :: claude.agent(
 develop :: service(interval) {
   every 1h
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     poster("post it")
   }
 }
@@ -235,7 +235,7 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
 #[test]
 fn doctor_flags_a_memory_sandbox_it_cannot_vouch_for() {
     let bin = stub_bin_dir();
-    let main = r#"import "core"; import "service:manual"
+    let main = r#"import "afkd"; import "service:manual"
 
 tight :: sandbox {
   network   off
@@ -246,7 +246,7 @@ tight :: sandbox {
 
 hog :: service(manual) {
   sandbox tight
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "膨張 — swelling"; head -c 300M /dev/zero | tail > /dev/null
   }
 }

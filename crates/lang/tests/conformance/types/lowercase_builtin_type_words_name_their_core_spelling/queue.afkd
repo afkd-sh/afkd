@@ -1,2 +1,0 @@
-
-take_queue :: proc(x: queue) { } // error: unknown type `queue` // hint: built-in types live in core: write `core.Queue`

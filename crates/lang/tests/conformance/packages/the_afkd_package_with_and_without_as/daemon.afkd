@@ -1,0 +1,61 @@
+// case: check
+// spec: 3.4, 14.3, 14.4, 5.4
+// The runtime's own package, imported as afkd here and under an as name in ops/: a field
+// of every type it declares that a value can hold, and every call of the running daemon,
+// with its waits, its deferral on self and its error's fields. plain/ imports nothing from
+// it and still reads the values that reach it: sh's result, and a slot's run handed over in
+// a struct of ops/.
+import "afkd"
+import "service:manual"
+
+import "ops"
+import "plain"
+
+Held :: struct {
+  run: afkd.Run,
+  outcome: afkd.Outcome,
+  service: afkd.Service,
+  sandbox: afkd.Sandbox,
+  queue: afkd.Queue,
+  result: afkd.Process_Result,
+  failure: afkd.Process_Error,
+  error: afkd.Error,
+  daemon_error: afkd.Daemon_Error,
+}
+
+heavy :: queue {
+  capacity 2
+}
+
+web :: service(manual) {
+  queue heavy
+  on_run proc(run: afkd.Run) {
+    $ echo "起動 — #{plain.ran(ops.Ran{ run: run, label: "ウェブ" })}"
+  }
+}
+
+upkeep :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    _ = afkd.start(web)
+    _ = afkd.stop(web, wait=true, timeout=1m)
+    _ = afkd.restart(web, wait=true, timeout=1m)
+    _ = afkd.run(web, wait=false)
+    _ = afkd.stop(self)
+    match afkd.get_capacity(heavy) {
+      Ok(n) => $ echo "容量 #{n}"
+      Err(err) => show(err)
+    }
+    _ = afkd.set_capacity(heavy, 1)
+    _ = afkd.reset_capacity(heavy)
+    reloaded := afkd.reload()
+    if reloaded != nil {
+      show(reloaded)
+    }
+    _ = afkd.quit()
+    ops.restart_all(web, heavy)
+  }
+}
+
+show :: proc(err: afkd.Daemon_Error) {
+  $ echo "デーモン: #{err.message} (#{err.service})"
+}

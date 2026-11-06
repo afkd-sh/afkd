@@ -33,11 +33,11 @@ const SVC: &str = "lunchbox.develop";
 
 /// The stock `lunchbox` package: `develop` on an hour-long interval, so it arms, settles idle
 /// and never runs inside a test.
-const DEVELOP: &str = r#"import "core"; import "service:interval"
+const DEVELOP: &str = r#"import "afkd"; import "service:interval"
 develop :: service(interval) {
   every 1h
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -47,11 +47,11 @@ develop :: service(interval) {
 /// statement after the wedge: the wedge is an `sh()` call, so a killed step does not fault
 /// the run on its own, and only a cancelled token keeps the run from touching `after.marker`
 /// once the step returns.
-const WEDGED_THEN_MORE: &str = r#"import "core"; import "service:interval"
+const WEDGED_THEN_MORE: &str = r#"import "afkd"; import "service:interval"
 develop :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f started.marker").error == nil {
       r := sh("touch started.marker; sleep 30")
       $ touch after.marker
@@ -216,7 +216,7 @@ fn control_stop_start_round_trips_against_a_live_daemon() {
 fn control_start_of_a_faulting_init_exits_one_with_the_fault_text() {
     let (dir, daemon) = daemon_with(
         "",
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 develop :: service(interval) {
   every     1h
   autostart false
@@ -225,7 +225,7 @@ develop :: service(interval) {
     $ test -f ready
   }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -613,7 +613,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
             "lunchbox",
             &format!(
                 "{DEVELOP}\nreview :: service(interval) {{\n  every 1h\n\n  \
-                 on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+                 on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
             ),
         )],
     );

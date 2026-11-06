@@ -5,7 +5,7 @@
 // `claude.Effort` a constant or a parameter holds; a list setting takes a list. Declared
 // with `::` it is a constant, at the top level or in a block, and is passed, called and
 // given to `claude.session` as any agent is.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 Level :: enum { low, high }
 Bad_File :: struct { path: string, reason: string, level: Level }
@@ -39,7 +39,7 @@ audit :: proc(card: string) -> claude.Session[list[Bad_File]] {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     critic :: claude.agent[Level](effort=.low, model="haiku")
     level: Level = critic("how bad is it?") ?? .low
     said: string = plain("hi ✓") ?? ""

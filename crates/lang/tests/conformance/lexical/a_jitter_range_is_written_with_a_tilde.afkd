@@ -2,18 +2,18 @@
 // spec: 2.6
 // A range is `lo~hi`, and the spaces around its `~` are allowed. The spelling `lo to hi`
 // is an error whose hint writes the range.
-import "core"; import "service:interval"
+import "afkd"; import "service:interval"
 
 spaced :: service(interval) {
   every 1m ~ 3m
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "間隔 ✓"
   }
 }
 
 worded :: service(interval) {
   every 2m to 3m // error: a jitter range is written lo~hi, not lo to hi // hint: write 2m~3m
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "間隔 ✓"
   }
 }

@@ -1,17 +1,17 @@
 // case: check
 // spec: 5.10
-import "core"; import "std:fs"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "std:fs"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 builder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Ran :: struct {
-  result: core.Process_Result,
+  result: afkd.Process_Result,
   replies: list[result[string, claude.Error]],
   last: result[string, codex.Error]?,
 }
 
-check :: proc(r: core.Process_Result) -> bool {
+check :: proc(r: afkd.Process_Result) -> bool {
   if r.error != nil {
     $ notify "tests failed: #{r.error.message}"
   }
@@ -52,7 +52,7 @@ tally :: proc(runs: list[Ran], made: map[fs.Error?]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     passed := check(sh("cargo test", timeout=30m))
     n, r := fetch()
     made := { cache: r }

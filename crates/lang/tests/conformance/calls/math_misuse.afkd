@@ -4,10 +4,10 @@
 // or a float, and `min`, `max` and `sum` a list of either, whose result is of that type.
 // A misspelt member is the std namespace's no-member error, near a member or not, a
 // missing argument is named, and a function is called, not read.
-import "core"; import "service:manual"; import "std:math"
+import "afkd"; import "service:manual"; import "std:math"
 
 ledger :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     oere := [ 1250, 87, 3 ]
     maybe: int? = nil
     a := math.floor(3) // error: expected float, found int // note: parameter x of math.floor takes a float // hint: write 3.0

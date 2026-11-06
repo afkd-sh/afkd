@@ -2,10 +2,10 @@
 // spec: 5.6
 // A list is copied on assignment and on a call: growing the copy, or the parameter,
 // leaves the original as it was.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := [ 1, 2 ]
     b := a
     b += [ 3 ]

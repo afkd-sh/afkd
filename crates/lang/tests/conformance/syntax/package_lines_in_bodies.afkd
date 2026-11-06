@@ -1,6 +1,6 @@
 // case: fail
 // spec: 3.2
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 // A statement line: the statement after it still parses.
 p :: proc() {
@@ -11,7 +11,7 @@ p :: proc() {
 // A definition body's setting line.
 s :: service(manual) {
   package main // error: a file's package is its directory; delete this line
-  on_run proc(run: core.Run) { }
+  on_run proc(run: afkd.Run) { }
 }
 
 // The first line of a nested body: the entry after it makes the braces a body. No
@@ -26,7 +26,7 @@ box :: sandbox { // error: sandbox "box" sets none of network, read_only and rea
 
 // …and of a nested code block, `;`-joined lines and all.
 t :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     package main; x := 1 // error: a file's package is its directory; delete this line
     y := x
   }

@@ -42,7 +42,7 @@ const CHECK_DELAY: Duration = Duration::from_secs(6);
 /// An idle hourly interval service `name` running `$ true` — it arms, settles `Idle` and never
 /// runs inside a test. The fixture most tests here share.
 fn hourly(name: &str) -> String {
-    format!("{name} :: service(interval) {{\n  every 1h\n\n  on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n")
+    format!("{name} :: service(interval) {{\n  every 1h\n\n  on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n")
 }
 
 /// Polls the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
@@ -318,7 +318,7 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     );
 }
 
-/// ADR-0080 — **the host-load strip, end to end against a real daemon.** The client samples
+/// ADR-0080 — **the host-load strip, end to end against a real afkd.** The client samples
 /// nothing: the numbers come off the wire from the daemon's own `/proc`, once a second, and
 /// land on row 1 of the list's band.
 ///
@@ -413,7 +413,7 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "service:interval"
+            r#"import "afkd"; import "service:interval"
 svc :: service(interval) {
   every 1h
 
@@ -422,7 +422,7 @@ svc :: service(interval) {
   on_start proc() {
     $ test -f ready
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
   on_stop proc() {
@@ -578,7 +578,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
         "",
         &[(
             "grp",
-            "import \"core\"; import \"service:manual\"\nsvc :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ sleep 4\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\nsvc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n",
         )],
     );
     write_sibling(dir.path(), "top.afkd", "color truecolor\n");
@@ -703,7 +703,7 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
         "",
         &[(
             "grp",
-            "import \"core\"; import \"service:manual\"\nsvc :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ sleep 4\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\nsvc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n",
         )],
     );
     write_sibling(dir.path(), "top.afkd", "color truecolour\n");
@@ -825,7 +825,7 @@ fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countd
     std::fs::write(
         daemon_afkd(dir.path()),
         format!(
-            r#"import "core"; import "service:interval"
+            r#"import "afkd"; import "service:interval"
 
 import "@local/inbox"
 
@@ -836,7 +836,7 @@ holder :: service(interval) {{
 
   queue heavy
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     $ sleep 10
   }}
 }}
@@ -848,7 +848,7 @@ waiter :: service(inbox) {{
   work_dir "{root}"
   queue    heavy
 
-  on_run proc(run: core.Run, item: inbox.Item) {{
+  on_run proc(run: afkd.Run, item: inbox.Item) {{
     $ true
   }}
 }}
@@ -1074,7 +1074,7 @@ fn wedged_busy_daemon_with(
         &[(
             "grp",
             &format!(
-                "import \"core\"; import \"service:manual\"\n{grp_extra}\nbusy :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{run_body}  }}\n}}\n"
+                "import \"afkd\"; import \"service:manual\"\n{grp_extra}\nbusy :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{run_body}  }}\n}}\n"
             ),
         )],
     );
@@ -1503,14 +1503,14 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "service:interval"
+            r#"import "afkd"; import "service:interval"
 a :: service(interval) {
   every 1h
 
   on_start proc() {
     $ touch a.marker
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -1539,14 +1539,14 @@ a :: service(interval) {
         "",
         &[(
             "grp",
-            r#"import "core"; import "service:interval"
+            r#"import "afkd"; import "service:interval"
 a :: service(interval) {
   every 1h
 
   on_start proc() {
     $ touch a.marker
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -1557,7 +1557,7 @@ b :: service(interval) {
   on_start proc() {
     $ touch b.marker
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -1748,9 +1748,9 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "service:manual"
+            r#"import "afkd"; import "service:manual"
 wedged :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ cat wedge.fifo
   }
 }
@@ -1932,11 +1932,11 @@ fn top_reattach_mid_drain_still_reads_quitting() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "service:interval"
+            r#"import "afkd"; import "service:interval"
 svc :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -2020,9 +2020,9 @@ fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "service:manual"
+            r#"import "afkd"; import "service:manual"
 wedged :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ cat wedge.fifo
   }
 }
@@ -2139,7 +2139,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
         "",
         &[(
             "grp",
-            r#"import "core"; import "service:interval"
+            r#"import "afkd"; import "service:interval"
 svc :: service(interval) {
   every 1h
 
@@ -2149,7 +2149,7 @@ svc :: service(interval) {
     $ until [ -f RELEASE ]; do sleep 0.05; done
     $ test ! -f FAIL
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -2283,14 +2283,14 @@ svc :: service(interval) {
 
 /// The shared-lane fixture of the `ops.heavy` test below, package main's half: `b` joins
 /// the lane qualified as `queue ops.heavy` at `priority high`, and `loner` joins no lane.
-const QUEUE_MAIN: &str = r#"import "core"; import "service:interval"
+const QUEUE_MAIN: &str = r#"import "afkd"; import "service:interval"
 b :: service(interval) {
   every 1h
 
   queue    ops.heavy
   priority high
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -2298,7 +2298,7 @@ b :: service(interval) {
 loner :: service(interval) {
   every 1h
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -2306,7 +2306,7 @@ loner :: service(interval) {
 
 /// …and package `ops`'s half: the `heavy` lane, joined by `a` with the bare in-package
 /// spelling `queue heavy` at the default level.
-const QUEUE_OPS: &str = r#"import "core"; import "service:interval"
+const QUEUE_OPS: &str = r#"import "afkd"; import "service:interval"
 heavy :: queue
 
 a :: service(interval) {
@@ -2314,7 +2314,7 @@ a :: service(interval) {
 
   queue heavy
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }

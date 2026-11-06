@@ -82,7 +82,7 @@ fn the_schema_example_prints_folds_and_formats() {
     let src = case_source(EXAMPLE);
     assert_text(
         &tree(src),
-        r#"import "core" Std
+        r#"import "afkd" Std
 Target :: schema { host: string, retries: int = 3, notify: string?, on_done: proc() }
 staging :: Target
   host "staging.example.com"
@@ -117,7 +117,7 @@ staging :: Target { host = "staging.example.com", notify = nil, retries = 3 } sl
     let formatted = format(src).expect("the example formats");
     assert_text(
         &formatted,
-        r#"import "core"
+        r#"import "afkd"
 
 Target :: schema {
   host: string,

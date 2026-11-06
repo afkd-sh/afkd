@@ -4,10 +4,10 @@
 // takes no argument and returns a `string?`, which reads as a `string` only through `??`. A
 // misspelt member is the std namespace's no-member error, near a member or not, and a
 // function is called, not read.
-import "core"; import "service:manual"; import "std:path"
+import "afkd"; import "service:manual"; import "std:path"
 
 archive :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := path.join() // error: missing argument parts of path.join
     b := path.join("logs — 日本") // error: expected list[string], found string // note: parameter parts of path.join takes a list[string] // hint: write [ "logs — 日本" ]
     c := path.base(42) // error: expected string, found int // note: parameter p of path.base takes a string // hint: write "42"

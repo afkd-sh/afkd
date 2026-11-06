@@ -896,8 +896,8 @@ fn one_run_digest_config() -> String {
             "import \"std:env\"\nimport \"std:fs\"\n",
         )
         .replace(
-            "  on_run proc(run: core.Run) {\n",
-            "  on_run proc(run: core.Run) {\n    \
+            "  on_run proc(run: afkd.Run) {\n",
+            "  on_run proc(run: afkd.Run) {\n    \
              if fs.is_file(\"#{env.get(\"HOME\") ?? \"/root\"}/ran.marker\") { return }\n    \
              $ touch \"$HOME/ran.marker\"\n",
         );

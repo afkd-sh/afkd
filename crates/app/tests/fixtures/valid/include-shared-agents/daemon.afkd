@@ -6,7 +6,7 @@
 //@ triggers: interval
 //@ agents: shared.planner shared.builder
 
-import "core"
+import "afkd"
 import "service:interval"
 import "shared"
 
@@ -15,7 +15,7 @@ build_pipeline :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     shared.planner("Read TODO.md and write a short plan for the next change.")
     shared.builder("Implement the plan. Keep changes minimal and tested.")
   }

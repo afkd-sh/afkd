@@ -1,12 +1,12 @@
 // case: check
 // spec: 13.1
 // §13.1's heartbeat, and an interval with a jittered gap that catches up.
-import "core"; import "service:interval"
+import "afkd"; import "service:interval"
 
 heartbeat :: service(interval) {
   every 30m
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo still alive
   }
 }
@@ -15,7 +15,7 @@ poll :: service(interval) {
   every    1m~3m
   catch_up true
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "ポーリング ✓"
   }
 }

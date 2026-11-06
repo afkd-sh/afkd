@@ -4,7 +4,7 @@
 // own, and a call through it returns a result of that type. Another reply type, a text one
 // and another kind are refused, naming both types; so is a typed one where a written text
 // codex type is wanted, and a call's result where its type's is.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 Bad_File :: struct { path: string, reason: string }
 
@@ -51,7 +51,7 @@ text_reply :: proc(r: result[string, codex.Error]) -> bool { (r ?? "") != "" }
 numbers :: proc(a: claude.Agent[int]) -> bool { a == a }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a: claude.Agent[list[Bad_File]] = number // error: expected claude.Agent[list[Bad_File]], found claude.Agent[int]
     b: claude.Agent[list[Bad_File]] = plain // error: expected claude.Agent[list[Bad_File]], found claude.Agent
     c: claude.Session[list[Bad_File]] = claude.session(number) // error: expected claude.Session[list[Bad_File]], found claude.Session[int]

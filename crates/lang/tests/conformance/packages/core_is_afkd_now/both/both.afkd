@@ -1,0 +1,6 @@
+import "core" // error: "core" is "afkd" now // hint: write import "afkd"
+import "core:daemon" // error: "core:daemon" is "afkd" now // hint: write import "afkd" // error: "afkd" is imported twice in this file // note: the first is here (both/both.afkd:1) // hint: delete this import
+
+refresh :: proc() {
+  _ = afkd.quit()
+}

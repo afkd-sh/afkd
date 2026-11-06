@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.10
-import "core"
+import "afkd"
 import "std:env"
 import "std:json"
 import "service:manual"
@@ -12,7 +12,7 @@ KEY :: env.get("CATALOG_KEY") ?? ""
 researcher :: claude.agent()
 
 catalog :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     page := sh("curl -fsS -H 'Authorization: Bearer #{KEY}' '#{BASE}?missing=true&limit=50'")
     if page.error != nil { fail("catalog: #{page.error.message}") }
     match json.strings(page.stdout, "items[].id") {

@@ -1,23 +1,23 @@
 // case: fail
 // spec: 8.4, 12.6
-import "core"; import "core:daemon"; import "service:daily"
+import "afkd"; import "service:daily"
 
 ME :: self // error: self is valid only in a service's own slots // hint: name the service instead
 
-report :: proc(s: core.Service) {
+report :: proc(s: afkd.Service) {
   $ notify "#{s.name} failed"
 }
 
 stop_all :: proc() {
-  daemon.stop(self) // warning: the daemon.Error? that daemon.stop returns is never used // hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…) // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: core.Service, and the slot passes self
+  afkd.stop(self) // warning: the afkd.Daemon_Error? that afkd.stop returns is never used // hint: check it, as in err := afkd.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = afkd.stop(…) // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
 }
 
 nightly :: service(daily) {
   at          [ "09:00" ]
   description "#{self.name} — nightly" // error: self is valid only in a service's own slots // hint: name the service instead
   env         { NAME: self.name } // error: self is valid only in a service's own slots // hint: name the service instead
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     report(self)
-    daemon.stop(self) // warning: the daemon.Error? that daemon.stop returns is never used // hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
+    afkd.stop(self) // warning: the afkd.Daemon_Error? that afkd.stop returns is never used // hint: check it, as in err := afkd.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = afkd.stop(…)
   }
 }

@@ -4,7 +4,7 @@
 // or an entry value of a map that is one, where the schema names the words it takes;
 // elsewhere it is an unknown name, and a call's argument writes its enum value with a
 // leading dot.
-import "core"; import "service:daily"; import "@test/kanban"; import "agent:claude"
+import "afkd"; import "service:daily"; import "@test/kanban"; import "agent:claude"
 
 gate :: proc(level: string) { }
 
@@ -16,7 +16,7 @@ nightly :: service(daily) {
   at  [ "02:00" ]
   day [ mon, tue, wed ]
   env { MODE: hihg } // error: unknown name "hihg" // hint: a string is quoted: "hihg"
-  on_run proc(run: core.Run) { }
+  on_run proc(run: afkd.Run) { }
   on_stop proc() {
     gate(hihg) // error: unknown name "hihg"
     level := hihg // error: unknown name "hihg"

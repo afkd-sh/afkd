@@ -2,10 +2,10 @@
 // spec: 7.9
 // Passing a result on, or returning it, is a use: the receiver decides what its failure
 // means.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     report(sh("false"))
     passed := check(sh("exit 101", timeout=30m))
     n, r := lint()
@@ -13,19 +13,19 @@ site :: service(manual) {
   }
 }
 
-report :: proc(r: core.Process_Result) {
+report :: proc(r: afkd.Process_Result) {
   if r.error != nil {
     $ echo report: #{r.code} #{r.error.message}
   }
 }
 
-check :: proc(r: core.Process_Result) -> bool {
+check :: proc(r: afkd.Process_Result) -> bool {
   if r.error != nil {
     $ echo "tests failed: #{r.error.message}"
   }
   r.error == nil
 }
 
-lint :: proc() -> (int, core.Process_Result) {
+lint :: proc() -> (int, afkd.Process_Result) {
   return 1, sh("exit 2 # cargo clippy -- -D warnings")
 }

@@ -25,7 +25,7 @@ pub(crate) enum Val {
     List(Vec<Self>),
     /// In byte-wise key order.
     Map(BTreeMap<String, Self>),
-    /// What `sh(...)`, a `$` command or `git.fetch` returned: a `core.Process_Result` (§5.4).
+    /// What `sh(...)`, a `$` command or `git.fetch` returned: an `afkd.Process_Result` (§5.4).
     Result(Box<CallResult>),
     /// A package's error (§5.4): what a fallible call other than a process returned
     /// when it failed; a call that worked gives `nil`.
@@ -58,25 +58,25 @@ pub(crate) enum Val {
     Values(Vec<Self>),
 }
 
-/// A `core.Process_Result` (§5.4).
+/// An `afkd.Process_Result` (§5.4).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallResult {
     pub(crate) code: i64,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
-    /// Why it failed, a `core.Process_Error`'s `message`; `None` when it worked.
+    /// Why it failed, an `afkd.Process_Error`'s `message`; `None` when it worked.
     pub(crate) error: Option<String>,
     pub(crate) duration_ms: i64,
 }
 
-/// A package's error (§5.4): `fs.Error`, `daemon.Error`, `git.Error`, `strconv.Error`,
+/// A package's error (§5.4): `fs.Error`, `afkd.Daemon_Error`, `git.Error`, `strconv.Error`,
 /// `json.Error`, an `http.Error`, a plugin's `<leaf>.Error`, an agent call's `Err`, or what
 /// a failed process's result or an outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
     /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for a
-    /// `daemon.Error`, `line` and `column` for a `csv.Error`, `code` for a
-    /// `core.Process_Error`.
+    /// `afkd.Daemon_Error`, `line` and `column` for a `csv.Error`, `code` for a
+    /// `afkd.Process_Error`.
     pub(crate) fields: BTreeMap<String, Val>,
 }
 
@@ -100,7 +100,7 @@ impl CallError {
         self
     }
 
-    /// This error with its `code` set to `code`: a `core.Process_Error`'s exit status.
+    /// This error with its `code` set to `code`: an `afkd.Process_Error`'s exit status.
     pub(crate) fn with_code(mut self, code: i64) -> Self {
         self.fields.insert("code".to_owned(), Val::Int(code));
         self

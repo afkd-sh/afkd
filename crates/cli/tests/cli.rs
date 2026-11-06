@@ -150,24 +150,24 @@ fn default_entry_in(home: &TempDir) -> String {
 
 /// An interval service touching `ran.marker` on every run: the headless run-mode tests
 /// wait for the marker, then signal.
-const TOUCH_RAN: &str = r#"import "core"; import "service:interval"
+const TOUCH_RAN: &str = r#"import "afkd"; import "service:interval"
 
 s :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ touch ran.marker
   }
 }
 "#;
 
 /// A clean config: one interval service that does nothing observable.
-const VALID: &str = r#"import "core"; import "service:interval"
+const VALID: &str = r#"import "afkd"; import "service:interval"
 
 s :: service(interval) {
   every 1s
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -554,10 +554,10 @@ fn doctor_short_circuits_an_invalid_config_through_the_card() {
     // probe: the exit is 1 (config), not 3 (host), and the output is byte-for-byte
     // `validate`'s on the same file.
     let home = home_with_config(
-        r#"import "core"
+        r#"import "afkd"
 
 s :: service(bogus) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -612,7 +612,7 @@ fn doctor_prints_config_warnings_before_the_host_section() {
     // so this spawns `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the
     // child inherits the empty PATH (the shell is found by its absolute path, not PATH).
     let home = home_with_config(
-        r#"import "core"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "agent:claude"
 
 bot :: claude.agent(
   model="gpt-5",
@@ -620,7 +620,7 @@ bot :: claude.agent(
 
 s :: service(interval) {
   every 1s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = bot("x")
   }
 }
@@ -708,7 +708,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
   work_dir "{root}/out"
   sandbox  {reference}
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     $ true
   }}
 }}
@@ -721,7 +721,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
                 home.path(),
                 "ops/ops.afkd",
                 &format!(
-                    "import \"core\"; import \"service:interval\"\n\n{scratch}\n{}",
+                    "import \"afkd\"; import \"service:interval\"\n\n{scratch}\n{}",
                     writer("scratch")
                 ),
             );
@@ -730,7 +730,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
                 home.path(),
                 "daemon.afkd",
                 &format!(
-                    "import \"core\"; import \"service:interval\"\n\nimport \"ops\"\n\n{}",
+                    "import \"afkd\"; import \"service:interval\"\n\nimport \"ops\"\n\n{}",
                     writer("ops.scratch")
                 ),
             );
@@ -803,7 +803,7 @@ fn doctor_probes_a_with_sandbox_scope_exactly_as_the_sandbox_setting() {
             home.path(),
             "daemon.afkd",
             &format!(
-                r#"import "core"; import "service:interval"
+                r#"import "afkd"; import "service:interval"
 
 scratch :: sandbox {{
   network    off
@@ -816,7 +816,7 @@ writer :: service(interval) {{
 
   work_dir "{root}/out"
 {setting}
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     {body}
   }}
 }}
@@ -933,7 +933,7 @@ fn skills_config(root: &Path, skills: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        r#"import "core"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "agent:claude"
 
 bot :: claude.agent(skills=[ {skills} ])
 
@@ -941,7 +941,7 @@ discuss :: service(interval) {{
   every    1s
   work_dir "{root}"
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     _ = bot("x")
   }}
 }}
@@ -1381,7 +1381,7 @@ const TYPE_ERROR_SCRIPT: &str =
     "import \"std:io\"\n\nmain :: proc(args: list[string]) {\n  f := 1\n  io.println(f)\n}\n";
 
 /// A script beside a service, which it skips with a warning; it prints on stdout only.
-const SKIPPING_SCRIPT: &str = "import \"core\"; import \"std:io\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n\nmain :: proc(args: list[string]) {\n  io.println(\"日本 ✓\")\n}\n";
+const SKIPPING_SCRIPT: &str = "import \"afkd\"; import \"std:io\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nmain :: proc(args: list[string]) {\n  io.println(\"日本 ✓\")\n}\n";
 
 /// A file `afkd fmt` refuses: a dangling operator, then an unterminated string with a hint.
 const SYNTAX_ERRORS: &str = "x :: 1 +\ny :: \"媒体 open\n";
@@ -1549,12 +1549,12 @@ fn first_sigint_while_busy_lets_the_run_finish_then_exits_zero() {
     // that a drain also runs each service's `on_stop` is `e2e_lifecycle`'s
     // `one_interrupt_runs_every_services_on_stop_once`.)
     let home = home_with_config(
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 worker :: service(interval) {
   every 200ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f started.marker").error == nil {
       $ touch started.marker; sleep 1
       $ touch finished.marker
@@ -1594,12 +1594,12 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
     // orphan survives. A guarded run records the shell's own pid (the group leader) then
     // `exec`s a long `sleep`; after the forced quit we poll that pid until it is gone.
     let home = home_with_config(
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 worker :: service(interval) {
   every 200ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f started.marker").error == nil {
       $ touch started.marker
       $ echo $$ > child.pid; exec sleep 30
@@ -1663,10 +1663,10 @@ fn run_and_validate_render_the_identical_card_for_a_trigger_fault() {
     // `run_mode` validates up front, so a headless `afkd` run and `afkd validate` render
     // byte-for-byte the SAME findings — stdout, stderr, and exit code all equal.
     let home = home_with_config(
-        r#"import "core"; import "service:webhook"
+        r#"import "afkd"; import "service:webhook"
 
 s :: service(webhook) {
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     $ true
   }
 }
@@ -1695,14 +1695,14 @@ fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
     // word, so a reader is never sent looking for a setting the config does not have.
     let webhook = |secret: &str| {
         format!(
-            "import \"core\"; import \"service:webhook\"\n\n// 配備 — deploys on a signed \
+            "import \"afkd\"; import \"service:webhook\"\n\n// 配備 — deploys on a signed \
              push\ndeploy :: service(webhook) {{\n  secret {secret}\n  on_run proc(run: \
-             core.Run, request: webhook.Request) {{\n    $ true\n  }}\n}}\n"
+             afkd.Run, request: webhook.Request) {{\n    $ true\n  }}\n}}\n"
         )
     };
-    let fswatch = "import \"core\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) \
+    let fswatch = "import \"afkd\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) \
                    {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: \
-                   core.Run, changes: list[string]) {\n    $ true\n  }\n}\n"
+                   afkd.Run, changes: list[string]) {\n    $ true\n  }\n}\n"
         .to_owned();
     for (config, code, line, want, lowered) in [
         (
@@ -1851,7 +1851,7 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afkd() {
 
     std::fs::write(
         conf_dir.join("daemon.afkd"),
-        "#!/usr/bin/env afkd\n// 監視\nimport \"core\"\nimport \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+        "#!/usr/bin/env afkd\n// 監視\nimport \"afkd\"\nimport \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
     )
     .expect("write daemon.afkd");
     std::fs::write(conf_dir.join("top.conf"), "endpoint \"orion:8788\"\n").expect("top.conf");

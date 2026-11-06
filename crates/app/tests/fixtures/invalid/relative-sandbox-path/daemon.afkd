@@ -3,7 +3,7 @@
 //@ message: read_write takes an absolute path, not "./workspace"
 //@ span: 11:14-11:27
 
-import "core"
+import "afkd"
 import "service:interval"
 
 repo_only :: sandbox {
@@ -18,7 +18,7 @@ acme :: service(interval) {
   work_dir "/home/user/Projects/acme"
   sandbox  repo_only
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ cargo build
   }
 }

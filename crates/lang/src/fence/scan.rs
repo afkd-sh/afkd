@@ -124,7 +124,7 @@ fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
 }
 
 /// The std imports a **partial** block's frame brings, one line each: every std package,
-/// of the core and vendor collections, but one the block imports itself, and one whose
+/// `afkd` and the collections', but one the block imports itself, and one whose
 /// name the block declares, binds or imports something else as, which would clash with
 /// it. A partial block is a fragment of a file whose imports sit above it, so it does not
 /// write them; a complete block is a file, and writes its own.
@@ -225,7 +225,7 @@ pub fn frame_definitions(block: &str) -> String {
             ("queue", name) if setting() && plain(index + 1) => {
                 (name, format!("{name} :: queue\n"))
             }
-            ("daemon", ".") if text(index + 3) == "(" && plain(index + 4) => {
+            ("afkd", ".") if text(index + 3) == "(" && plain(index + 4) => {
                 let name = text(index + 4);
                 match text(index + 2) {
                     "get_capacity" | "set_capacity" | "reset_capacity" => {
@@ -234,7 +234,7 @@ pub fn frame_definitions(block: &str) -> String {
                     "start" | "stop" | "restart" | "run" if name != "self" => (
                         name,
                         format!(
-                            "{name} :: service(manual) {{\n  on_run proc(run: core.Run) {{ }}\n}}\n"
+                            "{name} :: service(manual) {{\n  on_run proc(run: afkd.Run) {{ }}\n}}\n"
                         ),
                     ),
                     _ => continue,

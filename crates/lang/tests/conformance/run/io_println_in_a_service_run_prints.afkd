@@ -3,10 +3,10 @@
 // In a service run `io.print`, `io.println` and `io.eprintln` write where a `$` line's
 // output goes, in order with it; a multi-line text is its lines, and an unended `print`
 // is ended so it never runs into the next line. Shell-looking text is written as is.
-import "core"; import "service:manual"; import "std:io"
+import "afkd"; import "service:manual"; import "std:io"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     io.print("名前: ")
     $ echo between
     io.println("日本 ✓ $HOME `id` 'q' * ; ls")

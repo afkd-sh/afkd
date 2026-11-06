@@ -2,10 +2,10 @@
 // spec: 7.9, 14.1, 19.7
 // A timed-out call is a failed result as any other: on its own line it does not fail the
 // run.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     sh("sleep 5", timeout=200ms) // warning: never used
     $ echo after
   }

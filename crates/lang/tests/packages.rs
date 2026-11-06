@@ -144,7 +144,7 @@ fn a_tree_without_package_lines_loads() {
     let dir = tree(&[
         (
             "daemon.afkd",
-            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"core\"; import \"service:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(run: core.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
+            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"afkd\"; import \"service:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
         ),
         ("extra.afkd", "REPO :: \"/srv/afkd\"\n"),
         (
@@ -155,7 +155,7 @@ fn a_tree_without_package_lines_loads() {
         ("shared/drafts/wip.afkd", BROKEN),
         (
             "clients/acme/請求.afkd",
-            "import \"shared\"; import \"core\"; import \"service:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: core.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
+            "import \"shared\"; import \"afkd\"; import \"service:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
         ),
     ]);
     let program = load_tree(&dir, &[]);
@@ -830,9 +830,9 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
 #[test]
 fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     // §3.7: the entry file's own top-level declarations decide, read from the file alone.
-    let script = "import \"core\"\n\nmain :: proc(args: list[string]) {\n}\n";
-    let service = "import \"core\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
-    let both = format!("{script}\n{}", service.replace("import \"core\"; ", ""));
+    let script = "import \"afkd\"\n\nmain :: proc(args: list[string]) {\n}\n";
+    let service = "import \"afkd\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
+    let both = format!("{script}\n{}", service.replace("import \"afkd\"; ", ""));
     let dir = tree(&[
         ("s.afkd", script),
         ("daemon.afkd", service),
@@ -898,4 +898,52 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     assert!(!config.script);
     let report = rendered(&config, &config.diagnostics);
     assert!(report.contains("broken.afkd"), "{report}");
+}
+
+#[test]
+fn an_afkd_directory_under_the_root_is_reported_at_its_first_package_file() {
+    // `import "afkd"` is always the runtime's package, so an `afkd/` package directory under
+    // a daemon config's root is an error at its first file in name order, read for its text
+    // alone. One with no `.afkd` file is no package, and a script never lists its directory.
+    // The error and its hint are the case `packages/an_afkd_directory_under_the_root_is_not_read`.
+    const BROKEN: &str = "this is not afkd {\n";
+    let service = "import \"afkd\"; import \"service:manual\"\n\nhello :: service(manual) {\n  \
+                   on_run proc(run: afkd.Run) {\n    $ echo 夜 — #{run.id}\n  }\n}\n";
+    let opts = LoadOptions {
+        installed: &[],
+        by_hand: false,
+    };
+    let packaged = tree(&[
+        ("daemon.afkd", service),
+        ("afkd/jobs.afkd", BROKEN),
+        ("afkd/backup.afkd", BROKEN),
+        ("afkd/.hidden.afkd", BROKEN),
+    ]);
+    let program = load(&packaged.path().join("daemon.afkd"), &opts);
+    assert_eq!(
+        rendered(&program, &program.diagnostics),
+        "afkd/backup.afkd:1:1: error: afkd/ is not read, since \"afkd\" is the runtime's package\n\
+         this is not afkd {\n\
+         ^\n  \
+         hint: rename the directory, and import it by its new name\n"
+    );
+
+    let notes = tree(&[
+        ("daemon.afkd", service),
+        ("afkd/README.md", "# 夜間ジョブ\n"),
+        ("afkd/old/jobs.afkd", BROKEN),
+    ]);
+    let program = load(&notes.path().join("daemon.afkd"), &opts);
+    assert_eq!(rendered(&program, &program.diagnostics), "");
+
+    let script = tree(&[
+        (
+            "s.afkd",
+            "import \"afkd\"\n\nmain :: proc(args: list[string]) {\n  _ = afkd.reload()\n}\n",
+        ),
+        ("afkd/jobs.afkd", BROKEN),
+    ]);
+    let program = load(&script.path().join("s.afkd"), &opts);
+    assert!(program.script);
+    assert_eq!(rendered(&program, &program.diagnostics), "");
 }

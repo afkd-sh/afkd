@@ -2,15 +2,15 @@
 // spec: 3.6
 // A definition's identity is `<package>.<name>`, or plain `<name>` in package main, so
 // `develop`, `a.develop` and `b.develop` are three services, each reached by its own.
-import "core"; import "core:daemon"; import "service:manual"
+import "afkd"; import "service:manual"
 
 import "a"
 import "b"
 
 develop :: service(manual) {
-  on_run proc(run: core.Run) {
-    _ = daemon.start(a.develop)
-    _ = daemon.start(b.develop)
+  on_run proc(run: afkd.Run) {
+    _ = afkd.start(a.develop)
+    _ = afkd.start(b.develop)
     $ echo "主: develop"
   }
 }

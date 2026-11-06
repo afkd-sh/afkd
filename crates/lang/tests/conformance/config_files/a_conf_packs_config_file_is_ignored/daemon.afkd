@@ -2,4 +2,4 @@
 // spec: 16.4
 // A conf pack reads no config file, so a `plugins/@local/notes.afkd` beside it is
 // ignored, with a warning at the file.
-import "core"
+import "afkd"

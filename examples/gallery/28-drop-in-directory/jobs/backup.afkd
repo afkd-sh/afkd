@@ -1,7 +1,7 @@
 // jobs/backup.afkd - one file of the `jobs` package the 28-drop-in-directory lesson
 // imports. Nothing names this file; it is loaded because it sits in `jobs/`.
 
-import "core"
+import "afkd"
 import "service:daily"
 
 nightly_backup :: service(daily) {
@@ -9,7 +9,7 @@ nightly_backup :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     backup := sh("./scripts/backup.sh", timeout=1h) // past a `$` line's 10m
     if backup.error != nil { fail("backup: #{backup.error.message}") }
   }

@@ -4,7 +4,7 @@
 // parameter that takes its type, or for a `.member` the first whose enum has it, and the
 // hint writes it by name; when none takes it, the error counts the positional parameters
 // and the hint lists the named-only ones, writing no fix.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 reviewer :: claude.agent(model="sonnet")
 fast :: claude.agent("opus") // error: model is named-only // hint: pass it by name: model="opus"
@@ -13,7 +13,7 @@ notify :: proc(message: string, ~via := "slack", ~retries := 2) { }
 ping :: proc(~at := 0) { }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = reviewer("x", "opus") // error: model is named-only // hint: pass it by name: model="opus"
     _ = reviewer("x", 5m) // error: timeout is named-only // hint: pass it by name: timeout=5m
     _ = reviewer("x", .high) // error: effort is named-only // hint: pass it by name: effort=.high

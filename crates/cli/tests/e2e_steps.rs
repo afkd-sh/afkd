@@ -56,14 +56,14 @@ fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 import "foo"
 
 ticker :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f done.marker").error == nil {
       $ touch done.marker
     }
@@ -74,7 +74,7 @@ ticker :: service(interval) {
     write_sibling(
         dir.path(),
         "foo/foo.afkd",
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 jail :: sandbox {
   network    off
@@ -86,7 +86,7 @@ bosse :: service(interval) {
   every     100ms
   keep_runs always
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo before
     with sandbox(jail) {
       $ echo OK > ok.txt
@@ -145,7 +145,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "std:env"; import "service:interval"
+        r#"import "afkd"; import "std:env"; import "service:interval"
 
 locked :: sandbox {
   network   off
@@ -155,7 +155,7 @@ locked :: sandbox {
 worker :: service(interval) {
   every 100ms
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("test ! -f done.marker").error == nil {
       with env.vars({ K: "v" }) {
         with sandbox(locked) {

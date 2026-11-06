@@ -1,0 +1,5 @@
+import "core:daemon" as d // error: "core:daemon" is "afkd" now // hint: write import "afkd" as d
+
+refresh :: proc() {
+  _ = d.reload()
+}

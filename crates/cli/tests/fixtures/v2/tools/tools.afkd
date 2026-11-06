@@ -2,7 +2,7 @@
 // a `with env.vars` overlay and the run's own data, on one interval service. It touches
 // `v2.flag` first and `done.marker` on the next run, so both arms run before it stops.
 
-import "core"
+import "afkd"
 import "service:interval"
 import "std:env"
 
@@ -14,7 +14,7 @@ beat :: service(interval) {
   every     100ms
   keep_runs always
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     say("héllo wörld ✓ 'q' 日本")
     $ echo run: #{run.id}
     $ touch #{run.scratch_dir}/scratch.flag

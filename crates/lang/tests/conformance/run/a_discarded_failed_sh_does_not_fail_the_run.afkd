@@ -2,10 +2,10 @@
 // spec: 7.9
 // `_ =` is a use: the failure is dropped with the value, a multi-value call's values all
 // at once. A bare multi-value call drops them too, with a warning.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = sh("false")
     _ = pair()
     pair() // warning: never used

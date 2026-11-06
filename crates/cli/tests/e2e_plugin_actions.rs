@@ -165,7 +165,7 @@ done
 /// the card it is handed.
 fn config(home: &Path) -> String {
     format!(
-        r#"import "core"; import "std:fs"; import "service:interval"
+        r#"import "afkd"; import "std:fs"; import "service:interval"
 
 import "@test/kanban"
 
@@ -178,7 +178,7 @@ digest :: service(interval) {{
   work_dir "{work}"
   env      {{ KANBAN_PROBE: "{PROBE}" }}
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
     kanban.note("from on_run — #{{run.id}}", labels=["on_run"])
@@ -191,7 +191,7 @@ develop :: service(kanban) {{
   every        100ms
   max_attempts 1
 
-  on_run proc(run: core.Run, card: kanban.Card) {{
+  on_run proc(run: afkd.Run, card: kanban.Card) {{
     kanban.note("from the trigger — #{{card.key}}", labels=["trigger"])
   }}
 }}

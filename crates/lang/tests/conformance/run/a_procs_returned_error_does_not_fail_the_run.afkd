@@ -2,10 +2,10 @@
 // spec: 7.9, 14.2
 // So is a proc that returns a package's error: a non-nil one is dropped on its own line,
 // and read when assigned. `logs/` is missing, so the directory cannot be made.
-import "core"; import "service:manual"; import "std:fs"
+import "afkd"; import "service:manual"; import "std:fs"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     make("logs/今日 ✓") // warning: never used
     $ echo next
     err := make("logs/今日 ✓")

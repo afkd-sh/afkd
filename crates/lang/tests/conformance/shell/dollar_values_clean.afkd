@@ -1,19 +1,19 @@
 // case: check
 // spec: 7.11
 // The `// …` after each command is the shell's text.
-import "core"; import "service:manual"
-ship :: proc(name: string) -> core.Process_Result {
+import "afkd"; import "service:manual"
+ship :: proc(name: string) -> afkd.Process_Result {
   status := $ git status --porcelain
   if status.stdout != "" { fail("dirty tree:\n#{status.stdout}") }
 
   branch := $ git rev-parse --verify HEAD
   branch = $ git rev-parse --abbrev-ref HEAD
   _ = $ docker stop #{name}           // run it, ignore a failure
-  return $ cargo test --workspace     // in a proc returning core.Process_Result
+  return $ cargo test --workspace     // in a proc returning afkd.Process_Result
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := ship("web 日本")
     $ echo #{r.code} #{r.stdout}
   }

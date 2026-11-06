@@ -1,16 +1,16 @@
 // case: fail
 // spec: 5.10
-import "core"; import "std:fs"
+import "afkd"; import "std:fs"
 import "@test/kanban"
 
 keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[string, fs.Error]
-ran :: proc(p: core.Process_Result) { }
+ran :: proc(p: afkd.Process_Result) { }
 typo :: proc(e: fs.Eror) { } // error: unknown type "fs.Eror" // hint: did you mean "fs.Error"?
 odd :: proc(w: kanban.Widget, e: kanban.Error?) { } // error: plugin kanban has no handle type "Widget" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
 
 develop :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     if fs.make_dir("cache ünï").ok { // error: fs.Error? has no field "ok" // hint: a call that can fail returns its error, nil when it worked: copy it into a local, err := fs.make_dir("cache ünï"), then test err == nil, and read err.message once err != nil
       $ echo made
     }

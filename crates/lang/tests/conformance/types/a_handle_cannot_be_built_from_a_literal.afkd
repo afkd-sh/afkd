@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.9
-import "core"
+import "afkd"
 import "@test/kanban"
 
 label :: proc(card: kanban.Card, text: string) {
@@ -18,7 +18,7 @@ relabel :: proc(c: kanban.Card) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     label({ id: "1" }, "from a map") // error: a kanban.Card cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action
     label(("c-2"), "from a string") // error: a kanban.Card cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action
     label([card], "from a list") // error: a kanban.Card cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action

@@ -1,10 +1,10 @@
 // case: run
 // spec: 14.1, 5.4
 // A timed-out `sh` hands back a result: code -1, and an error naming its bound.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := sh("sleep 5", timeout=200ms)
     if r.error != nil {
       $ echo #{r.code} #{r.error.message} #{r.error.code}

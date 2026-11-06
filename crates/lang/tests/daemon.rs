@@ -1,4 +1,4 @@
-//! `daemon.*` is the one std namespace for acting on the running daemon (lang-v2 §14.3,
+//! `afkd.*` is the one std namespace for acting on the running daemon (lang-v2 §14.3,
 //! §14.4). Its load errors, and the old `svc.`, `queue.`, `afkd.` and `slots` spellings
 //! they name it in, are the conformance cases in `tests/conformance/daemon/`; this is what
 //! the calls and a lane's capacity lower to.
@@ -8,7 +8,7 @@ use support::{build_ir, config_dir};
 
 mod support;
 
-/// The case calling every `daemon.*` function from one slot.
+/// The case calling every `afkd.*` function from one slot.
 const EVERY_CALL: &str =
     include_str!("conformance/daemon/every_daemon_call_checks_and_lowers.afkd");
 
@@ -59,19 +59,19 @@ fn every_daemon_call_checks_and_lowers() {
             other => panic!("expected a std call, found {other:?}"),
         })
         .collect();
-    let daemon = Some("daemon");
+    let afkd = Some("afkd");
     assert_eq!(
         called,
         [
-            (daemon, "start"),
-            (daemon, "stop"),
-            (daemon, "restart"),
-            (daemon, "run"),
-            (daemon, "get_capacity"),
-            (daemon, "set_capacity"),
-            (daemon, "reset_capacity"),
-            (daemon, "reload"),
-            (daemon, "quit"),
+            (afkd, "start"),
+            (afkd, "stop"),
+            (afkd, "restart"),
+            (afkd, "run"),
+            (afkd, "get_capacity"),
+            (afkd, "set_capacity"),
+            (afkd, "reset_capacity"),
+            (afkd, "reload"),
+            (afkd, "quit"),
         ]
     );
 }

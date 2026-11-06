@@ -143,7 +143,7 @@ fn a_plugin_imported_with_as_binds_only_its_as_name() {
         MAIN,
         (
             "apps/develop.afkd",
-            "import \"core\"\nimport \"@test/kanban\" as board\n",
+            "import \"afkd\"\nimport \"@test/kanban\" as board\n",
         ),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
@@ -172,14 +172,14 @@ fn two_renamed_plugins_sharing_a_leaf_hint_alike_every_time() {
         MAIN,
         (
             "apps/develop.afkd",
-            r#"import "core"
+            r#"import "afkd"
 import "@test/kanban" as board
 import "@acme/kanban" as acme_board
 
 DONE :: kanban.done_list
 
 review :: service(kanban) {
-  on_run proc(run: core.Run, card: board.Card) {
+  on_run proc(run: afkd.Run, card: board.Card) {
     _ = kanban.move_to(card, "Done — 完了", at=.bottom)
   }
 }

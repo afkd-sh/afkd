@@ -1,6 +1,6 @@
 //! `$` commands (lang-v2 §7.11): the raw rest of the line, `\` continuations, and
 //! interpolation, lexed without any of the language's own comment, separator or brace
-//! rules, as a statement or as the `core.Process_Result` value of a `:=`, `=` or
+//! rules, as a statement or as the `afkd.Process_Result` value of a `:=`, `=` or
 //! `return`.
 
 use afkd_lang::{lex, Keyword, Segment, TokenKind};

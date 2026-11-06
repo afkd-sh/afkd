@@ -387,8 +387,8 @@ fn site(body: &str, rest: &str) -> String {
         out
     });
     format!(
-        "// case: run\nimport \"core\"; import \"service:manual\"\n\nsite :: service(manual) {{\n  \
-         on_run proc(run: core.Run) {{\n{body}  }}\n}}\n{rest}"
+        "// case: run\nimport \"afkd\"; import \"service:manual\"\n\nsite :: service(manual) {{\n  \
+         on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n{rest}"
     )
 }
 
@@ -433,7 +433,7 @@ fn a_run_case_that_cannot_run_is_reported() {
     assert_eq!(
         failures(&site(
             "$ true",
-            "\nother :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n"
+            "\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n"
         )),
         [
             "tests/conformance/t/x.afkd:10: a run case declares one service(manual), and this is \
@@ -442,14 +442,14 @@ fn a_run_case_that_cannot_run_is_reported() {
     );
     assert_eq!(
         failures(
-            "// case: run\nimport \"core\"; import \"service:interval\"\n\nsite :: \
-                  service(interval) {\n  every 1h\n  on_run proc(run: core.Run) {\n    $ true\n  \
+            "// case: run\nimport \"afkd\"; import \"service:interval\"\n\nsite :: \
+                  service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ true\n  \
                   }\n}\n"
         ),
         ["tests/conformance/t/x.afkd:4: a run case's service is a service(manual)"]
     );
     assert_eq!(
-        failures("// case: run\nimport \"core\"\n\nX :: 1\n"),
+        failures("// case: run\nimport \"afkd\"\n\nX :: 1\n"),
         [
             "tests/conformance/t/x.afkd:1: a run case declares one service(manual), and this one \
           none"

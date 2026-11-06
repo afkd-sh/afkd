@@ -2,10 +2,10 @@
 // spec: 14.1
 // `sh`'s list form passes each item as one argument, byte for byte: a space, a `$`, a `;`,
 // nothing at all; none of it is the shell's.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     name := "my box"
     r := sh([ "printf", "<%s>\n", "stop", name ])
     _ = sh([ "printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", "" ])

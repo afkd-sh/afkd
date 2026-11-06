@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.10, 9.3
 // A claude agent's cost, what its sends have spent this run, is a float.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 coder :: claude.agent(model="opus")
 
@@ -17,7 +17,7 @@ price :: proc(a: claude.Agent) -> float {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     work(coder, ["plan the 日本語 docs", "build it"])
     _ = coder("go")
     $ echo "#{coder.cost} $#{price(coder)}"

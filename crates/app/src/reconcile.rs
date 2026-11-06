@@ -761,7 +761,7 @@ mod tests {
     /// A `service(interval)` named `name` whose `on_run` runs `cmd`, with `every 1s` and
     /// `settings` (each line ending in a newline).
     fn service(name: &str, settings: &str, cmd: &str) -> String {
-        format!("{name} :: service(interval) {{\n  every 1s\n{settings}  on_run proc(run: core.Run) {{\n    $ {cmd}\n  }}\n}}\n")
+        format!("{name} :: service(interval) {{\n  every 1s\n{settings}  on_run proc(run: afkd.Run) {{\n    $ {cmd}\n  }}\n}}\n")
     }
 
     /// The one-file program holding `services`, with the std imports they use.
@@ -794,7 +794,7 @@ mod tests {
              relay :: proc(a: claude.Agent) {{\n  _ = a(\"relay «this» — 日本\")\n}}\n\n\
              pick :: proc(a: claude.Agent) -> claude.Agent {{\n  return a\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
-             on_run proc(run: core.Run) {{\n    \
+             on_run proc(run: afkd.Run) {{\n    \
              o := claude.session(opened)\n    _ = o(\"hi\")\n    \
              k := claude.session(opened, key=\"board ✓\")\n    _ = k(\"hi\")\n    \
              s := claude.session(sent)\n    _ = s(\"in the session\")\n    \
@@ -828,7 +828,7 @@ mod tests {
         let config = load_src(&format!(
             "{}; import \"agent:claude\"\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
-             on_run proc(run: core.Run) {{\n    \
+             on_run proc(run: afkd.Run) {{\n    \
              model := \"claude-sonnet-5 — 日本\"\n    \
              writer := claude.agent(model=model)\n    \
              plain := claude.agent(model=\"haiku\")\n    \
@@ -863,7 +863,7 @@ mod tests {
              pick :: proc() -> string {{\n  return \"claude-sonnet-5 — 日本\"\n}}\n\n\
              slow :: proc() -> duration {{\n  return 2h\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
-             on_run proc(run: core.Run) {{\n    \
+             on_run proc(run: afkd.Run) {{\n    \
              _ = coder(\"one line\", model=pick(), timeout=slow())\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));

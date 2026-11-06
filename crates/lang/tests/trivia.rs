@@ -140,7 +140,7 @@ jail :: sandbox {
 
 tidy :: proc(
   // the run to tidy
-  run: core.Run,
+  run: afkd.Run,
 ) {
   // start clean
   $ git reset --hard
@@ -172,7 +172,7 @@ blank=1 "jail :: sandbox {"
 leading "network off" <- "// no network for agents" blank=0
 leading "network off" <- "// (they fetch through git)" blank=0
 blank=1 "tidy :: proc("
-leading "run: core.Run" <- "// the run to tidy" blank=0
+leading "run: afkd.Run" <- "// the run to tidy" blank=0
 leading "$ git reset --hard" <- "// start clean" blank=0
 leading "\"clean\"" <- "// é: the flag" blank=0
 leading "\"a\"" <- "// the first" blank=0

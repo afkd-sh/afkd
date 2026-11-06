@@ -5,8 +5,8 @@
 //@ triggers: interval
 //@ agents: slow_worker
 
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:interval"
 
 slow_worker :: claude.agent(timeout=45m, model="opus", effort=.high)
@@ -16,7 +16,7 @@ deadline_job :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     sh("./scripts/long-build.sh", timeout=20m)
     slow_worker("Analyze the build artifacts and write up anything unusual.")
   }

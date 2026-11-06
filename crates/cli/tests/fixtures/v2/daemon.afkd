@@ -3,12 +3,12 @@
 // the dashboard renders top-level, and imports `tools`, whose interval service does the
 // observable work.
 
-import "core"
+import "afkd"
 import "service:manual"
 import "tools"
 
 hello :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo hello from main
   }
 }

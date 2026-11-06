@@ -1397,16 +1397,16 @@ mod tests {
     fn a_definition_carries_the_file_it_was_declared_in() {
         let service_src = |name: &str| {
             format!(
-                "{name} :: service(interval) {{\n  every 1m\n  on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+                "{name} :: service(interval) {{\n  every 1m\n  on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
             )
         };
         let root = format!(
-            "import \"core\"; import \"service:interval\"; import \"agent:claude\"; import \"workers\"\n\n\
+            "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"; import \"workers\"\n\n\
              lead :: claude.agent(model=\"opus\")\n\n{}",
             service_src("watch")
         );
         let package = format!(
-            "import \"core\"; import \"service:interval\"; import \"agent:claude\"\n\n\
+            "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"\n\n\
              helper :: claude.agent(model=\"sonnet\")\n\n{}",
             service_src("batch")
         );

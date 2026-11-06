@@ -5,7 +5,7 @@
 //@ services: 1
 //@ triggers: interval
 
-import "core"
+import "afkd"
 import "service:interval"
 import "std:fs"
 
@@ -14,7 +14,7 @@ retry_until_green :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     for _ in 0..<5 {
       $ ./scripts/attempt.sh
       if fs.is_file("build/marker.done") {

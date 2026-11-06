@@ -35,7 +35,7 @@ const UNIT_SWAP: u64 = 512 << 20;
 fn config(work: &Path) -> String {
     let work = work.display();
     format!(
-        r#"import "core"; import "service:manual"
+        r#"import "afkd"; import "service:manual"
 
 tight :: sandbox {{
   network    off
@@ -48,7 +48,7 @@ tight :: sandbox {{
 hog :: service(manual) {{
   work_dir "{work}"
   sandbox  tight
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     $ echo "膨張 — swelling"; head -c 300M /dev/zero | tail > /dev/null
   }}
 }}
@@ -56,7 +56,7 @@ hog :: service(manual) {{
 calm :: service(manual) {{
   work_dir "{work}"
   sandbox  tight
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     $ sleep 2; echo "穏やか — done"
   }}
 }}
@@ -64,14 +64,14 @@ calm :: service(manual) {{
 held :: service(manual) {{
   work_dir "{work}"
   sandbox  tight
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     $ sleep 30
   }}
 }}
 
 free :: service(manual) {{
   work_dir "{work}"
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     $ sleep 30
   }}
 }}

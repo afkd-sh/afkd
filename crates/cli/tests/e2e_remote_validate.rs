@@ -53,20 +53,20 @@ const CLEAN_ROOT: &str = r"idle :: queue {
 }
 
 noop :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
 ";
 
 /// The fragment, clean: one service the daemon can actually arm.
-const CLEAN_FRAGMENT: &str = r#"import "core"; import "service:interval"
+const CLEAN_FRAGMENT: &str = r#"import "afkd"; import "service:interval"
 
 deploy :: service(interval) {
   every       1h
   description "München — 部署"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -75,13 +75,13 @@ deploy :: service(interval) {
 /// The same fragment, **broken**: a send to an agent nothing declares, in a file that is not
 /// the entry — which is what puts the fragment's own path on the error and the verdict, beside
 /// the entry's own warning.
-const BROKEN_FRAGMENT: &str = r#"import "core"; import "service:interval"
+const BROKEN_FRAGMENT: &str = r#"import "afkd"; import "service:interval"
 
 deploy :: service(interval) {
   every       1h
   description "München — 部署"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     nonexistent_agent_name("x")
   }
 }
@@ -98,7 +98,7 @@ fn free_loopback_port() -> u16 {
 /// [`CLEAN_ROOT`] behind a password-gated TCP `listen` on `port` — the daemon side's entry.
 fn daemon_config(port: u16) -> String {
     format!(
-        "import \"core\"; import \"service:manual\"\n\nimport \"lunchbox\"\n\n\
+        "import \"afkd\"; import \"service:manual\"\n\nimport \"lunchbox\"\n\n\
          daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"{PASSWORD}\"\n}}\n\n\
          {CLEAN_ROOT}"
     )
@@ -363,11 +363,11 @@ fn a_running_daemon_reports_a_short_webhook_secret_once() {
         .find(|&p| p != port)
         .expect("a second free port");
     let config = format!(
-        "import \"core\"; import \"service:webhook\"\n\n\
+        "import \"afkd\"; import \"service:webhook\"\n\n\
          daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"{PASSWORD}\"\n}}\n\n\
          deploy :: service(webhook) {{\n  secret \"部署-short-secret\"\n  \
          listen \"127.0.0.1:{hook_port}\"\n\n  \
-         on_run proc(run: core.Run, request: webhook.Request) {{\n    $ true\n  }}\n}}\n"
+         on_run proc(run: afkd.Run, request: webhook.Request) {{\n    $ true\n  }}\n}}\n"
     );
     let dir = dir_with_config(&config);
     let daemon = spawn_and_wait(dir.path());

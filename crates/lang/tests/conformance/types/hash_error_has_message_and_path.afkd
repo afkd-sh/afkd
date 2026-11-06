@@ -2,10 +2,10 @@
 // spec: 5.4, 14.13
 // A `hash.Error` has an `fs.Error`'s two fields: the `message` and the `path` the call
 // was given.
-import "core"; import "service:manual"; import "std:hash"
+import "afkd"; import "service:manual"; import "std:hash"
 
 fingerprint :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match hash.sha256_file("dist/site — 日本.tar") {
       Ok(digest) => $ echo #{digest}
       Err(err) => {

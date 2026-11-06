@@ -2,7 +2,7 @@
 // spec: 5.11, 9.4
 // An agent a schema slot calls is used by every service that reaches the slot
 // (§9.4): here through a value of its schema's type.
-import "core"; import "service:daily"; import "agent:claude"
+import "afkd"; import "service:daily"; import "agent:claude"
 import "@test/kanban"
 
 groomer :: claude.agent(
@@ -27,7 +27,7 @@ deploy :: proc(t: Target) {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     deploy(staging)
   }
 }

@@ -3,7 +3,7 @@
 // §13.8's tracker service, against the made-up `@test/kanban`: the tracker's own keys
 // and afkd's two, its hooks calling the plugin's actions under its import name, and
 // its handle read for its id, its key and a declared field.
-import "core"
+import "afkd"
 import "@test/kanban"
 
 KANBAN_BOARD   :: "b0ard1d"
@@ -24,12 +24,12 @@ develop :: service(kanban) {
     moved := kanban.move_to(card, "In Progress", at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
   }
-  on_run proc(run: core.Run, card: kanban.Card) { task(run, card) }
-  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_run proc(run: afkd.Run, card: kanban.Card) { task(run, card) }
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     err := kanban.comment(card, "landed in #{outcome.duration} ✓")
     if err != nil { fail("kanban.comment: #{err.message}") }
   }
-  on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     last: kanban.Error? = nil
     if outcome.error != nil {
       last = kanban.comment(card, "失敗: #{outcome.error.message}")
@@ -38,6 +38,6 @@ develop :: service(kanban) {
   }
 }
 
-task :: proc(run: core.Run, card: kanban.Card) {
+task :: proc(run: afkd.Run, card: kanban.Card) {
   $ echo working on #{card.title} #{card.id} #{card.key}
 }

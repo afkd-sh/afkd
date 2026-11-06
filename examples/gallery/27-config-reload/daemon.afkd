@@ -1,8 +1,8 @@
 // 27 — Live config reload: apply a config edit in place, no restart
 //
 // The light, config-only sibling of self-update (gallery 20). When ONLY the config
-// changed (no binary change), a full `daemon.quit()` and restart is overkill: it
-// drains and bounces every service's in-flight run. `daemon.reload()` re-reads the
+// changed (no binary change), a full `afkd.quit()` and restart is overkill: it
+// drains and bounces every service's in-flight run. `afkd.reload()` re-reads the
 // config and reconciles it in place (the same reconcile a SIGHUP or `afkd top`'s
 // `ctrl-r` drives), keeping the process and every other service's runs alive.
 //
@@ -15,8 +15,7 @@
 // and renaming it over the target, which afkd reports as a `modify` of the file, but
 // a fresh write of a file that was not there is a `create`.
 
-import "core"
-import "core:daemon"
+import "afkd"
 import "service:fswatch"
 import "std:env"
 
@@ -34,8 +33,8 @@ config_reload :: service(fswatch) {
   debounce 2s             // collapse a save's write burst into one run
 
   // Config-only reload: re-reads and reconciles in place, no drain-and-bounce.
-  on_run proc(run: core.Run, changes: list[string]) {
-    err := daemon.reload()
-    if err != nil { fail("daemon.reload: #{err.message}") }
+  on_run proc(run: afkd.Run, changes: list[string]) {
+    err := afkd.reload()
+    if err != nil { fail("afkd.reload: #{err.message}") }
   }
 }

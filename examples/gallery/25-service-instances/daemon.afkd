@@ -14,7 +14,7 @@
 // `instances` defaults to 1: no suffix, no variables, a plain single service. So going
 // from 1 to 2 renames it: `shard_worker` becomes `shard_worker.0`.
 //
-// The AUTHORED name addresses the whole family: `daemon.restart(shard_worker)` in
+// The AUTHORED name addresses the whole family: `afkd.restart(shard_worker)` in
 // another service's code, and `afkd restart shard_worker` from the shell, reach all
 // three copies, while `afkd stop shard_worker.1` reaches that copy alone. So a deploy
 // step still says "restart the worker" once and means all of it.
@@ -22,7 +22,7 @@
 // Here three copies each poll a different shard of a work queue, selected by their
 // instance number, on the same interval: three services from one block.
 
-import "core"
+import "afkd"
 import "service:interval"
 
 shard_worker :: service(interval) {
@@ -33,7 +33,7 @@ shard_worker :: service(interval) {
 
   // Each copy processes only its own shard, chosen by AFKD_INSTANCE out of
   // AFKD_INSTANCE_COUNT, so the three run concurrently over disjoint work.
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./scripts/process-shard.sh --shard $AFKD_INSTANCE --of $AFKD_INSTANCE_COUNT
   }
 }
@@ -60,7 +60,7 @@ shard_worker :: service(interval) {
 //     work_dir  "/path/to/repo"
 //     instances auto                    // -> card_worker.0, then .1, .2, … on demand
 //
-//     on_run proc(run: core.Run, item: <the plugin's handle type>) {
+//     on_run proc(run: afkd.Run, item: <the plugin's handle type>) {
 //       $ ./scripts/handle-item.sh --worker $AFKD_INSTANCE
 //     }
 //   }

@@ -3,10 +3,10 @@
 // The schema example of §5.11: `deploy(staging)` runs its `on_done`, and
 // `deploy(production)` leaves it out, so calling it does nothing. A field left out takes
 // its default.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     deploy(staging)
     deploy(production)
     $ echo #{production.retries} #{staging.retries}

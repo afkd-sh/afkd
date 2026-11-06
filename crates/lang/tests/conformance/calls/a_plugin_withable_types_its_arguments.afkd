@@ -3,12 +3,12 @@
 // `@test/locker`'s withable `lock(name: string, ~wait: duration = 30s,
 // ~mode: shared|exclusive = exclusive)` types each argument against its parameter, as
 // an action's call does: `mode` is an enum of its words, written `.shared`.
-import "core"
+import "afkd"
 import "service:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     with locker.lock(3) { // error: expected string, found int // note: parameter name of locker.lock takes a string // hint: write "3"
       $ ./deploy.sh
     }

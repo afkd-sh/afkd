@@ -3,7 +3,7 @@
 // Each of a plugin's worker kinds has its own agent type, `scribe.Agent` for its main kind
 // and `scribe.Deep_Agent` for `deep`, and a kind that declares reply fields its reply type,
 // `scribe.Reply`, which its call's result holds.
-import "core"; import "service:manual"; import "@test/scribe"
+import "afkd"; import "service:manual"; import "@test/scribe"
 
 writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)
@@ -22,7 +22,7 @@ ponder :: proc(a: scribe.Deep_Agent) -> bool {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     notes: scribe.Reply = draft(writer, run.id) ?? fail("no notes")
     _ = ponder(thinker)
     $ echo "#{notes.value} #{notes.score}"

@@ -259,12 +259,12 @@ b :: claude.agent(
     );
 
     let program = ir_of(
-        r#"import "core"; import "service:monthly"
+        r#"import "afkd"; import "service:monthly"
 
 m :: service(monthly) {
   day [ 1, first_mon, last ]
   at  [ "09:00" ]
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -319,13 +319,13 @@ fn code_resolves_words_absence_and_instance_copies() {
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:daemon"; import "std:env"; import "service:manual"
+        r#"import "afkd"; import "std:env"; import "service:manual"
 
 import "@test/kanban"
 
 develop :: service(manual) {
   instances 2
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -340,11 +340,11 @@ groom :: service(kanban) {
     kanban.move_to(card, "In Progress", at=.top)
     kanban.move_to(card, "In Progress", at=.bottom)
   }
-  on_run proc(_: core.Run, card: kanban.Card) {
+  on_run proc(_: afkd.Run, card: kanban.Card) {
     label := env.get("AFKD_LABEL") ?? "ラベル"
     other := env.get("AFKD_OTHER") ?? "d"
     empty := env.get("AFKD_EMPTY") ?? "d"
-    daemon.stop(develop.1)
+    afkd.stop(develop.1)
     $ echo #{label} #{other}
   }
 }
@@ -424,7 +424,7 @@ groom :: service(kanban) {
         body[3].kind,
         StmtKind::Expr(Expr::Call {
             callee: Callee::Std {
-                ns: Some("daemon"),
+                ns: Some("afkd"),
                 name: "stop",
             },
             args: vec![Arg {
@@ -544,12 +544,12 @@ fn a_package_imported_under_as_keeps_its_identity() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"import "core"; import "service:manual"
+            r#"import "afkd"; import "service:manual"
 import "clients/acme" as acme_client
 
 hello :: service(manual) {
   queue acme_client.lane
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     acme_client.deploy("main 日本 — #{acme_client.REGION}")
   }
 }
@@ -557,7 +557,7 @@ hello :: service(manual) {
         ),
         (
             "clients/acme/acme.afkd",
-            r#"import "core"; import "service:manual"
+            r#"import "afkd"; import "service:manual"
 
 REGION :: "東京"
 
@@ -569,7 +569,7 @@ deploy :: proc(target: string) {
 
 beat :: service(manual) {
   queue lane
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     deploy("beat")
   }
 }
@@ -1047,7 +1047,7 @@ write :: proc(row: Row) {{
 fn env_get_folds_in_a_setting_and_stays_a_read_in_code() {
     // A setting and a parameter default are evaluated at load, so `env.get` reads then;
     // in code it is read when the line runs.
-    let src = r#"import "core"; import "std:env"; import "service:manual"
+    let src = r#"import "afkd"; import "std:env"; import "service:manual"
 
 notify :: proc(repo: string, p := env.get("AFKD_U") ?? "x") {
   h := env.get("HOOK_#{repo}")
@@ -1056,7 +1056,7 @@ notify :: proc(repo: string, p := env.get("AFKD_U") ?? "x") {
 
 site :: service(manual) {
   env { GREETING: env.get("AFKD_A") ?? "d", EMPTY: env.get("AFKD_E") ?? "d" }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     notify("ウェブ")
   }
 }
@@ -1093,18 +1093,18 @@ fn a_setting_reads_a_constant_key_with_brackets() {
     // A settings line reads a constant's key with brackets (§4.3), in an interpolation
     // too.
     let program = ir_of(
-        r##"import "core"; import "service:manual"
+        r##"import "afkd"; import "service:manual"
 
 SITES :: { blog: { dir: "/srv/ブログ 📝 — 日本" }, "web-ui": { dir: "/srv/ui" } }
 
 bracketed :: service(manual) {
   work_dir SITES["blog"]["dir"]
-  on_run proc(run: core.Run) { }
+  on_run proc(run: afkd.Run) { }
 }
 
 interpolated :: service(manual) {
   work_dir "#{SITES["blog"]["dir"]}/x"
-  on_run proc(run: core.Run) { }
+  on_run proc(run: afkd.Run) { }
 }
 "##,
         &[],
@@ -1120,7 +1120,7 @@ interpolated :: service(manual) {
 #[test]
 fn slot_parameters_are_locals_and_a_listed_scratch_dir_is_dropped() {
     let program = ir_of(
-        r##"import "core"; import "service:fswatch"
+        r##"import "afkd"; import "service:fswatch"
 
 BASE :: "/srv/ünïcödé"
 
@@ -1133,7 +1133,7 @@ w :: service(fswatch) {
   paths    [ "src" ]
   work_dir "#{BASE}/日本"
   sandbox  jail
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     for c in changes {
       $ echo #{run.id} #{c} → 本番
     }
@@ -1206,7 +1206,7 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"import "core"; import "std:env"; import "service:manual"; import "agent:claude"
+        r#"import "afkd"; import "std:env"; import "service:manual"; import "agent:claude"
 
 big :: queue { capacity 9223372036854775807 + 1 }
 
@@ -1216,7 +1216,7 @@ b :: claude.agent(
 
 site :: service(manual) {
   work_dir env.get("SITE_DIR") ?? fail("SITE_DIR is unset — 日本")
-  on_run proc(run: core.Run) { }
+  on_run proc(run: afkd.Run) { }
 }
 "#,
     );
@@ -1237,7 +1237,7 @@ site :: service(manual) {
 #[test]
 fn a_struct_is_a_value_at_load_and_a_map_in_code() {
     let program = ir_of(
-        r#"import "core"; import "service:manual"
+        r#"import "afkd"; import "service:manual"
 
 Repo :: struct { path: string, branch: string }
 
@@ -1245,7 +1245,7 @@ AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main" }
 
 site :: service(manual) {
   work_dir AFKD_REPO.path
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := Repo{ path: AFKD_REPO.path, branch: "next" }
     $ echo #{r.branch}
   }
@@ -1274,14 +1274,14 @@ site :: service(manual) {
 #[test]
 fn a_destructuring_and_a_discard_lower_with_none_for_each_underscore() {
     let program = ir_of(
-        r#"import "core"; import "service:manual"
+        r#"import "afkd"; import "service:manual"
 
 split :: proc(s: string) -> (string, string) {
   return s, "日本 x"
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     head, _ := split("a b")
     m := { k: "" }
     _, m["k"] = split(head)
@@ -1337,11 +1337,11 @@ site :: service(manual) {
 fn compound_durations_build_in_settings_calls_and_jitter() {
     // Wherever a duration goes, a compound builds to the milliseconds its parts add up to.
     let program = ir_of(
-        r#"import "core"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "agent:claude"
 
 brownout :: service(interval) {
   every 4m30s~7m
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = sh("make", timeout=1m30s)
   }
 }
@@ -1448,12 +1448,12 @@ fn constant_reads_fold_and_optional_reads_do_not() {
     // constant is its value, and every read the checker types `V?` stays a read for the
     // run, `nil` when missing.
     let program = ir_of(
-        r#"import "core"; import "service:manual"
+        r#"import "afkd"; import "service:manual"
 
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     name := "shop"
     s := SITES
     a := SITES["blog"]["dir"]
@@ -1513,10 +1513,10 @@ fn a_parenthesized_package_constant_read_folds() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"import "core"; import "service:manual"; import "apps"
+            r#"import "afkd"; import "service:manual"; import "apps"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := apps.SITES["blog"]["dir"]
     b := (apps.SITES)["blog"]["dir"]
     $ echo #{a} #{b}
@@ -1573,15 +1573,15 @@ daemon.afkd:10:21: error: constant map apps.SITES has no key "shop"
 #[test]
 fn a_dollar_value_lowers_to_a_shell_expression() {
     let program = ir_of(
-        r#"import "core"; import "service:manual"
+        r#"import "afkd"; import "service:manual"
 
-tests :: proc() -> core.Process_Result {
+tests :: proc() -> afkd.Process_Result {
   return $ cargo test \
     --workspace
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     x := "日本 a;b"
     r := $ echo #{x} → 本番 // the shell's
     _ = $ false
@@ -1620,10 +1620,10 @@ fn a_fail_in_an_expression_lowers_to_a_fail_expression() {
     // Inside an expression `fail(…)` is its own form (lang-v2 §7.10); on a line of its
     // own, parenthesized or not, it stays the statement.
     let program = ir_of(
-        r#"import "core"; import "service:manual"
+        r#"import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     m := { "web-ui": "日本 ✓" }
     x := m["web-ui"] ?? fail("missing — 決して")
     (fail())
@@ -1689,7 +1689,7 @@ fn bare_and_bracketed_settings_lists_build_the_same() {
 #[test]
 fn a_lone_value_of_a_list_key_is_a_list_of_one_and_a_list_stays_one() {
     let program = ir_of(
-        r#"import "core"; import "service:fswatch"; import "service:monthly"
+        r#"import "afkd"; import "service:fswatch"; import "service:monthly"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 
@@ -1703,7 +1703,7 @@ docs :: service(fswatch) {
   events modify
   match  "**/*.md"
   sandbox jail
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ make docs
   }
 }
@@ -1711,7 +1711,7 @@ docs :: service(fswatch) {
 mid :: service(monthly) {
   day 15
   at  "02:00"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -1719,7 +1719,7 @@ mid :: service(monthly) {
 end :: service(monthly) {
   day last, 1
   at  "23:30", "06:00"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }

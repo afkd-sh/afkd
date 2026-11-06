@@ -1,3 +1,4 @@
 daemon :: proc() { }
+afkd :: proc() { }
 webhook :: queue
 FSWATCH :: 1

@@ -1,10 +1,10 @@
 // case: run
 // spec: 14.1
 // A detached `sh` worked once it is launched: code 0, and a nil error.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := sh("true", detached=true)
     $ printf '[%s]\n' #{r.error == nil} #{r.code}
   }

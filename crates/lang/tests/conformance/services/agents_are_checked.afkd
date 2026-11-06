@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.1, 9.2, 9
-import "core"; import "service:interval"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:interval"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
 
@@ -44,11 +44,11 @@ ask :: proc() {
   sessioned("summarise the card") // warning: the result[string, claude.Error] that sessioned(…) returns is never used // hint: match it, as in match sessioned(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sessioned(…)
 }
 
-note :: proc(run: core.Run) {
+note :: proc(run: afkd.Run) {
   $ echo "took #{run.id}"
 }
 
-report :: proc(outcome: core.Outcome) {
+report :: proc(outcome: afkd.Outcome) {
   $ echo "ok #{outcome.error == nil} after #{outcome.duration}"
   if outcome.error != nil {
     $ echo "failed: #{outcome.error.message}"
@@ -57,7 +57,7 @@ report :: proc(outcome: core.Outcome) {
 
 ticker :: service(interval) {
   every 1s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     ask()
     $ echo #{run.id} #{CARD}
     $ echo #{run.scratch_dir}
@@ -72,11 +72,11 @@ cards :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     $ echo claimed #{card.key}
   }
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     note(run)
     ask()
   }
-  on_done proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     report(outcome)
     $ echo "done in #{outcome.duration}"
   }

@@ -11,8 +11,8 @@
 // the month's first business day). `at` mirrors `daily`; `timezone` defaults to the
 // system zone.
 
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:monthly"
 
 // The agent the services below call. Minimal, so this file validates on its own.
@@ -26,7 +26,7 @@ monthly_report :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match reporter("Summarize last month's activity into a report.") {
       Ok(_) => { }
       Err(e) => fail("reporter: #{e.message}")
@@ -42,7 +42,7 @@ month_end_reconcile :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match reporter("Reconcile the month's ledger and flag anything unbalanced.") {
       Ok(_) => { }
       Err(e) => fail("reporter: #{e.message}")
@@ -60,7 +60,7 @@ business_day_kickoff :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match reporter("Draft the month's plan from last month's open items.") {
       Ok(_) => { }
       Err(e) => fail("reporter: #{e.message}")

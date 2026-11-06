@@ -13,8 +13,8 @@
 // but not its permissions. A stricter set of permissions for one job is a second agent
 // with those settings, so each agent's permissions read in one place.
 
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:interval"
 import "std:fs"
 
@@ -41,7 +41,7 @@ implement_and_review :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match coder("Implement the next item in TODO.md. Keep changes minimal and tested.") {
       Ok(_) => { }
       Err(e) => fail("coder: #{e.message}")

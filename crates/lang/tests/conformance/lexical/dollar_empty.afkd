@@ -1,9 +1,9 @@
 // case: fail
 // spec: 7.11
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 s :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // error-next: a `$` line needs a command // hint: write the command after `$`, as in `$ make test`
     $
   }

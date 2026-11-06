@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.10
-import "core"
+import "afkd"
 import "std:json"
 import "service:manual"
 import "agent:claude"
@@ -12,7 +12,7 @@ Row :: struct { id: string, title: string, level: Level, seats: int?, labels: ma
 researcher :: claude.agent()
 
 catalog :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
     if page.error != nil { fail("catalog: #{page.error.message}") }
     rows: list[Row] = [ ]

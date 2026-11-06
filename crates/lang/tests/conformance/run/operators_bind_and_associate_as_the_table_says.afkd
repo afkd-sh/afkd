@@ -2,10 +2,10 @@
 // spec: 6.1
 // One level's operators associate left to right, `+` binds tighter than `??`, and `??`
 // binds tighter than a comparison.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     n: int? = 5
     none: int? = nil
     $ echo #{10 - 3 - 2} #{12 / 3 / 2} #{n ?? 0 + 1} #{none ?? 0 + 1} #{n ?? 0 > 3} #{none ?? 0 > 3}

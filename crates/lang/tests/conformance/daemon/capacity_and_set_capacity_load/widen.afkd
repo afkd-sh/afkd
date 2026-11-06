@@ -1,4 +1,4 @@
-import "core:daemon" as d
+import "afkd" as d
 
 widen :: proc() {
   _ = d.set_capacity(heavy, 2)

@@ -2,7 +2,7 @@
 // spec: 13.3
 // An hourly service at two minutes past each hour, within a half-open window, on two
 // days of the week.
-import "core"; import "service:hourly"
+import "afkd"; import "service:hourly"
 
 sync :: service(hourly) {
   at       ":15", ":45"
@@ -11,7 +11,7 @@ sync :: service(hourly) {
   timezone "Europe/Oslo"
   catch_up false
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "同期 ✓"
   }
 }

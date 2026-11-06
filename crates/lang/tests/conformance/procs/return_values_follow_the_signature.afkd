@@ -1,6 +1,6 @@
 // case: fail
 // spec: 8
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 notify :: proc(msg: string) {
   $ echo #{msg}
@@ -19,7 +19,7 @@ label :: proc(urgent: bool) -> string {
 }
 
 nightly :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     return 1 // error: a slot returns no value // hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
   }
 }

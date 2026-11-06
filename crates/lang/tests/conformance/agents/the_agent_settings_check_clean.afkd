@@ -2,7 +2,7 @@
 // spec: 9, 9.1, 9.6
 // §9's builder and reviewer, each kind imported, with every claude setting of §9.1's
 // table and a skill an installed plugin provides, resolved through its install name.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 builder :: claude.agent(
   timeout=4h,
@@ -24,7 +24,7 @@ reviewer :: codex.agent(
 )
 
 develop :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match builder("implement task.md — 日本 ✓") {
       Ok(_) => { }
       Err(e) => fail("builder: #{e.message}")

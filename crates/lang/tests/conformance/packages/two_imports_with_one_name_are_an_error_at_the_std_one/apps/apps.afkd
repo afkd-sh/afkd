@@ -1,9 +1,9 @@
 import "std:git" // error: "git" is both a top-level name of package apps and a name imported in this file // note: the declaration is here (apps/apps.afkd:4) // hint: rename the declaration, or import the std package under another name: import "std:git" as std_git
-import "core:daemon"
+import "afkd"
 
 git :: proc() { }
 
 go :: proc() {
-  daemon := 1 // error: "daemon" is already declared // note: the imported std package daemon is here (apps/apps.afkd:2) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-  $ echo #{daemon}
+  afkd := 1 // error: "afkd" is already declared // note: the imported std package afkd is here (apps/apps.afkd:2) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+  $ echo #{afkd}
 }

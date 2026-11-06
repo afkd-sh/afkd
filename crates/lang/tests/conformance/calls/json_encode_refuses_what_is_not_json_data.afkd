@@ -1,9 +1,9 @@
 // case: fail
 // spec: 14.10, 9.3
 // json.encode writes JSON data, as a typed reply is: a duration, a struct with a field that
-// is not data, a proc, an agent, a handle, a core value, a time, a schema instance and an
+// is not data, a proc, an agent, a handle, an afkd value, a time, a schema instance and an
 // optional duration are each refused at the value, and a fail(…) has no value to write.
-import "core"
+import "afkd"
 import "std:json"
 import "std:time"
 import "agent:claude"
@@ -22,9 +22,9 @@ helper :: proc(x: int) -> int {
   x
 }
 
-on_card :: proc(card: kanban.Card, run: core.Run) {
+on_card :: proc(card: kanban.Card, run: afkd.Run) {
   _ = json.encode(card) // error: json.encode writes JSON data, not a kanban.Card
-  _ = json.encode(run) // error: json.encode writes JSON data, not a core.Run
+  _ = json.encode(run) // error: json.encode writes JSON data, not an afkd.Run
 }
 
 main :: proc(args: list[string]) {

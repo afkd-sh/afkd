@@ -14,8 +14,8 @@
 // a constant may be used above the line that declares it. They are evaluated once,
 // when the config loads; `env.get("NAME")` reads the daemon's environment there.
 
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:interval"
 
 ROOT  :: "/home/user/Projects/acme"
@@ -39,7 +39,7 @@ docs_audit :: service(interval) {
   work_dir "#{ROOT}/docs" // the same ROOT, interpolated with a suffix
   sandbox  repo_only
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match reviewer("Scan the docs for anything stale and list the fixes.") {
       Ok(_) => { }
       Err(e) => fail("reviewer: #{e.message}")

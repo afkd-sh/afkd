@@ -2187,15 +2187,15 @@ mod tests {
         let imports = testconfig::kind_imports(kind);
         format!(
             "{imports}\n\n{name} :: service({kind}) {{\n  {settings}\n  \
-             work_dir \"/repo\"\n  on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+             work_dir \"/repo\"\n  on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
         )
     }
 
     /// The config of one `s :: service(interval)` whose `work_dir` is `work_dir`.
     fn interval_at(work_dir: &str) -> Config {
         load_src(&format!(
-            "import \"core\"; import \"service:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
-             on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+            "import \"afkd\"; import \"service:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
+             on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
         ))
     }
 
@@ -2207,14 +2207,14 @@ mod tests {
         // config path (the vendor crate left it empty) so it renders a usable location.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "service:interval"; import "agent:claude"
+            r#"import "afkd"; import "service:interval"; import "agent:claude"
 
             bot :: claude.agent(model="opus-4-8")
 
             s :: service(interval) {
               every    1s
               work_dir "/repo"
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 bot("x")
               }
             }
@@ -2255,7 +2255,7 @@ mod tests {
         let (dir, path) = write_tree(&[
             (
                 "daemon.afkd",
-                r#"import "core"; import "service:interval"; import "agents"
+                r#"import "afkd"; import "service:interval"; import "agents"
 
 // The service below sends to the package's agent; nothing on this file's line 6 sets a
 // model, so a row reading `daemon.afkd:6` would point at this comment.
@@ -2264,7 +2264,7 @@ mod tests {
 s :: service(interval) {
   every    1s
   work_dir "/repo"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     agents.bot("x")
   }
 }
@@ -2330,11 +2330,11 @@ bot :: claude.agent(
         //     parents — the isolation that keeps an identical run id from colliding;
         //   - a package's service lands on the literal `pkg.name` segment.
         let manual = load_src(
-            "import \"core\"; import \"service:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
-             on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
+             on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         let central = load_src(
-            r#"import "core"; import "service:manual"
+            r#"import "afkd"; import "service:manual"
 
             daemon {
               runs_dir "/central"
@@ -2342,14 +2342,14 @@ bot :: claude.agent(
 
             alpha :: service(manual) {
               work_dir "/srv/shared"
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 $ true
               }
             }
 
             beta :: service(manual) {
               work_dir "/srv/shared"
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 $ true
               }
             }
@@ -2409,8 +2409,8 @@ bot :: claude.agent(
                 ("daemon.afkd", format!("\n\nimport \"selfdev\"\n{daemon}")),
                 (
                     "selfdev/selfdev.afkd",
-                    "import \"core\"; import \"service:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
-                     on_run proc(run: core.Run) {\n    $ true\n  }\n}\n".to_owned(),
+                    "import \"afkd\"; import \"service:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
+                     on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n".to_owned(),
                 ),
             ])
         };
@@ -2476,17 +2476,17 @@ bot :: claude.agent(
             ("daemon.afkd", "\n\nimport \"selfdev\"\n"),
             (
                 "selfdev/selfdev.afkd",
-                r#"import "core"; import "service:manual"
+                r#"import "afkd"; import "service:manual"
 
                 develop :: service(manual) {
                   instances 3
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ true
                   }
                 }
 
                 discuss :: service(manual) {
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -2540,8 +2540,8 @@ bot :: claude.agent(
             (
                 "deploy/deploy.afkd",
                 format!(
-                    "import \"core\"; import \"service:interval\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
-                     on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+                    "import \"afkd\"; import \"service:interval\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
+                     on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
                 ),
             ),
         ])
@@ -2555,11 +2555,11 @@ bot :: claude.agent(
         assert_eq!(plan_run(&none), RunPlan::NoService);
 
         let cfg = load_src(
-            r#"import "core"; import "service:interval"; import "service:manual"
+            r#"import "afkd"; import "service:interval"; import "service:manual"
 
             work :: service(manual) {
               work_dir "/repo"
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 $ a
                 $ b
               }
@@ -2567,7 +2567,7 @@ bot :: claude.agent(
 
             tick :: service(interval) {
               every 5s
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 $ true
               }
             }
@@ -2638,8 +2638,8 @@ bot :: claude.agent(
         // a word.
         let pool_warnings = |decl: &str, settings: &str| {
             let config = load_src(&format!(
-                "import \"core\"; import \"service:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
-                 {settings}\n  on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+                "import \"afkd\"; import \"service:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
+                 {settings}\n  on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
             ));
             let (_findings, warnings) = collect_wiring_errors(
                 &ProviderRegistry::builtin(),
@@ -2706,13 +2706,13 @@ bot :: claude.agent(
             ("daemon.afkd", "import \"workers\"\n"),
             (
                 "workers/workers.afkd",
-                r#"import "core"; import "service:interval"
+                r#"import "afkd"; import "service:interval"
 
 // Röntgen's batch pool — an elastic pool behind a timer, which claims nothing.
 bosse :: service(interval) {
   every     1m
   instances auto
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -2750,11 +2750,11 @@ bosse :: service(interval) {
         let (dir, entry) = write_tree(&[
             (
                 "daemon.afkd",
-                r#"import "core"; import "service:interval"; import "agents"
+                r#"import "afkd"; import "service:interval"; import "agents"
 
 s :: service(interval) {
   every 1m
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     agents.coder("x")
   }
 }
@@ -2991,8 +2991,9 @@ coder :: claude.agent(
         // reserved word, each of which the checker's own predicate must agree is one
         // (so the list cannot drift from what `is_reserved_word` refuses), the
         // compiled-in kinds a `service(kind)` / `claude.agent(…)` names, the names the std
-        // imports bind (`core`, `fs`, `daemon`, …), which are not reserved, and the type
-        // words and the import's `as`, which are not reserved either.
+        // imports bind (`afkd`, `fs`, `git`, …), which are not reserved, and the type words,
+        // the import's `as` and the `daemon` that opens the daemon's settings block, which
+        // are not reserved either.
         let reserved = afkd_lang::reserved_words();
         assert!(!reserved.is_empty(), "the language reserves no words");
         let mut authoritative: std::collections::BTreeSet<String> =
@@ -3017,6 +3018,7 @@ coder :: claude.agent(
             authoritative.insert(word.to_owned());
         }
         authoritative.insert(afkd_lang::IMPORT_AS.to_owned());
+        authoritative.insert("daemon".to_owned());
 
         // The Proof direction: a reserved word or kind the grammar does not highlight.
         let missing: Vec<&String> = authoritative.difference(&grammar_words).collect();
@@ -3134,12 +3136,12 @@ coder :: claude.agent(
     fn uses_in_sandbox_reads_every_sandbox_v2_code_names() {
         // A v2 body confines through `with sandbox(…)`, which is code, not an `in_sandbox`
         // step. Each service reaches its sandbox another way: straight in the slot, two
-        // procs down, through a proc's `core.Sandbox` parameter (the sandbox is written
+        // procs down, through a proc's `afkd.Sandbox` parameter (the sandbox is written
         // only at the call site), in an `else`, in `on_stop` alone, and in a `parallel
         // for` branch. Every one applies a sandbox, so every one must read as confined —
         // an under-report runs it unconfined (ADR-0011 §5).
         let cfg = load_src(
-            r#"import "core"; import "service:interval"
+            r#"import "afkd"; import "service:interval"
 
             jail :: sandbox { network off; read_write [ "/tmp" ]; read_only [ "/usr" ] }
             other :: sandbox { network host }
@@ -3152,7 +3154,7 @@ coder :: claude.agent(
             outer :: proc() {
               inner()
             }
-            boxed :: proc(s: core.Sandbox) {
+            boxed :: proc(s: afkd.Sandbox) {
               with sandbox(s) {
                 $ true
               }
@@ -3160,7 +3162,7 @@ coder :: claude.agent(
 
             direct :: service(interval) {
               every 1s
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 $ echo before
                 with sandbox(jail) {
                   $ echo OK > ok.txt
@@ -3169,19 +3171,19 @@ coder :: claude.agent(
             }
             via_proc :: service(interval) {
               every 1s
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 outer()
               }
             }
             via_param :: service(interval) {
               every 1s
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 boxed(other)
               }
             }
             in_else :: service(interval) {
               every 1s
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 if sh("true").error == nil {
                   $ true
                 } else {
@@ -3193,7 +3195,7 @@ coder :: claude.agent(
             }
             in_on_stop :: service(interval) {
               every 1s
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 $ true
               }
               on_stop proc() {
@@ -3204,7 +3206,7 @@ coder :: claude.agent(
             }
             in_parallel_for :: service(interval) {
               every 1s
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 parallel for x in [ "a", "b" ] {
                   with sandbox(jail) {
                     $ true
@@ -3214,7 +3216,7 @@ coder :: claude.agent(
             }
             unconfined :: service(interval) {
               every 1s
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 $ echo "no sandbox here"
               }
             }
@@ -3301,23 +3303,23 @@ coder :: claude.agent(
         type Names = &'static [&'static str];
         let sandboxed = |setting: &str, body: &str| {
             format!(
-                "import \"core\"; import \"service:interval\"\n\n\
+                "import \"afkd\"; import \"service:interval\"\n\n\
                  repo_only :: sandbox {{ network off; read_write [ \"/repo\" ] }}\n\n\
                  a :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  {setting}\n  \
-                 on_run proc(run: core.Run) {{\n    {body}\n  }}\n}}\n"
+                 on_run proc(run: afkd.Run) {{\n    {body}\n  }}\n}}\n"
             )
         };
         let agent = |kind: &str, settings: &str| {
             format!(
-                "import \"core\"; import \"service:interval\"; import \"agent:{kind}\"\n\n\
+                "import \"afkd\"; import \"service:interval\"; import \"agent:{kind}\"\n\n\
                  coder :: {kind}.agent({settings})\n\n\
-                 tick :: service(interval) {{\n  every 1s\n  on_run proc(run: core.Run) {{\n    \
+                 tick :: service(interval) {{\n  every 1s\n  on_run proc(run: afkd.Run) {{\n    \
                  coder(\"hi\")\n  }}\n}}\n"
             )
         };
         let two_on_one = format!(
             "{}\nb :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  sandbox repo_only\n  \
-             on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n",
+             on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n",
             sandboxed("sandbox repo_only", "$ true")
         );
         let rows: [(&str, String, Names, Names, Names); 8] = [
@@ -3430,14 +3432,14 @@ coder :: claude.agent(
             .expect("write SKILL.md");
         }
         let src = format!(
-            r#"import "core"; import "service:interval"; import "agent:claude"
+            r#"import "afkd"; import "service:interval"; import "agent:claude"
 
             a :: claude.agent(skills=[ "forge", "other" ])
 
             s :: service(interval) {{
               every    1s
               work_dir "{}"
-              on_run proc(run: core.Run) {{
+              on_run proc(run: afkd.Run) {{
                 a("x")
               }}
             }}
@@ -3465,12 +3467,12 @@ coder :: claude.agent(
     /// `telegram/commenting` of the bundled `telegram`, with the given `work_dir`.
     fn unbundled_skill_src(work_dir: &Path) -> String {
         format!(
-            "import \"core\"; import \"service:interval\"; import \"agent:claude\"\n\n\
+            "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"\n\n\
              bot :: claude.agent(skills=[ \"telegram/commenting\" ])\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
-             \x20 on_run proc(run: core.Run) {{\n\
+             \x20 on_run proc(run: afkd.Run) {{\n\
              \x20   bot(\"x\")\n\
              \x20 }}\n\
              }}\n",
@@ -3591,14 +3593,14 @@ coder :: claude.agent(
         )
         .expect("write SKILL.md");
         let src = format!(
-            r#"import "core"; import "service:interval"; import "agent:claude"
+            r#"import "afkd"; import "service:interval"; import "agent:claude"
 
             a :: claude.agent(skills=[ "broken" ])
 
             s :: service(interval) {{
               every    1s
               work_dir "{}"
-              on_run proc(run: core.Run) {{
+              on_run proc(run: afkd.Run) {{
                 a("x")
               }}
             }}
@@ -4172,7 +4174,7 @@ from . import helper
     fn shared_lane_config(declaration: &str, unqueued: bool) -> [(&'static str, String); 2] {
         let unqueued = if unqueued {
             "unqueued :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
-                 on_run proc(run: core.Run) {\n    $ true\n  }\n}\n"
+                 on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n"
         } else {
             ""
         };
@@ -4180,7 +4182,7 @@ from . import helper
             (
                 "daemon.afkd",
                 format!(
-                    r#"import "core"; import "service:interval"
+                    r#"import "afkd"; import "service:interval"
 
                     import "ops"
 
@@ -4189,7 +4191,7 @@ from . import helper
                       work_dir "/repo"
                       queue    ops.heavy
                       priority low
-                      on_run proc(run: core.Run) {{
+                      on_run proc(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -4198,7 +4200,7 @@ from . import helper
                       every    1s
                       work_dir "/repo"
                       queue    ops.heavy
-                      on_run proc(run: core.Run) {{
+                      on_run proc(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -4208,7 +4210,7 @@ from . import helper
             (
                 "ops/ops.afkd",
                 format!(
-                    r#"import "core"; import "service:interval"
+                    r#"import "afkd"; import "service:interval"
 
                     {declaration}
 
@@ -4217,7 +4219,7 @@ from . import helper
                       work_dir "/repo"
                       queue    heavy
                       priority high
-                      on_run proc(run: core.Run) {{
+                      on_run proc(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -4452,7 +4454,7 @@ from . import helper
         // is untouched. An unconfined reload on a confiner chokepoint is honourable (the empty
         // policy composes to identity), and a sandboxed one builds exactly when a backend is
         // available on this host, since selection probes it.
-        let sandboxed = r#"import "core"; import "service:interval"
+        let sandboxed = r#"import "afkd"; import "service:interval"
 
             repo_only :: sandbox { network off; read_write [ "/repo" ] }
 
@@ -4460,7 +4462,7 @@ from . import helper
               every    1s
               work_dir "/repo"
               sandbox  repo_only
-              on_run proc(run: core.Run) {
+              on_run proc(run: afkd.Run) {
                 $ true
               }
             }
@@ -4701,7 +4703,7 @@ role = "worker"
             "{}; import \"agent:claude\"\n\n\
              groomer :: claude.agent(session=.per_claim)\n\n\
              nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
-             on_run proc(run: core.Run) {{\n    \
+             on_run proc(run: afkd.Run) {{\n    \
              chat := claude.session(groomer)\n    \
              _ = chat(\"groom the board — 日本\")\n    \
              keyed := claude.session((groomer), key=\"nightly «board»\")\n    \

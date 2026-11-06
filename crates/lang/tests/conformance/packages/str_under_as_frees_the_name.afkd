@@ -2,7 +2,7 @@
 // spec: 3.4, 14.19
 // Under `import "std:str" as text`, the name `str` is free again: a local, a parameter and
 // a struct's field all read as written.
-import "core"; import "service:manual"; import "std:str" as text
+import "afkd"; import "service:manual"; import "std:str" as text
 
 Label :: struct {
   str: string,
@@ -14,7 +14,7 @@ shout :: proc(str: string) {
 }
 
 tidy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     str := text.trim("  rapport — 日本 ✓ ")
     label := Label { str: str, width: len(str) }
     shout(label.str)

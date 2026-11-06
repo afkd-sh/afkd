@@ -73,7 +73,7 @@ pub enum ScriptEnd {
 /// Runs the script `config`, loaded from `path`, once with `args`, in the process's current
 /// directory. An interrupt stops it as a service stop does: the running step's groups are
 /// signalled and its `with` scopes tear down. `print_warning` prints the daemon's warnings a
-/// `daemon.reload()` brings back.
+/// `afkd.reload()` brings back.
 ///
 /// # Errors
 ///
@@ -275,12 +275,12 @@ const STDIN_STOP_POLL: Duration = Duration::from_millis(50);
 /// branches asking at once never interleave their bytes.
 static STDIN: Mutex<()> = Mutex::new(());
 
-/// How long a daemon has to announce the drain a script's `daemon.quit()` asked for: the
+/// How long a daemon has to announce the drain a script's `afkd.quit()` asked for: the
 /// request is raised at once, so this bounds only its liveness.
 const QUIT_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// The observer of a script's run: there is no daemon in the process, so its
-/// `daemon.reload()` and `daemon.quit()` ask the local one over its control socket, through
+/// `afkd.reload()` and `afkd.quit()` ask the local one over its control socket, through
 /// the clients the CLI's own verbs use.
 struct ScriptReporter {
     /// Prints the daemon's warnings a reload brings back.

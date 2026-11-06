@@ -1,15 +1,15 @@
 // case: fail
 // spec: 3.4, 3.5
-// Two `fs` reads, two schedule kinds, each its own package, and two `core` types: one
+// Two `fs` reads, two schedule kinds, each its own package, and two `afkd` types: one
 // error per package, each at its first use, in the order the file uses them.
-check :: proc(run: core.Run, path: string) -> bool { // error: core is not imported in this file // hint: add import "core" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+check :: proc(run: afkd.Run, path: string) -> bool { // error: afkd is not imported in this file // hint: add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   fs.exists("#{run.scratch_dir}/#{path}") && fs.is_file(path) // error: fs is not imported in this file // hint: add import "std:fs" at the top of the file // note: a name from a std collection needs its import in each file that uses it
 }
 
 nightly :: service(daily) { // error: service kind daily is not imported in this file // hint: add import "service:daily" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   at [ "02:00" ]
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = check(run, "メモ — notes.md")
   }
 }
@@ -17,7 +17,7 @@ nightly :: service(daily) { // error: service kind daily is not imported in this
 weekly :: service(hourly) { // error: service kind hourly is not imported in this file // hint: add import "service:hourly" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   at [ ":15" ]
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     _ = check(run, "週報.md")
   }
 }

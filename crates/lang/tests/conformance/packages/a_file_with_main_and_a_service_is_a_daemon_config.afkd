@@ -3,20 +3,20 @@
 // A `main` proc beside services: the daemon loads the file as a daemon config, and
 // `main` is a proc nobody calls. Its daemon calls take the declared service, as a
 // service's do.
-import "core"; import "core:daemon"; import "service:manual"
+import "afkd"; import "service:manual"
 
 main :: proc(args: list[string]) {
-  _ = daemon.run(hello)
+  _ = afkd.run(hello)
 }
 
 hello :: service(manual) {
-  on_run proc(run: core.Run) {
-    _ = daemon.stop(other)
+  on_run proc(run: afkd.Run) {
+    _ = afkd.stop(other)
   }
 }
 
 other :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo 日本
   }
 }

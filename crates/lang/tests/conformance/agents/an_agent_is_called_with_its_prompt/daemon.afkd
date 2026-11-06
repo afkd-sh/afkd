@@ -4,7 +4,7 @@
 // worker kind's agent, named by its definition, a local definition or a package's, or
 // held in a parameter, a local, a loop variable or a struct's field. A session is called
 // the same way, and continues its conversation. A typed agent's result keeps its type.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 import "@test/scribe"; import "review"
 
 coder :: claude.agent(model="opus")
@@ -23,7 +23,7 @@ ask :: proc(a: claude.Agent, chat: claude.Session, prompt: string) -> string {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match coder("Plan #{run.id} — 計画") {
       Ok(plan) => $ echo "#{plan}"
       Err(e) => fail("coder: #{e.message}")

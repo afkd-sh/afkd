@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.10
-import "core"
+import "afkd"
 import "std:json"
 import "service:manual"
 
@@ -9,7 +9,7 @@ Level :: enum { low, high }
 Row :: struct { id: string, title: string, level: Level, seats: int?, labels: map[string] }
 
 catalog :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     row := Row{
       id: "6ac7",
       title: "Kia Ceed — 日本 ✓",

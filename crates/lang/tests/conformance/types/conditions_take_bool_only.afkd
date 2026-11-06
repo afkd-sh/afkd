@@ -5,7 +5,7 @@ import "agent:claude"
 critic :: claude.agent(model="opus")
 
 check :: proc(name: string, xs: list[string]) {
-  if sh("cargo test") { return } // error: a condition is a bool, found core.Process_Result // hint: test whether it failed: sh("cargo test").error != nil
+  if sh("cargo test") { return } // error: a condition is a bool, found afkd.Process_Result // hint: test whether it failed: sh("cargo test").error != nil
   reply := critic(`
     Is this diff safe to ship? Answer yes or no.
     `

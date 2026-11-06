@@ -3,4 +3,4 @@
 import "#{name}" // error: an import path is a plain string // hint: an import names a package or plugin; it cannot interpolate
 import "" // error: an import path is empty // hint: name a directory under the config root, as in import "shared"
 X :: 1
-import "core" // error: imports come before any declaration // hint: move it up, before the first declaration
+import "afkd" // error: imports come before any declaration // hint: move it up, before the first declaration

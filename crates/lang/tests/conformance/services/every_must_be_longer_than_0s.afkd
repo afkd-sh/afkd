@@ -3,55 +3,55 @@
 // An interval's gap, and the low end of a jittered one, must be above 0s: a gap of 0s
 // runs the service back to back. A range already refused for its own ends gets that one
 // error alone.
-import "core"; import "service:interval"
+import "afkd"; import "service:interval"
 
 GAP :: 0s
 
 zero :: service(interval) {
   every 0s // error: every must be longer than 0s // hint: write a duration above 0s, such as 30m
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 zero_ms :: service(interval) {
   every 0ms // error: every must be longer than 0s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 from_zero :: service(interval) {
   every 0s~1s // error: every must be longer than 0s // hint: write a duration above 0s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 constant :: service(interval) {
   every GAP // error: every must be longer than 0s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 flat :: service(interval) {
   every 0s~0s // error: a jitter range needs two different durations
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 tight :: service(interval) {
   every 1ms
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 tight_range :: service(interval) {
   every 1ms~5s
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "休み無し ✓"
   }
 }

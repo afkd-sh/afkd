@@ -10,8 +10,8 @@
 // `t` is not limited to `manual` services (it runs any idle service now), but a
 // `manual` service is the only one for which running it by hand is the ONLY way.
 
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:manual"
 
 // The agent the service below calls. Minimal, so this file validates on its own.
@@ -20,7 +20,7 @@ maintainer :: claude.agent(model="sonnet")
 reindex_search :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match maintainer("Rebuild the search index from scratch and report the new document count.") {
       Ok(_) => { }
       Err(e) => fail("maintainer: #{e.message}")

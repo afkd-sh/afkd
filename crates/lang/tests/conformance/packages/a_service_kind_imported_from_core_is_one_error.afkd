@@ -3,7 +3,7 @@
 // A service kind imported from `core` is one error at the whole import, whose hint is
 // the `service` import to write in its place, `as` and all. The import still binds the
 // kind's package, so the services of every kind, and `hook.Request`, report nothing more.
-import "core"
+import "afkd"
 import "core:interval" // error: "core:interval" is not a core package: service kind interval is in the service collection // hint: write import "service:interval"
 import "core:daily" as clock // error: "core:daily" is not a core package: service kind daily is in the service collection // hint: write import "service:daily" as clock
 import "core:hourly" // error: "core:hourly" is not a core package: service kind hourly is in the service collection // hint: write import "service:hourly"
@@ -15,7 +15,7 @@ import "core:webhook" as hook // error: "core:webhook" is not a core package: se
 beat :: service(interval) {
   every 30m
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo alive — 生存確認 ✓
   }
 }
@@ -23,7 +23,7 @@ beat :: service(interval) {
 nightly :: service(clock) {
   at "02:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make nightly
   }
 }
@@ -31,7 +31,7 @@ nightly :: service(clock) {
 chime :: service(hourly) {
   at ":15"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo 鐘 #{run.id}
   }
 }
@@ -40,13 +40,13 @@ report :: service(monthly) {
   day 28
   at  "06:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./report.sh
   }
 }
 
 deploy_by_hand :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -54,7 +54,7 @@ deploy_by_hand :: service(manual) {
 rebuild :: service(fswatch) {
   paths [ "src/" ]
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ make #{changes[0]}
   }
 }
@@ -62,7 +62,7 @@ rebuild :: service(fswatch) {
 doorbell :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run proc(run: core.Run, request: hook.Request) {
+  on_run proc(run: afkd.Run, request: hook.Request) {
     $ echo #{request.method} #{request.path}
   }
 }

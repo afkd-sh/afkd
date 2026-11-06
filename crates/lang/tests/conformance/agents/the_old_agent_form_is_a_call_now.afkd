@@ -4,7 +4,7 @@
 // the call, its settings as named arguments, an enum's word as its member, a list as a list
 // and the reply type in brackets. The agent is still declared, so what uses it reports
 // nothing more.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 import "@test/kanban"
 
@@ -20,7 +20,7 @@ quick :: agent(claude) // error: an agent is made by a call: claude.agent(…) /
 fast :: agent(kanban.fast) { tier large } // error: an agent is made by a call: kanban.fast_agent(…) // hint: write fast :: kanban.fast_agent(tier=.large)
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     critic :: agent(claude) { model "opus" } // error: an agent is made by a call: claude.agent(…) // hint: write critic :: claude.agent(model="opus")
     files: list[Bad_File] = finder("find every invalid file") ?? []
     $ echo "#{len(files)} #{quick("q") ?? ""} #{fast("f") ?? ""} #{critic("c") ?? ""}"

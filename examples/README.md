@@ -46,7 +46,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`02-interval-job`](gallery/02-interval-job/) | `service(interval)` + `every 1h` — run on a fixed interval; afkd as a plain scheduler. |
 | [`03-daily-schedule`](gallery/03-daily-schedule/) | `service(daily)` + `at` / `day` / `timezone` / `catch_up` — wall-clock times on chosen weekdays. |
 | [`04-hourly-window`](gallery/04-hourly-window/) | `service(hourly)` + `at ":MM"` / `between` — minutes past the hour, inside an active window. |
-| [`05-watch-rebuild`](gallery/05-watch-rebuild/) | `service(fswatch)` + `paths` / `events` / `match` / `ignore` / `debounce`, and `on_run proc(run: core.Run, changes: list[string])` — react to filesystem changes. |
+| [`05-watch-rebuild`](gallery/05-watch-rebuild/) | `service(fswatch)` + `paths` / `events` / `match` / `ignore` / `debounce`, and `on_run proc(run: afkd.Run, changes: list[string])` — react to filesystem changes. |
 | [`06-sandbox`](gallery/06-sandbox/) | A reusable `name :: sandbox { … }` policy applied two ways: a `with sandbox(name) { … }` region and the whole-service `sandbox name` setting. |
 | [`07-worktree`](gallery/07-worktree/) | `with git.worktree("<rev>") { for _ in 0..<3 { … if sh("cmd").error == nil { break } } }` — an isolated worktree with a retry loop. |
 | [`08-service-lifecycle`](gallery/08-service-lifecycle/) | `on_start` / `on_run` / `on_stop` — set up once, run each time, tear down defensively. |
@@ -58,14 +58,14 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`15-background-service`](gallery/15-background-service/) | `sh(…, detached=true)` with `time.sleep`, `fs.is_file` and `on_stop` — supervise a long-running child process. |
 | [`16-control-flow`](gallery/16-control-flow/) | `if` / `&&` / `\|\|` / `!` / `else` / `fail(…)` over `sh(…).error` — guard on a short-circuiting condition, end the run explicitly, and fail on a missing value with `?? fail(…)`. |
 | [`19-monthly-report`](gallery/19-monthly-report/) | `service(monthly)` + `day` / `at` / `timezone` — run on given days of the month, including the `last` day. |
-| [`20-self-update`](gallery/20-self-update/) | `daemon.quit()` — pull, re-install, and quit the whole daemon; the process manager relaunches it into the freshly built binary. |
+| [`20-self-update`](gallery/20-self-update/) | `afkd.quit()` — pull, re-install, and quit the whole daemon; the process manager relaunches it into the freshly built binary. |
 | [`21-webhook-doorbell`](gallery/21-webhook-doorbell/) | `service(webhook)` + `secret` / `listen` — run on an authenticated inbound HTTP request (a capability-URL doorbell). |
 | [`22-on-demand`](gallery/22-on-demand/) | `service(manual)` — a service with no schedule that runs only when you run it. |
-| [`23-service-control`](gallery/23-service-control/) | `daemon.stop` / `daemon.start` / `daemon.restart` / `daemon.run` — one service orchestrating others by name; plus `daemon.set_capacity` and `daemon.reset_capacity`, which hold a shared lane down for the length of a swap. |
+| [`23-service-control`](gallery/23-service-control/) | `afkd.stop` / `afkd.start` / `afkd.restart` / `afkd.run` — one service orchestrating others by name; plus `afkd.set_capacity` and `afkd.reset_capacity`, which hold a shared lane down for the length of a swap. |
 | [`24-constants`](gallery/24-constants/) | `NAME :: value` + `#{NAME}` and list `+` — name a value once and use, interpolate or extend it everywhere. |
 | [`25-service-instances`](gallery/25-service-instances/) | `instances N` + `AFKD_INSTANCE` — N independent copies of one service definition; `instances auto` (explained, not loaded — its pool needs a tracker plugin's claim-bearing trigger) grows on demand and retires an idle spare. |
 | [`26-file-guards`](gallery/26-file-guards/) | `fs.exists` / `fs.is_dir` / `fs.make_dir(…, parents=true)` — branch on on-disk state and make directories idempotently. |
-| [`27-config-reload`](gallery/27-config-reload/) | `daemon.reload()` — watch the config and reload it in place; re-read and reconcile without draining and bouncing the process. |
+| [`27-config-reload`](gallery/27-config-reload/) | `afkd.reload()` — watch the config and reload it in place; re-read and reconcile without draining and bouncing the process. |
 | [`28-drop-in-directory`](gallery/28-drop-in-directory/) | `import "jobs"` — a package directory as a drop-in folder: every file in it loads, in no particular order. |
 | [`29-queue-priority`](gallery/29-queue-priority/) | `name :: queue` + a service's `queue name` and `priority high\|normal\|low` — a lane spanning services, and who a freed lane goes to next. |
 

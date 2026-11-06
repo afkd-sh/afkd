@@ -2,7 +2,7 @@
 // spec: 5.11
 // A field with no default that is not a `T?`, and a slot that returns a value, must be
 // written; the hint writes one.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

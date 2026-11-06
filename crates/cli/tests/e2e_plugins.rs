@@ -38,9 +38,9 @@ fn install(home: &Path, name: &str, body: &str) {
 /// line 6, so a test can state the line a fault is stamped with.
 fn trigger_config(body: &str) -> String {
     format!(
-        "import \"core\"\n\nimport \"@local/linear\"\n\n\
+        "import \"afkd\"\n\nimport \"@local/linear\"\n\n\
          cards :: service(linear) {{\n{body}\n\n  \
-         on_run proc(run: core.Run, issue: linear.Issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
+         on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
     )
 }
 
@@ -172,11 +172,11 @@ fn poll_interval_is_unknown_on_a_claiming_kind_and_every_validates() {
 /// action-call cases place one call into. `hook` is the hook's whole body.
 fn hook_config(hook: &str) -> String {
     format!(
-        "import \"core\"; import \"agent:claude\"\n\nimport \"@local/linear\"\n\n\
+        "import \"afkd\"; import \"agent:claude\"\n\nimport \"@local/linear\"\n\n\
          coder :: claude.agent()\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
-         on_run proc(run: core.Run, issue: linear.Issue) {{\n    coder(\"triage #{{issue.key}}\")\n  }}\n\n  \
-         on_done proc(run: core.Run, issue: linear.Issue, outcome: core.Outcome) {{\n    {hook}\n  }}\n}}\n"
+         on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    coder(\"triage #{{issue.key}}\")\n  }}\n\n  \
+         on_done proc(run: afkd.Run, issue: linear.Issue, outcome: afkd.Outcome) {{\n    {hook}\n  }}\n}}\n"
     )
 }
 
@@ -365,7 +365,7 @@ fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
     let agent = "reviewer :: echoer.agent(\n  timeout=5m,\n  model=\"fast\",\n  \
                  max_words=40,\n  strict=true,\n)";
     let config = format!(
-        r#"import "core"; import "service:interval"
+        r#"import "afkd"; import "service:interval"
 
 import "@test/echoer"
 
@@ -375,7 +375,7 @@ cards :: service(interval) {{
   work_dir "{root}"
   every    200ms
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f ran.marker").error == nil {{
       $ touch ran.marker
       r := reviewer(``

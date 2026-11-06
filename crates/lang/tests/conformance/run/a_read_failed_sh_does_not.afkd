@@ -1,10 +1,10 @@
 // case: run
 // spec: 7.9
 // A failed `sh` read through `.error` is used, so the run goes on.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("exit 101").error == nil {
       $ echo yes
     } else {

@@ -2,10 +2,10 @@
 // spec: 5.7
 // The optional types program over a file that is not there: the problem is
 // narrowed, and its reason fails the run.
-import "core"; import "service:manual"; import "std:fs"
+import "afkd"; import "service:manual"; import "std:fs"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     go("gone 日本.txt", "x")
     $ echo after
   }

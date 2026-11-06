@@ -1256,9 +1256,9 @@ fn namespaced_service_writes_and_reads_one_segment() {
         ("daemon.afkd", "import \"lunchbox\"\n"),
         (
             "lunchbox/lunchbox.afkd",
-            "import \"core\"; import \"service:interval\"\n\n\
+            "import \"afkd\"; import \"service:interval\"\n\n\
              deploy_2 :: service(interval) {\n  every 1h\n\n  \
-             on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+             on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         ),
     ]);
     let svc = &config.services[0];

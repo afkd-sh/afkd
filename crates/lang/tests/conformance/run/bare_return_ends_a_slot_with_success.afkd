@@ -1,10 +1,10 @@
 // case: run
 // spec: 7.6, 12.3
 // A bare `return` in a slot ends the run, and the run succeeds.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     done := true
     $ echo one
     if done {

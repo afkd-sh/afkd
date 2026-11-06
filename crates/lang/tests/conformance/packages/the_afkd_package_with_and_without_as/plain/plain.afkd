@@ -1,0 +1,9 @@
+import "ops"
+
+ran :: proc(it: ops.Ran) -> string {
+  r := sh("git -C /srv/リポジトリ status --short")
+  if r.error != nil {
+    return "#{it.label} #{it.run.id}: #{r.error.message} (#{r.code})"
+  }
+  "#{it.label} #{it.run.id} in #{it.run.scratch_dir}: #{r.stdout}"
+}

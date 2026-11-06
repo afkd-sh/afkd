@@ -168,7 +168,7 @@ pub fn run_headless(
     // which releases a stopped orphan's entry and drops its card.
     let orphans = Arc::new(crate::reconcile::OrphanStash::default());
     // A wire reload feeds the same coalescing channel a SIGHUP does, and a wire quit raises
-    // the request a body's `daemon.quit()` does, which drains as a SIGTERM.
+    // the request a body's `afkd.quit()` does, which drains as a SIGTERM.
     let triggers = {
         let (listener, inbox) = (Arc::clone(&listener), Arc::clone(&inbox));
         crate::host::Triggers {
@@ -1473,7 +1473,7 @@ mod tests {
 
     #[test]
     fn reload_requested_after_draining_is_refused_and_not_queued() {
-        // A body's `daemon.reload()` enqueues onto the SAME coalescing reload channel a
+        // A body's `afkd.reload()` enqueues onto the SAME coalescing reload channel a
         // SIGHUP / the wire `reload` feed. Once the daemon crosses its drain edge (ADR-0026,
         // 2026-10-07) it is answered with the refusal instead of queued — the restart reads
         // the config anyway, and the body that asked must not hear "queued". Each reader
@@ -1523,7 +1523,7 @@ mod tests {
 
     #[test]
     fn a_quit_request_after_a_signal_is_not_a_second_interrupt() {
-        // The inbox keeps each interrupt's kind, in arrival order: a `daemon.quit()` landing
+        // The inbox keeps each interrupt's kind, in arrival order: an `afkd.quit()` landing
         // after a SIGTERM is a request — which a draining supervisor ignores — not the
         // second signal that would force the quit.
         let inbox = Arc::new(InterruptInbox::new());
@@ -1565,9 +1565,9 @@ mod tests {
     /// The whole `on_run` signature a `service(<kind>)` writes (lang-v2 §12.6).
     fn on_run_head(kind: &str) -> &'static str {
         match kind {
-            "fswatch" => "on_run proc(run: core.Run, changes: list[string])",
-            "webhook" => "on_run proc(run: core.Run, request: webhook.Request)",
-            _ => "on_run proc(run: core.Run)",
+            "fswatch" => "on_run proc(run: afkd.Run, changes: list[string])",
+            "webhook" => "on_run proc(run: afkd.Run, request: webhook.Request)",
+            _ => "on_run proc(run: afkd.Run)",
         }
     }
 
@@ -2027,14 +2027,14 @@ mod tests {
         vec![
             (
                 "daemon.afkd",
-                r#"import "core"; import "service:interval"
+                r#"import "afkd"; import "service:interval"
 
                 import "lun"
 
                 keeper :: service(interval) {
                   every    1m~3m
                   work_dir "/repo"
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -2045,7 +2045,7 @@ mod tests {
             (
                 "lun/lun.afkd",
                 format!(
-                    r#"import "core"; import "service:interval"; import "service:daily"
+                    r#"import "afkd"; import "service:interval"; import "service:daily"
 
                     import "ops"
 
@@ -2054,7 +2054,7 @@ mod tests {
                       work_dir "/repo"
                       {icon_line}
                       {description_line}
-                      on_run proc(run: core.Run) {{
+                      on_run proc(run: afkd.Run) {{
                         $ mongosh --quiet --eval 'db.serverStatus().uptime'
                       }}
                     }}
@@ -2064,7 +2064,7 @@ mod tests {
                       work_dir "/repo"
                       icon     "🧹"
                       queue    ops.heavy
-                      on_run proc(run: core.Run) {{
+                      on_run proc(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -2142,12 +2142,12 @@ mod tests {
     /// fixture rather than two hand-written ones.
     fn lane_src(declaration: &str) -> String {
         format!(
-            "import \"core\"; import \"service:interval\"\n\n{declaration}\n\n\
+            "import \"afkd\"; import \"service:interval\"\n\n{declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
              \x20 queue    heavy\n\
              \x20 priority high\n\
-             \x20 on_run proc(run: core.Run) {{\n\
+             \x20 on_run proc(run: afkd.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
              }}\n"
@@ -2190,7 +2190,7 @@ mod tests {
         let config = load_tree(&[
             (
                 "daemon.afkd",
-                r#"import "core"; import "service:interval"
+                r#"import "afkd"; import "service:interval"
 
                 import "ops"
 
@@ -2198,7 +2198,7 @@ mod tests {
                   every    1s
                   work_dir "/repo"
                   queue    ops.heavy
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -2206,7 +2206,7 @@ mod tests {
                 unqueued :: service(interval) {
                   every    1s
                   work_dir "/repo"
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -2214,7 +2214,7 @@ mod tests {
             ),
             (
                 "ops/ops.afkd",
-                r#"import "core"; import "service:interval"
+                r#"import "afkd"; import "service:interval"
 
                 heavy :: queue
 
@@ -2222,7 +2222,7 @@ mod tests {
                   every    1s
                   work_dir "/repo"
                   queue    heavy
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -2232,7 +2232,7 @@ mod tests {
                   work_dir "/repo"
                   queue    heavy
                   priority high
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -2385,12 +2385,12 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"lun\"\n".to_owned()),
             (
                 "lun/lun.afkd",
-                r#"import "core"; import "service:interval"
+                r#"import "afkd"; import "service:interval"
 
                 refine :: service(interval) {
                   every    1m~3m
                   work_dir "/repo"
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -2398,7 +2398,7 @@ mod tests {
                 sweep :: service(interval) {
                   every    45s
                   work_dir "/repo"
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -2543,12 +2543,12 @@ mod tests {
             (
                 "infra/infra.afkd",
                 format!(
-                    r#"import "core"; import "service:interval"
+                    r#"import "afkd"; import "service:interval"
 
                     keeper :: service(interval) {{
                       every    1m~3m
                       work_dir "/repo"
-                      on_run proc(run: core.Run) {{
+                      on_run proc(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -2560,7 +2560,7 @@ mod tests {
                       on_start proc() {{
                         $ {init}
                       }}
-                      on_run proc(run: core.Run) {{
+                      on_run proc(run: afkd.Run) {{
                         $ mongosh --quiet --eval 'db.serverStatus().uptime'
                       }}
                     }}
@@ -2683,7 +2683,7 @@ mod tests {
     /// **refuses**, keeping last-good.
     fn confined_lane_src(declaration: &str) -> String {
         format!(
-            "import \"core\"; import \"service:interval\"\n\n\
+            "import \"afkd\"; import \"service:interval\"\n\n\
              jail :: sandbox {{ network off; read_write [ \"/repo\" ] }}\n\n\
              {declaration}\n\n\
              builder :: service(interval) {{\n\
@@ -2691,7 +2691,7 @@ mod tests {
              \x20 queue    heavy\n\
              \x20 priority high\n\
              \x20 sandbox  jail\n\
-             \x20 on_run proc(run: core.Run) {{\n\
+             \x20 on_run proc(run: afkd.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
              }}\n"
@@ -3071,19 +3071,19 @@ mod tests {
     /// are different answers.
     fn pooled_pair(every: &str) -> String {
         format!(
-            r#"import "core"; import "service:interval"
+            r#"import "afkd"; import "service:interval"
 
             bosse :: service(interval) {{
               every     {every}
               instances auto
-              on_run proc(run: core.Run) {{
+              on_run proc(run: afkd.Run) {{
                 $ true
               }}
             }}
 
             zulu :: service(interval) {{
               every 9m
-              on_run proc(run: core.Run) {{
+              on_run proc(run: afkd.Run) {{
                 $ true
               }}
             }}
@@ -3567,7 +3567,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"lun\"\n".to_owned()),
             (
                 "lun/lun.afkd",
-                r#"import "core"; import "service:interval"
+                r#"import "afkd"; import "service:interval"
 
                 refine :: service(interval) {
                   every    1m~3m
@@ -3576,7 +3576,7 @@ mod tests {
                   on_start proc() {
                     $ docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb -p 27017:27017 -d mongo:7 --replSet rs0
                   }
-                  on_run proc(run: core.Run) {
+                  on_run proc(run: afkd.Run) {
                     $ mongosh --quiet --eval 'db.serverStatus().uptime'
                   }
                 }

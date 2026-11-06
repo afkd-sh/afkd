@@ -1,6 +1,6 @@
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
     return "done ✓" // error: a slot returns no value // hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
   }

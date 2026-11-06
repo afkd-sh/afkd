@@ -5,7 +5,7 @@
 // `return` that leaves the proc from inside a value, a `break` that leaves the loop from
 // inside one, a local proc declared in a value's block, and a `with` value given once its
 // scope is torn down, so the file its temporary directory held is gone right after.
-import "core"; import "std:fs"; import "std:path"; import "service:manual"
+import "afkd"; import "std:fs"; import "std:path"; import "service:manual"
 
 lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {
@@ -25,7 +25,7 @@ early :: proc(n: int) -> string {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo #{sign(-3)}, #{sign(0)}, #{sign(12)}
     for name in [ "ops", "ウェブ" ] {
       lane := match lane_of(name) {

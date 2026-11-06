@@ -855,7 +855,7 @@ impl<'a> Writer<'a> {
             slip: program.slip,
             locals: 0,
             out: String::from(
-                "import \"core\"; import \"service:interval\"; import \"service:manual\"; import \"agent:claude\"\n\n",
+                "import \"afkd\"; import \"service:interval\"; import \"service:manual\"; import \"agent:claude\"\n\n",
             ),
         };
         writer.write();
@@ -904,7 +904,7 @@ impl<'a> Writer<'a> {
                     let _ = writeln!(self.out, "svc_{k} :: service(manual) {{");
                 }
             }
-            self.out.push_str("  on_run proc(run: core.Run) {\n");
+            self.out.push_str("  on_run proc(run: afkd.Run) {\n");
             self.block(body, 2);
             self.out.push_str("  }\n}\n\n");
         }
@@ -1234,7 +1234,7 @@ const PIECES: &[&str] = &[
     "UPPER",
     "名前",
     "run",
-    "core",
+    "afkd",
     "0",
     "1",
     "42",
@@ -1272,7 +1272,7 @@ const PIECES: &[&str] = &[
     "#!/usr/bin/env afkd\n",
     "\r\n",
     "\t",
-    "import \"core\"",
+    "import \"afkd\"",
     "\"service:manual\"",
     "\"agent:claude\"",
 ];
@@ -1504,7 +1504,7 @@ fn the_seeds_hold_every_conformance_case_and_every_doc_fence() {
     // A `decl` or `steps` fence is seeded in its frame, its imports first.
     assert!(
         fences.iter().any(|fence| fence.starts_with("import ")
-            && fence.contains("doc :: service(manual) {\n  on_run proc(run: core.Run) {\n")),
+            && fence.contains("doc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n")),
         "no fence is seeded in a steps frame"
     );
 }

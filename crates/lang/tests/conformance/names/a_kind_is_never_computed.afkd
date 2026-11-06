@@ -4,7 +4,7 @@
 // is no kind. Before an agent's call it is a declaration of the package, so the call is a
 // call like any other and declares a constant; in a service's parentheses it is an unknown
 // kind.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 KIND :: "claude"
 TRIGGER :: "manual"
@@ -14,7 +14,7 @@ writer :: KIND.agent( // error: constant "writer" is not UPPER_SNAKE // hint: re
 )
 
 tidy :: service(TRIGGER) { // error: unknown service kind "TRIGGER" // hint: compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "整頓"
   }
 }

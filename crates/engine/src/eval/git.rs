@@ -5,7 +5,7 @@
 //! `--end-of-options`, and a path follows `--`, so a value that starts with `-` never reaches
 //! git as a flag.
 //!
-//! - `git.fetch` hands back its `core.Process_Result`.
+//! - `git.fetch` hands back its `afkd.Process_Result`.
 //! - The reads, `is_merged`, `rev_parse`, `current_branch`, `is_clean` and `changed_files`,
 //!   return a result: `Ok` of their value, or `Err` of a `git.Error`.
 //! - The writes, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, hand

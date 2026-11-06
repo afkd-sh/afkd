@@ -6,13 +6,13 @@
 // reach are read, so `unused/`, `clients/acme/sub/`, a dot file and a `.txt` beside
 // the package files, all of them broken, never affect the load. `main.afkd` is one
 // more file of package main.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 import "clients/acme"
 import "shared"
 
 report :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ printf '%s %s %s\n' #{acme.GREETING} #{shared.REGION} #{FROM_MAIN}
   }
 }

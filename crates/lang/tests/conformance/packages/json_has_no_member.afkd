@@ -2,10 +2,10 @@
 // spec: 3.4, 14.10
 // A misspelt member of `std:json` is the std namespace's no-member error, whose hint
 // lists its members.
-import "core"; import "service:manual"; import "std:json"
+import "afkd"; import "service:manual"; import "std:json"
 
 catalog :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     page := sh("printf '%s' '{\"items\":[{\"id\":\"6ac7…\"}],\"total\":690}'")
     ids := json.strings(page.stdout, "items[].id") ?? [ ]
     total := json.integer(page.stdout, "total") ?? fail() // error: std namespace json has no member "integer" // hint: its members are string, int, float, bool, strings, ints, decode and encode

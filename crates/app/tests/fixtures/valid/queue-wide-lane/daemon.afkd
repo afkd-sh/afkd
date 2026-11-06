@@ -7,7 +7,7 @@
 //@ services: 3
 //@ triggers: fswatch interval manual
 
-import "core"
+import "afkd"
 import "service:fswatch"
 import "service:interval"
 import "service:manual"
@@ -22,7 +22,7 @@ builder :: service(fswatch) {
   work_dir "/home/user/Projects/acme"
   queue    heavy
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ ./scripts/build.sh
   }
 }
@@ -33,7 +33,7 @@ reindexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./scripts/reindex.sh
   }
 }
@@ -43,7 +43,7 @@ hotfix :: service(manual) {
   queue    heavy
   priority high
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./scripts/ship-hotfix.sh
   }
 }

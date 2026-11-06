@@ -4,7 +4,7 @@
 // import, whose hint is the `agent` import to write in its place, `as` and all. The import
 // still binds the kind's package, so the agents of both kinds, a typed one, its session and
 // its call's result report nothing more.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 import "vendor:claude" // error: "vendor:claude" is "agent:claude" now // hint: write import "agent:claude"
 import "vendor:codex" as cx // error: "vendor:codex" is "agent:codex" now // hint: write import "agent:codex" as cx
 
@@ -18,7 +18,7 @@ count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     notes := claude.session(finder, key="files")
     review: result[string, cx.Error] = reviewer("review #{count(finder)} files")
     $ echo "#{len(notes("again") ?? [])} #{review ?? ""}"

@@ -4,10 +4,10 @@
 // the reading interpolates as `date` writes the same second in RFC 3339 in the local zone.
 // A later reading orders after an earlier one, and `time.since` is under a second here and
 // never negative.
-import "core"; import "service:manual"; import "std:time"
+import "afkd"; import "service:manual"; import "std:time"
 
 clock :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     start := time.now()
     unix := time.to_unix(start)
     near := sh("d=$(( $(date +%s) - #{unix} )); [ \"$d\" -ge 0 ] && [ \"$d\" -le 2 ]")

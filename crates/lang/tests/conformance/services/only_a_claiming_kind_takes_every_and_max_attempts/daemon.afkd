@@ -3,7 +3,7 @@
 // A plugin trigger kind that claims work takes `every`, a duration or a jitter range,
 // and `max_attempts`, at least 1, which afkd reads itself. A kind that claims nothing
 // takes neither.
-import "core"
+import "afkd"
 import "@acme/ticker"
 import "@test/kanban"
 
@@ -12,7 +12,7 @@ reviews :: service(kanban.pr) {
   every        1m~3m
   max_attempts 2
 
-  on_run proc(run: core.Run, pr: kanban.Pull_Request) {
+  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
     $ echo #{pr.number}
   }
 }
@@ -24,7 +24,7 @@ cards :: service(kanban) {
   pick_from    "Up for Grabs"
   max_attempts 0 // error: max_attempts must be at least 1, not 0
 
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ echo #{card.key}
   }
 }
@@ -33,7 +33,7 @@ clock :: service(ticker) {
   every        1m // error: unknown setting "every" for service(ticker)
   max_attempts 2 // error: unknown setting "max_attempts" for service(ticker)
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo tick
   }
 }

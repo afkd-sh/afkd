@@ -1,0 +1,22 @@
+// case: fail
+// spec: 3.4, 14.1
+// The runtime's package was imported as core and its calls as core:daemon: each import is
+// an error whose hint writes import "afkd", with the file's as name, and binds afkd under
+// the name its hint writes, so the file's other uses report their own fixes. Both in one
+// file are also one package imported twice.
+import "core" // error: "core" is "afkd" now // hint: write import "afkd"
+import "service:manual"
+
+import "apps"
+import "both"
+import "ops"
+import "tools"
+
+nightly :: service(manual) {
+  on_run proc(run: core.Run) { // error: core.Run is now afkd.Run // hint: write afkd.Run // note: a name from a std collection needs its import in each file that uses it
+    $ echo "夜間 #{apps.label(run)}"
+    ops.refresh()
+    tools.refresh()
+    both.refresh()
+  }
+}

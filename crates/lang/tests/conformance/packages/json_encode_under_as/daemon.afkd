@@ -2,11 +2,11 @@
 // spec: 14.10, 3.4
 // Under `as`, json.encode is called by the file's own name for its package, which leads its
 // error, and a struct of another package is written as any struct is.
-import "core"; import "service:manual"; import "std:json" as j
+import "afkd"; import "service:manual"; import "std:json" as j
 import "shared"
 
 stars :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     repo := shared.Repo { url: "https://git.example.com/日本.git", stars: 690, labels: [ "rust", "✓" ] }
     body := j.encode(repo)
     $ echo #{body}

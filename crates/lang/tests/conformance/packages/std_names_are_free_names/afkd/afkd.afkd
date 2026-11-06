@@ -1,3 +1,0 @@
-note :: proc(text: string) {
-  $ echo #{text}
-}

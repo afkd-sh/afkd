@@ -4,36 +4,36 @@
 // it worked: tested against nil, never interpolated, never compared. The `error` of a local
 // or parameter narrows as the local would; a field path's, a call's and an item's does not.
 // A failed agent call's error is its result's `Err`, of its kind's domain.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
 
 writer :: claude.agent()
 reviewer :: codex.agent()
 
-Ran :: struct { result: core.Process_Result }
+Ran :: struct { result: afkd.Process_Result }
 
-typed :: proc(fast: kanban.Fast_Agent, outcome: core.Outcome) {
+typed :: proc(fast: kanban.Fast_Agent, outcome: afkd.Outcome) {
   r := sh("cargo test — 日本")
   reply: result[string, claude.Error] = writer("summarise ✓")
   codex_reply: result[string, codex.Error] = reviewer("review")
   k: result[string, kanban.Error] = fast("triage")
-  e: core.Process_Error? = r.error
-  o: core.Error? = outcome.error
-  w: claude.Error? = r.error // error: expected claude.Error?, found core.Process_Error? // note: local w is declared here (daemon.afkd:23)
-  _ = r.err // error: core.Process_Result has no field "err" // hint: did you mean "error"?
+  e: afkd.Process_Error? = r.error
+  o: afkd.Error? = outcome.error
+  w: claude.Error? = r.error // error: expected claude.Error?, found afkd.Process_Error? // note: local w is declared here (daemon.afkd:23)
+  _ = r.err // error: afkd.Process_Result has no field "err" // hint: did you mean "error"?
   if e != nil && o != nil && w != nil { fail(e.message) }
   $ echo "#{reply ?? ""} #{codex_reply ?? ""} #{k ?? ""}"
 }
 
 unchecked :: proc() {
   r := sh("make")
-  // error-next: cannot interpolate a core.Process_Error? // hint: r.error is nil when the call worked: check it first, then read a field: if r.error != nil { … #{r.error.message} … }
+  // error-next: cannot interpolate an afkd.Process_Error? // hint: r.error is nil when the call worked: check it first, then read a field: if r.error != nil { … #{r.error.message} … }
   $ echo "#{r.error}"
-  // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
+  // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
   $ echo #{r.error.message}
   s := sh("make lint")
-  if r.error == s.error { return } // error: core.Process_Error? values cannot be compared
+  if r.error == s.error { return } // error: afkd.Process_Error? values cannot be compared
 }
 
 checked :: proc() {
@@ -53,7 +53,7 @@ checked :: proc() {
   if r.error != nil && r.error.code > 1 { fail("exit #{r.error.code}") }
 }
 
-after_a_return :: proc(outcome: core.Outcome) {
+after_a_return :: proc(outcome: afkd.Outcome) {
   r := sh("exit 3")
   if r.error == nil { return }
   $ echo "#{r.error.message} #{r.error.code}"
@@ -64,11 +64,11 @@ after_a_return :: proc(outcome: core.Outcome) {
 after_a_fail :: proc() {
   r := sh("exit 3")
   if r.error != nil { fail(r.error.message) }
-  // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
+  // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
   $ echo #{r.error.message}
 }
 
-through_an_optional :: proc(p: core.Process_Result?) {
+through_an_optional :: proc(p: afkd.Process_Result?) {
   if p != nil {
     if p.error != nil { fail(p.error.message) }
   }
@@ -78,7 +78,7 @@ assigned :: proc() {
   r := sh("exit 3")
   if r.error != nil {
     r = sh("true")
-    // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
+    // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
     $ echo #{r.error.message}
   }
 }
@@ -93,25 +93,25 @@ codex_fields :: proc() {
   }
 }
 
-not_narrowed :: proc(ran: Ran, rs: list[core.Process_Result]) {
+not_narrowed :: proc(ran: Ran, rs: list[afkd.Process_Result]) {
   if ran.result.error != nil {
-    // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: copy it into a local and check that: x := ran.result.error, then if x != nil { … }
+    // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: copy it into a local and check that: x := ran.result.error, then if x != nil { … }
     $ echo #{ran.result.error.message}
   }
   if sh("make").error != nil {
-    // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: copy it into a local and check that: x := sh("make").error, then if x != nil { … }
+    // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: copy it into a local and check that: x := sh("make").error, then if x != nil { … }
     $ echo #{sh("make").error.message}
   }
   if rs[0].error != nil {
-    // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: copy it into a local and check that: x := rs[0].error, then if x != nil { … }
+    // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: copy it into a local and check that: x := rs[0].error, then if x != nil { … }
     $ echo #{rs[0].error.message}
   }
 }
 
-misspelled :: proc(e: core.Proces_Error) { } // error: unknown type "core.Proces_Error" // hint: did you mean "core.Process_Error"?
+misspelled :: proc(e: afkd.Proces_Error) { } // error: unknown type "afkd.Proces_Error" // hint: did you mean "afkd.Process_Error"?
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     unchecked()
     checked()
     after_a_fail()

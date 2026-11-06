@@ -2,7 +2,7 @@
 // spec: 5.6, 7.3
 // Every value is copied, so a collection a call returns is a copy no name holds: it
 // changes only through the name that holds it.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 make :: proc() -> map[string] {
   return { "日本": "✓" }
@@ -13,7 +13,7 @@ items :: proc() -> list[string] {
 }
 
 mutate :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     make()["k"] = "v" // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
     items()[0] = "z" // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
     items() += [ "c" ] // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`

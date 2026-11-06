@@ -3,7 +3,7 @@
 // §10's sandbox, applied to a whole service by its setting, with a `work_dir` under a
 // bound path, and to one block by `with`, beside a plain statement; a `/dev` path is
 // bound read-write as a device.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 REPO :: "/home/user/Projects/webshop"
 
@@ -24,7 +24,7 @@ build :: service(manual) {
   on_start proc() {
     $ echo "準備 ✓"
   }
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ cargo build
     with sandbox(offline) {
       $ cargo test --offline

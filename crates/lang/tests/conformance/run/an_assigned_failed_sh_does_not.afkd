@@ -1,10 +1,10 @@
 // case: run
 // spec: 7.9, 5.4
 // An assigned `sh` is used: its failure is the result's to read.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := sh("exit 1")
     if r.error != nil {
       $ echo #{r.code} #{r.error.message}

@@ -4,7 +4,7 @@
 // standing in, so an instance that sets it is not also setting an unknown one, and the
 // field after it still reads. A required setting an instance really leaves out is
 // still reported.
-import "core"
+import "afkd"
 
 Target :: schema { host: in t } // error: expected a type, found `in`
 

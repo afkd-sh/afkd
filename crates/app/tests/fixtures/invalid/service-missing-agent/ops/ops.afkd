@@ -1,5 +1,5 @@
+import "afkd"
 import "agent:claude"
-import "core"
 import "service:interval"
 
 reviewer :: claude.agent(model="sonnet")
@@ -9,7 +9,7 @@ acme :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     coder("Review the diff on this branch and fix what you find.")
   }
 }

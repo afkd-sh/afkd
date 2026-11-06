@@ -596,7 +596,7 @@ impl<'a> Checker<'a> {
                     format!("queue \"{name}\" is paused at capacity 0"),
                 )
                 .note("every run on it waits until the lane gets capacity")
-                .hint("give it capacity, or open it at run time with daemon.set_capacity"),
+                .hint("give it capacity, or open it at run time with afkd.set_capacity"),
             );
         }
     }

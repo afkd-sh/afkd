@@ -3,7 +3,7 @@
 // A call to a claude or codex agent, or to a session, returns a result of the agent's reply
 // type and its kind's error: `result[T, claude.Error]` or `result[T, codex.Error]`, read
 // with `match` or `??`. What the agent has spent is read off the agent.
-import "core"; import "std:io"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "std:io"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 Bad_File :: struct { path: string, reason: string }
 
@@ -25,7 +25,7 @@ double :: proc(x: int) -> int {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r: result[list[Bad_File], claude.Error] = finder("find every invalid file — 日本 ✓")
     match r {
       Ok(files) => {

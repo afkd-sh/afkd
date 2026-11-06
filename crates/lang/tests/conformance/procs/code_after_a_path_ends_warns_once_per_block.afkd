@@ -3,7 +3,7 @@
 // §18.3: one warning per block, on its first statement that never runs, with a note
 // at what ended every path. Validation still passes.
 
-import "core"; import "std:git"; import "service:manual"
+import "afkd"; import "std:git"; import "service:manual"
 
 after_return :: proc() -> int {
   return 1
@@ -62,7 +62,7 @@ in_a_loop :: proc(xs: list[string]) {
 }
 
 plain :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if run.id == "" {
       return
       // warning-next: code after return never runs // note: return ends the slot here (daemon.afkd:67)

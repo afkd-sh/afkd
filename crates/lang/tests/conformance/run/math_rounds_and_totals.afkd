@@ -4,10 +4,10 @@
 // the float shows, no negative zero from a rounding, `abs` of its argument's type, `pow`
 // down to `0.0`, and `min`, `max` and `sum` of a list's item type, an empty one summing to
 // the zero of the type it was declared with.
-import "core"; import "service:manual"; import "std:math"
+import "afkd"; import "service:manual"; import "std:math"
 
 ledger :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo round #{math.round(2.5)} #{math.round(-2.5)} #{math.round(2.675, places=2)} #{math.round(1.005, places=2)} #{math.round(9.995, places=2)} #{math.round(1.25, places=5)}
     $ echo floor #{math.floor(2.7)} #{math.floor(-2.7)} ceil #{math.ceil(2.7)} #{math.ceil(-2.7)} #{math.ceil(-0.5)} #{math.round(-0.004, places=2)}
     $ echo abs #{math.abs(-3)} #{math.abs(-2.5)} #{math.abs(-0.0)} #{math.abs(9223372036854775807)}

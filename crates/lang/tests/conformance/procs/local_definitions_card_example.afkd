@@ -1,11 +1,11 @@
 // case: check
 // spec: 4.4
 // The §4.4 example, verbatim, with a service that calls it.
-import "core"
+import "afkd"
 import "service:interval"
 import "agent:claude"
 
-review :: proc(run: core.Run, diff: string) -> bool {
+review :: proc(run: afkd.Run, diff: string) -> bool {
   critic :: claude.agent(model="opus", effort=.high)
   MAX_TRIES :: 3
 
@@ -18,7 +18,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
 
 site :: service(interval) {
   every 30m
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     ok := review(run, "rename ünï — 日本")
     $ echo #{ok}
   }

@@ -4,10 +4,10 @@
 // digest is a result, which a string cannot stand for and `== nil` cannot compare, and `??`
 // reads the digest. A misspelt member is the std namespace's no-member error, near a
 // member or not, and a function is called, not read.
-import "core"; import "service:manual"; import "std:hash"
+import "afkd"; import "service:manual"; import "std:hash"
 
 fingerprint :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := hash.sha256() // error: missing argument text of hash.sha256
     _ = hash.sha256_file() // error: missing argument path of hash.sha256_file
     b := hash.sha256(42) // error: expected string, found int // note: parameter text of hash.sha256 takes a string // hint: write "42"

@@ -3,10 +3,10 @@
 // `for` walks a list's items, with or without their index, a map's keys and values in
 // byte-wise key order (`B` < `a` < `b` < `日本`), and a half-open range `a..<b`, which runs
 // zero times when `b <= a`.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     for v in [ "a", "b" ] {
       $ echo #{v}
     }

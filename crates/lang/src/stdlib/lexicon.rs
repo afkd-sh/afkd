@@ -243,9 +243,10 @@ mod tests {
 
         assert!(
             page.contains(
-                "## `core`\n\n`import \"core\"` binds `core`. Types: `core.Run`, \
-                 `core.Outcome`, `core.Scope`, `core.Service`, `core.Sandbox`, `core.Queue`, \
-                 `core.Process_Result`, `core.Process_Error`, `core.Error`.\n\nNo functions.\n"
+                "## `afkd`\n\n`import \"afkd\"` binds `afkd`. Types: `afkd.Run`, \
+                 `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, \
+                 `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error`, \
+                 `afkd.Daemon_Error`.\n\n| Signature | Does |\n"
             ),
             "{page}"
         );
@@ -273,11 +274,11 @@ mod tests {
         assert_eq!(
             written_as(None, "sh"),
             "sh(cmd, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := \".\", \
-             ~env: map[string] = { }) -> core.Process_Result"
+             ~env: map[string] = { }) -> afkd.Process_Result"
         );
         assert_eq!(
-            written_as(Some("daemon"), "start"),
-            "daemon.start(s: core.Service, ~wait: bool? = nil, ~timeout := 10m) -> daemon.Error?"
+            written_as(Some("afkd"), "start"),
+            "afkd.start(s: afkd.Service, ~wait: bool? = nil, ~timeout := 10m) -> afkd.Daemon_Error?"
         );
         assert_eq!(
             written_as(Some("git"), "is_merged"),
@@ -387,11 +388,11 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("fs"), "temp_dir"),
-            "fs.temp_dir() -> core.Scope"
+            "fs.temp_dir() -> afkd.Scope"
         );
         assert_eq!(
             written_as(Some("fs"), "lock"),
-            "fs.lock(path: string) -> core.Scope"
+            "fs.lock(path: string) -> afkd.Scope"
         );
         assert_eq!(
             written_as(Some("str"), "split"),

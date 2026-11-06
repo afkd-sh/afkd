@@ -1,9 +1,9 @@
 // case: fail
 // spec: 7.11
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 s :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     file := "日本.txt"
     // The inner name is not an identifier; everything else is the shell's text.
     // error-next: invalid identifier `名前` // hint: an identifier is ASCII letters, digits and `_`

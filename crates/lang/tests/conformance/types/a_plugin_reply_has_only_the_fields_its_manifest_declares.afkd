@@ -4,13 +4,13 @@
 // every reply has and the fields its manifest's `[[kind.reply]]` declares, each of its
 // declared type. Any other field is refused at load, an afkd extra like `turns`, `cost` or
 // `duration` too, and a kind that declares none replies with text.
-import "core"; import "service:manual"; import "@test/scribe"
+import "afkd"; import "service:manual"; import "@test/scribe"
 
 writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := writer(`
       Draft the release notes for #{run.id} — リリースノート ✓
         - keep it under 40 words

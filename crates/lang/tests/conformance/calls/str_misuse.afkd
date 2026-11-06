@@ -3,10 +3,10 @@
 // Each call takes its text as strings and `str.join` a list of strings, each item checked as
 // one; a missing argument is named, a misspelt member is the std namespace's no-member error,
 // near a member or not, and a function is called, not read.
-import "core"; import "service:manual"; import "std:str"
+import "afkd"; import "service:manual"; import "std:str"
 
 tidy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := str.split("a,b") // error: missing argument sep of str.split
     b := str.join() // error: missing arguments xs and sep of str.join
     c := str.lines() // error: missing argument s of str.lines

@@ -1,37 +1,37 @@
 // case: check
 // spec: 5.4, 5.10, 9.3
-// A failure's error types, `core.Process_Error`, `core.Error`, `claude.Error` and
+// A failure's error types, `afkd.Process_Error`, `afkd.Error`, `claude.Error` and
 // `codex.Error`, are ordinary types: a parameter's, a return's, a struct field's and a
 // list item's, each `T?` where it may be nil.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 writer :: claude.agent()
 reviewer :: codex.agent()
 
 Failures :: struct {
-  build: core.Process_Error?,
-  run: core.Error?,
+  build: afkd.Process_Error?,
+  run: afkd.Error?,
   review: claude.Error?,
   second: codex.Error?,
 }
 
-why :: proc(e: core.Process_Error) -> string {
+why :: proc(e: afkd.Process_Error) -> string {
   "#{e.message} (exit #{e.code})"
 }
 
-first :: proc(errors: list[core.Process_Error?]) -> core.Process_Error? {
+first :: proc(errors: list[afkd.Process_Error?]) -> afkd.Process_Error? {
   for e in errors {
     if e != nil { return e }
   }
   nil
 }
 
-noted :: proc(outcome: core.Outcome) -> core.Error? {
+noted :: proc(outcome: afkd.Outcome) -> afkd.Error? {
   outcome.error
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     built := sh("cargo build — 日本 ✓")
     tested := $ cargo test
     review: claude.Error? = nil

@@ -2,7 +2,7 @@
 // spec: 5.1, 6.5
 // Any key, an identifier one too, in a proc, a slot, a constant and a setting; a
 // write and an update. Only the int key is an error.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 SITES :: {
   blog:     { dir: "/srv/ブログ 📝" },
@@ -34,7 +34,7 @@ roots :: proc(m: map[string], repo: string) {
 
 site :: service(manual) {
   work_dir SITES["blog"]["dir"]
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     need(SITES["web-ui"]["dir"])
   }
 }

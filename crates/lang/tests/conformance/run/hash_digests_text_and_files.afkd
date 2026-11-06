@@ -3,10 +3,10 @@
 // `hash.sha256` is `printf %s <text> | sha256sum`; `hash.sha256_file` hashes a file's bytes,
 // empty, binary or a million long, by a path relative to the current directory, and a file
 // it cannot read is an `Err` of the reason and the path as given.
-import "core"; import "service:manual"; import "std:hash"
+import "afkd"; import "service:manual"; import "std:hash"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo #{hash.sha256("")}
     $ echo #{hash.sha256("abc")}
     $ echo #{hash.sha256("日本 ✓")}

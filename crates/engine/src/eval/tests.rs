@@ -256,7 +256,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
 /// `daemon.afkd` holding service `site`, whose `on_run` is `body`, then `rest`, with
 /// the std imports they use on its first line.
 fn service(body: &str, rest: &str) -> String {
-    let mut imports = vec!["core", "service:manual"];
+    let mut imports = vec!["afkd", "service:manual"];
     for (path, uses) in [
         ("service:interval", ["service(interval)"].as_slice()),
         ("service:daily", &["service(daily)"]),
@@ -265,7 +265,6 @@ fn service(body: &str, rest: &str) -> String {
         ("std:fs", &["fs."]),
         ("std:git", &["git."]),
         ("std:env", &["env."]),
-        ("core:daemon", &["daemon."]),
         ("std:time", &["time."]),
         ("std:strconv", &["strconv."]),
         ("std:json", &["json."]),
@@ -291,7 +290,7 @@ fn service(body: &str, rest: &str) -> String {
         let _ = writeln!(out, "    {line}");
         out
     });
-    format!("{imports}\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n{rest}")
+    format!("{imports}\n\nsite :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n{rest}")
 }
 
 /// The text of the conformance suite's run case `run/<name>.afkd`, whose output the
@@ -831,7 +830,7 @@ fn proc_values_run_as_their_own_calls_from_every_position() {
 fn what_no_checked_program_reaches_faults_instead_of_panicking() {
     let hooks = kanban(
         "import \"@test/kanban\"",
-        "  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.error == nil}\n  }",
+        "  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.error == nil}\n  }",
     );
     let daemon = format!("{hooks}\ntidy :: proc(dir: string) {{\n  $ echo #{{dir}}\n}}\n");
     let h = Harness::files(&[("daemon.afkd", &daemon)]);
@@ -867,7 +866,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
                 },
                 Vec::new(),
             ),
-            "a core.Scope is only valid directly after with (lang-v2 §15.1)",
+            "an afkd.Scope is only valid directly after with (lang-v2 §15.1)",
         ),
         (
             call(
@@ -2721,7 +2720,7 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
     // lang-v2 §12.6: every run passes its slot `run`, an ordinary value a proc takes.
     let src = service(
         "$ echo #{run.id} #{run.scratch_dir}\nnote(run)",
-        "note :: proc(r: core.Run) {\n  $ note #{r.id} in #{r.scratch_dir}\n}\n",
+        "note :: proc(r: afkd.Run) {\n  $ note #{r.id} in #{r.scratch_dir}\n}\n",
     );
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let dirs = [
@@ -2753,11 +2752,11 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
 fn changes_reach_an_fswatch_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"import "core"; import "service:fswatch"
+        r#"import "afkd"; import "service:fswatch"
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     for c in changes {
       $ echo changed #{c}
     }
@@ -2824,11 +2823,11 @@ fn a_scripts_arguments_reach_its_main() {
 fn the_request_reaches_a_webhook_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"import "core"; import "service:webhook"
+        r#"import "afkd"; import "service:webhook"
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     event := request.headers["x-forge-event"] ?? "none"
     $ echo #{request.method} #{request.path} #{event} #{len(request.headers)}
     $ echo #{request.body}
@@ -2878,10 +2877,10 @@ fn outcome_and_item_reach_the_hooks() {
         r"  on_claim proc(card: kanban.Card) {
     $ echo claimed #{card.id} #{card.key}
   }
-  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     $ echo done #{card.key} #{outcome.error == nil} #{outcome.duration}
   }
-  on_fail proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     if outcome.error != nil {
       $ echo failed #{card.key} after #{outcome.duration}: #{outcome.error.message}
     }
@@ -2925,13 +2924,13 @@ fn outcome_and_item_reach_the_hooks() {
 fn card_slots(line: &str) -> String {
     let slot = |head: &str, name: &str| format!("  {head} {{\n    $ echo {name} {line}\n  }}\n");
     [
-        "import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {\n".to_owned(),
+        "import \"afkd\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {\n".to_owned(),
         slot("on_claim proc(card: kanban.Card)", "claim"),
-        "  on_run proc(run: core.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_owned(),
+        "  on_run proc(run: afkd.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_owned(),
         format!("    $ echo run {line}\n    $ echo ran\n  }}\n"),
-        slot("on_done proc(_: core.Run, card: kanban.Card, _: core.Outcome)", "done"),
-        slot("on_fail proc(_: core.Run, card: kanban.Card, _: core.Outcome)", "fail"),
-        slot("on_park proc(_: core.Run, card: kanban.Card, _: core.Outcome)", "park"),
+        slot("on_done proc(_: afkd.Run, card: kanban.Card, _: afkd.Outcome)", "done"),
+        slot("on_fail proc(_: afkd.Run, card: kanban.Card, _: afkd.Outcome)", "fail"),
+        slot("on_park proc(_: afkd.Run, card: kanban.Card, _: afkd.Outcome)", "park"),
         "}\n".to_owned(),
     ]
     .concat()
@@ -3111,7 +3110,7 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
 
 /// The lang-v2 §4.4 example: `review` declares its agent and its bound locally.
 const REVIEW: &str = r#"
-review :: proc(run: core.Run, diff: string) -> bool {
+review :: proc(run: afkd.Run, diff: string) -> bool {
   critic :: claude.agent(
     model="opus",
     effort=.high,
@@ -3493,8 +3492,8 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
     )
     .replacen("service(manual)", "service(kanban)", 1)
     .replacen(
-        "on_run proc(run: core.Run)",
-        "on_run proc(run: core.Run, card: kanban.Card)",
+        "on_run proc(run: afkd.Run)",
+        "on_run proc(run: afkd.Run, card: kanban.Card)",
         1,
     )
         + "\ncold :: claude.agent(\n  session=.fresh,\n)\n\ngroomer :: claude.agent(\n  session=.per_claim,\n)\n\nkeeper :: codex.agent(\n  session=.shared,\n)\n";
@@ -3561,7 +3560,7 @@ fn run_ctx(run: &str) -> RunContext {
 /// conversation's key and the plain one none, so the agent's setting decides it.
 #[test]
 fn a_session_continues_its_conversation_and_a_plain_send_is_unaffected() {
-    let src = r#"import "core"
+    let src = r#"import "afkd"
 import "agent:claude"
 import "@test/kanban"
 
@@ -3585,7 +3584,7 @@ site :: service(kanban) {
 
     coder("summarise the repo")                      // a call to the agent is unchanged
   }
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -4211,14 +4210,14 @@ fn a_plugin_reply_holds_its_value_and_declared_fields() {
 
 /// The std imports card's example (lang-v2 §3.4), its service named `site` as the harness
 /// runs it.
-const STD_IMPORTS_EXAMPLE: &str = r##"import "core"
+const STD_IMPORTS_EXAMPLE: &str = r##"import "afkd"
 import "std:fs"
 import "service:daily"
 
 site :: service(daily) {
   at [ "02:00" ]
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     notes := fs.read_file("#{run.scratch_dir}/notes.md") ?? ""
     $ echo #{notes}
   }
@@ -5228,7 +5227,7 @@ if e2 != nil && e5 != nil && e9 != nil && e10 != nil && e11 != nil && e13 != nil
 }
 
 /// `web`, another manual service beside `site`.
-const WEB: &str = "web :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n";
+const WEB: &str = "web :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
 /// Runs `h`'s `site` with a control handle, answering the one request it sends with
 /// `outcome` as the supervisor would: the run's signal, and the request's command
@@ -5266,16 +5265,13 @@ fn daemon_start_and_restart_send_their_control_and_wait() {
         ),
     ];
     for (verb, outcome, sent) in rows {
-        let h = Harness::new(
-            &format!("r := daemon.{verb}(web)\n$ echo #{{r == nil}}"),
-            WEB,
-        );
+        let h = Harness::new(&format!("r := afkd.{verb}(web)\n$ echo #{{r == nil}}"), WEB);
         let (signal, command, scope) = answered(&h, outcome);
         assert_eq!(signal, Signal::Proceed, "{verb}");
         assert_eq!(format!("{command:?}"), sent);
         assert_eq!(scope, ControlScope::Family, "{verb}");
         assert_eq!(h.commands.seen(), ["echo 'true'"], "{verb}");
-        let label = format!("daemon.{verb} web");
+        let label = format!("afkd.{verb} web");
         assert_eq!(h.closed(&label).0, NodeStatus::Ok, "{verb}");
         assert_eq!(h.node(&label).2, NodeKind::Lifecycle, "{verb}");
     }
@@ -5287,7 +5283,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
     // is refused by the supervisor's ack: an error the caller sees, its node failed, and
     // an ignored one dropped (§7.9).
     let h = Harness::new(
-        "r := daemon.start(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\ndaemon.start(web)\n$ echo after",
+        "r := afkd.start(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.start(web)\n$ echo after",
         WEB,
     );
     let (ctx, rx) = h.controlled();
@@ -5309,12 +5305,12 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
         h.commands.seen(),
         ["echo 'web' 'the daemon is shutting down'", "echo after"]
     );
-    assert_eq!(h.closed("daemon.start web").0, NodeStatus::Failed);
+    assert_eq!(h.closed("afkd.start web").0, NodeStatus::Failed);
 
     // A quitting daemon queues no reload (the restart reads the config anyway), and its
     // reporter says so to the body that asked.
     let mut h = Harness::new(
-        "r := daemon.reload()\nif r != nil {\n    $ echo #{r.message}\n}",
+        "r := afkd.reload()\nif r != nil {\n    $ echo #{r.message}\n}",
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().refusing_reload(QUIT_REFUSAL));
@@ -5322,14 +5318,14 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
     assert!(h.reporter.saw("reload_requested:site"));
     assert_eq!(
         h.commands.seen(),
-        ["echo 'daemon.reload: the daemon is shutting down'"]
+        ["echo 'afkd.reload: the daemon is shutting down'"]
     );
 }
 
 #[test]
 fn daemon_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
-        "r := daemon.stop(web, wait=true, timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\ndaemon.stop(web, wait=true, timeout=30s)\n$ echo after",
+        "r := afkd.stop(web, wait=true, timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.stop(web, wait=true, timeout=30s)\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
@@ -5348,7 +5344,7 @@ fn daemon_stop_that_times_out_is_a_failed_result() {
     assert_eq!(requests.len(), 2);
     assert!(matches!(&requests[0].command, ServiceControl::Stop(name) if name == "web"));
     assert!(requests[0].ack.is_some());
-    assert_eq!(h.closed("daemon.stop web").0, NodeStatus::Failed);
+    assert_eq!(h.closed("afkd.stop web").0, NodeStatus::Failed);
 }
 
 #[test]
@@ -5356,7 +5352,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
     // `~timeout: duration = 10m` (§14.3): the stop is sent first, and only the waiting
     // on `web`'s drain gives up, failing its node.
     let mut h = Harness::new(
-        "r := daemon.stop(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\n$ echo after",
+        "r := afkd.stop(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
@@ -5371,22 +5367,22 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
     assert_eq!(requests.len(), 1);
     assert!(matches!(&requests[0].command, ServiceControl::Stop(name) if name == "web"));
     assert!(requests[0].ack.is_some());
-    assert_eq!(h.closed("daemon.stop web").0, NodeStatus::Failed);
+    assert_eq!(h.closed("afkd.stop web").0, NodeStatus::Failed);
 
     // A written timeout replaces the default.
-    let h = Harness::new("r := daemon.stop(web, timeout=1h)\n$ echo #{r == nil}", WEB);
+    let h = Harness::new("r := afkd.stop(web, timeout=1h)\n$ echo #{r == nil}", WEB);
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
     assert_eq!(h.clock.inner.waits(), [Duration::from_hours(1)]);
-    assert_eq!(h.closed("daemon.stop web").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.stop web").0, NodeStatus::Ok);
 }
 
 #[test]
 fn calls_that_do_not_wait_never_use_the_default() {
     let mut h = Harness::new(
-        "a := daemon.stop(self)\nb := daemon.run(self)\nc := daemon.restart(web, wait=false)\nd := daemon.run(web, wait=false)\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil}",
+        "a := afkd.stop(self)\nb := afkd.run(self)\nc := afkd.restart(web, wait=false)\nd := afkd.run(web, wait=false)\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil}",
         WEB,
     );
     // A wait would time out at once.
@@ -5418,7 +5414,7 @@ fn calls_that_do_not_wait_never_use_the_default() {
 #[test]
 fn a_nil_wait_takes_the_automatic_choice() {
     // Another service is waited on…
-    let h = Harness::new("r := daemon.stop(web, wait=nil)\n$ echo #{r == nil}", WEB);
+    let h = Harness::new("r := afkd.stop(web, wait=nil)\n$ echo #{r == nil}", WEB);
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
@@ -5428,7 +5424,7 @@ fn a_nil_wait_takes_the_automatic_choice() {
     // deferred.
     let h = Harness::new(
         "halt(self)",
-        "halt :: proc(s: core.Service, wait: bool? = nil) {\n  daemon.stop(s, wait=wait)\n}\n",
+        "halt :: proc(s: afkd.Service, wait: bool? = nil) {\n  afkd.stop(s, wait=wait)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
@@ -5465,7 +5461,7 @@ impl CommandRunner for WatchesControl {
 
 #[test]
 fn daemon_on_self_is_deferred_until_the_slot_ends() {
-    let h = Harness::new("r := daemon.stop(self)\n$ echo after #{r == nil}", "");
+    let h = Harness::new("r := afkd.stop(self)\n$ echo after #{r == nil}", "");
     let (ctx, rx) = h.controlled();
     let commands = WatchesControl {
         rx: Mutex::new(rx),
@@ -5481,11 +5477,11 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
     assert!(matches!(&sent[0].command, ServiceControl::Stop(name) if name == "site"));
     assert!(sent[0].ack.is_none());
     assert_eq!(sent[0].scope, ControlScope::One);
-    assert_eq!(h.closed("daemon.stop site").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.stop site").0, NodeStatus::Ok);
 
     // A copy naming its family base defers too, and reaches every copy; a failed slot
     // still sends what it deferred.
-    let h = Harness::new("daemon.restart(site)\nfail(\"boom\")", "");
+    let h = Harness::new("afkd.restart(site)\nfail(\"boom\")", "");
     let (ctx, rx) = h.controlled();
     assert_eq!(
         h.run_over(&h.commands, &ctx.with_service("site.1")),
@@ -5500,14 +5496,14 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
     // Waiting on it, through a parameter the checker cannot see through, fails.
     let h = Harness::new(
         "bounce(self)",
-        "bounce :: proc(s: core.Service) {\n  daemon.restart(s, wait=true)\n}\n",
+        "bounce :: proc(s: afkd.Service) {\n  afkd.restart(s, wait=true)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(
         h.run_over(&h.commands, &ctx),
         h.fault(
-            "daemon.restart(s",
-            "daemon.restart cannot wait on the running service"
+            "afkd.restart(s",
+            "afkd.restart cannot wait on the running service"
         )
     );
     assert!(rx.try_recv().is_err());
@@ -5516,7 +5512,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
 #[test]
 fn daemon_reload_and_quit_ask_without_a_node() {
     let h = Harness::new(
-        "r := daemon.reload()\nq := daemon.quit()\n$ echo #{r == nil} #{q == nil}",
+        "r := afkd.reload()\nq := afkd.quit()\n$ echo #{r == nil} #{q == nil}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -5532,7 +5528,7 @@ fn daemon_quit_that_reaches_no_daemon_is_a_daemon_error() {
     // A script has no daemon in its process: its reporter says the quit reached none,
     // and the body decides; the run carries on.
     let mut h = Harness::new(
-        "q := daemon.quit()\nif q != nil {\n    $ echo #{q.message}\n}\n$ echo after",
+        "q := afkd.quit()\nif q != nil {\n    $ echo #{q.message}\n}\n$ echo after",
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().refusing_quit("no afkd daemon reachable"));
@@ -5540,7 +5536,7 @@ fn daemon_quit_that_reaches_no_daemon_is_a_daemon_error() {
     assert!(h.reporter.saw("quit_requested:site"));
     assert_eq!(
         h.commands.seen(),
-        ["echo 'daemon.quit: no afkd daemon reachable'", "echo after"]
+        ["echo 'afkd.quit: no afkd daemon reachable'", "echo after"]
     );
 }
 
@@ -5674,7 +5670,7 @@ const HEAVY: &str = "\nheavy :: queue {\n  capacity 3\n}\n";
 #[test]
 fn daemon_set_capacity_sets_a_lanes_capacity() {
     let h = Harness::new(
-        "daemon.set_capacity(heavy, 1)\ndaemon.set_capacity(heavy, 0)\nn := 40\nr := daemon.set_capacity(heavy, n)\nm := -1\nq := daemon.set_capacity(heavy, m)\nif r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message} #{q.message}\n}\ndaemon.set_capacity(heavy, n)\n$ echo after",
+        "afkd.set_capacity(heavy, 1)\nafkd.set_capacity(heavy, 0)\nn := 40\nr := afkd.set_capacity(heavy, n)\nm := -1\nq := afkd.set_capacity(heavy, m)\nif r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message} #{q.message}\n}\nafkd.set_capacity(heavy, n)\n$ echo after",
         HEAVY,
     );
     // The bare one out of range is dropped, and the run goes on (§7.9).
@@ -5705,7 +5701,7 @@ fn daemon_set_capacity_sets_a_lanes_capacity() {
 #[test]
 fn daemon_reset_capacity_restores_the_declared_capacity() {
     let h = Harness::new(
-        "daemon.set_capacity(heavy, 1)\nr := daemon.reset_capacity(heavy)\n$ echo #{r == nil}",
+        "afkd.set_capacity(heavy, 1)\nr := afkd.reset_capacity(heavy)\n$ echo #{r == nil}",
         HEAVY,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -5714,7 +5710,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 
     // An interpreter given no lanes cannot restore one.
     let mut h = Harness::new(
-        "r := daemon.reset_capacity(heavy)\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}\ndaemon.reset_capacity(heavy)\n$ echo after",
+        "r := afkd.reset_capacity(heavy)\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}\nafkd.reset_capacity(heavy)\n$ echo after",
         HEAVY,
     );
     h.queues.clear();
@@ -5728,7 +5724,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 
 #[test]
 fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
-    const READ: &str = "match daemon.get_capacity(heavy) {\n  Ok(n) => $ echo #{n}\n  Err(err) => $ echo [#{err.service}] #{err.message}\n}";
+    const READ: &str = "match afkd.get_capacity(heavy) {\n  Ok(n) => $ echo #{n}\n  Err(err) => $ echo [#{err.service}] #{err.message}\n}";
     // Assert the call is a read: it opens no node and asks the daemon for nothing.
     #[track_caller]
     fn read_only(h: &Harness) {
@@ -6754,7 +6750,7 @@ _ = http.get("https://api.example.com")"#,
 #[test]
 fn a_negative_http_timeout_fails_the_run() {
     // A timeout made at run time that is below zero is a fault in the program, worded as
-    // `daemon.*`'s, and nothing is sent; `0s` is the client's to answer (§14.17).
+    // `afkd.*`'s, and nothing is sent; `0s` is the client's to answer (§14.17).
     for (call, name) in [
         (r"r := http.get(u, timeout=t)", "get"),
         (r#"r := http.post(u, "{}", timeout=t)"#, "post"),
@@ -7297,7 +7293,7 @@ impl PluginActions for RecordingActions {
 /// `daemon.afkd` importing `@test/kanban` as `import` spells it, with service `site` of
 /// its `card` kind holding `hooks` and a trivial `on_run`.
 fn kanban(import: &str, hooks: &str) -> String {
-    format!("import \"core\"\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run proc(run: core.Run, card: kanban.Card) {{\n    $ true\n  }}\n}}\n")
+    format!("import \"afkd\"\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run proc(run: afkd.Run, card: kanban.Card) {{\n    $ true\n  }}\n}}\n")
 }
 
 /// `daemon.afkd` importing `@test/kanban`, with service `site` of its `card` kind whose
@@ -7307,7 +7303,7 @@ fn kanban_run(body: &str, rest: &str) -> String {
         let _ = writeln!(out, "    {line}");
         out
     });
-    format!("import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run proc(run: core.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
+    format!("import \"afkd\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run proc(run: afkd.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
 }
 
 impl Harness {
@@ -7466,7 +7462,7 @@ impl Harness {
 
 /// `daemon.afkd` importing `@test/kanban`, with proc `ping` calling `kanban.note` and
 /// service `digest`, of no plugin's kind, calling it from `on_run` and then `ping()`.
-const DIGEST: &str = r#"import "core"; import "service:manual"
+const DIGEST: &str = r#"import "afkd"; import "service:manual"
 
 import "@test/kanban"
 
@@ -7475,7 +7471,7 @@ ping :: proc() {
 }
 
 digest :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     kanban.note("from on_run — 実行 ✓", labels=["on_run"])
     ping()
   }
@@ -7519,12 +7515,12 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
 fn a_failed_per_call_action_is_an_error_and_unused_is_dropped() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"import "core"; import "service:manual"
+        r#"import "afkd"; import "service:manual"
 
 import "@test/kanban"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     r := kanban.note("read ✓")
     if r != nil {
       $ echo #{r.message}
@@ -7985,7 +7981,7 @@ fn blocks_take_the_lane_by_priority_then_arrival_beside_service_runs() {
 #[test]
 fn a_paused_lane_holds_a_block_until_its_capacity_lets_it_in() {
     // At capacity 0 nobody holds the lane, yet the block waits; a capacity set, the call
-    // `daemon.set_capacity` and `afkd queue` both end in, lets it in, and it then fills the
+    // `afkd.set_capacity` and `afkd queue` both end in, lets it in, and it then fills the
     // place it took like any run.
     let h = lane_run(
         "$ echo before\nwith queue(heavy) {\n  $ echo inside\n}\n$ echo after",

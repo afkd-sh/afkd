@@ -1,10 +1,10 @@
 // case: check
 // spec: 3.4, 3.5, 2.5
 // Package directories, locals and parameters spelled like std packages, agent packages
-// and kinds, in files that do not import those packages: all clean.
-import "core"
-import "service:manual"
+// and kinds, in files that do not import those packages, and `afkd`, in a file that does
+// not import it: all clean.
 import "afkd"
+import "service:manual"
 import "git"
 
 daemon_of :: proc(fs: string, env: map[string], time: int) -> string {
@@ -29,11 +29,10 @@ every_std_name :: proc(os: string, hash: int) -> string {
 }
 
 nightly :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo #{daemon_of("日本", { home: "/home/ünï" }, 3)}
     $ echo #{every_std_name("ünï", 2)}
-    afkd.note("夜")
     git.sync()
-    shown()
+    shown("夜")
   }
 }

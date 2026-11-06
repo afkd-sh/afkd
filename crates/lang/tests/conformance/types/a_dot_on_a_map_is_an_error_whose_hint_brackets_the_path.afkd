@@ -3,7 +3,7 @@
 // A read gives one error per path, over the whole path, whose hint brackets every
 // map key along it; a write gives one per target. A settings line, an interpolation in
 // one and an instance's setting are no different.
-import "core"; import "std:env"; import "service:webhook"
+import "afkd"; import "std:env"; import "service:webhook"
 
 SITES :: {
   blog:     { dir: "/srv/ブログ 📝" },
@@ -71,7 +71,7 @@ hook :: service(webhook) {
     SITE: "#{SITES["web-ui"].dir}", // error: a map key is read with brackets // hint: write SITES["web-ui"]["dir"]
     PORT: "#{WEB.ports.web}", // error: a map key is read with brackets // hint: write WEB.ports["web"]
   }
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     host := request.headers.host ?? "" // error: a map key is read with brackets // hint: write request.headers["host"]
     $ echo #{host}
   }

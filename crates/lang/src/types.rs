@@ -1,5 +1,5 @@
 //! The types the checker gives expressions (lang-v2 §5.1), and how they relate. [`Type`]
-//! is richer than the written type: it also has `core.Scope`, which only `with` takes,
+//! is richer than the written type: it also has `afkd.Scope`, which only `with` takes,
 //! [`Type::Unknown`] for whatever is already reported, which fits everywhere so it only
 //! silences, and [`Type::Never`] for `fail(…)`. Enums, structs and schemas are nominal,
 //! procs structural, collections covariant since values are copied, and a `T` fits a
@@ -41,15 +41,15 @@ pub enum Type {
     /// worker kind's `<leaf>.Agent` or `<leaf>.<Kind>_Agent` (§9.3), and the type of its
     /// reply's value, `string` for one declared without `[T]`.
     Agent(AgentKind, Box<Self>),
-    /// `core.Sandbox`
+    /// `afkd.Sandbox`
     Sandbox,
-    /// `core.Queue`
+    /// `afkd.Queue`
     Queue,
-    /// `core.Service`
+    /// `afkd.Service`
     Service,
-    /// `core.Run`: what a run slot's first parameter holds (§14.7).
+    /// `afkd.Run`: what a run slot's first parameter holds (§14.7).
     Run,
-    /// `core.Outcome`: how a run ended, for a post-run hook (§13.8).
+    /// `afkd.Outcome`: how a run ended, for a post-run hook (§13.8).
     Outcome,
     /// `webhook.Request`: what a webhook's `on_run` receives (§13.6).
     WebhookRequest,
@@ -88,7 +88,7 @@ pub enum Type {
     /// A package's error type (§5.4): what a fallible call other than a process
     /// returns, as an optional that is `nil` when it worked.
     Error(ErrorOf),
-    /// `core.Process_Result`: what `sh` and `git.fetch` return (§5.4).
+    /// `afkd.Process_Result`: what `sh` and `git.fetch` return (§5.4).
     ProcessResult,
     /// What a call of an agent of a plugin's worker kind that declares reply fields gives
     /// when it worked (§9.3): `<leaf>.Reply` or `<leaf>.<Kind>_Reply`, holding the
@@ -98,7 +98,7 @@ pub enum Type {
     /// `codex.Session`, and the type of its replies' values. A handle: copies name one
     /// conversation.
     Session(AgentKind, Box<Self>),
-    /// `core.Scope`: what a withable returns, for `with` only (§15).
+    /// `afkd.Scope`: what a withable returns, for `with` only (§15).
     Scope,
     /// `proc(name: T, …) -> R` (§8.1): what a named proc is as a value.
     Proc(Arc<ProcSig>),
@@ -210,9 +210,9 @@ impl Type {
         matches!(self, Self::Optional(_))
     }
 
-    /// Runtime type `core.<name>`, if it is one.
+    /// Runtime type `afkd.<name>`, if it is one.
     #[must_use]
-    pub fn core(name: &str) -> Option<Self> {
+    pub fn afkd(name: &str) -> Option<Self> {
         Some(match name {
             "Run" => Self::Run,
             "Outcome" => Self::Outcome,
@@ -222,7 +222,8 @@ impl Type {
             "Queue" => Self::Queue,
             "Process_Result" => Self::ProcessResult,
             "Process_Error" => Self::Error(ErrorOf::Process),
-            "Error" => Self::Error(ErrorOf::Std("core")),
+            "Error" => Self::Error(ErrorOf::Std("afkd")),
+            "Daemon_Error" => Self::Error(ErrorOf::Daemon),
             _ => return None,
         })
     }
@@ -521,11 +522,13 @@ pub(crate) const EFFORT_TYPE: &str = "Effort";
 /// Whose error type a [`Type::Error`] is (§5.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorOf {
-    /// A package's `<name>.Error`: std's `fs`, `git`, `daemon`, `strconv` or `json`, an
-    /// outcome's `core`, or a vendor agent call's `claude` or `codex`.
+    /// A package's `<name>.Error`: std's `fs`, `git`, `strconv` or `json`, an outcome's
+    /// `afkd`, or a vendor agent call's `claude` or `codex`.
     Std(&'static str),
-    /// `core.Process_Error`, what a failed process's result carries.
+    /// `afkd.Process_Error`, what a failed process's result carries.
     Process,
+    /// `afkd.Daemon_Error`, what a call of the running daemon returns when it fails.
+    Daemon,
     /// A plugin's `<leaf>.Error`, which afkd provides for every imported provider.
     Plugin {
         /// The plugin's install name, `@scope/name`.
@@ -538,7 +541,7 @@ impl fmt::Display for ErrorOf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Std(ns) => f.write_str(ns),
-            Self::Process => f.write_str("core"),
+            Self::Process | Self::Daemon => f.write_str("afkd"),
             Self::Plugin { install } => f.write_str(leaf(install)),
         }
     }
@@ -588,23 +591,24 @@ impl fmt::Display for Type {
                 None => write!(f, "enum {{ {} }}", ty.members.join(", ")),
             },
             Self::Agent(kind, reply) => typed(f, &kind.type_name("Agent"), reply),
-            Self::Sandbox => f.write_str("core.Sandbox"),
-            Self::Queue => f.write_str("core.Queue"),
-            Self::Service => f.write_str("core.Service"),
-            Self::Run => f.write_str("core.Run"),
-            Self::Outcome => f.write_str("core.Outcome"),
+            Self::Sandbox => f.write_str("afkd.Sandbox"),
+            Self::Queue => f.write_str("afkd.Queue"),
+            Self::Service => f.write_str("afkd.Service"),
+            Self::Run => f.write_str("afkd.Run"),
+            Self::Outcome => f.write_str("afkd.Outcome"),
             Self::WebhookRequest => f.write_str("webhook.Request"),
             Self::Time => f.write_str("time.Time"),
             Self::HttpResponse => f.write_str("http.Response"),
             Self::FsStat => f.write_str("fs.Stat"),
             Self::Handle { install, name } => write!(f, "{}.{name}", leaf(install)),
             Self::Struct { name, .. } | Self::Schema { name, .. } => f.write_str(name),
-            Self::Error(ErrorOf::Process) => f.write_str("core.Process_Error"),
+            Self::Error(ErrorOf::Process) => f.write_str("afkd.Process_Error"),
+            Self::Error(ErrorOf::Daemon) => f.write_str("afkd.Daemon_Error"),
             Self::Error(of) => write!(f, "{of}.Error"),
-            Self::ProcessResult => f.write_str("core.Process_Result"),
+            Self::ProcessResult => f.write_str("afkd.Process_Result"),
             Self::Reply(kind) => f.write_str(&kind.type_name("Reply")),
             Self::Session(kind, reply) => typed(f, &kind.type_name("Session"), reply),
-            Self::Scope => f.write_str("core.Scope"),
+            Self::Scope => f.write_str("afkd.Scope"),
             Self::Proc(sig) => write!(f, "{sig}"),
             Self::Never => f.write_str("never"),
             // Never shown: a mismatch with it is never reported.
@@ -652,8 +656,8 @@ pub(crate) fn kind_text(kind: &ast::QName) -> String {
     segments.join(".")
 }
 
-/// The runtime types, `core.<name>` (§5.1), as [`Type::core`] maps them.
-pub(crate) const CORE_TYPES: [&str; 9] = [
+/// The runtime types, `afkd.<name>` (§5.1), as [`Type::afkd`] maps them.
+pub(crate) const AFKD_TYPES: [&str; 10] = [
     "Run",
     "Outcome",
     "Scope",
@@ -663,32 +667,33 @@ pub(crate) const CORE_TYPES: [&str; 9] = [
     "Process_Result",
     "Process_Error",
     "Error",
+    "Daemon_Error",
 ];
 
-/// The fields of a `core.Process_Result` (§5.4).
+/// The fields of an `afkd.Process_Result` (§5.4).
 pub(crate) const PROCESS_RESULT_FIELDS: [&str; 5] =
     ["code", "stdout", "stderr", "error", "duration"];
 
-/// The fields of a `core.Process_Error` (§5.4).
+/// The fields of an `afkd.Process_Error` (§5.4).
 pub(crate) const PROCESS_ERROR_FIELDS: [&str; 2] = ["message", "code"];
 
 /// The fields of an `fs.Error`, a `json.Error` and a `hash.Error` (§5.4).
 pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
 
-/// The fields of a `daemon.Error` (§5.4).
+/// The fields of an `afkd.Daemon_Error` (§5.4).
 pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
 
 /// The fields of a `csv.Error` (§14.16): its `line` and `column` are ints.
 pub(crate) const CSV_ERROR_FIELDS: [&str; 3] = ["message", "line", "column"];
 
 /// The fields of a `git.Error`, a `time.Error`, a `strconv.Error`, a `re.Error`, an
-/// `http.Error`, a `core.Error`, a vendor's `claude.Error` and a plugin's `<leaf>.Error` (§5.4).
+/// `http.Error`, an `afkd.Error`, a vendor's `claude.Error` and a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
-/// The fields of a `core.Run` (§14.7).
+/// The fields of an `afkd.Run` (§14.7).
 pub(crate) const RUN_FIELDS: [&str; 2] = ["id", "scratch_dir"];
 
-/// The fields of a `core.Outcome` (§13.8).
+/// The fields of an `afkd.Outcome` (§13.8).
 pub(crate) const OUTCOME_FIELDS: [&str; 2] = ["duration", "error"];
 
 /// The fields of a `webhook.Request` (§13.6).
@@ -736,7 +741,7 @@ pub(crate) fn builtin_field(
         Type::Error(of) => {
             let fields: &[&str] = match of {
                 ErrorOf::Std("fs" | "json" | "hash") => &FS_ERROR_FIELDS,
-                ErrorOf::Std("daemon") => &DAEMON_ERROR_FIELDS,
+                ErrorOf::Daemon => &DAEMON_ERROR_FIELDS,
                 ErrorOf::Std(_) | ErrorOf::Process | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
             };
             (fields.contains(&name).then_some(Type::String), fields)
@@ -748,7 +753,7 @@ pub(crate) fn builtin_field(
         Type::Outcome => (
             match name {
                 "duration" => Some(Type::Duration),
-                "error" => Some(Type::optional(Type::Error(ErrorOf::Std("core")))),
+                "error" => Some(Type::optional(Type::Error(ErrorOf::Std("afkd")))),
                 _ => None,
             },
             &OUTCOME_FIELDS,
@@ -1035,7 +1040,7 @@ mod tests {
         assert!(typed(CLAUDE, list(Type::Int)).fits(&typed(CLAUDE, Type::Unknown)));
         assert!(!typed(CODEX, list(Type::Int)).fits(&typed(CLAUDE, Type::Unknown)));
         assert!(Type::Error(ErrorOf::Std("fs")).fits(&Type::Unknown));
-        assert!(!Type::Error(ErrorOf::Std("fs")).fits(&Type::Error(ErrorOf::Std("daemon"))));
+        assert!(!Type::Error(ErrorOf::Std("fs")).fits(&Type::Error(ErrorOf::Daemon)));
         assert!(!Type::Int.fits(&Type::Duration));
     }
 
@@ -1095,7 +1100,7 @@ mod tests {
         assert_eq!(Type::WebhookRequest.to_string(), "webhook.Request");
         assert_eq!(Type::Time.to_string(), "time.Time");
         assert_eq!(with_article(&Type::Time), "a time.Time");
-        assert_eq!(Type::ProcessResult.to_string(), "core.Process_Result");
+        assert_eq!(Type::ProcessResult.to_string(), "afkd.Process_Result");
         let card = Type::Handle {
             install: "@test/kanban".into(),
             name: "Card".into(),
@@ -1136,7 +1141,7 @@ mod tests {
         let shown: Vec<String> = [
             ErrorOf::Std("fs"),
             ErrorOf::Std("git"),
-            ErrorOf::Std("daemon"),
+            ErrorOf::Daemon,
             ErrorOf::Std("time"),
             ErrorOf::Std("strconv"),
             ErrorOf::Std("json"),
@@ -1153,7 +1158,7 @@ mod tests {
             [
                 "fs.Error",
                 "git.Error",
-                "daemon.Error",
+                "afkd.Daemon_Error",
                 "time.Error",
                 "strconv.Error",
                 "json.Error",
@@ -1168,8 +1173,8 @@ mod tests {
             "an fs.Error"
         );
         assert_eq!(
-            with_article(&Type::optional(Type::Error(ErrorOf::Std("daemon")))),
-            "a daemon.Error?"
+            with_article(&Type::optional(Type::Error(ErrorOf::Daemon))),
+            "an afkd.Daemon_Error?"
         );
         assert_eq!(
             with_article(&Type::optional(Type::Error(ErrorOf::Std("strconv")))),
@@ -1313,15 +1318,20 @@ mod tests {
     }
 
     #[test]
-    fn every_core_type_round_trips_through_its_name() {
-        for name in CORE_TYPES {
-            let ty = Type::core(name).unwrap_or_else(|| panic!("core.{name} is not mapped"));
-            assert_eq!(ty.to_string(), format!("core.{name}"));
+    fn every_afkd_type_round_trips_through_its_name() {
+        for name in AFKD_TYPES {
+            let ty = Type::afkd(name).unwrap_or_else(|| panic!("afkd.{name} is not mapped"));
+            assert_eq!(ty.to_string(), format!("afkd.{name}"));
         }
-        assert_eq!(Type::core("Servce"), None);
-        assert_eq!(Type::core("Webhook_Request"), None);
+        assert_eq!(
+            Type::afkd("Daemon_Error"),
+            Some(Type::Error(ErrorOf::Daemon))
+        );
+        assert_eq!(Type::afkd("Error"), Some(Type::Error(ErrorOf::Std("afkd"))));
+        assert_eq!(Type::afkd("Servce"), None);
+        assert_eq!(Type::afkd("Webhook_Request"), None);
         for retired in ["Agent", "Reply", "Claude_Reply", "Codex_Reply"] {
-            assert_eq!(Type::core(retired), None, "core.{retired}");
+            assert_eq!(Type::afkd(retired), None, "afkd.{retired}");
         }
     }
 
@@ -1335,8 +1345,8 @@ mod tests {
             name: "Card".into(),
         };
         assert!(card.comparable() && !card.interpolates());
-        assert_eq!(Type::core("Run"), Some(Type::Run));
-        assert_eq!(Type::core("Service"), Some(Type::Service));
+        assert_eq!(Type::afkd("Run"), Some(Type::Run));
+        assert_eq!(Type::afkd("Service"), Some(Type::Service));
         assert_eq!(
             builtin_field(&Type::Outcome, "duration"),
             Some((Some(Type::Duration), &OUTCOME_FIELDS[..]))
@@ -1351,7 +1361,7 @@ mod tests {
             Some(None)
         );
         assert_eq!(
-            builtin_field(&Type::Error(ErrorOf::Std("daemon")), "service"),
+            builtin_field(&Type::Error(ErrorOf::Daemon), "service"),
             Some((Some(Type::String), &DAEMON_ERROR_FIELDS[..]))
         );
         assert_eq!(
@@ -1602,7 +1612,7 @@ mod tests {
         );
         assert_eq!(
             builtin_field(&Type::Outcome, "error").map(|(ty, _)| ty),
-            Some(error(ErrorOf::Std("core")))
+            Some(error(ErrorOf::Std("afkd")))
         );
         for ty in [Type::ProcessResult, Type::Outcome] {
             assert_eq!(
@@ -1626,24 +1636,24 @@ mod tests {
             Some(Some(Type::String))
         );
         assert_eq!(
-            builtin_field(&Type::Error(ErrorOf::Std("core")), "code"),
+            builtin_field(&Type::Error(ErrorOf::Std("afkd")), "code"),
             Some((None, &ERROR_FIELDS[..]))
         );
         assert_eq!(
             builtin_field(&Type::Error(ErrorOf::Std("claude")), "message").map(|(ty, _)| ty),
             Some(Some(Type::String))
         );
-        assert_eq!(process.to_string(), "core.Process_Error");
-        assert_eq!(Type::Error(ErrorOf::Std("core")).to_string(), "core.Error");
+        assert_eq!(process.to_string(), "afkd.Process_Error");
+        assert_eq!(Type::Error(ErrorOf::Std("afkd")).to_string(), "afkd.Error");
         assert_eq!(
             Type::Error(ErrorOf::Std("claude")).to_string(),
             "claude.Error"
         );
         assert_eq!(
             with_article(&Type::optional(process.clone())),
-            "a core.Process_Error?"
+            "an afkd.Process_Error?"
         );
-        assert!(!process.fits(&Type::Error(ErrorOf::Std("core"))));
+        assert!(!process.fits(&Type::Error(ErrorOf::Std("afkd"))));
         assert!(!process.comparable() && !process.interpolates());
     }
 

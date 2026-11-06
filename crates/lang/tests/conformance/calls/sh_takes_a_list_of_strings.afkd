@@ -1,6 +1,6 @@
 // case: check
 // spec: 6.6
-import "core"
+import "afkd"
 
 stop :: proc(name: string, argv: list[string]) -> bool {
   r := sh(["docker", "stop", name])

@@ -1,31 +1,31 @@
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 import "@test/kanban"
 import "@test/plain"
 
-bare :: service(manual) // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run: core.Run) { … }
+bare :: service(manual) // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run: afkd.Run) { … }
 
-queued :: service(manual) { // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run: core.Run) { … }
+queued :: service(manual) { // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run: afkd.Run) { … }
   priority high // error: priority needs a queue // hint: add queue <lane>: priority orders the runs waiting on a lane
 }
 
 none :: service(manual) {
   instances 0 // error: instances must be 1 to 10 or auto, not 0
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 many :: service(manual) {
   instances 11 // error: instances must be 1 to 10 or auto, not 11
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 quoted :: service(manual) {
   instances "auto" // error: auto is a bare word here // hint: write auto, without quotes
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -33,7 +33,7 @@ quoted :: service(manual) {
 empty :: service(manual) {
   description "" // error: description is empty // hint: describe the service, or drop the setting
   icon        "" // error: icon is empty // hint: write an emoji or a short word, or drop the setting
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -41,7 +41,7 @@ empty :: service(manual) {
 wordy :: service(manual) {
   description "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé" // error: description is 201 characters long, over the 200 allowed
   icon        "🔹🔹🔹🔹🔹" // error: icon is 10 cells wide, over the 8 allowed
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -49,7 +49,7 @@ wordy :: service(manual) {
 tabbed :: service(manual) {
   description "builds\tand ships" // error: description holds the control character \t // hint: remove it: a description is one line of text
   icon        "\t🚀" // error: icon holds the control character \t
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
@@ -57,38 +57,38 @@ tabbed :: service(manual) {
 fine :: service(manual) {
   description "ビルドして出荷する: builds and ships 🚀"
   icon        "🚀 ok"
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 plain_main :: service(plain) { // error: plugin plain marks no main service kind // hint: name one of its kinds: service(plain.check)
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 qualified :: service(kanban.card) { // error: kanban.card is the main kind of plugin kanban // hint: write service(kanban)
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
 
 worker :: service(kanban.fast) { // error: kanban.fast is an agent kind, not a service kind // hint: make an agent of it: kanban.fast_agent(…)
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 typo :: service(kanban.prr) { // error: unknown service kind "kanban.prr" // hint: did you mean "kanban.pr"?
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 prs :: service(kanban.pr) {
   repo "afkd"
-  on_run proc(run: core.Run, pr: kanban.Pull_Request) {
+  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }

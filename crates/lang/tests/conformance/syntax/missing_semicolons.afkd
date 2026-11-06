@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.3
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 // §2.3's own example.
 jail :: sandbox { network off read_only [ "/srv" ] } // error: missing `;` between two settings on one line // hint: separate them with `;`, or put each on its own line
@@ -9,7 +9,7 @@ go :: proc() { }
 stop :: proc() { }
 
 x :: service(manual) {
-  on_run proc(run: core.Run) { go() stop() } // error: missing `;` between two statements on one line // hint: separate them with `;`, or put each on its own line
+  on_run proc(run: afkd.Run) { go() stop() } // error: missing `;` between two statements on one line // hint: separate them with `;`, or put each on its own line
 }
 
 A :: 1 B :: 2 // error: missing `;` between two declarations on one line // hint: separate them with `;`, or put each on its own line

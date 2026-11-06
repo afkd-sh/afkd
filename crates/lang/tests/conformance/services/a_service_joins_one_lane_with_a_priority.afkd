@@ -2,7 +2,7 @@
 // spec: 11, 11.1, 11.2
 // §11's example: a lane with a capacity, a bare one of capacity 1, and services that
 // join one each, with and without a priority.
-import "core"; import "service:fswatch"; import "service:manual"
+import "afkd"; import "service:fswatch"; import "service:manual"
 
 heavy :: queue { capacity 2 }
 light :: queue                      // capacity 1
@@ -12,7 +12,7 @@ builder :: service(fswatch) {
   queue    heavy
   priority high
 
-  on_run proc(run: core.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[string]) {
     $ ./build.sh
   }
 }
@@ -20,14 +20,14 @@ builder :: service(fswatch) {
 tidy :: service(manual) {
   queue    light
   priority low
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "整頓 ✓"
   }
 }
 
 lint :: service(manual) {
   queue heavy
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./lint.sh
   }
 }

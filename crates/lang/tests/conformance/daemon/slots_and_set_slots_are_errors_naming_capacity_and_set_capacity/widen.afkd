@@ -1,5 +1,5 @@
-import "core:daemon" as d
+import "afkd" as d
 
 widen :: proc() {
-  _ = d.set_slots(heavy, 2) // error: daemon.set_slots is now daemon.set_capacity // hint: write d.set_capacity
+  _ = d.set_slots(heavy, 2) // error: afkd.set_slots is now afkd.set_capacity // hint: write d.set_capacity
 }

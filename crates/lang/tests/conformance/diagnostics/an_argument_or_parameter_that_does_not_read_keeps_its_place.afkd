@@ -3,7 +3,7 @@
 // An argument whose value does not read keeps its place, so the call is not also
 // missing it; a parameter whose type or default does not read keeps its name, so the
 // body still knows it, and a slot's parameter is not also reported as untyped.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 inc :: proc(a: int) -> int { a + 1 }
 add :: proc(a: int, b: int) -> int { a + b }

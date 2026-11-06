@@ -1,8 +1,8 @@
 
 import "shared"
 
-import "core"
-Job :: struct { name: string, run: core.Run }
+import "afkd"
+Job :: struct { name: string, run: afkd.Run }
 Other :: struct { path: string, branch: string, checks: list[string] }
 
 compare :: proc(a: Repo, o: Other, j: Job, k: Job) {

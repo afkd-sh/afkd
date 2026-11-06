@@ -2,7 +2,7 @@
 // spec: 5.11, 8.2
 // Called through a value of the schema's type, a slot is an edge to every instance's
 // slot of the name (§8.2).
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

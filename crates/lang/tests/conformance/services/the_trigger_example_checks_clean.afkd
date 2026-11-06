@@ -3,7 +3,7 @@
 // §13's example: a daily service and a webhook one whose package is imported under
 // another name, so its kind and request type are written by that name; and §13.7's
 // manual deploy, beside a daily service taking two times and a few days.
-import "core"
+import "afkd"
 import "service:daily"
 import "service:manual"
 import "service:webhook" as hook
@@ -11,7 +11,7 @@ import "service:webhook" as hook
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ make nightly
   }
 }
@@ -22,7 +22,7 @@ twice :: service(daily) {
   timezone "Asia/Tokyo"
   catch_up true
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "日報 ✓"
   }
 }
@@ -31,13 +31,13 @@ ring :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
   listen "127.0.0.1:8787"
 
-  on_run proc(run: core.Run, request: hook.Request) {
+  on_run proc(run: afkd.Run, request: hook.Request) {
     $ echo #{request.method} #{request.path} #{request.body}
   }
 }
 
 deploy :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ./deploy.sh
   }
 }

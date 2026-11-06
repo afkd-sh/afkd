@@ -49,8 +49,8 @@ fn rendered(found: &[Found]) -> String {
 }
 
 /// The std imports a partial block's frame opens with when the block clashes with none.
-const FRAME_IMPORTS: &str = "import \"core\"\nimport \"std:fs\"\nimport \"std:git\"\n\
-                             import \"std:env\"\nimport \"core:daemon\"\n\
+const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:git\"\n\
+                             import \"std:env\"\n\
                              import \"std:time\"\nimport \"std:strconv\"\n\
                              import \"std:json\"\nimport \"std:io\"\nimport \"std:os\"\n\
                              import \"std:hash\"\n\
@@ -94,13 +94,13 @@ fn a_steps_error_reads_against_the_block_not_the_frame() {
 /// builds the trigger.
 const TRIGGERS: &str = "// 夜間ビルド — nightly ✓\n\
                         nightly :: service(daily) {\n  at \"25:00\"\n\n  \
-                        on_run proc(run: core.Run) {\n    $ echo \"夜間 ✓\"\n  }\n}\n\n\
+                        on_run proc(run: afkd.Run) {\n    $ echo \"夜間 ✓\"\n  }\n}\n\n\
                         overnight :: service(hourly) {\n  at      \":15\"\n  \
                         between \"18:00\", \"08:00\"\n\n  \
-                        on_run proc(run: core.Run) {\n    $ echo \"夜通し ✓\"\n  }\n}\n\n\
+                        on_run proc(run: afkd.Run) {\n    $ echo \"夜通し ✓\"\n  }\n}\n\n\
                         deploy :: service(webhook) {\n  \
                         secret \"0123456789abcdef0123456789abcdef\"\n  listen \"localhost\"\n\n  \
-                        on_run proc(run: core.Run, request: webhook.Request) {\n    \
+                        on_run proc(run: afkd.Run, request: webhook.Request) {\n    \
                         $ echo \"配備 — #{request.path}\"\n  }\n}\n";
 
 #[test]
@@ -151,7 +151,7 @@ fn a_trigger_s_format_errors_read_as_afkd_validate_s() {
 fn a_hint_naming_a_frame_line_loses_it() {
     // `cleanup` is a service the frame defines; the reader never sees its line, so the
     // did-you-mean names the candidate without one.
-    let source = "daemon.run(cleanup)\n// the same service — by a typo ✗\nagain := cleanpu\n";
+    let source = "afkd.run(cleanup)\n// the same service — by a typo ✗\nagain := cleanpu\n";
     let found = block(Shape::Steps, source);
     let text = rendered(&found);
     assert!(text.contains("did you mean \"cleanup\"?"), "{text}");
@@ -239,12 +239,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
                 env := 1\ncodex := 2\nhourly := 3\nimport \"@acme/fs\"\nimport \"service:webhook\" as hook\n\
                 import \"shared\" as time\n";
     let imports = frame_imports(decl);
-    for kept in [
-        "\"core\"",
-        "\"core:daemon\"",
-        "\"service:daily\"",
-        "\"agent:claude\"",
-    ] {
+    for kept in ["\"afkd\"", "\"service:daily\"", "\"agent:claude\""] {
         assert!(imports.contains(kept), "{kept} in {imports}");
     }
     for dropped in [
@@ -266,14 +261,14 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
 
     // A complete block is a file a reader copies: it brings its own imports, and one
     // that lacks them is an error.
-    let complete = "nightly :: service(daily) {\n  at [ \"02:00\" ]\n\n  on_run proc(run: core.Run) {\n    $ echo 夜\n  }\n}\n";
+    let complete = "nightly :: service(daily) {\n  at [ \"02:00\" ]\n\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n";
     let found = block(Shape::Complete, complete);
     let missing: Vec<&Found> = found
         .iter()
         .filter(|f| needs_std_import(&f.diagnostic))
         .collect();
     assert_eq!(missing.len(), 2, "{}", rendered(&found));
-    let imported = format!("import \"core\"\nimport \"service:daily\"\n\n{complete}");
+    let imported = format!("import \"afkd\"\nimport \"service:daily\"\n\n{complete}");
     let found = block(Shape::Complete, &imported);
     assert!(found.is_empty(), "{}", rendered(&found));
 }
@@ -284,7 +279,7 @@ fn a_tree_diagnostic_keeps_its_own_file() {
         ("daemon.afkd".into(), "import \"tools\"\n".into()),
         (
             "tools/tools.afkd".into(),
-            "// ツール\nimport \"core\"\nimport \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    frobnicate()\n  }\n}\n"
+            "// ツール\nimport \"afkd\"\nimport \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    frobnicate()\n  }\n}\n"
                 .into(),
         ),
     ]);
@@ -411,9 +406,9 @@ fn every_finding_of_one_file_shares_its_one_source() {
 #[test]
 fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
     // Unset, `HOME` falls back to a relative path, which `work_dir` refuses.
-    let home = "import \"core\"\nimport \"std:env\"\nimport \"service:manual\"\n\n\
+    let home = "import \"afkd\"\nimport \"std:env\"\nimport \"service:manual\"\n\n\
                 HOME :: env.get(\"HOME\") ?? \".\"\n\n\
-                work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run proc(run: core.Run) { }\n}\n";
+                work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run proc(run: afkd.Run) { }\n}\n";
     let found = block(Shape::Complete, home);
     assert!(found.is_empty(), "{}", rendered(&found));
     let other = home.replace("env.get(\"HOME\")", "env.get(\"AFKD_DOC_UNSET\")");
@@ -521,9 +516,9 @@ fn an_empty_webhook_secret_is_the_checks_one_error() {
     // Reference §11.7: the check afkd.sh runs on a code block refuses an empty secret as
     // `afkd validate` does, at the secret's line and in its words, with no short-secret
     // warning beside it.
-    let source = "import \"core\"\nimport \"service:webhook\"\n\n\
+    let source = "import \"afkd\"\nimport \"service:webhook\"\n\n\
                   deploy :: service(webhook) {\n  secret \"\"\n\n  \
-                  on_run proc(run: core.Run, request: webhook.Request) { }\n}\n";
+                  on_run proc(run: afkd.Run, request: webhook.Request) { }\n}\n";
     let request = serde_json::json!({ "shape": "complete", "source": source }).to_string();
     let answer = check_answer(&request);
     let diagnostics = answer["diagnostics"]
@@ -693,13 +688,13 @@ fn a_steps_block_out_of_style_comes_back_canonical_without_its_frame() {
 fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
     // `coder` is a name the check's frame brings; the formatted block holds none of it,
     // and its imports are sorted above its own service only.
-    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: core.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n";
+    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: afkd.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n";
     assert!(Frame::new(Shape::Decl, block)
         .text
         .contains("coder :: claude.agent()"));
     assert_eq!(
         format_block(Shape::Decl, block).unwrap(),
-        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: core.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n"
+        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n"
     );
 }
 
@@ -744,7 +739,7 @@ fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
     assert_eq!(
         Frame::new(Shape::Steps, "x := 1\n").text,
         format!(
-            "{FRAME_IMPORTS}\ndoc :: service(manual) {{\n  on_run proc(run: core.Run) {{\nx := 1\n  }}\n}}\n"
+            "{FRAME_IMPORTS}\ndoc :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\nx := 1\n  }}\n}}\n"
         )
     );
 }
@@ -757,10 +752,10 @@ fn a_queue_block_frames_its_lane_once() {
     let steps = "with queue(gpu) {\n  $ ./render.sh --scene \"夜景 ✓\" queue(nothing)\n}\n\
                  with queue(ops.heavy) {\n  $ ./build.sh\n}\n";
     assert_eq!(frame_definitions(steps), "gpu :: queue\n");
-    let resized = format!("{steps}_ = daemon.set_capacity(gpu, 2)\nwith queue(gpu) {{\n}}\n");
+    let resized = format!("{steps}_ = afkd.set_capacity(gpu, 2)\nwith queue(gpu) {{\n}}\n");
     assert_eq!(frame_definitions(&resized), "gpu :: queue\n");
     assert_eq!(
-        frame_definitions("n := daemon.get_capacity(gpu) ?? 0\n"),
+        frame_definitions("n := afkd.get_capacity(gpu) ?? 0\n"),
         "gpu :: queue\n"
     );
 }
@@ -770,7 +765,7 @@ fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
     // The raw rest of the line after `:=`, `=` or `return`, and the line a `\` continues,
     // name nothing, as on a `$` line; a `#{…}` inside the command is still read as code.
     let raw = "out := $ echo sandbox(box) && reviewer(x) \\\n  queue lane // 日本\n\
-               _ = $ echo daemon.run(ghost)\nreturn $ echo heavy\n";
+               _ = $ echo afkd.run(ghost)\nreturn $ echo heavy\n";
     assert_eq!(frame_definitions(raw), "");
     assert_eq!(
         frame_definitions("out := $ echo #{reviewer(\"p\")} → 本番\n"),

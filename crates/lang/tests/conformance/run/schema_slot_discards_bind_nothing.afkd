@@ -2,10 +2,10 @@
 // spec: 12.6, 5.11
 // `_` skips a parameter of a schema's slot: the arguments after it keep their places, and
 // nothing is bound under `_`.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     one.pair(1, "ü 二")
     two.pair(1, "ü 二")
   }

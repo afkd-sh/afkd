@@ -435,8 +435,8 @@ A `type` is one of:
 
 A reply field's and a handle field's `type` takes the same grammar without
 `enum` or a handle type. A slot param's `type` is `afkd.Run`, `afkd.Outcome` or a handle
-type's name: the manifest's own spelling of what a config writes `core.Run` and
-`core.Outcome`. A `default` must be a value of its type, and a key with one is never
+type's name: the manifest's own spelling of what a config writes `afkd.Run` and
+`afkd.Outcome`. A `default` must be a value of its type, and a key with one is never
 `required`.
 
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
@@ -768,7 +768,7 @@ executable, and the operator's config is an ordinary service that imports it:
 
 <!-- example: trigger-config -->
 ```conf
-import "core"
+import "afkd"
 import "std:env"
 import "@local/inbox"
 
@@ -779,11 +779,11 @@ intake :: service(inbox) {
   dir      "#{HOME}/inbox/queue"
   every    5s
 
-  on_run proc(run: core.Run, item: inbox.Item) {
+  on_run proc(run: afkd.Run, item: inbox.Item) {
     $ cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM
   }
 
-  on_done proc(run: core.Run, item: inbox.Item, outcome: core.Outcome) {
+  on_done proc(run: afkd.Run, item: inbox.Item, outcome: afkd.Outcome) {
     archived := inbox.archive(item)
     if archived != nil { fail("inbox.archive: #{archived.message}") }
     _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
@@ -955,7 +955,7 @@ the reply's `value` and the `words` your manifest declares:
 
 <!-- example: worker-config -->
 ```conf
-import "core"
+import "afkd"
 import "service:interval"
 import "std:env"
 import "@local/echoer"
@@ -968,7 +968,7 @@ nightly :: service(interval) {
   work_dir "#{HOME}/repo"
   every    1h
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match reviewer("review the デプロイ notes") {
       Ok(review) => $ echo #{review.words} words: #{review.value}
       Err(e) => fail("the review did not finish: #{e.message}")
@@ -1098,7 +1098,7 @@ its slots, `on_run` included — here a nightly digest with no item to act on:
 
 <!-- example: command-config -->
 ```conf
-import "core"
+import "afkd"
 import "service:interval"
 import "std:env"
 import "@local/inbox"
@@ -1109,7 +1109,7 @@ digest :: service(interval) {
   work_dir QUEUE
   every    1h
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     err := inbox.note("digest ran in #{run.id}", labels=[ "digest" ])
     if err != nil { fail("inbox.note: #{err.message}") }
   }

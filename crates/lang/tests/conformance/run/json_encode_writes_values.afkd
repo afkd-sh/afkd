@@ -4,13 +4,13 @@
 // order, a map's keys byte-wise, an enum as its name, nil as null, an int whole, a float
 // with a fraction or an exponent, a string escaped with its unicode kept, and with indent
 // two spaces per level. json.decode reads the text back as the value it was.
-import "core"; import "service:manual"; import "std:io"; import "std:json"
+import "afkd"; import "service:manual"; import "std:io"; import "std:json"
 
 Level :: enum { low, high }
 Row :: struct { title: string, id: int, level: Level, note: string?, seats: map[int], price: float, kids: list[Row] }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     leaf := Row { title: "VW \"ID.3\"\tback\\slash", id: -9223372036854775807, level: .low, note: "a/b", seats: { }, price: 0.1, kids: [ ] }
     row := Row {
       title: "Kia — 日本 ✓ 🚗",

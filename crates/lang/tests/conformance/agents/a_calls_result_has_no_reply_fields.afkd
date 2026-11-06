@@ -2,12 +2,12 @@
 // spec: 5.4, 9.3
 // A call's result has no reply fields: its value is read with `??` or `match`, its error
 // with `match`, and what the call spent off the agent.
-import "core"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "agent:claude"
 
 critic :: claude.agent(model="opus")
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     // error-next: result[string, claude.Error] has no field "value" // hint: read the value with ?? or match: critic("x — 日本") ?? …, or match critic("x — 日本") { Ok(v) => …; Err(e) => … }
     $ echo "#{critic("x — 日本").value}"
     r := critic("review the diff ✓")

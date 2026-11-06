@@ -1,6 +1,6 @@
 // case: fail
 // spec: 8.1
-import "core"; import "std:fs"
+import "afkd"; import "std:fs"
 fetch :: proc() -> (int, fs.Error?) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
@@ -10,7 +10,7 @@ fetched :: proc() -> bool {
   n > 0 && r == nil
 }
 
-scoped :: proc() -> (int, core.Scope) { // error: core.Scope cannot be a parameter or return type // hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+scoped :: proc() -> (int, afkd.Scope) { // error: afkd.Scope cannot be a parameter or return type // hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
   fail("never")
 }
 

@@ -65,7 +65,7 @@ builder :: claude.agent(
 nightly :: service(kanban.board) {
   every 30m~45m
   queue heavy
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     reply := builder(`
       Build #{run.id} — 日本語 ✓ and say "#{fs.read_file("notes.md") ?? "none"}"
       `
@@ -73,7 +73,7 @@ nightly :: service(kanban.board) {
     $ cargo build --release #{run.id} ##{literal} \
       && echo done
     if reply.error != nil { fail("build failed: #{reply.error.message}") }
-    daemon.set_capacity(heavy, 2)
+    afkd.set_capacity(heavy, 2)
     with sandbox(repo_only) { sh("ls") }
     with queue(heavy) { sh("make") }
     for i in 0..<len(hooks) { time.sleep(1s) }
@@ -128,7 +128,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("45m", 0, Literal),
         ("queue", 0, Structure),
         ("on_run", 0, Plain),
-        ("core", 0, Identity),
+        ("afkd", 1, Identity),
         ("Run", 0, Identity),
         (":=", 0, Operator),
         ("Build ", 0, String),
@@ -149,7 +149,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("fail", 0, Identity),
         ("\"build failed: ", 0, String),
         ("#{reply.error.message}", 0, Deferred),
-        ("daemon", 0, Identity),
+        ("afkd", 2, Identity),
         ("set_capacity", 0, Plain),
         ("heavy", 1, Plain),
         ("2", 0, Literal),
@@ -223,7 +223,7 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 fn only_binding_and_the_shell_mark_are_the_operator() {
     // The two marks where a value moves take the operator role; every other operator
     // stays structure, on one line each so a multi-token mark cannot hide in a neighbour.
-    let src = "x :: service(manual) {\n  on_run proc(run: core.Run) {\n    n := 1 ?? 2 // 日本 ✓\n    a(`\n      ship it\n    `\n    )\n    pick := sel? -> b\n    m ~ \"x\"\n    $ echo \"#{n}\"\n  }\n}\n";
+    let src = "x :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    n := 1 ?? 2 // 日本 ✓\n    a(`\n      ship it\n    `\n    )\n    pick := sel? -> b\n    m ~ \"x\"\n    $ echo \"#{n}\"\n  }\n}\n";
     for (needle, nth, role) in [
         ("::", 0, Role::Structure),
         (":=", 0, Role::Operator),
@@ -255,8 +255,24 @@ fn proc_paints_as_structure_in_every_type_position() {
 }
 
 #[test]
+fn afkd_is_a_namespace_only_before_a_dot() {
+    // `afkd` paints as the runtime's package only when a `.` follows it, and `core`, its
+    // retired name, is a word like any other.
+    let src = "halt :: proc(afkd: string, core: afkd.Service) {\n  _ = afkd.stop(core) // 日本\n  \
+               $ echo #{afkd} #{core.name}\n}\n";
+    assert_eq!(role_of(src, "afkd", 0), Role::Plain);
+    assert_eq!(role_of(src, "afkd", 1), Role::Identity);
+    assert_eq!(role_of(src, "Service", 0), Role::Identity);
+    assert_eq!(role_of(src, "afkd", 2), Role::Identity);
+    assert_eq!(role_of(src, "stop", 0), Role::Plain);
+    assert_eq!(role_of(src, "core", 0), Role::Plain);
+    assert_eq!(role_of(src, "core", 1), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn time_is_a_namespace_only_before_a_dot() {
-    // `time` is a common field and local name, so like `daemon` it paints as the std
+    // `time` is a common field and local name, so like `afkd` it paints as the std
     // package only when a `.` follows it.
     let src = "wait :: proc(time: duration) {\n  time.sleep(time) // 日本\n  t := run.time\n}\n";
     assert_eq!(role_of(src, "time", 0), Role::Plain);
@@ -367,7 +383,7 @@ fn re_is_a_namespace_only_before_a_dot() {
 fn match_is_a_keyword_only_where_a_statement_starts() {
     // `match` before the value it matches starts a statement; before a string, `:=` or
     // after a dot it is a name, as fswatch's setting, a local and `re.match` are.
-    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: core.Run, changes: list[string]) {\n    match lane_of(changes[0]) {\n      Ok(lane) => $ echo #{lane}\n      Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: string) -> result[int, string] {\n  return Err(name)\n}\n";
+    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[string]) {\n    match lane_of(changes[0]) {\n      Ok(lane) => $ echo #{lane}\n      Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: string) -> result[int, string] {\n  return Err(name)\n}\n";
     assert_eq!(role_of(src, "match", 0), Role::Plain);
     assert_eq!(role_of(src, "match", 1), Role::Structure);
     assert_eq!(role_of(src, "=>", 0), Role::Structure);
@@ -421,7 +437,7 @@ fn a_dollar_value_paints_as_a_dollar_line() {
     // After `:=`, `=` and `return` the `$` is the operator and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the command word is a name, a flag a
     // literal, and the interpolation is deferred.
-    let src = "f :: proc() -> core.Process_Result {\n  status := $ git status // 日本 }\n  _ = $ docker stop #{name}\n  return $ cargo test \\\n    --workspace\n}\n";
+    let src = "f :: proc() -> afkd.Process_Result {\n  status := $ git status // 日本 }\n  _ = $ docker stop #{name}\n  return $ cargo test \\\n    --workspace\n}\n";
     for (needle, nth, role) in [
         ("$", 0, Role::Operator),
         ("git", 0, Role::Identity),
@@ -461,7 +477,7 @@ fn a_slots_proc_paints_as_it_does_in_a_declaration() {
     // A slot is a setting whose value is a proc, and its `proc` is the keyword a
     // declaration's is, however its parameter list is laid out.
     use Role::*;
-    let src = "go :: proc(x: int) { }\n\nwarm :: service(manual) {\n  on_start proc() { }\n  on_run proc(run: core.Run) {\n    $ echo 日本 🚀\n  }\n  on_stop proc(\n  ) { }\n}\n";
+    let src = "go :: proc(x: int) { }\n\nwarm :: service(manual) {\n  on_start proc() { }\n  on_run proc(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n  on_stop proc(\n  ) { }\n}\n";
     assert_roles(
         src,
         &[
@@ -720,7 +736,7 @@ proptest! {
     fn any_word_soup_tiles(
         words in prop::collection::vec(
             prop::sample::select(vec![
-                "service", "agent", "(", ")", "::", "import", "\"@a/b\"", "daemon", ".",
+                "service", "agent", "(", ")", "::", "import", "\"@a/b\"", "daemon", "afkd", ".",
                 "sandbox", "x", "Ab_Cd", "AB_1", "\n", " ", "`", "$ ", "#{", "}", "\"", "//",
                 "/*", "*/", "[", "]", "1s", "2.5", "true", "self", "as", "string", "list",
                 "..<", "'", "-x", "|", "&&", ";",

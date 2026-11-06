@@ -103,7 +103,7 @@ pub struct ServiceRunner {
     service_env: BTreeMap<String, String>,
     /// The skill-preparation config every run's interpreter stages agents' skills with.
     skill_prep: SkillPrep,
-    /// The process-wide lane registry `daemon.get_capacity` and `daemon.reset_capacity`
+    /// The process-wide lane registry `afkd.get_capacity` and `afkd.reset_capacity`
     /// read. Read per run, not snapshotted, since a reload that only edits a capacity keeps
     /// this runner.
     queues: Arc<QueueRegistry>,
@@ -236,8 +236,8 @@ impl ServiceRunner {
         self
     }
 
-    /// Sets the lane registry `daemon.get_capacity` reads a lane's capacity off and
-    /// `daemon.reset_capacity` restores a declared capacity from.
+    /// Sets the lane registry `afkd.get_capacity` reads a lane's capacity off and
+    /// `afkd.reset_capacity` restores a declared capacity from.
     #[must_use]
     pub fn with_queues(mut self, queues: Arc<QueueRegistry>) -> Self {
         self.queues = queues;
@@ -1308,7 +1308,7 @@ mod tests {
         // handle, control handle and service name must be carried through it — or every
         // breadcrumb is a silent no-op under those triggers, and every per-service
         // lifecycle verb holds a detached handle and an unresolvable `self`. The send's
-        // breadcrumb reaches the recorder, and `daemon.stop(self)` arrives on the channel
+        // breadcrumb reaches the recorder, and `afkd.stop(self)` arrives on the channel
         // as `Stop("svc")`, sent when the code ends.
         use afkd_engine::control::{control_channel, ControlHandle, ServiceControl};
         use afkd_engine::testutil::RecordingReporter;
@@ -1317,7 +1317,7 @@ mod tests {
         let mock = RecordingWorker::new();
         mock.push(RunOutcome::finished());
         let stop_self = call_stmt(
-            "daemon",
+            "afkd",
             "stop",
             vec![afkd_lang::ir::Arg {
                 name: None,
@@ -1571,7 +1571,7 @@ mod tests {
     /// `daemon.afkd` whose service `site` runs `body` on each run, with the std imports
     /// `body` uses on its first line.
     fn v2_site(body: &str) -> String {
-        let mut imports = vec!["core", "service:manual"];
+        let mut imports = vec!["afkd", "service:manual"];
         for (path, uses) in [
             ("std:env", ["env."].as_slice()),
             ("std:fs", &["fs."]),
@@ -1588,7 +1588,7 @@ mod tests {
             out
         });
         format!(
-            "{imports}\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n"
+            "{imports}\n\nsite :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n"
         )
     }
 
@@ -1739,17 +1739,17 @@ mod tests {
     /// it to 5 and resets it, failing on a reset error.
     fn resetting_site(capacity: usize) -> String {
         format!(
-            "import \"core\"; import \"core:daemon\"; import \"service:manual\"\n\n\
+            "import \"afkd\"; import \"service:manual\"\n\n\
              heavy :: queue {{ capacity {capacity} }}\n\n\
-             site :: service(manual) {{\n  queue heavy\n\n  on_run proc(run: core.Run) {{\n    \
-             _ = daemon.set_capacity(heavy, 5)\n    \
-             r := daemon.reset_capacity(heavy)\n    \
+             site :: service(manual) {{\n  queue heavy\n\n  on_run proc(run: afkd.Run) {{\n    \
+             _ = afkd.set_capacity(heavy, 5)\n    \
+             r := afkd.reset_capacity(heavy)\n    \
              if r != nil {{\n      fail(r.message)\n    }}\n  }}\n}}\n"
         )
     }
 
     /// On a runner wired as the daemon wires one,
-    /// `daemon.reset_capacity` finds the declared lane on both entries — a run and an
+    /// `afkd.reset_capacity` finds the declared lane on both entries — a run and an
     /// `init`/`cleanup` body — and restores the capacity the registry last applied, so a
     /// reload's new capacity is the one a long-lived runner restores.
     #[test]
@@ -1905,9 +1905,9 @@ $ touch never"#;
     fn lane_site(on_lane: bool) -> String {
         let queue = if on_lane { "  queue heavy\n\n" } else { "" };
         format!(
-            "import \"core\"; import \"service:manual\"\n\n\
+            "import \"afkd\"; import \"service:manual\"\n\n\
              heavy :: queue\n\n\
-             site :: service(manual) {{\n{queue}  on_run proc(run: core.Run) {{\n    \
+             site :: service(manual) {{\n{queue}  on_run proc(run: afkd.Run) {{\n    \
              $ touch before\n    \
              with queue(heavy) {{\n      $ touch 'inside — 重い'\n    }}\n  }}\n}}\n"
         )

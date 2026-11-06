@@ -4,7 +4,7 @@
 // and a `map[string]` `labels`, beyond the `id` and `key` every handle has: each reads
 // as its declared type, and any other field is an error with the nearest. A map field
 // is a map, read with brackets.
-import "core"
+import "afkd"
 import "@test/kanban"
 
 limit :: proc(text: string) -> int {
@@ -20,14 +20,14 @@ develop :: service(kanban) {
     // error-next: kanban.Card has no field "number" // hint: its fields are id, key, title and url
     $ echo #{card.number}
   }
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_merged proc(run: core.Run, pr: kanban.Pull_Request, outcome: core.Outcome) {
+  on_merged proc(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {
     next := pr.number + 1
     $ echo #{next} #{pr.key}
     n := limit(pr.number) // error: expected string, found int // note: parameter text of limit is declared here (daemon.afkd:10) // hint: interpolate it: "#{pr.number}"
@@ -35,7 +35,7 @@ reviews :: service(kanban.pr) {
     area := pr.labels["área 🧭"] ?? pr.labels["bug"] ?? ""
     $ echo #{bug} #{area}
   }
-  on_run proc(run: core.Run, pr: kanban.Pull_Request) {
+  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }

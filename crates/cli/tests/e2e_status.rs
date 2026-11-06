@@ -109,11 +109,11 @@ fn free_loopback_port() -> u16 {
 /// manual service. The 50ms sleep in `develop`'s `on_run` is load-bearing for one column —
 /// `run …` only prints when the folded busy time is non-zero, and a bare `$ true` can fold a
 /// 0ms run.
-const LUNCHBOX: &str = r#"import "core"; import "service:interval"; import "service:manual"
+const LUNCHBOX: &str = r#"import "afkd"; import "service:interval"; import "service:manual"
 develop :: service(interval) {
   every 1h
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ sleep 0.05
   }
 }
@@ -121,7 +121,7 @@ develop :: service(interval) {
 parked :: service(manual) {
   autostart false
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ true
   }
 }
@@ -269,8 +269,8 @@ fn a_busy_service_reports_its_run_in_flight_and_drops_it_once_idle() {
         "mkfifo failed"
     );
     let package = format!(
-        "import \"core\"; import \"service:manual\"\ndevelop :: service(manual) {{\n  on_run \
-         proc(run: core.Run) {{\n    $ cat {}\n  }}\n}}\n",
+        "import \"afkd\"; import \"service:manual\"\ndevelop :: service(manual) {{\n  on_run \
+         proc(run: afkd.Run) {{\n    $ cat {}\n  }}\n}}\n",
         fifo.display()
     );
     let (dir, daemon) = daemon_with("", &[("lunchbox", &package)]);

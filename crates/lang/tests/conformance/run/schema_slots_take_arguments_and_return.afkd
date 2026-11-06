@@ -2,10 +2,10 @@
 // spec: 5.11
 // A slot is called in the caller's context with its schema's signature, through an
 // instance named outright or any value of the schema's type, and returns its value.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     chosen := staging.pick([ "a", "line one\nline 二" ])
     $ echo #{chosen}
     production.on_done("nothing runs")

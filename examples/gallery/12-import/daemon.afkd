@@ -11,7 +11,7 @@
 // `shared.reviewer`. A deeper directory is imported by its whole path,
 // `import "clients/acme"`, and named by its last segment, `acme`.
 
-import "core"
+import "afkd"
 import "service:daily"
 import "shared"
 
@@ -20,7 +20,7 @@ nightly_review :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     match shared.reviewer("Review yesterday's merged commits and flag anything risky.") {
       Ok(_) => { }
       Err(e) => fail("reviewer: #{e.message}")

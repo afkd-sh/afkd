@@ -2,7 +2,7 @@
 // spec: 5.11, 8.2
 // No false edge (§8.2): a slot left out, a slot that calls another instance's, and a
 // value passed down a proc that calls none back.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

@@ -4,7 +4,7 @@
 //@ services: 1
 //@ triggers: hourly
 
-import "core"
+import "afkd"
 import "service:hourly"
 
 health_check :: service(hourly) {
@@ -13,7 +13,7 @@ health_check :: service(hourly) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     if sh("./scripts/health.sh").error == nil {
       $ ./scripts/record-ok.sh
     }

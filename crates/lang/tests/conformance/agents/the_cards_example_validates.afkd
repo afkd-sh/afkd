@@ -2,7 +2,7 @@
 // spec: 9.5
 // The §9.5 example over the tracker `@test/kanban`, with the settings and `on_run` its service
 // needs, and `fail` given a string, as §7.3 has it.
-import "core"
+import "afkd"
 import "agent:claude"
 import "@test/kanban"
 
@@ -26,7 +26,7 @@ develop :: service(kanban) {
 
     _ = coder("summarise the repo")                  // a call to the agent is unchanged
   }
-  on_run proc(run: core.Run, card: kanban.Card) {
+  on_run proc(run: afkd.Run, card: kanban.Card) {
     $ echo "#{card.key}"
   }
 }

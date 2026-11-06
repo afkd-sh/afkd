@@ -3,7 +3,7 @@
 // `@test/kanban` declares `move_to(card: kanban.Card, list: string, ~at: top|bottom = top)`
 // and `comment(card: kanban.Card, text: string)`, each returning a kanban.Error?, nil when it worked; an
 // action it does not declare is an error. `at` is an enum of its words, written `.top`.
-import "core"
+import "afkd"
 import "@test/kanban"
 
 develop :: service(kanban) {
@@ -25,18 +25,18 @@ develop :: service(kanban) {
     // error-next: cannot read .message of a kanban.Error?, which may be nil // hint: check it first: if r != nil { … r.message … }
     $ echo #{r == nil} #{r.message}
   }
-  on_run proc(run: core.Run, card: kanban.Card) {
-    kanban.move_to(run, "x") // error: expected kanban.Card, found core.Run // note: parameter card of kanban.move_to takes a kanban.Card // note: "run" is a core.Run, declared here (daemon.afkd:28) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    kanban.move_to(run, "x") // error: expected kanban.Card, found afkd.Run // note: parameter card of kanban.move_to takes a kanban.Card // note: "run" is an afkd.Run, declared here (daemon.afkd:28) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_merged proc(run: core.Run, pr: kanban.Pull_Request, outcome: core.Outcome) {
+  on_merged proc(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {
     kanban.move_to(pr, "Review — 査読") // error: expected kanban.Card, found kanban.Pull_Request // note: parameter card of kanban.move_to takes a kanban.Card // note: "pr" is a kanban.Pull_Request, declared here (daemon.afkd:36) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
   }
-  on_run proc(run: core.Run, pr: kanban.Pull_Request) {
+  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }

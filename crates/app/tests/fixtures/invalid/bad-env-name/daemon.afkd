@@ -3,7 +3,7 @@
 //@ message: "1bad" is not an environment variable name
 //@ span: 13:14-13:20
 
-import "core"
+import "afkd"
 import "service:interval"
 
 acme :: service(interval) {
@@ -12,7 +12,7 @@ acme :: service(interval) {
   work_dir "/home/user/Projects/acme"
   env      { "1bad": "value" }
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo hi
   }
 }

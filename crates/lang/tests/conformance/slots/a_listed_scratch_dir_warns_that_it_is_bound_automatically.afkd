@@ -1,6 +1,6 @@
 // case: fail
 // spec: 10.1
-import "core"; import "service:daily"
+import "afkd"; import "service:daily"
 
 jail :: sandbox {
   network    loopback
@@ -12,7 +12,7 @@ nightly :: service(daily) {
   at       [ "09:00" ]
   work_dir "/srv/リポ/app"
   sandbox  jail
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ ls #{run.scratch_dir}
   }
 }

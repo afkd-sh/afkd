@@ -2,7 +2,7 @@
 // spec: 5.11, 8.2
 // Across packages a static call names the slot by its qualified proc identity, and a call
 // through a value of another package's schema reaches this package's instances too.
-import "core"
+import "afkd"
 import "deploy"
 
 local_target :: deploy.Target {

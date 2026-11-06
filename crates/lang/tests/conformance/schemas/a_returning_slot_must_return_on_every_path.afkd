@@ -2,7 +2,7 @@
 // spec: 5.11
 // A returning slot returns its type on every path, and a slot with no return type
 // returns no value.
-import "core"
+import "afkd"
 
 Target :: schema {
   host:    string,

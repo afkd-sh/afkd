@@ -2,7 +2,7 @@
 // spec: 13.2, 13.3, 13.4, 13.6
 // A bad time, minute, window or address is one error that names the trigger's kind and
 // the key, at the setting's line. A value read from a constant is judged as written.
-import "core"
+import "afkd"
 import "service:daily"
 import "service:hourly"
 import "service:monthly"
@@ -13,7 +13,7 @@ MIDNIGHT :: "24:00"
 nightly :: service(daily) {
   at "25:00" // error: Invalid daily setting `at`: `25:00` is not a `HH:MM` time
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "夜間ビルド — nightly ✓"
   }
 }
@@ -21,7 +21,7 @@ nightly :: service(daily) {
 sweep :: service(hourly) {
   at "09:15" // error: Invalid hourly setting `at`: `09:15` is not a `:MM` minute past the hour
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "掃除 — sweep ✓"
   }
 }
@@ -30,7 +30,7 @@ office :: service(hourly) {
   at      ":15"
   between "08:00" // error: Invalid hourly setting `between`: `between` expects two `HH:MM` times (start and end)
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "事務所 — office ✓"
   }
 }
@@ -39,7 +39,7 @@ overnight :: service(hourly) {
   at      ":45"
   between "18:00", "08:00" // error: Invalid hourly setting `between`: `between` start must be before end
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "夜通し — overnight ✓"
   }
 }
@@ -47,7 +47,7 @@ overnight :: service(hourly) {
 backup :: service(daily) {
   at MIDNIGHT // error: Invalid daily setting `at`: `24:00` is not a `HH:MM` time
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "バックアップ — backup ✓"
   }
 }
@@ -56,7 +56,7 @@ invoices :: service(monthly) {
   day 1
   at  "6pm" // error: Invalid monthly setting `at`: `6pm` is not a `HH:MM` time
 
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "請求書 — invoices ✓"
   }
 }
@@ -65,7 +65,7 @@ deploy :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
   listen "localhost" // error: Invalid webhook setting `listen`: `localhost` is not a valid `host:port` address
 
-  on_run proc(run: core.Run, request: webhook.Request) {
+  on_run proc(run: afkd.Run, request: webhook.Request) {
     $ echo "配備 — #{request.path} ✓"
   }
 }

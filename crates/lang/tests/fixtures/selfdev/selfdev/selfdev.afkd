@@ -1,8 +1,8 @@
 // selfdev/selfdev.afkd - Kanban-driven pipeline: afkd develops itself. Markers live in
 // the run's scratch dir.
 
+import "afkd"
 import "agent:claude"
-import "core"
 import "std:env"
 import "std:fs"
 import "std:git"
@@ -105,7 +105,7 @@ prompt :: proc(name: string) -> string {
 }
 
 // Builds, then critiques, up to three times.
-gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict {
+gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
     match builder(prompt(build)) {
       Ok(_) => { }
@@ -122,7 +122,7 @@ gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> V
   .rejected
 }
 
-plan :: proc(run: core.Run) {
+plan :: proc(run: afkd.Run) {
   verdict := gate(run, "plan", "20-plan-build.md", "21-plan-critique.md")
   if verdict == .blocked {
     fail("card unimplementable as written - see card comment")
@@ -131,7 +131,7 @@ plan :: proc(run: core.Run) {
   }
 }
 
-implement :: proc(run: core.Run) {
+implement :: proc(run: afkd.Run) {
   verdict := gate(run, "impl", "30-implement-build.md", "31-implement-critique.md")
   if verdict == .blocked {
     fail("implementation blocked - see card comment")
@@ -141,7 +141,7 @@ implement :: proc(run: core.Run) {
 }
 
 // Commits the approved work, then checks the fact rather than the agent's word.
-commit :: proc(run: core.Run) {
+commit :: proc(run: afkd.Run) {
   match builder(prompt("40-commit.md")) {
     Ok(_) => { }
     Err(e) => fail("builder: #{e.message}")
@@ -160,7 +160,7 @@ commit :: proc(run: core.Run) {
   }
 }
 
-task :: proc(run: core.Run) {
+task :: proc(run: afkd.Run) {
   prep()
   plan(run)
   implement(run)
@@ -183,19 +183,19 @@ develop :: service(kanban) {
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
   }
 
-  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     moved := kanban.move_to(card, "Review", at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
     commented := kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
     if commented != nil { fail("kanban.comment: #{commented.message}") }
   }
 
-  on_park proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_park proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     commented := kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
     if commented != nil { fail("kanban.comment: #{commented.message}") }
   }
 
-  on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     moved := kanban.move_to(card, "Backlog", at=.bottom)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
     labelled := kanban.add_label(card, "Problem")
@@ -209,7 +209,7 @@ develop :: service(kanban) {
 
   env { GH_TOKEN: GH_TOKEN, PNPM_CONFIG_STORE_DIR: PNPM_STORE }
 
-  on_run proc(run: core.Run, card: kanban.Card) { task(run) }
+  on_run proc(run: afkd.Run, card: kanban.Card) { task(run) }
 }
 
 DISCUSS_PROMPT :: ``
@@ -259,5 +259,5 @@ discuss :: service(kanban) {
 
   env { GH_TOKEN: GH_TOKEN }
 
-  on_run proc(run: core.Run, card: kanban.Card) { discuss_task() }
+  on_run proc(run: afkd.Run, card: kanban.Card) { discuss_task() }
 }

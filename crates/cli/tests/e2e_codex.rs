@@ -69,7 +69,7 @@ fn bot() -> Loopback {
 fn dir_for_pipeline() -> tempfile::TempDir {
     let dir = dir_with_config("");
     let config = format!(
-        r#"import "core"; import "service:interval"; import "agent:codex"
+        r#"import "afkd"; import "service:interval"; import "agent:codex"
 
 codexer :: codex.agent(
   timeout=5m,
@@ -83,7 +83,7 @@ worker :: service(interval) {{
   work_dir  "{root}"
   keep_runs always
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f done.marker").error == nil {{
       codexer("post the reply")
       $ touch done.marker

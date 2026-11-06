@@ -2,7 +2,7 @@
 // A proc body left open at the end of the file, its last token ending in a wide
 // character, is the parser's one error: the checker does not also say it can reach
 // its end, at a span that splits the character.
-import "core"
+import "afkd"
 
 shout :: proc(word: string) -> string { // error: unclosed `{` // hint: close it with `}`
   $ echo #{word} 日本

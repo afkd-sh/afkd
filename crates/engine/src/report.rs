@@ -66,7 +66,7 @@ pub trait Reporter: Send + Sync {
     ///
     /// # Errors
     ///
-    /// `Err(reason)` means no daemon took it; the body sees `reason` as a `daemon.Error`.
+    /// `Err(reason)` means no daemon took it; the body sees `reason` as an `afkd.Daemon_Error`.
     fn quit_requested(&self, service: &str) -> Result<(), String> {
         let _ = service;
         Ok(())
@@ -78,7 +78,7 @@ pub trait Reporter: Send + Sync {
     /// # Errors
     ///
     /// `Err(reason)` means it was not queued because the daemon is quitting; the body sees `reason`
-    /// as a `daemon.Error`.
+    /// as an `afkd.Daemon_Error`.
     fn reload_requested(&self, service: &str) -> Result<(), String> {
         let _ = service;
         Ok(())

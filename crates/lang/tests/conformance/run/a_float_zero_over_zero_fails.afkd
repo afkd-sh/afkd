@@ -1,10 +1,10 @@
 // case: run
 // spec: 6.2
 // Zero over zero fails the run, a negative zero too: no NaN reaches a value.
-import "core"; import "service:manual"
+import "afkd"; import "service:manual"
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     zero := -0.0
     $ echo #{zero / zero}
   }

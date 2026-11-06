@@ -1,2 +1,0 @@
-
-take_scope :: proc(x: scope) { } // error: unknown type `scope` // hint: built-in types live in core: write `core.Scope`

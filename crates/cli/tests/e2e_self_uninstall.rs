@@ -210,7 +210,7 @@ fn services(repo: &Path, markers: &Path, every: &str) -> String {
   every {every}
   work_dir "{repo}"{extra}
 
-  on_run proc(run: core.Run) {{
+  on_run proc(run: afkd.Run) {{
     if sh("test ! -f {pid}").error == nil {{
       with git.worktree("HEAD") {{
         $ sh -c 'echo $$ > {pid}; exec sleep 20'
@@ -223,7 +223,7 @@ fn services(repo: &Path, markers: &Path, every: &str) -> String {
         )
     };
     format!(
-        "import \"core\"; import \"std:git\"; import \"service:interval\"\nimport \"@local/notes\"\n\n{}\n{}",
+        "import \"afkd\"; import \"std:git\"; import \"service:interval\"\nimport \"@local/notes\"\n\n{}\n{}",
         service("alpha", ""),
         service("beta", "\n  keep_runs on_fail")
     )

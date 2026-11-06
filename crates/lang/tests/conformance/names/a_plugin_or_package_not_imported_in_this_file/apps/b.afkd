@@ -1,7 +1,7 @@
-import "core"
+import "afkd"
 
 discuss :: service(kanban) { // error: unknown service kind "kanban" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban" or import "@test/kanban"
   queue shared.develop // error: unknown name "shared" // hint: package shared is not imported in this file: add import "shared"
-  on_run proc(run: core.Run, card: kanban.Card) { kanban.comment("hi") } // error: unknown type "kanban.Card" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban" or import "@test/kanban" // error: unknown name "kanban" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban" or import "@test/kanban"
+  on_run proc(run: afkd.Run, card: kanban.Card) { kanban.comment("hi") } // error: unknown type "kanban.Card" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban" or import "@test/kanban" // error: unknown name "kanban" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban" or import "@test/kanban"
 }
 reviewer :: kanban.fast_agent() // error: unknown agent kind "kanban.fast_agent" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban" or import "@test/kanban"

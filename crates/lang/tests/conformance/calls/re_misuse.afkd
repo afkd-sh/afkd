@@ -3,10 +3,10 @@
 // Each call takes its pattern and its text as strings, and `re.replace` its replacement too;
 // a misspelt member is the std namespace's no-member error, near a member or not, and a
 // function is called, not read.
-import "core"; import "service:manual"; import "std:re"
+import "afkd"; import "service:manual"; import "std:re"
 
 scanner :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     a := re.match("^fix") ?? false // error: missing argument s of re.match
     b := re.replace("\\s+", "a  b") ?? "" // error: missing argument replacement of re.replace
     c := re.find_all(42, "日本 ✓") ?? [ ] // error: expected string, found int // note: parameter pattern of re.find_all takes a string // hint: write "42"

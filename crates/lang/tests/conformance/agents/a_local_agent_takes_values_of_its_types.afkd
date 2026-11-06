@@ -4,7 +4,7 @@
 // any values of their types: a model the code picked, a `claude.Effort` a local or a field
 // holds, a duration a parameter passed, a plugin kind's settings alike. It is passed as a
 // `claude.Agent[T]`, called with its reply type, and given to `claude.session` with no key.
-import "core"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/scribe"
 
@@ -37,7 +37,7 @@ pick :: proc(model: string, t: duration, plan: Plan) -> string {
 }
 
 site :: service(manual) {
-  on_run proc(run: core.Run) {
+  on_run proc(run: afkd.Run) {
     $ echo "#{pick("claude-sonnet-5 — 日本", 5m, Plan{ effort: .low })}"
   }
 }
