@@ -6046,26 +6046,39 @@ impl<'a> Checker<'a> {
                         .filter(|&i| bound[i].is_none());
                     next += 1;
                     if slot.is_none() {
-                        // Type the value first, so the report names the parameter it fits.
-                        let ty = self.unbound_arg(sc, arg, words);
-                        if !named {
-                            let named_only: Vec<&SigParam> = params
-                                .iter()
-                                .zip(&bound)
-                                .filter(|(p, b)| p.named_only && b.is_none())
-                                .map(|(p, _)| p)
-                                .collect();
-                            let value = self.text(sc.file, arg.value.span);
-                            let diag = past_positional(
-                                arg,
-                                value,
-                                &ty,
-                                shown,
-                                &named_only,
-                                positional.len(),
-                            );
-                            self.push(sc.file, diag);
+                        if named {
+                            self.unbound_arg(sc, arg, words);
+                            continue;
                         }
+                        let named_only: Vec<&SigParam> = params
+                            .iter()
+                            .zip(&bound)
+                            .filter(|(p, b)| p.named_only && b.is_none())
+                            .map(|(p, _)| p)
+                            .collect();
+                        // Type the value first, so the report names the parameter it fits.
+                        let ty = match empty_collection(&arg.value) {
+                            // Type an empty `[ ]` or `{ }` against the parameter that takes a
+                            // collection of its kind, so it is not reported as untyped too.
+                            Some(kind) => {
+                                let takes = named_only
+                                    .iter()
+                                    .map(|p| p.ty.ty())
+                                    .find(|t| kind.fits(t))
+                                    .unwrap_or(Type::Unknown);
+                                let pos = Pos {
+                                    bare_word: words.note(None),
+                                    ..VALUE
+                                };
+                                self.expr(sc, &arg.value, Some(&takes), pos);
+                                kind
+                            }
+                            None => self.unbound_arg(sc, arg, words),
+                        };
+                        let value = self.text(sc.file, arg.value.span);
+                        let diag =
+                            past_positional(arg, value, &ty, shown, &named_only, positional.len());
+                        self.push(sc.file, diag);
                         continue;
                     }
                     slot
@@ -7029,7 +7042,8 @@ fn value_sig(sig: &ProcSig) -> Signature {
 /// The error for positional argument `arg`, written `value` and of type `ty`, past the `n`
 /// positional parameters of `shown`, whose unbound named-only ones are `named_only` (§6.6):
 /// the first that takes its type, or for a `.member` the first whose enum has it, is written
-/// by name. With none, the hint lists them and writes no fix.
+/// by name. An empty `[ ]` or `{ }` comes typed as a list or a map of unknown items, so it is
+/// the first that takes a list or a map. With none, the hint lists them and writes no fix.
 fn past_positional(
     arg: &Arg,
     value: &str,
@@ -7212,6 +7226,16 @@ fn is_comparison(expr: &Expr) -> bool {
             ..
         }
     )
+}
+
+/// The type an empty `[ ]` or `{ }`, parentheses stripped, shows of itself: a list or a map
+/// whose items it does not give. `None` for any other expression.
+fn empty_collection(expr: &Expr) -> Option<Type> {
+    match &strip_parens(expr).kind {
+        ExprKind::List(items) if items.is_empty() => Some(Type::List(Box::new(Type::Unknown))),
+        ExprKind::Map(entries) if entries.is_empty() => Some(Type::Map(Box::new(Type::Unknown))),
+        _ => None,
+    }
 }
 
 /// `[ ]` or `{ }`.

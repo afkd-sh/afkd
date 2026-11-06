@@ -9,7 +9,8 @@
 //! file warns at that file's line. A trigger's bad time, minute, window or address is one error
 //! naming the kind, the key and the setting's line. A positional argument past an agent
 //! call's prompt is hinted by the setting of its type, and one no setting takes by a list of
-//! the settings.
+//! the settings; an empty list or map by the setting that takes a collection of its kind, or
+//! by a list of the settings when none does.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -834,6 +835,59 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
     assert_eq!(stderr.matches("error: ").count(), 4, "{stderr}");
     assert!(
         !stderr.contains("timeout=\"opus\"") && !stderr.contains("timeout=["),
+        "no hint writes a wrong-typed fix:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
+    // lang-v2 §6.6, §9.1, §9.3: an empty `[ ]` or `{ }` past the positional parameters is the
+    // error of the first setting that takes a list or a map, typed against it, so
+    // `claude.agent([ ])` names `skills` and adds no error for the literal's type. When no
+    // setting takes one, the error counts the positional parameters, and its hint lists the
+    // settings and writes no fix.
+    let decls = "reviewer :: claude.agent(model=\"sonnet\")\n\
+                 listed :: claude.agent([ ])\n\
+                 ping :: proc(~at := 0) { }\n";
+    let review = service(
+        "review",
+        "manual",
+        "",
+        "    ping([ ])\n    \
+         ping({ })\n    \
+         _ = reviewer(\"review the diff — 差分 ✓\", [ ])\n",
+    );
+    let dir = dir_with_config(&main(&format!("{decls}\n{review}")));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    for (line, times) in [
+        ("error: skills is named-only", 1),
+        ("hint: pass it by name: skills=[ ]", 1),
+        ("error: ping takes 0 positional arguments", 2),
+        (
+            "hint: its named-only parameter is at, which does not take a list",
+            1,
+        ),
+        (
+            "hint: its named-only parameter is at, which does not take a map",
+            1,
+        ),
+        ("error: reviewer takes 1 positional argument", 1),
+        (
+            "hint: its named-only parameters are timeout, model and effort, and none takes a \
+             list",
+            1,
+        ),
+    ] {
+        assert_eq!(stderr.matches(line).count(), times, "{line}:\n{stderr}");
+    }
+    assert_eq!(stderr.matches("error: ").count(), 4, "{stderr}");
+    assert!(
+        !stderr.contains("cannot infer"),
+        "the literal is typed against the parameters:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("timeout=[") && !stderr.contains("at=[") && !stderr.contains("at={"),
         "no hint writes a wrong-typed fix:\n{stderr}"
     );
 }

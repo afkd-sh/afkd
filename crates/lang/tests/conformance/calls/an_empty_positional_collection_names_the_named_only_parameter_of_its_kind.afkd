@@ -1,0 +1,25 @@
+// case: fail
+// spec: 6.6, 8.1, 9.3
+// An empty `[ ]` or `{ }` past the positional parameters is the error of the first
+// named-only parameter that takes a list or a map, and is typed against it; when none
+// does, the error counts the positional parameters and the hint lists the named-only
+// ones, writing no fix. Neither adds an error for the literal's own type.
+import "core"; import "service:manual"; import "agent:claude"
+
+reviewer :: claude.agent(model="sonnet")
+listed :: claude.agent([ ]) // error: skills is named-only // hint: pass it by name: skills=[ ]
+
+ping :: proc(~at := 0) { }
+tag :: proc(name: string, ~labels: list[string]? = nil, ~env: map[string] = { "A": "1" }) { }
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    ping([ ]) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a list
+    ping({ }) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a map
+    ping(([ ])) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a list
+    _ = reviewer("review — 差分 ✓", [ ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model and effort, and none takes a list
+    _ = reviewer("x", { }) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model and effort, and none takes a map
+    tag("deploy — 配備", [ ]) // error: labels is named-only // hint: pass it by name: labels=[ ]
+    tag("deploy", { }) // error: env is named-only // hint: pass it by name: env={ }
+  }
+}
