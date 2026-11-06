@@ -373,4 +373,44 @@ mod tests {
         let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
         assert_eq!(streamed, expected, "streamed");
     }
+
+    /// No launch narrows the settings files the CLI reads, so a session reads the project
+    /// settings in its working directory, as an operator's repo writes them for every Claude
+    /// session in it. `--bare`, `--settings` and `--setting-sources` would each drop them.
+    #[test]
+    fn no_launch_narrows_the_setting_sources() {
+        let full = ClaudeAgentConfig {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            permission_mode: Some("bypassPermissions".into()),
+            tools: owned(&["Bash", "Edit", "Read", "Write"]),
+            allowed_tools: owned(&["Bash(git *)"]),
+            disallowed_tools: owned(&["WebFetch"]),
+            session: Some("develop-@{run:thread}".into()),
+        };
+        let create = SessionArgs {
+            mode: SessionMode::Create,
+            id: "22222222-2222-2222-2222-222222222222".into(),
+            name: "afkd.develop".into(),
+        };
+        let dirs = vec![std::path::PathBuf::from("/scratch/run1")];
+        let plugin = Path::new("/scratch/run1/claude-plugin");
+        for delivery in [PromptDelivery::Positional, PromptDelivery::Streamed] {
+            let args = build_args(
+                &full,
+                "implement the plan",
+                &dirs,
+                Some(plugin),
+                Some(&create),
+                Some(r#"{"type":"object"}"#),
+                delivery,
+            );
+            for flag in ["--bare", "--settings", "--setting-sources"] {
+                assert!(
+                    !args.iter().any(|arg| arg == flag),
+                    "{delivery:?} launch carries {flag}: {args:?}"
+                );
+            }
+        }
+    }
 }

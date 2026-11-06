@@ -64,9 +64,7 @@ fn a_scope_of_several_crates_and_a_breaking_mark_pass() {
 
 #[test]
 fn a_body_and_trailers_after_blank_lines_pass() {
-    assert_passes(
-        "docs: how a commit is laid out\n\nThe hook reads it.\n\nCo-Authored-By: Someone\n",
-    );
+    assert_passes("docs: how a commit is laid out\n\nThe hook reads it.\n\nRefs: ENG-12\n");
 }
 
 #[test]
