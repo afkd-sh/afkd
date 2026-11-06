@@ -315,27 +315,61 @@ impl Stmt {
         self.line = 0;
         match &mut self.kind {
             StmtKind::If(stmt) => stmt.strip_lines(),
-            StmtKind::Match { arms, .. } => {
+            StmtKind::Match { value, arms } => {
+                value.strip_lines();
                 for arm in arms {
                     arm.body.strip_lines();
                 }
             }
-            StmtKind::For(stmt) => stmt.body.strip_lines(),
-            StmtKind::Parallel { body, .. } => match body {
-                ParallelBody::Block(block) => block.strip_lines(),
-                ParallelBody::For(stmt) => stmt.body.strip_lines(),
-            },
-            StmtKind::With { body, .. } | StmtKind::Block(body) => body.strip_lines(),
-            StmtKind::Let { .. }
-            | StmtKind::LetMany { .. }
-            | StmtKind::Assign { .. }
-            | StmtKind::AssignMany { .. }
-            | StmtKind::Discard(_)
-            | StmtKind::Return(_)
-            | StmtKind::Break
-            | StmtKind::Fail(_)
-            | StmtKind::Expr(_)
-            | StmtKind::Shell(_) => {}
+            StmtKind::For(stmt) => stmt.strip_lines(),
+            StmtKind::Parallel { max, body } => {
+                if let Some(max) = max {
+                    max.strip_lines();
+                }
+                match body {
+                    ParallelBody::Block(block) => block.strip_lines(),
+                    ParallelBody::For(stmt) => stmt.strip_lines(),
+                }
+            }
+            StmtKind::With { scope, body } => {
+                scope.strip_lines();
+                body.strip_lines();
+            }
+            StmtKind::Block(body) => body.strip_lines(),
+            StmtKind::Let { value, .. }
+            | StmtKind::LetMany { value, .. }
+            | StmtKind::Discard(value)
+            | StmtKind::Expr(value) => value.strip_lines(),
+            StmtKind::Assign { target, value, .. } => {
+                target.strip_lines();
+                value.strip_lines();
+            }
+            StmtKind::AssignMany { targets, value } => {
+                for target in targets.iter_mut().flatten() {
+                    target.strip_lines();
+                }
+                value.strip_lines();
+            }
+            StmtKind::Return(values) => {
+                for value in values {
+                    value.strip_lines();
+                }
+            }
+            StmtKind::Fail(reason) => {
+                if let Some(reason) = reason {
+                    reason.strip_lines();
+                }
+            }
+            StmtKind::Shell(parts) => strip_parts(parts),
+            StmtKind::Break => {}
+        }
+    }
+}
+
+fn strip_parts(parts: &mut [Part]) {
+    for part in parts {
+        if let Part::Interp(value) = part {
+            value.strip_lines();
         }
     }
 }
@@ -429,6 +463,7 @@ pub struct If {
 
 impl If {
     fn strip_lines(&mut self) {
+        self.cond.strip_lines();
         self.then.strip_lines();
         match &mut self.else_ {
             Some(Else::If(stmt)) => stmt.strip_lines(),
@@ -478,6 +513,19 @@ pub struct For {
     pub iter: Iter,
     /// The loop body.
     pub body: Block,
+}
+
+impl For {
+    fn strip_lines(&mut self) {
+        match &mut self.iter {
+            Iter::Expr(value) => value.strip_lines(),
+            Iter::Range { lo, hi } => {
+                lo.strip_lines();
+                hi.strip_lines();
+            }
+        }
+        self.body.strip_lines();
+    }
 }
 
 /// What a `for` iterates.
@@ -612,6 +660,113 @@ pub enum Expr {
     /// `fail(…)` reached inside an expression (§7.10): it never gives a value, and ends
     /// the run as the statement does; `None` for `fail()`.
     Fail(Option<Box<Self>>),
+    /// `if … else …` where a value stands (§7.4): the value of the branch that runs, the
+    /// last statement of each block a [`StmtKind::Expr`] that gives it.
+    If(Box<If>),
+    /// `match value { arms }` where a value stands (§7.12): the value of the arm that
+    /// runs, as an `if` value's blocks give theirs.
+    Match {
+        /// The value matched.
+        value: Box<Self>,
+        /// The arms, in order.
+        arms: Vec<MatchArm>,
+    },
+    /// `with scope { }` where a value stands (§7.8): its block's value, given once the
+    /// scope is torn down.
+    With {
+        /// The scope entered.
+        scope: Box<Self>,
+        /// The statements run inside it.
+        body: Block,
+    },
+}
+
+impl Expr {
+    /// Forgets the lines of the statements it holds, in the blocks of an `if`, `match`
+    /// or `with` value anywhere inside it.
+    fn strip_lines(&mut self) {
+        match self {
+            Self::If(stmt) => stmt.strip_lines(),
+            Self::Match { value, arms } => {
+                value.strip_lines();
+                for arm in arms {
+                    arm.body.strip_lines();
+                }
+            }
+            Self::With { scope, body } => {
+                scope.strip_lines();
+                body.strip_lines();
+            }
+            Self::Agent(made) => {
+                for arg in &mut made.args {
+                    arg.value.strip_lines();
+                }
+            }
+            Self::EnvGet(inner) | Self::Ok(inner) | Self::Err(inner) => inner.strip_lines(),
+            Self::JsonDecode { text, .. } => text.strip_lines(),
+            Self::JsonEncode { value, indent, .. } => {
+                value.strip_lines();
+                if let Some(indent) = indent {
+                    indent.strip_lines();
+                }
+            }
+            Self::UnwrapOr {
+                result: lhs,
+                fallback: rhs,
+            }
+            | Self::Binary { lhs, rhs, .. }
+            | Self::Index {
+                base: lhs,
+                index: rhs,
+            } => {
+                lhs.strip_lines();
+                rhs.strip_lines();
+            }
+            Self::List(items) => {
+                for item in items {
+                    item.strip_lines();
+                }
+            }
+            Self::Map(entries) => {
+                for (_, value) in entries {
+                    value.strip_lines();
+                }
+            }
+            Self::Str(parts) | Self::Shell(parts) => strip_parts(parts),
+            Self::Unary { operand: inner, .. } | Self::Field { base: inner, .. } => {
+                inner.strip_lines();
+            }
+            Self::Call { callee, args } => {
+                if let Callee::Slot {
+                    instance: inner, ..
+                }
+                | Callee::Value(inner) = callee
+                {
+                    inner.strip_lines();
+                }
+                for arg in args {
+                    arg.value.strip_lines();
+                }
+            }
+            Self::Send {
+                agent,
+                prompt,
+                settings,
+            } => {
+                agent.strip_lines();
+                prompt.strip_lines();
+                for setting in settings {
+                    setting.value.strip_lines();
+                }
+            }
+            Self::Fail(reason) => {
+                if let Some(reason) = reason {
+                    reason.strip_lines();
+                }
+            }
+            Self::Value(_) | Self::Local(_) | Self::SelfRef | Self::Def(_) => {}
+        }
+    }
 }
 
 /// A piece of a string or a `$` command.

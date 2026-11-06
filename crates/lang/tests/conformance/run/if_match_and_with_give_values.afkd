@@ -1,0 +1,62 @@
+// case: run
+// spec: 7.1, 7.4, 7.8, 7.12
+// An `if`, `match` and `with` give the value of the block that runs: an `else if`
+// chain's, a match arm's, a block arm's last line after the lines above it ran, a
+// `return` that leaves the proc from inside a value, a `break` that leaves the loop from
+// inside one, a local proc declared in a value's block, and a `with` value given once its
+// scope is torn down, so the file its temporary directory held is gone right after.
+import "core"; import "core:fs"; import "core:path"; import "service:manual"
+
+lane_of :: proc(name: string) -> result[int, string] {
+  if name == "ops" {
+    return Ok(7)
+  }
+  Err("no lane named #{name}")
+}
+
+sign :: proc(n: int) -> string {
+  word := if n < 0 { "minus" } else if n == 0 { "zero" } else { "plus" }
+  "#{n} is #{word}"
+}
+
+early :: proc(n: int) -> string {
+  word := if n < 0 { return "early — 早い" } else { "late" }
+  word
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ echo #{sign(-3)}, #{sign(0)}, #{sign(12)}
+    for name in [ "ops", "ウェブ" ] {
+      lane := match lane_of(name) {
+        Ok(v) => v * 2
+        Err(e) => {
+          $ echo skipped: #{e}
+          0
+        }
+      }
+      $ echo #{name} on lane #{lane}
+    }
+    $ echo #{early(-1)} #{early(1)}
+    shout := if len(run.scratch_dir) > 0 {
+      loud :: proc(s: string) -> string {
+        "#{s}!"
+      }
+      loud("日本")
+    } else {
+      ""
+    }
+    $ echo #{shout}
+    for i in 0..<5 {
+      n := if i == 3 { break } else { i * 10 }
+      $ echo step #{n}
+    }
+    notes := with fs.temp_dir() {
+      _ = fs.write_file("notes — 日本.md", "✓")
+      $ test -f "notes — 日本.md" && echo written inside
+      path.abs("notes — 日本.md")
+    }
+    in_temp := notes == path.join([ run.scratch_dir, "temp-1", "notes — 日本.md" ])
+    $ echo written in temp-1: #{in_temp}, gone after: #{!fs.exists(notes)}
+  }
+}

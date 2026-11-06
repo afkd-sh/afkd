@@ -1,5 +1,5 @@
 import "core"
 
 again :: proc(run: afkd.Run) -> core.Process_Result { // error: afkd.Run is now core.Run // hint: write core.Run // note: a name from a std collection needs its import in each file that uses it
-  return sh("echo #{run.id} — 再実行")
+  sh("echo #{run.id} — 再実行")
 }

@@ -6,7 +6,7 @@
 import "core"; import "service:manual"
 
 began :: proc(t: time.Time) -> int { // error: time is not imported in this file // hint: add import "core:time" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-  return 0
+  0
 }
 
 poll :: service(manual) {

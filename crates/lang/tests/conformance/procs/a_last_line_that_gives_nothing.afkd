@@ -1,0 +1,13 @@
+// case: fail
+// spec: 7.6, 7.11
+// A proc that declares a return type and ends on a line that gives no value, a call that
+// returns nothing or a `$` line, which is never a value, is told so at that line.
+import "core"; import "core:io"
+
+report :: proc(n: int) -> int {
+  io.println("✓ 完了 #{n}") // error: proc "report" returns int, but its last line gives nothing // hint: end the body on an int, or return one with return …
+}
+
+test :: proc(dir: string) -> core.Process_Result {
+  $ cargo test --manifest-path "#{dir}/Cargo.toml" // error: proc "test" returns core.Process_Result, but its last line gives nothing // hint: end the body on a core.Process_Result, or return one with return …
+}

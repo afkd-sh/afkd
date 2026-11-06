@@ -243,7 +243,7 @@ PORTS    :: { Blog: 8789, "web-ui": 8788 }
 
 send_request :: proc(request: Http_Request, retry_count: int) -> bool {
   has_url := request.url != ""
-  return has_url && retry_count > 0
+  has_url && retry_count > 0
 }
 ```
 
@@ -588,7 +588,7 @@ ship :: proc(target: Target) {
 
 pick :: proc(urgent: bool) -> Target {
   if urgent { return .production }
-  return .staging
+  .staging
 }
 
 release :: service(kanban) {
@@ -667,7 +667,7 @@ nightly :: proc(repo: Repo) {
 nightly_branch :: proc() -> Repo {
   copy := AFKD_REPO
   copy.branch = "nightly/#{AFKD_REPO.branch}"
-  return copy
+  copy
 }
 ```
 
@@ -766,11 +766,11 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: string) -> bool {
-  return sh([ "make", "-C", dir, "lint" ]).error == nil
+  sh([ "make", "-C", dir, "lint" ]).error == nil
 }
 
 run_tests :: proc(d: string) -> bool {
-  return sh([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], timeout=30m).error == nil
+  sh([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], timeout=30m).error == nil
 }
 
 run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
@@ -828,11 +828,11 @@ Bad_File :: struct { path: string, reason: string }
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  return len(a("Find every invalid file in the dir — 無効なファイル") ?? [ ])
+  len(a("Find every invalid file in the dir — 無効なファイル") ?? [ ])
 }
 
 follow_up :: proc() -> claude.Session[list[Bad_File]] {
-  return claude.session(finder, key="files")
+  claude.session(finder, key="files")
 }
 ```
 
@@ -864,11 +864,11 @@ check :: proc(r: core.Process_Result) -> bool {
   if r.error != nil {
     $ ./notify.sh #{r.error.message}
   }
-  return r.error == nil
+  r.error == nil
 }
 
 spent :: proc(a: claude.Agent) -> float {
-  return a.cost
+  a.cost
 }
 ```
 
@@ -1067,7 +1067,7 @@ lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {
     return Ok(1)
   }
-  return Err("no lane named #{name}")
+  Err("no lane named #{name}")
 }
 
 route :: proc(name: string) {
@@ -1101,7 +1101,7 @@ From tightest to loosest:
 
 | Level | Operators | Operands |
 | --- | --- | --- |
-| 1 | literals, names, `( … )`, a call `f(…)`, a field `a.b`, an index `a[i]`, a struct literal `Name{ … }` | |
+| 1 | literals, names, `( … )`, a call `f(…)`, a field `a.b`, an index `a[i]`, a struct literal `Name{ … }`, an `if … else`, a `match`, a `with` | |
 | 2 | unary `-`, unary `!` | `-` on an `int`, `float` or `duration`; `!` on a `bool` |
 | 3 | `*` `/` | two `int`s, or two `float`s |
 | 4 | `+` `-` | §3.2 |
@@ -1120,7 +1120,7 @@ sum        = product { ( '+' | '-' ) product }
 product    = unary { ( '*' | '/' ) unary }
 unary      = ( '-' | '!' ) unary | postfix
 postfix    = primary { '.' identifier | '[' expr ']' | '(' [ args ] ')' | '{' [ inits ] '}' }   (§3.6, §3.7, §2.5)
-primary    = literal | identifier | enum_lit | '(' expr ')'
+primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_stmt | with_stmt
 ```
 
 - Operators on one level associate left to right: `a - b - c` is `(a - b) - c`, and `a ?? b ?? c` is `(a ?? b) ?? c`.
@@ -1128,6 +1128,7 @@ primary    = literal | identifier | enum_lit | '(' expr ')'
 - Comparisons do not chain: `a < b < c` is an error.
 - `+` binds tighter than `??`, and `??` tighter than comparison: `n ?? 0 + 1` is `n ?? (0 + 1)`, and `n ?? 0 > 3` is `(n ?? 0) > 3`.
 - `&&` and `||` inside the text of a `$` line or an `sh("…")` string are the shell's.
+- An `if … else`, a `match` and a `with` where a value stands are values: the value of the block that runs (§4.5, §4.14, §4.12). `x := if ok { 1 } else { 0 }` is the local `x` the chosen branch gives.
 
 **Errors**
 
@@ -1281,12 +1282,12 @@ owner_of :: proc(site: string) -> string {
   if entry == nil {
     fail("no site #{site}")
   }
-  return entry["owner"] ?? "nobody"
+  entry["owner"] ?? "nobody"
 }
 
 first_check :: proc(checks: list[string]) -> string {
   if len(checks) == 0 { return "" }
-  return checks[0]
+  checks[0]
 }
 ```
 
@@ -1325,7 +1326,7 @@ retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
     if sh(cmd, timeout=20m).error == nil { return true }
     time.sleep(pause)
   }
-  return false
+  false
 }
 
 split :: proc(line: string) -> (string, string) {
@@ -1366,7 +1367,7 @@ nightly :: proc() {
 Statements stand in proc bodies and in code slots, and run in order. The top level of a file holds imports, declarations and the `daemon` block, never a statement.
 
 ```text
-statement = local | assignment | expr_stmt | if_stmt | for_stmt | 'break'
+statement = local | assignment | expr_stmt | if_stmt | match_stmt | for_stmt | 'break'
           | return_stmt | shell_line | parallel_stmt | with_stmt | block
           | local_declaration                              (§5.6)
 ```
@@ -1378,8 +1379,11 @@ block = '{' { statement } '}'
 ```
 
 - `{ … }` groups statements and opens a scope. A local declared in a block is visible from its declaration to the block's end, and nowhere else.
-- A bare block is a statement of its own. Its main use is grouping several statements into one `parallel` branch (§4.11).
+- A bare block is a statement of its own, and gives nothing. Its main use is grouping several statements into one `parallel` branch (§4.11).
 - A block may also hold `::` declarations, which are visible in the whole block (§5.6).
+- A block whose value is used gives the value of its last statement when that statement is an expression, and no value otherwise. Such a block is the body of a proc that declares one return type, `-> T`, which returns that value (§4.8), and a branch of an `if … else` (§4.5), an arm of a `match` written `=> { … }` (§4.14) or the block of a `with` (§4.12) whose value is used: where a value stands, or as the last statement of a block whose value is used. The statements above the last run first, in the block's scope.
+- An `if … else`, a `match` or a `with` as that last statement gives the value its blocks give. When none of its blocks gives a value, each ending on a statement or on `return`, `break` or `fail(…)`, it is a statement, and the block gives nothing.
+- A bare `{ … }` where a value stands is a map literal (§2.3), never a block.
 
 <!-- validate: steps -->
 ```afkd
@@ -1404,7 +1408,7 @@ The second `draft` is a new local: the first one ended with its block.
 expr_stmt = call
 ```
 
-- An expression standing alone as a statement is a call. Anything else, such as `x + 1` or a string, is an error.
+- An expression standing alone as a statement is a call. Anything else, such as `x + 1` or a string, is an error, except as the last statement of a block whose value is used, which it gives (§4.1).
 - A call standing alone never uses its value, so it is a warning, whatever the value is, unless the call returns nothing. The hint suits the value's type: a process result says to check its `error` against `nil`, an error says to check it against `nil`, a `result[T, E]`, which an agent call returns, writes the `match` (§2.13), a multi-value call writes the destructuring, and any other value says to use it. Every hint offers `_ = …`, which drops the value on purpose and silences the warning.
 - A call that returns nothing, such as `delete_key` or a proc with no `-> T`, never warns. A withable alone is §4.12's error instead.
 
@@ -1532,6 +1536,29 @@ if_stmt = 'if' expr block [ 'else' ( if_stmt | block ) ]
 - `else` and `else if` follow the closing `}` on the same line.
 - A check against `nil` narrows a `T?` local or parameter where the check holds (§2.6).
 - When every branch of an `if … else` ends its path, with `return`, `break` or `fail(…)`, code after it never runs, which is a warning.
+- An `if … else` where a value stands is a value: the value of the branch that runs, each branch's block giving its last expression (§4.1). Every branch gives one type. A typed local, a parameter or a return type gives each branch its type, so one branch's `nil` fits a `T?`.
+- A branch that ends its path with `return`, `break` or `fail(…)` gives no value, so it fits beside a branch of any type. Its `return` or `break` leaves the statement the `if` stands in, as it would on a line of its own.
+- An `if` without `else` gives no value. Where a value stands it is an error, and so is one that ends a block whose value is used when its own block ends on a value.
+- An `if`, `match` or `with` value is code, so a constant, a parameter's default and a setting, which are known at load, cannot be one (§5.2, §6.1).
+
+<!-- validate: decl -->
+```afkd
+sign :: proc(n: int) -> string {
+  word := if n < 0 { "minus" } else if n == 0 { "zero" } else { "plus — 正" }
+  "#{n} is #{word}"
+}
+
+owner :: proc(name: string, claimed: bool) -> string {
+  who: string? = if claimed { name } else { nil }
+  width := if claimed {
+    pad := 2
+    len(name) + pad
+  } else {
+    return "free"
+  }
+  "#{who ?? "nobody"} (#{width})"
+}
+```
 
 <!-- validate: decl -->
 ```afkd
@@ -1558,6 +1585,9 @@ settle :: proc(verdict: Verdict, hint: string?) {
 - `` `else` must follow `}` on the same line ``. Hint: ``write `} else {` ``, or ``write `} else if … {` ``.
 - `` `else` without `if` ``. Hint: ``` `else` follows an `if` block's `}` on the same line ```.
 - Warning: `code after if/else never runs`, with the note `each branch of this if/else returns, breaks or fails`.
+- `an if used as a value needs an else`, at `if`. Hint: `add an else that gives a value: if <condition> { … } else { … }`, the condition copied from the source.
+- `expected <first>, found <later>`, at the value of a later branch of another type, as in `expected string, found int`, with the note `the first branch gives <first> (<path>:<line>)`. Where a type is expected of the whole `if`, each branch is checked against it, with that type's note, as `local count is declared here (<path>:<line>)`. A branch that ends on an `if`, `match` or `with` of another type has the hint `end it on <first>, as the first branch does`, as in `end it on an int, as the first branch does`.
+- `the if is used as a value, but this branch's last line gives nothing`, at the branch's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break or fail(…)`.
 
 ### 4.6 `for`
 
@@ -1639,8 +1669,10 @@ for attempt in 0..<5 {
 return_stmt = 'return' [ value { ',' expr } ]
 ```
 
-- In a proc that declares `-> T`, `return value` ends the proc with a value of type `T`, and every path through the body ends in a `return` or a `fail(…)` statement. A `for` loop never counts as ending a path, since it may run zero times; a `with` block that ends its path does.
-- In a proc that declares `-> (A, B)`, `return a, b` gives exactly that many values, in order, each of its type. A multi-value call's values are not spread: `return f()` gives one value.
+- In a proc that declares `-> T`, the body's last expression is the value the proc returns (§4.1): a body that ends on an expression of type `T`, or on an `if … else`, a `match` or a `with` whose blocks give one, returns it. `return value` leaves the proc early with a value of type `T`. Every path through the body ends on its value, a `return` or a `fail(…)` statement. A `for` loop never counts as ending a path, since it may run zero times; a `with` block that ends its path does.
+- Only a value counts. A last line that gives no value, a call that returns nothing or a `$` line, is an error, and a `$` value is returned with `return $ cargo test`.
+- `afkd fmt` drops the `return` of a `return value` that ends a proc's body, and of each one that ends a block of a last `if … else`, `match` or `with`, so the repo writes one form. It keeps a bare `return`, `return a, b`, `return $ …`, a slot's `return`, and `return { … }`, whose map would read back as a block.
+- In a proc that declares `-> (A, B)`, `return a, b` gives exactly that many values, in order, each of its type, and the body still ends with one: its last expression is a statement, as in a proc without `-> T`. A multi-value call's values are not spread: `return f()` gives one value.
 - In a proc without `-> T`, `return` alone ends the proc early.
 - In a slot, `return` alone ends the slot early, with success. A slot returns no value.
 - The value may be a `$` command, `return $ cargo test` (§4.10).
@@ -1654,7 +1686,7 @@ decide :: proc(ok: bool) -> Decision {
   if ok {
     return .go
   }
-  return .stop
+  .stop
 }
 
 split :: proc(line: string) -> (string, string) {
@@ -1664,7 +1696,7 @@ split :: proc(line: string) -> (string, string) {
 version :: proc() -> string {
   with git.worktree("origin/master") {
     match fs.read_file("VERSION") {
-      Ok(text) => return text
+      Ok(text) => text
       Err(err) => fail("no VERSION: #{err.message}")
     }
   }
@@ -1673,12 +1705,13 @@ version :: proc() -> string {
 
 **Errors**
 
-- `proc "<name>" can reach its end without returning <type>`, at the body's closing brace. Hint: `end every path with return or fail(…)`.
+- `proc "<name>" can reach its end without returning <type>`, at the body's closing brace. Hint: `end the body on its value, or every path with return or fail(…)`, or, for a proc that returns several values, `end every path with return or fail(…)`.
+- `proc "<name>" returns <type>, but its last line gives nothing`, at a last line that is a call returning nothing or a `$` line. Hint: `end the body on <a type>, or return one with return …`, as in `end the body on an int, or return one with return …`.
 - `return gives 1 value, but proc "<name>" returns 2`. Hint: `give one value per return type, comma-separated: (string, int)`.
 - `return needs 2 values: (string, int)`, for a bare `return`. Hint: `return them comma-separated: return …, …`.
 - `proc "<name>" declares no return type, so return takes no value`. Hint: `declare one with -> T after the parameters`, or, for several values, `declare them with -> (A, B) after the parameters`.
 - `a slot returns no value`. Hint: ``a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)` ``.
-- `expected string, found int`, for a value of another type, with the note `<proc> returns string`.
+- `expected string, found int`, for a value of another type, a `return`'s or the body's last expression, with the note `<proc> returns string`.
 - `return cannot leave a parallel branch`. Hint: `return after the parallel`.
 - Warning: `code after return never runs`, with the note `return ends the proc here`, or `the slot`.
 
@@ -1698,14 +1731,14 @@ version :: proc() -> string {
 ```afkd
 prompt :: proc(name: string) -> string {
   match fs.read_file("prompts/#{name}") {
-    Ok(text) => return text
+    Ok(text) => text
     Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
 }
 
 pick_branch :: proc(state: map[string], approved: bool) -> string {
   if !approved { fail() }
-  return state["branch"] ?? fail("no branch in the state — 状態にブランチなし")
+  state["branch"] ?? fail("no branch in the state — 状態にブランチなし")
 }
 ```
 
@@ -1824,6 +1857,7 @@ with_stmt = 'with' expr block
 - `with` takes exactly one expression of type `core.Scope`, then a block. A `core.Scope` comes only from a withable, and is valid only directly after `with`: a withable as a statement, assigned or passed is an error.
 - The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
 - Teardown runs when the block ends for any reason: success, `return`, `break`, `fail(…)`, a failure of the run, a timeout or a stop.
+- A `with` where a value stands is a value: its block's value (§4.1), given once its teardown has run. `version := with git.worktree("origin/master") { fs.read_file("VERSION") ?? "" }` reads the file inside the worktree, and the worktree is gone by the time `version` holds it.
 - Scopes nest, and an inner scope sees the outer ones: sandboxes meet, env overlays stack with the inner value winning, and the current directory moves into a worktree or a temp dir.
 - Everything called inside the block runs in the scope, procs and agent calls included.
 - When every slot of a service is wrapped whole in the same `with sandbox(…)` or `with env.vars(…)`, it is an error: the service's own `sandbox` or `env` setting does that (§10.2). Wrapping only some slots stays legal.
@@ -1862,6 +1896,7 @@ deploy :: service(manual) {
 - `expected core.Sandbox, found string`, and the like, for a withable's argument of the wrong type.
 - `every slot of service "<name>" runs inside the same sandbox(<sandbox>)`. Hint: `use the service's sandbox setting, which applies the sandbox to every slot`. For `env.vars(…)` the hint is `use the service's env setting, which applies the env overlay to every slot`.
 - `every run of service "<name>" runs inside queue(<lane>)`. Hint: `write queue <lane> on the service, which puts every run on the lane`, or, when the service's `queue` already names that lane, `remove the with: the service's queue setting already puts every run on <lane>`.
+- `the with is used as a value, but its last line gives nothing`, at the block's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break or fail(…)`.
 
 ### 4.13 Failure rules
 
@@ -1946,7 +1981,8 @@ pattern    = ( 'Ok' | 'Err' ) '(' ( name | '_' ) ')' | '.' name | '_'
 - Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
 - A `match` each of whose arms ends its path, with `return`, `break` or `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
-- `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.`, `+=` or `-=` follows it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
+- A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { Ok(v) => v; Err(_) => 0 }`. An arm that ends its path with `return`, `break` or `fail(…)` gives no value and fits beside the others, so `Err(e) => fail(…)` stands next to `Ok(v) => v`.
+- `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.`, `+=` or `-=` follows it, and where a value stands and a value follows it, but not a `(` that touches it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
 - `afkd fmt` puts each arm on a line of its own, and keeps the comments between arms.
 
 <!-- validate: decl -->
@@ -1957,7 +1993,7 @@ lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {
     return Ok(1)
   }
-  return Err("no lane named #{name}")
+  Err("no lane named #{name}")
 }
 
 route :: proc(name: string, level: Level) -> int {
@@ -1970,9 +2006,17 @@ route :: proc(name: string, level: Level) -> int {
     }
   }
   match lane_of(name) {
-    Ok(lane) => return lane
+    Ok(lane) => lane
     Err(e) => fail("no lane: #{e}")
   }
+}
+
+label :: proc(name: string) -> string {
+  lane := match lane_of(name) {
+    Ok(v) => v
+    Err(e) => fail("lane_of: #{e}")
+  }
+  "#{name} runs on lane #{lane}"
 }
 ```
 
@@ -1985,11 +2029,13 @@ route :: proc(name: string, level: Level) -> int {
 - `<enum> has no member "<name>"`, for a member the enum lacks (§2.4).
 - `cannot match <type>, which may be nil`, as in `cannot match a Level?, which may be nil`. Its hint checks it first or gives a fallback, as §2.6's does.
 - `cannot match <type>`, as in `cannot match a string`. Hint: `match takes a result[T, E] or an enum value`.
-- `` unexpected `|` before a match arm ``. Hint: `write the arm without it: Ok(v) => return v`, the arm as written.
+- `` unexpected `|` before a match arm ``. Hint: `write the arm without it: Ok(v) => v`, the arm as written.
 - `expected a pattern: Ok(name), Err(name), .member or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
 - `expected a name to bind, or _, found <token>`, inside `Ok(…)` or `Err(…)`.
 - `"<name>" is already declared`, for an arm that binds a name in scope (§4.3).
 - Warning: `code after match never runs`, with the note `each arm of this match returns, breaks or fails`.
+- `expected <first>, found <later>`, at the value of a later arm of another type, as in `expected int, found string`, with the note `the first arm gives <first> (<path>:<line>)`.
+- `the match is used as a value, but this arm gives nothing`, at the arm's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break or fail(…)`.
 
 ## 5. Declarations and constants
 
@@ -2053,7 +2099,7 @@ nightly :: service(daily) {
 review :: proc(run: core.Run) -> Verdict {
   reply := reviewer("Review the diff in #{run.scratch_dir}. Answer approved or rejected.") ?? ""
   if reply == "approved" { return .approved }
-  return .rejected
+  .rejected
 }
 ```
 
@@ -2114,7 +2160,7 @@ BLOG_DIR :: SITES["blog"]["dir"]
 
 **Errors**
 
-- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, an agent call's too, `prelude function "sh" is not`, `fs.read_file is not` and `agent "builder" is not`. Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
+- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, an agent call's too, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
 - `constant cycle: ROOT -> HOME -> ROOT`, at the first constant of the chain. Hint: `a constant cannot depend on itself`.
 - `unknown name "run"`, for run data in a constant or a setting. Hint: `settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR`.
 - `cannot assign to constant "<name>"` (§4.4).
@@ -2379,14 +2425,14 @@ review :: proc(run: core.Run, diff: string) -> bool {
   ask :: proc(question: string) -> Verdict {
     reply := critic(question) ?? ""
     if reply == "yes" { return .yes }
-    return .no
+    .no
   }
 
   for _ in 0..<MAX_TRIES {
     if ask("Is this diff safe to ship? Answer yes or no.\n#{diff}") == .yes { return true }
   }
   $ echo "not approved after #{MAX_TRIES} tries — #{run.id}"
-  return false
+  false
 }
 ```
 
@@ -2415,7 +2461,7 @@ returns   = type | '(' type { ',' type } ')'
 A proc is a named, typed sequence of statements that code calls: the language's function.
 
 - `name :: proc(params) -> T { body }` returns one value, and `-> (A, B)` several (§4.8). A proc that returns nothing leaves `-> T` out. `-> (T)` is `-> T`, and `afkd fmt` writes it so.
-- A proc that declares `-> T` ends every path in a `return` or a `fail(…)` statement (§4.8).
+- A proc that declares `-> T` returns its body's last expression, and leaves early with `return value`. Every path ends on its value, a `return` or a `fail(…)` statement (§4.8).
 - A proc's name is `lower_snake` (§1.5). It is declared at the top level of a package, or in a block of code as a local definition (§5.6).
 - A parameter list over several lines follows the comma rules of lists (§1.7). `afkd fmt` breaks one that does not fit on a line into one parameter per line.
 
@@ -2425,7 +2471,7 @@ Verdict :: enum { blocked, approved, rejected }
 
 prompt :: proc(name: string) -> string {
   match fs.read_file("prompts/#{name}") {
-    Ok(text) => return text
+    Ok(text) => text
     Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
 }
@@ -2439,7 +2485,7 @@ gate :: proc(run: core.Run, phase: string) -> Verdict {
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
-  return .rejected
+  .rejected
 }
 
 split :: proc(line: string) -> (string, string) {
@@ -2480,7 +2526,7 @@ retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
     if sh(cmd, timeout=20m).error == nil { return true }
     time.sleep(pause)
   }
-  return false
+  false
 }
 
 ship :: proc(name: string, target: Target = .staging, ~into: string, ~notes: list[string] = [ ]) {
@@ -2521,7 +2567,7 @@ nightly :: proc() {
 ROOTS :: [ "/srv/blog", "/srv/web ui", "/srv/日本語" ]
 
 build :: proc(root: string) -> core.Process_Result {
-  return sh([ "make", "-C", root ], timeout=30m)
+  sh([ "make", "-C", root ], timeout=30m)
 }
 
 build_all :: proc() -> int {
@@ -2533,7 +2579,7 @@ build_all :: proc() -> int {
       $ echo "#{root}: #{r.error.message}"
     }
   }
-  return failed
+  failed
 }
 ```
 
@@ -2566,18 +2612,18 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: string) -> bool {
-  return sh([ "make", "-C", dir, "lint" ]).error == nil
+  sh([ "make", "-C", dir, "lint" ]).error == nil
 }
 
 run_tests :: proc(dir: string) -> bool {
-  return sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=30m).error == nil
+  sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=30m).error == nil
 }
 
 retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> bool {
   for _ in 0..<tries {
     if step(dir) { return true }
   }
-  return false
+  false
 }
 
 run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
@@ -2679,7 +2725,7 @@ quick :: claude.agent()
 pick :: proc(model: string) -> string {
   writer := claude.agent(model=model, timeout=20m)
 
-  return writer("write one line about #{model}") ?? fail("no line")
+  writer("write one line about #{model}") ?? fail("no line")
 }
 ```
 
@@ -2843,11 +2889,11 @@ review :: proc(a: claude.Agent, diff: string) -> float {
     Ok(said) => $ echo #{said}
     Err(e) => fail("#{e.message} after #{a.turns} turns")
   }
-  return a.cost
+  a.cost
 }
 
 second_opinion :: proc(a: codex.Agent, diff: string) -> bool {
-  return (a("Is this diff correct? Answer yes or no.\n#{diff}") ?? "") == "yes"
+  (a("Is this diff correct? Answer yes or no.\n#{diff}") ?? "") == "yes"
 }
 ```
 
@@ -2879,7 +2925,7 @@ audit :: proc() -> int {
       for bad in files {
         $ echo #{bad.path} #{bad.level}: #{bad.reason} #{bad.lines["日本"] ?? 0}
       }
-      return len(files)
+      len(files)
     }
     Err(e) => fail("finder: #{e.message}")
   }
@@ -4123,7 +4169,7 @@ reviewer :: claude_agent.agent(model="opus")
 
 // `fs` is a free name here: this file binds core:fs as std_fs.
 fs :: proc(path: string) -> bool {
-  return std_fs.is_file(path)
+  std_fs.is_file(path)
 }
 
 triage :: service(hook) {
@@ -4282,7 +4328,7 @@ counter :: echoer.agent(timeout=5m, model="small — 小")
 
 count_words :: proc(text: string) -> int {
   match counter(text) {
-    Ok(reply) => return reply.words
+    Ok(reply) => reply.words
     Err(e) => fail("echoer: #{e.message}")
   }
 }
@@ -5010,7 +5056,7 @@ wait_for :: proc(path: string, tries := 10, ~pause := 30s) -> bool {
     if fs.is_file(path) { return true }
     time.sleep(pause)
   }
-  return false
+  false
 }
 ```
 
@@ -5992,8 +6038,8 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and retired spellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.6, §12.4 to §12.6 |
 | Types | every expression, argument, return value and setting value; enums and `.member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
 | Constants | values not known at load; cycles; faults while evaluating; size and nesting bounds | §5.2 |
-| Procs | a path without `return`; return counts; multi-value calls and destructuring; parameters and defaults; recursion; expression statements | §4.2, §4.3, §4.8, §6 |
-| Statements | assignment; `if`, `for`, `break` and `return`; `fail`; `$` lines; `parallel`; `with` and `core.Scope` | §4 |
+| Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; recursion; expression statements | §4.2, §4.3, §4.8, §6 |
+| Statements | assignment; `if`, `for`, `break` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `core.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
 | Agents | the retired form; arguments of another kind; `timeout`; `session=.per_claim` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |

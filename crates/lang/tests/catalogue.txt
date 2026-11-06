@@ -1211,7 +1211,12 @@ poll :: proc(tries := 3, cmd: string) {
 daemon.afkd:5:1: error: proc "label" can reach its end without returning string
 }
 ^
-  hint: end every path with return or fail(…)
+  hint: end the body on its value, or every path with return or fail(…)
+== check/proc_last_line_gives_nothing ==
+daemon.afkd:4:3: error: proc "report" returns int, but its last line gives nothing
+  io.println("✓ 完了 #{n}")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: end the body on an int, or return one with return …
 == check/recursive_call ==
 daemon.afkd:2:3: error: recursive call: plan -> review -> plan
   review()
@@ -1257,6 +1262,22 @@ daemon.afkd:2:3: error: an expression statement must be a call
   n + 1
   ^^^^^
   hint: assign it to a local with :=, or remove it
+== check/if_value_needs_an_else ==
+daemon.afkd:2:10: error: an if used as a value needs an else
+  tag := if urgent { "至急" }
+         ^^
+  hint: add an else that gives a value: if urgent { … } else { … }
+== check/value_branch_of_another_type ==
+daemon.afkd:5:5: error: expected int, found string
+    if n < -5 { "負" } else { "零" }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  note: the first branch gives int (daemon.afkd:3)
+  hint: end it on an int, as the first branch does
+== check/value_branch_gives_nothing ==
+daemon.afkd:4:23: error: the if is used as a value, but this branch's last line gives nothing
+  word := if urgent { io.println("日本") } else { "calm" }
+                      ^^^^^^^^^^^^^^^^^^
+  hint: end it on the value it gives, or on return, break or fail(…)
 == check/branch_assigns_outer ==
 daemon.afkd:4:5: error: a parallel branch cannot assign total, declared outside it
     total = 1

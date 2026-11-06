@@ -18,15 +18,15 @@ count :: proc(path: string) -> int {
   if err != nil {
     return 0
   }
-  return len(text) + std_fs.reed_file(path) // error: std namespace std_fs has no member "reed_file" // hint: did you mean "read_file"?
+  len(text) + std_fs.reed_file(path) // error: std namespace std_fs has no member "reed_file" // hint: did you mean "read_file"?
 }
 
 made :: proc() -> int {
-  return std_fs.make_dir("キャッシュ") // error: expected int, found fs.Error? // note: made returns int (daemon.afkd:24)
+  std_fs.make_dir("キャッシュ") // error: expected int, found fs.Error? // note: made returns int (daemon.afkd:24)
 }
 
 notes :: proc() -> string {
-  return fs.read_file("ノート.md") ?? "" // error: unknown name "fs" // hint: this file imports "core:fs" as std_fs: write std_fs.read_file
+  fs.read_file("ノート.md") ?? "" // error: unknown name "fs" // hint: this file imports "core:fs" as std_fs: write std_fs.read_file
 }
 
 stopped :: proc() {

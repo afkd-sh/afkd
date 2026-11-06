@@ -7,11 +7,11 @@ builder :: claude.agent(model="opus")
 Ran :: struct { result: core.Process_Result }
 
 said :: proc(r: result[string, codex.Error]) -> string {
-  return r ?? ""
+  r ?? ""
 }
 
 exited :: proc(r: core.Process_Result) -> int {
-  return r.code
+  r.code
 }
 
 made :: proc() -> fs.Error? {
@@ -19,7 +19,7 @@ made :: proc() -> fs.Error? {
 }
 
 stopped :: proc() -> daemon.Error? {
-  return fs.remove_dir("/srv/キャッシュ", recursive=true) // error: expected daemon.Error?, found fs.Error? // note: stopped returns daemon.Error? (daemon.afkd:21)
+  fs.remove_dir("/srv/キャッシュ", recursive=true) // error: expected daemon.Error?, found fs.Error? // note: stopped returns daemon.Error? (daemon.afkd:21)
 }
 
 site :: service(manual) {

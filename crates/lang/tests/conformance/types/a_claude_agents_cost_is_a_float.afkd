@@ -13,7 +13,7 @@ work :: proc(a: claude.Agent, tasks: list[string]) {
 }
 
 price :: proc(a: claude.Agent) -> float {
-  return a.cost
+  a.cost
 }
 
 site :: service(manual) {

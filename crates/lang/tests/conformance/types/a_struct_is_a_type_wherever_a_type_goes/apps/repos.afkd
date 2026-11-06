@@ -38,15 +38,15 @@ nightly :: proc(repo: Repo, ~dry: bool = false) -> Repo {
   }
   copy := repo
   copy.branch = "nightly/#{repo.branch}"
-  return copy
+  copy
 }
 
 primary :: proc(f: Fleet) -> Repo {
-  return f.primary
+  f.primary
 }
 
 remotes :: proc() -> list[shared.Remote] {
-  return [ PROD_FLEET.remote, shared.Remote{ name: "backup", url: "ssh://backup/afkd" } ]
+  [ PROD_FLEET.remote, shared.Remote{ name: "backup", url: "ssh://backup/afkd" } ]
 }
 
 site :: service(daily) {

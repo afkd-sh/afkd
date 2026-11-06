@@ -30,7 +30,7 @@ pick :: proc(name: string, tries := TRIES, target: Target = .staging, hint: stri
       Err(e) => fail(e.message)
     }
   }
-  return maybe ?? label
+  maybe ?? label
 }
 
 pick_one :: service(manual) {

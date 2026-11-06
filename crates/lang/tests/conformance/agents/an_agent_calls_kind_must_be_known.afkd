@@ -16,5 +16,5 @@ spelt :: scribe.scribe_agent() // error: scribe.scribe_agent is the main kind of
 
 pick :: proc(model: string) -> string {
   writer := codex.agent(model=model) // error: agent kind codex is not imported in this file // hint: add import "agent:codex" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-  return writer("write one line") ?? ""
+  writer("write one line") ?? ""
 }

@@ -1,0 +1,15 @@
+// case: fail
+// spec: 4.1, 7.4, 8.1
+// An `if`, `match` or `with` value holds statements, so it is code: a constant and a
+// parameter's default, known at load, take none (§4.1, §8.1).
+import "core:fs"
+
+Level :: enum { low, high }
+
+LANE :: if true { 1 } else { 2 } // error: a constant must be known at load: an `if` is not // hint: a constant holds literals
+WORD :: match Level.low { .low => "calm"; _ => "page" } // error: a constant must be known at load: a `match` is not
+NOTES :: with fs.temp_dir() { "日本" } // error: a constant must be known at load: a `with` is not
+
+pick :: proc(n: int = if true { 1 } else { 2 }) -> int { // error: a default is a load-time value: literals and constants // hint: use a literal or a constant; compute anything else in the body
+  n
+}

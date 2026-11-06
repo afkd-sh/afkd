@@ -13,6 +13,7 @@ use afkd_lang::Value;
 use super::frame::Frame;
 use super::node::{Flow, Node};
 use super::stdlib::{def, string, write_reason};
+use super::value::Val;
 use super::{vars, Ctl, Evaluator, Fault, Interpreter};
 use crate::clock::WaitOutcome;
 use crate::context::RunContext;
@@ -57,12 +58,42 @@ impl Evaluator<'_, '_> {
         body: &Block,
         ctx: &RunContext,
     ) -> Result<Ctl, Fault> {
+        self.within(frame, scope, ctx, |this, frame, inner| {
+            this.block(frame, body, inner)
+        })
+    }
+
+    /// `with scope { body }` used as a value (§7.8): the body's value, given once the
+    /// scope's teardown has run.
+    pub(super) fn with_value(
+        &self,
+        frame: &mut Frame,
+        scope: &Expr,
+        body: &Block,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        self.within(frame, scope, ctx, |this, frame, inner| {
+            this.block_value(frame, body, inner)
+        })
+    }
+
+    /// Runs `body` inside the scope `scope` names, which tears down once it has run,
+    /// however it ends, before what it gives is given.
+    fn within<R>(
+        &self,
+        frame: &mut Frame,
+        scope: &Expr,
+        ctx: &RunContext,
+        body: impl FnOnce(&Self, &mut Frame, &RunContext) -> Result<R, Fault>,
+    ) -> Result<R, Fault> {
         let withable = self.withable(frame, scope, ctx)?;
         let mut ran = None;
-        let mut run = |inner: &RunContext| {
-            let result = self.block(frame, body, inner);
+        let run = |inner: &RunContext| {
+            let result = body(self, frame, inner);
             let signal = match &result {
                 Ok(_) => Signal::Proceed,
+                // A `return` or `break` that leaves a value's block is no failure.
+                Err(fault) if fault.unwinds.is_some() => Signal::Proceed,
                 Err(fault) => Signal::Fault(fault.reason.clone()),
             };
             ran = Some(result);

@@ -11,5 +11,5 @@ save :: proc(p: string) {
 }
 
 count :: proc(p: string) -> int {
-  return fs.write_file(p, "x") // error: expected int, found fs.Error? // note: count returns int (daemon.afkd:13)
+  fs.write_file(p, "x") // error: expected int, found fs.Error? // note: count returns int (daemon.afkd:13)
 }

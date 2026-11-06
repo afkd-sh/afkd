@@ -664,12 +664,7 @@ impl<'s> Printer<'s> {
                 });
                 Doc::Concat(docs)
             }
-            StmtKind::With { scope, body } => Doc::Concat(vec![
-                Doc::text("with "),
-                self.expr(scope),
-                Doc::text(" "),
-                self.block(body),
-            ]),
+            StmtKind::With { scope, body } => self.with(scope, body),
             StmtKind::Return(values) => {
                 let mut docs = vec![Doc::text("return")];
                 for (i, value) in values.iter().enumerate() {
@@ -684,6 +679,15 @@ impl<'s> Printer<'s> {
             StmtKind::Shell(command) => self.string(command),
             StmtKind::Decl(decl) => self.decl(decl).doc,
         }
+    }
+
+    fn with(&mut self, scope: &Expr, body: &Block) -> Doc {
+        Doc::Concat(vec![
+            Doc::text("with "),
+            self.expr(scope),
+            Doc::text(" "),
+            self.block(body),
+        ])
     }
 
     fn if_stmt(&mut self, stmt: &IfStmt) -> Doc {
@@ -790,8 +794,16 @@ impl<'s> Printer<'s> {
         }
     }
 
-    /// Whether every block directly inside `stmt` takes the one-line form.
+    /// Whether every block directly inside `stmt`, an `if`, `match` or `with` value's
+    /// among them, takes the one-line form.
     fn short_inside(&self, stmt: &Stmt) -> bool {
+        if !stmt
+            .exprs()
+            .into_iter()
+            .all(|value| self.short_value(value))
+        {
+            return false;
+        }
         match &stmt.kind {
             StmtKind::If(stmt) => self.short_if(stmt),
             // A match lays its arms out one per line.
@@ -806,6 +818,22 @@ impl<'s> Printer<'s> {
             StmtKind::Decl(decl) => matches!(decl.value, DeclValue::Const(_)),
             _ => true,
         }
+    }
+
+    /// Whether every block of the `if`, `match` and `with` values in `expr` takes the
+    /// one-line form.
+    fn short_value(&self, expr: &Expr) -> bool {
+        let here = match &expr.kind {
+            ExprKind::If(stmt) => self.short_if(stmt),
+            // A match lays its arms out one per line.
+            ExprKind::Match(_) => false,
+            ExprKind::With(with) => self.short_block(&with.body),
+            _ => true,
+        };
+        here && expr
+            .subexprs()
+            .into_iter()
+            .all(|inner| self.short_value(inner))
     }
 
     fn short_if(&self, stmt: &IfStmt) -> bool {
@@ -915,36 +943,43 @@ impl<'s> Printer<'s> {
             ExprKind::Name(name) => Doc::text(name),
             ExprKind::EnumValue(member) => Doc::text(format!(".{}", member.name)),
             ExprKind::List(items) => {
-                let items = items
-                    .iter()
-                    .map(|item| {
-                        let doc = self.expr_kind(item);
-                        self.list_item(&item.trivia, doc)
-                    })
-                    .collect();
+                let items = self.deeper(|p| {
+                    items
+                        .iter()
+                        .map(|item| {
+                            let doc = p.expr_kind(item);
+                            p.list_item(&item.trivia, doc)
+                        })
+                        .collect()
+                });
                 comma_group("[", "]", "[ ]", items, true)
             }
             ExprKind::Map(entries) => {
-                let entries = entries.iter().map(|e| self.map_entry(e)).collect();
+                let entries = self.deeper(|p| entries.iter().map(|e| p.map_entry(e)).collect());
                 comma_group("{", "}", "{ }", entries, true)
             }
             ExprKind::StructLit { name, fields } => {
-                let fields = fields
-                    .iter()
-                    .map(|field| {
-                        let doc = Doc::Concat(vec![
-                            Doc::text(format!("{}: ", field.name.name)),
-                            self.expr(&field.value),
-                        ]);
-                        self.list_item(&field.trivia, doc)
-                    })
-                    .collect();
+                let fields = self.deeper(|p| {
+                    fields
+                        .iter()
+                        .map(|field| {
+                            let doc = Doc::Concat(vec![
+                                Doc::text(format!("{}: ", field.name.name)),
+                                p.expr(&field.value),
+                            ]);
+                            p.list_item(&field.trivia, doc)
+                        })
+                        .collect()
+                });
                 Doc::Concat(vec![
                     Doc::text(qname(name)),
                     comma_group("{", "}", "{}", fields, true),
                 ])
             }
-            ExprKind::Paren(inner) => tight("(", self.expr(inner), ")"),
+            ExprKind::Paren(inner) => {
+                let inner = self.deeper(|p| p.expr(inner));
+                tight("(", inner, ")")
+            }
             ExprKind::Unary { op, operand } => {
                 Doc::Concat(vec![Doc::text(op.as_str()), self.expr(operand)])
             }
@@ -961,17 +996,32 @@ impl<'s> Printer<'s> {
                 Doc::Concat(vec![self.expr(base), Doc::text(format!(".{member}"))])
             }
             ExprKind::Index { base, index } => {
-                Doc::Concat(vec![self.expr(base), tight("[", self.expr(index), "]")])
+                let base = self.expr(base);
+                let index = self.deeper(|p| p.expr(index));
+                Doc::Concat(vec![base, tight("[", index, "]")])
             }
             ExprKind::Call { callee, args } => {
-                let args = args.iter().map(|a| self.arg(a)).collect();
+                let args = self.deeper(|p| args.iter().map(|a| p.arg(a)).collect());
                 Doc::Concat(vec![
                     self.expr(callee),
                     comma_group("(", ")", "()", args, false),
                 ])
             }
             ExprKind::Type(ty) => Doc::text(self.ty(ty)),
+            ExprKind::If(stmt) => self.if_stmt(stmt),
+            ExprKind::Match(stmt) => self.match_stmt(stmt),
+            ExprKind::With(with) => self.with(&with.scope, &with.body),
         }
+    }
+
+    /// What `build` makes one indent deeper: the items of a group that breaks, each on a
+    /// line of its own one indent in, so a block laid out over lines inside one, an `if`
+    /// value's, lines up under it. A block that does so breaks the group around it.
+    fn deeper<T>(&mut self, build: impl FnOnce(&mut Self) -> T) -> T {
+        self.indent += INDENT;
+        let out = build(self);
+        self.indent -= INDENT;
+        out
     }
 
     fn arg(&mut self, arg: &Arg) -> ListItem {

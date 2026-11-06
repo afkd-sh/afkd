@@ -21,7 +21,7 @@ relay :: proc(a: claude.Agent) {
 }
 
 pick :: proc(a: claude.Agent) -> claude.Agent {
-  return a
+  a
 }
 
 main :: proc(args: list[string]) {

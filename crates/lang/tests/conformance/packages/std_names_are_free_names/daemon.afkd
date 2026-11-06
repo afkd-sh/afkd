@@ -11,7 +11,7 @@ daemon_of :: proc(fs: string, env: map[string], time: int) -> string {
   io := "#{fs} #{time}"
   daily := env["home"] ?? "~"
   webhook := [ io, daily ]
-  return "#{len(webhook)}"
+  "#{len(webhook)}"
 }
 
 every_std_name :: proc(os: string, hash: int) -> string {
@@ -25,7 +25,7 @@ every_std_name :: proc(os: string, hash: int) -> string {
   json := strconv
   claude := json
   codex := claude
-  return codex
+  codex
 }
 
 nightly :: service(manual) {

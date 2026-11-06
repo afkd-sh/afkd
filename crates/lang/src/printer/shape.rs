@@ -344,6 +344,12 @@ fn expr(e: &mut Expr) {
             }
         }
         ExprKind::Type(t) => ty(t),
+        ExprKind::If(stmt) => if_stmt(stmt),
+        ExprKind::Match(stmt) => match_stmt(stmt),
+        ExprKind::With(with) => {
+            expr(&mut with.scope);
+            block(&mut with.body);
+        }
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Duration { .. }

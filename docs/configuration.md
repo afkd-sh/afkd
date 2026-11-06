@@ -215,7 +215,7 @@ agent:
 ```conf
 ask :: proc(a: claude.Agent, prompt: string) -> string {
   reply: result[string, claude.Error] = a(prompt)
-  return "#{reply ?? ""} ($#{a.cost})"
+  "#{reply ?? ""} ($#{a.cost})"
 }
 ```
 
@@ -236,9 +236,9 @@ audit :: proc() -> int {
       for bad in files {
         $ echo #{bad.path}: #{bad.reason}
       }
-      return len(files)
+      len(files)
     }
-    Err(_) => return 0
+    Err(_) => 0
   }
 }
 ```
@@ -1807,9 +1807,9 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afkd` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable |
-| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
+| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; an `if` used as a value without `else`, branches of a value of two types, or one that gives nothing; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
-| procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call |
+| procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
 | agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_claim` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |

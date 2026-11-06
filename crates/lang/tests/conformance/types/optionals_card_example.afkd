@@ -5,7 +5,7 @@ SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 HOME  :: env.get("HOME") ?? "/root"
 
 named :: proc(name: string?, ~fallback: string? = nil) -> string {
-  return name ?? fallback ?? "unnamed"
+  name ?? fallback ?? "unnamed"
 }
 
 go :: proc(p: string, name: string?, hooks: map[string], key: string) {

@@ -12,12 +12,12 @@ OTHER :: acme.QUOTA // error: unknown name "acme" // hint: this file imports "cl
 GONE  :: gone.Y
 
 charge :: proc(tier: acme_client.Tier) -> acme_client.Invoice {
-  return acme_client.Invoice{ amount: LIMIT, note: "請求 — #{tier}" }
+  acme_client.Invoice{ amount: LIMIT, note: "請求 — #{tier}" }
 }
 
 bill :: proc() -> acme_client.Invoice {
   tier := .gold // error: cannot tell which enum .gold belongs to // hint: write tier: acme_client.Tier = .gold
   // error-next: unknown name "acme" // hint: this file imports "clients/acme" as acme_client: write acme_client.QUOTA
   $ echo #{acme.QUOTA}
-  return charge(tier)
+  charge(tier)
 }

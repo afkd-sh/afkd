@@ -8,7 +8,7 @@ import "core"
 import "@test/kanban"
 
 limit :: proc(text: string) -> int {
-  return 1
+  1
 }
 
 develop :: service(kanban) {

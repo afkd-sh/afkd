@@ -6,7 +6,7 @@
 greet :: proc(name: string) { }
 names :: proc(xs: list[string]) { }
 count :: proc(m: map[string]) -> int {
-  return fail("no count — 日本 ✓")
+  fail("no count — 日本 ✓")
 }
 
 go :: proc(state: map[string], ok: bool, n: int) {

@@ -272,7 +272,7 @@ fn the_complete_example_reads_as_written() {
         fail("critic: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
       return .approved
-  return .rejected
+  .rejected
 "##
     );
     // A `$` line continued with `\` is one statement, its text as the shell reads it.

@@ -1,7 +1,7 @@
 new_agent :: proc() -> string {
-  return "a recruit — 新人 ✓"
+  "a recruit — 新人 ✓"
 }
 
 agent :: proc() -> string {
-  return "an agent's name, not an agent"
+  "an agent's name, not an agent"
 }

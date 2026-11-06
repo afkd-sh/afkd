@@ -10,10 +10,10 @@ reviewer :: claude.agent( // error: unknown agent kind "claude.agent" // hint: t
 
 ask :: proc(a: claude_agent.Agent) -> result[string, claude_agent.Error] {
   reply: result[string, claude_agent.Error] = a(claude.PROMPT)
-  return reply
+  reply
 }
 
 again :: proc() -> float {
   _ = ask(reviewer)
-  return reviewer.cost
+  reviewer.cost
 }

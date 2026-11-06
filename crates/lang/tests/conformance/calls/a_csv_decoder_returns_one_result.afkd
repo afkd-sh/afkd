@@ -9,5 +9,5 @@ first :: proc(text: string) -> int {
   rows, err := csv.decode_rows(text, sep=";") // error: csv.decode_rows(text, sep=";") gives one result[list[list[string]], csv.Error], not 2 values // hint: match it: match csv.decode_rows(text, sep=";") { Ok(rows) => …; Err(err) => … }
   more := csv.decode_rows(text) ?? [ [ "日本" ] ]
   if csv.decode(text) == nil { return 0 } // error: result[list[map[string]], csv.Error] values cannot be compared // hint: read a result with match or ??
-  return len(more)
+  len(more)
 }

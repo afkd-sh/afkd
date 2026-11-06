@@ -79,7 +79,7 @@ pub use parser::{
     parse, parse_settings, type_words, writes_a_slot_without_proc, Parsed, ParsedSettings,
     IMPORT_AS,
 };
-pub use printer::{format, format_settings, FormatError};
+pub use printer::{droppable_returns, format, format_settings, FormatError};
 pub use reply::{ReplyShape, ReplyStruct, SchemaForm, Shape, ShapeField, REPLY_KEY};
 pub use report::{Finding, ImportEdge, LoadOutcome};
 pub use resolve::{

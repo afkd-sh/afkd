@@ -9,7 +9,7 @@ code :: proc() -> int {
 }
 
 made :: proc() -> bool {
-  return fs.make_dir("d") // error: expected bool, found fs.Error? // note: made returns bool (daemon.afkd:11)
+  fs.make_dir("d") // error: expected bool, found fs.Error? // note: made returns bool (daemon.afkd:11)
 }
 
 site :: service(manual) {

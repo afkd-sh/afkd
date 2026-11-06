@@ -15,7 +15,7 @@ landed :: proc(base: string) -> bool {
   if git.rev_parse("HEAD") == nil { return false } // error: result[string, git.Error] values cannot be compared // hint: read a result with match or ??
   files := git.changed_files(base, to="feat/日本") ?? [ ]
   ok := git.is_clean() ?? false
-  return git.is_clean() // error: expected bool, found result[bool, git.Error] // note: landed returns bool (daemon.afkd:8)
+  git.is_clean() // error: expected bool, found result[bool, git.Error] // note: landed returns bool (daemon.afkd:8)
 }
 
 takes :: proc(branch: string?) { }

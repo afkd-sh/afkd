@@ -31,11 +31,11 @@ deep :: codex.agent[map[list[Bad_File?]]](model="gpt-5.1-codex", effort=.minimal
 counter :: codex.agent[int](timeout=90s)
 
 count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = .high) -> int {
-  return len(a("find every invalid file in the dir — 日本 ✓") ?? [])
+  len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
 audit :: proc(card: string) -> claude.Session[list[Bad_File]] {
-  return claude.session(finder, key="#{card}/files")
+  claude.session(finder, key="#{card}/files")
 }
 
 site :: service(manual) {

@@ -14,7 +14,7 @@ reviewer :: codex.agent()
 built :: proc() -> bool {
   r := sh("cargo build — 日本")
   if r.error != nil { fail(r.error.message) }
-  return r.ok // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test r.error != nil, or r.error == nil for a success
+  r.ok // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test r.error != nil, or r.error == nil for a success
 }
 
 called :: proc() {
@@ -25,12 +25,12 @@ fetched :: proc() -> bool {
   d := $ git diff --quiet
   f := git.fetch("origin", "master")
   // error-next: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test d.error != nil, or d.error == nil for a success
-  return d.ok && f.error == nil
+  d.ok && f.error == nil
 }
 
 fetched_too :: proc() -> bool {
   f := git.fetch("origin", "ünï")
-  return f.ok // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test f.error != nil, or f.error == nil for a success
+  f.ok // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test f.error != nil, or f.error == nil for a success
 }
 
 asked :: proc(fast: kanban.Fast_Agent) {
@@ -51,7 +51,7 @@ landed :: proc(outcome: core.Outcome) -> bool {
   if outcome.error != nil {
     $ echo "failed: #{outcome.error.message}"
   }
-  return outcome.ok // error: core.Outcome has no field "ok" // hint: a failure is its error, nil when it worked: test outcome.error != nil, or outcome.error == nil for a success
+  outcome.ok // error: core.Outcome has no field "ok" // hint: a failure is its error, nil when it worked: test outcome.error != nil, or outcome.error == nil for a success
 }
 
 site :: service(manual) {

@@ -9,5 +9,5 @@ first :: proc(text: string) -> string {
   ids, err := json.strings(text, "items[].id") // error: json.strings(text, "items[].id") gives one result[list[string], json.Error], not 2 values // hint: match it: match json.strings(text, "items[].id") { Ok(ids) => …; Err(err) => … }
   n := json.int(text, "total") ?? 0
   if json.bool(text, "done") == nil { return "" } // error: result[bool?, json.Error] values cannot be compared // hint: read a result with match or ??
-  return "#{n ?? 0}"
+  "#{n ?? 0}"
 }

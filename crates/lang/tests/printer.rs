@@ -136,6 +136,78 @@ fn every_v2_file_in_the_repo_is_formatted() {
     );
 }
 
+/// The conformance cases, the spec's examples and the manuals' `afkd` fences, which `afkd fmt`
+/// does not hold to its style, still write a proc's last value without `return`: no `return`
+/// there is one fmt drops. A case or fence that does not parse is read all the same.
+#[test]
+fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut sources = Vec::new();
+    let mut dirs = vec![root.join("crates/lang/tests/conformance")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "afkd") {
+                let rel = path.strip_prefix(&root).unwrap().to_string_lossy();
+                sources.push((
+                    rel.replace('\\', "/"),
+                    0,
+                    fs::read_to_string(&path).unwrap(),
+                ));
+            }
+        }
+    }
+    assert!(sources.len() > 500, "the walk found the cases");
+    // Each fenced block of the spec, and each `afkd` one of a manual, with the line of the
+    // page it starts on.
+    for page in [
+        "docs/lang-v2.md",
+        "docs/cli.md",
+        "docs/language/guide.md",
+        "docs/language/overview.md",
+        "docs/language/reference.md",
+    ] {
+        let text = fs::read_to_string(root.join(page)).unwrap();
+        let opens = |line: &str| {
+            let info = line.trim_start().strip_prefix("```");
+            info.is_some_and(|info| page == "docs/lang-v2.md" || info == "afkd")
+        };
+        let mut fence: Option<(usize, String)> = None;
+        for (i, line) in text.lines().enumerate() {
+            match fence.take() {
+                None if opens(line) => fence = Some((i + 1, String::new())),
+                None => {}
+                Some((start, block)) if line.trim_start().starts_with("```") => {
+                    sources.push((page.to_owned(), start, block));
+                }
+                Some((start, mut block)) => {
+                    block.push_str(line);
+                    block.push('\n');
+                    fence = Some((start, block));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (path, first, src) in &sources {
+        for span in afkd_lang::droppable_returns(src) {
+            let before = &src[..span.start];
+            let line = first + before.matches('\n').count() + 1;
+            let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+            found.push(format!("{path}:{line}:{col}"));
+        }
+    }
+    found.sort();
+    assert!(
+        found.is_empty(),
+        "{} return(s) that end a proc's body; write the value alone:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
 // --- Layout --------------------------------------------------------------------------
 
 #[test]
@@ -530,7 +602,7 @@ fn proc_types_print_in_every_position_and_redundant_parentheses_drop() {
 }
 
 make :: proc() -> proc(x: int) -> bool {
-  return lint
+  lint
 }
 
 pair :: proc() -> (string, proc(dir: string) -> bool) {
@@ -542,7 +614,7 @@ maybe :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: (proc())?, e: proc() 
   names: list[(string)] = [ "日本 🦀" ]
   by_key: map[proc() -> (int, string)] = { }
   f: proc(x: int) -> proc() -> bool = make
-  return nil
+  nil
 }
 "#,
         r#"Steps :: struct {
@@ -551,7 +623,7 @@ maybe :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: (proc())?, e: proc() 
 }
 
 make :: proc() -> proc(x: int) -> bool {
-  return lint
+  lint
 }
 
 pair :: proc() -> (string, proc(dir: string) -> bool) {
@@ -569,7 +641,7 @@ maybe :: proc(
   names: list[string] = [ "日本 🦀" ]
   by_key: map[proc() -> (int, string)] = { }
   f: proc(x: int) -> proc() -> bool = make
-  return nil
+  nil
 }
 "#,
     );
@@ -652,7 +724,7 @@ finder :: claude.agent[list[Bad_File]]()
 
 review :: proc(a:claude.Agent [list[Bad_File]], b: claude.Agent[(list[Bad_File])?], s: ((codex.Session[int]))?, t: claude.Session[list[Bad_File]]?) -> claude.Agent[  list[Bad_File]] {
   r: claude.Reply[list[Bad_File] ] = a("find the invalid files — 日本 ✓")
-  return finder
+  finder
 }
 "#,
         r#"import "agent:claude"
@@ -670,7 +742,7 @@ review :: proc(
   t: claude.Session[list[Bad_File]]?,
 ) -> claude.Agent[list[Bad_File]] {
   r: claude.Reply[list[Bad_File]] = a("find the invalid files — 日本 ✓")
-  return finder
+  finder
 }
 "#,
     );
@@ -821,7 +893,7 @@ review :: proc(diff: string) -> bool {
     r := critic("is this safe? #{diff}") // asked each time
     if r.error == nil { return true }
   }
-  return false
+  false
 }
 "#;
     let after = r#"import "agent:claude"
@@ -846,7 +918,7 @@ review :: proc(diff: string) -> bool {
     r := critic("is this safe? #{diff}") // asked each time
     if r.error == nil { return true }
   }
-  return false
+  false
 }
 "#;
     assert_format(before, after);
@@ -952,7 +1024,7 @@ add :: proc(a:int,b:int)->int {
   reviewer("Done?")
   if a==b&&!ok||(d??e)!=f { break }
   for i in 0..<n { x-=i }
-  return add(a,b)
+  add(a,b)
 }
 "#;
     let after = r#"N :: 1
@@ -965,7 +1037,7 @@ add :: proc(a: int, b: int) -> int {
   reviewer("Done?")
   if a == b && !ok || (d ?? e) != f { break }
   for i in 0..<n { x -= i }
-  return add(a, b)
+  add(a, b)
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -978,7 +1050,7 @@ fn several_return_values_and_destructurings_get_one_space_after_each_comma() {
 }
 
 one::proc()->(int) {
-  return 1
+  1
 }
 
 pair::proc()->(
@@ -997,7 +1069,7 @@ pair::proc()->(
 }
 
 one :: proc() -> int {
-  return 1
+  1
 }
 
 pair :: proc() -> (string, list[int]) {
@@ -1156,7 +1228,7 @@ SAFE :: [
 fn arguments_maps_struct_literals_and_params_wrap() {
     let before = r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string, verdict: Verdict) -> Verdict {
   notify(run, "the nightly release is blocked on review by #{REVIEWER}", channel="#releases", mention=true)
-  return .approved
+  .approved
 }
 
 ENV :: { HOME: "/home/user", PATH: "/usr/local/bin:/usr/bin", LANG: "ja_JP.UTF-8", TZ: "Asia/Tokyo" }
@@ -1175,7 +1247,7 @@ MAIN :: Repo{ path: "/home/user/Projects/webshop", branch: "master", remote: "gi
     channel="#releases",
     mention=true,
   )
-  return .approved
+  .approved
 }
 
 ENV :: {
@@ -1467,7 +1539,7 @@ ship :: proc(target: Target, locales: list[Locale]) -> Target {
     $ ./deploy --prod
   }
   pick(target, [ .ja_jp,.en_gb ], at=.top)
-  return .staging
+  .staging
 }
 ";
     let after = r"Target :: enum { staging, production }
@@ -1489,7 +1561,7 @@ ship :: proc(target: Target, locales: list[Locale]) -> Target {
     $ ./deploy --prod
   }
   pick(target, [ .ja_jp, .en_gb ], at=.top)
-  return .staging
+  .staging
 }
 ";
     assert_format_keeps_values(before, after);
@@ -1504,7 +1576,7 @@ fn the_specs_retry_signature_writes_both_defaults_inferred() {
     if sh(cmd).error == nil { return true }
     time.sleep(pause)
   }
-  return false
+  false
 }
 ";
     let after = r"retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
@@ -1512,7 +1584,7 @@ fn the_specs_retry_signature_writes_both_defaults_inferred() {
     if sh(cmd).error == nil { return true }
     time.sleep(pause)
   }
-  return false
+  false
 }
 ";
     assert_format(before, after);
@@ -1591,7 +1663,7 @@ count :: proc(state: map[string]) -> int {
     "RELEASE_CHANNEL is unset; set it to stable or beta",
   )
   $ echo "#{fail()} #{branch} #{channel}"
-  return fail("no count — 決して")
+  fail("no count — 決して")
 }
 "##;
     assert_format(src, src);
@@ -1611,7 +1683,7 @@ fn a_comment_beside_a_dropped_annotation_survives() {
   label: string = "夜間ビルド ✓", // 媒体 ✓
   ~pause: /* between */ duration = 5s,
 ) -> bool {
-  return false
+  false
 }
 "#;
     // Each comment stays beside its parameter, after the comma.
@@ -1621,7 +1693,7 @@ fn a_comment_beside_a_dropped_annotation_survives() {
   label := "夜間ビルド ✓", // 媒体 ✓
   ~pause := 5s, /* between */
 ) -> bool {
-  return false
+  false
 }
 "#;
     assert_format(before, after);
@@ -1767,7 +1839,7 @@ fn sh_inside_an_expression_stays_a_call() {
   rs := [ sh("make a"), sh("make b") ]
   head, tail := split(sh("ls").stdout)
   total += sh("wc -l").code
-  return sh("make").code
+  sh("make").code
 }
 "#;
     assert_format(canonical, canonical);
@@ -1798,7 +1870,7 @@ ship :: proc(dir: string) -> core.Process_Result {
   r = sh([ "a b", "$HOME", ";ls" ], timeout=1h)
   r = sh("cargo test", timeout=30m)
   _ = sh("make", capture=false)
-  return sh([ "make" ])
+  sh([ "make" ])
 }
 "##;
     assert_format(canonical, canonical);
@@ -1929,7 +2001,7 @@ ship :: proc(ok: bool) -> core.Process_Result? {
   if ok { return sh("make") }
   for _ in 0..<2 { _ = sh("cargo test -- --nocapture 名前") }
   with git.worktree("origin/main") { parallel { _ = sh("make a") } }
-  return nil
+  nil
 }
 "#;
     let after = r#"nightly :: service(daily) {
@@ -1958,7 +2030,7 @@ ship :: proc(ok: bool) -> core.Process_Result? {
       _ = $ make a
     }
   }
-  return nil
+  nil
 }
 "#;
     assert_format(before, after);
@@ -1994,13 +2066,13 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
 #[test]
 fn a_match_prints_one_arm_per_line_and_keeps_its_comments() {
     let before = r#"lane_of :: proc(name: string) -> result[  int,string ] {
-  return Err("no lane — 日本")
+  Err("no lane — 日本")
 }
 
 route :: proc(name: string) -> int {
   match lane_of(name) {Ok(_)=>fail("known")
   Err(_)=>{}}
-  match lane_of(name) { Ok(lane)=>return lane;Err( e )=>{ fail("✗ #{e}") } }
+  match lane_of(name) { Ok(lane)=>lane;Err( e )=>{ fail("✗ #{e}") } }
 }
 
 watch :: proc(name: string) {
@@ -2019,7 +2091,7 @@ watch :: proc(name: string) {
 }
 "#;
     let after = r#"lane_of :: proc(name: string) -> result[int, string] {
-  return Err("no lane — 日本")
+  Err("no lane — 日本")
 }
 
 route :: proc(name: string) -> int {
@@ -2028,7 +2100,7 @@ route :: proc(name: string) -> int {
     Err(_) => { }
   }
   match lane_of(name) {
-    Ok(lane) => return lane
+    Ok(lane) => lane
     Err(e) => { fail("✗ #{e}") }
   }
 }
@@ -2049,6 +2121,254 @@ watch :: proc(name: string) {
 }
 "#;
     assert_format_keeps_values(before, after);
+}
+
+/// An `if`, `match` or `with` value prints as its statement does: a one-line `if` stays on
+/// one line, a `match` lays its arms out one per line under the statement, and a block
+/// laid out over lines inside a call's arguments or a map lines up one indent in, its
+/// comments kept. A one-line block holding a `match` value is laid out over lines.
+#[test]
+fn fmt_prints_if_match_and_with_values() {
+    let before = r##"label :: proc(name: string, urgent: bool, r: result[int, string]) -> string {
+  word := if urgent {"!"}else{ "." }
+  lane := match r { Ok(v)=>v; Err(_)=>0 }
+  io.println(if urgent {
+      tag := "!"
+      "#{tag}#{name}"
+  } else {
+          name
+  })
+  m := { title: if urgent {
+    // a comment inside a value branch
+    prefix := "至急"
+    "#{prefix} #{name}"
+  } else { name }, lane: "ops" }
+  if urgent { x := match r { Ok(v) => v; Err(_) => 0 } }
+  size := with fs.temp_dir() {  len(name)  }
+  "#{word} #{lane} #{size}"
+}
+"##;
+    let after = r##"label :: proc(name: string, urgent: bool, r: result[int, string]) -> string {
+  word := if urgent { "!" } else { "." }
+  lane := match r {
+    Ok(v) => v
+    Err(_) => 0
+  }
+  io.println(
+    if urgent {
+      tag := "!"
+      "#{tag}#{name}"
+    } else {
+      name
+    },
+  )
+  m := {
+    title: if urgent {
+      // a comment inside a value branch
+      prefix := "至急"
+      "#{prefix} #{name}"
+    } else { name },
+    lane: "ops",
+  }
+  if urgent {
+    x := match r {
+      Ok(v) => v
+      Err(_) => 0
+    }
+  }
+  size := with fs.temp_dir() { len(name) }
+  "#{word} #{lane} #{size}"
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn fmt_drops_a_trailing_return_and_keeps_an_early_one() {
+    let before = r##"import "core"
+import "core:fs"
+import "core:io"
+
+Repo :: struct { name: string, stars: int }
+
+Lane :: enum { fast, slow }
+
+count :: proc(xs: list[string]) -> int {
+  if len(xs) == 0 {
+    return 0 // 空のとき
+  }
+  return len(xs) // 件数
+}
+
+sign :: proc(n: int) -> string {
+  if n < 0 {
+    return "minus — 負"
+  } else if n == 0 {
+    return "zero"
+  } else {
+    io.println("plus #{n}")
+    return "plus"
+  }
+}
+
+parse :: proc(s: string) -> result[int, string] {
+  helper :: proc(s: string) -> string {
+    return "no — #{s}"
+  }
+  return Err(helper(s))
+}
+
+route :: proc(s: string) -> int {
+  match parse(s) {
+    Ok(v) => return v
+    Err(e) => {
+      io.println("✗ #{e}")
+      return -1
+    }
+  }
+}
+
+make_repo :: proc(name: string) -> Repo {
+  return Repo{ name: name, stars: 0 }
+}
+
+pick_lane :: proc() -> Lane {
+  return .fast
+}
+
+version :: proc() -> string {
+  with fs.temp_dir() {
+    return fs.read_file("VERSION") ?? "0.0.0"
+  }
+}
+
+pair :: proc() -> (int, string) {
+  return 1, "二"
+}
+
+check :: proc() -> core.Process_Result {
+  return sh("cargo test")
+}
+
+test :: proc() -> core.Process_Result {
+  return $ cargo test --workspace
+}
+
+table :: proc() -> map[string] {
+  return { "日本": "✓" }
+}
+
+leave :: proc(n: int) {
+  if n > 0 {
+    return
+  }
+  io.println("#{n}")
+}
+
+Target :: schema { pick: proc(xs: list[string]) -> string }
+
+staging :: Target {
+  pick proc(xs: list[string]) {
+    return xs[0]
+  }
+}
+"##;
+    let after = r##"import "core"
+import "core:fs"
+import "core:io"
+
+Repo :: struct { name: string, stars: int }
+
+Lane :: enum { fast, slow }
+
+count :: proc(xs: list[string]) -> int {
+  if len(xs) == 0 {
+    return 0 // 空のとき
+  }
+  len(xs) // 件数
+}
+
+sign :: proc(n: int) -> string {
+  if n < 0 {
+    "minus — 負"
+  } else if n == 0 {
+    "zero"
+  } else {
+    io.println("plus #{n}")
+    "plus"
+  }
+}
+
+parse :: proc(s: string) -> result[int, string] {
+  helper :: proc(s: string) -> string {
+    "no — #{s}"
+  }
+  Err(helper(s))
+}
+
+route :: proc(s: string) -> int {
+  match parse(s) {
+    Ok(v) => v
+    Err(e) => {
+      io.println("✗ #{e}")
+      -1
+    }
+  }
+}
+
+make_repo :: proc(name: string) -> Repo {
+  Repo{ name: name, stars: 0 }
+}
+
+pick_lane :: proc() -> Lane {
+  .fast
+}
+
+version :: proc() -> string {
+  with fs.temp_dir() {
+    fs.read_file("VERSION") ?? "0.0.0"
+  }
+}
+
+pair :: proc() -> (int, string) {
+  return 1, "二"
+}
+
+check :: proc() -> core.Process_Result {
+  return $ cargo test
+}
+
+test :: proc() -> core.Process_Result {
+  return $ cargo test --workspace
+}
+
+table :: proc() -> map[string] {
+  return { "日本": "✓" }
+}
+
+leave :: proc(n: int) {
+  if n > 0 {
+    return
+  }
+  io.println("#{n}")
+}
+
+Target :: schema { pick: proc(xs: list[string]) -> string }
+
+staging :: Target {
+  pick proc(xs: list[string]) {
+    return xs[0]
+  }
+}
+"##;
+    assert_format(before, after);
+    assert_eq!(afkd_lang::droppable_returns(before).len(), 11, "{before}");
+    assert_eq!(afkd_lang::droppable_returns(after), [], "{after}");
+    // Either way the program checks clean and means the same.
+    for src in [before, after] {
+        let dir = config_dir(&[MAIN, ("apps/ship.afkd", src)]);
+        assert_eq!(typecheck(dir.path(), &[], &[]), "", "{src}");
+    }
 }
 
 #[test]
@@ -2152,7 +2472,7 @@ review :: proc(diff: string) -> string {
           ``
             )
   if reply.error != nil { fail("critic: #{reply.error.message}") }
-  return reply.value ?? ""
+  reply.value ?? ""
 }
 "#;
     let after = r#"import "agent:claude"
@@ -2166,7 +2486,7 @@ review :: proc(diff: string) -> string {
       ``
   )
   if reply.error != nil { fail("critic: #{reply.error.message}") }
-  return reply.value ?? ""
+  reply.value ?? ""
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -2646,7 +2966,7 @@ implement :: proc(a: claude.Agent, task: string) -> bool {
     #{task}
     `
   if reply.error == nil { last: string? = nil }
-  return reply.error == nil && len(notes) > 0 && prompt != ""
+  reply.error == nil && len(notes) > 0 && prompt != ""
 }
 "#,
         r#"import "agent:claude"
@@ -2659,7 +2979,7 @@ implement :: proc(a: claude.Agent, task: string) -> bool {
     #{task}
     `
   if reply.error == nil { last: string? = nil }
-  return reply.error == nil && len(notes) > 0 && prompt != ""
+  reply.error == nil && len(notes) > 0 && prompt != ""
 }
 "#,
     );

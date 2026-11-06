@@ -36,5 +36,5 @@ nightly :: service(interval) {
 }
 
 card_of :: proc(run: core.Run) -> kanban.Card {
-  return kanban.me // error: plugin kanban has no value "me": plugins expose no values // hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+  kanban.me // error: plugin kanban has no value "me": plugins expose no values // hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
 }

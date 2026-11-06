@@ -14,20 +14,20 @@ lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {
     return Ok(1)
   }
-  return Err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本")
 }
 
 listing :: proc(path: string) -> result[string, fs.Error]? {
   if path == "" {
     return nil
   }
-  return Ok("📁 #{path}")
+  Ok("📁 #{path}")
 }
 
 report :: proc(r: result[int, string]) -> string {
   match r {
-    Ok(lane) => return "lane #{lane}"
-    Err(e) => return e
+    Ok(lane) => "lane #{lane}"
+    Err(e) => e
   }
 }
 

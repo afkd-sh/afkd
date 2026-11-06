@@ -12,7 +12,7 @@ finder :: claude.agent[list[Bad_File]](model="sonnet")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
 notes :: proc(card: string) -> claude.Session[list[Bad_File]] {
-  return claude.session(finder, key="#{card}/files")
+  claude.session(finder, key="#{card}/files")
 }
 
 site :: service(manual) {

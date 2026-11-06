@@ -6,7 +6,7 @@ syntax and case only: a grammar cannot know whether `foo.bar` is a package proc 
 local's field.
 
 It paints `//` and nesting `/* */` comments, the §2.5 reserved words (keywords, definition
-kinds, the prelude, and `match` where it starts a statement), the std package names (`core`, `fs`, `git`, `env`, `daemon.`,
+kinds, the prelude, and `match` where it opens a match, before the value it matches), the std package names (`core`, `fs`, `git`, `env`, `daemon.`,
 `claude.`), the primitive types (`string`, `int`, `list[…]`, `result[…]`, …), enum values (`.blocked`),
 the kind in `service(kind)`
 (a plugin's dotted kind included), names by their case (`Ada_Case` types,

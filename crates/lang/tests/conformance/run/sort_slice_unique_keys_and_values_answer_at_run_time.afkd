@@ -50,7 +50,7 @@ join :: proc(xs: list[string]) -> string {
     }
     text = "#{text}#{x}"
   }
-  return text
+  text
 }
 
 Target :: enum { staging, production }

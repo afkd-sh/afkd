@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, Span};
 use crate::lexer::lex;
 use crate::parser::{parse, parse_settings};
 
@@ -67,6 +67,16 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     }
     same_comments(src, &out)?;
     Ok(out)
+}
+
+/// Where each `return` [`fn@format`] drops from package file `src` is written: one that
+/// ends the body of a proc of one return type, whose value the body returns without it
+/// (lang-v2 §7.6). A file that does not parse, which `format` refuses, is read off the
+/// tree the parser recovers, so its procs are found all the same.
+#[must_use]
+pub fn droppable_returns(src: &str) -> Vec<Span> {
+    let mut file = parse(src).file;
+    canon::apply(&mut file)
 }
 
 /// A settings file's canonical text: `top.afkd` or a plugin config file.

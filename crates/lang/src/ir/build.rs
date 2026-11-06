@@ -251,6 +251,18 @@ struct Pos {
 
 const VALUE: Pos = Pos { nil_ok: false };
 
+/// How a block's last statement is lowered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    /// As a statement, as every other.
+    None,
+    /// As the block's value (§7.1), which an `if`, `match` or `with` used as a value
+    /// gives.
+    Value,
+    /// As the value a proc of one return type returns (§7.6): a `return` of it.
+    Return,
+}
+
 /// What a value is after a fault, which is reported: the build then returns its
 /// errors, so this never reaches a program.
 fn poisoned() -> Value {
@@ -553,7 +565,11 @@ impl<'a> Builder<'a> {
             .collect();
         cx.locals
             .extend(proc.params.iter().map(|param| param.name.name.clone()));
-        let body = self.block(cx, &proc.body);
+        let tail = match proc.rets.len() {
+            1 => Tail::Return,
+            _ => Tail::None,
+        };
+        let body = self.block_as(cx, &proc.body, tail);
         Code {
             file: cx.path.to_path_buf(),
             line,
@@ -849,6 +865,9 @@ impl<'a> Builder<'a> {
             ExprKind::SelfRef
             | ExprKind::Call { .. }
             | ExprKind::Shell(_)
+            | ExprKind::If(_)
+            | ExprKind::Match(_)
+            | ExprKind::With(_)
             | ExprKind::Type(_)
             | ExprKind::Error => {
                 self.not_known(file, expr.span);
@@ -1007,12 +1026,29 @@ impl<'a> Builder<'a> {
     }
 
     fn block(&mut self, cx: &mut Cx<'_>, block: &ast::Block) -> Block {
+        self.block_as(cx, block, Tail::None)
+    }
+
+    /// A block, its last statement lowered as `tail` says.
+    fn block_as(&mut self, cx: &mut Cx<'_>, block: &ast::Block, tail: Tail) -> Block {
         let mark = cx.locals.len();
         let hoisted = self.hoist(cx, block);
+        let last = block.stmts.len().saturating_sub(1);
         let stmts = block
             .stmts
             .iter()
-            .filter_map(|stmt| self.stmt(cx, stmt))
+            .enumerate()
+            .filter_map(|(i, stmt)| match tail {
+                Tail::Value if i == last => self.tail(cx, stmt),
+                Tail::Return if i == last => self.tail(cx, stmt).map(|stmt| match stmt.kind {
+                    StmtKind::Expr(value) => Stmt {
+                        kind: StmtKind::Return(vec![value]),
+                        line: stmt.line,
+                    },
+                    _ => stmt,
+                }),
+                _ => self.stmt(cx, stmt),
+            })
             .collect();
         cx.leave(mark);
         for at in hoisted {
@@ -1198,10 +1234,14 @@ impl<'a> Builder<'a> {
                     .collect(),
                 value: self.expr(cx, value, VALUE),
             },
-            ast::StmtKind::If(stmt) => StmtKind::If(self.if_stmt(cx, stmt)),
+            ast::StmtKind::If(stmt) => StmtKind::If(self.if_stmt(cx, stmt, Tail::None)),
             ast::StmtKind::Match(stmt) => StmtKind::Match {
                 value: self.expr(cx, &stmt.value, VALUE),
-                arms: stmt.arms.iter().map(|arm| self.arm(cx, arm)).collect(),
+                arms: stmt
+                    .arms
+                    .iter()
+                    .map(|arm| self.arm(cx, arm, Tail::None))
+                    .collect(),
             },
             ast::StmtKind::For(stmt) => StmtKind::For(self.for_stmt(cx, stmt)),
             ast::StmtKind::Parallel { max, body } => StmtKind::Parallel {
@@ -1236,19 +1276,58 @@ impl<'a> Builder<'a> {
         })
     }
 
-    fn if_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::IfStmt) -> If {
+    /// The last statement of a block whose value is used (§7.1): an expression statement
+    /// is the value, and an `if` with an `else`, a `match` or a `with` gives the value of
+    /// its own blocks. Any other statement gives none, so it lowers as itself.
+    fn tail(&mut self, cx: &mut Cx<'_>, stmt: &ast::Stmt) -> Option<Stmt> {
+        let value = match &stmt.kind {
+            ast::StmtKind::If(stmt) if stmt.ends_in_else() => {
+                Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value)))
+            }
+            ast::StmtKind::Match(stmt) => self.match_value(cx, stmt),
+            ast::StmtKind::With { scope, body } => self.with_value(cx, scope, body),
+            _ => return self.stmt(cx, stmt),
+        };
+        Some(Stmt {
+            kind: StmtKind::Expr(value),
+            line: self.line(cx.file, stmt.span),
+        })
+    }
+
+    fn if_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::IfStmt, tail: Tail) -> If {
         If {
             cond: self.expr(cx, &stmt.cond, VALUE),
-            then: self.block(cx, &stmt.then),
+            then: self.block_as(cx, &stmt.then, tail),
             else_: stmt.else_.as_ref().map(|else_| match else_ {
-                ast::Else::If(stmt) => Else::If(Box::new(self.if_stmt(cx, stmt))),
-                ast::Else::Block(block) => Else::Block(self.block(cx, block)),
+                ast::Else::If(stmt) => Else::If(Box::new(self.if_stmt(cx, stmt, tail))),
+                ast::Else::Block(block) => Else::Block(self.block_as(cx, block, tail)),
             }),
         }
     }
 
-    /// A match arm, its body built with the name its pattern binds in scope.
-    fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm) -> MatchArm {
+    /// A `match` where a value stands (§7.12).
+    fn match_value(&mut self, cx: &mut Cx<'_>, stmt: &ast::MatchStmt) -> Expr {
+        Expr::Match {
+            value: Box::new(self.expr(cx, &stmt.value, VALUE)),
+            arms: stmt
+                .arms
+                .iter()
+                .map(|arm| self.arm(cx, arm, Tail::Value))
+                .collect(),
+        }
+    }
+
+    /// A `with` where a value stands (§7.8).
+    fn with_value(&mut self, cx: &mut Cx<'_>, scope: &ast::Expr, body: &ast::Block) -> Expr {
+        Expr::With {
+            scope: Box::new(self.expr(cx, scope, VALUE)),
+            body: self.block_as(cx, body, Tail::Value),
+        }
+    }
+
+    /// A match arm, its body built with the name its pattern binds in scope, its last
+    /// statement as `tail` says.
+    fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm, tail: Tail) -> MatchArm {
         let bound = |name: &Option<ast::Ident>| name.as_ref().map(|name| name.name.clone());
         let pattern = match &arm.pattern.kind {
             ast::PatternKind::Ok(name) => Pattern::Ok(bound(name)),
@@ -1260,10 +1339,13 @@ impl<'a> Builder<'a> {
         let mark = cx.locals.len();
         cx.locals
             .extend(arm.pattern.binding().map(|name| name.name.clone()));
-        let body = match &arm.body.kind {
-            ast::StmtKind::Block(block) => self.block(cx, block),
-            _ => Block {
+        let body = match (&arm.body.kind, tail) {
+            (ast::StmtKind::Block(block), _) => self.block_as(cx, block, tail),
+            (_, Tail::None) => Block {
                 stmts: self.stmt(cx, &arm.body).into_iter().collect(),
+            },
+            (_, Tail::Value | Tail::Return) => Block {
+                stmts: self.tail(cx, &arm.body).into_iter().collect(),
             },
         };
         cx.leave(mark);
@@ -1367,6 +1449,9 @@ impl<'a> Builder<'a> {
                 (None, _) => self.call(cx, callee, args),
             },
             ExprKind::Shell(line) => Expr::Shell(self.parts(cx, line)),
+            ExprKind::If(stmt) => Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value))),
+            ExprKind::Match(stmt) => self.match_value(cx, stmt),
+            ExprKind::With(with) => self.with_value(cx, &with.scope, &with.body),
             // A type outside json.decode's second argument is a checker error.
             ExprKind::Type(_) | ExprKind::Error => {
                 self.not_known(cx.file, expr.span);

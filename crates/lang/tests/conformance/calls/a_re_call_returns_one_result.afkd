@@ -12,5 +12,5 @@ first :: proc(text: string) -> string {
   $ echo #{re.replace("\\s+", text, " ")}
   t := re.replace("\\s+", text, " ") ?? text
   if re.match("日本", text) == nil { return "" } // error: result[bool, re.Error] values cannot be compared // hint: read a result with match or ??
-  return t
+  t
 }

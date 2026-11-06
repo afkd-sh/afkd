@@ -8,7 +8,7 @@ BASE :: "/srv/日本"
 URL  :: BASE + "/api"
 
 join :: proc(a: string, b: string) -> string {
-  return a + b
+  a + b
 }
 
 joins :: proc(first: string, last: string, name: string, n: int, key: string) {

@@ -3,5 +3,5 @@
 // A script's main takes () or (args: list[string]): one that declares no parameter is
 // shown the nearer form, which takes nothing.
 main :: proc() -> int { // error: a script's main takes () or (args: list[string]) // hint: write main :: proc()
-  return 0
+  0
 }

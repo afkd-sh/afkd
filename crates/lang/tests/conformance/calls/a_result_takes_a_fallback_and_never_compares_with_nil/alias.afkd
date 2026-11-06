@@ -1,5 +1,5 @@
 import "core:strconv" as conv
 
 count :: proc(s: string) -> int {
-  return conv.parse_int(s) ?? 0
+  conv.parse_int(s) ?? 0
 }

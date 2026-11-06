@@ -362,7 +362,7 @@ retry :: proc(cmd: string, tries := RETRIES, ~pause := 5s) -> bool {
     }
     time.sleep(pause)
   }
-  return false
+  false
 }
 
 tests :: service(manual) {
@@ -473,7 +473,7 @@ judge :: proc(passed: bool) -> Verdict {
   if passed {
     return .approved
   }
-  return .rejected
+  .rejected
 }
 
 release :: service(manual) {
@@ -595,7 +595,7 @@ check :: proc(port: int) -> Problem? {
   if port < 1024 {
     return Problem{ reason: "port #{port} needs root" }
   }
-  return nil
+  nil
 }
 
 probe :: service(manual) {
@@ -687,7 +687,7 @@ import "service:manual"
 reviewer :: claude.agent(timeout=20m, model="opus")
 
 ask :: proc(who: claude.Agent, question: string) -> string {
-  return who(question) ?? ""
+  who(question) ?? ""
 }
 
 record :: proc(svc: core.Service, run: core.Run, answer: string) {
@@ -706,11 +706,11 @@ Full rules: [built-in types](../lang-v2.md#510-built-in-types), [std imports](..
 
 ## Control flow
 
-Statements run in order, top to bottom, and every condition is a `bool`.
+Statements run in order, top to bottom, and every condition is a `bool`. `if … else`, `match` and `with` also give a value where one stands: the last line of the block that runs.
 
 ### `if`
 
-Braces are required and parentheses are not. `else` and `else if` go on the same line as the closing `}`.
+Braces are required and parentheses are not. `else` and `else if` go on the same line as the closing `}`. An `if` with an `else` is also a value, the last line of the branch that runs, as `where` below, and every branch gives one type. Without `else` it gives nothing, so used as a value it is a load error. A branch that ends in `return`, `break` or `fail` gives no value and fits beside any other.
 
 ```afkd
 import "core"
@@ -728,6 +728,8 @@ deploy :: service(manual) {
     } else {
       $ ./deploy #{TARGET}
     }
+    where := if TARGET == "production" { "live — 本番" } else { "a rehearsal" }
+    $ echo deployed #{TARGET}, #{where}
   }
 }
 ```
@@ -810,7 +812,7 @@ Full rules: [`for`](../lang-v2.md#75-for).
 
 ### `return`
 
-A bare `return` ends a slot early, and the run succeeds. In a proc that returns nothing, it ends the proc and the caller carries on.
+A bare `return` ends a slot early, and the run succeeds. In a proc that returns nothing, it ends the proc and the caller carries on. In a proc that returns a value, `return value` leaves early with it, and the value the body ends on needs no `return` ([return values](#return-values)).
 
 ```afkd
 import "core"
@@ -844,7 +846,7 @@ Full rules: [`return`](../lang-v2.md#76-return).
 
 ### `match`
 
-`match` runs the one arm whose pattern takes its value: an enum's member, or a result's `Ok` or `Err` ([results](#results)). Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does.
+`match` runs the one arm whose pattern takes its value: an enum's member, or a result's `Ok` or `Err` ([results](#results)). Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does. A `match` is also a value, the value of the arm that runs, as in `owner` below: every arm gives one type, and an arm that returns or fails fits beside any.
 
 ```afkd
 import "core"
@@ -863,9 +865,17 @@ notify :: proc(level: Level, site: string) {
   }
 }
 
+owner :: proc(level: Level) -> string {
+  match level {
+    .high => "on-call — 当番"
+    _ => "ops"
+  }
+}
+
 alert :: service(manual) {
   on_run proc(run: core.Run) {
     notify(.high, "blog")
+    $ echo told #{owner(.high)}
   }
 }
 ```
@@ -928,7 +938,7 @@ Full rules: [signature](../lang-v2.md#81-signature), [calls](../lang-v2.md#66-ca
 
 ### Return values
 
-`-> T` names the type a proc returns, and every path through it ends in `return` or `fail`. An enum works as a return type too. A proc without `-> T` returns nothing, so it can only be called as a statement.
+`-> T` names the type a proc returns, and the body's last line is the value it returns, as `failed` below. `return value` leaves early with one, and every path ends on its value, a `return` or a `fail`. A last line that gives nothing, such as a `$` line, is a load error, and `afkd fmt` drops a `return` that ends the body. An enum works as a return type too. A proc without `-> T` returns nothing, so it can only be called as a statement.
 
 ```afkd
 import "core"
@@ -943,7 +953,7 @@ count_failures :: proc(checks: list[string]) -> int {
       failed += 1
     }
   }
-  return failed
+  failed
 }
 
 Decision :: enum { ship, hold }
@@ -952,7 +962,7 @@ verdict :: proc(failed: int) -> Decision {
   if failed == 0 {
     return .ship
   }
-  return .hold
+  .hold
 }
 
 release :: service(manual) {
@@ -979,7 +989,7 @@ import "service:manual"
 OWNERS :: { blog: "ada", shop: "grace" }
 
 owner_of :: proc(owners: map[string], site: string) -> string {
-  return owners[site] ?? "ops"
+  owners[site] ?? "ops"
 }
 
 page :: service(manual) {
@@ -1011,7 +1021,7 @@ port_of :: proc(site: string) -> result[int, string] {
   if port == 0 {
     return Err("no port for #{site}")
   }
-  return Ok(port)
+  Ok(port)
 }
 
 serve :: service(manual) {
@@ -1044,18 +1054,18 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: string) -> bool {
-  return sh([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]).error == nil
+  sh([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]).error == nil
 }
 
 run_tests :: proc(dir: string) -> bool {
-  return sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m).error == nil
+  sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m).error == nil
 }
 
 retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> bool {
   for _ in 0..<tries {
     if step(dir) { return true }
   }
-  return false
+  false
 }
 
 run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
@@ -1134,7 +1144,7 @@ check :: proc(r: core.Process_Result) -> bool {
   if r.error != nil {
     $ notify "tests failed: #{r.error.message}"
   }
-  return r.error == nil
+  r.error == nil
 }
 
 publish :: service(manual) {
@@ -1362,7 +1372,7 @@ import "agent:claude"
 pick :: proc(model: string) -> string {
   writer := claude.agent(model=model)
 
-  return writer("write one line about #{model}") ?? fail("no line")
+  writer("write one line about #{model}") ?? fail("no line")
 }
 ```
 
@@ -1609,7 +1619,7 @@ Full rules: [sandboxes](../lang-v2.md#10-sandboxes), [settings](../lang-v2.md#10
 
 ### `with`
 
-`with` takes exactly one `core.Scope`, `sandbox(s)`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. `with sandbox(s)` confines just its block, and `with queue(q)` runs just its block on one place of lane `q`. When the same scope would wrap every slot of a service, use the service's `sandbox` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
+`with` takes exactly one `core.Scope`, `sandbox(s)`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }`. `with sandbox(s)` confines just its block, and `with queue(q)` runs just its block on one place of lane `q`. When the same scope would wrap every slot of a service, use the service's `sandbox` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
 
 ```afkd
 import "core"
@@ -2278,7 +2288,7 @@ import "core"
 import "@acme/kanban"
 
 report :: proc(card: kanban.Card, summary: string) -> kanban.Error? {
-  return kanban.comment(card, summary)
+  kanban.comment(card, summary)
 }
 
 develop :: service(kanban) {

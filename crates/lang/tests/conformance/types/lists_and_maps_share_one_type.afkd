@@ -9,7 +9,7 @@ GROWN  :: [ [ ], [ 1 ] ]
 
 Site :: enum { blog, api }
 
-pick :: proc() -> Site { return .api }
+pick :: proc() -> Site { .api }
 
 join :: proc() {
   names := [ pick(), .blog ]

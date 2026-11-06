@@ -1,0 +1,18 @@
+// case: fail
+// spec: 7.4
+// An `if` used as a value needs an `else`, so every path gives one (§7.4): where a value
+// stands, and as the last line of a branch whose value is used when its block ends on a
+// value. A last `if` whose block gives nothing is a statement, and the branch around it
+// gives nothing.
+import "core:io"
+
+label :: proc(name: string, urgent: bool) -> string {
+  tag := if urgent { "!" } // error: an if used as a value needs an else // hint: add an else that gives a value: if urgent { … } else { … }
+  word := if name == "" { "nobody" } else { if urgent { "至急 #{name}" } } // error: an if used as a value needs an else // hint: add an else that gives a value: if urgent { … } else { … }
+  note := if name == "" {
+    "—"
+  } else {
+    if urgent { io.println(name) } // error: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+  }
+  "#{tag} #{word} #{note}"
+}

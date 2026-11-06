@@ -1,0 +1,437 @@
+//! The values blocks give (lang-v2 §7.1): an `if` with an `else`, a `match` and a `with`
+//! give the value of the block that runs where a value is used, a block's value its last
+//! statement when that is an expression (§7.4, §7.8, §7.12). A branch that ends its path
+//! with `return`, `break` or `fail(…)` gives `never`, which fits beside any value.
+
+use super::{
+    built_result, ends, strip_parens, takes_context, Checker, Scope, Site, Why, DEFAULT_HINT, VALUE,
+};
+use crate::ast::{Block, Else, Expr, ExprKind, IfStmt, Stmt, StmtKind};
+use crate::diag::{Diagnostic, Span};
+use crate::suggest::snippet;
+use crate::types::{with_article as a, Type};
+
+/// The type a context expects of a value, and why.
+pub(super) type Expected<'w> = (&'w Type, &'w Why<'w>);
+
+/// What a block is walked for.
+#[derive(Clone, Copy)]
+pub(super) enum Want<'w> {
+    /// Its statements, as every block's.
+    Nothing,
+    /// Its value too, with the type the context expects of it, if it expects one.
+    Value(Option<Expected<'w>>),
+}
+
+/// What a block whose value is used gives.
+pub(super) enum Gives<'a> {
+    /// A value of this type, `never` when every path through it ends; with the expression
+    /// that gives it, when its last statement is one.
+    Value(Type, Option<&'a Expr>),
+    /// No value.
+    Nothing,
+}
+
+/// The statements that give a value from blocks.
+#[derive(Clone, Copy)]
+enum Construct {
+    If,
+    Match,
+    With,
+}
+
+impl Construct {
+    /// What one of its blocks is called in a note.
+    fn branch(self) -> &'static str {
+        match self {
+            Self::If => "branch",
+            Self::Match => "arm",
+            Self::With => "block",
+        }
+    }
+
+    /// The error for a block of it that gives no value.
+    fn gives_nothing(self) -> &'static str {
+        match self {
+            Self::If => "the if is used as a value, but this branch's last line gives nothing",
+            Self::Match => "the match is used as a value, but this arm gives nothing",
+            Self::With => "the with is used as a value, but its last line gives nothing",
+        }
+    }
+}
+
+/// One block of a construct: a block, or a match arm's single statement.
+#[derive(Clone, Copy)]
+enum Branch<'a> {
+    Block(&'a Block),
+    Stmt(&'a Stmt),
+}
+
+impl<'a> Branch<'a> {
+    fn last(self) -> Option<&'a Stmt> {
+        match self {
+            Self::Block(block) => block.stmts.last(),
+            Self::Stmt(stmt) => Some(stmt),
+        }
+    }
+
+    /// Where a branch that gives nothing is reported: its last statement, or the empty
+    /// block.
+    fn last_span(self) -> Span {
+        match self {
+            Self::Block(block) => block.stmts.last().map_or(block.span, |stmt| stmt.span),
+            Self::Stmt(stmt) => stmt.span,
+        }
+    }
+
+    /// Whether its last statement is a value that takes its type from the context:
+    /// `nil`, an empty literal, a `.member`.
+    fn takes_context(self) -> bool {
+        self.last()
+            .is_some_and(|stmt| matches!(&stmt.kind, StmtKind::Expr(value) if takes_context(value)))
+    }
+}
+
+/// The values of one construct's blocks, joined as each is walked.
+pub(super) struct Joined {
+    construct: Construct,
+    /// The type the blocks give so far, and where the first that gave it gives it.
+    common: Option<(Type, Span)>,
+    /// Whether a block gave a value that is not `never`.
+    gave: bool,
+    /// Whether a block gave no value, or one of another type.
+    broken: bool,
+    /// Where each block that gave no value ends, reported once every block is walked.
+    nothing: Vec<Span>,
+}
+
+impl Joined {
+    fn new(construct: Construct) -> Self {
+        Self {
+            construct,
+            common: None,
+            gave: false,
+            broken: false,
+            nothing: Vec::new(),
+        }
+    }
+
+    /// A match's, whose blocks are its arms.
+    pub(super) fn arms() -> Self {
+        Self::new(Construct::Match)
+    }
+
+    fn gives<'a>(&self, expected: Option<Expected<'_>>) -> Gives<'a> {
+        let ty = match (expected, &self.common) {
+            _ if !self.gave && !self.broken => Type::Never,
+            (Some((ty, _)), _) => ty.clone(),
+            (None, Some((ty, _))) if !self.broken => ty.clone(),
+            (None, _) => Type::Unknown,
+        };
+        Gives::Value(ty, None)
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// The last statement of a block whose value is used: what it gives, checked against
+    /// `expected` when the context expects a type. Any statement but an expression, an
+    /// `if`, a `match` and a `with` gives none, unless it ends the path.
+    pub(super) fn tail(
+        &mut self,
+        sc: &mut Scope<'a>,
+        stmt: &'a Stmt,
+        expected: Option<Expected<'_>>,
+    ) -> Gives<'a> {
+        let want = Want::Value(expected);
+        match &stmt.kind {
+            StmtKind::Expr(value) => self.tail_value(sc, value, expected),
+            StmtKind::If(first) => self.if_value(sc, first, want, false),
+            StmtKind::Match(stmt) => self.match_stmt(sc, stmt, want, false),
+            StmtKind::With { scope, body } => self.with_value(sc, scope, body, want, false),
+            _ => {
+                self.stmt(sc, stmt);
+                match ends(stmt, true) {
+                    Some(_) => Gives::Value(Type::Never, None),
+                    None => Gives::Nothing,
+                }
+            }
+        }
+    }
+
+    /// An expression as a block's last statement: any value stands there, a call that
+    /// returns nothing gives none, and `fail(…)` gives `never`.
+    fn tail_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        value: &'a Expr,
+        expected: Option<Expected<'_>>,
+    ) -> Gives<'a> {
+        let inner = strip_parens(value);
+        let ty = match &inner.kind {
+            ExprKind::Call { callee, args } if built_result(inner).is_none() => {
+                let rets = self.unpathed(sc, |this, sc| this.call(sc, inner, callee, args, VALUE));
+                if rets.is_empty() {
+                    return Gives::Nothing;
+                }
+                let ty = self.one_value(sc, inner, callee, &rets);
+                if let Some((expected, why)) = expected {
+                    if !ty.fits(expected) {
+                        self.mismatch(sc, value, expected, &ty, why);
+                    }
+                }
+                ty
+            }
+            ExprKind::Error => Type::Unknown,
+            _ => match expected {
+                Some((expected, why)) => self.expect(sc, value, expected, VALUE, why.clone()),
+                None => self.expr(sc, value, None, VALUE),
+            },
+        };
+        Gives::Value(ty, Some(value))
+    }
+
+    /// An `if`, `match` or `with` where a value stands: the value its blocks give in
+    /// code, checked against `expected` when the context expects a type. A parameter's
+    /// default is refused it; a constant and a setting report it as not known at load.
+    pub(super) fn code_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        expected: Option<Expected<'_>>,
+    ) -> Type {
+        match sc.site {
+            Site::Code => {}
+            Site::Default => {
+                self.not_default(sc, expr.span, DEFAULT_HINT);
+                return Type::Unknown;
+            }
+            Site::LoadTime | Site::Setting => return Type::Unknown,
+        }
+        let want = Want::Value(expected);
+        let gives = match &expr.kind {
+            ExprKind::If(stmt) => self.if_value(sc, stmt, want, true),
+            ExprKind::Match(stmt) => self.match_stmt(sc, stmt, want, true),
+            ExprKind::With(with) => self.with_value(sc, &with.scope, &with.body, want, true),
+            _ => return self.expr(sc, expr, None, VALUE),
+        };
+        match gives {
+            Gives::Value(ty, _) => ty,
+            Gives::Nothing => Type::Unknown,
+        }
+    }
+
+    /// An `if` chain (§7.4): each condition checked, and each block walked, under what the
+    /// conditions before it being false say; each block under its own being true. Its
+    /// value, when `want` asks for one, is the block's that runs, so it needs an `else`:
+    /// always where an expression stands (`expr`), and as a block's last statement when a
+    /// block of it ends on a value.
+    pub(super) fn if_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        first: &'a IfStmt,
+        want: Want<'_>,
+        expr: bool,
+    ) -> Gives<'a> {
+        let has_else = first.ends_in_else();
+        if expr && !has_else {
+            self.needs_else(sc, first);
+        }
+        let mut joined = Joined::new(Construct::If);
+        let mark = sc.narrowed.len();
+        let mut next = Some(first);
+        while let Some(stmt) = next {
+            self.condition(sc, &stmt.cond);
+            let (then, otherwise) = Self::nil_facts(sc, &stmt.cond);
+            let before = sc.narrowed.len();
+            sc.narrowed.extend(then);
+            self.branch_value(sc, &mut joined, Branch::Block(&stmt.then), want);
+            sc.narrowed.truncate(before);
+            sc.narrowed.extend(otherwise);
+            next = match &stmt.else_ {
+                Some(Else::If(stmt)) => Some(stmt),
+                Some(Else::Block(block)) => {
+                    self.branch_value(sc, &mut joined, Branch::Block(block), want);
+                    None
+                }
+                None => None,
+            };
+        }
+        sc.narrowed.truncate(mark);
+        let Want::Value(expected) = want else {
+            return Gives::Nothing;
+        };
+        match (has_else, expr) {
+            (true, _) => self.joined(sc, &joined, expected, expr),
+            (false, true) => Gives::Value(Type::Unknown, None),
+            // A last `if` with no `else` whose blocks give nothing is a statement: the
+            // block around it gives nothing.
+            (false, false) if !joined.gave => Gives::Nothing,
+            (false, false) => {
+                self.needs_else(sc, first);
+                Gives::Value(Type::Unknown, None)
+            }
+        }
+    }
+
+    /// Reports `stmt`, an `if` with no `else`, used as a value.
+    fn needs_else(&mut self, sc: &Scope<'a>, stmt: &IfStmt) {
+        let cond = snippet(self.text(sc.file, stmt.cond.span));
+        let at = Span::new(stmt.span.start, stmt.span.start + "if".len());
+        self.push(
+            sc.file,
+            Diagnostic::error(at, "an if used as a value needs an else").hint(format!(
+                "add an else that gives a value: if {cond} {{ … }} else {{ … }}"
+            )),
+        );
+    }
+
+    /// A match arm's body: walked as a statement, or as the arm's value when `want` asks
+    /// for one, joined into the match's `joined`. An arm whose pattern the parser could
+    /// not read is reported, and gives no value of its own.
+    pub(super) fn arm_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        joined: &mut Joined,
+        body: &'a Stmt,
+        want: Want<'_>,
+        broken: bool,
+    ) {
+        let branch = match &body.kind {
+            StmtKind::Block(block) => Branch::Block(block),
+            _ => Branch::Stmt(body),
+        };
+        let want = if broken { Want::Nothing } else { want };
+        self.branch_value(sc, joined, branch, want);
+    }
+
+    /// A `with` (§7.8): its scope checked, and its block walked, as its value when `want`
+    /// asks for one; `expr` when it stands where an expression does.
+    pub(super) fn with_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        scope: &'a Expr,
+        body: &'a Block,
+        want: Want<'_>,
+        expr: bool,
+    ) -> Gives<'a> {
+        self.with_scope(sc, scope);
+        let mut joined = Joined::new(Construct::With);
+        self.branch_value(sc, &mut joined, Branch::Block(body), want);
+        self.give(sc, &joined, want, expr)
+    }
+
+    /// What a construct whose blocks are `joined` gives, if `want` asks for its value.
+    pub(super) fn give(
+        &mut self,
+        sc: &Scope<'a>,
+        joined: &Joined,
+        want: Want<'_>,
+        expr: bool,
+    ) -> Gives<'a> {
+        match want {
+            Want::Value(expected) => self.joined(sc, joined, expected, expr),
+            Want::Nothing => Gives::Nothing,
+        }
+    }
+
+    /// What a construct whose blocks are `joined` gives as a value. Each block that gives
+    /// none is reported where the construct stands as an expression (`expr`), or where
+    /// another of its blocks gives a value. A block's last statement whose blocks give no
+    /// value at all is a statement: the block around it gives nothing.
+    fn joined(
+        &mut self,
+        sc: &Scope<'a>,
+        joined: &Joined,
+        expected: Option<Expected<'_>>,
+        expr: bool,
+    ) -> Gives<'a> {
+        if !expr && !joined.gave && !joined.nothing.is_empty() {
+            return Gives::Nothing;
+        }
+        for &at in &joined.nothing {
+            self.push(
+                sc.file,
+                Diagnostic::error(at, joined.construct.gives_nothing())
+                    .hint("end it on the value it gives, or on return, break or fail(…)"),
+            );
+        }
+        joined.gives(expected)
+    }
+
+    /// Walks `branch`, one block of a construct, and joins what it gives into `joined`
+    /// when `want` asks for its value. Without a type from the context, a value that
+    /// takes one takes the type the blocks before it gave.
+    fn branch_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        joined: &mut Joined,
+        branch: Branch<'a>,
+        want: Want<'_>,
+    ) {
+        let Want::Value(expected) = want else {
+            match branch {
+                Branch::Block(block) => self.block(sc, block),
+                Branch::Stmt(stmt) => self.stmt(sc, stmt),
+            }
+            return;
+        };
+        let shared = match (&joined.common, expected) {
+            (Some((ty, at)), None) if branch.takes_context() => Some((
+                ty.clone(),
+                Why::Branch {
+                    what: joined.construct.branch(),
+                    at: *at,
+                },
+            )),
+            _ => None,
+        };
+        let context = expected.or(shared.as_ref().map(|(ty, why)| (ty, why)));
+        let gives = match branch {
+            Branch::Block(block) => self.block_as(sc, block, Want::Value(context)),
+            Branch::Stmt(stmt) => self.tail(sc, stmt, context),
+        };
+        match gives {
+            Gives::Value(Type::Never, _) => {}
+            Gives::Value(ty, value) => {
+                joined.gave = true;
+                if expected.is_some() {
+                    return;
+                }
+                let at = value.map_or_else(|| branch.last_span(), |value| value.span);
+                let Some((common, first)) = joined.common.take() else {
+                    joined.common = Some((ty, at));
+                    return;
+                };
+                if let Some(both) = common.join(&ty) {
+                    joined.common = Some((both, first));
+                    return;
+                }
+                joined.broken = true;
+                let why = Why::Branch {
+                    what: joined.construct.branch(),
+                    at: first,
+                };
+                if let Some(value) = value {
+                    self.mismatch(sc, value, &common, &ty, &why);
+                } else {
+                    // The block ends on an `if`, `match` or `with` of its own.
+                    let mut diag = Diagnostic::error(at, format!("expected {common}, found {ty}"));
+                    if let Some(note) = self.why_note(sc, &common, &why) {
+                        diag = diag.note(note);
+                    }
+                    let what = joined.construct.branch();
+                    diag = diag.hint(format!(
+                        "end it on {}, as the first {what} does",
+                        a(&common)
+                    ));
+                    self.push(sc.file, diag);
+                }
+                joined.common = Some((common, first));
+            }
+            Gives::Nothing => {
+                joined.broken = true;
+                joined.nothing.push(branch.last_span());
+            }
+        }
+    }
+}

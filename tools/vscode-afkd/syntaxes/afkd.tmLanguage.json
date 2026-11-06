@@ -281,7 +281,7 @@
     },
 
     "keyword-control": {
-      "comment": "match starts a statement only before the value it matches, so blanks and a character that can start one follow it: fswatch's match setting before its string, a match := local and re.match after a dot keep the ink.",
+      "comment": "match opens a match, as a statement or a value, only before the value it matches, so blanks and a character that can start one follow it: fswatch's match setting before its string, a match := local and re.match after a dot keep the ink.",
       "patterns": [
         {
           "match": "\\b(if|else|for|in|return|break|with|parallel)\\b",

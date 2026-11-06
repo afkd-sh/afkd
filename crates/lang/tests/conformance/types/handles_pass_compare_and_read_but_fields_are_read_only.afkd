@@ -4,7 +4,7 @@ import "core"
 import "@test/kanban"
 
 same :: proc(a: kanban.Card, b: kanban.Card) -> bool {
-  return a == b
+  a == b
 }
 
 touch :: proc(card: kanban.Card) {

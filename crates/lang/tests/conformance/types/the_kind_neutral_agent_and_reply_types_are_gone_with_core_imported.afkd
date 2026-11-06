@@ -5,5 +5,5 @@
 import "core"
 
 ask :: proc(a: core.Agent, q: string) -> core.Reply { // error: unknown type "core.Agent" // hint: an agent's type names its kind: claude.Agent from import "agent:claude", codex.Agent from import "agent:codex", or a plugin worker kind's <leaf>.Agent // error: unknown type "core.Reply" // hint: the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result, core.Process_Error, core.Error
-  return a(q)
+  a(q)
 }

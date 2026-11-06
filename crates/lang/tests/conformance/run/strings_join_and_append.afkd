@@ -29,5 +29,5 @@ URL  :: BASE + "/api"
 
 tag :: proc(name: string, n: int) -> string {
   name += " (#{n})"
-  return name + "\n✓"
+  name + "\n✓"
 }

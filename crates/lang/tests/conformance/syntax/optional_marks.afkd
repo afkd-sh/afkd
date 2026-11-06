@@ -4,11 +4,11 @@ Repo :: struct { url: string }
 // `T??` lexes as `T` then `??`, and `T? ?` as two marks: each type is one error, and
 // it still reads as `T?`, so `a ?? 0` after it does not cascade.
 f :: proc(a: int??, b: list[Repo]? ?) -> int?? { // error: a type is optional once // hint: write `int?` // error: a type is optional once // hint: write `list[Repo]?` // error: a type is optional once // hint: write `int?`
-  return a ?? 0
+  a ?? 0
 }
 // `(T?)?` is `T??`: the extra mark is reported once, every mark eaten, and the type
 // read as `T?`.
 go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? { // error: optional once // hint: write `proc()?` // error: optional once // hint: write `(proc() -> bool)?` // error: optional once // hint: write `int?`
   w: (int?)? = 1 // error: a type is optional once // hint: write `int?`
-  return w
+  w
 }

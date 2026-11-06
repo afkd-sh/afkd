@@ -13,5 +13,5 @@ scan :: proc(text: string) -> string {
   d := re.match("(?P<n>a)(?P<n>b)", text) ?? false // error: invalid pattern "(?P<n>a)(?P<n>b)" at character 13: duplicate capture group name // hint: give each group a name of its own: "(?P<n>a)(?P<m>b)"
   e := re.match("x{2,1}", text) ?? false // error: invalid pattern "x{2,1}" at character 2: invalid repetition count range, the start must be <= the end // hint: write the smaller count first: "x{1,2}"
   f := re.match("\\q", text) ?? false // error: invalid pattern "\q" at character 1: unrecognized escape sequence // hint: write a backslash as "\\\\" to match it, or use an escape the syntax knows, such as "\\d" for a digit
-  return "#{a} #{b} #{c} #{d} #{e} #{f}"
+  "#{a} #{b} #{c} #{d} #{e} #{f}"
 }

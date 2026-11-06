@@ -10,12 +10,12 @@ HOOKS :: { lint: lint, test: run_tests }
 
 lint :: proc(dir: string) -> bool {
   $ echo lint #{dir}
-  return true
+  true
 }
 
 run_tests :: proc(dir: string) -> bool {
   $ echo test #{dir}
-  return true
+  true
 }
 
 announce :: proc(dir: string) {
@@ -23,12 +23,12 @@ announce :: proc(dir: string) {
 }
 
 twice :: proc(step: proc(dir: string) -> bool, dir: string) -> bool {
-  return step(dir) && step(dir)
+  step(dir) && step(dir)
 }
 
 pick :: proc(fast: bool) -> proc(dir: string) -> bool {
   if fast { return lint }
-  return run_tests
+  run_tests
 }
 
 named :: proc() -> (string, proc(dir: string) -> bool) {
@@ -37,7 +37,7 @@ named :: proc() -> (string, proc(dir: string) -> bool) {
 
 maybe :: proc(on: bool) -> proc(dir: string)? {
   if on { return announce }
-  return nil
+  nil
 }
 
 go :: proc() {
@@ -81,7 +81,7 @@ go :: proc() {
 locals :: proc() {
   helper :: proc(dir: string) -> bool {
     $ echo helper #{dir}
-    return true
+    true
   }
   LOCAL_CHECKS :: [ helper ]
   _ = twice(helper, "local proc")

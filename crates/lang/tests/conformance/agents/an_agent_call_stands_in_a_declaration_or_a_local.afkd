@@ -6,11 +6,11 @@
 import "agent:claude"
 
 count :: proc(a: claude.Agent) -> int {
-  return len(a("count the files") ?? "")
+  len(a("count the files") ?? "")
 }
 
 make :: proc() -> claude.Agent {
-  return claude.agent() // error: claude.agent(…) makes an agent only as the value of a declaration or a local // hint: make it on a line of its own: a := claude.agent(…)
+  claude.agent() // error: claude.agent(…) makes an agent only as the value of a declaration or a local // hint: make it on a line of its own: a := claude.agent(…)
 }
 
 use :: proc(model: string) {

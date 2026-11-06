@@ -1,0 +1,56 @@
+// case: check
+// spec: 7.6, 7.1
+// A proc that declares one return type returns its body's last expression, and a
+// `return` above it leaves early. A last `if`/`else`, `match` or `with` returns the value
+// of the block that runs, and a last `Ok(…)`, `nil` or `.member` takes the return type as
+// its context, as a `return`'s value does.
+import "core:fs"; import "core:git"
+
+Lane :: enum { fast, slow }
+
+first_big :: proc(xs: list[int]) -> int {
+  for x in xs {
+    if x > 100 {
+      return x
+    }
+  }
+  -1
+}
+
+sign :: proc(n: int) -> string {
+  if n < 0 { "minus — 負" } else if n == 0 { "zero" } else { "plus" }
+}
+
+notes :: proc(name: string) -> string {
+  match fs.read_file("#{name}.md") {
+    Ok(text) => text
+    Err(err) => fail("cannot read #{err.path}: #{err.message}")
+  }
+}
+
+version :: proc() -> string {
+  with git.worktree("origin/master") {
+    fs.read_file("VERSION") ?? "0.0.0"
+  }
+}
+
+pick_lane :: proc(urgent: bool) -> Lane {
+  if urgent {
+    return .fast
+  }
+  .slow
+}
+
+owner :: proc(name: string) -> string? {
+  if name != "" {
+    return "#{name} — 担当"
+  }
+  nil
+}
+
+doubled :: proc(n: int) -> result[int, string] {
+  if n < 0 {
+    return Err("negative: #{n} — 負")
+  }
+  Ok(n * 2)
+}

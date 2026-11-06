@@ -16,18 +16,18 @@ Failures :: struct {
 }
 
 why :: proc(e: core.Process_Error) -> string {
-  return "#{e.message} (exit #{e.code})"
+  "#{e.message} (exit #{e.code})"
 }
 
 first :: proc(errors: list[core.Process_Error?]) -> core.Process_Error? {
   for e in errors {
     if e != nil { return e }
   }
-  return nil
+  nil
 }
 
 noted :: proc(outcome: core.Outcome) -> core.Error? {
-  return outcome.error
+  outcome.error
 }
 
 site :: service(manual) {

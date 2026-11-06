@@ -4,5 +4,5 @@
 
 
 ask :: proc(a: afkd.Agent, q: string) -> afkd.Reply { // error: unknown type "afkd.Agent" // hint: an agent's type names its kind: claude.Agent from import "agent:claude", codex.Agent from import "agent:codex", or a plugin worker kind's <leaf>.Agent // error: unknown type "afkd.Reply" // hint: the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result, core.Process_Error, core.Error
-  return a(q)
+  a(q)
 }

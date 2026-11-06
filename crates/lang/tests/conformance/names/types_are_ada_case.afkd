@@ -10,5 +10,5 @@ My_Struct     :: struct { repo: myRepo, info: repo_info, site: Repo }
 Http2_Request :: struct { request: HTTPRequest }
 
 info :: proc(repo: myRepo) -> repo_info {
-  return repo_info{ path: repo.path, branch: "main" }
+  repo_info{ path: repo.path, branch: "main" }
 }

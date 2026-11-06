@@ -5,13 +5,13 @@
 // own.
 import "core"; import "service:manual"
 
-lint :: proc(dir: string) -> bool { return dir != "" }
+lint :: proc(dir: string) -> bool { dir != "" }
 
-strict :: proc(dir: string) -> bool { return false }
+strict :: proc(dir: string) -> bool { false }
 
-check :: proc(dir: string, step: proc(dir: string) -> bool = lint) -> bool { return step(dir) }
+check :: proc(dir: string, step: proc(dir: string) -> bool = lint) -> bool { step(dir) }
 
-check2 :: proc(dir: string, step := lint) -> bool { return step(dir) }
+check2 :: proc(dir: string, step := lint) -> bool { step(dir) }
 
 Target :: schema { host: string }
 
@@ -19,9 +19,9 @@ staging :: Target { host "日本 x" }
 
 prod :: Target { host "prod" }
 
-host :: proc(t: Target = staging) -> string { return t.host }
+host :: proc(t: Target = staging) -> string { t.host }
 
-host2 :: proc(t := staging) -> string { return t.host }
+host2 :: proc(t := staging) -> string { t.host }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

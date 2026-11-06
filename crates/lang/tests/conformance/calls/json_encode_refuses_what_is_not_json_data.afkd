@@ -19,7 +19,7 @@ upstream :: Repo {
 researcher :: claude.agent()
 
 helper :: proc(x: int) -> int {
-  return x
+  x
 }
 
 on_card :: proc(card: kanban.Card, run: core.Run) {

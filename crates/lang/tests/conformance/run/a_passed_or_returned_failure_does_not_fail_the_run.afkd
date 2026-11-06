@@ -23,7 +23,7 @@ check :: proc(r: core.Process_Result) -> bool {
   if r.error != nil {
     $ echo "tests failed: #{r.error.message}"
   }
-  return r.error == nil
+  r.error == nil
 }
 
 lint :: proc() -> (int, core.Process_Result) {

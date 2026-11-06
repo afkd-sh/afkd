@@ -36,5 +36,5 @@ canary :: Target {
 }
 
 check :: proc(t: Target) -> bool {
-  return t.retries == "x" // error: cannot compare int with string // hint: compare values of one type
+  t.retries == "x" // error: cannot compare int with string // hint: compare values of one type
 }

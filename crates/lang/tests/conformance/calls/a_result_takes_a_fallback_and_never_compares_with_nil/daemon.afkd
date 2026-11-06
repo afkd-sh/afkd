@@ -15,5 +15,5 @@ spell :: proc(s: string, p: string) -> int {
   if strconv.parse_int(s) == nil { return 0 } // error: result[int, strconv.Error] values cannot be compared // hint: read a result with match or ??
   if nil != strconv.parse_float(s) { return 1 } // error: result[float, strconv.Error] values cannot be compared // hint: read a result with match or ??
   if fs.read_file(p) == nil { return 2 } // error: result[string, fs.Error] values cannot be compared // hint: read a result with match or ??
-  return a + c + len(d)
+  a + c + len(d)
 }

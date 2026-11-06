@@ -19,7 +19,7 @@ Crew :: struct {
 ask :: proc(a: claude.Agent, chat: claude.Session, prompt: string) -> string {
   first := a(prompt)
   again := chat("and now? — 次は")
-  return "#{first ?? ""} #{again ?? ""}"
+  "#{first ?? ""} #{again ?? ""}"
 }
 
 site :: service(manual) {

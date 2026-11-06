@@ -7,7 +7,7 @@ fetch :: proc() -> (int, fs.Error?) {
 
 fetched :: proc() -> bool {
   n, r := fetch()
-  return n > 0 && r == nil
+  n > 0 && r == nil
 }
 
 scoped :: proc() -> (int, core.Scope) { // error: core.Scope cannot be a parameter or return type // hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }

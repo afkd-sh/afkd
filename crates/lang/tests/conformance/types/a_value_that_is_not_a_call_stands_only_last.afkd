@@ -1,0 +1,31 @@
+// case: fail
+// spec: 7.1, 7.9
+// A value that is not a call, `n + 1` or a string, stands as a statement only as the last
+// line of a block whose value is used (§7.1); anywhere else it is §7.9's error. A proc
+// with no return type and a slot end on a statement, so a call there keeps its
+// unused-value warning.
+import "core"; import "core:str"; import "service:manual"
+
+double :: proc(n: int, urgent: bool) -> int {
+  x := if urgent {
+    n + 1 // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
+    n * 2
+  } else {
+    n
+  }
+  x
+}
+
+log :: proc(n: int) {
+  n + 1 // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
+}
+
+shout :: proc(name: string) {
+  str.upper(name) // warning: the string that str.upper returns is never used
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    "done — 完了" // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
+  }
+}

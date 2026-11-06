@@ -16,10 +16,10 @@ Mirror :: schema {
   host: string = $ hostname
 }
 
-add :: proc(a: int, b: int) -> int { return a + b }
+add :: proc(a: int, b: int) -> int { a + b }
 
 sum :: proc() -> int {
-  return add(
+  add(
     1,
     // error-next: expected an expression, found a `$` line
     $ wc -l 日本.txt

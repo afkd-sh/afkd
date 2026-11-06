@@ -11,8 +11,11 @@ count :: proc() -> int {
   return // error: return needs a value of type int // hint: return an int: return …
 }
 
-label :: proc() -> string {
-  return 42 // error: expected string, found int // note: label returns string (daemon.afkd:14) // hint: write "42"
+label :: proc(urgent: bool) -> string {
+  if urgent {
+    return 42 // error: expected string, found int // note: label returns string (daemon.afkd:14) // hint: write "42"
+  }
+  "落ち着いて — calm"
 }
 
 nightly :: service(manual) {

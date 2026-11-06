@@ -11,7 +11,7 @@ lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {
     return Ok(1)
   }
-  return Err("no lane named #{name}")
+  Err("no lane named #{name}")
 }
 
 word :: proc(level: Level) -> string {
@@ -20,7 +20,7 @@ word :: proc(level: Level) -> string {
     .medium => return "watch"
     _ => { }
   }
-  return "page — 呼び出し"
+  "page — 呼び出し"
 }
 
 first_lane :: proc(names: list[string]) -> int {
@@ -30,7 +30,7 @@ first_lane :: proc(names: list[string]) -> int {
       Err(e) => $ echo skip: #{e}
     }
   }
-  return 0
+  0
 }
 
 site :: service(manual) {

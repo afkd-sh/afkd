@@ -1,23 +1,28 @@
 //! What `afkd fmt` settles in the tree before it prints: the import order, and the
-//! spellings lang-v2 leaves to it (§8.1, §2.6, §7.11, §4.3). A default drops a type its
-//! value already gives, an identifier map key loses its quotes, an `sh("…")` assigned
-//! whole becomes the `$` value that runs the same command, and a setting's list of one
-//! becomes its item, each only where the result reads back the same.
+//! spellings lang-v2 leaves to it (§8.1, §2.6, §7.11, §4.3, §7.6). A default drops a type
+//! its value already gives, an identifier map key loses its quotes, an `sh("…")` assigned
+//! whole becomes the `$` value that runs the same command, a setting's list of one
+//! becomes its item, and a `return` that ends a proc's body becomes the value it returns,
+//! each only where the result reads back the same.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem;
 
 use super::shape;
 use crate::ast::{
     AssignOp, BinaryOp, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt,
-    Ident, ImportKind, Item, MapKey, ParallelBody, Param, QName, SettingValue, Stmt, StmtKind,
-    StrKind, StrLit, StrPart, Trivia, Type, TypeKind, UnaryOp,
+    Ident, IfStmt, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, QName, SettingValue,
+    Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::diag::Span;
 use crate::lexer::{is_identifier, Keyword};
+use crate::parser::MATCH;
 
 /// Sorts the imports, std packages first, then packages and plugins, each by path, and
-/// settles every spelling in a package file.
-pub(super) fn apply(file: &mut File) {
+/// settles every spelling in a package file. Returns where each `return` it dropped was
+/// written.
+pub(super) fn apply(file: &mut File) -> Vec<Span> {
     let rank = |kind: ImportKind| match kind {
         ImportKind::Std => 0,
         ImportKind::Package => 1,
@@ -36,16 +41,21 @@ pub(super) fn apply(file: &mut File) {
             Item::Daemon(_) => None,
         })
         .collect();
-    let canon = Canon { consts };
+    let canon = Canon {
+        consts,
+        dropped: RefCell::default(),
+    };
     for item in &mut file.items {
         canon.item(item);
     }
+    canon.dropped.into_inner()
 }
 
 /// Settles the map keys and `sh` calls of a settings file, which has no parameters.
 pub(super) fn apply_settings(body: &mut Body) {
     let canon = Canon {
         consts: HashMap::new(),
+        dropped: RefCell::default(),
     };
     canon.body(body);
 }
@@ -53,6 +63,8 @@ pub(super) fn apply_settings(body: &mut Body) {
 struct Canon {
     /// The file's top-level constants, by name.
     consts: HashMap<String, Expr>,
+    /// Where each `return` dropped so far was written.
+    dropped: RefCell<Vec<Span>>,
 }
 
 impl Canon {
@@ -67,10 +79,10 @@ impl Canon {
     /// [`Self::consts`], so a default naming one keeps its annotation.
     fn decl(&self, decl: &mut Decl) {
         match &mut decl.value {
-            DeclValue::Const(value) => Self::expr(value),
+            DeclValue::Const(value) => self.expr(value),
             DeclValue::Def(def) => {
                 if let Some(call) = &mut def.call {
-                    Self::expr(call);
+                    self.expr(call);
                 }
                 if let Some(body) = &mut def.body {
                     self.body(body);
@@ -81,10 +93,15 @@ impl Canon {
                     self.param(param);
                 }
                 self.block(&mut proc.body);
+                // A proc of one return type returns its last expression; one of several
+                // ends on `return a, b`.
+                if proc.rets.len() == 1 {
+                    self.drop_return(&mut proc.body);
+                }
             }
             DeclValue::Schema(decl) => {
                 for default in decl.fields.iter_mut().filter_map(|f| f.default.as_mut()) {
-                    Self::expr(default);
+                    self.expr(default);
                 }
             }
             DeclValue::Instance(decl) => self.body(&mut decl.body),
@@ -92,11 +109,67 @@ impl Canon {
         }
     }
 
+    /// Drops the `return` that ends `block`, the body of a proc of one return type or a
+    /// block whose value that body returns.
+    fn drop_return(&self, block: &mut Block) {
+        if let Some(stmt) = block.stmts.last_mut() {
+            self.drop_tail(stmt);
+        }
+    }
+
+    /// Drops `stmt`'s `return`, `stmt` being the last statement of a block whose value a
+    /// proc returns: a `return value` is left as the value, and an `if`/`else` chain, a
+    /// `match` or a `with` has the `return` that ends each of its blocks dropped.
+    fn drop_tail(&self, stmt: &mut Stmt) {
+        match &mut stmt.kind {
+            StmtKind::Return(values) => {
+                let [value] = values.as_mut_slice() else {
+                    return;
+                };
+                if !reads_back_alone(value) {
+                    return;
+                }
+                let value = mem::replace(value, Expr::new(ExprKind::Error, Span::default()));
+                stmt.kind = match value.kind {
+                    ExprKind::If(stmt) => StmtKind::If(*stmt),
+                    ExprKind::Match(stmt) => StmtKind::Match(*stmt),
+                    ExprKind::With(with) => StmtKind::With {
+                        scope: with.scope,
+                        body: with.body,
+                    },
+                    kind => StmtKind::Expr(Expr { kind, ..value }),
+                };
+                self.dropped.borrow_mut().push(stmt.span);
+            }
+            StmtKind::If(first) if first.ends_in_else() => {
+                let mut at = first;
+                loop {
+                    self.drop_return(&mut at.then);
+                    match &mut at.else_ {
+                        Some(Else::If(next)) => at = next,
+                        Some(Else::Block(block)) => break self.drop_return(block),
+                        None => break,
+                    }
+                }
+            }
+            StmtKind::Match(stmt) => {
+                for arm in &mut stmt.arms {
+                    match &mut arm.body.kind {
+                        StmtKind::Block(block) => self.drop_return(block),
+                        _ => self.drop_tail(&mut arm.body),
+                    }
+                }
+            }
+            StmtKind::With { body, .. } => self.drop_return(body),
+            _ => {}
+        }
+    }
+
     fn param(&self, param: &mut Param) {
         let Some(default) = &mut param.default else {
             return;
         };
-        Self::expr(default);
+        self.expr(default);
         if let Some(ty) = &param.ty {
             let given = self.infer(default, &mut Vec::new());
             if given.is_some_and(|kind| shape::same_type(&synthesized(kind), ty)) {
@@ -110,11 +183,11 @@ impl Canon {
             match &mut setting.value {
                 SettingValue::Expr(value) => {
                     unwrap_one(value);
-                    Self::expr(value);
+                    self.expr(value);
                 }
                 SettingValue::Jitter { lo, hi, .. } => {
-                    Self::expr(lo);
-                    Self::expr(hi);
+                    self.expr(lo);
+                    self.expr(hi);
                 }
                 SettingValue::Block(block) => self.block(block),
                 SettingValue::Slot(slot) => self.block(&mut slot.body),
@@ -133,39 +206,23 @@ impl Canon {
         match &mut stmt.kind {
             StmtKind::Let { value, .. }
             | StmtKind::LetMany { value, .. }
-            | StmtKind::Expr(value) => Self::expr(value),
+            | StmtKind::Expr(value) => self.expr(value),
             StmtKind::Assign { target, value, .. } => {
-                Self::expr(target);
-                Self::expr(value);
+                self.expr(target);
+                self.expr(value);
             }
             StmtKind::AssignMany { targets, value } => {
                 for target in targets {
-                    Self::expr(target);
+                    self.expr(target);
                 }
-                Self::expr(value);
+                self.expr(value);
             }
-            StmtKind::If(stmt) => {
-                let mut at = stmt;
-                loop {
-                    Self::expr(&mut at.cond);
-                    self.block(&mut at.then);
-                    match &mut at.else_ {
-                        Some(Else::If(next)) => at = next,
-                        Some(Else::Block(block)) => break self.block(block),
-                        None => break,
-                    }
-                }
-            }
-            StmtKind::Match(stmt) => {
-                Self::expr(&mut stmt.value);
-                for arm in &mut stmt.arms {
-                    self.stmt(&mut arm.body);
-                }
-            }
+            StmtKind::If(stmt) => self.if_stmt(stmt),
+            StmtKind::Match(stmt) => self.match_stmt(stmt),
             StmtKind::For(stmt) => self.for_stmt(stmt),
             StmtKind::Parallel { max, body } => {
                 if let Some(max) = max {
-                    Self::expr(max);
+                    self.expr(max);
                 }
                 match body {
                     ParallelBody::Block(block) => self.block(block),
@@ -173,12 +230,12 @@ impl Canon {
                 }
             }
             StmtKind::With { scope, body } => {
-                Self::expr(scope);
+                self.expr(scope);
                 self.block(body);
             }
             StmtKind::Return(values) => {
                 for value in values {
-                    Self::expr(value);
+                    self.expr(value);
                 }
             }
             StmtKind::Block(block) => self.block(block),
@@ -188,47 +245,77 @@ impl Canon {
         dollar(stmt);
     }
 
+    fn if_stmt(&self, stmt: &mut IfStmt) {
+        let mut at = stmt;
+        loop {
+            self.expr(&mut at.cond);
+            self.block(&mut at.then);
+            match &mut at.else_ {
+                Some(Else::If(next)) => at = next,
+                Some(Else::Block(block)) => break self.block(block),
+                None => break,
+            }
+        }
+    }
+
+    fn match_stmt(&self, stmt: &mut MatchStmt) {
+        self.expr(&mut stmt.value);
+        for arm in &mut stmt.arms {
+            self.stmt(&mut arm.body);
+        }
+    }
+
     fn for_stmt(&self, stmt: &mut ForStmt) {
         match &mut stmt.head.iter {
-            ForIter::Expr(value) => Self::expr(value),
+            ForIter::Expr(value) => self.expr(value),
             ForIter::Range { lo, hi } => {
-                Self::expr(lo);
-                Self::expr(hi);
+                self.expr(lo);
+                self.expr(hi);
             }
         }
         self.block(&mut stmt.body);
     }
 
-    fn expr(expr: &mut Expr) {
+    fn expr(&self, expr: &mut Expr) {
         match &mut expr.kind {
-            ExprKind::List(items) => items.iter_mut().for_each(Self::expr),
+            ExprKind::List(items) => {
+                for item in items {
+                    self.expr(item);
+                }
+            }
             ExprKind::Map(entries) => {
                 for entry in entries {
                     unquote(&mut entry.key);
-                    Self::expr(&mut entry.value);
+                    self.expr(&mut entry.value);
                 }
             }
             ExprKind::StructLit { fields, .. } => {
                 for field in fields {
-                    Self::expr(&mut field.value);
+                    self.expr(&mut field.value);
                 }
             }
-            ExprKind::Paren(inner) => Self::expr(inner),
-            ExprKind::Unary { operand, .. } => Self::expr(operand),
+            ExprKind::Paren(inner) => self.expr(inner),
+            ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Binary { lhs, rhs, .. } => {
-                Self::expr(lhs);
-                Self::expr(rhs);
+                self.expr(lhs);
+                self.expr(rhs);
             }
-            ExprKind::Field { base, .. } => Self::expr(base),
+            ExprKind::Field { base, .. } => self.expr(base),
             ExprKind::Index { base, index } => {
-                Self::expr(base);
-                Self::expr(index);
+                self.expr(base);
+                self.expr(index);
             }
             ExprKind::Call { callee, args } => {
-                Self::expr(callee);
+                self.expr(callee);
                 for arg in args {
-                    Self::expr(&mut arg.value);
+                    self.expr(&mut arg.value);
                 }
+            }
+            ExprKind::If(stmt) => self.if_stmt(stmt),
+            ExprKind::Match(stmt) => self.match_stmt(stmt),
+            ExprKind::With(with) => {
+                self.expr(&mut with.scope);
+                self.block(&mut with.body);
             }
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -392,6 +479,37 @@ fn fits_a_dollar_line(text: &str) -> bool {
         && !text.contains(char::is_control)
         // A `$` line interpolates `#{`; the call keeps a literal one as it is written.
         && !text.contains("#{")
+}
+
+/// Whether `value`, returned by a `return` that ends a proc's body, reads back as the
+/// same value written alone as the statement: not a `$` command, which as a statement
+/// fails the run (§7.11), not one with a comment of its own, and not one whose first
+/// word starts another statement: a map's `{` a block, an `if`, `match` or `with` that
+/// is only its left side that statement, and a name `match` a match.
+fn reads_back_alone(value: &Expr) -> bool {
+    if !value.trivia.is_empty() || matches!(value.kind, ExprKind::Shell(_)) {
+        return false;
+    }
+    if matches!(
+        value.kind,
+        ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_)
+    ) {
+        return true;
+    }
+    let mut first = value;
+    loop {
+        first = match &first.kind {
+            ExprKind::Binary { lhs: inner, .. }
+            | ExprKind::Field { base: inner, .. }
+            | ExprKind::Index { base: inner, .. }
+            | ExprKind::Call { callee: inner, .. } => inner,
+            ExprKind::Map(_) | ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) => {
+                return false;
+            }
+            ExprKind::Name(name) => return name != MATCH,
+            _ => return true,
+        };
+    }
 }
 
 /// Unquotes a quoted key that a bare identifier spells the same.

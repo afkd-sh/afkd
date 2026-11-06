@@ -12,7 +12,7 @@ Stamp :: struct {
 }
 
 elapsed :: proc(t: time.Time) -> duration {
-  return time.since(t)
+  time.since(t)
 }
 
 clock :: service(manual) {

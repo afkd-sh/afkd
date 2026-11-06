@@ -12,13 +12,13 @@ worst :: codex.agent[Bad_File](model="gpt-5.1-codex")
 maybe :: claude.agent[Bad_File?](model="sonnet")
 
 count :: proc(files: list[Bad_File]) -> int {
-  return len(files)
+  len(files)
 }
 
 first_path :: proc() -> string {
   files := finder("find all invalid files in the dir") ?? []
   if len(files) == 0 { return "" }
-  return files[0].path
+  files[0].path
 }
 
 site :: service(manual) {

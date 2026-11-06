@@ -9,7 +9,7 @@ import "agent:claude"
 TEAM :: "t"
 K :: TEAM.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 helper :: proc() -> string {
-  return "h"
+  "h"
 }
 J :: helper.new_agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 C :: crew.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals

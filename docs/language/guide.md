@@ -602,7 +602,7 @@ Made with `:=` inside code instead, an agent is a local, made each time that cod
 pick :: proc(model: string) -> string {
   writer := claude.agent(model=model)
 
-  return writer("write one line about #{model}") ?? fail("no line")
+  writer("write one line about #{model}") ?? fail("no line")
 }
 ```
 
@@ -703,7 +703,7 @@ finder :: claude.agent[list[Bad_File]](model="sonnet")
 
 count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: string) -> int {
   files := a("Find every invalid file in #{dir} — 無効なファイル.") ?? [ ]
-  return len(files)
+  len(files)
 }
 
 report :: proc(run: core.Run) {
@@ -771,7 +771,7 @@ Chapter 4's nightly run does one thing twice: it runs the tests, then decides wh
 ```afkd
 run_tests :: proc(dir: string) -> bool {
   tests := sh("cargo test --workspace", cwd=dir, timeout=30m)
-  return tests.error == nil
+  tests.error == nil
 }
 
 note :: proc(text: string) {
@@ -792,18 +792,21 @@ nightly :: service(daily) {
 ```
 
 - `name :: proc(parameters) -> T { … }` declares a proc at the top level of the file. Its name is `lower_snake`, as a service's is.
-- `-> bool` is the type it returns, and `return` gives the value back. A proc that returns nothing, such as `note`, leaves the arrow out.
+- `-> bool` is the type it returns, and the body's last line, `tests.error == nil`, is the value it gives back. `return value` gives one back early, from inside an `if` or a loop. A proc that returns nothing, such as `note`, leaves the arrow out.
+- An `if` with an `else` gives a value the same way, the last line of the branch that runs: `word := if passed { "pass" } else { "fail" }`. Without the `else` it gives none, so using one as a value is a load error whose hint adds the `else`.
 - A call is the name and its arguments. A call that returns a value goes wherever the value does, here a condition, and one that returns nothing is a statement of its own.
 - A proc never calls itself, directly or through other procs, so every run is bounded.
 
-A proc that declares `-> T` ends every path in a `return` or a `fail(…)`. Say `run_tests` ended in `if tests.error == nil { return true }`, with nothing after it. The load refuses it:
+A proc that declares `-> T` ends every path on its value, a `return` or a `fail(…)`. Say `run_tests` ended in `if tests.error == nil { return true }`, with nothing after it. The load refuses it:
 
 ```text
 daemon.afkd:9:1: error: proc "run_tests" can reach its end without returning bool
 }
 ^
-  hint: end every path with return or fail(…)
+  hint: end the body on its value, or every path with return or fail(…)
 ```
+
+A last line that gives nothing, such as a `$` line, is refused too: `proc "run_tests" returns bool, but its last line gives nothing`.
 
 Full rules: [declaring a proc](reference.md#61-declaring-a-proc), [`return`](reference.md#48-return), [calling a proc](reference.md#63-calling-a-proc).
 
@@ -821,7 +824,7 @@ retry :: proc(cmd: string, tries := 3, ~pause := 30s) -> bool {
     }
     time.sleep(pause)
   }
-  return false
+  false
 }
 
 nightly :: service(daily) {
@@ -911,7 +914,7 @@ nightly :: service(daily) {
 }
 ```
 
-- `-> (int, string)` declares two return values, and `return failed, first` gives both, in order.
+- `-> (int, string)` declares two return values, and `return failed, first` gives both, in order. A proc that returns several values ends on `return`, its last line too.
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
 
@@ -926,7 +929,7 @@ lane_of :: proc(name: string) -> result[int, string] {
   if lane == 0 {
     return Err("no lane named #{name}")
   }
-  return Ok(lane)
+  Ok(lane)
 }
 
 route :: service(manual) {
@@ -944,6 +947,7 @@ route :: service(manual) {
 - `Ok` and `Err` take the result's other type from where they stand: `Ok(lane)` here is a `result[int, string]` because the proc returns one.
 - `match` runs the arm of the case the result holds, with its value, or its error, under the arm's name. Each case needs an arm, or a last `_ =>` arm takes the rest; a case left out is a load error.
 - `match` takes an enum value too, one arm per member, as `.low => …`.
+- A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, and an arm that ends in `fail(…)` or `return` fits beside any.
 - `??` gives the `Ok` value, or the fallback on `Err`.
 
 Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), [results](reference.md#213-results), [`match`](reference.md#414-match).
@@ -962,7 +966,7 @@ run_tests :: proc(run: core.Run) -> bool {
       fail("cannot keep the test output: #{err.message}")
     }
   }
-  return tests.error == nil
+  tests.error == nil
 }
 
 nightly :: service(daily) {
@@ -1016,7 +1020,7 @@ run_tests :: proc(run: core.Run) -> bool {
       fail("cannot keep the test output: #{err.message}")
     }
   }
-  return tests.error == nil
+  tests.error == nil
 }
 
 ask_fixer :: proc(run: core.Run) {
@@ -1091,13 +1095,13 @@ TESTS :: Check{ name: "tests", cmd: "cargo test --workspace", timeout: 30m }
 
 run_check :: proc(check: Check) -> bool {
   r := sh(check.cmd, timeout=check.timeout)
-  return r.error == nil
+  r.error == nil
 }
 
 with_more_time :: proc(check: Check, extra: duration) -> Check {
   longer := check
   longer.timeout = check.timeout + extra
-  return longer
+  longer
 }
 
 nightly :: service(daily) {
@@ -1147,7 +1151,7 @@ advice :: proc(check: Check) -> string {
   if hint == nil {
     return "No advice for #{check.name}."
   }
-  return "#{check.name}: #{hint}"
+  "#{check.name}: #{hint}"
 }
 ```
 
@@ -1188,7 +1192,7 @@ count_failures :: proc() -> int {
       failed += 1
     }
   }
-  return failed
+  failed
 }
 ```
 
@@ -1244,7 +1248,7 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
       fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
-  return r.error == nil
+  r.error == nil
 }
 
 fix :: proc(check: Check, run: core.Run) {
@@ -1463,7 +1467,7 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
       fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
-  return r.error == nil
+  r.error == nil
 }
 
 fix :: proc(check: Check, run: core.Run) {
@@ -1535,6 +1539,7 @@ with git.worktree("HEAD") {
 - `git.worktree(rev)` checks `rev` out into a new worktree of the current directory's repository, under its `.afkd/worktrees/`, on a branch of its own. It moves the current directory there for the block, so the block's commands and agents start in the worktree. It comes from `import "core:git"`.
 - The fixer edits a copy, and the checkout stays as it was. Its work leaves as a branch pushed to `origin`.
 - At teardown the worktree is removed and its branch deleted, however the block ended. The pushed branch stays on `origin`.
+- A `with` is a value too, its block's last line, given once the teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }` reads the file in the worktree and keeps the text after it is gone.
 
 A `with git.worktree` inside another one cannot cut its worktree, and fails the run. Each branch of a `parallel` (chapter 9) can cut one of its own.
 
@@ -1636,7 +1641,7 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
       fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
-  return r.error == nil
+  r.error == nil
 }
 
 fix :: proc(check: Check, run: core.Run) {
@@ -1750,7 +1755,7 @@ count_failures :: proc(run: core.Run) -> int {
       failed += 1
     }
   }
-  return failed
+  failed
 }
 ```
 
@@ -1872,7 +1877,7 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
       fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
-  return r.error == nil
+  r.error == nil
 }
 
 fix :: proc(check: Check, run: core.Run) {
@@ -2155,7 +2160,7 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
       fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
-  return r.error == nil
+  r.error == nil
 }
 
 fix :: proc(check: Check, run: core.Run) {
@@ -2395,7 +2400,7 @@ run_check :: proc(check: Check, run: core.Run) -> bool {
       fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
-  return r.error == nil
+  r.error == nil
 }
 ```
 
@@ -2838,7 +2843,7 @@ Deploy_Target :: struct {
 }
 
 fetch_card :: proc(target: Deploy_Target) -> string {
-  return target.host
+  target.host
 }
 ```
 
@@ -2876,11 +2881,11 @@ Report :: struct {
 }
 
 run_check :: proc(check: Check) -> bool {
-  return sh(check.cmd, timeout=20m).error == nil
+  sh(check.cmd, timeout=20m).error == nil
 }
 
 report_add_line :: proc(report: Report, line: string) -> Report {
-  return Report{ title: report.title, lines: report.lines + [ line ] }
+  Report{ title: report.title, lines: report.lines + [ line ] }
 }
 
 report_write :: proc(report: Report, path: string) -> fs.Error? {
@@ -2888,7 +2893,7 @@ report_write :: proc(report: Report, path: string) -> fs.Error? {
   for line in report.lines {
     text += "- #{line}\n"
   }
-  return fs.write_file(path, text)
+  fs.write_file(path, text)
 }
 ```
 
@@ -3052,6 +3057,7 @@ publish :: service(manual) {
 - It puts each of the `;`-separated settings on a line of its own, and aligns the values of consecutive settings.
 - It drops a setting's list brackets, and writes a map key that is a name, `ops`, without quotes. `"web-ui"` is not a name, so it keeps them.
 - It writes `sh("…")` with one plain string after `:=` as the `$` line that runs the same command. A bare `sh("…")` statement stays, since a `$` line would fail the run where `sh` does not.
+- It drops the `return` of a `return value` that ends a proc's body, since a proc returns its last value. An early `return` stays, and so do `return a, b` and `return $ …`.
 - A list or parameter list that does not fit in 100 columns breaks into one item per line, as `agent_jail`'s `read_only` does in chapter 12.
 - A short block written on one line, such as the `if`, stays on one line.
 
@@ -3097,7 +3103,7 @@ MUTED :: [ "docs" ]
 
 check_site :: proc(site: Site) -> bool {
   r := sh([ "curl", "-fsS", "--max-time", "10", "-o", "/dev/null", site.url ], timeout=30s)
-  return r.error == nil
+  r.error == nil
 }
 
 find_down_sites :: proc() -> map[string] {
@@ -3113,7 +3119,7 @@ find_down_sites :: proc() -> map[string] {
       }
     }
   }
-  return down
+  down
 }
 
 recheck_down_sites :: proc(down: map[string]) -> map[string] {
@@ -3123,7 +3129,7 @@ recheck_down_sites :: proc(down: map[string]) -> map[string] {
       delete_key(still, site.name)
     }
   }
-  return still
+  still
 }
 
 write_report :: proc(down: map[string], run: core.Run) -> string {
@@ -3136,7 +3142,7 @@ write_report :: proc(down: map[string], run: core.Run) -> string {
   if err != nil {
     fail("cannot write #{err.path}: #{err.message}")
   }
-  return path
+  path
 }
 
 uptime :: service(interval) {

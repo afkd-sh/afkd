@@ -8,7 +8,7 @@ label :: proc(card: kanban.Card, text: string) {
 }
 
 find :: proc() -> kanban.Card {
-  return "c-1" // error: a kanban.Card cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action
+  "c-1" // error: a kanban.Card cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action
 }
 
 relabel :: proc(c: kanban.Card) {

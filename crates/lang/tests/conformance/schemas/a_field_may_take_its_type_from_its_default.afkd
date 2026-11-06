@@ -45,7 +45,7 @@ deploy :: proc(t: Target) -> int {
   if t.stage == .stable && t.home != nil {
     return t.retries + t.tries
   }
-  return t.retries + 1
+  t.retries + 1
 }
 
 ALL :: [ staging, production ]

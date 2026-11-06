@@ -11,8 +11,8 @@ use std::fmt;
 
 use crate::ast::{
     self, kind_spelled, kind_written, AgentCallee, AssignOp, Block, Body, DeclValue, DefKind,
-    Definition, Else, Expr, ExprKind, ForIter, ForStmt, Ident, Item, Member, ParallelBody, QName,
-    SettingValue, Stmt, StmtKind, StrLit, StrPart, TypeKind,
+    Definition, Else, Expr, ExprKind, ForIter, ForStmt, Ident, IfStmt, Item, MatchStmt, Member,
+    ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, TypeKind,
 };
 use crate::collection::{self, StdBindings, StdFix, StdFixKey, StdPackage, StdType};
 use crate::consts::{Memo, ReadBudget, Size, Value};
@@ -2031,32 +2031,8 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_assign(w, target, AssignOp::Set, value, Some(lhs));
                 }
             }
-            StmtKind::If(stmt) => {
-                let mut next = Some(stmt);
-                while let Some(stmt) = next {
-                    self.walk_expr(w, &stmt.cond, VALUE);
-                    self.walk_block(w, &stmt.then);
-                    next = match &stmt.else_ {
-                        Some(Else::If(stmt)) => Some(stmt),
-                        Some(Else::Block(block)) => {
-                            self.walk_block(w, block);
-                            None
-                        }
-                        None => None,
-                    };
-                }
-            }
-            StmtKind::Match(stmt) => {
-                self.walk_expr(w, &stmt.value, VALUE);
-                for arm in &stmt.arms {
-                    w.frames.push(Vec::new());
-                    if let Some(name) = arm.pattern.binding() {
-                        self.declare(w, name, Role::Local);
-                    }
-                    self.walk_stmt(w, &arm.body);
-                    w.frames.pop();
-                }
-            }
+            StmtKind::If(stmt) => self.walk_if(w, stmt),
+            StmtKind::Match(stmt) => self.walk_match(w, stmt),
             StmtKind::For(stmt) => self.walk_for(w, stmt),
             StmtKind::Parallel { max, body } => {
                 if let Some(max) = max {
@@ -2081,6 +2057,37 @@ impl<'p> Resolver<'p, '_> {
             StmtKind::Block(block) => self.walk_block(w, block),
             StmtKind::Expr(value) => self.walk_expr(w, value, VALUE),
             StmtKind::Decl(decl) => self.walk_local(w, decl),
+        }
+    }
+
+    /// An `if`, a statement or a value: each condition, then its block.
+    fn walk_if(&mut self, w: &mut Walk<'p>, stmt: &'p IfStmt) {
+        let mut next = Some(stmt);
+        while let Some(stmt) = next {
+            self.walk_expr(w, &stmt.cond, VALUE);
+            self.walk_block(w, &stmt.then);
+            next = match &stmt.else_ {
+                Some(Else::If(stmt)) => Some(stmt),
+                Some(Else::Block(block)) => {
+                    self.walk_block(w, block);
+                    None
+                }
+                None => None,
+            };
+        }
+    }
+
+    /// A `match`, a statement or a value: its value, then each arm with the name its
+    /// pattern binds.
+    fn walk_match(&mut self, w: &mut Walk<'p>, stmt: &'p MatchStmt) {
+        self.walk_expr(w, &stmt.value, VALUE);
+        for arm in &stmt.arms {
+            w.frames.push(Vec::new());
+            if let Some(name) = arm.pattern.binding() {
+                self.declare(w, name, Role::Local);
+            }
+            self.walk_stmt(w, &arm.body);
+            w.frames.pop();
         }
     }
 
@@ -2154,6 +2161,12 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.walk_expr(w, lhs, VALUE);
                 self.walk_expr(w, rhs, VALUE);
+            }
+            ExprKind::If(stmt) => self.walk_if(w, stmt),
+            ExprKind::Match(stmt) => self.walk_match(w, stmt),
+            ExprKind::With(with) => {
+                self.walk_expr(w, &with.scope, VALUE);
+                self.walk_block(w, &with.body);
             }
             ExprKind::Field { .. } => self.walk_chain(w, expr),
             ExprKind::Index { base, index } => {
@@ -3282,6 +3295,10 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
         | ExprKind::Call { .. }
         | ExprKind::Shell(_)
         | ExprKind::Type(_)
+        // Code, which the evaluator reports at load.
+        | ExprKind::If(_)
+        | ExprKind::Match(_)
+        | ExprKind::With(_)
         | ExprKind::Error => {}
     }
 }

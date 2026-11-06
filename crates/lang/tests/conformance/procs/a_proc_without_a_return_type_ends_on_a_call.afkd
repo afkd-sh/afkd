@@ -1,0 +1,19 @@
+// case: fail
+// spec: 7.6, 7.9
+// Only a proc that declares a return type returns its last expression. One without ends
+// on a statement as any block does: a call there is a statement, and a call whose value
+// goes unused is warned of as anywhere else (§7.9).
+import "core:fs"; import "core:io"
+
+announce :: proc(name: string) {
+  io.println("shipped #{name} — 出荷 ✓")
+}
+
+count :: proc(name: string) -> int {
+  len(name)
+}
+
+touch :: proc(name: string) {
+  announce(name)
+  count(name) // warning: the int that count returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = count(…)
+}

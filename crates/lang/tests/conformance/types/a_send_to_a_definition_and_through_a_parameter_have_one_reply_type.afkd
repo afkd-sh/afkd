@@ -7,11 +7,11 @@ import "core"; import "service:manual"; import "agent:claude"
 builder :: claude.agent(model="opus")
 
 count :: proc(n: int) -> int {
-  return n
+  n
 }
 
 through :: proc(a: claude.Agent) -> int {
-  return count(a("via the parameter — 経由")) // error: expected int, found result[string, claude.Error] // note: parameter n of count is declared here (daemon.afkd:9)
+  count(a("via the parameter — 経由")) // error: expected int, found result[string, claude.Error] // note: parameter n of count is declared here (daemon.afkd:9)
 }
 
 site :: service(manual) {

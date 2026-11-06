@@ -8,13 +8,13 @@ import "@test/scribe"
 
 pick :: proc() -> claude.Effort {
   effort := .high // error: cannot tell which enum .high belongs to // hint: write effort: claude.Effort = .high
-  return effort
+  effort
 }
 
 typo :: proc() -> claude.Effort {
-  return claude.Effort.hgih // error: claude.Effort has no member "hgih" // hint: did you mean claude.Effort.high?
+  claude.Effort.hgih // error: claude.Effort has no member "hgih" // hint: did you mean claude.Effort.high?
 }
 
 deep :: proc(effort: scribe.Effort) -> int { // error: plugin scribe has no handle type "Effort" // hint: its worker kinds' types are scribe.Deep_Agent, scribe.Agent or scribe.Reply
-  return 1
+  1
 }

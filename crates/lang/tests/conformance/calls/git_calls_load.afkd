@@ -42,5 +42,5 @@ ship :: proc(branch: string, notes: list[string]) -> string {
   _ = git.push("origin", "HEAD")
   cloned := git.clone("https://example.com/afkd.git", "work — 日本")
   if cloned != nil { fail(cloned.message) }
-  return "#{sha} #{len(files)}"
+  "#{sha} #{len(files)}"
 }

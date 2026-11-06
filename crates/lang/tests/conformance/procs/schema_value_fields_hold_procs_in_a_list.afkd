@@ -11,11 +11,11 @@ Target :: schema {
 
 lint :: proc() -> bool {
   $ echo lint
-  return true
+  true
 }
 
 run_tests :: proc() -> bool {
-  return sh("cargo test").error == nil
+  sh("cargo test").error == nil
 }
 
 staging :: Target {

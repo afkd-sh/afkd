@@ -10,8 +10,8 @@ fetch :: proc(url: string) -> string {
       next: int = resp.status + 1
       kind: string = resp.headers["content-type"] ?? "text/plain; charset=utf-8"
       size: string = len(resp.body) // error: expected string, found int // note: local size is declared here (daemon.afkd:12) // hint: interpolate it: "#{len(resp.body)}"
-      return "#{next} #{kind} #{resp.ok} 日本 ✓" // error: http.Response has no field "ok" // hint: its fields are status, headers and body
+      "#{next} #{kind} #{resp.ok} 日本 ✓" // error: http.Response has no field "ok" // hint: its fields are status, headers and body
     }
-    Err(err) => return "#{err.message} #{err.url}" // error: http.Error has no field "url" // hint: its fields are message
+    Err(err) => "#{err.message} #{err.url}" // error: http.Error has no field "url" // hint: its fields are message
   }
 }

@@ -5,7 +5,7 @@ retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
     if sh(cmd).error == nil { return true }
     time.sleep(pause)
   }
-  return false
+  false
 }
 
 deploy :: proc(target: string, version: string) {

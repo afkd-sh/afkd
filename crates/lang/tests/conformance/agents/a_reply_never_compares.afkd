@@ -13,12 +13,12 @@ same :: proc(diff: string) -> bool {
   a := critic("Review #{diff}")
   b := critic("Review it again — もう一度: #{diff}")
   if (a ?? "") == (b ?? "") { return true }
-  return a == b // error: result[string, claude.Error] values cannot be compared // hint: read a result with match or ??
+  a == b // error: result[string, claude.Error] values cannot be compared // hint: read a result with match or ??
 }
 
 drafted :: proc() -> bool {
   x := writer("draft the notes — 下書き") ?? fail("no draft")
   y := writer("draft them again") ?? fail("no draft")
   if x.value == y.value { return true }
-  return x == y // error: scribe.Reply values cannot be compared // hint: compare their fields one by one
+  x == y // error: scribe.Reply values cannot be compared // hint: compare their fields one by one
 }

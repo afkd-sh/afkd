@@ -34,5 +34,5 @@ rename :: proc(repo: Repo) {
 
 grow :: proc(repo: Repo) -> Repo {
   repo.checks += [ "cargo doc" ]
-  return repo
+  repo
 }

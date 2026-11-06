@@ -18,8 +18,8 @@
 //! resolver's to report, so they are skipped here.
 
 use crate::ast::{
-    Block, Body, Decl, DeclValue, Else, File, ForStmt, Ident, IfStmt, ImportKind, Item,
-    ParallelBody, SettingValue, Stmt, StmtKind,
+    Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForStmt, Ident, IfStmt, ImportKind,
+    Item, MatchStmt, ParallelBody, SettingValue, Stmt, StmtKind,
 };
 use crate::diag::Diagnostic;
 use crate::lexer::is_identifier;
@@ -221,6 +221,9 @@ fn block_names(diags: &mut Vec<Diagnostic>, block: &Block) {
 }
 
 fn stmt_names(diags: &mut Vec<Diagnostic>, stmt: &Stmt) {
+    for value in stmt.exprs() {
+        expr_names(diags, value);
+    }
     match &stmt.kind {
         StmtKind::Let { name, .. } => misnamed(diags, name, "local", Case::Lower),
         StmtKind::LetMany { names, .. } => {
@@ -229,14 +232,7 @@ fn stmt_names(diags: &mut Vec<Diagnostic>, stmt: &Stmt) {
             }
         }
         StmtKind::If(stmt) => if_names(diags, stmt),
-        StmtKind::Match(stmt) => {
-            for arm in &stmt.arms {
-                if let Some(name) = arm.pattern.binding() {
-                    misnamed(diags, name, "local", Case::Lower);
-                }
-                stmt_names(diags, &arm.body);
-            }
-        }
+        StmtKind::Match(stmt) => match_names(diags, stmt),
         StmtKind::For(stmt) => for_names(diags, stmt),
         StmtKind::Parallel {
             body: ParallelBody::For(stmt),
@@ -255,6 +251,28 @@ fn stmt_names(diags: &mut Vec<Diagnostic>, stmt: &Stmt) {
         | StmtKind::Break
         | StmtKind::Expr(_)
         | StmtKind::Shell(_) => {}
+    }
+}
+
+/// The names declared in the blocks of each `if`, `match` or `with` value in `expr`.
+fn expr_names(diags: &mut Vec<Diagnostic>, expr: &Expr) {
+    match &expr.kind {
+        ExprKind::If(stmt) => if_names(diags, stmt),
+        ExprKind::Match(stmt) => match_names(diags, stmt),
+        ExprKind::With(with) => block_names(diags, &with.body),
+        _ => {}
+    }
+    for inner in expr.subexprs() {
+        expr_names(diags, inner);
+    }
+}
+
+fn match_names(diags: &mut Vec<Diagnostic>, stmt: &MatchStmt) {
+    for arm in &stmt.arms {
+        if let Some(name) = arm.pattern.binding() {
+            misnamed(diags, name, "local", Case::Lower);
+        }
+        stmt_names(diags, &arm.body);
     }
 }
 

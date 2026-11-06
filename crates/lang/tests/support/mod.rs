@@ -7,9 +7,9 @@
 
 use afkd_lang::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
-    ForStmt, Ident, IfStmt, Item, Member, ParallelBody, Param, Pattern, PatternKind, QName,
-    Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type,
-    TypeKind,
+    ForStmt, Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind,
+    QName, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia,
+    Type, TypeKind,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -383,13 +383,7 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             );
         }
         StmtKind::If(stmt) => dump_if(stmt, "if", depth, out),
-        StmtKind::Match(stmt) => {
-            line(out, depth, &format!("match {}", expr(&stmt.value)));
-            for arm in &stmt.arms {
-                line(out, depth + 1, &format!("{} =>", pattern(&arm.pattern)));
-                dump_stmt(&arm.body, depth + 2, out);
-            }
-        }
+        StmtKind::Match(stmt) => dump_match(stmt, depth, out),
         StmtKind::For(stmt) => dump_for(stmt, "", depth, out),
         StmtKind::Parallel { max, body } => {
             let max = max
@@ -434,6 +428,14 @@ fn dump_if(stmt: &IfStmt, word: &str, depth: usize, out: &mut String) {
             dump_stmts(block, depth + 1, out);
         }
         None => {}
+    }
+}
+
+fn dump_match(stmt: &MatchStmt, depth: usize, out: &mut String) {
+    line(out, depth, &format!("match {}", expr(&stmt.value)));
+    for arm in &stmt.arms {
+        line(out, depth + 1, &format!("{} =>", pattern(&arm.pattern)));
+        dump_stmt(&arm.body, depth + 2, out);
     }
 }
 
@@ -579,8 +581,23 @@ fn expr(e: &Expr) -> String {
             format!("{}({})", expr(callee), args.join(", "))
         }
         ExprKind::Type(t) => format!("<type {}>", ty(t)),
+        ExprKind::If(stmt) => inline(|out| dump_if(stmt, "if", 0, out)),
+        ExprKind::Match(stmt) => inline(|out| dump_match(stmt, 0, out)),
+        ExprKind::With(with) => inline(|out| {
+            line(out, 0, &format!("with {}", expr(&with.scope)));
+            dump_stmts(&with.body, 1, out);
+        }),
         ExprKind::Error => "<error>".into(),
     }
+}
+
+/// A statement dump on one line, an `if`, `match` or `with` value's: each line's text
+/// in braces after the one before it, deeper or not.
+fn inline(dump: impl FnOnce(&mut String)) -> String {
+    let mut out = String::new();
+    dump(&mut out);
+    let lines: Vec<&str> = out.lines().map(str::trim_start).collect();
+    format!("<{}>", lines.join("; "))
 }
 
 fn arg(arg: &Arg) -> String {
@@ -935,14 +952,7 @@ fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
             hold_expr(value, out);
         }
         StmtKind::If(stmt) => hold_if(stmt, out),
-        StmtKind::Match(stmt) => {
-            hold_expr(&stmt.value, out);
-            for arm in &stmt.arms {
-                hold(out, arm.span, Held::Node, &arm.trivia);
-                hold_stmt(&arm.body, out);
-            }
-            hold(out, stmt.span, Held::End, &stmt.end);
-        }
+        StmtKind::Match(stmt) => hold_match(stmt, out),
         StmtKind::For(stmt) => hold_for(stmt, out),
         StmtKind::Parallel { max, body } => {
             if let Some(max) = max {
@@ -971,6 +981,15 @@ fn hold_if<'a>(stmt: &'a IfStmt, out: &mut Vec<Holder<'a>>) {
         Some(Else::Block(block)) => hold_block(block, out),
         None => {}
     }
+}
+
+fn hold_match<'a>(stmt: &'a MatchStmt, out: &mut Vec<Holder<'a>>) {
+    hold_expr(&stmt.value, out);
+    for arm in &stmt.arms {
+        hold(out, arm.span, Held::Node, &arm.trivia);
+        hold_stmt(&arm.body, out);
+    }
+    hold(out, stmt.span, Held::End, &stmt.end);
 }
 
 fn hold_for<'a>(stmt: &'a ForStmt, out: &mut Vec<Holder<'a>>) {
@@ -1020,6 +1039,12 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
                 hold(out, arg.span, Held::Node, &arg.trivia);
                 hold_expr(&arg.value, out);
             }
+        }
+        ExprKind::If(stmt) => hold_if(stmt, out),
+        ExprKind::Match(stmt) => hold_match(stmt, out),
+        ExprKind::With(with) => {
+            hold_expr(&with.scope, out);
+            hold_block(&with.body, out);
         }
         ExprKind::Int(_)
         | ExprKind::Float(_)

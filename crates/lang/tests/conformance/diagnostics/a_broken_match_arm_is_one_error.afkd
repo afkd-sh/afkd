@@ -3,7 +3,7 @@
 // An arm whose pattern cannot be read is the one error: the match is not also missing a
 // case, and the arms after it are read and checked.
 lane_of :: proc(name: string) -> result[int, string] {
-  return Err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本")
 }
 
 route :: proc(name: string) -> int {

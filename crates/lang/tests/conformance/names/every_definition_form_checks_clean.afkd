@@ -35,7 +35,7 @@ staging :: Target {
 }
 
 describe :: proc(t: Target, n: Note) -> string {
-  return "#{t.host} — #{n.title} ×#{n.tries}"
+  "#{t.host} — #{n.title} ×#{n.tries}"
 }
 
 publish :: service(manual) {

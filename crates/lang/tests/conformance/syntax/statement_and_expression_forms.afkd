@@ -7,7 +7,7 @@ p :: proc() {
 }
 E :: "#{}" // error: empty interpolation // hint: put the value to insert between the braces: `#{name}`
 F :: "#{A B}" // error: unexpected `B` in interpolation // hint: an interpolation holds one expression
-one :: proc() -> int { return 1 }
+one :: proc() -> int { 1 }
 q :: proc() {
   m := { b: 1 }
   one() = 1 // error: cannot assign to this expression // hint: assign to a local, or into its fields, keys and indexes: `s.field = v`, `m["k"] = v`, `xs[i] = v`

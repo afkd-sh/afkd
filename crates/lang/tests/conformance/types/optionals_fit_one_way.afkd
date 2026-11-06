@@ -19,7 +19,7 @@ fit :: proc(s: string, m: map[string?]) -> string {
   names([ s, m["a"] ]) // error: expected string, found string? // hint: m["a"] may be nil: give a fallback with m["a"] ?? …, or copy it into a local and check that: x := m["a"], then if x != nil { … }
   takes(m["k"]) // error: expected string, found string? // note: parameter s of takes is declared here (daemon.afkd:12) // hint: m["k"] may be nil: give a fallback with m["k"] ?? …, or copy it into a local and check that: x := m["k"], then if x != nil { … }
   $ echo #{r.path}
-  return m["web-ui"] // error: expected string, found string? // note: fit returns string (daemon.afkd:16) // hint: m["web-ui"] may be nil: give a fallback with m["web-ui"] ?? …, or copy it into a local and check that: x := m["web-ui"], then if x != nil { … }
+  m["web-ui"] // error: expected string, found string? // note: fit returns string (daemon.afkd:16) // hint: m["web-ui"] may be nil: give a fallback with m["web-ui"] ?? …, or copy it into a local and check that: x := m["web-ui"], then if x != nil { … }
 }
 
 Problem :: struct { reason: string, hint: string? }

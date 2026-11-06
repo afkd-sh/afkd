@@ -13,7 +13,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
     r := critic("is this diff safe to ship? #{diff}") ?? ""
     if r == "yes" { return true }
   }
-  return false
+  false
 }
 
 site :: service(interval) {

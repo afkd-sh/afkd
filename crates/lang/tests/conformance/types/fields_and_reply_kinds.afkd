@@ -25,5 +25,5 @@ ask :: proc(a: codex.Agent, prompt: string, m: map[string]) -> string {
   r := a(prompt)
   s := a.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
   x := m.1 // error: .1 selects a service's instance copy // note: this is a map[string] // hint: drop .1
-  return r ?? ""
+  r ?? ""
 }

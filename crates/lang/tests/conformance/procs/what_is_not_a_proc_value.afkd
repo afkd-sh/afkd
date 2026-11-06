@@ -15,7 +15,7 @@ notify :: proc(text: string, ~via := "slack") {
 }
 
 lint :: proc(dir: string) -> bool {
-  return dir != ""
+  dir != ""
 }
 
 go :: proc(f: proc(dir: string) -> bool, g: proc(dir: string) -> bool, on_fail: proc()?) {

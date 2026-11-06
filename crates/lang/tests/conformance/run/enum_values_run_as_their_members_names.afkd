@@ -34,5 +34,5 @@ pick :: proc(urgent: bool) -> Target {
   if urgent {
     return .production
   }
-  return Target.staging
+  Target.staging
 }

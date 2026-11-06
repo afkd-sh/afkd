@@ -29,7 +29,7 @@ g :: proc() -> (1 + , string) { return 1, "a" } // error: expected a type, found
 h :: proc() -> int {
   a, b := f()
   _ = b
-  return a
+  a
 }
 
 Z :: W2{a: 1 + } // error: expected an expression, found `}` // error: W2 is missing field "b"

@@ -16,63 +16,63 @@ plain :: claude.agent(model="sonnet")
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
   match a("find the invalid files — 日本 ✓") {
-    Ok(files) => return len(files)
-    Err(_) => return 0
+    Ok(files) => len(files)
+    Err(_) => 0
   }
 }
 
 tally :: proc(a: codex.Agent[int]) -> int {
-  return a("how many? 日本") ?? 0
+  a("how many? 日本") ?? 0
 }
 
 follow :: proc(s: claude.Session[list[Bad_File]]) -> list[Bad_File] {
-  return s("and now?") ?? []
+  s("and now?") ?? []
 }
 
 follow_count :: proc(s: codex.Session[int]) -> int {
-  return s("and now?") ?? 0
+  s("and now?") ?? 0
 }
 
 found :: proc(r: result[list[Bad_File], claude.Error]) -> int {
   files: list[Bad_File] = r ?? []
-  return len(files)
+  len(files)
 }
 
 counted :: proc(r: result[int, codex.Error]) -> int {
-  return r ?? 0
+  r ?? 0
 }
 
 pick :: proc() -> claude.Agent[list[Bad_File]] {
-  return finder
+  finder
 }
 
 pick_count :: proc() -> codex.Agent[int] {
-  return count
+  count
 }
 
 open_files :: proc() -> claude.Session[list[Bad_File]] {
-  return claude.session(finder)
+  claude.session(finder)
 }
 
 open_count :: proc() -> codex.Session[int] {
-  return codex.session(count)
+  codex.session(count)
 }
 
 ask :: proc() -> result[list[Bad_File], claude.Error] {
-  return finder("find them — 日本")
+  finder("find them — 日本")
 }
 
 ask_count :: proc() -> result[int, codex.Error] {
-  return count("count them")
+  count("count them")
 }
 
 loose :: proc(a: claude.Agent[list[Bad_File]?]) -> int {
   files := a("again") ?? nil
-  return len(files ?? [])
+  len(files ?? [])
 }
 
 text :: proc(a: claude.Agent[string]) -> string {
-  return a("hi ✓") ?? ""
+  a("hi ✓") ?? ""
 }
 
 site :: service(manual) {

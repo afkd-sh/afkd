@@ -3,5 +3,5 @@ Repo :: struct { url: string }
 LIMIT :: 50
 
 load :: proc() -> string {
-  return "{}"
+  "{}"
 }

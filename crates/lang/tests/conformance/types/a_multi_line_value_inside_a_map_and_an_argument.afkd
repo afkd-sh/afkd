@@ -1,0 +1,25 @@
+// case: check
+// spec: 7.1, 7.4
+// An `if` value laid out over lines inside a map literal or a call's arguments reads its
+// blocks' line breaks as statement ends, as it does on a line of its own.
+import "core:io"
+
+summary :: proc(name: string, urgent: bool) -> map[string] {
+  io.println(
+    if urgent {
+      tag := "!"
+      "#{tag}#{name}"
+    } else {
+      name
+    },
+  )
+  return {
+    title: if urgent {
+      prefix := "至急"
+      "#{prefix} #{name}"
+    } else {
+      name
+    },
+    lane: "ops",
+  }
+}

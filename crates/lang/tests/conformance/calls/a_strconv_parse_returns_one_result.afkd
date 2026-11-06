@@ -13,7 +13,7 @@ total :: proc(text: string, e: strconv.Eror) -> int { // error: unknown type "st
   strconv.parse_int("合計 — 7") // warning: the result[int, strconv.Error] that strconv.parse_int returns is never used // hint: match it, as in match strconv.parse_int(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = strconv.parse_int(…)
   n, err := strconv.parse_int(text) // error: strconv.parse_int(text) gives one result[int, strconv.Error], not 2 values // hint: match it: match strconv.parse_int(text) { Ok(n) => …; Err(err) => … }
   match strconv.parse_int(text) {
-    Ok(v) => return v
+    Ok(v) => v
     Err(bad) => {
       // error-next: cannot interpolate a strconv.Error // hint: interpolate one of its fields: #{bad.<field>}
       $ echo #{bad}

@@ -6,11 +6,11 @@ critic :: claude.agent()
 Pair :: struct { head: string }
 
 take :: proc(s: string) -> string {
-  return s
+  s
 }
 
 shout :: proc(s: string) -> string {
-  return split(s) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  split(s) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
 }
 
 go :: proc(x: string) {

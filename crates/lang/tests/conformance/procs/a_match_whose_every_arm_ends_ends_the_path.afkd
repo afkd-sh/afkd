@@ -6,12 +6,12 @@ lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {
     return Ok(1)
   }
-  return Err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本")
 }
 
 add :: proc(name: string) -> int {
   match lane_of(name) {
-    Ok(lane) => return lane + 1
+    Ok(lane) => lane + 1
     Err(e) => fail("lane: #{e}")
   }
 }
@@ -27,5 +27,5 @@ first_lane :: proc(names: list[string]) -> int {
       Err(_) => { }
     }
   }
-  return lane
+  lane
 }

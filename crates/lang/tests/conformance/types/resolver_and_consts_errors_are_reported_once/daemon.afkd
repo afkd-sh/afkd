@@ -6,7 +6,7 @@ import "core"; import "core:env"; import "core:fs"; import "service:manual"
 import "shared"
 import "@test/kanban"
 
-retry :: proc(cmd: string, tries := 3) -> bool { return tries > 0 }
+retry :: proc(cmd: string, tries := 3) -> bool { tries > 0 }
 some_proc :: proc() { }
 develop :: service(manual) { on_run proc(run: core.Run) { some_proc() } }
 

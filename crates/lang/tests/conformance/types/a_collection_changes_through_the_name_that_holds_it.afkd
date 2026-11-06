@@ -9,7 +9,7 @@ make :: proc() -> map[string] {
 }
 
 items :: proc() -> list[string] {
-  return [ "a", "b" ]
+  [ "a", "b" ]
 }
 
 mutate :: service(manual) {

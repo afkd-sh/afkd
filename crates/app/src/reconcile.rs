@@ -433,6 +433,17 @@ fn expr_refs<'a>(
                 expr_refs(reason, config, refs, seen_workflows);
             }
         }
+        ir::Expr::If(stmt) => if_refs(stmt, config, refs, seen_workflows),
+        ir::Expr::Match { value, arms } => {
+            expr_refs(value, config, refs, seen_workflows);
+            for ir::MatchArm { pattern: _, body } in arms {
+                block_refs(body, config, refs, seen_workflows);
+            }
+        }
+        ir::Expr::With { scope, body } => {
+            expr_refs(scope, config, refs, seen_workflows);
+            block_refs(body, config, refs, seen_workflows);
+        }
     }
 }
 

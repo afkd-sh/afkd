@@ -99,7 +99,7 @@ Verdict :: enum { blocked, approved, rejected }
 // A prompt file's text; a missing or unreadable one fails the run.
 prompt :: proc(name: string) -> string {
   match fs.read_file("#{PROMPTS}/#{name}") {
-    Ok(text) => return text
+    Ok(text) => text
     Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
 }
@@ -119,7 +119,7 @@ gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> V
     }
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
-  return .rejected
+  .rejected
 }
 
 plan :: proc(run: core.Run) {

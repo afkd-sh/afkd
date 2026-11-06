@@ -14,5 +14,5 @@ site :: service(manual) {
 }
 
 keep :: proc(r: core.Process_Result) -> core.Process_Result {
-  return r
+  r
 }

@@ -5,9 +5,9 @@ builder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
 draft :: proc(task: string) -> result[string, claude.Error] {
-  return builder(task)
+  builder(task)
 }
 
 again :: proc(task: string) -> result[string, claude.Error] {
-  return builder("again: #{task}")
+  builder("again: #{task}")
 }

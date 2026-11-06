@@ -13,7 +13,7 @@ Bad_File :: struct { path: string, reason: string }
 Plan :: struct { effort: claude.Effort }
 
 count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  return len(a("find every invalid file in the dir — 日本 ✓") ?? [])
+  len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
 pick :: proc(model: string, t: duration, plan: Plan) -> string {
@@ -33,7 +33,7 @@ pick :: proc(model: string, t: duration, plan: Plan) -> string {
   _ = notes("draft")
   _ = thinker("think") ?? ""
 
-  return writer("write one line about #{model}") ?? fail("no line")
+  writer("write one line about #{model}") ?? fail("no line")
 }
 
 site :: service(manual) {

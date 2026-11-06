@@ -9,7 +9,7 @@ review :: proc(diff: string) -> bool {
       Err(_) => { }
     }
   }
-  return false
+  false
 }
 
 other :: proc() {

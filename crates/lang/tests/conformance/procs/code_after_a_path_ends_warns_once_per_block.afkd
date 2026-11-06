@@ -81,7 +81,7 @@ fine :: proc(ok: bool, x: string?) -> int {
     fail("a")
     $ echo b
   }
-  return len(y) + z
+  len(y) + z
 }
 
 split :: proc(s: string) -> (string, string) {

@@ -8,7 +8,7 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
 
 ask :: proc(a: codex.Agent) -> float {
   _ = a("go")
-  return a.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
+  a.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
 }
 
 site :: service(manual) {

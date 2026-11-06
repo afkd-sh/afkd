@@ -15,15 +15,15 @@ both :: proc(p: string) -> (string, fs.Error?) {
 }
 
 whole :: proc(p: string) -> string {
-  return fs.read_file(p) // error: expected string, found result[string, fs.Error] // note: whole returns string (daemon.afkd:17)
+  fs.read_file(p) // error: expected string, found result[string, fs.Error] // note: whole returns string (daemon.afkd:17)
 }
 
 kept :: proc(p: string) -> result[string, fs.Error] {
-  return fs.read_file(p)
+  fs.read_file(p)
 }
 
 wc :: proc(text: string) -> int {
-  return len(text)
+  len(text)
 }
 
 go :: proc(p: string) {

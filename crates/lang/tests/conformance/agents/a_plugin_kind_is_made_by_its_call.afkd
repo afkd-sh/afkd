@@ -12,7 +12,7 @@ thinker :: scribe.deep_agent(tier=.large, session=.shared)
 
 draft :: proc(a: scribe.Agent, b: scribe.Deep_Agent) -> string {
   notes := a("draft the notes — メモ ✓") ?? fail("no notes")
-  return notes.value + (b("think it over") ?? "")
+  notes.value + (b("think it over") ?? "")
 }
 
 site :: service(manual) {

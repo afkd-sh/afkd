@@ -254,7 +254,7 @@ struct SelfAction {
 }
 
 /// Why the code failed, already located.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Fault {
     pub(crate) reason: String,
     /// The run's record already names this fault: a failed `$` line's `Cmd` node
@@ -263,6 +263,10 @@ pub(crate) struct Fault {
     /// Not a failure: the run's stdout is gone (§14.11), so it ends here as a success
     /// with nothing said.
     pub(crate) ends_quietly: bool,
+    /// Not a failure: a `return` or `break` inside a block of an `if`, `match` or `with`
+    /// whose value is used, leaving through the expression to the statement around it,
+    /// which ends as it (§7.1).
+    unwinds: Option<Box<Ctl>>,
 }
 
 impl Fault {
@@ -281,9 +285,18 @@ impl Fault {
             ..self
         }
     }
+
+    /// The unwinding `ctl`, a `return` or `break`, makes out of a value's block at `frame`.
+    fn unwinding(frame: &Frame, ctl: Ctl) -> Self {
+        Self {
+            unwinds: Some(Box::new(ctl)),
+            ..frame.fault("a return or break left a block whose value is used")
+        }
+    }
 }
 
 /// How a statement ended, a fault aside.
+#[derive(Debug, Clone, PartialEq)]
 enum Ctl {
     /// Carries on with the next statement.
     Next,
@@ -407,7 +420,18 @@ impl Evaluator<'_, '_> {
         Ok(Ctl::Next)
     }
 
+    /// Runs `stmt`. A `return` or `break` that unwinds out of a value inside it ends it
+    /// as that `return` or `break`.
     fn stmt(&self, frame: &mut Frame, stmt: &ir::Stmt, ctx: &RunContext) -> Result<Ctl, Fault> {
+        match self.run_stmt(frame, stmt, ctx) {
+            Err(Fault {
+                unwinds: Some(ctl), ..
+            }) => Ok(*ctl),
+            ended => ended,
+        }
+    }
+
+    fn run_stmt(&self, frame: &mut Frame, stmt: &ir::Stmt, ctx: &RunContext) -> Result<Ctl, Fault> {
         frame.line = stmt.line;
         if ctx.stop.is_cancelled() {
             return Err(frame.fault("stopped"));
@@ -492,6 +516,67 @@ impl Evaluator<'_, '_> {
         }
     }
 
+    /// `if … else if … else` used as a value (§7.4): the value of the block that runs.
+    fn if_value(&self, frame: &mut Frame, stmt: &ir::If, ctx: &RunContext) -> Result<Val, Fault> {
+        if self.condition(frame, &stmt.cond, ctx)? {
+            return self.block_value(frame, &stmt.then, ctx);
+        }
+        match &stmt.else_ {
+            Some(ir::Else::If(stmt)) => self.if_value(frame, stmt, ctx),
+            Some(ir::Else::Block(block)) => self.block_value(frame, block, ctx),
+            None => Ok(Val::Unit),
+        }
+    }
+
+    /// The value of `block`, a block whose value is used (§7.1), in a scope of its own.
+    fn block_value(
+        &self,
+        frame: &mut Frame,
+        block: &ir::Block,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        frame.push();
+        let value = self.value_of(frame, &block.stmts, ctx);
+        frame.pop();
+        value
+    }
+
+    /// The value `stmts` give in the current scope: their last statement's, an
+    /// expression where the checker sees they give one. A `return` or `break` among them
+    /// unwinds out of the expression they are in to the statement around it, which then
+    /// runs on from its own line.
+    fn value_of(
+        &self,
+        frame: &mut Frame,
+        stmts: &[ir::Stmt],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let line = frame.line;
+        let value = match stmts.split_last() {
+            Some((
+                ir::Stmt {
+                    kind: StmtKind::Expr(value),
+                    line,
+                },
+                rest,
+            )) => match self.stmts(frame, rest, ctx)? {
+                Ctl::Next if ctx.stop.is_cancelled() => Err(frame.fault("stopped")),
+                Ctl::Next => {
+                    frame.line = *line;
+                    self.eval(frame, value, ctx)
+                }
+                ctl => Err(Fault::unwinding(frame, ctl)),
+            },
+            // A block that ends its path, which fits any type.
+            _ => match self.stmts(frame, stmts, ctx)? {
+                Ctl::Next => Ok(Val::Unit),
+                ctl => Err(Fault::unwinding(frame, ctl)),
+            },
+        };
+        frame.line = line;
+        value
+    }
+
     /// `match` (§7.12): the first arm whose pattern takes the value runs, in a scope of
     /// its own holding the name the pattern binds. The checker sees that one does.
     fn match_(
@@ -501,6 +586,35 @@ impl Evaluator<'_, '_> {
         arms: &[ir::MatchArm],
         ctx: &RunContext,
     ) -> Result<Ctl, Fault> {
+        let arm = self.enter_arm(frame, value, arms, ctx)?;
+        let ctl = self.stmts(frame, &arm.body.stmts, ctx);
+        frame.pop();
+        ctl
+    }
+
+    /// `match` used as a value (§7.12): the value of the arm that runs.
+    fn match_value(
+        &self,
+        frame: &mut Frame,
+        value: &ir::Expr,
+        arms: &[ir::MatchArm],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let arm = self.enter_arm(frame, value, arms, ctx)?;
+        let value = self.value_of(frame, &arm.body.stmts, ctx);
+        frame.pop();
+        value
+    }
+
+    /// Enters the first arm of a match on `value` whose pattern takes it: a scope of its
+    /// own, holding the name the pattern binds, which the caller pops once the arm ran.
+    fn enter_arm<'m>(
+        &self,
+        frame: &mut Frame,
+        value: &ir::Expr,
+        arms: &'m [ir::MatchArm],
+        ctx: &RunContext,
+    ) -> Result<&'m ir::MatchArm, Fault> {
         let value = self.eval(frame, value, ctx)?;
         let takes = |pattern: &Pattern| match (pattern, &value) {
             (Pattern::Ok(_), Val::Ok(_)) | (Pattern::Err(_), Val::Err(_)) | (Pattern::Any, _) => {
@@ -518,9 +632,7 @@ impl Evaluator<'_, '_> {
         {
             frame.declare(name, *inner);
         }
-        let ctl = self.stmts(frame, &arm.body.stmts, ctx);
-        frame.pop();
-        ctl
+        Ok(arm)
     }
 
     /// `for` (§7.5): the collection or the range bounds evaluated once, before the

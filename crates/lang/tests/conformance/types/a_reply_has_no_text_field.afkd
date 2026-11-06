@@ -13,7 +13,7 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
 writer :: scribe.agent(model="scribe-2")
 
 keep :: proc(files: list[Bad_File]) -> int {
-  return len(files)
+  len(files)
 }
 
 site :: service(manual) {

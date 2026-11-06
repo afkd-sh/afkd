@@ -17,38 +17,38 @@ chatty :: codex.agent(model="gpt-5.1-codex")
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
   n: int = a("go — 日本") // error: expected int, found result[list[Bad_File], claude.Error]
-  return n
+  n
 }
 
 follow :: proc(s: claude.Session[list[Bad_File]]) -> int {
   n: int = s("and now?") // error: expected int, found result[list[Bad_File], claude.Error]
-  return n
+  n
 }
 
 found :: proc(r: result[list[Bad_File], claude.Error]) -> int {
   n: int = r // error: expected int, found result[list[Bad_File], claude.Error]
-  return n
+  n
 }
 
 tally :: proc(a: codex.Agent[int]) -> string {
   s: string = a("how many?") // error: expected string, found result[int, codex.Error]
-  return s
+  s
 }
 
 tally_on :: proc(s: codex.Session[int]) -> string {
   t: string = s("and now?") // error: expected string, found result[int, codex.Error]
-  return t
+  t
 }
 
 counted :: proc(r: result[int, codex.Error]) -> string {
   s: string = r // error: expected string, found result[int, codex.Error]
-  return s
+  s
 }
 
-text_agent :: proc(a: codex.Agent) -> bool { return a == a }
-text_session :: proc(s: codex.Session) -> bool { return s == s }
-text_reply :: proc(r: result[string, codex.Error]) -> bool { return (r ?? "") != "" }
-numbers :: proc(a: claude.Agent[int]) -> bool { return a == a }
+text_agent :: proc(a: codex.Agent) -> bool { a == a }
+text_session :: proc(s: codex.Session) -> bool { s == s }
+text_reply :: proc(r: result[string, codex.Error]) -> bool { (r ?? "") != "" }
+numbers :: proc(a: claude.Agent[int]) -> bool { a == a }
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

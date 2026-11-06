@@ -15,7 +15,7 @@ check :: proc(r: core.Process_Result) -> bool {
   if r.error != nil {
     $ notify "tests failed: #{r.error.message}"
   }
-  return r.error == nil
+  r.error == nil
 }
 
 fetch :: proc() -> (int, fs.Error?) {
@@ -23,18 +23,18 @@ fetch :: proc() -> (int, fs.Error?) {
 }
 
 ask :: proc(who: codex.Agent, q: string) -> result[string, codex.Error] {
-  return who(q)
+  who(q)
 }
 
 draft :: proc(task: string) -> result[string, claude.Error] {
-  return builder(task)
+  builder(task)
 }
 
 settle :: proc(r: fs.Error? = nil) -> string {
   if r != nil {
     return r.message
   }
-  return "nothing failed"
+  "nothing failed"
 }
 
 tally :: proc(runs: list[Ran], made: map[fs.Error?]) -> int {
@@ -48,7 +48,7 @@ tally :: proc(runs: list[Ran], made: map[fs.Error?]) -> int {
       n += len(last ?? "")
     }
   }
-  return n + len(made)
+  n + len(made)
 }
 
 site :: service(manual) {

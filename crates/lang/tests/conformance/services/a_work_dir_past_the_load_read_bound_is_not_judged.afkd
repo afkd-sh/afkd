@@ -35,7 +35,7 @@ before :: service(manual) {
 
 over :: proc() -> int {
   x := ONE // error: constants read more than 400000 values in all // hint: the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole
-  return x
+  x
 }
 
 after :: service(manual) {

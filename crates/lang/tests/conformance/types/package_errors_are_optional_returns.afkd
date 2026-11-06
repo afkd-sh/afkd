@@ -15,11 +15,11 @@ Tried :: struct {
 }
 
 make :: proc(p: string) -> fs.Error? {
-  return fs.make_dir(p, parents=true)
+  fs.make_dir(p, parents=true)
 }
 
 exited :: proc(r: core.Process_Result) -> int {
-  return r.code
+  r.code
 }
 
 develop :: service(kanban) {

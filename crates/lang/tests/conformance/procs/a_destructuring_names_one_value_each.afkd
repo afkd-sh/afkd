@@ -2,7 +2,7 @@
 // spec: 8.1
 
 one :: proc() -> int {
-  return 1
+  1
 }
 
 go :: proc(x: string) {

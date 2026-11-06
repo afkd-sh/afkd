@@ -473,6 +473,16 @@ struct Cx {
 const CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), operators, \
      interpolation, lists, maps and struct literals";
 
+/// What an `if`, `match` or `with` value is called where a constant is refused it: code,
+/// which runs only in a proc or slot.
+fn code_word(kind: &ExprKind) -> &'static str {
+    match kind {
+        ExprKind::If(_) => "an `if`",
+        ExprKind::Match(_) => "a `match`",
+        _ => "a `with`",
+    }
+}
+
 impl<'p> Resolver<'p, '_> {
     /// Evaluates every constant, in package, file and source order.
     pub(crate) fn evaluate_all(&mut self) {
@@ -1064,6 +1074,9 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Call { .. } => self.not_load_time(cx, span, "a call"),
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
+            ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) => {
+                self.not_load_time(cx, span, code_word(&expr.kind))
+            }
             // The checker reports a type where a value goes.
             ExprKind::Type(_) | ExprKind::Error => None,
         }
@@ -1288,6 +1301,9 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Shell(_) => {
                 self.not_load_time(cx, expr.span, "a `$` command");
+            }
+            ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) => {
+                self.not_load_time(cx, expr.span, code_word(&expr.kind));
             }
             ExprKind::Paren(inner)
             | ExprKind::Unary { operand: inner, .. }

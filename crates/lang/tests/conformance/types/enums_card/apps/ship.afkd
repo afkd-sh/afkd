@@ -38,7 +38,7 @@ pick :: proc(urgent: bool) -> Target {
   if urgent {
     return .production
   }
-  return .staging
+  .staging
 }
 
 develop :: service(kanban) {

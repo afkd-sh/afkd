@@ -10,7 +10,7 @@
 
 use crate::ast::{
     Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
-    IfStmt, Item, ParallelBody, Setting, SettingValue, Stmt, StmtKind, Trivia,
+    IfStmt, Item, MatchStmt, ParallelBody, Setting, SettingValue, Stmt, StmtKind, Trivia,
 };
 use crate::diag::Span;
 use crate::lexer::{Token, TokenKind};
@@ -206,14 +206,7 @@ impl<'t> Tree<'t> {
                 self.expr(value);
             }
             StmtKind::If(stmt) => self.if_stmt(stmt),
-            StmtKind::Match(stmt) => {
-                self.expr(&mut stmt.value);
-                for arm in &mut stmt.arms {
-                    self.node(arm.span, &mut arm.trivia);
-                    self.stmt(&mut arm.body);
-                }
-                self.end(stmt.span, &mut stmt.end);
-            }
+            StmtKind::Match(stmt) => self.match_stmt(stmt),
             StmtKind::For(stmt) => self.for_stmt(stmt),
             StmtKind::Parallel { max, body } => {
                 if let Some(max) = max {
@@ -248,6 +241,15 @@ impl<'t> Tree<'t> {
             Some(Else::Block(block)) => self.block(block),
             None => {}
         }
+    }
+
+    fn match_stmt(&mut self, stmt: &'t mut MatchStmt) {
+        self.expr(&mut stmt.value);
+        for arm in &mut stmt.arms {
+            self.node(arm.span, &mut arm.trivia);
+            self.stmt(&mut arm.body);
+        }
+        self.end(stmt.span, &mut stmt.end);
     }
 
     fn for_stmt(&mut self, stmt: &'t mut ForStmt) {
@@ -295,6 +297,12 @@ impl<'t> Tree<'t> {
             ExprKind::Index { base, index } => {
                 self.expr(base);
                 self.expr(index);
+            }
+            ExprKind::If(stmt) => self.if_stmt(stmt),
+            ExprKind::Match(stmt) => self.match_stmt(stmt),
+            ExprKind::With(with) => {
+                self.expr(&mut with.scope);
+                self.block(&mut with.body);
             }
             ExprKind::Call { callee, args } => {
                 self.expr(callee);

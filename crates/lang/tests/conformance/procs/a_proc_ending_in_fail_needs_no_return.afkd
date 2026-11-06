@@ -24,7 +24,7 @@ size :: proc(key: string) -> int {
   if path == nil {
     fail("no path for #{key} — 日本")
   }
-  return len(path)
+  len(path)
 }
 
 wrapped :: proc() -> int {

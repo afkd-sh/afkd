@@ -13,7 +13,7 @@ rev :: codex.agent(model="gpt-5.1-codex")
 
 add :: proc(x: int, y: int) -> int {
   match adder("add the two numbers #{x} + #{y}") {
-    Ok(v) => return v
+    Ok(v) => v
     Err(e) => fail("adder: #{e.message}")
   }
 }
@@ -21,7 +21,7 @@ add :: proc(x: int, y: int) -> int {
 double :: proc(x: int) -> int {
   sum := adder("add #{x} and #{x}") ?? fail("no sum")
   io.println("adder has cost $#{adder.cost} in #{adder.turns} turns this run")
-  return sum
+  sum
 }
 
 site :: service(manual) {

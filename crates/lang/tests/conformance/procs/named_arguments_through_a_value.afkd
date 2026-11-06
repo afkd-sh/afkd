@@ -2,5 +2,5 @@
 // spec: 8.1
 // A proc type's names do not count, so a call through one passes each in order.
 retry :: proc(step: proc(dir: string, tries: int) -> bool) -> bool {
-  return step(tries=3, dir="/srv/リポ") // error: a call through a proc value takes no named arguments // hint: drop "tries=" and pass it in its place // error: a call through a proc value takes no named arguments // hint: drop "dir=" and pass it in its place
+  step(tries=3, dir="/srv/リポ") // error: a call through a proc value takes no named arguments // hint: drop "tries=" and pass it in its place // error: a call through a proc value takes no named arguments // hint: drop "dir=" and pass it in its place
 }

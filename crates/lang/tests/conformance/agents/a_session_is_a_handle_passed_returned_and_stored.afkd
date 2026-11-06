@@ -13,11 +13,11 @@ Pair :: struct {
 }
 
 open :: proc(a: claude.Agent, key: string) -> claude.Session {
-  return claude.session(a, key=key)
+  claude.session(a, key=key)
 }
 
 critique :: proc(s: codex.Session) -> result[string, codex.Error] {
-  return s(`
+  s(`
     Review the diff — 差分を確認.
     Line two.
     `

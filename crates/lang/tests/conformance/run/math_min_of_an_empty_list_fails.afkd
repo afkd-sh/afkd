@@ -5,7 +5,7 @@
 import "core"; import "service:manual"; import "core:math"
 
 cheapest :: proc(costs: list[int]) -> int {
-  return math.min(costs)
+  math.min(costs)
 }
 
 ledger :: service(manual) {

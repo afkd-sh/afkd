@@ -8,7 +8,7 @@ TWO  :: Repo{ // error: Repo is missing fields "branch" and "checks" // hint: ad
 NONE :: Repo{} // error: Repo is missing fields "path", "branch" and "checks" // hint: add path: …, branch: …, checks: … to the literal; struct fields have no defaults
 
 remote :: proc() -> shared.Remote {
-  return shared.Remote{ name: "origin" } // error: Remote is missing field "url" // hint: add url: … to the literal; struct fields have no defaults
+  shared.Remote{ name: "origin" } // error: Remote is missing field "url" // hint: add url: … to the literal; struct fields have no defaults
 }
 
 Repo :: struct {

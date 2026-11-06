@@ -11,7 +11,7 @@ use crate::ast::{
     ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, MapEntry, MapKey,
     MatchArm, MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind, Proc, ProcType, QName,
     SchemaDecl, SchemaField, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind,
-    StrLit, StrPart, StructDecl, Trivia, Type, TypeKind, UnaryOp,
+    StrLit, StrPart, StructDecl, Trivia, Type, TypeKind, UnaryOp, WithExpr,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -2132,7 +2132,11 @@ impl<'s> Parser<'s> {
         }
         self.enter()?;
         let open = self.bump();
+        // A block inside a map or struct literal, as an `if` value's, reads its line
+        // breaks as statement ends.
+        let map_depth = std::mem::take(&mut self.map_depth);
         let (stmts, closed) = self.braced(open, "statements", Self::stmt);
+        self.map_depth = map_depth;
         self.leave();
         Ok(Block {
             stmts,
@@ -2152,9 +2156,7 @@ impl<'s> Parser<'s> {
             TokenKind::Kw(Keyword::For) => StmtKind::For(self.for_stmt()?),
             TokenKind::Kw(Keyword::Parallel) => self.parallel()?,
             TokenKind::Kw(Keyword::With) => {
-                self.bump();
-                let scope = self.expr()?;
-                let body = self.block()?;
+                let WithExpr { scope, body } = self.with()?;
                 StmtKind::With { scope, body }
             }
             TokenKind::Kw(Keyword::Return) => {
@@ -2465,6 +2467,14 @@ impl<'s> Parser<'s> {
             else_,
             span: self.since(start),
         })
+    }
+
+    /// `with scope { }`.
+    fn with(&mut self) -> PResult<WithExpr> {
+        self.bump();
+        let scope = self.expr()?;
+        let body = self.block()?;
+        Ok(WithExpr { scope, body })
     }
 
     /// Whether the `match` here starts a match statement (§7.12): no `::`, `:=`, `=`,
@@ -3067,6 +3077,19 @@ impl<'s> Parser<'s> {
             TokenKind::Kw(Keyword::False) => ExprKind::Bool(false),
             TokenKind::Kw(Keyword::Nil) => ExprKind::Nil,
             TokenKind::Kw(Keyword::SelfKw) => ExprKind::SelfRef,
+            // A `match` where a value stands gives a value (§7.12); a `(` touching it is
+            // a call of the word, `re.match` missing its namespace.
+            TokenKind::Ident(word)
+                if word == MATCH
+                    && self.at_match()
+                    && starts_expr(self.nth(1))
+                    && !(self.nth(1) == &TokenKind::LParen
+                        && self.tokens[self.index(1)].span.start == span.end) =>
+            {
+                let stmt = self.match_stmt()?;
+                let span = stmt.span;
+                return Ok(Expr::new(ExprKind::Match(Box::new(stmt)), span));
+            }
             TokenKind::Ident(name) => ExprKind::Name(name.clone()),
             // `.member`, the name touching the dot; `. 5` is no operand.
             TokenKind::Dot if self.tokens[self.index(1)].span.start == span.end => {
@@ -3115,6 +3138,17 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Shell(_) => {
                 return Err(self.expected_hint("an expression", DOLLAR_HINT.to_owned()));
+            }
+            // An `if` or `with` where a value stands gives a value (§7.4, §7.8).
+            TokenKind::Kw(Keyword::If) => {
+                let stmt = self.if_stmt()?;
+                let span = stmt.span;
+                return Ok(Expr::new(ExprKind::If(Box::new(stmt)), span));
+            }
+            TokenKind::Kw(Keyword::With) => {
+                let start = span.start;
+                let with = self.with()?;
+                return Ok(Expr::new(ExprKind::With(Box::new(with)), self.since(start)));
             }
             _ => return Err(self.expected("an expression")),
         };
@@ -3607,7 +3641,14 @@ fn starts_expr(kind: &TokenKind) -> bool {
             | TokenKind::Duration { .. }
             | TokenKind::Str(_)
             | TokenKind::Fenced(_)
-            | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Nil | Keyword::SelfKw)
+            | TokenKind::Kw(
+                Keyword::True
+                    | Keyword::False
+                    | Keyword::Nil
+                    | Keyword::SelfKw
+                    | Keyword::If
+                    | Keyword::With
+            )
             | TokenKind::LBracket
             | TokenKind::LBrace
             | TokenKind::LParen

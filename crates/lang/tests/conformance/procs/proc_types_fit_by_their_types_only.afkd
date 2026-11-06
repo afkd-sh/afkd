@@ -3,27 +3,27 @@
 // The parameter names a proc type writes never count; its types, their count and
 // its returns do, with no variance (§8.1).
 apply :: proc(f: proc(b: int) -> bool) -> bool {
-  return f(1)
+  f(1)
 }
 
 by_a :: proc(a: int) -> bool {
-  return a > 0
+  a > 0
 }
 
 by_text :: proc(a: string) -> bool {
-  return a != "名前"
+  a != "名前"
 }
 
 by_two :: proc(a: int, b: int) -> bool {
-  return a > b
+  a > b
 }
 
 by_count :: proc(a: int) -> int {
-  return a
+  a
 }
 
 maybe :: proc(a: int?) -> bool {
-  return a != nil
+  a != nil
 }
 
 go :: proc() {

@@ -5,12 +5,12 @@
 
 first :: proc(m: map[string]) -> int {
   y: int = fail()
-} // error: proc "first" can reach its end without returning int // hint: end every path with return or fail(…)
+} // error: proc "first" can reach its end without returning int // hint: end the body on its value, or every path with return or fail(…)
 
 second :: proc(x: string?) -> int {
   y := x ?? fail()
   n := len(y)
-  return len(x) // error: expected a list, map or string, found string? // hint: x may be nil: check it first with if x != nil { … }, or give a fallback: x ?? …
+  len(x) // error: expected a list, map or string, found string? // hint: x may be nil: check it first with if x != nil { … }, or give a fallback: x ?? …
 }
 
 split :: proc(s: string) -> (string, string) {

@@ -919,6 +919,18 @@ fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
     assert!(!semantically_eq(&base, &edited));
 }
 
+#[test]
+fn a_comment_or_reflow_inside_a_value_branch_does_not_restart_a_service() {
+    let body = "import \"core\"; import \"core:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: core.Run) {\n    word := if fs.exists(\"Makefile\") {\n      $ make all\n      \"built — 日本\"\n    } else {\n      \"skipped\"\n    }\n    $ echo #{word}\n  }\n}\n";
+    let base = v2(body, &[]);
+    let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
+    assert_ne!(base, commented, "the lines moved");
+    assert!(semantically_eq(&base, &commented));
+
+    let edited = v2(&body.replace("make all", "make check"), &[]);
+    assert!(!semantically_eq(&base, &edited));
+}
+
 /// A config tree whose `plugins/@acme/webui.afkd` is `webui`, lowered with `@acme/webui`
 /// and a schema-less, fileless `@local/bare` installed as companions.
 #[track_caller]

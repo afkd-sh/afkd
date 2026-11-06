@@ -5,7 +5,7 @@
 import "core"; import "service:manual"; import "core:csv"
 
 count :: proc(text: string, sep: string) -> int {
-  return len(csv.decode_rows(text, sep=sep) ?? [ ])
+  len(csv.decode_rows(text, sep=sep) ?? [ ])
 }
 
 prices :: service(manual) {

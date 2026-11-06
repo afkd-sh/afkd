@@ -6,7 +6,7 @@ FAR  :: Repo{ path: "/srv", branch: "main", checks: [ ], zzzzzz: 1 } // error: R
 DUP  :: Repo{ path: "/srv", path: "/srv/2", branch: "main", checks: [ ] } // error: field "path" is set twice // note: the first is here (apps/repos.afkd:6) // hint: remove one of them
 
 branch :: proc(repo: Repo) -> string {
-  return repo.brnch // error: Repo has no field "brnch" // hint: did you mean "branch"?
+  repo.brnch // error: Repo has no field "brnch" // hint: did you mean "branch"?
 }
 
 Repo :: struct {

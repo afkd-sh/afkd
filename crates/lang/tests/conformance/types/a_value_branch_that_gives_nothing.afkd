@@ -1,0 +1,28 @@
+// case: fail
+// spec: 7.1, 7.4, 7.8, 7.12
+// A block whose value is used gives the value of its last line (§7.1): one that ends on
+// a call that returns nothing, a `$` line, a `for`, a local, or nothing at all gives no
+// value, and is reported, while `for` itself still gives none (§7.5).
+import "core:fs"; import "core:io"
+
+lane_of :: proc(name: string) -> result[int, string] {
+  Err("no lane named #{name} — 日本")
+}
+
+label :: proc(name: string, urgent: bool) -> string {
+  a := if urgent { io.println("至急") } else { name } // error: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+  b := match lane_of(name) {
+    Ok(v) => {
+      for i in 0..<v { io.println("#{i}") } // error: the match is used as a value, but this arm gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+    }
+    Err(e) => e
+  }
+  c := with fs.temp_dir() { } // error: the with is used as a value, but its last line gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+  d := if urgent {
+    // error-next: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+    $ echo #{name}
+  } else {
+    seen := name // error: the if is used as a value, but this branch's last line gives nothing
+  }
+  "#{a} #{b} #{c} #{d}"
+}

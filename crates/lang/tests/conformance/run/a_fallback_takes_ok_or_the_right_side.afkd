@@ -8,7 +8,7 @@ lane_of :: proc(name: string) -> result[int, string] {
   if name == "ops" {
     return Ok(1)
   }
-  return Err("no lane named #{name}")
+  Err("no lane named #{name}")
 }
 
 site :: service(manual) {

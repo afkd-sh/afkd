@@ -9,7 +9,7 @@ writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)
 
 kept :: proc(r: scribe.Reply) -> string {
-  return "#{r.verdict}: #{r.value}"
+  "#{r.verdict}: #{r.value}"
 }
 
 site :: service(manual) {

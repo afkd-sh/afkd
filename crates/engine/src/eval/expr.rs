@@ -36,6 +36,9 @@ impl Evaluator<'_, '_> {
                 .ok_or_else(|| frame.fault("self is not available outside a service run"))?,
             Expr::Def(def) => Val::Def(def.clone()),
             Expr::Agent(made) => self.make_agent(frame, made, ctx)?,
+            Expr::If(stmt) => self.if_value(frame, stmt, ctx)?,
+            Expr::Match { value, arms } => self.match_value(frame, value, arms, ctx)?,
+            Expr::With { scope, body } => self.with_value(frame, scope, body, ctx)?,
             Expr::Ok(value) => Val::Ok(Box::new(self.eval(frame, value, ctx)?)),
             Expr::Err(error) => Val::Err(Box::new(self.eval(frame, error, ctx)?)),
             Expr::List(items) => {

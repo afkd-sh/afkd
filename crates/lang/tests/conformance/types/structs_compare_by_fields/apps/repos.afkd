@@ -5,7 +5,7 @@ Node :: struct { name: string, kids: list[Node] }
 Nested :: struct { repo: Repo, tags: map[string] }
 
 same :: proc(a: Repo, b: Repo, repos: list[Repo], n: Nested, m: Nested, x: Node, y: Node) -> bool {
-  return a == b && a != Repo{ path: "/srv", branch: "main", checks: [ ] } && contains(repos, a) && n == m && x != y
+  a == b && a != Repo{ path: "/srv", branch: "main", checks: [ ] } && contains(repos, a) && n == m && x != y
 }
 
 Repo :: struct {

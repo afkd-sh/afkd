@@ -888,6 +888,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
                 reason: format!("daemon.afkd:3: {reason}"),
                 recorded: false,
                 ends_quietly: false,
+                unwinds: None,
             })
         );
     }
@@ -959,6 +960,7 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
         reason: format!("daemon.afkd:3: {reason}"),
         recorded: false,
         ends_quietly: false,
+        unwinds: None,
     };
     let bound_then_read = vec![
         stmt(ir::StmtKind::Match {
@@ -1217,6 +1219,34 @@ fn every_scope_tears_down_however_its_block_ends() {
         },
         WayOut {
             body: "for _ in [ 1, 2 ] {\n  with SCOPE {\n    break\n    $ echo never\n  }\n}\n$ echo after",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+        },
+        WayOut {
+            body: "word := with SCOPE {\n  $ echo in\n  \"日本\"\n}\n$ echo after #{word}",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+        },
+        WayOut {
+            body: "tidy(card)\n$ echo after",
+            rest: "tidy :: proc(card: kanban.Card) {\n  word := with SCOPE {\n    if len(\"日本\") > 0 { return }\n    \"日本\"\n  }\n  $ echo never #{word}\n}\n",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+        },
+        WayOut {
+            body: "tidy(card)\n$ echo after",
+            rest: "tidy :: proc(card: kanban.Card) {\n  word := with SCOPE {\n    if len(\"日本\") > 0 { return } else { \"日本\" }\n  }\n  $ echo never #{word}\n}\n",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+        },
+        WayOut {
+            body: "for _ in [ 1, 2 ] {\n  n := with SCOPE {\n    if len(\"日本\") > 0 { break } else { 1 }\n  }\n  $ echo never #{n}\n}\n$ echo after",
             rest: "",
             script: |_| {},
             stops: false,

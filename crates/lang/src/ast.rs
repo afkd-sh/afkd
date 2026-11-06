@@ -549,6 +549,20 @@ pub enum ForIter {
 }
 
 impl ForIter {
+    fn exprs(&self) -> Vec<&Expr> {
+        match self {
+            Self::Expr(value) => vec![value],
+            Self::Range { lo, hi } => vec![lo, hi],
+        }
+    }
+
+    fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Self::Expr(value) => vec![value],
+            Self::Range { lo, hi } => vec![lo, hi],
+        }
+    }
+
     /// From the expression's, or the range's `lo`, start to its end.
     #[must_use]
     pub fn span(&self) -> Span {
@@ -685,6 +699,69 @@ impl Stmt {
             trivia: Trivia::NONE,
         }
     }
+
+    /// The expressions directly in it, in source order: its values and targets, an
+    /// `if` chain's conditions, a `match`'s value, a `for`'s iterated value, a
+    /// `parallel`'s `max` and a `with`'s scope; never those of its blocks' statements.
+    #[must_use]
+    pub fn exprs(&self) -> Vec<&Expr> {
+        match &self.kind {
+            StmtKind::Let { value, .. }
+            | StmtKind::LetMany { value, .. }
+            | StmtKind::Expr(value) => {
+                vec![value]
+            }
+            StmtKind::Assign { target, value, .. } => vec![target, value],
+            StmtKind::AssignMany { targets, value } => {
+                targets.iter().chain(std::iter::once(value)).collect()
+            }
+            StmtKind::Return(values) => values.iter().collect(),
+            StmtKind::If(stmt) => stmt.conds(),
+            StmtKind::Match(stmt) => vec![&stmt.value],
+            StmtKind::For(stmt) => stmt.head.iter.exprs(),
+            StmtKind::Parallel { max, body } => {
+                let head = match body {
+                    ParallelBody::For(stmt) => stmt.head.iter.exprs(),
+                    ParallelBody::Block(_) => Vec::new(),
+                };
+                max.iter().chain(head).collect()
+            }
+            StmtKind::With { scope, .. } => vec![scope],
+            StmtKind::Break | StmtKind::Block(_) | StmtKind::Shell(_) | StmtKind::Decl(_) => {
+                Vec::new()
+            }
+        }
+    }
+
+    /// [`Stmt::exprs`], to change.
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match &mut self.kind {
+            StmtKind::Let { value, .. }
+            | StmtKind::LetMany { value, .. }
+            | StmtKind::Expr(value) => {
+                vec![value]
+            }
+            StmtKind::Assign { target, value, .. } => vec![target, value],
+            StmtKind::AssignMany { targets, value } => {
+                targets.iter_mut().chain(std::iter::once(value)).collect()
+            }
+            StmtKind::Return(values) => values.iter_mut().collect(),
+            StmtKind::If(stmt) => stmt.conds_mut(),
+            StmtKind::Match(stmt) => vec![&mut stmt.value],
+            StmtKind::For(stmt) => stmt.head.iter.exprs_mut(),
+            StmtKind::Parallel { max, body } => {
+                let head = match body {
+                    ParallelBody::For(stmt) => stmt.head.iter.exprs_mut(),
+                    ParallelBody::Block(_) => Vec::new(),
+                };
+                max.iter_mut().chain(head).collect()
+            }
+            StmtKind::With { scope, .. } => vec![scope],
+            StmtKind::Break | StmtKind::Block(_) | StmtKind::Shell(_) | StmtKind::Decl(_) => {
+                Vec::new()
+            }
+        }
+    }
 }
 
 /// The statements of lang-v2 §7.
@@ -781,7 +858,8 @@ impl AssignOp {
     }
 }
 
-/// `if cond { } [else …]`.
+/// `if cond { } [else …]`: a statement, or a value where an expression stands
+/// ([`ExprKind::If`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IfStmt {
     /// The condition.
@@ -794,6 +872,35 @@ pub struct IfStmt {
     pub span: Span,
 }
 
+impl IfStmt {
+    /// The conditions of its chain, in order.
+    fn conds(&self) -> Vec<&Expr> {
+        let mut conds = vec![&self.cond];
+        if let Some(Else::If(next)) = &self.else_ {
+            conds.extend(next.conds());
+        }
+        conds
+    }
+
+    fn conds_mut(&mut self) -> Vec<&mut Expr> {
+        let mut conds = vec![&mut self.cond];
+        if let Some(Else::If(next)) = &mut self.else_ {
+            conds.extend(next.conds_mut());
+        }
+        conds
+    }
+
+    /// Whether its chain ends in a plain `else { }`, so one of its blocks always runs.
+    #[must_use]
+    pub fn ends_in_else(&self) -> bool {
+        match &self.else_ {
+            Some(Else::If(next)) => next.ends_in_else(),
+            Some(Else::Block(_)) => true,
+            None => false,
+        }
+    }
+}
+
 /// What follows `else`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Else {
@@ -803,7 +910,8 @@ pub enum Else {
     Block(Block),
 }
 
-/// `match value { arms }` (lang-v2 §7.12).
+/// `match value { arms }` (lang-v2 §7.12): a statement, or a value where an expression
+/// stands ([`ExprKind::Match`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchStmt {
     /// The value matched.
@@ -863,6 +971,15 @@ pub enum PatternKind {
     /// Stands in for an arm that could not be read; the error is already reported, and
     /// it takes every case, so none is reported missing.
     Error,
+}
+
+/// `with scope { }` where a value stands; as a statement it is [`StmtKind::With`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithExpr {
+    /// The scope expression.
+    pub scope: Expr,
+    /// The statements run inside it, the last giving the value.
+    pub body: Block,
 }
 
 /// `for binds in iter { }`.
@@ -929,6 +1046,93 @@ impl Expr {
                 Some(args.first().map(|arg| &arg.value))
             }
             _ => None,
+        }
+    }
+
+    /// The expressions directly inside it, in source order. For an `if`, `match` or
+    /// `with` value, its conditions, value or scope only, never the statements of its
+    /// blocks, which [`Stmt::exprs`] reaches.
+    #[must_use]
+    pub fn subexprs(&self) -> Vec<&Self> {
+        match &self.kind {
+            ExprKind::List(items) => items.iter().collect(),
+            ExprKind::Map(entries) => entries.iter().map(|entry| &entry.value).collect(),
+            ExprKind::StructLit { fields, .. } => fields.iter().map(|field| &field.value).collect(),
+            ExprKind::Paren(inner)
+            | ExprKind::Unary { operand: inner, .. }
+            | ExprKind::Field { base: inner, .. } => vec![inner],
+            ExprKind::Binary { lhs, rhs, .. }
+            | ExprKind::Index {
+                base: lhs,
+                index: rhs,
+            } => vec![lhs, rhs],
+            ExprKind::Call { callee, args } => std::iter::once(&**callee)
+                .chain(args.iter().map(|arg| &arg.value))
+                .collect(),
+            ExprKind::Str(lit) | ExprKind::Shell(lit) => lit
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    StrPart::Interp(value) => Some(value),
+                    StrPart::Text(_) => None,
+                })
+                .collect(),
+            ExprKind::If(stmt) => stmt.conds(),
+            ExprKind::Match(stmt) => vec![&stmt.value],
+            ExprKind::With(with) => vec![&with.scope],
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Duration { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Nil
+            | ExprKind::SelfRef
+            | ExprKind::Name(_)
+            | ExprKind::EnumValue(_)
+            | ExprKind::Type(_)
+            | ExprKind::Error => Vec::new(),
+        }
+    }
+
+    /// [`Expr::subexprs`], to change.
+    pub fn subexprs_mut(&mut self) -> Vec<&mut Self> {
+        match &mut self.kind {
+            ExprKind::List(items) => items.iter_mut().collect(),
+            ExprKind::Map(entries) => entries.iter_mut().map(|entry| &mut entry.value).collect(),
+            ExprKind::StructLit { fields, .. } => {
+                fields.iter_mut().map(|field| &mut field.value).collect()
+            }
+            ExprKind::Paren(inner)
+            | ExprKind::Unary { operand: inner, .. }
+            | ExprKind::Field { base: inner, .. } => vec![inner],
+            ExprKind::Binary { lhs, rhs, .. }
+            | ExprKind::Index {
+                base: lhs,
+                index: rhs,
+            } => vec![lhs, rhs],
+            ExprKind::Call { callee, args } => std::iter::once(&mut **callee)
+                .chain(args.iter_mut().map(|arg| &mut arg.value))
+                .collect(),
+            ExprKind::Str(lit) | ExprKind::Shell(lit) => lit
+                .parts
+                .iter_mut()
+                .filter_map(|part| match part {
+                    StrPart::Interp(value) => Some(value),
+                    StrPart::Text(_) => None,
+                })
+                .collect(),
+            ExprKind::If(stmt) => stmt.conds_mut(),
+            ExprKind::Match(stmt) => vec![&mut stmt.value],
+            ExprKind::With(with) => vec![&mut with.scope],
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Duration { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Nil
+            | ExprKind::SelfRef
+            | ExprKind::Name(_)
+            | ExprKind::EnumValue(_)
+            | ExprKind::Type(_)
+            | ExprKind::Error => Vec::new(),
         }
     }
 
@@ -1059,6 +1263,15 @@ pub enum ExprKind {
     /// A type written as a call's argument where it is not also an expression (lang-v2
     /// §3.7): `list[Row?]`.
     Type(Box<Type>),
+    /// `if … { } else { }` where a value stands (lang-v2 §7.4): the value of the branch
+    /// that runs. Boxed, so no expression grows.
+    If(Box<IfStmt>),
+    /// `match value { arms }` where a value stands (lang-v2 §7.12): the value of the arm
+    /// that runs.
+    Match(Box<MatchStmt>),
+    /// `with scope { }` where a value stands (lang-v2 §7.8): its block's value, given
+    /// once the scope is torn down.
+    With(Box<WithExpr>),
     /// Stands in for what could not be parsed; the error is already reported.
     Error,
 }

@@ -13,6 +13,6 @@ fine :: proc(s: core.Service, q: core.Queue, x: core.Sandbox, a: claude.Agent, r
 typo :: proc(s: afkd.Servce) { } // error: unknown type "afkd.Servce" // hint: did you mean "core.Service"?
 widget :: proc(w: afkd.Widget) { } // error: unknown type "afkd.Widget" // hint: the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result
 scopes :: proc() -> list[core.Scope]? { // error: core.Scope cannot be a parameter or return type // hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
-  return nil
+  nil
 }
 Held :: struct { scope: core.Scope? } // error: core.Scope cannot be a struct field's type // hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }

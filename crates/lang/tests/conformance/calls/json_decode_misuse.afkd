@@ -12,7 +12,7 @@ Row :: struct { name: string }
 LIMIT :: 3
 
 helper :: proc() -> int {
-  return 1
+  1
 }
 
 main :: proc(args: list[string]) {

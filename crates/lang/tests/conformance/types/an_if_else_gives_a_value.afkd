@@ -1,0 +1,29 @@
+// case: check
+// spec: 7.1, 7.4
+// An `if` with an `else` gives the value of the branch that runs (§7.4): as a local's
+// value, an argument and an interpolation, through an `else if` chain, and from a block
+// whose last line is its value, the lines above it run first. A typed local gives its
+// type to each branch, so one branch's `nil` fits a `T?`.
+import "core:io"
+
+sign :: proc(n: int) -> string {
+  word := if n < 0 { "minus" } else if n == 0 { "zero" } else { "plus" }
+  "#{n} is #{word}"
+}
+
+banner :: proc(title: string, wide: bool) -> string {
+  width := if wide {
+    pad := 4
+    len(title) + pad * 2
+  } else {
+    len(title)
+  }
+  "#{title} (#{width})"
+}
+
+owner :: proc(name: string, claimed: bool) -> string {
+  io.println(if claimed { "claimed by #{name}" } else { "free — 空き" })
+  io.println("lane #{if claimed { 1 } else { 0 }}")
+  who: string? = if claimed { name } else { nil }
+  who ?? "nobody"
+}

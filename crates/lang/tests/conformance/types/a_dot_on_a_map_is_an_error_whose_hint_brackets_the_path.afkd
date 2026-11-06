@@ -30,7 +30,7 @@ split :: proc(s: string) -> (string, string) {
 }
 
 mk :: proc(s: string?) -> Cfg {
-  return Cfg{ name: s ?? "", ports: {} }
+  Cfg{ name: s ?? "", ports: {} }
 }
 
 reads :: proc(m: map[string], ports: map[int], cfg: Cfg, cm: map[string], line: string) {

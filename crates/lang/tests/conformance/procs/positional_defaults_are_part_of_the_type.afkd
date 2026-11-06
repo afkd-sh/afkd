@@ -2,15 +2,15 @@
 // spec: 8.1
 // A proc with positional defaults is a value of its full signature (§8.1).
 retry :: proc(cmd: string, tries := 3) -> bool {
-  return tries > 0 && cmd != ""
+  tries > 0 && cmd != ""
 }
 
 with_tries :: proc(step: proc(c: string, t: int) -> bool) -> bool {
-  return step("make — テスト", 2)
+  step("make — テスト", 2)
 }
 
 without :: proc(step: proc(c: string) -> bool) -> bool {
-  return step("make")
+  step("make")
 }
 
 go :: proc() {

@@ -19,5 +19,5 @@ report :: proc(text: string, wide: string) -> string {
   h := csv.decode(text, sep=SEP) ?? [ ]
   i := csv.decode_rows(text, sep=wide) ?? [ ]
   j := csv.encode([ [ "a" ] ], sep="#{wide}")
-  return "#{len(a)} #{len(b)} #{c} #{len(d)} #{len(e)} #{len(f)} #{len(g)} #{len(h)} #{len(i)} #{j}"
+  "#{len(a)} #{len(b)} #{c} #{len(d)} #{len(e)} #{len(f)} #{len(g)} #{len(h)} #{len(i)} #{j}"
 }

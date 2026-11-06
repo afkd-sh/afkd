@@ -12,7 +12,7 @@ retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> 
   for _ in 0..<tries {
     if step(dir) { return true }
   }
-  return false
+  false
 }
 
 run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
@@ -25,11 +25,11 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
 }
 
 lint :: proc(dir: string) -> bool {
-  return sh("cd #{dir} && make lint").error == nil
+  sh("cd #{dir} && make lint").error == nil
 }
 
 run_tests :: proc(dir: string) -> bool {
-  return sh("cd #{dir} && cargo test").error == nil
+  sh("cd #{dir} && cargo test").error == nil
 }
 
 report :: proc(name: string) {

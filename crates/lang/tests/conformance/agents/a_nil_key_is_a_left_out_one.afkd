@@ -8,7 +8,7 @@ coder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
 open_with :: proc(key: string? = nil) -> claude.Session {
-  return claude.session(coder, key=key)
+  claude.session(coder, key=key)
 }
 
 site :: service(manual) {

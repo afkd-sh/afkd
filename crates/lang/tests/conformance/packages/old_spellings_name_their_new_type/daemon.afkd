@@ -6,7 +6,7 @@ import "web"
 
 notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? { // error: afkd.Run is now core.Run // hint: write core.Run, and add import "core" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: Process_Result is now core.Process_Result // hint: write core.Process_Result, and add import "core" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: afkd.Outcome is now core.Outcome // hint: write core.Outcome, and add import "core" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   $ echo #{run.id} #{ran.code}
-  return nil
+  nil
 }
 
 keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[string, fs.Error]
