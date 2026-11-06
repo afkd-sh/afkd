@@ -186,7 +186,7 @@ driver :: service(interval) {
     );
 }
 
-/// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so a
+/// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so an
 /// `afkd.stop(bosse)` in another service parks **all four** copies of
 /// `bosse :: service(interval) { instances 4 … }`, not one copy while the other three run
 /// on, silently, under a satisfied narration.

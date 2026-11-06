@@ -107,7 +107,7 @@ pub struct Workflow {
     pub code: Arc<crate::ir::Code>,
 }
 
-/// Which per-service lifecycle verb a `afkd.*` service action sends.
+/// Which per-service lifecycle verb an `afkd.*` service action sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleAction {
     /// Re-arms a stopped service; a no-op if it is running.

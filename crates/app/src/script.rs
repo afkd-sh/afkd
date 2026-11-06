@@ -72,7 +72,7 @@ pub enum ScriptEnd {
 
 /// Runs the script `config`, loaded from `path`, once with `args`, in the process's current
 /// directory. An interrupt stops it as a service stop does: the running step's groups are
-/// signalled and its `with` scopes tear down. `print_warning` prints the daemon's warnings a
+/// signalled and its `with` scopes tear down. `print_warning` prints the daemon's warnings an
 /// `afkd.reload()` brings back.
 ///
 /// # Errors

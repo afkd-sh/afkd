@@ -84,7 +84,7 @@ pub struct Interpreter<'a> {
     /// Kills the process group of a send cut short on its deadline, and of a
     /// `parallel`'s cancelled branches.
     process: &'a (dyn ProcessGroups + Sync),
-    /// The clock `time.sleep`, a `afkd.*` wait, proc calls and sends are timed on.
+    /// The clock `time.sleep`, an `afkd.*` wait, proc calls and sends are timed on.
     clock: &'a (dyn Clock + Sync),
     /// `time.now`'s wall reading (§14.8), beside the monotonic one `clock` gives.
     unix: &'a (dyn UnixClock + Sync),
@@ -246,7 +246,7 @@ impl Usage {
     }
 }
 
-/// A `afkd.*` service action on the running service, sent when its code ends (§19.6).
+/// An `afkd.*` service action on the running service, sent when its code ends (§19.6).
 struct SelfAction {
     command: ServiceControl,
     /// Addressed to the family base the running copy belongs to, so every copy.

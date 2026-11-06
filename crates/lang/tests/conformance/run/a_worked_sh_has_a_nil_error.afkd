@@ -1,6 +1,6 @@
 // case: run
 // spec: 14.1, 5.4, 5.7
-// A command that worked hands back a nil error. One that failed hands back a
+// A command that worked hands back a nil error. One that failed hands back an
 // `afkd.Process_Error` whose message names the status and whose code repeats the
 // result's, readable once the error is checked, for the rest of the block after a
 // `== nil` check that leaves it.

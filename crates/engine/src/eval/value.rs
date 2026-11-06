@@ -74,8 +74,8 @@ pub(crate) struct CallResult {
 /// a failed process's result or an outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
-    /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for a
-    /// `afkd.Daemon_Error`, `line` and `column` for a `csv.Error`, `code` for a
+    /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for an
+    /// `afkd.Daemon_Error`, `line` and `column` for a `csv.Error`, `code` for an
     /// `afkd.Process_Error`.
     pub(crate) fields: BTreeMap<String, Val>,
 }

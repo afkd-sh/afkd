@@ -1,5 +1,5 @@
 //! The interpreter over test doubles, for the tests that drive one leaf directly — a
-//! send, a scope, an `fs` write, a sleep, a `afkd.*` control — rather than a loaded
+//! send, a scope, an `fs` write, a sleep, an `afkd.*` control — rather than a loaded
 //! program (`eval/tests.rs`'s harness): what its narration and trace node are, and which
 //! seam it reached.
 
