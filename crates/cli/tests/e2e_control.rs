@@ -447,6 +447,193 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
     drain(daemon);
 }
 
+// --- A daemon call on another machine's daemon (lang-v2 §14.3, §14.4) -------------------
+
+/// `say`, which prints a daemon call's error as `[service] message`, or `nil`, and the `main`
+/// of a script whose body is `body`.
+fn remote_script(body: &str) -> String {
+    format!(
+        "import \"afkd\"\n\nsay :: proc(err: afkd.Daemon_Error?) {{\n  if err != nil {{\n    $ echo [#{{err.service}}] #{{err.message}}\n  }} else {{\n    $ echo nil\n  }}\n}}\n\nmain :: proc() {{\n{body}}}\n"
+    )
+}
+
+/// Runs the script `src` by hand from `home`, as `afkd FILE`, with stdin on /dev/null and
+/// bounded by [`BUDGET`]: a call that prompted or hung is killed and fails the case.
+fn run_script(home: &std::path::Path, src: &str) -> std::process::Output {
+    let script = home.join("work").join("remote.afkd");
+    std::fs::create_dir_all(script.parent().expect("has a parent")).expect("mk the work dir");
+    std::fs::write(&script, src).expect("write the script");
+    let mut cmd = std::process::Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(home)
+        .envs(home_env(home))
+        .arg(&script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    wait_or_kill(Daemon::new(cmd.spawn().expect("spawn the script")), BUDGET)
+}
+
+/// Whether the daemon in `dir` logged a control `stop` of [`SVC`] from any client.
+fn logged_a_stop(dir: &std::path::Path) -> bool {
+    let stop = format!(": stop {SVC}");
+    log(dir)
+        .lines()
+        .any(|line| line.contains("control from client #") && line.ends_with(&stop))
+}
+
+/// A script in one home stops a service on a password-gated daemon of another home, the
+/// two-home TCP pattern of [`control_over_a_gated_tcp_endpoint_uses_the_stored_password`]:
+/// the script writes no password, so the one it sent can only be its home's `top.afkd`'s. The
+/// remote daemon's own log records the stop, and the CLI then finds the service stopped there.
+#[test]
+fn a_script_stops_a_service_on_a_gated_daemon_with_the_stored_password() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&gated_block(port), DEVELOP);
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    let client = client_home(Some("s3cret"));
+    let src = remote_script(&format!(
+        "  orion := afkd.connect(\"127.0.0.1:{port}\")\n  say(afkd.stop(\"{SVC}\", daemon=orion, timeout=10s))\n"
+    ));
+    let out = run_script(client.path(), &src);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(stdout, "nil\n", "stderr=\n{stderr}");
+    assert!(
+        !stdout.contains("Password") && !stderr.contains("Password"),
+        "a stored password never prompts; stderr=\n{stderr}"
+    );
+    assert!(logged_a_stop(dir.path()), "log=\n{}", log(dir.path()));
+    let target = format!("@127.0.0.1:{port}");
+    let (code, out, err) = control(client.path(), &[&target, "stop", SVC]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert_eq!(out, format!("{SVC}: already stopped"));
+
+    drain(daemon);
+}
+
+/// The same call from a service's code, on the daemon of the first home: that daemon reads
+/// the password from its own home's `top.afkd` when the call runs, and the remote daemon's
+/// log records the stop.
+#[test]
+fn a_service_stops_a_service_on_another_daemon_with_the_stored_password() {
+    let port = free_loopback_port();
+    let (remote, remote_daemon) = daemon_with(&gated_block(port), DEVELOP);
+    assert!(
+        wait_for_log(remote.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(remote.path())
+    );
+
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let result = home.path().join("result.txt");
+    let caller = format!(
+        "import \"afkd\"; import \"service:manual\"\nimport \"std:fs\"\n\ncaller :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    orion := afkd.connect(\"127.0.0.1:{port}\")\n    r := afkd.stop(\"{SVC}\", daemon=orion, timeout=10s)\n    said := \"nil\"\n    if r != nil {{\n      said = \"[#{{r.service}}] #{{r.message}}\"\n    }}\n    _ = fs.write_file(\"{}\", said)\n  }}\n}}\n",
+        result.display()
+    );
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    std::fs::write(daemon_afkd(home.path()), caller).expect("write the config");
+    write_sibling(home.path(), "top.afkd", "password \"s3cret\"\n");
+    let local_daemon = spawn_headless(home.path(), &[]);
+    assert!(
+        wait_for(&socket_path(home.path()), BUDGET),
+        "the calling daemon never bound its control socket; log=\n{}",
+        log(home.path())
+    );
+    let (code, _, err) = control(home.path(), &["run", "caller"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert!(
+        wait_for(&result, BUDGET),
+        "the caller never wrote its result; log=\n{}",
+        log(home.path())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&result).expect("read the result"),
+        "nil"
+    );
+    assert!(logged_a_stop(remote.path()), "log=\n{}", log(remote.path()));
+
+    drain(local_daemon);
+    drain(remote_daemon);
+}
+
+/// From a home with no `top.afkd`, a call to the gated daemon is an `afkd.Daemon_Error`
+/// naming the endpoint and the file to set its `password` in, never a prompt and never a
+/// hang: the bounded reap proves it. A wrong password is the daemon's refusal, and a port
+/// nobody listens on names the endpoint too. The daemon is never handed a command.
+#[test]
+fn a_daemon_call_with_no_password_names_the_endpoint_and_never_prompts() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&gated_block(port), DEVELOP);
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    let client = client_home(None);
+    let free = free_loopback_port();
+    let src = remote_script(&format!(
+        "  orion := afkd.connect(\"127.0.0.1:{port}\")\n  say(afkd.stop(\"{SVC}\", daemon=orion))\n  say(afkd.reload(daemon=orion))\n  say(afkd.stop(\"{SVC}\", daemon=afkd.connect(\"127.0.0.1:{port}\", password=\"wrong 秘密\")))\n  say(afkd.set_capacity(\"heavy\", 1, daemon=afkd.connect(\"127.0.0.1:{free}\")))\n"
+    ));
+    let started = std::time::Instant::now();
+    let out = run_script(client.path(), &src);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let top = config_dir(client.path()).join("top.afkd");
+    let endpoint = format!("127.0.0.1:{port}");
+    let challenged = format!(
+        "the daemon at {endpoint} requires a password - set `password` in {}",
+        top.display()
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            format!("[{SVC}] afkd.stop: {challenged}"),
+            format!("[] afkd.reload: {challenged}"),
+            format!(
+                "[{SVC}] afkd.stop: the daemon at {endpoint} refused the connection: \
+                 authentication failed"
+            ),
+            format!(
+                "[] afkd.set_capacity: no afkd daemon reachable at 127.0.0.1:{free} - does the \
+                 daemon's config set `daemon {{ listen }}`?"
+            ),
+        ],
+        "stderr=\n{stderr}"
+    );
+    assert!(
+        started.elapsed() < BUDGET,
+        "the calls returned within their bound"
+    );
+    assert!(
+        !stdout.contains("Password") && !stderr.contains("Password"),
+        "a call never prompts; stderr=\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("wrong 秘密") && !stderr.contains("wrong 秘密"),
+        "the password shows nowhere; stdout=\n{stdout}"
+    );
+    assert!(
+        !log(dir.path()).contains("control from client"),
+        "log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
 // --- The sixth verb: `afkd reload` (ADR-0079 §2a amendment) ----------------------------
 
 /// One reload, asked over both transports, must read the same either side of the

@@ -60,7 +60,7 @@ pub(crate) fn client(path: &Path) -> ClientRead {
 
 /// [`client`], reading `env.get(name)` from `env`.
 fn client_in(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> ClientRead {
-    let top_file = path.with_file_name(TOP_FILE);
+    let top_file = top_file(path);
     match afkd_lang::load_top(&top_file, env) {
         Ok(read) => ClientRead {
             config: Some(Config {
@@ -81,6 +81,11 @@ fn client_in(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> ClientRead {
 
 /// The client file beside the entry file.
 const TOP_FILE: &str = "top.afkd";
+
+/// The client file `top.afkd` beside the daemon config's entry file `path`.
+pub(crate) fn top_file(path: &Path) -> PathBuf {
+    path.with_file_name(TOP_FILE)
+}
 
 /// One line naming `finding`: a language fault's headline, or `file:line: message` for a
 /// refused `keys` binding.

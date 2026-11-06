@@ -1742,18 +1742,19 @@ mod tests {
             "import \"afkd\"; import \"service:manual\"\n\n\
              heavy :: queue {{ capacity {capacity} }}\n\n\
              site :: service(manual) {{\n  queue heavy\n\n  on_run proc(run: afkd.Run) {{\n    \
-             _ = afkd.set_capacity(heavy, 5)\n    \
-             r := afkd.reset_capacity(heavy)\n    \
+             _ = afkd.set_capacity(\"heavy\", 5)\n    \
+             r := afkd.reset_capacity(\"heavy\")\n    \
              if r != nil {{\n      fail(r.message)\n    }}\n  }}\n}}\n"
         )
     }
 
-    /// On a runner wired as the daemon wires one,
+    /// On a runner wired as the daemon wires one, a supervisor on its control handle,
     /// `afkd.reset_capacity` finds the declared lane on both entries — a run and an
     /// `init`/`cleanup` body — and restores the capacity the registry last applied, so a
     /// reload's new capacity is the one a long-lived runner restores.
     #[test]
     fn reset_capacity_restores_the_declared_capacity_on_both_entries() {
+        use afkd_engine::control::{control_channel, ControlHandle};
         use afkd_engine::testutil::{RecordingReporter, RecordingSink};
 
         let config = v2_config(&resetting_site(2));
@@ -1775,9 +1776,11 @@ mod tests {
                 "site",
                 fixed_clock(),
             );
+            let (sender, _supervisor) = control_channel();
             base_in(work)
                 .with_trace(handle)
                 .with_report(rec.handle("site"))
+                .with_control(ControlHandle::new(sender))
         };
         let lane_lines = |narration: &RecordingSink| -> Vec<String> {
             narration

@@ -176,6 +176,8 @@ mod client;
 
 mod control;
 
+mod daemoncall;
+
 mod statusclient;
 
 mod reloadclient;

@@ -1120,8 +1120,10 @@ fn ms(span: Duration) -> i64 {
     i64::try_from((span.as_nanos() + 500_000) / 1_000_000).unwrap_or(i64::MAX)
 }
 
-/// A span as a duration literal (§2.6): `10m`, `1500ms`.
-fn spelled(span: Duration) -> String {
+/// A span as a duration literal (§2.6): `10m`, `1500ms`, as an `afkd.*` call's timeout is
+/// spelled in its error.
+#[must_use]
+pub fn spelled(span: Duration) -> String {
     Value::Duration(ms(span)).to_string()
 }
 

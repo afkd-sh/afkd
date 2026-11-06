@@ -295,18 +295,17 @@ path, for an agent in a checkout, and by its web address, for one with network:
   tours the language one feature at a time.
 
 **Scripts.** A `.afkd` file with a `main` proc is a script when run by hand: `afkd FILE
-[ARGS...]`, or executing the file through its `#!/usr/bin/env afkd` line, runs `main` once
-in the foreground, in the current directory, with no daemon. It is loaded alone, so it
-imports std packages and installed plugins but no package, and declares no queue or `daemon`
-block. A service in it is skipped, with a warning naming it; loaded by the daemon or
-`afkd validate`, the same file is a daemon config whose `main` is never called, and
-`afkd --install FILE` hands it to the daemon. `main` takes `()` or `(args: list[string])`, never
-the run, and a `main` that takes nothing refuses arguments. Each run gets a fresh scratch dir
-under the temp dir, `$AFKD_SCRATCH_DIR` to its commands and agents, removed on success and
-kept, its path printed, on failure. The exit code is 0 when `main` returns, 1
-when the run fails or the file does not load, and 130 on Ctrl-C, after the running command
-is stopped and every `with` scope has torn down. `afkd.reload()` asks the local daemon
-over its socket.
+[ARGS...]`, or executing the file through its `#!/usr/bin/env afkd` line, runs `main` once in
+the foreground, in the current directory, with no daemon. It is loaded alone, so it imports std
+packages and installed plugins but no package, and declares no queue or `daemon` block. A
+service in it is skipped, with a warning naming it; loaded by the daemon or `afkd validate`, the
+same file is a daemon config whose `main` is never called, and `afkd --install FILE` hands it to
+the daemon. `main` takes `()` or `(args: list[string])`, never the run, and a `main` that takes
+nothing refuses arguments. Each run gets a fresh scratch dir under the temp dir,
+`$AFKD_SCRATCH_DIR` to its commands and agents, removed on success and kept, its path printed,
+on failure. The exit code is 0 when `main` returns, 1 when the run fails or the file does not
+load, and 130 on Ctrl-C, after the running command is stopped and every `with` scope has torn
+down.
 
 ```conf
 #!/usr/bin/env afkd
@@ -628,8 +627,8 @@ lane **waits**; nothing is dropped.
   service on a busy lane. The lane is process-local: two daemons share nothing.
 - `instances` copies inherit their base's lane and level.
 
-The capacity is also a runtime lever: `afkd.get_capacity(heavy)` reads it from code, and
-`afkd.set_capacity(heavy, 1)` and `afkd.reset_capacity(heavy)` change it there,
+The capacity is also a runtime lever: `afkd.get_capacity("heavy")` reads it from code, and
+`afkd.set_capacity("heavy", 1)` and `afkd.reset_capacity("heavy")` change it there,
 `afkd queue heavy 3` from a script, and `+`/`-` (on a service row) or `l`/`h` (on a lane
 row) in `afkd top`. The change is immediate — widening admits a waiter at once, narrowing
 never interrupts a run — and in memory only: a restart or any reload puts the declared
@@ -713,10 +712,10 @@ hotfix :: service(manual) {
   priority high
 
   on_run proc(run: afkd.Run) {
-    err := afkd.set_capacity(heavy, 1) // hold the lane down for the swap
+    err := afkd.set_capacity("heavy", 1) // hold the lane down for the swap
     if err != nil { fail("afkd.set_capacity: #{err.message}") }
     $ ./ship-hotfix.sh
-    _ = afkd.reset_capacity(heavy)     // and put it back
+    _ = afkd.reset_capacity("heavy")     // and put it back
   }
 }
 
@@ -812,8 +811,8 @@ and a copy waiting at a lane's door is never counted as capacity. A copy waiting
 before it has claimed anything counts as idle, its clock still running, so surplus waiters
 retire the same way and a paused lane shrinks the pool to `develop.0`; a copy waiting with a
 run already due is never retired for age. The plain name
-addresses every copy (`afkd.stop(develop)`), `develop.1` one, `develop[i]` a computed
-one. `afkd top` shows the copies as one row, `develop ×3`, whose keys reach every copy.
+addresses every copy (`afkd.stop("develop")`), `"develop.1"` one, `"develop.#{i}"` a
+computed one. `afkd top` shows the copies as one row, `develop ×3`, whose keys reach every copy.
 
 **Slots and payloads.** The base service owns `on_start proc()` and `on_stop proc()`, passed
 nothing, since they are not part of any run. The trigger kind owns the run slots and what
@@ -1286,8 +1285,8 @@ the file `top.afkd`.
   brackets for an explicit port. A client address may be a DNS name (`afkd @orion top`),
   while `listen` wants a numeric one.
 - `top.afkd` sits in the config directory of the machine running `afkd top`; it holds
-  settings only, it is not a file of `main`, and the daemon never reads it. An `@host` on the
-  command line wins over `endpoint`. A local `afkd top` needs neither key.
+  settings only, it is not a file of `main`, and a daemon's load never reads it. An `@host`
+  on the command line wins over `endpoint`. A local `afkd top` needs neither key.
 - `color` is client-local: `ansi` is the 16-colour render, `truecolor` a 24-bit palette
   tuned for a dark background, and `auto` picks `truecolor` when `COLORTERM` says
   `truecolor` or `24bit`. `NO_COLOR` still wins, and a bad value prints one line and
@@ -1460,7 +1459,8 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 - **procs and calls**: a path missing its `return`, recursion, an expression statement
   that is not a call, unknown or repeated arguments, a named-only parameter
   passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`,
-  `wait=true` on the running service, a handle of the wrong type, a run-reading proc
+  `wait=true` on the running service, `self` with a `daemon`, a literal endpoint that is
+  not a `host[:port]`, a handle of the wrong type, a run-reading proc
   called from `on_start proc()` or `on_stop proc()`.
 - **settings and services**: unknown and duplicate keys, missing required ones, enum
   values, a single value where a list is wanted, relative paths, bad jitter ranges, a

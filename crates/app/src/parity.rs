@@ -2925,6 +2925,7 @@ fn the_queue_reads_and_the_band_read_one_lane_table() {
         capacity,
         held,
         waiting,
+        declared: capacity,
     };
     let lanes = vec![
         lane("gpu", 1, 1, 0),

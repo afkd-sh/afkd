@@ -54,15 +54,25 @@ pub fn run_reload(
 /// the round trip `afkd reload` and a script's `afkd.reload()` share. `Err` is why the
 /// command never reached the daemon.
 pub(crate) fn request_reload(target: &mut Target) -> Result<(Report, Vec<String>), String> {
+    let attached = client::dial(target)?;
+    reload_over(attached, &target.label())
+}
+
+/// Sends one reload to the daemon `attached` reaches at `endpoint`, and reads back its
+/// verdict and the daemon's warnings. `Err` is why the command never reached the daemon.
+pub(crate) fn reload_over(
+    attached: Attached,
+    endpoint: &str,
+) -> Result<(Report, Vec<String>), String> {
     let Attached {
         reader,
         mut write_half,
         ..
-    } = client::dial(target)?;
+    } = attached;
     write_frame(&mut write_half, &Frame::Command(Command::Reload))
         .map_err(|err| format!("cannot send the command: {err}"))?;
     let frames = client::listen(reader, "afkd-reload-read");
-    Ok(drive(&frames, ANSWER_WAIT, &target.label()))
+    Ok(drive(&frames, ANSWER_WAIT, endpoint))
 }
 
 /// What one inbound frame means for the reload in flight, `None` for everything else. A line

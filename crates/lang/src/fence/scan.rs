@@ -30,10 +30,12 @@ impl Token<'_> {
 }
 
 /// The code of `source` as tokens, as [`lex`] reads it: what a reader meets as the
-/// language rather than as text. Left out are comments, a `#!` first line, the text of
-/// `"…"` strings, backtick-fenced strings and `$` commands, numbers and durations, and
-/// what does not lex. Each `#{…}` interpolation inside a string or a `$` command **is**
-/// code and is read as such (lang-v2 §2.2, §2.6, §7.11).
+/// language rather than as text. Left out are comments, a `#!` first line, the text of an
+/// interpolated `"…"` string, of backtick-fenced strings and of `$` commands, numbers and
+/// durations, and what does not lex. Each `#{…}` interpolation inside a string or a `$`
+/// command **is** code and is read as such (lang-v2 §2.2, §2.6, §7.11). A `"…"` string
+/// with no interpolation is one token, its quotes included, which no reader takes for a
+/// name: it is how a daemon call names a service or a lane.
 fn code_tokens(source: &str) -> Vec<Token<'_>> {
     let file = SourceFile::new("", source);
     let mut tokens = Vec::new();
@@ -51,6 +53,18 @@ fn push_code<'a>(
 ) {
     for token in lexed {
         match &token.kind {
+            TokenKind::Str(segments)
+                if segments
+                    .iter()
+                    .all(|segment| matches!(segment, Segment::Text(_))) =>
+            {
+                let at = file.position(token.span.start);
+                tokens.push(Token {
+                    line: at.line,
+                    column: at.col - 1,
+                    text: &source[token.span.start..token.span.end],
+                });
+            }
             TokenKind::Str(segments) | TokenKind::Fenced(segments) | TokenKind::Shell(segments) => {
                 for segment in segments {
                     if let Segment::Interp(interp) = segment {
@@ -170,9 +184,10 @@ pub fn frame_imports(block: &str) -> String {
 }
 
 /// The definitions a **partial** block's frame must bring: one minimal definition per name
-/// the block calls as an agent, a sandbox it enters or sets, a lane it joins or
-/// resizes, or a service it starts, stops, restarts or runs — deduplicated in first-seen
-/// order, and never for a name the block declares or `bound_names` binds itself.
+/// the block calls as an agent, a sandbox it enters or sets, a lane it joins, or a lane it
+/// resizes or a service it starts, stops, restarts or runs by a literal name, the base of
+/// a copy's (`"develop.1"`) — deduplicated in first-seen order, and never for a name the
+/// block declares or `bound_names` binds itself.
 ///
 /// A partial fence is explicitly a fragment — the harness already synthesizes the
 /// service around a `steps` block — so the definitions that frame would have to
@@ -225,18 +240,38 @@ pub fn frame_definitions(block: &str) -> String {
             ("queue", name) if setting() && plain(index + 1) => {
                 (name, format!("{name} :: queue\n"))
             }
-            ("afkd", ".") if text(index + 3) == "(" && plain(index + 4) => {
-                let name = text(index + 4);
+            ("afkd", ".") if text(index + 3) == "(" => {
+                let Some(literal) = text(index + 4)
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+                else {
+                    continue;
+                };
+                // A qualified name is defined where its package is.
+                let named = |name: &str| lexer::is_identifier(name);
                 match text(index + 2) {
-                    "get_capacity" | "set_capacity" | "reset_capacity" => {
-                        (name, format!("{name} :: queue\n"))
+                    "get_capacity" | "set_capacity" | "reset_capacity" if named(literal) => {
+                        (literal, format!("{literal} :: queue\n"))
                     }
-                    "start" | "stop" | "restart" | "run" if name != "self" => (
-                        name,
-                        format!(
-                            "{name} :: service(manual) {{\n  on_run proc(run: afkd.Run) {{ }}\n}}\n"
-                        ),
-                    ),
+                    "start" | "stop" | "restart" | "run" => {
+                        let name = match literal.rsplit_once('.') {
+                            Some((base, copy))
+                                if !copy.is_empty() && copy.bytes().all(|b| b.is_ascii_digit()) =>
+                            {
+                                base
+                            }
+                            _ => literal,
+                        };
+                        if !named(name) {
+                            continue;
+                        }
+                        (
+                            name,
+                            format!(
+                                "{name} :: service(manual) {{\n  on_run proc(run: afkd.Run) {{ }}\n}}\n"
+                            ),
+                        )
+                    }
                     _ => continue,
                 }
             }

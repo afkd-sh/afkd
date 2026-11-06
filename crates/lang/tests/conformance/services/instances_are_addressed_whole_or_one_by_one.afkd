@@ -13,11 +13,11 @@ develop :: service(manual) {
 
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = afkd.stop(develop)
-    _ = afkd.start(develop.1)
+    _ = afkd.stop("develop")
+    _ = afkd.start("develop.1")
     for i in 0..<3 {
-      _ = afkd.restart(develop[i])
+      _ = afkd.restart("develop.#{i}")
     }
-    _ = afkd.run(develop.0)
+    _ = afkd.run("develop.0")
   }
 }

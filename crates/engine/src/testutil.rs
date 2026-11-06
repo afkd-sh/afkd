@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 use crate::clock::{Clock, WaitOutcome};
 use crate::command::{CommandOutcome, CommandRunner, CommandStatus, ShellOutcome, ShellRequest};
 use crate::context::RunContext;
+use crate::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use crate::filesystem::{DirEntry, EntryKind, FileLock, FileStat, FileSystem, TransferError};
 use crate::fswatch::{FsWatch, PathEvent, WatchOutcome};
 use crate::host::Host;
@@ -2317,6 +2318,9 @@ pub struct RecordingReporter {
     /// The lines `read_line` answers with, in order, set by [`Self::typing`]; once they
     /// run out it is end of input.
     typed: Mutex<VecDeque<String>>,
+    /// What `daemon_call` answers, in order, set by [`Self::answering`]; once they run out
+    /// each call is `nil`.
+    answers: Mutex<VecDeque<DaemonReply>>,
 }
 
 impl RecordingReporter {
@@ -2374,6 +2378,14 @@ impl RecordingReporter {
     #[must_use]
     pub fn typing(self, lines: &[&str]) -> Self {
         *lock(&self.typed) = lines.iter().map(ToString::to_string).collect();
+        self
+    }
+
+    /// Answers `daemon_call` with `replies`, one per call, then `nil`, as a daemon reached
+    /// over its control endpoint would; each request is still recorded.
+    #[must_use]
+    pub fn answering(self, replies: impl IntoIterator<Item = DaemonReply>) -> Self {
+        *lock(&self.answers) = replies.into_iter().collect();
         self
     }
 
@@ -2540,6 +2552,17 @@ impl Reporter for RecordingReporter {
         // Emitted only on a body's `io.read_line`, never on a drain.
         self.push(format!("read_line:{service}:{prompt}"));
         lock(&self.typed).pop_front()
+    }
+    fn daemon_call(
+        &self,
+        service: &str,
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        _stop: &StopToken,
+    ) -> DaemonReply {
+        // Emitted only on a detached run's `afkd.*` call, never on a drain.
+        self.push(format!("daemon_call:{service}:{target:?}:{request:?}"));
+        lock(&self.answers).pop_front().unwrap_or(Ok(None))
     }
     fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
         // Inert unless `recording_next_run()` opted in: a drive loop emits this every

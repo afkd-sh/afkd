@@ -39,6 +39,7 @@ use crate::control::{
     control_channel, ControlHandle, ControlRequest, ControlScope, LifecycleOutcome, ServiceControl,
     QUIT_REFUSAL,
 };
+use crate::daemoncall::Daemon;
 use crate::filesystem::FileSystem;
 use crate::http::{HttpError, HttpResponse};
 use crate::log::LogStream;
@@ -62,7 +63,7 @@ use crate::wallclock::UnixTime;
 use crate::worker::{RunOutcome, WorkerError, WorkerTask};
 
 use super::frame::Frame;
-use super::{Evaluator, Fault, Interpreter};
+use super::{Evaluator, Fault, Interpreter, Val};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so an agent of a service of it may keep a `per_claim` session, and has a
@@ -484,6 +485,12 @@ impl Harness {
 
     fn run(&self) -> Signal {
         self.run_over(&self.commands, &self.ctx())
+    }
+
+    /// [`Self::run`] as a daemon's run, whose control handle reaches a supervisor, so its
+    /// daemon calls are served in process.
+    fn run_in_daemon(&self) -> Signal {
+        self.run_over(&self.commands, &self.controlled().0)
     }
 
     /// Runs `site`'s `on_run` through the interpreter, over `commands`, in `ctx`.
@@ -5265,7 +5272,10 @@ fn daemon_start_and_restart_send_their_control_and_wait() {
         ),
     ];
     for (verb, outcome, sent) in rows {
-        let h = Harness::new(&format!("r := afkd.{verb}(web)\n$ echo #{{r == nil}}"), WEB);
+        let h = Harness::new(
+            &format!("r := afkd.{verb}(\"web\")\n$ echo #{{r == nil}}"),
+            WEB,
+        );
         let (signal, command, scope) = answered(&h, outcome);
         assert_eq!(signal, Signal::Proceed, "{verb}");
         assert_eq!(format!("{command:?}"), sent);
@@ -5283,7 +5293,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
     // is refused by the supervisor's ack: an error the caller sees, its node failed, and
     // an ignored one dropped (§7.9).
     let h = Harness::new(
-        "r := afkd.start(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.start(web)\n$ echo after",
+        "r := afkd.start(\"web\")\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.start(\"web\")\n$ echo after",
         WEB,
     );
     let (ctx, rx) = h.controlled();
@@ -5325,7 +5335,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
 #[test]
 fn daemon_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
-        "r := afkd.stop(web, wait=true, timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.stop(web, wait=true, timeout=30s)\n$ echo after",
+        "r := afkd.stop(\"web\", wait=true, timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.stop(\"web\", wait=true, timeout=30s)\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
@@ -5352,7 +5362,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
     // `~timeout: duration = 10m` (§14.3): the stop is sent first, and only the waiting
     // on `web`'s drain gives up, failing its node.
     let mut h = Harness::new(
-        "r := afkd.stop(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\n$ echo after",
+        "r := afkd.stop(\"web\")\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
@@ -5370,7 +5380,10 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
     assert_eq!(h.closed("afkd.stop web").0, NodeStatus::Failed);
 
     // A written timeout replaces the default.
-    let h = Harness::new("r := afkd.stop(web, timeout=1h)\n$ echo #{r == nil}", WEB);
+    let h = Harness::new(
+        "r := afkd.stop(\"web\", timeout=1h)\n$ echo #{r == nil}",
+        WEB,
+    );
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
@@ -5382,7 +5395,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
 #[test]
 fn calls_that_do_not_wait_never_use_the_default() {
     let mut h = Harness::new(
-        "a := afkd.stop(self)\nb := afkd.run(self)\nc := afkd.restart(web, wait=false)\nd := afkd.run(web, wait=false)\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil}",
+        "a := afkd.stop(self)\nb := afkd.run(self)\nc := afkd.restart(\"web\", wait=false)\nd := afkd.run(\"web\", wait=false)\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil}",
         WEB,
     );
     // A wait would time out at once.
@@ -5414,7 +5427,7 @@ fn calls_that_do_not_wait_never_use_the_default() {
 #[test]
 fn a_nil_wait_takes_the_automatic_choice() {
     // Another service is waited on…
-    let h = Harness::new("r := afkd.stop(web, wait=nil)\n$ echo #{r == nil}", WEB);
+    let h = Harness::new("r := afkd.stop(\"web\", wait=nil)\n$ echo #{r == nil}", WEB);
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
@@ -5424,7 +5437,7 @@ fn a_nil_wait_takes_the_automatic_choice() {
     // deferred.
     let h = Harness::new(
         "halt(self)",
-        "halt :: proc(s: afkd.Service, wait: bool? = nil) {\n  afkd.stop(s, wait=wait)\n}\n",
+        "halt :: proc(s: afkd.Service, wait: bool? = nil) {\n  afkd.stop(s.name, wait=wait)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
@@ -5481,7 +5494,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
 
     // A copy naming its family base defers too, and reaches every copy; a failed slot
     // still sends what it deferred.
-    let h = Harness::new("afkd.restart(site)\nfail(\"boom\")", "");
+    let h = Harness::new("afkd.restart(\"site\")\nfail(\"boom\")", "");
     let (ctx, rx) = h.controlled();
     assert_eq!(
         h.run_over(&h.commands, &ctx.with_service("site.1")),
@@ -5496,17 +5509,258 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
     // Waiting on it, through a parameter the checker cannot see through, fails.
     let h = Harness::new(
         "bounce(self)",
-        "bounce :: proc(s: afkd.Service) {\n  afkd.restart(s, wait=true)\n}\n",
+        "bounce :: proc(s: afkd.Service) {\n  afkd.restart(s.name, wait=true)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(
         h.run_over(&h.commands, &ctx),
         h.fault(
-            "afkd.restart(s",
+            "afkd.restart(s.name",
             "afkd.restart cannot wait on the running service"
         )
     );
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn the_running_service_named_by_its_identity_is_deferred_as_self_is() {
+    // A string naming the running copy itself reaches that copy alone, as `self` does.
+    let h = Harness::new("r := afkd.stop(\"site\")\n$ echo after #{r == nil}", "");
+    let (ctx, rx) = h.controlled();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo after 'true'"]);
+    let sent: Vec<ControlRequest> = rx.try_iter().collect();
+    assert_eq!(sent.len(), 1);
+    assert!(matches!(&sent[0].command, ServiceControl::Stop(name) if name == "site"));
+    assert!(sent[0].ack.is_none());
+    assert_eq!(sent[0].scope, ControlScope::One);
+}
+
+#[test]
+fn a_scripts_service_calls_go_to_its_daemon_through_the_reporter() {
+    // A script's run has no supervisor, so each call leaves the process through the run's
+    // reporter, aimed at the local daemon, which judges the name: a qualified one, a
+    // computed copy sent without a wait, and one the daemon has no service by, whose
+    // message is the call's error, `service` the name as written.
+    let mut h = Harness::new(
+        "svc := \"lunchbox.develop\"\na := afkd.stop(svc, timeout=2h)\ni := 1\nb := afkd.run(\"develop.#{i}\", wait=false)\nweb := \"ウェブ\"\nc := afkd.restart(web)\nif c != nil {\n    $ echo #{a == nil} #{b == nil} [#{c.service}] #{c.message}\n}",
+        "",
+    );
+    h.reporter = Arc::new(RecordingReporter::new().answering([
+        Ok(None),
+        Ok(None),
+        Err("afkd.restart: no service named ウェブ at /run/user/1000/afkd/sock".to_owned()),
+    ]));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'true' 'true' ['ウェブ'] 'afkd.restart: no service named ウェブ at /run/user/1000/afkd/sock'"]
+    );
+    let calls: Vec<String> = h
+        .reporter
+        .snapshot()
+        .into_iter()
+        .filter(|e| e.starts_with("daemon_call"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "daemon_call:site:Local:Lifecycle { action: Stop, service: \"lunchbox.develop\", wait: true, timeout: 7200s }",
+            "daemon_call:site:Local:Lifecycle { action: Trigger, service: \"develop.1\", wait: false, timeout: 600s }",
+            "daemon_call:site:Local:Lifecycle { action: Restart, service: \"ウェブ\", wait: true, timeout: 600s }",
+        ]
+    );
+    // Each is one `Lifecycle` node, as in a daemon's run, failed when the call is.
+    assert_eq!(h.node("afkd.stop lunchbox.develop").2, NodeKind::Lifecycle);
+    assert_eq!(h.closed("afkd.stop lunchbox.develop").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.run develop.1").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.restart ウェブ").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_scripts_lane_calls_go_to_its_daemon_through_the_reporter() {
+    // The read is the daemon's answer, the set and the reset are sent, and a capacity out
+    // of range is refused before anything is sent, as in a daemon's run.
+    let mut h = Harness::new(
+        "lane := \"ops.重い\"\nn := afkd.get_capacity(lane) ?? -1\ns := afkd.set_capacity(lane, 2)\nr := afkd.reset_capacity(lane)\nwide := 40\nbig := afkd.set_capacity(lane, wide)\nnope := \"nope\"\nmissing := afkd.get_capacity(nope) ?? -1\nif r != nil && big != nil {\n    $ echo #{n} #{s == nil} #{missing} [#{r.service}] #{r.message} / #{big.message}\n}",
+        "",
+    );
+    h.reporter = Arc::new(RecordingReporter::new().answering([
+        Ok(Some(3)),
+        Ok(None),
+        Err("afkd.reset_capacity: the daemon at orion:8788 did not answer".to_owned()),
+        Err("afkd.get_capacity: no queue named nope at orion:8788".to_owned()),
+    ]));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '3' 'true' '-1' [''] 'afkd.reset_capacity: the daemon at orion:8788 did not answer' / 'capacity must be 0 to 32, not 40'"]
+    );
+    let calls: Vec<String> = h
+        .reporter
+        .snapshot()
+        .into_iter()
+        .filter(|e| e.starts_with("daemon_call"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "daemon_call:site:Local:GetCapacity(\"ops.重い\")",
+            "daemon_call:site:Local:SetCapacity { queue: \"ops.重い\", capacity: 2 }",
+            "daemon_call:site:Local:ResetCapacity(\"ops.重い\")",
+            "daemon_call:site:Local:GetCapacity(\"nope\")",
+        ]
+    );
+    // Nothing went to an in-process lane.
+    assert!(!h.reporter.saw("queue_capacity_requested"));
+}
+
+/// A password with a space and wide characters, which no record may show.
+const SECRET: &str = "s3cret 秘密";
+
+#[test]
+fn a_call_with_a_daemon_goes_to_that_daemon_even_from_a_daemons_run() {
+    // Even with a supervisor at hand, a call that names a daemon leaves the process for it,
+    // and the running service's own name there is another daemon's service: sent and waited
+    // on, never deferred.
+    let mut h = Harness::new(
+        &format!(
+            "orion := afkd.connect(\"orion\", password=\"{SECRET}\")\na := afkd.stop(\"site\", daemon=orion, wait=true, timeout=2h)\nb := afkd.set_capacity(\"ops.重い\", 2, daemon=orion)\nn := afkd.get_capacity(\"ops.重い\", daemon=orion) ?? -1\nr := afkd.reset_capacity(\"ops.重い\", daemon=orion)\nl := afkd.reload(daemon=orion)\nq := afkd.quit(daemon=orion)\nif l != nil {{\n    $ echo #{{a == nil}} #{{b == nil}} #{{n}} #{{r == nil}} #{{q == nil}} [#{{l.service}}] #{{l.message}}\n}}"
+        ),
+        "",
+    );
+    h.reporter = Arc::new(
+        RecordingReporter::new().answering([
+            Ok(None),
+            Ok(None),
+            Ok(Some(3)),
+            Ok(None),
+            Err(
+                "afkd.reload: the daemon at orion:8788 refused it: the daemon is shutting down"
+                    .to_owned(),
+            ),
+            Ok(None),
+        ]),
+    );
+    let (ctx, rx) = h.controlled();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'true' 'true' '3' 'true' 'true' [''] 'afkd.reload: the daemon at orion:8788 refused it: the daemon is shutting down'"]
+    );
+    let remote = "Remote { addr: \"orion:8788\", has_password: true, .. }";
+    let calls: Vec<String> = h
+        .reporter
+        .snapshot()
+        .into_iter()
+        .filter(|e| e.starts_with("daemon_call"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            format!("daemon_call:site:{remote}:Lifecycle {{ action: Stop, service: \"site\", wait: true, timeout: 7200s }}"),
+            format!("daemon_call:site:{remote}:SetCapacity {{ queue: \"ops.重い\", capacity: 2 }}"),
+            format!("daemon_call:site:{remote}:GetCapacity(\"ops.重い\")"),
+            format!("daemon_call:site:{remote}:ResetCapacity(\"ops.重い\")"),
+            format!("daemon_call:site:{remote}:Reload"),
+            format!("daemon_call:site:{remote}:Quit"),
+        ]
+    );
+    // Nothing reached this daemon: no control, no deferred stop of the running service,
+    // no lane, no reload and no quit.
+    assert!(rx.try_iter().next().is_none());
+    assert!(!h.reporter.saw("queue_capacity_requested"));
+    assert!(!h.reporter.saw("reload_requested"));
+    assert!(!h.reporter.saw("quit_requested"));
+    assert_eq!(h.closed("afkd.stop site at orion:8788").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.reload at orion:8788").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_daemons_password_shows_in_no_trace_narration_or_message() {
+    // The trace labels and the narrated lines name the endpoint, and an error the daemon's
+    // message; the password, written or in a computed endpoint's daemon, is in none of them.
+    let mut h = Harness::new(
+        &format!(
+            "d := afkd.connect(\"build-box.lan:9000\", password=\"{SECRET}\")\nr := afkd.restart(\"ウェブ\", daemon=d)\nep := \"東京:http\"\nbad := afkd.connect(ep, password=\"{SECRET}\")\ns := afkd.stop(\"ウェブ\", daemon=bad)\nif r != nil && s != nil {{\n    $ echo #{{r.message}} / [#{{s.service}}] #{{s.message}}\n}}"
+        ),
+        "",
+    );
+    h.reporter = Arc::new(
+        RecordingReporter::new().answering([Err(
+            "afkd.restart: the daemon at build-box.lan:9000 refused the connection: wrong password"
+                .to_owned(),
+        )]),
+    );
+    let (signal, record) = h.recorded_run();
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'afkd.restart: the daemon at build-box.lan:9000 refused the connection: wrong password' / ['ウェブ'] 'afkd.stop: \"東京:http\" is not a host[:port]: a host name holds only ASCII letters, digits, hyphens and dots'"]
+    );
+    assert_eq!(
+        record.faults(),
+        [(
+            None,
+            "afkd.restart ウェブ at build-box.lan:9000".to_owned(),
+            Some(NodeStatus::Failed)
+        )]
+    );
+    assert_eq!(
+        record.lines,
+        ["[site] [ERR] afkd.restart ウェブ at build-box.lan:9000 (the daemon at build-box.lan:9000 refused the connection: wrong password)"]
+    );
+    // The endpoint that is no host[:port] never reached the reporter.
+    let shown = h.reporter.snapshot().join("\n");
+    assert_eq!(shown.matches("daemon_call").count(), 1, "{shown}");
+    for seen in [
+        shown,
+        record.lines.join("\n"),
+        format!("{:?}", record.nodes),
+    ] {
+        assert!(!seen.contains(SECRET), "{seen}");
+    }
+}
+
+#[test]
+fn a_daemon_value_never_shows_its_password_and_compares_by_what_named_it() {
+    // `connect` never fails, even on an endpoint no call could dial; copies are one daemon,
+    // and a daemon does not interpolate.
+    let h = Harness::new(
+        &format!(
+            "a := afkd.connect(\"orion\", password=\"{SECRET}\")\nb := a\nc := afkd.connect(\"orion\")\nempty := \"\"\nbad := afkd.connect(empty)\n$ echo #{{a == b}} #{{a == c}} #{{bad == bad}}"
+        ),
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true' 'false' 'true'"]);
+    let daemon = Val::Daemon(Box::new(Daemon::new(
+        "orion".to_owned(),
+        Some(SECRET.to_owned()),
+    )));
+    let shown = format!("{daemon:?}");
+    assert!(!shown.contains(SECRET), "{shown}");
+    assert_eq!(daemon.describe(), "a daemon");
+    assert_eq!(
+        daemon.interp_text(),
+        Err("a daemon does not interpolate".to_owned())
+    );
+    assert_eq!(daemon.to_data(), None);
+}
+
+#[test]
+fn a_run_that_reaches_no_daemon_says_so_in_its_error() {
+    // The reporter's default: a detached run with nobody to serve its call.
+    let h = Harness::new(
+        "r := afkd.stop(\"web\")\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}",
+        WEB,
+    );
+    let ctx = h.ctx().with_report(ReportHandle::noop());
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo ['web'] 'afkd.stop: this run reaches no daemon'"]
+    );
 }
 
 #[test]
@@ -5670,11 +5924,11 @@ const HEAVY: &str = "\nheavy :: queue {\n  capacity 3\n}\n";
 #[test]
 fn daemon_set_capacity_sets_a_lanes_capacity() {
     let h = Harness::new(
-        "afkd.set_capacity(heavy, 1)\nafkd.set_capacity(heavy, 0)\nn := 40\nr := afkd.set_capacity(heavy, n)\nm := -1\nq := afkd.set_capacity(heavy, m)\nif r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message} #{q.message}\n}\nafkd.set_capacity(heavy, n)\n$ echo after",
+        "afkd.set_capacity(\"heavy\", 1)\nafkd.set_capacity(\"heavy\", 0)\nn := 40\nr := afkd.set_capacity(\"heavy\", n)\nm := -1\nq := afkd.set_capacity(\"heavy\", m)\nif r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message} #{q.message}\n}\nafkd.set_capacity(\"heavy\", n)\n$ echo after",
         HEAVY,
     );
     // The bare one out of range is dropped, and the run goes on (§7.9).
-    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.run_in_daemon(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
         [
@@ -5701,20 +5955,20 @@ fn daemon_set_capacity_sets_a_lanes_capacity() {
 #[test]
 fn daemon_reset_capacity_restores_the_declared_capacity() {
     let h = Harness::new(
-        "afkd.set_capacity(heavy, 1)\nr := afkd.reset_capacity(heavy)\n$ echo #{r == nil}",
+        "afkd.set_capacity(\"heavy\", 1)\nr := afkd.reset_capacity(\"heavy\")\n$ echo #{r == nil}",
         HEAVY,
     );
-    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.run_in_daemon(), Signal::Proceed);
     assert!(h.reporter.saw("queue_capacity_requested:site:heavy:3"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
 
     // An interpreter given no lanes cannot restore one.
     let mut h = Harness::new(
-        "r := afkd.reset_capacity(heavy)\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}\nafkd.reset_capacity(heavy)\n$ echo after",
+        "r := afkd.reset_capacity(\"heavy\")\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}\nafkd.reset_capacity(\"heavy\")\n$ echo after",
         HEAVY,
     );
     h.queues.clear();
-    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.run_in_daemon(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
         ["echo [''] 'no queue heavy is declared'", "echo after"]
@@ -5724,7 +5978,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 
 #[test]
 fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
-    const READ: &str = "match afkd.get_capacity(heavy) {\n  Ok(n) => $ echo #{n}\n  Err(err) => $ echo [#{err.service}] #{err.message}\n}";
+    const READ: &str = "match afkd.get_capacity(\"heavy\") {\n  Ok(n) => $ echo #{n}\n  Err(err) => $ echo [#{err.service}] #{err.message}\n}";
     // Assert the call is a read: it opens no node and asks the daemon for nothing.
     #[track_caller]
     fn read_only(h: &Harness) {
@@ -5740,7 +5994,7 @@ fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
 
     // The declared capacity, as the lanes were built at.
     let h = Harness::new(READ, HEAVY);
-    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.run_in_daemon(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo '3'"]);
     read_only(&h);
 
@@ -5748,21 +6002,48 @@ fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
     // reload writes back.
     let h = Harness::new(READ, HEAVY);
     h.lane("heavy").set_capacity(1);
-    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.run_in_daemon(), Signal::Proceed);
     h.lanes.apply_capacity(&h.queues);
-    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.run_in_daemon(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo '1'", "echo '3'"]);
     read_only(&h);
 
     // A lane the run was not given is an `Err`, and the run goes on.
     let mut h = Harness::new(READ, HEAVY);
     h.queues.clear();
-    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.run_in_daemon(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
         ["echo [''] 'no queue heavy is declared'"]
     );
     read_only(&h);
+}
+
+#[test]
+fn daemon_capacity_calls_find_a_lane_written_in_another_case() {
+    // The load check folds a lane's name, so a daemon's run finds the lane the same way and
+    // names it as declared.
+    let h = Harness::new(
+        "a := afkd.set_capacity(\"HEAVY\", 1)\nb := afkd.get_capacity(\"Heavy\") ?? -1\nc := afkd.reset_capacity(\"hEAVY\")\n$ echo #{a == nil} #{b} #{c == nil}",
+        HEAVY,
+    );
+    h.lane("heavy").set_capacity(2);
+    assert_eq!(h.run_in_daemon(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true' '2' 'true'"]);
+    let requested: Vec<String> = h
+        .reporter
+        .snapshot()
+        .into_iter()
+        .filter(|e| e.starts_with("queue_capacity_requested"))
+        .collect();
+    assert_eq!(
+        requested,
+        [
+            "queue_capacity_requested:site:heavy:1",
+            "queue_capacity_requested:site:heavy:3",
+        ]
+    );
+    assert_eq!(h.closed("afkd_queue heavy").0, NodeStatus::Ok);
 }
 
 #[test]

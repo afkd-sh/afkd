@@ -1,0 +1,52 @@
+// case: check
+// spec: 14.3, 14.4
+// Every daemon call takes the daemon it reaches last, from a service's code as from a
+// script's. A daemon is a value afkd.connect names, with or without a password, kept in a
+// local, a list, a struct field or a parameter, and two compare. A name sent to another
+// daemon is that daemon's to judge, so a literal this config does not declare loads.
+import "afkd"; import "service:manual"
+import "std:env"
+
+heavy :: queue {
+  capacity 2
+}
+
+Fleet :: struct { daemon: afkd.Daemon, lane: string }
+
+web :: service(manual) {
+  queue heavy
+  on_run proc(run: afkd.Run) {
+    $ echo 起動
+  }
+}
+
+drain :: proc(d: afkd.Daemon?, name: string) -> afkd.Daemon_Error? {
+  afkd.stop(name, daemon=d, timeout=2h)
+}
+
+upkeep :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    orion := afkd.connect("orion")
+    vega := afkd.connect("[2001:db8::1]:9000", password=env.get("ORION_PW"))
+    fleet := Fleet{ daemon: afkd.connect("build-box.lan:8788"), lane: "ops.重い" }
+    daemons := [ orion, vega, fleet.daemon ]
+    _ = afkd.start("lunchbox.develop", daemon=orion)
+    _ = afkd.stop("web", daemon=vega, wait=true, timeout=2h)
+    _ = afkd.restart("ウェブ.サービス", timeout=5m, daemon=daemons[1])
+    _ = afkd.run("web.#{len(daemons)}", wait=false, daemon=fleet.daemon)
+    _ = afkd.run("upkeep", wait=true, daemon=orion)
+    _ = afkd.stop("devlop", daemon=orion)
+    n := afkd.get_capacity(fleet.lane, daemon=fleet.daemon) ?? 0
+    _ = afkd.set_capacity("hevy", n, daemon=orion)
+    _ = afkd.reset_capacity("heavy", daemon=orion)
+    _ = afkd.reload(daemon=vega)
+    _ = afkd.quit(daemon=orion)
+    _ = drain(orion, "web")
+    _ = drain(nil, "web")
+    _ = afkd.start("web")
+    _ = afkd.stop("web", daemon=nil)
+    _ = afkd.set_capacity("heavy", 1)
+    _ = afkd.reload()
+    $ echo "#{orion == vega} #{orion != fleet.daemon} #{n}"
+  }
+}

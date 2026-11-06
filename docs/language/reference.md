@@ -806,6 +806,7 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | `afkd.Service` | `name` | `self` and a reference to a service |
 | `afkd.Sandbox` | none | a reference to a sandbox |
 | `afkd.Queue` | none | a reference to a queue |
+| `afkd.Daemon` | none | `afkd.connect`, which names a daemon a daemon call reaches (§14.7) |
 | `afkd.Scope` | none | a withable, valid only directly after `with` (§4.12) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
@@ -849,6 +850,7 @@ The other rules:
 - No literal builds one: these values come from slot parameters and calls. Their fields are read-only.
 - A process result and an outcome have no `ok`: a failure is the value's `error`, `nil` when it worked, so `r.error != nil` tests a failure and `r.error == nil` a success.
 - There is no subtyping: a `codex.Agent` does not fit a `claude.Agent`, nor a `codex.Session` a `claude.Session`, nor a `codex.Effort` a `claude.Effort`. There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
+- An `afkd.Daemon` is a handle, as a session is (§7.5): copies name one daemon, two are `==` when they were named alike, and it does not interpolate. Its password shows in no message, trace or log.
 - `claude.Effort` and `codex.Effort` are enums (§2.4) whose members are their kind's `effort` words, so a local, a field or a parameter may hold one, `effort: claude.Effort = .high`, and pass it to the call that makes an agent (§7.2). A plugin worker kind has no `Effort`.
 
 <!-- validate: decl -->
@@ -1904,9 +1906,9 @@ deploy :: service(manual) {
 | --- | --- |
 | Read: `if sh("cargo test").error == nil { … }`, `if fs.make_dir(p) != nil { … }`, `match fs.read_file(p) { … }`, `fs.read_file(p) ?? ""` | the error is not `nil`, the `Err` arm runs, or the fallback is the value; the run goes on |
 | Assigned: `r := sh("cargo test")`, `r := $ cargo test`, `err := fs.make_dir(p)` | read `r.code`, and `r.error.message` once `r.error != nil`, or `err.message` once `err != nil` |
-| Dropped: `_ = $ make lint`, `_ = afkd.stop(develop)` | the value and its failure are dropped |
+| Dropped: `_ = $ make lint`, `_ = afkd.stop("develop")` | the value and its failure are dropped |
 | Passed, returned or stored: `report(sh("cargo test"))`, `return $ cargo test`, `[ sh("make") ]` | the receiver decides |
-| On its own: `sh("make lint")`, `builder(task)`, `afkd.stop(develop)` | the value and its failure are dropped, and the load warns (§4.2) |
+| On its own: `sh("make lint")`, `builder(task)`, `afkd.stop("develop")` | the value and its failure are dropped, and the load warns (§4.2) |
 
 **What fails the run:**
 
@@ -1946,7 +1948,7 @@ match builder("Implement task.md — 実装して") {
   Ok(_) => { }
   Err(e) => fail("builder: #{e.message}")
 }
-_ = afkd.stop(develop, timeout=2h)
+_ = afkd.stop("develop", timeout=2h)
 match git.is_merged("HEAD", into="origin/master") {
   Ok(merged) => {
     if !merged { fail("the push did not land") }
@@ -3232,17 +3234,17 @@ indexer :: service(interval) {
 
 ### 9.3 Capacity at run time
 
-`afkd.get_capacity(lane)` reads a lane's capacity as it is now, `afkd.set_capacity(lane, n)` sets it from code, and `afkd.reset_capacity(lane)` restores the declared one; their signatures are §14.7's. The CLI and the dashboard change it too.
+`afkd.get_capacity(lane)` reads a lane's capacity as it is now, `afkd.set_capacity(lane, n)` sets it from code, and `afkd.reset_capacity(lane)` restores the declared one, `lane` being the lane's name as a string, `"heavy"`; their signatures are §14.7's. The CLI and the dashboard change it too.
 
 - A capacity set at run time lives in memory only: a restart or a reload restores the declared capacity.
 - Raising a lane's capacity starts a waiting run at once. Lowering it never interrupts a run in progress.
 
 <!-- validate: steps -->
 ```afkd
-err := afkd.set_capacity(heavy, 1)
+err := afkd.set_capacity("heavy", 1)
 if err != nil { fail("cannot narrow the lane: #{err.message}") }
 $ ./migrate-database.sh --region 東京
-_ = afkd.reset_capacity(heavy)
+_ = afkd.reset_capacity("heavy")
 ```
 
 **Errors**
@@ -3504,15 +3506,15 @@ Under a tracker trigger each attempt is a run of its own, so an item that fails 
 - **`instances N`**, N from 2 to 10, runs N independent copies of the service, named `develop.0` to `develop.<N-1>`: `selfdev.develop.0` and so on in another package. Each copy has `AFKD_INSTANCE`, its index, and `AFKD_INSTANCE_COUNT` in its commands' environment. With `instances 1`, the default, the service keeps its plain name.
 - **`instances auto`** runs an elastic pool of up to 10 copies, named `.N` from the start. `develop.0` always runs. Another copy starts, at the lowest free index, when no copy is idle, and a copy idle for 10 minutes while another copy is idle stops, so an index is reused. A copy waiting at its lane before it claims anything counts as idle, its wait leaving its 10-minute clock running; a copy waiting with a run already due is never stopped for age. A pool copy has `AFKD_INSTANCE` only.
 - A pool adds capacity only behind a trigger that claims work, where another copy claims the next item. Behind any other trigger every copy runs its own schedule, which is a warning, and so is a pool on a lane of capacity 1.
-- **Addressing.** The plain name addresses every copy, `afkd.stop(develop)`, a copy is `develop.1`, and a computed copy `develop[i]`. The names `develop.0` to `develop.9` are reserved whenever `instances` is above 1 or `auto`.
+- **Addressing.** A daemon call names the service as a string (§14.6): the plain name addresses every copy, `afkd.stop("develop")`, a copy is `"develop.1"`, and a computed copy `"develop.#{i}"`. As values, a copy is `develop.1` and a computed one `develop[i]`, each an `afkd.Service`. The names `develop.0` to `develop.9` are reserved whenever `instances` is above 1 or `auto`.
 - The copies share the service's lane and priority (§9.2).
 
 <!-- validate: steps -->
 ```afkd
-_ = afkd.restart(develop)
-_ = afkd.stop(develop.1)
+_ = afkd.restart("develop")
+_ = afkd.stop("develop.1")
 for i in 0..<3 {
-  err := afkd.run(develop[i])
+  err := afkd.run("develop.#{i}")
   if err != nil { fail("develop.#{i}: #{err.message}") }
 }
 ```
@@ -3526,7 +3528,7 @@ for i in 0..<3 {
 
 ### 10.7 `self` and service values
 
-- **Service values.** A service named in code is a value of type `afkd.Service`, whose one field, `name`, is its identity as a string. It is passed to procs and to the `afkd.*` calls (§14.6), stored and compared like any value.
+- **Service values.** A service named in code is a value of type `afkd.Service`, whose one field, `name`, is its identity as a string. It is passed to procs, stored and compared like any value. A daemon call takes a service's name, so a value is passed to one as `s.name`, and `self` as itself (§14.6).
 - **`self`** is the service whose slot is running, an `afkd.Service`. It is lexical: valid only in a service's own slots, where it always means that service. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. `self` in a proc, a constant or a setting is an error.
 - `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)` act after the current slot returns, and a service cannot start itself or wait on itself (§14.6).
 
@@ -4911,28 +4913,37 @@ sync :: service(interval) {
 
 | Signature | Completes when |
 | --- | --- |
-| `afkd.start(s: afkd.Service, ~wait: bool? = nil, ~timeout := 10m) -> afkd.Daemon_Error?` | the service is started |
-| `afkd.stop(s: afkd.Service, ~wait: bool? = nil, ~timeout := 10m) -> afkd.Daemon_Error?` | the service is stopped: drained, and its `on_stop` done |
-| `afkd.restart(s: afkd.Service, ~wait: bool? = nil, ~timeout := 10m) -> afkd.Daemon_Error?` | the service is started again |
-| `afkd.run(s: afkd.Service, ~wait: bool? = nil, ~timeout := 10m) -> afkd.Daemon_Error?` | the run is delivered, not finished |
+| `afkd.start(s: string, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the service is started |
+| `afkd.stop(s: string, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the service is stopped: drained, and its `on_stop` done |
+| `afkd.restart(s: string, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the service is started again |
+| `afkd.run(s: string, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the run is delivered, not finished |
 
-- **`s`** is a service, named or held in a value, or `self` (§10.7). A service's plain name reaches it and every live copy of it, `develop.1` one copy, and `develop[i]` a computed one (§10.6).
+- **`s`** is the service's name as a string, or `self` (§10.7). The name is the service's identity, the one the CLI and `afkd top` print: `develop` in package main and `lunchbox.develop` in package `lunchbox`, whatever package the call is written in. The plain name reaches the service and every live copy of it, `"develop.1"` one copy, and `"develop.#{i}"` a computed one (§10.6).
+- **A name written as a literal** in a daemon config's code, with no `daemon`, is checked at load against the config's own services, so a misspelt one is an error with the did-you-mean an unknown name gets (§1.4). A copy's literal names a declared service, whatever its index. A computed name is judged when the call runs: one the daemon has no service by is a no-op that returns `nil`, as an index past the last copy is. A script's call, and any call with a `daemon`, is the daemon's it reaches to judge, which returns `no service named … at <endpoint>` for a name it has no service by (§18.4).
+- **`daemon`** is the daemon the call reaches, from `afkd.connect` (§14.7). `nil`, written or left out, is the daemon the code runs on, or a script's local daemon. With a daemon the call sends what `afkd @host stop` sends, over TCP with the same waits, `timeout` and results, and a name there is never the running service: `self` names this daemon's, so `self` with a `daemon` is an error.
 - **`wait`** is the automatic choice when it is `nil`, written or left out: wait on another service, and never on the running service, named as `self`, by its identity or by its family's base name. `wait=true` and `wait=false` say so outright, and `wait=true` on the running service is an error.
-- **`timeout`** bounds a wait and nothing else, 10 minutes unless written. The action is sent first, and only the waiting is bounded: when the bound runs out, the call returns an `afkd.Daemon_Error` whose `message` is `timed out after 10m`, in the timeout's own spelling, and the action still goes ahead. A call that does not wait takes no `timeout`. There is no unbounded wait: a long drain writes its bound, `afkd.stop(develop, timeout=2h)`.
+- **`timeout`** bounds a wait and nothing else, 10 minutes unless written. The action is sent first, and only the waiting is bounded: when the bound runs out, the call returns an `afkd.Daemon_Error` whose `message` is `timed out after 10m`, in the timeout's own spelling, and the action still goes ahead. A call that does not wait takes no `timeout`. There is no unbounded wait: a long drain writes its bound, `afkd.stop("develop", timeout=2h)`.
 - **Actions on the running service are deferred.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)`, and the same through the service's identity, return `nil` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `afkd.start(self)` is an error: the service is running.
-- **Each returns** `nil` when it completed or was deferred, and an `afkd.Daemon_Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`.
+- **Each returns** `nil` when it completed or was deferred, and an `afkd.Daemon_Error` whose
+  `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start
+  work: `the daemon is shutting down`. A call that reaches a daemon over its endpoint also returns
+  one when the daemon is unreachable, refuses the password or asks for one the call has none for,
+  has no service by the name, or does not answer.
 - A wait returns early when the calling service is stopped or the daemon drains (§17.6).
 
 <!-- validate: steps -->
 ```afkd
-stopped := afkd.stop(develop, timeout=2h)
+stopped := afkd.stop("develop", timeout=2h)
 if stopped != nil { fail("#{stopped.service} did not drain: #{stopped.message}") }
 $ ./migrate-database.sh --region 東京
-_ = afkd.start(develop, wait=false)
+_ = afkd.start("develop", wait=false)
 for i in 0..<2 {
-  ran := afkd.run(develop[i])
+  ran := afkd.run("develop.#{i}")
   if ran != nil { fail("develop.#{i}: #{ran.message}") }
 }
+orion := afkd.connect("orion")
+drained := afkd.stop("lunchbox.develop", daemon=orion, timeout=2h)
+if drained != nil { fail("stop on orion: #{drained.message}") }
 ```
 
 **Errors**
@@ -4940,7 +4951,10 @@ for i in 0..<2 {
 - `a service cannot start itself: it is already running`. Hint: `restart it with afkd.restart(self)`.
 - `a service cannot wait on itself`. Hint: `drop wait=true: the call happens after this slot returns`.
 - `timeout bounds a wait, and this call does not wait`. Hint: `drop the timeout, or wait=true`, or, on the running service, `a call on the running service never waits: drop the timeout`.
-- `expected afkd.Service, found string`, with the note `parameter s of afkd.stop takes an afkd.Service`.
+- `afkd.stop takes the service's name as a string`, at a declared service written by its name. Hint: the call with the name in quotes, `write afkd.stop("develop")`, and for a copy its string, `write "develop.1"` or `write "develop.#{i}"`.
+- `expected string, found afkd.Service`, with the note `parameter s of afkd.stop takes a string`, for any other service value. Hint: `write s.name`.
+- `no service is named "devlop"`, at a literal in a daemon config's code that names none of its services. Hint: the nearest, with where it is declared, `did you mean "develop" (daemon.afkd:3)?`, else `name a service of this config, as in "develop"`.
+- `self is a service of this daemon, so it takes no daemon`, at the `daemon`. Hint: `name the service as a string, as in "develop"`, the running service's name.
 - `self is valid only in a service's own slots` (§10.7).
 - Warning: `the afkd.Daemon_Error? that afkd.stop returns is never used` (§4.2).
 - Fails the run: ``afkd.<verb> cannot wait on the running service``, for `wait=true` on it through a value the checker could not see, and ``afkd.<verb>'s timeout cannot be negative``.
@@ -4949,43 +4963,55 @@ for i in 0..<2 {
 
 | Signature | Does |
 | --- | --- |
-| `afkd.reload() -> afkd.Daemon_Error?` | re-reads the config and applies it between runs |
-| `afkd.quit() -> afkd.Daemon_Error?` | quits afkd, which exits 0 for its process manager to start it again |
-| `afkd.get_capacity(q: afkd.Queue) -> result[int, afkd.Daemon_Error]` | reads lane `q`'s capacity as it is now (§9.3) |
-| `afkd.set_capacity(q: afkd.Queue, capacity: int) -> afkd.Daemon_Error?` | sets lane `q`'s capacity, 0 to 32, in memory (§9.3) |
-| `afkd.reset_capacity(q: afkd.Queue) -> afkd.Daemon_Error?` | restores lane `q`'s declared capacity |
+| `afkd.reload(~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | re-reads the config and applies it between runs |
+| `afkd.quit(~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | quits afkd, which exits 0 for its process manager to start it again |
+| `afkd.get_capacity(q: string, ~daemon: afkd.Daemon? = nil) -> result[int, afkd.Daemon_Error]` | reads lane `q`'s capacity as it is now (§9.3) |
+| `afkd.set_capacity(q: string, capacity: int, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | sets lane `q`'s capacity, 0 to 32, in memory (§9.3) |
+| `afkd.reset_capacity(q: string, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | restores lane `q`'s declared capacity |
+| `afkd.connect(endpoint: string, ~password: string? = nil) -> afkd.Daemon` | names the daemon at `endpoint`, `host[:port]`, which each call made with it dials |
 
 - **`afkd.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call returns an error.
 - **`afkd.quit`** asks afkd to drain and exit, and returns at once. The run that asked goes on to its end, as every run in flight does (§17.6).
+- **`q`** is the lane's name as a string, its identity as for a service, matched as `afkd queue` matches one, case aside. A literal in a daemon config's code with no `daemon` is checked at load against the config's own queues, as a service's is (§14.6).
+- **`daemon`** is the daemon the call reaches, as for a service (§14.6): `nil` is the local one, and with a daemon the call is the one `afkd @host reload`, `afkd @host queue` or a quit sends, with the same results.
 - **`afkd.get_capacity`** returns `Ok` of the capacity lane `q` has now, the declared one or the one `afkd.set_capacity`, the CLI or the dashboard last set until a reload or a restart restores it (§9.3). It returns a result, read with `match` or `??` (§4.13). A lane it cannot read gives an `Err` of an `afkd.Daemon_Error` whose `service` is `""`.
 - **`afkd.set_capacity`** with a capacity known at load outside 0 to 32 is a load error. One computed at run time is the call's error, `capacity must be 0 to 32, not 40`. A capacity set this way lasts until a restart or a reload.
-- In a script, `afkd.reload()` and `afkd.quit()` ask the local daemon (§18.4).
+- In a script, every call with no `daemon` asks the local daemon (§18.4).
+- **`afkd.connect`** names a daemon as the CLI's `@host[:port]` target does: a host name or an IP address, the port 8788 unless written, and an IPv6 address in brackets when it carries a port, as in `[2001:db8::1]:9000`. It dials nothing and never fails: each call made with it dials, so a host that is down, a refused password or an endpoint that is not a `host[:port]` is that call's error. An endpoint written as a literal that is not one is a load error.
+- **`password`** is the one the daemon's `daemon { password }` gates its endpoint with. `nil` is the `password` that `top.afkd` holds in the config directory of the machine the call runs on (§15.2), read when the call runs, as `afkd @host stop` reads it, in a script and in a service's code alike. With no password there, a gated daemon's call returns an error that names `top.afkd`'s `password`, and never prompts.
 
 The example narrows a lane for one step and then puts back the capacity it found, which may be one the dashboard set, where `afkd.reset_capacity` would restore the declared one.
 
 <!-- validate: steps -->
 ```afkd
 capacity := 0
-match afkd.get_capacity(heavy) {
+match afkd.get_capacity("heavy") {
   Ok(now) => capacity = now
   Err(err) => fail("cannot read the lane: #{err.message}")
 }
-narrowed := afkd.set_capacity(heavy, 1)
+narrowed := afkd.set_capacity("heavy", 1)
 if narrowed != nil { fail("cannot narrow the lane: #{narrowed.message}") }
 $ ./reindex.sh --lang ja
-_ = afkd.set_capacity(heavy, capacity)
+_ = afkd.set_capacity("heavy", capacity)
 reloaded := afkd.reload()
 if reloaded != nil {
   $ echo "no reload: #{reloaded.message}"
 }
+lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
+on_lab := afkd.get_capacity("heavy", daemon=lab) ?? -1
+$ echo "heavy on lab: #{on_lab}"
 ```
 
 **Errors**
 
 - `capacity must be 0 to 32, not 33`, at the argument.
 - `expected int, found result[int, afkd.Daemon_Error]`, for `afkd.get_capacity(q)` where the capacity is expected, and `afkd.get_capacity(q) gives one result[int, afkd.Daemon_Error], not 2 values` for a destructuring (§4.3).
-- `expected afkd.Queue, found afkd.Sandbox` (§9.2), and `expected afkd.Queue, found string`, with the note `parameter q of afkd.set_capacity takes an afkd.Queue`, and the same for `afkd.get_capacity` and `afkd.reset_capacity`.
+- `afkd.set_capacity takes the queue's name as a string`, at a declared queue written by its name. Hint: `write afkd.set_capacity("heavy", 1)`, the call with the name in quotes.
+- `expected string, found afkd.Queue`, with the note `parameter q of afkd.set_capacity takes a string`, for any other queue value, and the same for `afkd.get_capacity` and `afkd.reset_capacity`. Hint: `pass the queue's name as a string, as in "heavy"`.
+- `no queue is named "hevy"`, at a literal in a daemon config's code that names none of its queues. Hint: `did you mean "heavy" (daemon.afkd:2)?`, else `name a queue of this config, as in "heavy"`; in a config with no queue, the note `this config declares no queue` and the hint `declare it, as in hevy :: queue { capacity 1 }`.
 - `afkd.set_slots is now afkd.set_capacity`, and `afkd.reset_slots is now afkd.reset_capacity`. Hint: `write afkd.set_capacity`.
+- `"orion:http" is not a host[:port]`, at a literal endpoint, with a note that says why, `the port must be 1 to 65535`. Hint: `write a host name or an IP address, and a port after a colon, as in "orion:8788"`.
+- `cannot interpolate an afkd.Daemon`, at `#{d}` (§2.6).
 - `std namespace afkd has no member "<name>"`, with the nearest or every member as its hint: `afkd.get_capcity` gets `did you mean "get_capacity"?`.
 - `afkd.Run is a type, not a value`, for one of its types read as a value. Hint: `write it where a type goes, as in p: afkd.Run`.
 - `std namespace afkd is not a value`. Hint: `name one of its members, as in afkd.<name>`.
@@ -5953,11 +5979,12 @@ daemon {
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `endpoint` | `string`, `host[:port]` | the local socket | the daemon `afkd top` attaches to; a host name is resolved, and the port defaults to `8788` |
-| `password` | a non-empty `string` | asked for | what `afkd top` logs in with |
+| `password` | a non-empty `string` | asked for | what `afkd top`, the CLI's `@host` verbs and a daemon call with no `password` log in with |
 | `color` | `ansi`, `truecolor` or `auto` | `ansi` | the dashboard's colour depth |
 | `keys` | the keymap patch | the stock keymap | the dashboard's keys, as [Keybindings](../configuration.md#keybindings-the-keys-block) gives them |
 
-- **Only `afkd top` reads it.** Neither the daemon nor `afkd validate` reads `top.afkd`, so a fault in it never stops a daemon or fails a validate. `afkd top` checks it as it reads it, and prints each fault on stderr before the dashboard starts, as one line: `afkd top: /home/you/.config/afkd/top.afkd:1:7: error: color has no value "blue"`.
+- **The client reads it.** Neither a daemon's load nor `afkd validate` reads `top.afkd`, so a fault in it never stops a daemon or fails a validate. `afkd top` checks it as it reads it, and prints each fault on stderr before the dashboard starts, as one line: `afkd top: /home/you/.config/afkd/top.afkd:1:7: error: color has no value "blue"`.
+- **A daemon call reads its `password`.** A call made with a `daemon` whose `password` is `nil` (§14.7), from a script or from a service's code on a running daemon, reads `password` from the `top.afkd` of the machine it runs on when the call runs, and nothing else. A file with a fault holds no password for it.
 - **A fault drops the file.** A fault anywhere but in `color` drops the whole file, and `afkd top` runs on its defaults. A bad `color` alone is set aside, and the rest of the file is read.
 - **Settings only.** As a plugin's config file (§13.9), it takes no imports, no declarations and no code, and a value is a literal or `env.get(…)`, read without an import.
 - **`endpoint`** points `afkd top` at a remote daemon. `afkd @host top` on the command line wins over it.
@@ -6000,7 +6027,7 @@ Everything this reference lists as an error is checked before anything runs. A c
 - **The daemon** checks the config when it starts, and refuses to start on an error.
 - **A reload**, from `afkd reload`, `afkd.reload()` or a `SIGHUP`, checks the new config first. One that fails leaves the running config in place, and the reload says so: `Reload failed · <why> · previous config still active`. One that passes applies between runs: a service it adds starts stopped, and a service whose definition changed keeps running the old one until it is restarted.
 - **`afkd doctor [PATH]`** runs the same checks, then probes the host: the programs the config needs, the sandbox backend, and every skill name in each place it may be found.
-- **`afkd top`** checks `top.afkd` as it reads it, and nothing else does (§15.2).
+- **`afkd top`** checks `top.afkd` as it reads it, and nothing else does: a daemon call that reads its `password` takes none from a file with a fault (§15.2).
 - **`afkd fmt`** formats any file that parses, whether or not it loads, and reports a syntax error in the shape below.
 
 ### 16.2 The diagnostic shape
@@ -6047,7 +6074,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Agents | the retired form; arguments of another kind; `timeout`; `session=.per_claim` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances`, `icon` and `description`; `self` | §10, §11 |
-| Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
+| Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
 | Habits | words and spellings of other languages | §1.6, §3.3 |
 | Daemon and plugins | the `daemon` block and its password; plugin config files; `top.afkd`, which only `afkd top` checks | §13.9, §15 |
 
@@ -6308,12 +6335,39 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 ### 18.4 Daemon calls
 
-- Every `afkd` call asks the local daemon, over the control socket the CLI's verbs use.
-- **A script names no service or lane.** It declares no queue, and code outside its services cannot name one (§18.1). So the calls that take a service or a lane (§14.6, §14.7) belong in a service's code, and the daemon calls a script makes are `afkd.reload()` and `afkd.quit()`.
-- `afkd.reload()` returns `nil` once the daemon applied the reload. `afkd.quit()` returns `nil` once the daemon began to quit, and the daemon drains and exits as a SIGTERM makes it (§17.6).
-- **Each returns** what the same call returns in a daemon config (§14.7), and an `afkd.Daemon_Error` for what only a script meets. Its `message` starts with the call, and its `service` is empty:
+- Every `afkd` call with no `daemon` asks the local daemon, over the control socket the CLI's verbs use, and sends what `afkd stop`, `afkd queue` and `afkd reload` send.
+- **A call with a `daemon` asks that daemon**, on this machine or another, over TCP as `afkd @host stop` does, with the password the call wrote or the one `top.afkd` holds (§14.7, §15.2). So a script steers a daemon on another machine as it steers its own:
+- **A script names a service or a lane by a string**, as a daemon config does (§14.6, §14.7): `afkd.stop("lunchbox.develop")`, `afkd.set_capacity("ops.heavy", 1)`. No load checks the name, since the daemon a script reaches has its own config: the daemon judges it when the call runs. Code outside a script's services cannot name one as a value (§18.1).
+```afkd
+import "afkd"
+import "std:io"
+
+main :: proc() {
+  orion := afkd.connect("orion")
+
+  stopped := afkd.stop("lunchbox.develop", daemon=orion, timeout=2h)
+  if stopped != nil {
+    fail("stop on orion: #{stopped.message}")
+  }
+
+  reloaded := afkd.reload()
+  if reloaded != nil {
+    io.println("reload here: #{reloaded.message}")
+  }
+}
+```
+
+- A service call waits as in a daemon config, bounded by its `timeout`, and returns `nil` however the service settled. `afkd.reload()` returns `nil` once the daemon applied the reload. `afkd.quit()` returns `nil` once the daemon began to quit, and the daemon drains and exits as a SIGTERM makes it (§17.6).
+- **Each returns** what the same call returns in a daemon config (§14.6, §14.7), and an `afkd.Daemon_Error` for what only a script meets. Its `message` starts with the call, and its `service` is the name a service call was given, and empty for the others:
   - ``afkd.<call>: no afkd daemon reachable at <socket> - start one with `afkd` (or its systemd unit)``, with no daemon running;
-  - `afkd.<call>: the daemon at <socket> did not answer`, for a daemon that went quiet.
+  - `afkd.<call>: no service named <name> at <socket>` and `afkd.<call>: no queue named <name> at <socket>`, for a name the daemon has no service or lane by;
+  - `afkd.<call>: timed out after 10m waiting on the daemon at <socket>`, in the timeout's own spelling, for a wait the `timeout` ended;
+  - `afkd.<call>: the daemon at <socket> did not answer`, for a daemon that went quiet, and `afkd.<call>: the daemon at <socket> closed the connection`;
+  - `afkd.<call>: the daemon at <socket> refused it: the daemon is shutting down`, for a daemon that is quitting.
+- A call with a `daemon` returns the same errors, naming its `host:port` where these name the socket, and these of its own:
+  - ``afkd.<call>: no afkd daemon reachable at orion:8788 - does the daemon's config set `daemon { listen }`?``, for a host that is down or a port nobody listens on, after at most 5 seconds;
+  - `afkd.<call>: the daemon at orion:8788 refused the connection: authentication failed`, for a wrong password;
+  - `afkd.<call>: "orion:http" is not a host[:port]: the port must be 1 to 65535`, for a computed endpoint that is not one.
 - As everywhere, no `afkd` call fails the run by itself: the script decides (§4.13).
 
 **Errors**

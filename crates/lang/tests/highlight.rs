@@ -73,7 +73,7 @@ nightly :: service(kanban.board) {
     $ cargo build --release #{run.id} ##{literal} \
       && echo done
     if reply.error != nil { fail("build failed: #{reply.error.message}") }
-    afkd.set_capacity(heavy, 2)
+    afkd.set_capacity("heavy", 2)
     with sandbox(repo_only) { sh("ls") }
     with queue(heavy) { sh("make") }
     for i in 0..<len(hooks) { time.sleep(1s) }
@@ -151,7 +151,8 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("#{reply.error.message}", 0, Deferred),
         ("afkd", 2, Identity),
         ("set_capacity", 0, Plain),
-        ("heavy", 1, Plain),
+        ("\"heavy\"", 0, String),
+        ("heavy", 2, Plain),
         ("2", 0, Literal),
         ("with", 0, Structure),
         ("sandbox", 1, Identity),
@@ -258,7 +259,8 @@ fn proc_paints_as_structure_in_every_type_position() {
 fn afkd_is_a_namespace_only_before_a_dot() {
     // `afkd` paints as the runtime's package only when a `.` follows it, and `core`, its
     // retired name, is a word like any other.
-    let src = "halt :: proc(afkd: string, core: afkd.Service) {\n  _ = afkd.stop(core) // 日本\n  \
+    let src =
+        "halt :: proc(afkd: string, core: afkd.Service) {\n  _ = afkd.stop(core.name) // 日本\n  \
                $ echo #{afkd} #{core.name}\n}\n";
     assert_eq!(role_of(src, "afkd", 0), Role::Plain);
     assert_eq!(role_of(src, "afkd", 1), Role::Identity);

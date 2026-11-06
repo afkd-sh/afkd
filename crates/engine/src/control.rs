@@ -326,6 +326,13 @@ impl ControlHandle {
         }
     }
 
+    /// Whether a supervisor is on the other end: a daemon's run. A script's handle is
+    /// detached, so its daemon calls go to its daemon over the control endpoint instead.
+    #[must_use]
+    pub fn is_attached(&self) -> bool {
+        self.sender.is_some()
+    }
+
     /// Enqueues `control` and returns; a no-op when detached. Never re-entrant, but not
     /// deferred past this run either: the supervisor may dispatch it while the run is still
     /// running.
@@ -522,6 +529,18 @@ mod tests {
         assert!(ControlHandle::noop()
             .send_family_awaiting(ServiceControl::Stop("svc".into()), &stop)
             .is_none());
+    }
+
+    #[test]
+    fn only_a_handle_onto_a_supervisor_is_attached() {
+        // A script's run has no supervisor, and its daemon calls read this to leave the
+        // process; a handle that outlives its supervisor still says it was given one.
+        assert!(!ControlHandle::noop().is_attached());
+        let (sender, rx) = control_channel();
+        let handle = ControlHandle::new(sender);
+        assert!(handle.is_attached());
+        drop(rx);
+        assert!(handle.is_attached());
     }
 
     #[test]

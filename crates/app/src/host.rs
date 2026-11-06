@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use afkd_engine::control::{
     AckWaiter, ControlRequest, ControlScope, ControlSender, LifecycleOutcome, ServiceControl,
 };
+use afkd_engine::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream, RUN_LOG_FILE};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::logtext::sanitize_log_line;
@@ -92,13 +93,19 @@ fn lane_capacity(lanes: &QueueRegistry, lane: &str) -> Option<u32> {
     lanes.existing(lane).map(|slot| slot.capacity() as u32)
 }
 
-/// Every declared lane's reading as the wire carries it, sorted by name.
+/// Every declared lane's reading as the wire carries it, sorted by name, with the capacity
+/// its config declares.
 fn lane_states(lanes: &QueueRegistry) -> Vec<LaneState> {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let declared = lanes.declared();
     lanes
         .readings()
         .into_iter()
         .map(|reading| LaneState {
+            declared: declared
+                .iter()
+                .find(|queue| queue.name == reading.name)
+                .map_or(count(reading.capacity), |queue| count(queue.capacity)),
             name: reading.name,
             capacity: count(reading.capacity),
             held: count(reading.held),
@@ -1287,6 +1294,16 @@ impl Reporter for BroadcastReporter {
     fn quit_requested(&self, service: &str) -> Result<(), String> {
         // Forward only: the drain announces itself once via `draining`.
         self.inner.quit_requested(service)
+    }
+
+    fn daemon_call(
+        &self,
+        service: &str,
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        stop: &StopToken,
+    ) -> DaemonReply {
+        self.inner.daemon_call(service, target, request, stop)
     }
 
     fn reload_requested(&self, service: &str) -> Result<(), String> {
@@ -5995,6 +6012,7 @@ mod tests {
             capacity,
             held,
             waiting,
+            declared: capacity,
         };
         let snapshot_lanes = |client: &mut TestClient| {
             client.hello(PROTO_VERSION);

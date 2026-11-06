@@ -47,6 +47,9 @@ pub enum Type {
     Queue,
     /// `afkd.Service`
     Service,
+    /// `afkd.Daemon`: a daemon a daemon call reaches over its control endpoint, as
+    /// `afkd.connect` names it (§14.7). A handle: copies name one daemon.
+    Daemon,
     /// `afkd.Run`: what a run slot's first parameter holds (§14.7).
     Run,
     /// `afkd.Outcome`: how a run ended, for a post-run hook (§13.8).
@@ -220,6 +223,7 @@ impl Type {
             "Service" => Self::Service,
             "Sandbox" => Self::Sandbox,
             "Queue" => Self::Queue,
+            "Daemon" => Self::Daemon,
             "Process_Result" => Self::ProcessResult,
             "Process_Error" => Self::Error(ErrorOf::Process),
             "Error" => Self::Error(ErrorOf::Std("afkd")),
@@ -594,6 +598,7 @@ impl fmt::Display for Type {
             Self::Sandbox => f.write_str("afkd.Sandbox"),
             Self::Queue => f.write_str("afkd.Queue"),
             Self::Service => f.write_str("afkd.Service"),
+            Self::Daemon => f.write_str("afkd.Daemon"),
             Self::Run => f.write_str("afkd.Run"),
             Self::Outcome => f.write_str("afkd.Outcome"),
             Self::WebhookRequest => f.write_str("webhook.Request"),
@@ -657,13 +662,14 @@ pub(crate) fn kind_text(kind: &ast::QName) -> String {
 }
 
 /// The runtime types, `afkd.<name>` (§5.1), as [`Type::afkd`] maps them.
-pub(crate) const AFKD_TYPES: [&str; 10] = [
+pub(crate) const AFKD_TYPES: [&str; 11] = [
     "Run",
     "Outcome",
     "Scope",
     "Service",
     "Sandbox",
     "Queue",
+    "Daemon",
     "Process_Result",
     "Process_Error",
     "Error",
@@ -912,6 +918,10 @@ pub(crate) enum ParamTy {
     Type,
     /// A value that is JSON data (§7.4): `json.encode`'s `value`.
     JsonData,
+    /// A daemon call's service, named by its identity as a string, or `self` (§14.3).
+    ServiceName,
+    /// A daemon call's queue lane, named by its identity as a string (§14.4).
+    LaneName,
 }
 
 impl ParamTy {
@@ -933,6 +943,7 @@ impl ParamTy {
             | Self::Numbers
             | Self::Type
             | Self::JsonData => Type::Unknown,
+            Self::ServiceName | Self::LaneName => Type::String,
         }
     }
 }
@@ -1315,6 +1326,18 @@ mod tests {
         assert!(Type::Never.ordered() && Type::Never.interpolates() && Type::Never.comparable());
         assert_eq!(Type::Never.to_string(), "never");
         assert_eq!(with_article(&Type::Never), "a never");
+    }
+
+    #[test]
+    fn a_daemon_compares_but_neither_interpolates_nor_orders() {
+        // A handle: two name one daemon when they are equal, and it never shows in text,
+        // which would carry its password.
+        let daemon = Type::afkd("Daemon").unwrap();
+        assert_eq!(daemon, Type::Daemon);
+        assert!(daemon.comparable() && Type::optional(Type::Daemon).comparable());
+        assert!(!daemon.interpolates() && !daemon.ordered());
+        assert_eq!(with_article(&daemon), "an afkd.Daemon");
+        assert!(!Type::Daemon.fits(&Type::String) && !Type::String.fits(&Type::Daemon));
     }
 
     #[test]

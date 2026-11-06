@@ -465,7 +465,7 @@ the `▷ Queued` badge in `afkd top`, `queued (heavy)` in the daemon log. Nothin
 nothing is cut: runs already holding the lane run to their own end, and putting the capacity
 back to 1 or more releases the waiters at once, in priority-then-arrival order. Pausing is an
 edit plus a reload, `afkd queue heavy 0` for a hold that lasts until the next reload, or
-`afkd.set_capacity(heavy, 0)` from code. `afkd validate` warns naming a paused lane, so a hold
+`afkd.set_capacity("heavy", 0)` from code. `afkd validate` warns naming a paused lane, so a hold
 is never a silent one; the warning does not change the exit code. That is the move for the
 hour the build host is down or the month the agent budget is spent: the work piles up
 against the lane and goes when the lane comes back, without touching a single member.
@@ -824,9 +824,9 @@ before it checks for work — is a spare like an idle one: waiting does not rest
 stays. So a pool on a paused lane shrinks back to `develop.0`, waiting alone. A copy waiting
 with a run already due is never retired for age, since stopping it would lose that run.
 
-The plain name addresses every copy — `afkd.stop(develop)` stops them all, and
+The plain name addresses every copy — `afkd.stop("develop")` stops them all, and
 `afkd restart develop` restarts them all — while `develop.1` addresses one, and
-`develop[i]` a computed one. The names `develop.0` to `develop.9` are reserved whenever
+`"develop.#{i}"` a computed one in code. The names `develop.0` to `develop.9` are reserved whenever
 `instances` is `auto` or above 1. `afkd top` shows the copies as one row, `develop ×3`, whose
 keys reach every copy.
 
@@ -1723,8 +1723,8 @@ daemon {
   `password` and says so, but only restarting afkd binds the new address.
 
 The client reads `top.afkd` from the config directory of the machine it runs on; it holds
-settings only, it is not a file of `main`, and neither the daemon nor `afkd validate`
-reads it:
+settings only, it is not a file of `main`, and `afkd validate` never reads it. A script's
+call reads it alike:
 
 <!-- validate: top -->
 ```conf
@@ -1814,7 +1814,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
 | agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_claim` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
 
-| calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
+| calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
 | daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a `nil`, `none` or empty password in `top.afkd` (`afkd top`'s check, not `afkd validate`'s), a missing required plugin config key, an uninstalled or unimported plugin |
 

@@ -770,7 +770,7 @@ reviewer :: claude.agent()
 daemon.afkd:3:16: error: unknown type "afkd.Agent"
 ask :: proc(a: afkd.Agent) { }
                ^^^^^^^^^^
-  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
+  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 == resolve/plugin_named_like_a_package ==
 daemon.afkd:2:8: error: plugin name "tools" is also a package imported in this file
 import "@test/tools"
@@ -1708,14 +1708,35 @@ daemon.afkd:4:25: error: a service cannot wait on itself
                         ^^^^^^^^^
   hint: drop wait=true: the call happens after this slot returns
 == check/timeout_without_a_wait ==
-daemon.afkd:10:38: error: timeout bounds a wait, and this call does not wait
-    _ = afkd.stop(other, wait=false, timeout=1m)
-                                     ^^^^^^^^^^
+daemon.afkd:10:40: error: timeout bounds a wait, and this call does not wait
+    _ = afkd.stop("other", wait=false, timeout=1m)
+                                       ^^^^^^^^^^
   hint: drop the timeout, or wait=true
+== check/a_daemon_call_takes_a_name_as_a_string ==
+daemon.afkd:10:19: error: afkd.stop takes the service's name as a string
+    _ = afkd.stop(other, timeout=1m)
+                  ^^^^^
+  hint: write afkd.stop("other", timeout=1m)
+== check/a_daemon_call_names_a_declared_service ==
+daemon.afkd:10:19: error: no service is named "othr"
+    _ = afkd.stop("othr")
+                  ^^^^^^
+  hint: did you mean "other" (daemon.afkd:2)?
+== check/self_takes_no_daemon ==
+daemon.afkd:4:28: error: self is a service of this daemon, so it takes no daemon
+    _ = afkd.restart(self, daemon=afkd.connect("orion"))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: name the service as a string, as in "site"
+== check/a_literal_endpoint_is_a_host_and_port ==
+daemon.afkd:4:39: error: "orion:http" is not a host[:port]
+  _ = afkd.reload(daemon=afkd.connect("orion:http"))
+                                      ^^^^^^^^^^^^
+  note: the port must be 1 to 65535
+  hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
 == check/set_capacity_range ==
-daemon.afkd:5:32: error: capacity must be 0 to 32, not 33
-  _ = afkd.set_capacity(heavy, 33)
-                               ^^
+daemon.afkd:5:34: error: capacity must be 0 to 32, not 33
+  _ = afkd.set_capacity("heavy", 33)
+                                 ^^
 == check/invalid_pattern ==
 daemon.afkd:4:19: error: invalid pattern "日本(語" at character 3: unclosed group
   return re.match("日本(語", text) ?? false

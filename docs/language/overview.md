@@ -2409,11 +2409,11 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 
 ## The daemon
 
-`afkd.*` calls act on the running daemon from any slot: its services, its config and its queue lanes. Each returns an `afkd.Daemon_Error?`, `nil` when it worked, and never fails the slot by itself: check it to stop on a failure. The error's `service` names the service the call acted on, and is empty for the calls that name none.
+`afkd.*` calls act on the running daemon from any slot or script, or on another daemon named by `daemon`: its services, its config and its queue lanes. Each returns an `afkd.Daemon_Error?`, `nil` when it worked, and never fails the slot by itself: check it to stop on a failure. The error's `service` names the service the call acted on, and is empty for the calls that name none.
 
 ### Controlling services
 
-`afkd.start`, `afkd.stop`, `afkd.restart` and `afkd.run` take a service, by name or `self`, and the named arguments `wait` and `timeout`. `wait` is `nil` unless written: it waits on another service and not on `self`. `timeout` bounds the wait, 10m unless written; on expiry the call returns an `afkd.Daemon_Error` and the action still goes ahead. `afkd.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
+`afkd.start`, `afkd.stop`, `afkd.restart` and `afkd.run` take a service's name as a string, `"web"`, or `self`, and the named arguments `wait` and `timeout`. A name written in a daemon config's code is checked when the config loads, so a misspelt one fails the load with the name it meant. `wait` is `nil` unless written: it waits on another service and not on `self`. `timeout` bounds the wait, 10m unless written; on expiry the call returns an `afkd.Daemon_Error` and the action still goes ahead. `afkd.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
 
 ```afkd
 import "afkd"
@@ -2450,12 +2450,12 @@ maintenance :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run) {
-    err := afkd.stop(web, timeout=2m)
+    err := afkd.stop("web", timeout=2m)
     if err != nil { fail("afkd.stop: #{err.message}") }
     $ ./migrate --apply
-    err = afkd.start(web)
+    err = afkd.start("web")
     if err != nil { fail("afkd.start: #{err.message}") }
-    _ = afkd.run(warm_cache)
+    _ = afkd.run("warm_cache")
   }
 }
 
@@ -2470,7 +2470,7 @@ watchdog :: service(interval) {
       return
     }
     if sh("curl -fsS http://127.0.0.1:8080/health", timeout=10s).error != nil {
-      _ = afkd.restart(web)
+      _ = afkd.restart("web")
     }
   }
 }
@@ -2480,7 +2480,7 @@ Full rules: [`afkd`: services](../lang-v2.md#143-afkd-services), [deferred actio
 
 ### Queue capacity at run time
 
-`afkd.set_capacity(lane, N)` changes a lane's capacity. The change is in memory only, so a reload or a restart restores the declared capacity. Raising the capacity admits a waiter at once, and lowering it never interrupts a run in progress.
+`afkd.set_capacity(lane, n)` changes a lane's capacity, the lane named as a string, `"heavy"`. The change is in memory only, so a reload or a restart restores the declared capacity. Raising the capacity admits a waiter at once, and lowering it never interrupts a run in progress.
 
 ```afkd
 import "afkd"
@@ -2505,7 +2505,7 @@ business_hours :: service(daily) {
   day mon, tue, wed, thu, fri
 
   on_run proc(run: afkd.Run) {
-    _ = afkd.set_capacity(heavy, 1)
+    _ = afkd.set_capacity("heavy", 1)
   }
 }
 
@@ -2514,7 +2514,7 @@ after_hours :: service(daily) {
   day mon, tue, wed, thu, fri
 
   on_run proc(run: afkd.Run) {
-    _ = afkd.set_capacity(heavy, 4)
+    _ = afkd.set_capacity("heavy", 4)
   }
 }
 ```
@@ -2560,6 +2560,35 @@ upgrade :: service(manual) {
 ```
 
 Full rules: [`afkd`: reload, quit and queue capacity](../lang-v2.md#144-afkd-reload-quit-and-queue-capacity).
+
+### Another daemon
+
+Every daemon call takes it last, as `daemon`, and sends what the CLI sends over TCP. The password is
+the one the call writes, or the `password` of `top.afkd` on the machine the call runs on. A daemon
+that is down or refuses the password is the call's error, naming the endpoint, and a call never
+prompts.
+
+```afkd
+import "afkd"
+import "service:manual"
+import "std:env"
+
+release :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    orion := afkd.connect("orion")
+    lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
+    for host in [ orion, lab ] {
+      err := afkd.stop("lunchbox.develop", daemon=host, timeout=30m)
+      if err != nil { fail("stop: #{err.message}") }
+    }
+    $ ./publish-release
+    _ = afkd.start("lunchbox.develop", daemon=orion)
+    _ = afkd.start("lunchbox.develop", daemon=lab)
+  }
+}
+```
+
+Full rules: [`afkd`: services](../lang-v2.md#143-afkd-services).
 
 ## Where to go next
 

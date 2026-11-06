@@ -1,0 +1,20 @@
+// case: fail
+// spec: 14.3
+// self is the running service of this daemon, so a call that names another daemon cannot
+// name it by self: the service is named by its string. A written nil daemon is the local
+// one, and on another daemon a literal of the running service's name is not the running
+// service, so it waits.
+import "afkd"; import "service:manual"
+
+upkeep :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    orion := afkd.connect("orion:8788")
+    _ = afkd.start(self, daemon=orion) // error: self is a service of this daemon, so it takes no daemon // hint: name the service as a string, as in "upkeep"
+    _ = afkd.stop(self, daemon=orion, timeout=2h) // error: self is a service of this daemon, so it takes no daemon // hint: name the service as a string, as in "upkeep"
+    _ = afkd.restart(self, daemon=afkd.connect("orion")) // error: self is a service of this daemon, so it takes no daemon // hint: name the service as a string, as in "upkeep"
+    _ = afkd.run((self), wait=false, daemon=orion) // error: self is a service of this daemon, so it takes no daemon // hint: name the service as a string, as in "upkeep"
+    _ = afkd.stop(self, daemon=nil)
+    _ = afkd.start("upkeep", daemon=orion)
+    _ = afkd.restart("upkeep", wait=true, timeout=5m, daemon=orion)
+  }
+}

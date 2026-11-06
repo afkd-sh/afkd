@@ -1,0 +1,14 @@
+import "afkd" as rt; import "service:manual"
+
+light :: queue { capacity 1 }
+
+develop :: service(manual) {
+  on_run proc(run: rt.Run) {
+    $ echo 弁当
+  }
+}
+
+pause :: proc() {
+  _ = rt.stop(develop) // error: rt.stop takes the service's name as a string // hint: write rt.stop("lunchbox.develop")
+  _ = rt.set_capacity(light, 0) // error: rt.set_capacity takes the queue's name as a string // hint: write rt.set_capacity("lunchbox.light", 0)
+}

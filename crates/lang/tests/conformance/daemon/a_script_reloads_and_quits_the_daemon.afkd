@@ -1,7 +1,7 @@
 // case: check
 // spec: 3.7, 14.4
-// A script names no service or lane, and still reloads and quits the local daemon: each
-// call hands back an afkd.Daemon_Error, or nil once the daemon took it.
+// A script reloads and quits the local daemon: each call hands back an afkd.Daemon_Error,
+// or nil once the daemon took it.
 import "afkd"
 
 main :: proc() {

@@ -25,8 +25,15 @@ enum StdTy {
     /// `map[string]`
     Env,
     Sandbox,
-    Service,
     Queue,
+    /// A daemon call's service: its identity as a string, or `self`.
+    ServiceName,
+    /// A daemon call's lane: its identity as a string.
+    LaneName,
+    /// `afkd.Daemon`
+    Daemon,
+    /// `afkd.Daemon?`
+    OptDaemon,
     /// A std error, optional: `fs.Error?`.
     Error(StdError),
     /// `string?`
@@ -109,6 +116,8 @@ impl StdTy {
             Self::Numbers => ParamTy::Numbers,
             Self::TypeArg => ParamTy::Type,
             Self::JsonData => ParamTy::JsonData,
+            Self::ServiceName => ParamTy::ServiceName,
+            Self::LaneName => ParamTy::LaneName,
             ty => ParamTy::Is(ty.ty()),
         }
     }
@@ -118,13 +127,15 @@ impl StdTy {
             Self::Int => Type::Int,
             Self::Float => Type::Float,
             Self::Bool => Type::Bool,
-            Self::Str => Type::String,
+            // A service or lane is named by its string.
+            Self::Str | Self::ServiceName | Self::LaneName => Type::String,
             Self::Duration => Type::Duration,
             Self::Time => Type::Time,
             Self::Env => Type::Map(Box::new(Type::String)),
             Self::Sandbox => Type::Sandbox,
-            Self::Service => Type::Service,
             Self::Queue => Type::Queue,
+            Self::Daemon => Type::Daemon,
+            Self::OptDaemon => Type::optional(Type::Daemon),
             Self::Error(error) => Type::optional(error.ty()),
             Self::OptStr => Type::optional(Type::String),
             Self::OptBool => Type::optional(Type::Bool),
@@ -319,12 +330,17 @@ const fn named_default(name: &'static str, ty: StdTy, value: &'static str) -> St
 }
 
 /// `afkd.start/stop/restart/run`'s parameters: the service, then `wait`, which defaults to
-/// `nil` (the automatic choice), and `timeout`, which defaults to 10m (§14.3).
+/// `nil` (the automatic choice), `timeout`, which defaults to 10m (§14.3), and [`DAEMON`].
 const SERVICE_ACTION: &[StdParam] = &[
-    pos("s", StdTy::Service),
+    pos("s", StdTy::ServiceName),
     named_default("wait", StdTy::OptBool, "nil"),
     named_default("timeout", StdTy::Duration, "10m"),
+    DAEMON,
 ];
+
+/// The last parameter of every daemon call: the daemon it reaches, `nil` for the local one
+/// over its control socket (§14.3, §14.4).
+const DAEMON: StdParam = named_default("daemon", StdTy::OptDaemon, "nil");
 
 const fn fun(
     ns: Option<&'static str>,
@@ -668,14 +684,14 @@ static FUNCTIONS: &[StdFn] = &[
     fun(
         Some("afkd"),
         "reload",
-        &[],
+        &[DAEMON],
         Some(StdTy::Error(StdError::Daemon)),
         "re-reads the config and applies it between runs",
     ),
     fun(
         Some("afkd"),
         "quit",
-        &[],
+        &[DAEMON],
         Some(StdTy::Error(StdError::Daemon)),
         "quits afkd, which exits 0 for its process manager to start it again",
     ),
@@ -684,7 +700,7 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("afkd"),
             "get_capacity",
-            &[pos("q", StdTy::Queue)],
+            &[pos("q", StdTy::LaneName), DAEMON],
             Some(StdTy::Int),
             "reads lane `q`'s capacity as it is now (§9.3)",
         )
@@ -692,16 +708,30 @@ static FUNCTIONS: &[StdFn] = &[
     fun(
         Some("afkd"),
         "set_capacity",
-        &[pos("q", StdTy::Queue), pos("capacity", StdTy::Int)],
+        &[
+            pos("q", StdTy::LaneName),
+            pos("capacity", StdTy::Int),
+            DAEMON,
+        ],
         Some(StdTy::Error(StdError::Daemon)),
         "sets lane `q`'s capacity, 0 to 32, in memory (§9.3)",
     ),
     fun(
         Some("afkd"),
         "reset_capacity",
-        &[pos("q", StdTy::Queue)],
+        &[pos("q", StdTy::LaneName), DAEMON],
         Some(StdTy::Error(StdError::Daemon)),
         "restores lane `q`'s declared capacity",
+    ),
+    fun(
+        Some("afkd"),
+        "connect",
+        &[
+            pos("endpoint", StdTy::Str),
+            named_default("password", StdTy::OptStr, "nil"),
+        ],
+        Some(StdTy::Daemon),
+        "names the daemon at `endpoint`, `host[:port]`, which each call made with it dials",
     ),
     // §14.5
     fun(
@@ -1512,6 +1542,7 @@ mod tests {
 
     #[test]
     fn service_actions_and_session_write_their_defaults() {
+        let daemon = Type::optional(Type::Daemon);
         for verb in ["start", "stop", "restart", "run"] {
             let sig = lookup(Some("afkd"), verb).unwrap().signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
@@ -1525,10 +1556,42 @@ mod tests {
                         Presence::Default
                     ),
                     ("timeout", Some(&Type::Duration), true, Presence::Default),
+                    ("daemon", Some(&daemon), true, Presence::Default),
                 ],
                 "afkd.{verb}"
             );
         }
+        // Every daemon call takes the daemon it reaches last, the local one by default.
+        for call in [
+            "reload",
+            "quit",
+            "get_capacity",
+            "set_capacity",
+            "reset_capacity",
+        ] {
+            let sig = lookup(Some("afkd"), call).unwrap().signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(
+                shapes.last(),
+                Some(&("daemon", Some(&daemon), true, Presence::Default)),
+                "afkd.{call}"
+            );
+        }
+        let connect = lookup(Some("afkd"), "connect").unwrap().signature();
+        let shapes: Vec<_> = connect.params.iter().map(shape).collect();
+        assert_eq!(
+            shapes,
+            [
+                ("endpoint", Some(&Type::String), false, Presence::Required),
+                (
+                    "password",
+                    Some(&Type::optional(Type::String)),
+                    true,
+                    Presence::Default
+                ),
+            ]
+        );
+        assert_eq!(connect.rets, [Type::Daemon]);
         for kind in ["claude", "codex"] {
             let sig = lookup(Some(kind), SESSION).unwrap().signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
@@ -1600,7 +1663,8 @@ mod tests {
                 "quit",
                 "get_capacity",
                 "set_capacity",
-                "reset_capacity"
+                "reset_capacity",
+                "connect"
             ]
         );
         assert!(lookup(Some("afkd"), "set_slots").is_none());
@@ -1924,12 +1988,9 @@ mod tests {
                 Box::new(Type::Error(ErrorOf::Daemon))
             )]
         );
-        assert_eq!(get.params.len(), 1);
+        assert_eq!(get.params.len(), 2);
         assert_eq!(get.params[0].name, "q");
-        assert!(
-            matches!(get.params[0].ty, ParamTy::Is(Type::Queue)),
-            "{get:?}"
-        );
+        assert!(matches!(get.params[0].ty, ParamTy::LaneName), "{get:?}");
         assert_eq!(get.params[0].presence, Presence::Required);
         assert!(!get.params[0].named_only);
     }

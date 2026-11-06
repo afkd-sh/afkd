@@ -115,7 +115,7 @@ beta :: service(interval) {
 
 /// ADR-0052 §4/§5a, lang-v2 §14.3: a waiting stop (the default when the operand names
 /// *another* service) blocks until the supervisor confirms the target reached its terminal
-/// state — drained and `on_stop` done. So `afkd.stop(db)` followed by another statement
+/// state — drained and `on_stop` done. So `afkd.stop("db")` followed by another statement
 /// **orders** `db`'s `on_stop` before that statement — the whole point of the wait, and
 /// the thing fire-and-forget cannot promise.
 ///
@@ -144,7 +144,7 @@ driver :: service(interval) {
   on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      afkd.stop(db)
+      afkd.stop("db")
       $ echo driver-after >> order.log
     }
   }
@@ -187,7 +187,7 @@ driver :: service(interval) {
 }
 
 /// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so an
-/// `afkd.stop(bosse)` in another service parks **all four** copies of
+/// `afkd.stop("bosse")` in another service parks **all four** copies of
 /// `bosse :: service(interval) { instances 4 … }`, not one copy while the other three run
 /// on, silently, under a satisfied narration.
 ///
@@ -220,7 +220,7 @@ deploy :: service(interval) {
   on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      afkd.stop(bosse)
+      afkd.stop("bosse")
       $ echo after >> parked.log
     }
   }
@@ -262,7 +262,7 @@ deploy :: service(interval) {
     assert_eq!(
         copies,
         ["parked-0", "parked-1", "parked-2", "parked-3"],
-        "one `afkd.stop(bosse)` must park every copy of it; log=\n{body}",
+        "one `afkd.stop(\"bosse\")` must park every copy of it; log=\n{body}",
     );
     assert_eq!(
         tail,
@@ -298,7 +298,7 @@ driver :: service(interval) {
   on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      err := afkd.stop(db, wait=true, timeout=300ms)
+      err := afkd.stop("db", wait=true, timeout=300ms)
       if err != nil { fail("afkd.stop: #{err.message}") }
       $ touch never.marker
     }

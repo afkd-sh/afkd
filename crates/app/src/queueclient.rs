@@ -22,7 +22,7 @@ use crate::{socket_path, DefaultConfigPathError, Outcome};
 /// How long the daemon has to broadcast the lane's capacity: one mutex write, not a rebuild.
 /// A daemon predating the command ignores it, which reads the same, so [`silent`] claims
 /// nothing more.
-const ANSWER_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// The gutter between the lane column and its capacity.
 const GUTTER: usize = 2;
@@ -98,7 +98,7 @@ fn request_capacity(target: &mut Target, written: String, capacity: u32) -> Resu
 /// The operand as the daemon spells it: the table's lane whose name folds equal to `written`,
 /// else `written` as typed, so a refusal quotes the operator. Done once, for the read, the
 /// frame and the answer match alike, so the daemon never folds a lane.
-fn canonical_lane(lanes: Option<&[LaneState]>, written: String) -> String {
+pub(crate) fn canonical_lane(lanes: Option<&[LaneState]>, written: String) -> String {
     lanes
         .unwrap_or_default()
         .iter()
@@ -229,6 +229,7 @@ mod tests {
             capacity,
             held,
             waiting,
+            declared: capacity,
         }
     }
 

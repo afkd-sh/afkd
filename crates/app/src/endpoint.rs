@@ -5,8 +5,9 @@
 use std::borrow::Cow;
 use std::net::IpAddr;
 
-/// The port the dashboard TCP transport binds and dials when the address omits one.
-pub(crate) const DEFAULT_TOP_PORT: u16 = 8788;
+/// The port the dashboard TCP transport binds and dials when the address omits one, the one
+/// a daemon call's endpoint takes too.
+pub(crate) const DEFAULT_TOP_PORT: u16 = afkd_lang::DEFAULT_PORT;
 
 /// Appends `:`[`DEFAULT_TOP_PORT`] to an address that carries no port: a bare IP (IPv6
 /// re-bracketed so it parses back as a `SocketAddr`) or a bare hostname. Anything else passes
@@ -26,17 +27,9 @@ mod tests {
     use super::*;
     use std::net::SocketAddr;
 
-    #[test]
-    fn every_endpoint_spelling_dials_a_socket_address() {
-        // A bare IP, v4 or v6, and a portless hostname (the spelling a human types: `afkd
-        // @orion top` must dial `orion:8788`) gain the default port; an explicit port passes
-        // through byte for byte, borrowed rather than reallocated. A bare IP is checked by
-        // re-parsing the result as a `SocketAddr`, so the v6 bracketing is *proven* to be the
-        // spelling `SocketAddr` accepts, not merely asserted to look right. `::1:9000` *is* a
-        // valid IPv6 address, so it is a bare host, not host:port. Degenerate input takes the
-        // same rule rather than a special case: there is nothing better to dial or bind, and
-        // the bind's error quotes the operator's original `listen`. Pinned so each reading is
-        // deliberate.
+    /// Every spelling of an endpoint the CLI is given, with what it resolves to: `None` for
+    /// a bare IP, which re-parses as a `SocketAddr` on the default port.
+    fn every_spelling() -> Vec<(&'static str, Option<String>)> {
         let defaulted = |host: &str| format!("{host}:{DEFAULT_TOP_PORT}");
         let mut rows: Vec<(&str, Option<String>)> = [
             "0.0.0.0",
@@ -74,7 +67,21 @@ mod tests {
             rows.push((host, Some(defaulted(host))));
         }
         rows.push(("::1:9000", Some("[::1:9000]:8788".to_owned())));
-        for (spelling, want) in rows {
+        rows
+    }
+
+    #[test]
+    fn every_endpoint_spelling_dials_a_socket_address() {
+        // A bare IP, v4 or v6, and a portless hostname (the spelling a human types: `afkd
+        // @orion top` must dial `orion:8788`) gain the default port; an explicit port passes
+        // through byte for byte, borrowed rather than reallocated. A bare IP is checked by
+        // re-parsing the result as a `SocketAddr`, so the v6 bracketing is *proven* to be the
+        // spelling `SocketAddr` accepts, not merely asserted to look right. `::1:9000` *is* a
+        // valid IPv6 address, so it is a bare host, not host:port. Degenerate input takes the
+        // same rule rather than a special case: there is nothing better to dial or bind, and
+        // the bind's error quotes the operator's original `listen`. Pinned so each reading is
+        // deliberate.
+        for (spelling, want) in every_spelling() {
             let resolved = with_default_port(spelling);
             assert_eq!(
                 matches!(resolved, Cow::Borrowed(_)),
@@ -93,6 +100,23 @@ mod tests {
                     spelling.parse::<IpAddr>().unwrap(),
                     "for `{spelling}`"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_daemon_call_dials_every_endpoint_the_cli_dials_at_the_same_address() {
+        // The language reads `afkd.connect`'s endpoint on its own, so a script and `afkd
+        // @host` could part ways: every spelling the CLI dials, the call dials alike, and the
+        // empty ones the CLI passes through unchecked are the call's error.
+        for (spelling, _) in every_spelling() {
+            let cli = with_default_port(spelling);
+            match afkd_lang::daemon_endpoint(spelling) {
+                Ok(dialled) => assert_eq!(dialled, cli, "for `{spelling}`"),
+                Err(why) => assert!(
+                    spelling.trim().is_empty(),
+                    "`{spelling}` dials {cli} from the CLI, but a call refuses it: {why}"
+                ),
             }
         }
     }

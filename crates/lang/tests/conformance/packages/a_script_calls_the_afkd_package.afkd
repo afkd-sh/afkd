@@ -1,20 +1,20 @@
 // case: check
 // spec: 3.7, 14.3, 14.4
 // A script imports the runtime's own package as a daemon config does: every type a
-// parameter can take, every call of the running daemon with its wait, a lane's capacity
-// read with match, and a daemon error's fields.
+// parameter can take, every call of the running daemon with its wait, a service and a lane
+// named by a string, a lane's capacity read with match, and a daemon error's fields.
 import "afkd"
 import "std:io"
 
-halt :: proc(s: afkd.Service, q: afkd.Queue, r: afkd.Run, o: afkd.Outcome, sb: afkd.Sandbox, pr: afkd.Process_Result, pe: afkd.Process_Error, e: afkd.Error) {
-  _ = afkd.start(s)
-  _ = afkd.stop(s)
-  _ = afkd.restart(s)
-  _ = afkd.run(s)
-  _ = afkd.stop(s, wait=true, timeout=1m)
-  _ = afkd.set_capacity(q, 2)
-  _ = afkd.reset_capacity(q)
-  match afkd.get_capacity(q) {
+halt :: proc(s: afkd.Service, lane: string, q: afkd.Queue, r: afkd.Run, o: afkd.Outcome, sb: afkd.Sandbox, pr: afkd.Process_Result, pe: afkd.Process_Error, e: afkd.Error) {
+  _ = afkd.start(s.name)
+  _ = afkd.stop("lunchbox.develop")
+  _ = afkd.restart("develop.#{r.id}")
+  _ = afkd.run(s.name)
+  _ = afkd.stop(s.name, wait=true, timeout=1m)
+  _ = afkd.set_capacity(lane, 2)
+  _ = afkd.reset_capacity("ops.重い")
+  match afkd.get_capacity(lane) {
     Ok(n) => io.println("容量 #{n}")
     Err(err) => show(err)
   }

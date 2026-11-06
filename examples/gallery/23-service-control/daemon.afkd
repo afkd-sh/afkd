@@ -1,11 +1,13 @@
 // 23 — Service control: one service driving others
 //           (afkd.stop / afkd.start / afkd.restart / afkd.run)
 //
-// The four per-service calls let one service ORCHESTRATE others by name:
-//   afkd.stop(<self|name>)      drain, clean up, and park a running service
-//   afkd.start(<name>)          start a stopped service (never `self`)
-//   afkd.restart(<self|name>)   stop one service and start it again
-//   afkd.run(<self|name>)       run it once now, as pressing `t` does
+// The four per-service calls let one service ORCHESTRATE others by name, a string:
+//   afkd.stop(self or "name")     drain, clean up, and park a running service
+//   afkd.start("name")            start a stopped service (never `self`)
+//   afkd.restart(self or "name")  stop one service and start it again
+//   afkd.run(self or "name")      run it once now, as pressing `t` does
+// A name written in the code is checked when the config loads, so a misspelt one fails
+// the load with the name it meant.
 //
 // Here an on-demand controller performs a coordinated release: drain the background
 // worker so no job is mid-flight, swap the release, bounce the API to pick it up,
@@ -19,9 +21,9 @@
 // longer writes its own: past it the call returns an `afkd.Daemon_Error`, and the stop still
 // goes ahead once the in-flight jobs end.
 //
-// `afkd.set_capacity(NAME, n)` drives a shared QUEUE LANE rather than a service: it
+// `afkd.set_capacity("name", n)` drives a shared QUEUE LANE rather than a service: it
 // sets the lane's capacity, how many runs it admits at once. The release holds `build`
-// down to capacity 1 while the release is swapped, and `afkd.reset_capacity(build)`
+// down to capacity 1 while the release is swapped, and `afkd.reset_capacity("build")`
 // puts back the declared capacity, so nothing else on that lane starts mid-swap. The
 // change is immediate and in memory only: a restart, or any reload, restores the
 // declared capacity. Lowering it never interrupts a run already in the lane; the lane
@@ -73,19 +75,19 @@ release :: service(manual) {
     // Each call returns an `afkd.Daemon_Error?`; a refused one is checked, so it stops the
     // release there.
     // Drain in-flight jobs first: one can outlast the 10m default, so wait up to an hour.
-    err := afkd.stop(background_worker, wait=true, timeout=1h)
+    err := afkd.stop("background_worker", wait=true, timeout=1h)
     if err != nil { fail("afkd.stop: #{err.message}") }
-    err = afkd.set_capacity(build, 1)   // hold the shared lane down for the swap
+    err = afkd.set_capacity("build", 1)   // hold the shared lane down for the swap
     if err != nil { fail("afkd.set_capacity: #{err.message}") }
     swapped := sh("./scripts/swap-release.sh", timeout=30m)
     if swapped.error != nil { fail("swap: #{swapped.error.message}") }
-    err = afkd.reset_capacity(build)    // and put its declared capacity back
+    err = afkd.reset_capacity("build")    // and put its declared capacity back
     if err != nil { fail("afkd.reset_capacity: #{err.message}") }
-    err = afkd.restart(api_server)      // bounce onto the new release
+    err = afkd.restart("api_server")      // bounce onto the new release
     if err != nil { fail("afkd.restart: #{err.message}") }
-    err = afkd.start(background_worker) // resume background jobs
+    err = afkd.start("background_worker") // resume background jobs
     if err != nil { fail("afkd.start: #{err.message}") }
-    err = afkd.run(api_server)          // an immediate post-deploy run
+    err = afkd.run("api_server")          // an immediate post-deploy run
     if err != nil { fail("afkd.run: #{err.message}") }
   }
 }

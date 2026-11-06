@@ -21,9 +21,11 @@ use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
 use crate::csv;
 use crate::diag::{Diagnostic, Severity, Span};
+use crate::endpoint::daemon_endpoint;
 use crate::frames::{Frames, Named};
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
+use crate::namespace::fold_name;
 use crate::package::{
     is_main, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PluginShape, Program,
     MAIN,
@@ -205,6 +207,34 @@ struct DeclSite<'a> {
     pkg: &'a str,
 }
 
+/// A service or queue of the program, which a daemon call's literal names (§14.3, §14.4).
+struct DaemonName {
+    /// Its qualified identity (§3.6): `develop`, `lunchbox.develop`.
+    identity: String,
+    /// [`DefKind::Service`] or [`DefKind::Queue`].
+    kind: DefKind,
+    /// Where it is declared, for the did-you-mean.
+    at: (FileId, Span),
+}
+
+/// The daemon call a service or lane argument is bound in: its span, the callee as the file
+/// writes it, and whether it passes more than that argument.
+#[derive(Clone, Copy)]
+struct DaemonCall<'s> {
+    span: Span,
+    callee: &'s str,
+    others: bool,
+}
+
+/// A declared service or queue written by its name where a daemon call takes a string, as
+/// the string it stands for.
+enum WrittenName {
+    /// `develop` or `lunchbox.develop`: the identity.
+    Whole(String),
+    /// `develop.1` or `develop[i]`: the text of the string literal naming the copy.
+    Copy(String),
+}
+
 /// Code a call can reach, a node of the §8.2 call graph: a proc, or a slot an instance
 /// writes, by the instance and the setting's index in its body (§5.11).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -340,6 +370,8 @@ struct Checker<'a> {
     binds_past: bool,
     /// Each struct's fields, once typed: [`Checker::struct_fields`].
     struct_fields: RefCell<HashMap<DeclKey, Rc<[StructField<'a>]>>>,
+    /// Every service and queue of the program, in declaration order.
+    daemon_names: Vec<DaemonName>,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -731,6 +763,7 @@ impl<'a> Checker<'a> {
             binds: HashMap::new(),
             binds_past: false,
             struct_fields: RefCell::default(),
+            daemon_names: Vec::new(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -755,6 +788,24 @@ impl<'a> Checker<'a> {
             };
             checker.sites.insert(key(local.decl), site);
         }
+        checker.daemon_names = resolved
+            .packages
+            .values()
+            .flat_map(|package| package.names.values())
+            .filter_map(|declared| {
+                let kind = [DefKind::Service, DefKind::Queue]
+                    .into_iter()
+                    .find(|&kind| defines(declared.decl, kind))?;
+                Some(DaemonName {
+                    identity: declared.identity.clone(),
+                    kind,
+                    at: (declared.file, declared.decl.name.span),
+                })
+            })
+            .collect();
+        checker
+            .daemon_names
+            .sort_by_key(|name| (name.at.0, name.at.1.start));
         checker
     }
 
@@ -784,6 +835,20 @@ impl<'a> Checker<'a> {
         found: &Type,
         why: &Why<'_>,
     ) {
+        self.mismatch_hinted(sc, expr, expected, found, why, None);
+    }
+
+    /// [`Checker::mismatch`], with `hint` in place of the one the two types call for when it
+    /// is `Some`.
+    fn mismatch_hinted(
+        &mut self,
+        sc: &Scope<'a>,
+        expr: &Expr,
+        expected: &Type,
+        found: &Type,
+        why: &Why<'_>,
+        hint: Option<String>,
+    ) {
         let binding = self.binding(sc, expr);
         if let Some((file, at, _)) = &binding {
             if !self
@@ -805,7 +870,9 @@ impl<'a> Checker<'a> {
             ));
         }
         let shown = self.text(sc.file, expr.span);
-        if let Some(hint) = mismatch_hint(shown, expr, expected, found, sc.narrows_field(expr)) {
+        let hint =
+            hint.or_else(|| mismatch_hint(shown, expr, expected, found, sc.narrows_field(expr)));
+        if let Some(hint) = hint {
             diag = diag.hint(hint);
         }
         self.push(sc.file, diag);
@@ -1455,7 +1522,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The type a name of `decl` has as a value, read at `span`. A script skips its
-    /// services (§3.7), so code outside them that names one is an error there.
+    /// services (§3.7), so code outside them that names one is an error there, which types
+    /// it `Unknown`.
     fn decl_value(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, span: Span) -> Type {
         if let (Some(owner), DeclValue::Def(def)) = (Self::owner(sc), &decl.value) {
             if def.kind == DefKind::Agent {
@@ -1476,6 +1544,7 @@ impl<'a> Checker<'a> {
                 )
                 .hint("name it from a service's code, or delete main to make this file a daemon config"),
             );
+            return Type::Unknown;
         }
         // A constant's value and an instance's fields are the evaluator's to count.
         if matches!(decl.value, DeclValue::Const(_) | DeclValue::Instance(_))
@@ -6230,7 +6299,10 @@ impl<'a> Checker<'a> {
             let param = &params[i];
             let pos = Pos {
                 bare_word: words.note(Some(param)),
-                string: matches!(param.ty, ParamTy::Is(Type::String)),
+                string: matches!(
+                    param.ty,
+                    ParamTy::Is(Type::String) | ParamTy::ServiceName | ParamTy::LaneName
+                ),
                 ..VALUE
             };
             match &param.ty {
@@ -6259,6 +6331,14 @@ impl<'a> Checker<'a> {
                 }
                 ParamTy::Key => self.map_key(sc, &arg.value),
                 ParamTy::Command => self.command(sc, &arg.value, param, shown, pos),
+                ParamTy::ServiceName | ParamTy::LaneName => {
+                    let call = DaemonCall {
+                        span,
+                        callee: shown,
+                        others: args.len() > 1,
+                    };
+                    self.daemon_name_arg(sc, call, arg, param, pos);
+                }
                 ParamTy::Type => follows = Some(self.type_argument(sc, arg, shown)),
                 ParamTy::JsonData => follows = Some(self.expr(sc, &arg.value, None, pos)),
                 ParamTy::AnyList if has_item && is_empty_literal(&arg.value) => {
@@ -6500,7 +6580,20 @@ impl<'a> Checker<'a> {
             }
             (Some("afkd"), name @ ("start" | "stop" | "restart" | "run")) => {
                 let service = arg("s");
-                let running = service.is_some_and(|s| self.is_running(sc, &s.value));
+                // A written `nil` is the omitted `daemon`, the local one (§14.6).
+                let daemon = arg("daemon").filter(|d| !is_nil(&d.value));
+                if let (Some(service), Some(daemon)) = (service, daemon) {
+                    if matches!(strip_parens(&service.value).kind, ExprKind::SelfRef) {
+                        self.self_with_a_daemon(sc, daemon);
+                        return;
+                    }
+                }
+                if daemon.is_none() {
+                    self.daemon_name_literal(sc, service, DefKind::Service);
+                }
+                // Another daemon's service is never the running one.
+                let running =
+                    daemon.is_none() && service.is_some_and(|s| self.is_running(sc, &s.value));
                 // A written `nil` is the omitted `wait` (§14.3).
                 let wait = arg("wait").filter(|w| !is_nil(&w.value));
                 if let (true, "start", Some(service)) = (running, name, service) {
@@ -6542,7 +6635,11 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            (Some("afkd"), "set_capacity") => {
+            (Some("afkd"), "get_capacity" | "reset_capacity" | "set_capacity") => {
+                // Another daemon's lanes are its own to judge.
+                if arg("daemon").is_none_or(|d| is_nil(&d.value)) {
+                    self.daemon_name_literal(sc, arg("q"), DefKind::Queue);
+                }
                 if let Some(capacity) = arg("capacity") {
                     if let Some(n) = self
                         .load_int(sc, &capacity.value)
@@ -6556,6 +6653,11 @@ impl<'a> Checker<'a> {
                             ),
                         );
                     }
+                }
+            }
+            (Some("afkd"), "connect") => {
+                if let Some(endpoint) = arg("endpoint") {
+                    self.daemon_endpoint_literal(sc, &endpoint.value);
                 }
             }
             (Some("claude" | "codex"), stdlib::SESSION) => {
@@ -6589,6 +6691,225 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
+    }
+
+    /// A daemon call's service or lane (§14.3, §14.4): a string, or `self` for a service. A
+    /// declared service or queue written by its name is the error that writes the string it
+    /// stands for, and any other service or queue value is a mismatch whose hint makes one.
+    fn daemon_name_arg(
+        &mut self,
+        sc: &mut Scope<'a>,
+        call: DaemonCall<'_>,
+        arg: &'a Arg,
+        param: &SigParam,
+        pos: Pos,
+    ) {
+        let value = &arg.value;
+        let kind = match param.ty {
+            ParamTy::LaneName => DefKind::Queue,
+            _ => DefKind::Service,
+        };
+        if kind == DefKind::Service && matches!(strip_parens(value).kind, ExprKind::SelfRef) {
+            self.expr(sc, value, None, pos);
+            return;
+        }
+        let why = Why::Param {
+            param,
+            callee: call.callee,
+        };
+        if is_nil(value)
+            || matches!(
+                value.kind,
+                ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_)
+            )
+        {
+            self.expect(sc, value, &Type::String, pos, why);
+            return;
+        }
+        let ty = self.expr(sc, value, Some(&Type::String), pos);
+        if ty.fits(&Type::String) {
+            return;
+        }
+        let takes = match kind {
+            DefKind::Queue => Type::Queue,
+            _ => Type::Service,
+        };
+        if ty != takes {
+            self.mismatch(sc, value, &Type::String, &ty, &why);
+            return;
+        }
+        let Some(written) = self.written_name(sc, value, kind) else {
+            let hint = match kind {
+                DefKind::Queue => {
+                    let example = self
+                        .daemon_names
+                        .iter()
+                        .find(|name| name.kind == DefKind::Queue)
+                        .map_or("name", |name| name.identity.as_str());
+                    format!("pass the queue's name as a string, as in \"{example}\"")
+                }
+                _ => format!("write {}.name", snippet(self.text(sc.file, value.span))),
+            };
+            self.mismatch_hinted(sc, value, &Type::String, &ty, &why, Some(hint));
+            return;
+        };
+        let hint = match written {
+            WrittenName::Whole(identity) => {
+                let quoted = format!("\"{identity}\"");
+                let text = self.text(sc.file, call.span);
+                if text.contains('\n') {
+                    let others = if call.others { ", …" } else { "" };
+                    format!("write {}({quoted}{others})", call.callee)
+                } else {
+                    let start = value.span.start - call.span.start;
+                    let end = value.span.end - call.span.start;
+                    format!("write {}{quoted}{}", &text[..start], &text[end..])
+                }
+            }
+            WrittenName::Copy(literal) => format!("write \"{literal}\""),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                value.span,
+                format!(
+                    "{} takes the {}'s name as a string",
+                    call.callee,
+                    kind.as_str()
+                ),
+            )
+            .hint(hint),
+        );
+    }
+
+    /// The string a declared definition of `kind` written by its name stands for, as a
+    /// daemon call takes it: `develop`, `lunchbox.develop`, a copy `develop.1` or a computed
+    /// copy `develop[i]`. `None` when `expr` is not one.
+    fn written_name(&self, sc: &Scope<'a>, expr: &Expr, kind: DefKind) -> Option<WrittenName> {
+        let expr = strip_parens(expr);
+        match &expr.kind {
+            ExprKind::Field {
+                base,
+                member: Member::Copy { index, .. },
+            } => {
+                let identity = self.declared_identity(sc, base, kind)?;
+                Some(WrittenName::Copy(format!("{identity}.{index}")))
+            }
+            ExprKind::Index { base, index } => {
+                let identity = self.declared_identity(sc, base, kind)?;
+                let index = self.text(sc.file, index.span);
+                Some(WrittenName::Copy(format!("{identity}.#{{{index}}}")))
+            }
+            _ => self
+                .declared_identity(sc, expr, kind)
+                .map(WrittenName::Whole),
+        }
+    }
+
+    /// The identity (§3.6) of the definition of `kind` that `expr` names, `develop` or
+    /// `lunchbox.develop`, or `None`.
+    fn declared_identity(&self, sc: &Scope<'a>, expr: &Expr, kind: DefKind) -> Option<String> {
+        let expr = strip_parens(expr);
+        let (pkg, name, decl) = match &expr.kind {
+            ExprKind::Name(name) if sc.local(name).is_none() => {
+                match self.lookup(sc.file, name, expr.span)? {
+                    Target::Decl { pkg, decl } => (pkg, name.as_str(), decl),
+                    _ => return None,
+                }
+            }
+            ExprKind::Field {
+                base,
+                member: Member::Name(member),
+            } => {
+                let ExprKind::Name(root) = &strip_parens(base).kind else {
+                    return None;
+                };
+                if sc.local(root).is_some() {
+                    return None;
+                }
+                let Target::Package(pkg) = self.lookup(sc.file, root, base.span)? else {
+                    return None;
+                };
+                let declared = self.resolved.packages.get(pkg)?.names.get(&member.name)?;
+                (pkg, member.name.as_str(), declared.decl)
+            }
+            _ => return None,
+        };
+        defines(decl, kind).then(|| identity(pkg, name))
+    }
+
+    /// A daemon call's service or lane written as a literal in a daemon config's code
+    /// (§14.3, §14.4), checked against the program's own services or queues with the
+    /// did-you-mean an unknown name gets (§16). A copy, `develop.1`, names a declared
+    /// service, whose index is not judged. A script's literal is judged by the daemon it
+    /// reaches, when the call runs.
+    fn daemon_name_literal(&mut self, sc: &Scope<'a>, arg: Option<&Arg>, kind: DefKind) {
+        if self.program.script {
+            return;
+        }
+        let Some(arg) = arg else {
+            return;
+        };
+        let ExprKind::Str(lit) = &strip_parens(&arg.value).kind else {
+            return;
+        };
+        let Some(text) = lit.plain() else {
+            return;
+        };
+        let names: Vec<&DaemonName> = self
+            .daemon_names
+            .iter()
+            .filter(|name| name.kind == kind)
+            .collect();
+        // A lane is matched as `afkd queue` matches one, by its folded name.
+        let declares = |written: &str| {
+            names.iter().any(|name| match kind {
+                DefKind::Queue => fold_name(&name.identity) == fold_name(written),
+                _ => name.identity == written,
+            })
+        };
+        let (base, copy) = match text.rsplit_once('.') {
+            Some((base, index))
+                if kind == DefKind::Service
+                    && !index.is_empty()
+                    && index.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                (base, Some(index))
+            }
+            _ => (text.as_str(), None),
+        };
+        if declares(&text) || (copy.is_some() && declares(base)) {
+            return;
+        }
+        let noun = kind.as_str();
+        let mut diag = Diagnostic::error(arg.value.span, format!("no {noun} is named \"{text}\""));
+        let spellings: Vec<&str> = names.iter().map(|name| name.identity.as_str()).collect();
+        let near = nearest(base, &spellings)
+            .and_then(|near| names.iter().find(|name| name.identity == near));
+        diag = match (near, names.first()) {
+            (Some(near), _) => {
+                let suggested = match copy {
+                    Some(index) => format!("{}.{index}", near.identity),
+                    None => near.identity.clone(),
+                };
+                let (file, span) = near.at;
+                diag.hint(Origin::At(self.at(file, span)).did_you_mean(&suggested))
+            }
+            (None, Some(first)) => diag.hint(format!(
+                "name a {noun} of this config, as in \"{}\"",
+                first.identity
+            )),
+            (None, None) => {
+                let example = if is_identifier(&text) { &text } else { "name" };
+                let declaration = match kind {
+                    DefKind::Queue => format!("{example} :: queue {{ capacity 1 }}"),
+                    _ => format!("{example} :: service(manual) {{ … }}"),
+                };
+                diag.note(format!("this config declares no {noun}"))
+                    .hint(format!("declare it, as in {declaration}"))
+            }
+        };
+        self.push(sc.file, diag);
     }
 
     /// §14.16: a separator written as a literal, refused at load as the call would refuse
@@ -6708,23 +7029,68 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Whether `expr` names the running service (§14.3).
+    /// `self` passed to a daemon call with the `daemon` argument `daemon` (§14.6): `self` is
+    /// a service of the daemon the code runs on, so the call names another daemon's service
+    /// by its string.
+    fn self_with_a_daemon(&mut self, sc: &Scope<'a>, daemon: &Arg) {
+        let example = self
+            .running_identity(sc)
+            .unwrap_or_else(|| "develop".to_owned());
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                daemon.span,
+                "self is a service of this daemon, so it takes no daemon",
+            )
+            .hint(format!("name the service as a string, as in \"{example}\"")),
+        );
+    }
+
+    /// `afkd.connect`'s endpoint written as a literal (§14.7), refused at load when it is not
+    /// a `host[:port]`, as the call that dials it would refuse it.
+    fn daemon_endpoint_literal(&mut self, sc: &Scope<'a>, endpoint: &Expr) {
+        let ExprKind::Str(lit) = &strip_parens(endpoint).kind else {
+            return;
+        };
+        let Some(text) = lit.plain() else {
+            return;
+        };
+        if let Err(why) = daemon_endpoint(&text) {
+            let shown = snippet(self.text(sc.file, endpoint.span));
+            self.push(
+                sc.file,
+                Diagnostic::error(endpoint.span, format!("{shown} is not a host[:port]"))
+                    .note(why)
+                    .hint(
+                        "write a host name or an IP address, and a port after a colon, as in \
+                         \"orion:8788\"",
+                    ),
+            );
+        }
+    }
+
+    /// The identity (§3.6) of the service whose slot `sc` is code of, if it is one.
+    fn running_identity(&self, sc: &Scope<'a>) -> Option<String> {
+        let Code::Slot {
+            service: Some(service),
+            ..
+        } = &sc.code
+        else {
+            return None;
+        };
+        let site = self.sites.get(&key(service))?;
+        Some(identity(site.pkg, &service.name.name))
+    }
+
+    /// Whether `expr` names the running service (§14.3): `self`, or a literal of its
+    /// identity.
     fn is_running(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
-        let expr = strip_parens(expr);
-        match &expr.kind {
+        match &strip_parens(expr).kind {
             ExprKind::SelfRef => true,
-            ExprKind::Name(name) if sc.local(name).is_none() => {
-                match (&sc.code, self.lookup(sc.file, name, expr.span)) {
-                    (
-                        Code::Slot {
-                            service: Some(service),
-                            ..
-                        },
-                        Some(Target::Decl { decl, .. }),
-                    ) => std::ptr::eq(*service, decl),
-                    _ => false,
-                }
-            }
+            ExprKind::Str(lit) => match (self.running_identity(sc), lit.plain()) {
+                (Some(running), Some(text)) => running == text,
+                _ => false,
+            },
             _ => false,
         }
     }

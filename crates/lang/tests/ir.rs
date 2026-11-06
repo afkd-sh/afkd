@@ -344,7 +344,7 @@ groom :: service(kanban) {
     label := env.get("AFKD_LABEL") ?? "ラベル"
     other := env.get("AFKD_OTHER") ?? "d"
     empty := env.get("AFKD_EMPTY") ?? "d"
-    afkd.stop(develop.1)
+    afkd.stop(develop.1.name)
     $ echo #{label} #{other}
   }
 }
@@ -429,10 +429,13 @@ groom :: service(kanban) {
             },
             args: vec![Arg {
                 name: None,
-                value: Expr::Def(DefRef {
-                    kind: DefKind::Service,
-                    identity: "develop.1".into(),
-                }),
+                value: Expr::Field {
+                    base: Box::new(Expr::Def(DefRef {
+                        kind: DefKind::Service,
+                        identity: "develop.1".into(),
+                    })),
+                    name: "name".into(),
+                },
             }],
         })
     );

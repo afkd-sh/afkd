@@ -1,0 +1,9 @@
+import "afkd"; import "service:manual"
+
+light :: queue { capacity 1 }
+
+develop :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo 弁当
+  }
+}

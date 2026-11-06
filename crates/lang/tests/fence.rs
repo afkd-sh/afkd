@@ -151,7 +151,7 @@ fn a_trigger_s_format_errors_read_as_afkd_validate_s() {
 fn a_hint_naming_a_frame_line_loses_it() {
     // `cleanup` is a service the frame defines; the reader never sees its line, so the
     // did-you-mean names the candidate without one.
-    let source = "afkd.run(cleanup)\n// the same service — by a typo ✗\nagain := cleanpu\n";
+    let source = "afkd.run(\"cleanup\")\n// the same service — by a typo ✗\nagain := cleanpu\n";
     let found = block(Shape::Steps, source);
     let text = rendered(&found);
     assert!(text.contains("did you mean \"cleanup\"?"), "{text}");
@@ -752,11 +752,35 @@ fn a_queue_block_frames_its_lane_once() {
     let steps = "with queue(gpu) {\n  $ ./render.sh --scene \"夜景 ✓\" queue(nothing)\n}\n\
                  with queue(ops.heavy) {\n  $ ./build.sh\n}\n";
     assert_eq!(frame_definitions(steps), "gpu :: queue\n");
-    let resized = format!("{steps}_ = afkd.set_capacity(gpu, 2)\nwith queue(gpu) {{\n}}\n");
+    let resized = format!("{steps}_ = afkd.set_capacity(\"gpu\", 2)\nwith queue(gpu) {{\n}}\n");
     assert_eq!(frame_definitions(&resized), "gpu :: queue\n");
     assert_eq!(
-        frame_definitions("n := afkd.get_capacity(gpu) ?? 0\n"),
+        frame_definitions("n := afkd.get_capacity(\"gpu\") ?? 0\n"),
         "gpu :: queue\n"
+    );
+}
+
+#[test]
+fn a_daemon_calls_literal_name_frames_its_service_or_lane() {
+    // A partial fence's frame is a daemon config, which checks a literal service or lane
+    // name against its own, so the frame defines the one a literal names, a copy's base
+    // included, once. A computed name, a qualified one and a `$` line's text frame nothing,
+    // and the fence checks clean.
+    let steps = "_ = afkd.stop(\"develop\", timeout=2h)\n_ = afkd.start(\"develop.1\")\n\
+                 for i in 0..<2 {\n  _ = afkd.run(\"develop.#{i}\")\n}\n\
+                 _ = afkd.set_capacity(\"heavy\", 1)\n_ = afkd.reset_capacity(\"heavy\")\n\
+                 who := \"夜間\"\n_ = afkd.restart(who)\n\
+                 $ echo afkd.run(\"ghost\") → 本番\n";
+    assert_eq!(
+        frame_definitions(steps),
+        "develop :: service(manual) {\n  on_run proc(run: afkd.Run) { }\n}\nheavy :: queue\n"
+    );
+    let found = block(Shape::Steps, steps);
+    assert!(errors_of(&found).is_empty(), "{}", rendered(&found));
+    assert_eq!(
+        frame_definitions("_ = afkd.run(\"shared.nightly\")\n"),
+        "",
+        "a qualified name is defined where its package is"
     );
 }
 

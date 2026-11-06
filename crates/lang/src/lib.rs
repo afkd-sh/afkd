@@ -50,6 +50,7 @@ pub use collection::{
 pub use consts::{Entries, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use duration::DurationSpec;
+pub use endpoint::{daemon_endpoint, DEFAULT_PORT};
 pub use env::{bind_run_context, has_context_ref, CONTEXT_KEYS, ENV_SCRATCH_DIR};
 pub use error::ConfigError;
 pub use float::Float;
@@ -134,6 +135,8 @@ pub mod types;
 mod canon;
 #[cfg_attr(not(test), deny(clippy::expect_used))]
 mod duration;
+#[cfg_attr(not(test), deny(clippy::expect_used))]
+mod endpoint;
 #[cfg_attr(not(test), deny(clippy::expect_used))]
 mod env;
 #[cfg_attr(not(test), deny(clippy::expect_used))]

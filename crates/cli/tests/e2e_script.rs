@@ -671,10 +671,15 @@ fn calls_script(calls: &[&str]) -> String {
 
 #[test]
 fn with_no_daemon_reload_and_quit_say_so() {
-    // Neither call fails the script: each returns the error saying no daemon is reachable,
-    // on no service, and the script exits 0 having printed both.
+    // No call fails the script: each returns the error saying no daemon is reachable, on the
+    // service it names or on none, and the script exits 0 having printed them all.
     let place = Place::new();
-    let calls = ["afkd.reload()", "afkd.quit()"];
+    let calls = [
+        "afkd.reload()",
+        "afkd.quit()",
+        "afkd.stop(\"lunchbox.develop\")",
+        "afkd.set_capacity(\"ops.重い\", 2)",
+    ];
     let script = place.write("reload_and_quit.afkd", &calls_script(&calls));
     let out = place.run(&[script.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
@@ -683,58 +688,87 @@ fn with_no_daemon_reload_and_quit_say_so() {
     assert_eq!(lines.len(), calls.len(), "{stdout}");
     for (call, line) in calls.iter().zip(lines) {
         let verb = &call["afkd.".len()..call.find('(').unwrap()];
-        let want = format!("[] afkd.{verb}: no afkd daemon reachable at ");
+        let service = if verb == "stop" {
+            "lunchbox.develop"
+        } else {
+            ""
+        };
+        let want = format!("[{service}] afkd.{verb}: no afkd daemon reachable at ");
         assert!(line.starts_with(&want), "{call}: {line}");
     }
 }
 
 #[test]
-fn a_script_names_no_service_and_no_string() {
-    // A script's daemon calls take a declared service or lane, as a daemon config's do, so
-    // naming the daemon's own by a string is a load error: nothing runs and nothing reaches
-    // the daemon, though one is up with that service and lane.
+fn a_script_stops_a_service_and_sets_a_lane_by_name() {
+    // A script names the daemon's service and lane by a string, and each call goes to the
+    // daemon over its control socket, which judges the name: the daemon's own log records
+    // the stop and its `on_stop` ran, the lane reads the capacity the script set, folded as
+    // `afkd queue` folds it, and its declared one after the reset. A name the daemon has no
+    // service or lane by is the call's error, naming the socket.
     let place = Place::new();
-    let marker = place.home.path().join("main-ran");
+    let daemon = place.daemon();
+    let socket = socket_path(place.home.path());
     let script = place.write(
-        "strings.afkd",
+        "names.afkd",
         &format!(
-            "import \"afkd\"\n\nmain :: proc(args: list[string]) {{\n  $ touch {marker}\n  _ = afkd.set_capacity(\"{LANE}\", 2)\n  _ = afkd.stop(\"{SVC}\")\n}}\n",
-            marker = marker.display()
+            "import \"afkd\"\n\nsay :: proc(err: afkd.Daemon_Error?) {{\n  if err != nil {{\n    $ echo [#{{err.service}}] #{{err.message}}\n  }} else {{\n    $ echo nil\n  }}\n}}\n\nmain :: proc(args: list[string]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\"))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := afkd.get_capacity(args[0]) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
         ),
     );
-    let daemon = place.daemon();
-    let out = place.run(&[script.to_str().unwrap()]);
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
-    for want in [
-        "strings.afkd:5:25: error: expected afkd.Queue, found string",
-        "note: parameter q of afkd.set_capacity takes an afkd.Queue",
-        "strings.afkd:6:17: error: expected afkd.Service, found string",
-        "note: parameter s of afkd.stop takes an afkd.Service",
-    ] {
-        assert!(stderr.contains(want), "no {want:?} in:\n{stderr}");
-    }
-    assert!(!marker.exists(), "main ran");
-    assert_eq!(place.ask(&["queue", LANE]), (true, "1".to_owned()));
+    let out = place.run(&[script.to_str().unwrap(), LANE]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "nil".to_owned(),
+            "nil".to_owned(),
+            format!(
+                "[ウェブ.nope] afkd.stop: no service named ウェブ.nope at {}",
+                socket.display()
+            ),
+            format!(
+                "[] afkd.reset_capacity: no queue named ops.重い at {}",
+                socket.display()
+            ),
+            "capacity 2".to_owned(),
+        ],
+        "{stdout}"
+    );
+    assert_eq!(place.ask(&["queue", LANE]), (true, "2".to_owned()));
     assert!(
-        !place.home.path().join("stopped").exists(),
-        "the service was stopped"
+        place.home.path().join("stopped").is_file(),
+        "the stop ran on_stop"
     );
     let log = place.daemon_log();
-    assert!(!log.contains("control from client #"), "{log}");
+    let stop = format!(": stop {SVC}");
+    assert!(
+        log.lines()
+            .any(|line| line.contains("control from client #") && line.ends_with(&stop)),
+        "the daemon heard the stop:\n{log}"
+    );
+
+    let reset = place.write(
+        "reset.afkd",
+        &calls_script(&[&format!("afkd.reset_capacity(\"{LANE}\")")]),
+    );
+    let out = place.run(&[reset.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "nil\n");
+    assert_eq!(place.ask(&["queue", LANE]), (true, "1".to_owned()));
     signal_child(&daemon, libc::SIGINT);
     assert_eq!(wait_or_kill(daemon, BUDGET).status.code(), Some(0));
 
-    // Beside a service, `main` takes the declared value, but by hand the script skips the
-    // service, so naming it is the error; the daemon loads the same file clean. A place of
-    // its own, since the daemon's load reads every file beside it.
+    // Beside a service, `main` names it by a string, which the daemon loads clean too. By hand
+    // the script skips the service, so naming the declared value is the script's error alone.
+    // A place of its own, since the daemon's load reads every file beside it.
     let place = Place::new();
-    let file = place.write(
-        "poke.afkd",
-        "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = afkd.run(tick)\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n",
-    );
-    let path = file.to_str().unwrap();
-    let out = place.run(&[path]);
+    let poke = |run: &str| {
+        format!(
+            "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {{\n  _ = afkd.run({run})\n}}\n\ntick :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo 日本\n  }}\n}}\n"
+        )
+    };
+    let file = place.write("poke.afkd", &poke("tick"));
+    let out = place.run(&[file.to_str().unwrap()]);
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert!(
@@ -749,7 +783,13 @@ fn a_script_names_no_service_and_no_string() {
         ),
         "{stderr}"
     );
-    let out = place.run(&["validate", path]);
+    assert_eq!(
+        stderr.matches(": error: ").count(),
+        1,
+        "one mistake, one error:\n{stderr}"
+    );
+    let file = place.write("poke.afkd", &poke("\"tick\""));
+    let out = place.run(&["validate", file.to_str().unwrap()]);
     let report = text(&out.stdout) + &text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{report}");
     assert!(!report.contains("warning"), "{report}");

@@ -10,7 +10,7 @@ use crate::default_config_path;
 use crate::host::ControlStream;
 use crate::proto::{Command, Frame};
 use crate::top::{
-    attach, prompt_password, read_loop, resolve_target, write_frame, Attached, Target,
+    attach, prompt_password, read_loop, resolve_target, write_frame, AttachFault, Attached, Target,
 };
 
 /// The TCP endpoint `target` resolves to, or `None` for the local daemon. The config is read
@@ -30,7 +30,7 @@ pub(crate) fn remote(target: Option<String>) -> Option<Target> {
 pub(crate) fn dial(target: &mut Target) -> Result<Attached, String> {
     match attach(target) {
         Ok(attached) => Ok(attached),
-        Err(err) if err.challenged => {
+        Err(err) if err.fault == AttachFault::Challenged => {
             let entered = prompt_password().unwrap_or_default();
             if entered.is_empty() {
                 return Err(format!(

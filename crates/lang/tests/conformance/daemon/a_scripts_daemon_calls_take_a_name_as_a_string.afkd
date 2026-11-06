@@ -1,0 +1,19 @@
+// case: check
+// spec: 3.7, 14.3, 14.4
+// A script names a service or a lane by a string, written, computed or a constant, which
+// no load judges: the daemon the call reaches does when it runs.
+import "afkd"
+
+LANE :: "ops.heavy"
+
+main :: proc(args: list[string]) {
+  _ = afkd.start("selfdev.develop")
+  _ = afkd.stop(args[0])
+  _ = afkd.restart("ウェブ.サービス", wait=true, timeout=5m)
+  _ = afkd.run(args[0], wait=nil)
+  _ = afkd.stop("develop.#{len(args)}")
+  _ = afkd.set_capacity(LANE, 2)
+  _ = afkd.reset_capacity("重い")
+  n := afkd.get_capacity(args[1]) ?? -1
+  _ = afkd.set_capacity("ops.heavy", n)
+}

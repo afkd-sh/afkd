@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -154,6 +154,10 @@ const TICK: Duration = Duration::from_millis(100);
 /// the dashboard is entered.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a TCP dial waits on one address, so a host that silently drops the attempt fails
+/// it in seconds rather than after the kernel's minutes of retries.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The reconnect probe cadence: fixed, retry-forever, since a restart is seconds-scale and
 /// the operator is here to watch this daemon.
 const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
@@ -186,10 +190,23 @@ pub(crate) struct Attached {
 #[derive(Debug)]
 pub(crate) struct AttachError {
     pub(crate) message: String,
-    retryable: bool,
+    pub(crate) retryable: bool,
+    /// What it failed on, for a caller that answers a challenge or words the failure itself.
+    pub(crate) fault: AttachFault,
+}
+
+/// What an [`attach`] failed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AttachFault {
+    /// Nothing answered at the endpoint.
+    Unreachable,
     /// The daemon challenged a password-less `Hello`: fatal like any refusal, but
     /// [`run_top`] answers it by prompting and dialling once more.
-    pub(crate) challenged: bool,
+    Challenged,
+    /// The daemon rejected the handshake, with its own message: a wrong password.
+    Rejected(String),
+    /// Any other fault of the handshake or the snapshot.
+    Other,
 }
 
 impl AttachError {
@@ -209,7 +226,7 @@ impl AttachError {
         Self {
             message,
             retryable: true,
-            challenged: false,
+            fault: AttachFault::Unreachable,
         }
     }
 
@@ -218,7 +235,7 @@ impl AttachError {
         Self {
             message: message.into(),
             retryable: true,
-            challenged: false,
+            fault: AttachFault::Other,
         }
     }
 
@@ -228,7 +245,7 @@ impl AttachError {
         Self {
             message: message.into(),
             retryable: false,
-            challenged: false,
+            fault: AttachFault::Other,
         }
     }
 
@@ -238,7 +255,7 @@ impl AttachError {
         Self {
             message: "the daemon requires a password".to_owned(),
             retryable: false,
-            challenged: true,
+            fault: AttachFault::Challenged,
         }
     }
 }
@@ -251,9 +268,10 @@ fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, Att
         Ok(Handshake::Welcome { proto, daemon, .. }) => proto::check_proto(proto)
             .map(|()| daemon)
             .map_err(|err| AttachError::fatal(err.to_string())),
-        Ok(Handshake::Reject { message, .. }) => Err(AttachError::fatal(format!(
-            "daemon refused connection: {message}"
-        ))),
+        Ok(Handshake::Reject { message, .. }) => Err(AttachError {
+            fault: AttachFault::Rejected(message.clone()),
+            ..AttachError::fatal(format!("daemon refused connection: {message}"))
+        }),
         Ok(Handshake::Challenge { .. }) => Err(AttachError::challenged()),
         Ok(_) => Err(AttachError::fatal(
             "unexpected handshake reply from the daemon",
@@ -298,6 +316,24 @@ fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Seed, AttachErro
     }
 }
 
+/// Connects to the first of `addr`'s resolved addresses that answers within
+/// [`CONNECT_TIMEOUT`], so a host that drops the connection attempt bounds the dial.
+fn connect_tcp(addr: &str) -> io::Result<TcpStream> {
+    let mut last = None;
+    for resolved in addr.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&resolved, CONNECT_TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{addr} resolves to no address"),
+        )
+    }))
+}
+
 /// Connects, handshakes and reads the seed snapshot, the handshake timeout cleared for
 /// streaming. Used at startup, on every reconnect, and by [`crate::control::run_control`].
 pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
@@ -307,7 +343,7 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
             (ControlStream::Uds(stream), None)
         }
         Target::Tcp { addr, password } => {
-            let stream = TcpStream::connect(addr).map_err(|_| AttachError::unreachable(target))?;
+            let stream = connect_tcp(addr).map_err(|_| AttachError::unreachable(target))?;
             // Streaming reads block with no timeout, so without keepalive a half-open peer
             // would never error and the reconnecting banner would never appear.
             let _ = crate::keepalive::arm_tcp_keepalive(&stream);
@@ -427,7 +463,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // reconnect carries it, and dial once more.
     let first = match attach(&target) {
         Ok(attached) => attached,
-        Err(err) if err.challenged => {
+        Err(err) if err.fault == AttachFault::Challenged => {
             let Ok(entered) = prompt_password() else {
                 eprintln!("afkd top: could not read the password");
                 return Ok(Outcome::Failure);
@@ -2448,6 +2484,7 @@ mod tests {
                         capacity: 2,
                         held: 2,
                         waiting: 1,
+                        declared: 3,
                     }],
                 }),
                 &mut model,
@@ -3311,6 +3348,7 @@ mod tests {
             capacity,
             held,
             waiting,
+            declared: capacity,
         };
         let mut model = seed_from_snapshot(
             &services,
@@ -5311,7 +5349,7 @@ mod tests {
         ] {
             let err = classify_handshake(reply).expect_err("not an attach");
             assert_eq!(
-                (err.retryable, err.challenged),
+                (err.retryable, err.fault == AttachFault::Challenged),
                 (retryable, challenged),
                 "{err:?}"
             );

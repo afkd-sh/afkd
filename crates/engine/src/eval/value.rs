@@ -12,6 +12,8 @@ use afkd_lang::consts::{apply_binary, apply_unary, Instance, OpFault, ProcRef};
 use afkd_lang::ir::DefRef;
 use afkd_lang::{Agent, Entries, Float, Value};
 
+use crate::daemoncall::Daemon;
+
 /// A value at run time. `Clone` is the deep copy §5.6 asks for: reading a local
 /// yields its own copy, so nothing is shared between names.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +47,8 @@ pub(crate) enum Val {
     Instance(Box<Instance>),
     /// A conversation with an agent (§9.5): copies name the same one.
     Session(Box<Session>),
+    /// A daemon a daemon call reaches (§14.7): copies name the same one.
+    Daemon(Box<Daemon>),
     /// A reading of the clock (§14.8).
     Time(Box<Time>),
     /// A proc (§8.1), by identity: code, not data.
@@ -271,6 +275,7 @@ impl Val {
             | Self::Def(_)
             | Self::Made(_)
             | Self::Session(_)
+            | Self::Daemon(_)
             | Self::Time(_)
             | Self::Proc(_)
             | Self::Unit
@@ -314,6 +319,7 @@ impl Val {
             Self::Made(_) => "an agent",
             Self::Instance(_) => "an instance",
             Self::Session(_) => "a session",
+            Self::Daemon(_) => "a daemon",
             Self::Time(_) => "a time",
             Self::Proc(_) => "a proc",
             Self::Unit => "nothing",

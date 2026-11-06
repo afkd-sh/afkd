@@ -1,7 +1,8 @@
 // case: fail
 // spec: 14.4
-// afkd.get_capacity reads a declared lane, so a sandbox or a string is the ordinary type
-// error, and a misspelt name gets the nearest afkd member.
+// afkd.get_capacity reads a declared lane by its name, so a sandbox is the ordinary type
+// error, a literal that names no queue of the config is an error, and a misspelt name gets
+// the nearest afkd member.
 import "afkd"; import "service:manual"
 
 jail :: sandbox {
@@ -14,8 +15,8 @@ heavy :: queue {
 
 probe :: service(manual) {
   on_run proc(run: afkd.Run) {
-    a := afkd.get_capacity(jail) ?? 0 // error: expected afkd.Queue, found afkd.Sandbox // note: parameter q of afkd.get_capacity takes an afkd.Queue
-    b := afkd.get_capacity("重い") ?? 0 // error: expected afkd.Queue, found string // note: parameter q of afkd.get_capacity takes an afkd.Queue
+    a := afkd.get_capacity(jail) ?? 0 // error: expected string, found afkd.Sandbox // note: parameter q of afkd.get_capacity takes a string
+    b := afkd.get_capacity("重い") ?? 0 // error: no queue is named "重い" // hint: name a queue of this config, as in "heavy"
     c := afkd.get_capcity(heavy) ?? 0 // error: std namespace afkd has no member "get_capcity" // hint: did you mean "get_capacity"?
     $ echo "容量 #{a} #{b} #{c}"
   }

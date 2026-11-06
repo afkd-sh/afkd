@@ -1,6 +1,7 @@
 //! The interpreter's leaves the std namespaces run (lang-v2 §14.2-§14.4, §14.8): the
 //! `fs` writes, `time.sleep` and the `afkd.*` controls, each as its own trace node
-//! with its `[RUN]`/`[OK]`/`[ERR]` narration, its fault the caller's error `message`.
+//! with its `[RUN]`/`[OK]`/`[ERR]` narration, its fault the caller's error `message`. A
+//! script's `afkd.*` controls leave the process for its daemon through the run's reporter.
 
 use std::time::Duration;
 
@@ -10,9 +11,10 @@ use super::node::{Flow, Node};
 use super::Interpreter;
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, ServiceControl, QUIT_REFUSAL};
+use crate::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use crate::narrate;
 use crate::signal::Signal;
-use crate::trace::NodeKind;
+use crate::trace::{NodeKind, NodeStatus};
 
 /// Whether the service `name` a lifecycle action addresses, as a family base, includes
 /// the service the run executes under.
@@ -239,6 +241,37 @@ impl Interpreter<'_> {
             ctx.report.queue_capacity_requested(queue, capacity);
             Flow::proceed()
         });
+    }
+
+    /// Asks the daemon `target` names for `request` through the run's reporter, as the
+    /// `Lifecycle` node `node`: a script's daemon call, whose process has no supervisor. It
+    /// narrates once, when the daemon has answered: `OK` with the node's label, or `ERR` with
+    /// why the call failed, which fails the node.
+    pub(super) fn daemon_call(
+        &self,
+        node: Node,
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        ctx: &RunContext,
+    ) -> DaemonReply {
+        let label = node.1.clone();
+        let mut reply = Ok(None);
+        self.traced(Some(node), ctx, |ctx| {
+            reply = ctx.report.daemon_call(target, request, &ctx.stop);
+            match &reply {
+                Ok(_) => {
+                    Self::narrate(ctx, "OK", &label);
+                    Flow::proceed()
+                }
+                Err(message) => {
+                    let prefix = format!("{}: ", request.call_name());
+                    let why = message.strip_prefix(&prefix).unwrap_or(message);
+                    Self::narrate(ctx, "ERR", &format!("{label} ({why})"));
+                    Flow::proceed().status(NodeStatus::Failed)
+                }
+            }
+        });
+        reply
     }
 
     /// Sends the lifecycle `action` to another service `name`, every live copy of it, and

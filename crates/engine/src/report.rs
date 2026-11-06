@@ -6,11 +6,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use crate::sync::StopToken;
 
 /// A fire-and-forget observer of a service's lifecycle and per-run boundaries. Every
 /// method must not block or fault: the engine emits these on its hot path and never
-/// inspects a result.
+/// inspects a result. [`read_line`](Reporter::read_line) and
+/// [`daemon_call`](Reporter::daemon_call) are the two a run asks and waits on, each bounded
+/// by its `stop`.
 pub trait Reporter: Send + Sync {
     /// The service's `init` succeeded and its trigger is about to arm; never on an init
     /// fault.
@@ -98,6 +101,29 @@ pub trait Reporter: Send + Sync {
     fn read_line(&self, service: &str, prompt: &str, stop: &StopToken) -> Option<String> {
         let _ = (service, prompt, stop);
         None
+    }
+
+    /// A body's daemon call its process cannot serve, `request` of the daemon `target`
+    /// names: a script's, which has no supervisor and reaches its daemon over the control
+    /// endpoint. It blocks the run until the daemon answers, the call's own wait ends, or
+    /// `stop` flips. A daemon's run serves its calls in process and never comes here.
+    ///
+    /// # Errors
+    ///
+    /// `Err(message)` is the `message` of the call's `afkd.Daemon_Error`, `afkd.<call>: …`.
+    /// With no daemon to reach it is `afkd.<call>: this run reaches no daemon`.
+    fn daemon_call(
+        &self,
+        service: &str,
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        stop: &StopToken,
+    ) -> DaemonReply {
+        let _ = (service, target, stop);
+        Err(format!(
+            "{}: this run reaches no daemon",
+            request.call_name()
+        ))
     }
 
     /// The run crossed the drain edge: an interrupt arrived. Fired once, daemon-wide, at the
@@ -332,6 +358,21 @@ impl ReportHandle {
     #[must_use]
     pub fn read_line(&self, prompt: &str, stop: &StopToken) -> Option<String> {
         self.reporter.read_line(&self.service, prompt, stop)
+    }
+
+    /// Forwards [`Reporter::daemon_call`] for the bound service, and its answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Reporter::daemon_call`] returns.
+    pub fn daemon_call(
+        &self,
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        stop: &StopToken,
+    ) -> DaemonReply {
+        self.reporter
+            .daemon_call(&self.service, target, request, stop)
     }
 
     /// Forwards [`Reporter::service_next_run`] for the bound service.

@@ -796,7 +796,7 @@ fn stopper(home: &Path, key: &str, release: &str) -> String {
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{key}") && !fs.is_file("{sent}") {{
       $ touch '{sent}'
-      r := afkd.stop(develop, wait=true, timeout=1s)
+      r := afkd.stop("develop", wait=true, timeout=1s)
       $ echo #{{r == nil}} > '{release}'
     }}
   }}

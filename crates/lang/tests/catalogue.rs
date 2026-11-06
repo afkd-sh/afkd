@@ -1944,12 +1944,32 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/timeout_without_a_wait",
             "timeout bounds a wait",
-            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(other, wait=false, timeout=1m)\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"other\", wait=false, timeout=1m)\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_daemon_call_takes_a_name_as_a_string",
+            "afkd.stop takes the service's name as a string",
+            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(other, timeout=1m)\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_daemon_call_names_a_declared_service",
+            "no service is named \"othr\"",
+            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make 日本\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"othr\")\n  }\n}\n",
+        ),
+        main_case(
+            "check/self_takes_no_daemon",
+            "self is a service of this daemon, so it takes no daemon",
+            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.restart(self, daemon=afkd.connect(\"orion\"))\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_literal_endpoint_is_a_host_and_port",
+            "\"orion:http\" is not a host[:port]",
+            "import \"afkd\"\n\nmain :: proc() {\n  _ = afkd.reload(daemon=afkd.connect(\"orion:http\"))\n}\n",
         ),
         main_case(
             "check/set_capacity_range",
             "capacity must be 0 to 32",
-            "import \"afkd\"\nheavy :: queue { capacity 1 }\n\ngo :: proc() {\n  _ = afkd.set_capacity(heavy, 33)\n}\n",
+            "import \"afkd\"\nheavy :: queue { capacity 1 }\n\ngo :: proc() {\n  _ = afkd.set_capacity(\"heavy\", 33)\n}\n",
         )
         .bare("the message names the range"),
         main_case(
@@ -2747,7 +2767,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 366;
+const SITES: usize = 370;
 
 #[test]
 fn the_catalogue_covers_every_site() {

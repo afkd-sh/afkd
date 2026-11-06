@@ -329,13 +329,13 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("docs/plugins.md", PLUGINS_MD, 5),
     // One `afkd` fence per section of the tour, the package tree's two files among them;
     // the handle-types, sessions and tracker-plugin fences import the made-up `@acme/kanban`.
-    ("docs/language/overview.md", OVERVIEW_MD, 66),
+    ("docs/language/overview.md", OVERVIEW_MD, 67),
     // The reference's examples, every one a fence that loads: a construct that does not
     // load is shown as a `text` diagnostic instead.
-    ("docs/language/reference.md", REFERENCE_MD, 92),
+    ("docs/language/reference.md", REFERENCE_MD, 93),
     // The guide's examples: each chapter's steps as `decl` and `steps` fences, and the
     // complete config it ends in, two of them package trees of `file` fences.
-    ("docs/language/guide.md", GUIDE_MD, 68),
+    ("docs/language/guide.md", GUIDE_MD, 69),
 ];
 
 /// The manifest of the companion the manuals' `companion` fences configure, the repo's own
@@ -2603,7 +2603,7 @@ watchdog :: service(interval) {
     dest := Target{ heavy: "媒体", path: REPO }
     $ echo #{dest.path}
     afkd.stop(self)
-    afkd.restart(api_server)       // …but this one is declared BELOW: the violation
+    afkd.restart(api_server.name)  // …but this one is declared BELOW: the violation
   }
   on_stop proc() {
     fs.remove_dir("/srv/web/cache", recursive=true, force=true)
@@ -2643,7 +2643,7 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
     assert_eq!(
         found.violations,
         [(51, "api_server".to_owned(), 58)],
-        "exactly one violation, named with both line numbers: `afkd.restart(api_server)` \
+        "exactly one violation, named with both line numbers: `afkd.restart(api_server.name)` \
          at :51 against `api_server ::` at :58. Anything else means the comment on :1-2, the \
          prompt on :30-33, the `$` line on :37, the map key on :9, the struct field on :12 or \
          the named argument on :54 leaked into the scan."
@@ -2718,12 +2718,12 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // qualified name (defined by its own package), and a repeat of a name already framed.
     let partial = "reviewer(`\n  Review the diff — 差分を確認して.\n  Then enter \
                    sandbox(nothing): this is prose.\n  `\n)\n\
-                   // afkd.run(ghost) in a comment frames nothing\n\
+                   // afkd.run(\"ghost\") in a comment frames nothing\n\
                    with sandbox(repo_only) {\n  $ cargo test -- sandbox(nothing)\n}\n\
-                   afkd.set_capacity(heavy, 1)\n\
-                   afkd.run(cleanup_pass)\n\
+                   afkd.set_capacity(\"heavy\", 1)\n\
+                   afkd.run(\"cleanup_pass\")\n\
                    afkd.stop(self)\n\
-                   afkd.run(shared.nightly)\n\
+                   afkd.run(\"shared.nightly\")\n\
                    _ = reviewer(\"again, #{run.id}\") ?? fail(\"no review\")\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
@@ -2752,7 +2752,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     assert_eq!(frame_definitions(bound), "");
 
     // The qualified name is not framed, so this half validates without it.
-    let local = text.replace("afkd.run(shared.nightly)\n", "");
+    let local = text.replace("afkd.run(\"shared.nightly\")\n", "");
     let (ok, output) = validate_files(&[(ENTRY_FILE, &local)]);
     assert!(
         ok,

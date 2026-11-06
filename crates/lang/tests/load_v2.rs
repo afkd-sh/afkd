@@ -463,30 +463,44 @@ fn a_scripts_service_errors_are_the_daemons() {
     assert_eq!(errors(true), daemon);
 }
 
-/// A daemon call takes the declared service in either load, wherever it is written: `main`, a
-/// proc `main` defines, a plain proc and a service's code all load clean in the daemon, and a
-/// string is the same type error both ways. By hand the script skips its services, so code
-/// outside them that names one is an error, while a service's slot and a proc it defines are
-/// not.
+/// A daemon call takes a service's name as a string in either load, wherever it is written:
+/// `main`, a proc `main` defines, a plain proc and a service's code all load clean both ways,
+/// and the declared service written by its name is an error naming the string. By hand the
+/// script skips its services, so code outside them that names one is the script's error alone,
+/// while a service's slot and a proc it defines get the daemon's.
 #[test]
-fn a_mixed_files_daemon_calls_take_declared_values() {
-    let text = "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = afkd.run(tick)\n  poke :: proc() {\n    _ = afkd.restart(tick)\n  }\n  poke()\n}\n\nhalt :: proc() {\n  _ = afkd.stop(other)\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(other)\n    nudge :: proc() {\n      _ = afkd.start(other)\n    }\n    nudge()\n  }\n}\n\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 他\n  }\n}\n";
-    let (_, outcome) = load_entry_as(&[("m.afkd", text)], "m.afkd", false);
-    let (errors, warnings) = headlines(&outcome);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert!(warnings.is_empty(), "{warnings:?}");
-
-    let stringly = text.replace("afkd.run(tick)", "afkd.run(\"tick\")");
+fn a_mixed_files_daemon_calls_take_names_as_strings() {
+    let text = "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = afkd.run(\"tick\")\n  poke :: proc() {\n    _ = afkd.restart(\"tick\")\n  }\n  poke()\n}\n\nhalt :: proc() {\n  _ = afkd.stop(\"other\")\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"other\")\n    nudge :: proc() {\n      _ = afkd.start(\"other\")\n    }\n    nudge()\n  }\n}\n\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 他\n  }\n}\n";
+    let skipped = [
+        "tick is a service and is skipped when the file runs as a script",
+        "other is a service and is skipped when the file runs as a script",
+    ];
     for by_hand in [false, true] {
-        let (_, outcome) = load_entry_as(&[("m.afkd", &stringly)], "m.afkd", by_hand);
-        let (errors, _) = headlines(&outcome);
-        assert!(
-            errors.contains(&"expected afkd.Service, found string".to_owned()),
-            "by hand {by_hand}: {errors:?}"
-        );
+        let (_, outcome) = load_entry_as(&[("m.afkd", text)], "m.afkd", by_hand);
+        let (errors, warnings) = headlines(&outcome);
+        assert!(errors.is_empty(), "by hand {by_hand}: {errors:?}");
+        let expected: &[&str] = if by_hand { &skipped } else { &[] };
+        assert_eq!(warnings, expected, "by hand {by_hand}");
     }
 
-    let (_, outcome) = load_entry_as(&[("m.afkd", text)], "m.afkd", true);
+    let bare = text
+        .replace("(\"tick\")", "(tick)")
+        .replace("(\"other\")", "(other)");
+    let (_, outcome) = load_entry_as(&[("m.afkd", &bare)], "m.afkd", false);
+    let (errors, _) = headlines(&outcome);
+    assert_eq!(
+        errors,
+        [
+            "afkd.run takes the service's name as a string",
+            "afkd.restart takes the service's name as a string",
+            "afkd.stop takes the service's name as a string",
+            "afkd.stop takes the service's name as a string",
+            "afkd.start takes the service's name as a string",
+        ]
+    );
+
+    // Run by hand, a name outside the skipped services is the script's error alone.
+    let (_, outcome) = load_entry_as(&[("m.afkd", &bare)], "m.afkd", true);
     let (errors, warnings) = headlines(&outcome);
     assert_eq!(
         errors,
@@ -494,15 +508,11 @@ fn a_mixed_files_daemon_calls_take_declared_values() {
             "a script cannot name the service tick, which it skips",
             "a script cannot name the service tick, which it skips",
             "a script cannot name the service other, which it skips",
+            "afkd.stop takes the service's name as a string",
+            "afkd.start takes the service's name as a string",
         ]
     );
-    assert_eq!(
-        warnings,
-        [
-            "tick is a service and is skipped when the file runs as a script",
-            "other is a service and is skipped when the file runs as a script",
-        ]
-    );
+    assert_eq!(warnings, skipped);
 }
 
 /// A queue or a `daemon` block in a file run by hand as a script is still an error, and

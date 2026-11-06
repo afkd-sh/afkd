@@ -619,6 +619,8 @@ pub struct LaneState {
     pub held: u32,
     /// How many takers are parked at the door.
     pub waiting: u32,
+    /// The capacity the config declares, which `afkd.reset_capacity` restores.
+    pub declared: u32,
 }
 
 /// One service's seed fields in the attach [`Snapshot`](Meta::Snapshot): everything a card
@@ -1256,16 +1258,18 @@ mod tests {
                             capacity: 1,
                             held: 2,
                             waiting: 1,
+                            declared: 3,
                         },
                         LaneState {
                             name: "paused".into(),
                             capacity: 0,
                             held: 0,
                             waiting: 0,
+                            declared: 2,
                         },
                     ],
                 }),
-                format!(r#"{{"type":"meta","meta":"lanes","lanes":[{{"name":"{lane}","capacity":1,"held":2,"waiting":1}},{{"name":"paused","capacity":0,"held":0,"waiting":0}}]}}"#),
+                format!(r#"{{"type":"meta","meta":"lanes","lanes":[{{"name":"{lane}","capacity":1,"held":2,"waiting":1,"declared":3}},{{"name":"paused","capacity":0,"held":0,"waiting":0,"declared":2}}]}}"#),
             ),
             // A reading no test machine could produce — a saturated CPU on a 7 TiB box moving
             // GiB/s — so each field is pinned to its own key by value.
@@ -1788,6 +1792,7 @@ mod tests {
                 capacity: 1,
                 held: 1,
                 waiting: 1,
+                declared: 2,
             }]),
         });
         let line = to_line(&present);
@@ -1797,7 +1802,7 @@ mod tests {
         );
         assert!(line.contains(r#""poisoned":true"#), "{line}");
         assert!(
-            line.ends_with(r#""quitting_ms":11045,"uptime_ms":43620000,"lanes":[{"name":"重い.heavy","capacity":1,"held":1,"waiting":1}]}"#),
+            line.ends_with(r#""quitting_ms":11045,"uptime_ms":43620000,"lanes":[{"name":"重い.heavy","capacity":1,"held":1,"waiting":1,"declared":2}]}"#),
             "{line}"
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), present);

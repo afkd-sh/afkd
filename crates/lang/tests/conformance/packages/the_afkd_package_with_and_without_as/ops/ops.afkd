@@ -17,11 +17,11 @@ Ran :: struct {
   label: string,
 }
 
-restart_all :: proc(s: rt.Service, q: rt.Queue) {
-  _ = rt.start(s)
-  _ = rt.stop(s, wait=true, timeout=1m)
-  _ = rt.restart(s, wait=true, timeout=1m)
-  _ = rt.run(s, wait=false)
+restart_all :: proc(s: rt.Service, q: string) {
+  _ = rt.start(s.name)
+  _ = rt.stop(s.name, wait=true, timeout=1m)
+  _ = rt.restart(s.name, wait=true, timeout=1m)
+  _ = rt.run(s.name, wait=false)
   match rt.get_capacity(q) {
     Ok(n) => $ echo "容量 #{n}"
     Err(err) => show(err)

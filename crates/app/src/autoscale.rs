@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{ControlSender, ServiceControl};
+use afkd_engine::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
 use afkd_engine::sync::{lock, StopToken};
@@ -916,6 +917,16 @@ impl Reporter for Autoscale {
 
     fn quit_requested(&self, service: &str) -> Result<(), String> {
         self.inner.quit_requested(service)
+    }
+
+    fn daemon_call(
+        &self,
+        service: &str,
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        stop: &StopToken,
+    ) -> DaemonReply {
+        self.inner.daemon_call(service, target, request, stop)
     }
 
     fn reload_requested(&self, service: &str) -> Result<(), String> {

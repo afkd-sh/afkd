@@ -3249,7 +3249,32 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
 - It declares constants, structs, enums, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, with a warning naming it, so a service's own errors are still reported.
 - `afkd.reload()` asks your running daemon to reload its config, and returns an error when none is running.
-- `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does. A script names none of the daemon's services or lanes: it declares no queue and skips its services, so `afkd.stop`, `afkd.set_capacity` and the other calls that take a service or a lane belong in a service's code.
+- `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
+- `afkd.stop("lunchbox.develop")`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
+- Each of these calls takes a daemon last, as `daemon`, to act on another machine's daemon the way
+  `afkd @orion stop` does. With none, the call returns an error naming `top.afkd` and never prompts.
+
+This script stops a service on two machines, then reloads the daemon on this one:
+
+```afkd
+import "afkd"
+import "std:io"
+
+main :: proc(args: list[string]) {
+  for host in args {
+    stopped := afkd.stop("lunchbox.develop", daemon=afkd.connect(host), timeout=30m)
+    if stopped != nil { fail("#{host}: #{stopped.message}") }
+    io.println("stopped on #{host}")
+  }
+  reloaded := afkd.reload()
+  if reloaded != nil { io.eprintln("reload here: #{reloaded.message}") }
+}
+```
+
+```sh
+afkd stop_everywhere.afkd orion build-box.lan:9000
+```
+
 - It can ask you for input through the `io` package, `import "std:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afkd review.afkd` answers it too. A service has no one to ask, so there it is always `nil`.
 
 This script asks for the branch instead of taking it as an argument:

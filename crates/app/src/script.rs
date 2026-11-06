@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::interrupt::SignalSource;
 use afkd_engine::log::{stdio_sink, CapturedOutput, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
@@ -33,12 +34,11 @@ use afkd_system::{
     ChildProcessGroups, LinePrefix, ServiceDef, ServiceRunner, SignalListener, SystemLogClock,
 };
 
-use crate::client;
+use crate::daemoncall;
 use crate::factories::{self, build_worker_router, ProviderRegistry};
 use crate::plugincall::{PluginCallAdapter, ProviderSettings};
-use crate::proto::{Command, Frame, Meta};
 use crate::reloadclient::request_reload;
-use crate::top::{write_frame, Attached, Target};
+use crate::top::Target;
 use crate::{
     bwrap_available, checked_sandbox_registry, resolved_agents, skill_prep_at, socket_path,
     WarningPrinter,
@@ -275,13 +275,8 @@ const STDIN_STOP_POLL: Duration = Duration::from_millis(50);
 /// branches asking at once never interleave their bytes.
 static STDIN: Mutex<()> = Mutex::new(());
 
-/// How long a daemon has to announce the drain a script's `afkd.quit()` asked for: the
-/// request is raised at once, so this bounds only its liveness.
-const QUIT_ANSWER_WAIT: Duration = Duration::from_secs(5);
-
-/// The observer of a script's run: there is no daemon in the process, so its
-/// `afkd.reload()` and `afkd.quit()` ask the local one over its control socket, through
-/// the clients the CLI's own verbs use.
+/// The observer of a script's run: there is no daemon in the process, so its daemon calls
+/// ask the local one over its control socket, through the clients the CLI's own verbs use.
 struct ScriptReporter {
     /// Prints the daemon's warnings a reload brings back.
     print_warning: WarningPrinter,
@@ -307,7 +302,7 @@ impl Reporter for ScriptReporter {
     fn service_crashed(&self, _: &str, _: &str) {}
 
     fn quit_requested(&self, _: &str) -> Result<(), String> {
-        request_quit(&mut Self::target()?)
+        daemoncall::request_quit(&Self::target()?)
     }
 
     fn reload_requested(&self, _: &str) -> Result<(), String> {
@@ -326,6 +321,16 @@ impl Reporter for ScriptReporter {
                 .unwrap_or(&report.line)
                 .to_owned())
         }
+    }
+
+    fn daemon_call(
+        &self,
+        _: &str,
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        stop: &StopToken,
+    ) -> DaemonReply {
+        daemoncall::serve(target, request, stop)
     }
 
     /// Shows `prompt` on stderr and reads one line of stdin, terminal or pipe, on a thread
@@ -381,30 +386,6 @@ fn read_line_from(mut reader: impl Read) -> Option<String> {
         }
     }
     (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned())
-}
-
-/// Dials `target` and asks it to drain and exit as a SIGTERM does, reading back the drain's
-/// `Quitting` broadcast; a daemon already quitting changes nothing, so it is not waited on.
-/// `Err` is why no daemon took it.
-fn request_quit(target: &mut Target) -> Result<(), String> {
-    let Attached {
-        reader,
-        mut write_half,
-        quitting_ms,
-        ..
-    } = client::dial(target)?;
-    write_frame(&mut write_half, &Frame::Command(Command::Quit))
-        .map_err(|err| format!("cannot send the command: {err}"))?;
-    if quitting_ms.is_some() {
-        return Ok(());
-    }
-    let frames = client::listen(reader, "afkd-quit-read");
-    client::await_frame(&frames, QUIT_ANSWER_WAIT, |frame| match frame {
-        Frame::Meta(Meta::Quitting) => Some(Ok(())),
-        Frame::Meta(Meta::Error { message }) => Some(Err(message)),
-        _ => None,
-    })
-    .unwrap_or_else(|| Err(client::silent(&target.label())))
 }
 
 #[cfg(test)]

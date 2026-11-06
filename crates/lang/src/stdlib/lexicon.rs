@@ -169,11 +169,16 @@ fn written(f: &StdFn) -> String {
 fn written_param(p: &StdParam) -> String {
     let mark = if p.named_only { "~" } else { "" };
     let name = p.name;
-    let ParamTy::Is(ty) = p.ty.param() else {
-        return match p.default {
-            Some(value) => format!("{mark}{name} := {value}"),
-            None => format!("{mark}{name}"),
-        };
+    let ty = match p.ty.param() {
+        ParamTy::Is(ty) => ty,
+        // A daemon call's service or lane, which a call names as a string.
+        param @ (ParamTy::ServiceName | ParamTy::LaneName) => param.ty(),
+        _ => {
+            return match p.default {
+                Some(value) => format!("{mark}{name} := {value}"),
+                None => format!("{mark}{name}"),
+            }
+        }
     };
     match p.default {
         None if matches!(p.ty, StdTy::Agent(_)) => format!("{mark}{name}: {ty}[T]"),
@@ -245,7 +250,7 @@ mod tests {
             page.contains(
                 "## `afkd`\n\n`import \"afkd\"` binds `afkd`. Types: `afkd.Run`, \
                  `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, \
-                 `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error`, \
+                 `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error`, \
                  `afkd.Daemon_Error`.\n\n| Signature | Does |\n"
             ),
             "{page}"
@@ -278,7 +283,17 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("afkd"), "start"),
-            "afkd.start(s: afkd.Service, ~wait: bool? = nil, ~timeout := 10m) -> afkd.Daemon_Error?"
+            "afkd.start(s: string, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = \
+             nil) -> afkd.Daemon_Error?"
+        );
+        assert_eq!(
+            written_as(Some("afkd"), "connect"),
+            "afkd.connect(endpoint: string, ~password: string? = nil) -> afkd.Daemon"
+        );
+        assert_eq!(
+            written_as(Some("afkd"), "set_capacity"),
+            "afkd.set_capacity(q: string, capacity: int, ~daemon: afkd.Daemon? = nil) -> \
+             afkd.Daemon_Error?"
         );
         assert_eq!(
             written_as(Some("git"), "is_merged"),

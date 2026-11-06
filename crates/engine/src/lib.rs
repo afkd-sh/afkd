@@ -22,6 +22,7 @@ pub mod clock;
 pub mod command;
 pub mod context;
 pub mod control;
+pub mod daemoncall;
 pub mod duejournal;
 pub mod eval;
 pub mod filesystem;

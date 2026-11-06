@@ -8,7 +8,7 @@ heavy :: queue { capacity 2 }
 nightly :: service(manual) {
   queue heavy
   on_run proc(run: afkd.Run) {
-    _ = afkd.set_capacity(heavy, 1)        // 夜間: one at a time while the build runs
+    _ = afkd.set_capacity("heavy", 1)        // 夜間: one at a time while the build runs
     $ ./build.sh --target "x86_64 ✓"
     widen()
   }

@@ -847,16 +847,17 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
 
 /// A manual service off the lane that reads [`LANE`]'s capacity, sets it from code, reads it,
 /// restores the declared one and reads it again, then writes the three reads, each `-1` where
-/// it came back an `Err`, to `capacity.marker`.
+/// it came back an `Err`, to `capacity.marker`. The set and the restore name the lane in
+/// another case, which finds it as `afkd queue` does.
 const PROBE: &str = r#"import "afkd"; import "service:manual"
 
 probe :: service(manual) {
   on_run proc(run: afkd.Run) {
-    before := afkd.get_capacity(ops.heavy) ?? -1
-    _ = afkd.set_capacity(ops.heavy, 3)
-    during := afkd.get_capacity(ops.heavy) ?? -1
-    _ = afkd.reset_capacity(ops.heavy)
-    after := afkd.get_capacity(ops.heavy) ?? -1
+    before := afkd.get_capacity("ops.heavy") ?? -1
+    _ = afkd.set_capacity("OPS.Heavy", 3)
+    during := afkd.get_capacity("ops.heavy") ?? -1
+    _ = afkd.reset_capacity("Ops.HEAVY")
+    after := afkd.get_capacity("ops.heavy") ?? -1
     $ echo #{before} #{during} #{after} > capacity.marker
   }
 }

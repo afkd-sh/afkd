@@ -4,22 +4,24 @@
 //! package's error, or an `afkd.Process_Result`; and the agent packages' `session`
 //! (§9.5), which only makes a value. `time.now` reads both clocks, and it, the other `time`
 //! calls but `time.sleep`, the json getters, `json.decode` and `json.encode`,
-//! `afkd.get_capacity`, `io.read_line`, which asks the run's reporter, `io.print`,
-//! `io.println` and `io.eprintln`, which write through the command seam, `os.platform`,
-//! `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
+//! `afkd.get_capacity` in a daemon's run, `io.read_line`, which asks the run's reporter,
+//! `io.print`, `io.println` and `io.eprintln`, which write through the command seam,
+//! `os.platform`, `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
 //! `hash.sha256_file`, which reads through the file seam, the `re`, `math`, `csv` and `str`
-//! calls, and the `path` calls, of which `path.home` reads the host seam, open no node. The `git`
-//! calls but `git.worktree` run in [`super::git`], each as a `Cmd` node. An `http` call opens
-//! an `Http` node around the request it sends through the http seam. `fs.list_dir`, `fs.glob`,
-//! `fs.stat`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` run in [`super::fs`],
-//! where the three reads open no node either.
+//! calls, and the `path` calls, of which `path.home` reads the host seam, open no node. A
+//! script's `afkd` call on a service or a lane opens a `Lifecycle` node around the request its
+//! reporter sends to the daemon. The `git` calls but `git.worktree` run in [`super::git`],
+//! each as a `Cmd` node. An `http` call opens an `Http` node around the request it sends
+//! through the http seam. `fs.list_dir`, `fs.glob`, `fs.stat`, `fs.copy`, `fs.move`,
+//! `fs.append_file` and `fs.symlink` run in [`super::fs`], where the three reads open no node
+//! either.
 
 use std::io;
 use std::time::{Duration, Instant};
 
 use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::ir::{self, Arg, DefRef};
-use afkd_lang::{Float, LifecycleAction, ReplyShape, MAX_QUEUE_CAPACITY};
+use afkd_lang::{fold_name, Float, LifecycleAction, Queue, ReplyShape, MAX_QUEUE_CAPACITY};
 
 use super::csv;
 use super::frame::Frame;
@@ -35,6 +37,7 @@ use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
+use crate::daemoncall::{Daemon, DaemonReply, DaemonRequest, DaemonTarget};
 use crate::http::{host_of, with_content_type, HttpRequest, HttpResponse};
 use crate::log::LogStream;
 use crate::sync::lock;
@@ -798,41 +801,84 @@ impl Evaluator<'_, '_> {
             (Some("afkd"), "run") => {
                 self.service_action(frame, LifecycleAction::Trigger, name, args, ctx)
             }
-            (Some("afkd"), "reload") => {
-                self.bind(frame, args, [], ctx)?;
-                let fault = Interpreter::reload(ctx);
-                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
-            }
-            (Some("afkd"), "quit") => {
-                self.bind(frame, args, [], ctx)?;
-                let fault = Interpreter::quit(ctx);
+            (Some("afkd"), call @ ("reload" | "quit")) => {
+                let [daemon] = self.bind(frame, args, ["daemon"], ctx)?;
+                let label = format!("afkd.{call}");
+                let fault = match daemon_arg(frame, daemon)? {
+                    Some(daemon) => {
+                        let request = match call {
+                            "reload" => DaemonRequest::Reload,
+                            _ => DaemonRequest::Quit,
+                        };
+                        daemon
+                            .target(&label)
+                            .and_then(|target| {
+                                let node = (NodeKind::Lifecycle, label, String::new());
+                                self.over_endpoint(node, target, &request, ctx)
+                            })
+                            .err()
+                    }
+                    None if call == "reload" => Interpreter::reload(ctx),
+                    None => Interpreter::quit(ctx),
+                };
                 Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
             }
             (Some("afkd"), "set_capacity") => {
-                let [queue, capacity] = self.bind(frame, args, ["q", "capacity"], ctx)?;
-                let queue = def(frame, queue, DefKind::Queue)?;
+                let [queue, capacity, daemon] =
+                    self.bind(frame, args, ["q", "capacity", "daemon"], ctx)?;
+                let queue = string(frame, queue, "the queue")?;
                 let capacity = match capacity {
                     Some(Val::Int(capacity)) => capacity,
                     other => return Err(frame.fault(expected_opt("capacity", "an int", other))),
                 };
-                Ok(self.set_capacity(&queue, capacity, ctx))
+                let daemon = daemon_arg(frame, daemon)?;
+                Ok(self.set_capacity(&queue, capacity, daemon.as_ref(), ctx))
             }
             (Some("afkd"), "get_capacity") => {
-                let [queue] = self.bind(frame, args, ["q"], ctx)?;
-                let queue = def(frame, queue, DefKind::Queue)?;
-                Ok(self.get_capacity(&queue))
+                let [queue, daemon] = self.bind(frame, args, ["q", "daemon"], ctx)?;
+                let queue = string(frame, queue, "the queue")?;
+                let daemon = daemon_arg(frame, daemon)?;
+                Ok(self.get_capacity(&queue, daemon.as_ref(), ctx))
             }
             (Some("afkd"), "reset_capacity") => {
-                let [queue] = self.bind(frame, args, ["q"], ctx)?;
-                let queue = def(frame, queue, DefKind::Queue)?;
-                let declared = self.seams.queues.iter().find(|q| q.name == queue);
-                Ok(if let Some(declared) = declared {
+                let [queue, daemon] = self.bind(frame, args, ["q", "daemon"], ctx)?;
+                let queue = string(frame, queue, "the queue")?;
+                let daemon = daemon_arg(frame, daemon)?;
+                match endpoint("afkd.reset_capacity", daemon.as_ref(), ctx) {
+                    Ok(None) => {}
+                    Ok(Some(target)) => {
+                        let request = DaemonRequest::ResetCapacity(queue.clone());
+                        let node = lane_node(&queue, "declared capacity".to_owned());
+                        let reply = self.over_endpoint(node, target, &request, ctx);
+                        return Ok(reply
+                            .err()
+                            .map_or(Val::Nil, |error| daemon_error("", error)));
+                    }
+                    Err(error) => return Ok(daemon_error("", error)),
+                }
+                Ok(if let Some(declared) = self.declared_lane(&queue) {
                     let capacity = i64::try_from(declared.capacity).unwrap_or(i64::MAX);
-                    self.set_capacity(&queue, capacity, ctx)
+                    self.set_capacity(&declared.name, capacity, None, ctx)
                 } else {
                     let error = format!("no queue {queue} is declared");
                     daemon_error("", error)
                 })
+            }
+            (Some("afkd"), "connect") => {
+                let [endpoint, password] = self.bind(frame, args, ["endpoint", "password"], ctx)?;
+                let endpoint = string(frame, endpoint, "the endpoint")?;
+                let password = match password {
+                    None | Some(Val::Nil) => None,
+                    Some(Val::Str(password)) => Some(password),
+                    Some(other) => {
+                        return Err(frame.fault(expected(
+                            "the password",
+                            "a string or nil",
+                            &other,
+                        )))
+                    }
+                };
+                Ok(Val::Daemon(Box::new(Daemon::new(endpoint, password))))
             }
             (Some("git"), name) if name != "worktree" => self.git(frame, name, args, ctx),
             (Some(kind @ ("claude" | "codex")), "session") => {
@@ -937,8 +983,11 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `afkd.<verb>(s, ~wait = nil, ~timeout = 10m)` (§14.3): the lifecycle send as a
-    /// `Lifecycle` node, or, on the running service, the action deferred until the code ends.
+    /// `afkd.<verb>(s, ~wait = nil, ~timeout = 10m, ~daemon = nil)` (§14.3): the lifecycle
+    /// send as a `Lifecycle` node, or, on the running service, the action deferred until the
+    /// code ends. `s` is the service's name, or `self`. A call with a `daemon` goes to that
+    /// daemon, and a script, which has no supervisor, goes to its own: the daemon reached
+    /// judges the name.
     fn service_action(
         &self,
         frame: &mut Frame,
@@ -947,8 +996,14 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let [service, wait, timeout] = self.bind(frame, args, ["s", "wait", "timeout"], ctx)?;
-        let name = def(frame, service, DefKind::Service)?;
+        let [service, wait, timeout, daemon] =
+            self.bind(frame, args, ["s", "wait", "timeout", "daemon"], ctx)?;
+        let daemon = daemon_arg(frame, daemon)?;
+        let name = match service {
+            Some(Val::Str(name)) => name,
+            // `self`.
+            service => def(frame, service, DefKind::Service)?,
+        };
         let wait = match wait {
             None | Some(Val::Nil) => None,
             Some(Val::Bool(wait)) => Some(wait),
@@ -963,8 +1018,10 @@ impl Evaluator<'_, '_> {
             }
             Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
         };
-        let label = format!("afkd.{verb} {name}");
-        if targets_self(ctx, &name) {
+        let call = format!("afkd.{verb}");
+        let label = format!("{call} {name}");
+        // Another daemon's service is never the running one.
+        if daemon.is_none() && targets_self(ctx, &name) {
             if wait == Some(true) {
                 return Err(frame.fault(format!("afkd.{verb} cannot wait on the running service")));
             }
@@ -984,6 +1041,24 @@ impl Evaluator<'_, '_> {
                 family,
             });
             return Ok(Val::Nil);
+        }
+        match endpoint(&call, daemon.as_ref(), ctx) {
+            Ok(None) => {}
+            Ok(Some(target)) => {
+                let request = DaemonRequest::Lifecycle {
+                    action,
+                    service: name.clone(),
+                    // Never the running service, so it waits unless told not to.
+                    wait: wait != Some(false),
+                    timeout,
+                };
+                let node = (NodeKind::Lifecycle, label, String::new());
+                let reply = self.over_endpoint(node, target, &request, ctx);
+                return Ok(reply
+                    .err()
+                    .map_or(Val::Nil, |error| daemon_error(&name, error)));
+            }
+            Err(error) => return Ok(daemon_error(&name, error)),
         }
         let id = ctx
             .trace
@@ -1019,24 +1094,51 @@ impl Evaluator<'_, '_> {
     /// `afkd.get_capacity(q)`'s result (§14.4): `Ok` of `queue`'s capacity as it is now, the
     /// declared one or the one last set on its lane; or `Err` of an `afkd.Daemon_Error` when no
     /// lane of that name is declared. Without the daemon's lanes nothing can have changed a
-    /// lane, so the declared capacity is the one it has.
-    fn get_capacity(&self, queue: &str) -> Val {
-        let Some(declared) = self.seams.queues.iter().find(|q| q.name == queue) else {
+    /// lane, so the declared capacity is the one it has. A script, or a call with a
+    /// `daemon`, asks that daemon.
+    fn get_capacity(&self, queue: &str, daemon: Option<&Daemon>, ctx: &RunContext) -> Val {
+        let request = DaemonRequest::GetCapacity(queue.to_owned());
+        let reply = match endpoint(request.call_name(), daemon, ctx) {
+            Ok(None) => None,
+            Ok(Some(target)) => {
+                let node = lane_node(queue, "read".to_owned());
+                let reply = self.over_endpoint(node, target, &request, ctx);
+                Some(reply.and_then(|capacity| {
+                    capacity.ok_or_else(|| {
+                        format!("{}: the daemon read no capacity", request.call_name())
+                    })
+                }))
+            }
+            Err(error) => Some(Err(error)),
+        };
+        if let Some(reply) = reply {
+            return match reply {
+                Ok(capacity) => Val::Ok(Box::new(Val::Int(capacity))),
+                Err(error) => Val::Err(Box::new(daemon_error("", error))),
+            };
+        }
+        let Some(declared) = self.declared_lane(queue) else {
             let error = format!("no queue {queue} is declared");
             return Val::Err(Box::new(daemon_error("", error)));
         };
         let places = self
             .seams
             .lanes
-            .and_then(|lanes| lanes.existing(queue))
+            .and_then(|lanes| lanes.existing(&declared.name))
             .map_or(declared.capacity, |slot| slot.capacity());
         let capacity = i64::try_from(places).unwrap_or(i64::MAX);
         Val::Ok(Box::new(Val::Int(capacity)))
     }
 
     /// Sets `queue`'s capacity to `capacity`, or returns an `afkd.Daemon_Error` outside
-    /// `0..=MAX_QUEUE_CAPACITY` (§14.4).
-    fn set_capacity(&self, queue: &str, capacity: i64, ctx: &RunContext) -> Val {
+    /// `0..=MAX_QUEUE_CAPACITY` (§14.4). A script, or a call with a `daemon`, asks that daemon.
+    fn set_capacity(
+        &self,
+        queue: &str,
+        capacity: i64,
+        daemon: Option<&Daemon>,
+        ctx: &RunContext,
+    ) -> Val {
         let Some(places) = usize::try_from(capacity)
             .ok()
             .filter(|&n| n <= MAX_QUEUE_CAPACITY)
@@ -1044,8 +1146,55 @@ impl Evaluator<'_, '_> {
             let error = format!("capacity must be 0 to {MAX_QUEUE_CAPACITY}, not {capacity}");
             return daemon_error("", error);
         };
+        let request = DaemonRequest::SetCapacity {
+            queue: queue.to_owned(),
+            capacity,
+        };
+        match endpoint(request.call_name(), daemon, ctx) {
+            Ok(None) => {}
+            Ok(Some(target)) => {
+                let node = lane_node(queue, format!("capacity {capacity}"));
+                let reply = self.over_endpoint(node, target, &request, ctx);
+                return reply
+                    .err()
+                    .map_or(Val::Nil, |error| daemon_error("", error));
+            }
+            Err(error) => return daemon_error("", error),
+        }
+        let queue = self
+            .declared_lane(queue)
+            .map_or(queue, |declared| &declared.name);
         self.seams.set_queue_capacity(queue, places, ctx);
         Val::Nil
+    }
+
+    /// Serves `request` on the daemon `target` names through the run's reporter, as the
+    /// `Lifecycle` node `node`, whose label names the endpoint of another daemon: `afkd.stop
+    /// develop at orion:8788`.
+    fn over_endpoint(
+        &self,
+        node: (NodeKind, String, String),
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        ctx: &RunContext,
+    ) -> DaemonReply {
+        let (kind, label, detail) = node;
+        let label = match target {
+            DaemonTarget::Local => label,
+            DaemonTarget::Remote { addr, .. } => format!("{label} at {addr}"),
+        };
+        self.seams
+            .daemon_call((kind, label, detail), target, request, ctx)
+    }
+
+    /// The declared lane `written` names, matched as `afkd queue` matches one, case aside,
+    /// as the load check matched it.
+    fn declared_lane(&self, written: &str) -> Option<&Queue> {
+        let written = fold_name(written);
+        self.seams
+            .queues
+            .iter()
+            .find(|queue| fold_name(&queue.name) == written)
     }
 }
 
@@ -1089,6 +1238,37 @@ fn fs_error(path: String, fault: Option<String>) -> Val {
         None => Val::Nil,
         Some(fault) => Val::Error(Box::new(CallError::new(fault).with("path", path))),
     }
+}
+
+/// A daemon call's `daemon`: the daemon it names, or `None` for the local one.
+fn daemon_arg(frame: &Frame, daemon: Option<Val>) -> Result<Option<Daemon>, Fault> {
+    match daemon {
+        None | Some(Val::Nil) => Ok(None),
+        Some(Val::Daemon(daemon)) => Ok(Some(*daemon)),
+        Some(other) => Err(frame.fault(expected("daemon", "an afkd.Daemon or nil", &other))),
+    }
+}
+
+/// Where the daemon call `call` (`afkd.stop`) made with `daemon` goes: `Ok(None)` in
+/// process, a daemon's own run's call with no `daemon`; else the endpoint of `daemon`, or
+/// with none the local daemon's socket, which a script reaches its daemon by. `Err` is the
+/// call's error message when `daemon`'s endpoint is not a `host[:port]`.
+fn endpoint<'d>(
+    call: &str,
+    daemon: Option<&'d Daemon>,
+    ctx: &RunContext,
+) -> Result<Option<DaemonTarget<'d>>, String> {
+    match daemon {
+        Some(daemon) => daemon.target(call).map(Some),
+        None if ctx.control.is_attached() => Ok(None),
+        None => Ok(Some(DaemonTarget::Local)),
+    }
+}
+
+/// The `Lifecycle` node a lane call opens on `queue`, with `detail`, as
+/// `Interpreter::set_queue_capacity`'s.
+fn lane_node(queue: &str, detail: String) -> (NodeKind, String, String) {
+    (NodeKind::Lifecycle, format!("afkd_queue {queue}"), detail)
 }
 
 /// The `afkd.Daemon_Error` message of how a lifecycle send's wait ended, `None` for the outcomes

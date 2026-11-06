@@ -18,6 +18,7 @@ use std::time::Duration;
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl, QUIT_REFUSAL};
+use afkd_engine::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
@@ -33,6 +34,7 @@ use afkd_system::{
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
 use crate::backfill::{RunBases, RunCorpus};
 use crate::companion::{Companions, Limits};
+use crate::daemoncall;
 use crate::factories::{companion_specs, BuiltinSchema, ProviderRegistry};
 use crate::host::SocketHost;
 use crate::plugincall::ProviderSettings;
@@ -1388,6 +1390,17 @@ impl Reporter for HeadlessReporter {
         // A request, not a signal: a second during the quit changes nothing.
         self.inbox.raise(Interrupt::Request);
         Ok(())
+    }
+
+    /// A service's call made with a `daemon`, sent to that daemon as `afkd @host` sends it.
+    fn daemon_call(
+        &self,
+        _service: &str,
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        stop: &StopToken,
+    ) -> DaemonReply {
+        daemoncall::serve(target, request, stop)
     }
 
     fn reload_requested(&self, _service: &str) -> Result<(), String> {

@@ -11,6 +11,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use afkd_engine::sync::StopToken;
 use afkd_lang::instance_family;
 
 use crate::client;
@@ -85,6 +86,9 @@ impl ControlVerb {
 /// must produce one: nothing within it means the daemon is not answering, a different fault
 /// from slow work. `AFKD_CONTROL_ACCEPT_MS` overrides it for the tests only.
 const ACCEPT_WAIT: Duration = Duration::from_secs(5);
+
+/// The longest a read waits before it looks at the caller's stop again.
+const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// How long the settling edge may take, matching the daemon's own `CONTROL_ACK_WAIT`. Work
 /// that outlives it is reported in flight and exits 0: the daemon took the command.
@@ -162,7 +166,7 @@ impl Report {
 
 /// Which deadline expired, and the settle one's length for the diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Deadline {
+pub(crate) enum Deadline {
     Accept,
     Settle(Duration),
 }
@@ -346,13 +350,14 @@ fn expired(
 }
 
 /// One addressed family member: its snapshot state, whether its command was admitted, and
-/// its report once settled.
+/// its report once settled, with the deadline that settled it when one did.
 #[derive(Debug)]
-struct Member {
+pub(crate) struct Member {
     name: String,
     pre: Pre,
     accepted: bool,
     report: Option<Report>,
+    pub(crate) expired: Option<Deadline>,
 }
 
 impl Member {
@@ -364,17 +369,47 @@ impl Member {
             pre,
             accepted,
             report: None,
+            expired: None,
         }
     }
 }
 
-/// What one invocation resolved to: a report per member, or one about the whole invocation.
+#[cfg(test)]
+impl Member {
+    /// A member whose service was in `state` at attach, for a test of a client that drives
+    /// one.
+    pub(crate) fn in_state(verb: ControlVerb, name: &str, state: &str) -> Self {
+        let pre = Pre {
+            state: state.to_owned(),
+            poisoned: false,
+        };
+        Self::new(verb, name.to_owned(), pre)
+    }
+}
+
+/// What one invocation resolved to: a report per member, or why the whole command ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Verdicts {
-    /// One report per member, in family order.
+pub(crate) enum Verdicts {
+    /// One report per member settled, in family order.
     Members(Vec<Report>),
-    /// A refusal of the whole command: a drain, or a closed connection.
-    Whole(Report),
+    /// The daemon refused the whole command with this message: a drain.
+    Refused(String),
+    /// The daemon closed the connection, so no verdict is coming for anyone.
+    Closed,
+}
+
+impl Verdicts {
+    /// The lines `afkd <verb>` prints for them: one per member, or one for the invocation.
+    fn reports(self, verb: ControlVerb) -> Vec<Report> {
+        match self {
+            Self::Members(reports) => reports,
+            Self::Refused(message) => vec![draining_refusal(verb, &message)],
+            Self::Closed => vec![Report::fail(format!(
+                "afkd {}: the daemon closed the connection",
+                verb.invocation()
+            ))],
+        }
+    }
 }
 
 /// The daemon's refusal text for a verb a drain will not take.
@@ -384,17 +419,22 @@ fn draining_refusal(verb: ControlVerb, message: &str) -> Report {
 
 /// Reads frames to a verdict for every member. `heard` is shared: one frame naming any
 /// unsettled member proves the daemon is answering. The budgets stay per member, since one
-/// may hold a settle budget while its sibling still holds an accept one.
-fn drive_family(
+/// may hold a settle budget while its sibling still holds an accept one. A flipped `stop`
+/// ends the read with the members settled so far.
+pub(crate) fn drive_family(
     verb: ControlVerb,
     members: &mut [Member],
     frames: &mpsc::Receiver<Frame>,
     accept: Duration,
     settle: Duration,
+    stop: &StopToken,
 ) -> Verdicts {
     let started = Instant::now();
     let mut heard = false;
     loop {
+        if stop.is_stopped() {
+            return Verdicts::Members(members.iter().filter_map(|m| m.report.clone()).collect());
+        }
         // Settle every member whose budget is spent, and wait the shortest of the rest.
         let elapsed = started.elapsed();
         let mut shortest: Option<Duration> = None;
@@ -409,37 +449,33 @@ fn drive_family(
                 Deadline::Accept => accept,
                 Deadline::Settle(wait) => wait,
             };
-            match budget.checked_sub(elapsed) {
-                Some(remaining) => {
-                    shortest = Some(shortest.map_or(remaining, |so_far| so_far.min(remaining)));
-                }
-                None => {
-                    member.report = Some(expired(
-                        verb,
-                        &member.pre,
-                        &member.name,
-                        deadline,
-                        member.accepted,
-                    ));
-                }
+            if let Some(remaining) = budget.checked_sub(elapsed) {
+                shortest = Some(shortest.map_or(remaining, |so_far| so_far.min(remaining)));
+            } else {
+                member.report = Some(expired(
+                    verb,
+                    &member.pre,
+                    &member.name,
+                    deadline,
+                    member.accepted,
+                ));
+                member.expired = Some(deadline);
             }
         }
         // No budget left means every member is settled.
         let Some(remaining) = shortest else {
             return Verdicts::Members(members.iter().filter_map(|m| m.report.clone()).collect());
         };
-        match frames.recv_timeout(remaining) {
+        match frames.recv_timeout(remaining.min(STOP_POLL)) {
             // A drain refuses the whole invocation, once.
-            Ok(Frame::Meta(Meta::Error { message })) => {
-                return Verdicts::Whole(draining_refusal(verb, &message))
-            }
+            Ok(Frame::Meta(Meta::Error { message })) => return Verdicts::Refused(message),
             // A family shares one quit stage, so one copy's refusal answers for all.
             Ok(Frame::Meta(Meta::ControlRefused { service, message }))
                 if members
                     .iter()
                     .any(|m| m.report.is_none() && m.name == service) =>
             {
-                return Verdicts::Whole(draining_refusal(verb, &message))
+                return Verdicts::Refused(message)
             }
             Ok(frame) => {
                 for member in members.iter_mut().filter(|m| m.report.is_none()) {
@@ -453,12 +489,7 @@ fn drive_family(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             // The daemon closed the connection, so no verdict is coming for anyone.
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Verdicts::Whole(Report::fail(format!(
-                    "afkd {}: the daemon closed the connection",
-                    verb.invocation()
-                )))
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Verdicts::Closed,
         }
     }
 }
@@ -474,13 +505,18 @@ fn drive(
     settle: Duration,
 ) -> Report {
     let mut members = [Member::new(verb, service.to_owned(), pre.clone())];
-    match drive_family(verb, &mut members, frames, accept, settle) {
-        Verdicts::Members(reports) => reports
-            .into_iter()
-            .next()
-            .expect("one member in, one report out"),
-        Verdicts::Whole(report) => report,
-    }
+    drive_family(
+        verb,
+        &mut members,
+        frames,
+        accept,
+        settle,
+        &StopToken::new(),
+    )
+    .reports(verb)
+    .into_iter()
+    .next()
+    .expect("one member in, one report out")
 }
 
 /// Sends one operator verb to a daemon and reports what it did, one line per addressed copy.
@@ -516,10 +552,12 @@ pub fn run_control(
 /// addressed copy, in family order, or the one refusal, prefixed `afkd <invocation>: `,
 /// when nothing was sent.
 pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Target) -> Vec<Report> {
+    let sent = client::dial(target)
+        .and_then(|attached| send_family(verb, service, attached, &target.label()));
     let Sent {
         mut members,
         frames,
-    } = match send_family(verb, service, target) {
+    } = match sent {
         Ok(sent) => sent,
         Err(message) => {
             return vec![Report::fail(format!(
@@ -528,42 +566,52 @@ pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Targ
             ))]
         }
     };
-    let verdicts = drive_family(
+    // The CLI's own run is never stopped from inside: an interrupt ends the process.
+    drive_family(
         verb,
         &mut members,
         &frames,
-        millis_or(std::env::var(ACCEPT_WAIT_ENV).ok(), ACCEPT_WAIT),
+        accept_wait(),
         millis_or(std::env::var(SETTLE_WAIT_ENV).ok(), SETTLE_WAIT),
-    );
-    match verdicts {
-        Verdicts::Members(reports) => reports,
-        Verdicts::Whole(report) => vec![report],
-    }
+        &StopToken::new(),
+    )
+    .reports(verb)
+}
+
+/// How long the first frame about an addressed service may take: [`ACCEPT_WAIT`], unless
+/// a test overrides it.
+pub(crate) fn accept_wait() -> Duration {
+    millis_or(std::env::var(ACCEPT_WAIT_ENV).ok(), ACCEPT_WAIT)
 }
 
 /// A verb written to every addressed copy: the copies, and the frames that follow.
-struct Sent {
-    members: Vec<Member>,
-    frames: mpsc::Receiver<Frame>,
+pub(crate) struct Sent {
+    pub(crate) members: Vec<Member>,
+    pub(crate) frames: mpsc::Receiver<Frame>,
 }
 
-/// Dials `target` and writes one `verb` frame per addressed copy of `service`, the half of
-/// `afkd <verb>` that sends. The name is checked against the attach snapshot
-/// first: an unknown service gets a plain `NoOp`, which would otherwise read as "already
-/// stopped". A base name fans out client-side, one ordinary frame per live copy. `Err` is
-/// why the command never reached the daemon.
-fn send_family(verb: ControlVerb, service: &str, target: &mut Target) -> Result<Sent, String> {
+/// Writes one `verb` frame per addressed copy of `service` to the daemon `attached` reaches
+/// at `endpoint`, the half of `afkd <verb>` that sends. The name is checked against the
+/// attach snapshot first: an unknown service gets a plain `NoOp`, which would otherwise read
+/// as "already stopped". A base name fans out client-side, one ordinary frame per live copy.
+/// `Err` is why the command never reached the daemon.
+pub(crate) fn send_family(
+    verb: ControlVerb,
+    service: &str,
+    attached: Attached,
+    endpoint: &str,
+) -> Result<Sent, String> {
     let Attached {
         reader,
         mut write_half,
         services,
         ..
-    } = client::dial(target)?;
+    } = attached;
     // A family is anchored on its copy 0, so an empty one means neither the operand nor its
     // copy 0 is live. Under `instances` the operand itself may be absent.
     let family = instance_family(service, services.iter().map(|s| s.name.as_str()));
     if family.is_empty() {
-        return Err(format!("no service named {service} at {}", target.label()));
+        return Err(format!("no service named {service} at {endpoint}"));
     }
     let members: Vec<Member> = family
         .iter()
@@ -1381,7 +1429,14 @@ mod tests {
             let mut m = members(verb, &family);
             let (_tx, rx) = channel(frames);
             assert_eq!(
-                drive_family(verb, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE),
+                drive_family(
+                    verb,
+                    &mut m,
+                    &rx,
+                    FAST_ACCEPT,
+                    FAST_SETTLE,
+                    &StopToken::new()
+                ),
                 Verdicts::Members(want),
                 "{}",
                 verb.word()
@@ -1403,7 +1458,14 @@ mod tests {
         let (_tx, rx) = channel(Vec::new());
         let started = Instant::now();
         assert_eq!(
-            drive_family(ControlVerb::Stop, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE),
+            drive_family(
+                ControlVerb::Stop,
+                &mut m,
+                &rx,
+                FAST_ACCEPT,
+                FAST_SETTLE,
+                &StopToken::new()
+            ),
             Verdicts::Members(vec![
                 Report::ok(format!("{}: draining a run in flight", family[0])),
                 Report::fail(format!("{}: the daemon did not answer", family[1])),
@@ -1463,8 +1525,16 @@ mod tests {
                 drop(tx);
             }
             assert_eq!(
-                drive_family(verb, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE),
-                Verdicts::Whole(want.clone()),
+                drive_family(
+                    verb,
+                    &mut m,
+                    &rx,
+                    FAST_ACCEPT,
+                    FAST_SETTLE,
+                    &StopToken::new()
+                )
+                .reports(verb),
+                std::slice::from_ref(&want),
                 "{}",
                 verb.word()
             );

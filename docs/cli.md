@@ -559,6 +559,10 @@ exits `1` naming the shutdown:
 afkd start: The daemon is shutting down
 ```
 
+It never prompts: a gated daemon and no password is the call's error, naming the
+endpoint and `top.afkd`. See [`afkd`:
+services](language/reference.md#146-afkd-services).
+
 ### `afkd start SERVICE` — re-arm a stopped service
 
 Reports `armed` only once the service's `on_start` has actually **succeeded** —

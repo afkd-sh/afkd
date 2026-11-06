@@ -1,0 +1,33 @@
+// case: fail
+// spec: 14.4
+// afkd.connect names a daemon as the CLI's @host[:port] target does, so an endpoint written
+// as a literal that is not a host[:port] fails the load with why. A computed one is judged
+// by each call made with it. A daemon does not interpolate, and its password is named-only.
+import "afkd"
+
+main :: proc(args: list[string]) {
+  _ = afkd.connect("") // error: "" is not a host[:port] // note: it is empty // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect(" ") // error: " " is not a host[:port] // note: a host name holds only ASCII letters, digits, hyphens and dots // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("orion:") // error: "orion:" is not a host[:port] // note: it has no port after the colon // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect(":8788") // error: ":8788" is not a host[:port] // note: it has no host before the port // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("orion:0") // error: "orion:0" is not a host[:port] // note: the port must be 1 to 65535 // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("orion:65536") // error: "orion:65536" is not a host[:port] // note: the port must be 1 to 65535 // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("orion:http") // error: "orion:http" is not a host[:port] // note: the port must be 1 to 65535 // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("http://orion") // error: "http://orion" is not a host[:port] // note: it is a host and a port, with no scheme before them // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("me@orion") // error: "me@orion" is not a host[:port] // note: a host name holds only ASCII letters, digits, hyphens and dots // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("orion/x") // error: "orion/x" is not a host[:port] // note: a host name holds only ASCII letters, digits, hyphens and dots // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("[::1]") // error: "[::1]" is not a host[:port] // note: an IPv6 address in brackets takes a port after them // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("東京:8788") // error: "東京:8788" is not a host[:port] // note: a host name holds only ASCII letters, digits, hyphens and dots // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("a..b") // error: "a..b" is not a host[:port] // note: a host name's labels are 1 to 63 characters, between single dots // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("-orion") // error: "-orion" is not a host[:port] // note: a host name's labels neither start nor end with a hyphen // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
+  _ = afkd.connect("orion")
+  _ = afkd.connect("build-box.lan:8788")
+  _ = afkd.connect("[2001:db8::1]:9000")
+  _ = afkd.connect("::1")
+  _ = afkd.connect(args[0])
+  _ = afkd.connect("#{args[0]}:9000")
+  d := afkd.connect("orion", password="s3cret")
+  _ = afkd.connect("orion", "s3cret") // error: password is named-only // hint: pass it by name: password="s3cret"
+  _ = afkd.connect(8788) // error: expected string, found int // note: parameter endpoint of afkd.connect takes a string
+  $ echo "#{d}" // error: cannot interpolate an afkd.Daemon
+}
