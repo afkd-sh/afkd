@@ -74,6 +74,11 @@ afkd [@host[:port]] doctor [PATH]         validate, then probe whether a host ca
                                           one, or the one the @target's daemon runs on (the
                                           target answers for the daemon's own config, so a PATH
                                           beside it is refused)
+afkd lint [PATH]                          validate first, then run every style rule over every
+                                          file the config loads (line-length: no line over 100
+                                          characters); exit 1 on a finding or a config that
+                                          does not load; reads local files only, so an @host
+                                          target is refused
 afkd [@host[:port]] status                report whether a daemon is up and what each service is
                                           doing — this state dir's daemon, or the one the
                                           @target names
@@ -124,9 +129,11 @@ ignores on a file's first line, so with the executable bit set the config runs d
 (`./daemon.afkd`).
 
 The daemon tees its own transcript to `~/.local/state/afkd/daemon.log`, rotated on each
-start (ADR-0065). `--log-format json` (ADR-0059) switches both that console stream and
-the file to one JSON object per line; the default is `console`, and the flag is
-run-only (every command word rejects it, `validate` and the control verbs alike).
+start (ADR-0065). `--log-format json` (ADR-0059) switches both that console stream and the
+file to one JSON object per line; the default is `console`. The flag belongs to the run,
+`validate`, `doctor` and `lint`: for those three, `json` writes each config diagnostic as
+one JSON object per line on stderr, in place of the card's rows, and the verdict on stdout
+is unchanged. Every other command word rejects it, the control verbs alike.
 
 The seven **control verbs** (ADR-0079 §2a) send the daemon exactly what the dashboard's
 `s`/`x`/`r`/`t`/`ctrl-r`/`+`/`-` keys send, one command per invocation, with no TUI — for

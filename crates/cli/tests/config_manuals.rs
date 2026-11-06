@@ -692,9 +692,10 @@ const NON_KEY_TOKENS: &[&str] = &[
     "i",
     "k",
     "l",
-    // The CLI surface: the two checking commands, and the `--log-format` default.
+    // The CLI surface: the three checking commands, and the `--log-format` default.
     "validate",
     "doctor",
+    "lint",
     "console",
     // The plugin shape word the companion file is named for (ADR-0082 §1); `conf-pack`, the
     // third, needs no row, since `is_lower_ident` rejects its `-`.
@@ -4279,9 +4280,35 @@ fn afkd_invocations(doc: &str) -> Vec<(usize, String)> {
 /// positional such as `build_docs/260822-165218`.
 fn command_word(invocation: &str) -> Option<&str> {
     let word = invocation.split_whitespace().nth(1)?;
+    is_command_word(word).then_some(word)
+}
+
+/// Whether `word` is spelt as a command word: wholly `[a-z][a-z-]*`.
+fn is_command_word(word: &str) -> bool {
     let mut chars = word.chars();
     let head_ok = matches!(chars.next(), Some(c) if c.is_ascii_lowercase());
-    (head_ok && chars.all(|c| c.is_ascii_lowercase() || c == '-')).then_some(word)
+    head_ok && chars.all(|c| c.is_ascii_lowercase() || c == '-')
+}
+
+/// The command words `llms.txt`'s command list names, read out of its `text` block.
+///
+/// An entry is a line that starts with `afkd ` at column 0; its continuation lines are
+/// indented, so they drop out. A target word (`[@host[:port]]`, `[@host]`) is skipped, and
+/// the word after it is split on `|`, so `start|stop|restart|run` is four commands. A piece
+/// is kept only when it is spelt as a command word, which drops `[PATH]`, `FILE`,
+/// `--install`, `--version` and `--help`.
+fn llms_command_words(block: &str) -> BTreeSet<String> {
+    block
+        .lines()
+        .filter_map(|line| line.strip_prefix("afkd "))
+        .filter_map(|rest| {
+            rest.split_whitespace()
+                .find(|word| !word.starts_with("[@") && !word.starts_with('@'))
+        })
+        .flat_map(|word| word.split('|'))
+        .filter(|piece| is_command_word(piece))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The command words the **binary's own** `--help` lists, read out of its `COMMANDS`
@@ -4501,6 +4528,41 @@ fn every_command_word_the_cli_pages_name_is_a_real_command() {
         real,
         "the CLI pages do not name every command the binary has (missing: {:?})",
         real.difference(&named).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn llms_txt_lists_every_command_the_help_screen_lists() {
+    // An agent with no network works from `llms.txt` alone, so its command list has to
+    // hold every command the binary has, and nothing else. The binary's `--help` is the
+    // oracle, as it is for the CLI pages; the extra-word direction also keeps the scrape
+    // honest, since a scrape that picked up metasyntax would be red here.
+    let dir = dir_with_config(NEUTRAL);
+    let help = run_subcommand_args(dir.path(), &["--help"]);
+    assert_eq!(help.status.code(), Some(0), "`afkd --help` exits 0");
+    let real = help_command_words(&String::from_utf8_lossy(&help.stdout));
+    assert!(
+        real.len() >= 6,
+        "the help screen lists only {} commands — the scrape is not reaching COMMANDS: {real:?}",
+        real.len()
+    );
+
+    let block = fenced_block_containing(LLMS_TXT, "text", "afkd --install FILE")
+        .expect("llms.txt's §2 `text` block holds the command list");
+    let listed = llms_command_words(&block);
+    assert!(
+        listed.len() >= 6,
+        "llms.txt's command list yields only {} commands — the scrape is not reading its \
+         entries: {listed:?}",
+        listed.len()
+    );
+    assert_eq!(
+        listed,
+        real,
+        "llms.txt's command list does not match `afkd --help` (missing from llms.txt: {:?}; \
+         not a command `afkd --help` lists: {:?})",
+        real.difference(&listed).collect::<Vec<_>>(),
+        listed.difference(&real).collect::<Vec<_>>()
     );
 }
 
