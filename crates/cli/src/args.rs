@@ -49,6 +49,14 @@ pub(crate) enum Route {
         /// Whether `--log-format=json` was given.
         json: bool,
     },
+    /// `validate` plus the style rules, over a local file only: lint reads this host's files,
+    /// so a target is refused.
+    Lint {
+        /// The config path; `None` is the default `daemon.afkd`.
+        path: Option<String>,
+        /// Whether `--log-format=json` was given: one JSON object per diagnostic.
+        json: bool,
+    },
     /// A daemon's status: the local snapshot, or the named daemon's.
     Status {
         /// The target with its sigil stripped; `None` is local or the configured default.
@@ -146,6 +154,7 @@ impl Route {
 enum Command {
     Validate,
     Doctor,
+    Lint,
     Status,
     Top,
     UnpackSkills,
@@ -171,6 +180,7 @@ fn command_word(word: &str) -> Option<Command> {
     Some(match word {
         "validate" => Command::Validate,
         "doctor" => Command::Doctor,
+        "lint" => Command::Lint,
         "status" => Command::Status,
         "top" => Command::Top,
         "unpack-skills" => Command::UnpackSkills,
@@ -378,9 +388,12 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.extend(positional.take());
         }
     }
-    // `--log-format` is valid for the implicit run and for `validate` and `doctor`, whose
-    // diagnostics it formats.
-    let diagnostics = matches!(command, Some(Command::Validate | Command::Doctor));
+    // `--log-format` is valid for the implicit run and for `validate`, `doctor` and `lint`,
+    // whose diagnostics it formats.
+    let diagnostics = matches!(
+        command,
+        Some(Command::Validate | Command::Doctor | Command::Lint)
+    );
     if command.is_some() {
         // Refused by the canonical flag name, never the value form the operator typed.
         if let Some(flag) = log_format_seen.filter(|_| !diagnostics) {
@@ -492,6 +505,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             target,
             json,
         }),
+        Some(Command::Lint) => Ok(Route::Lint {
+            path: positional,
+            json,
+        }),
         Some(Command::Status) => Ok(Route::Status { target }),
         Some(Command::Top) => Ok(Route::Top { target }),
         Some(Command::UnpackSkills) => Ok(Route::UnpackSkills),
@@ -542,7 +559,8 @@ fn remote_config_word(command: Option<Command>) -> Option<&'static str> {
 }
 
 /// The `→` line for a target given to a host-local command: the verbs that act on this
-/// machine's plugins and skills trees, and `self-uninstall`.
+/// machine's plugins and skills trees, `lint`, which reads this machine's config files, and
+/// `self-uninstall`.
 fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
     match command {
         Some(Command::Install) => {
@@ -559,6 +577,9 @@ fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
         }
         Some(Command::UnpackSkills) => {
             Some("unpack-skills writes this host's own skills tree: run it on that host instead")
+        }
+        Some(Command::Lint) => {
+            Some("lint reads this host's own files: run it on that host instead")
         }
         Some(Command::SelfUninstall) => {
             Some("self-uninstall removes this host's own afkd: run it on that host instead")
@@ -606,6 +627,7 @@ mod tests {
         for word in [
             "validate",
             "doctor",
+            "lint",
             "status",
             "top",
             "unpack-skills",
@@ -659,6 +681,13 @@ mod tests {
         Route::Doctor {
             path: owned(path),
             target: owned(target),
+            json,
+        }
+    }
+
+    fn lint(path: Option<&str>, json: bool) -> Route {
+        Route::Lint {
+            path: owned(path),
             json,
         }
     }
@@ -786,6 +815,15 @@ mod tests {
                 doctor(Some("other.conf"), None, true),
             ),
             (&["doctor", "@orion"], doctor(None, Some("orion"), false)),
+            // `lint`: an optional local PATH and `--log-format` for its diagnostics, and no
+            // target.
+            (&["lint"], lint(None, false)),
+            (&["lint", "x.afkd"], lint(Some("x.afkd"), false)),
+            (&["lint", "--log-format=json"], lint(None, true)),
+            (
+                &["--log-format", "json", "lint", "x.afkd"],
+                lint(Some("x.afkd"), true),
+            ),
             // The target is position-free (ADR-0079) and its sigil is stripped before the app
             // sees it, over the spellings that break an address parser: a bracketed IPv6 with
             // a port, an IDN host, a non-ASCII name, and a tail that looks like a switch.
@@ -979,6 +1017,7 @@ mod tests {
         const INSTALL: &str =
             "install writes this host's own plugins root: run it on that host instead";
         const STDIN: &str = "stdin is formatted alone: afkd fmt -";
+        const LINT: &str = "lint reads this host's own files: run it on that host instead";
         let rows: Vec<(&[&str], Route)> = vec![
             // Unknown switches — `-i` among them since ADR-0060 removed it — and a surplus
             // value refuse, even beside valid words. Only the first bare value is a command
@@ -1002,6 +1041,7 @@ mod tests {
             // whose positionals are collected differently.
             (&["validate", "--managed"], refused(&["--managed"])),
             (&["top", "--managed"], refused(&["--managed"])),
+            (&["--managed", "lint"], refused(&["--managed"])),
             (&["stop", "--log-format=json", "svc"], refused(&["--log-format"])),
             (&["restart", "--managed", "svc"], refused(&["--managed"])),
             (&["queue", "--log-format=json"], refused(&["--log-format"])),
@@ -1048,6 +1088,8 @@ mod tests {
                 &["self-uninstall", "--yes", "@orion"],
                 hinted(&["@orion"], "self-uninstall removes this host's own afkd: run it on that host instead"),
             ),
+            (&["lint", "@orion"], hinted(&["@orion"], LINT)),
+            (&["@orion", "lint", "x.afkd"], hinted(&["@orion"], LINT)),
             (&["@münchen.example:9000", "install", "linear"], hinted(&["@münchen.example:9000"], INSTALL)),
             (&["@[::1]:8788", "install", "linear"], hinted(&["@[::1]:8788"], INSTALL)),
             (&["@テスト", "install", "linear"], hinted(&["@テスト"], INSTALL)),
@@ -1086,12 +1128,14 @@ mod tests {
             (&["self-uninstall", "daemon.afkd"], refused(&["daemon.afkd"])),
             (&["stop", "a", "b"], refused(&["b"])),
             (&["trace", "a", "b"], refused(&["b"])),
+            (&["lint", "a", "b"], refused(&["b"])),
             (&["queue", "ops.heavy", "3", "extra"], refused(&["extra"])),
             // Each command's own flags are refused beside any other command, or none.
             (&["start", "--abandon", "svc"], refused(&["--abandon"])),
             (&["--abandon"], refused(&["--abandon"])),
             (&["--check"], refused(&["--check"])),
             (&["status", "--check"], refused(&["--check"])),
+            (&["--check", "lint"], refused(&["--check"])),
             (&["--yes"], refused(&["--yes"])),
             (&["fmt", "--config"], refused(&["--config"])),
             (&["uninstall", "x", "--dry-run"], refused(&["--dry-run"])),

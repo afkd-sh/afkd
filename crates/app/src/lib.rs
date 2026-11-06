@@ -71,6 +71,7 @@ pub use install::{
     install_plugin, uninstall_plugin, update_plugins, InstallProgress, InstallReport, PluginUpdate,
     PluginVerbError, UninstallReport, UpdateOutcome, UpdateReport,
 };
+pub use lint::{lint_files, lint_verdict, LintFinding, LintRule, LINT_RULES, MAX_LINE_CHARS};
 pub use paths::{default_config_path, DefaultConfigPathError, Family};
 pub use pluginindex::IndexFault;
 pub use queueclient::run_queue;
@@ -114,6 +115,8 @@ mod configload;
 mod unpack;
 
 mod fmt;
+
+mod lint;
 
 mod paths;
 

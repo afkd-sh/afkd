@@ -8,9 +8,9 @@ use afkd_app::afkd_lang::{
 };
 use afkd_app::{
     BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
-    InstalledFile, PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport,
-    Removal, RunsReport, ServiceDescription, StatusReport, Survey, UninstallReport, UnpackReport,
-    UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
+    InstalledFile, LintFinding, PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome,
+    ReadinessReport, Removal, RunsReport, ServiceDescription, StatusReport, Survey,
+    UninstallReport, UnpackReport, UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
 };
 use termcolor::{
     BufferedStandardStream, Color, ColorChoice, ColorSpec, StandardStream, WriteColor,
@@ -118,6 +118,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "Check a host can run its config, then report (local, or the @host target).",
         ),
         (
+            "lint [PATH]",
+            "Check a config loads, then hold its files to the style rules (local only).",
+        ),
+        (
             "status",
             "Report a daemon's liveness and per-service state (local, or the @host target).",
         ),
@@ -197,7 +201,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "--log-format",
-            "console (default) or json: afkd's own log records, or validate/doctor diagnostics.",
+            "console (default) or json: afkd's own log records, or validate/doctor/lint diagnostics.",
         ),
         (
             "--install FILE",
@@ -975,10 +979,31 @@ pub(crate) fn warning_lines(warnings: &[ConfigWarning], json: bool) -> Vec<Strin
         .collect()
 }
 
-/// Prints `doctor`'s [`warning_lines`] to stderr, a §18.1 one styled by [`write_diagnostic`].
+/// Prints `doctor`'s [`warning_lines`] to stderr, a §18.1 one styled by [`write_diagnostic`]:
+/// `doctor` and `lint` print a loaded config's warnings this way.
 pub(crate) fn doctor_warnings(warnings: &[ConfigWarning], json: bool) {
     let lines = warning_lines(warnings, json);
     let _ = write_warning_lines(&mut stderr_stream(), &lines, json);
+}
+
+/// Prints `lint`'s findings to stderr, each as a §18.1 warning styled by [`write_diagnostic`]
+/// or as its JSON object under `json`, then the verdict over `files` files to stdout.
+pub(crate) fn lint_report(root: &str, findings: &[LintFinding], files: usize, json: bool) {
+    let lines: Vec<&str> = findings
+        .iter()
+        .map(|finding| {
+            if json {
+                finding.json.as_str()
+            } else {
+                finding.rendered.trim_end()
+            }
+        })
+        .collect();
+    let mut err = stderr_buffered();
+    let _ = write_warning_lines(&mut err, &lines, json);
+    let _ = err.flush();
+    let verdict = afkd_app::lint_verdict(root, findings.len(), files);
+    let _ = write_severity_line(&mut stdout_stream(), &verdict);
 }
 
 /// Prints each config warning on its line to stderr, as its `Display` words it, a §18.1

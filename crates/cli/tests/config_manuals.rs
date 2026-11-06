@@ -4917,6 +4917,25 @@ fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
 }
 
 #[test]
+fn the_cli_page_lists_every_lint_rule() {
+    // The `afkd lint` section's rule table is `LINT_RULES`, row for row and in order, so a
+    // documented rule that does not exist and a rule left undocumented are both red.
+    let body = doc_section(CLI_MD, "### `afkd lint [PATH]`");
+    let documented: Vec<&str> = body
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect();
+    let rules: Vec<String> = afkd_app::LINT_RULES
+        .iter()
+        .map(|rule| format!("| `{}` | {} |", rule.name, rule.description))
+        .collect();
+    assert_eq!(
+        documented, rules,
+        "the `afkd lint` section of docs/cli.md does not tabulate exactly the rules lint runs"
+    );
+}
+
+#[test]
 fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // Every code in `docs/cli.md`'s `## Exit codes` table is one a probe of the real binary
     // produced, and every code a probe produced is in the table. Both directions, so

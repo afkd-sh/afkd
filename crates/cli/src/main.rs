@@ -107,6 +107,7 @@ fn run() -> Result<Outcome> {
         }
         Route::Validate { path, target, json } => validate_mode(path, target, json),
         Route::Doctor { path, target, json } => doctor_mode(path, target, json),
+        Route::Lint { path, json } => lint_mode(path, json),
         Route::Status { target } => Ok(status_mode(target)),
         // These verbs' one fallible pre-flight is resolving the socket path; its HOME-unset
         // `DefaultConfigPathError` propagates to `main`'s banner.
@@ -583,6 +584,31 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
         };
     render::report(&readiness);
     Ok(readiness_outcome(&readiness))
+}
+
+/// The `afkd lint` mode: `validate`, then every style rule over each file the config loads
+/// (0 no finding, 1 for an invalid config or any finding). No rule runs on a config that does
+/// not load: it gets `validate`'s card alone.
+fn lint_mode(path: Option<String>, json: bool) -> Result<Outcome> {
+    let path = resolve_config_path(path)?;
+    let display = path.display().to_string();
+    let (report, _providers) = afkd_app::validate_report_installed(&path);
+    if !report.errors.is_empty() {
+        render::validate_report(&display, &report, json);
+        return Ok(Outcome::Failure);
+    }
+    // The load's own warnings lead, as `doctor` prints them, and do not change the exit.
+    render::doctor_warnings(&report.warnings, json);
+    match afkd_app::lint_files(&path, &report.files) {
+        Ok(findings) => {
+            render::lint_report(&display, &findings, report.files.len(), json);
+            Ok(verdict(findings.is_empty()))
+        }
+        Err(message) => {
+            render::fault("afkd lint", message);
+            Ok(Outcome::Failure)
+        }
+    }
 }
 
 /// The script mode, `afkd FILE [ARGS...]`: load the script alone, as `afkd validate` would,

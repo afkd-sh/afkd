@@ -256,6 +256,7 @@ fn usage_refusals_exit_2() {
         (&["run"], "run needs a service"),
         (&["trace"], "trace needs a run"),
         (&["validate", "a.conf", "b.conf"], "b.conf"),
+        (&["lint", "@orion"], "lint reads this host's own files"),
     ] {
         cmd_with_home(&empty_home())
             .args(args)
