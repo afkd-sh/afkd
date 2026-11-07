@@ -658,7 +658,7 @@ impl Evaluator<'_, '_> {
             (Some("io"), "print" | "println" | "eprintln") => self.io_print(frame, name, args, ctx),
             (Some("os"), "platform") => {
                 self.bind(frame, args, [], ctx)?;
-                Ok(Val::Str(std::env::consts::OS.to_owned()))
+                Ok(Val::Str(afkd_lang::os_platform().to_owned()))
             }
             (Some("os"), "hostname") => {
                 self.bind(frame, args, [], ctx)?;

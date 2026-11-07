@@ -2095,6 +2095,7 @@ mod tests {
                 &ResolveOptions {
                     installed: &[],
                     env: &env,
+                    hostname: &|| "build-01".to_owned(),
                 },
             );
             let opts = CheckOptions {
@@ -2175,6 +2176,7 @@ site :: service(manual) {
             &ResolveOptions {
                 installed: &[],
                 env: &env,
+                hostname: &|| "build-01".to_owned(),
             },
         );
         let opts = CheckOptions {

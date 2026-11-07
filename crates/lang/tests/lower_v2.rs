@@ -176,6 +176,16 @@ fn lower_installed(
     installed: &[InstalledPlugin],
     vars: &[(&str, &str)],
 ) -> Result<Config, String> {
+    lower_on(dir, installed, vars, "build-01")
+}
+
+/// [`lower_installed`] on the machine named `hostname`.
+fn lower_on(
+    dir: &Path,
+    installed: &[InstalledPlugin],
+    vars: &[(&str, &str)],
+    hostname: &str,
+) -> Result<Config, String> {
     let load = LoadOptions {
         installed,
         by_hand: false,
@@ -191,6 +201,7 @@ fn lower_installed(
         &ResolveOptions {
             installed,
             env: &env,
+            hostname: &|| hostname.to_owned(),
         },
     );
     let schemas = TestSchemas::new();
@@ -240,6 +251,66 @@ fn declarative(config: &Config) -> Config {
 #[track_caller]
 fn code(slot: Option<&Arc<afkd_lang::ir::Code>>) -> &afkd_lang::ir::Code {
     slot.expect("the slot holds code")
+}
+
+#[test]
+fn a_sandbox_binds_the_dirs_a_proc_computes_at_load() {
+    // lang-v2 §5.2: the proc a constant calls runs at load on the machine that loads the
+    // config, and the sandbox binds what it returned, then the run's scratch dir (§10.1):
+    // on `build-01` its `if` takes the fixed path, elsewhere the dir `REPO_DIR` names, or
+    // one under `HOME`.
+    let src = r##"import "std:env"
+import "std:os"
+
+HOME :: env.get("HOME") ?? "/root"
+
+/// The repo and its cache, where this machine keeps them.
+repo_dirs :: proc() -> list[str] {
+  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  if os.hostname() == "build-01" {
+    root = "/srv/app"
+  }
+  [ root, "#{root}/.cache" ]
+}
+
+DIRS :: repo_dirs()
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write DIRS
+  read_only  "/usr/", "/etc/ssl/"
+}
+"##;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    fs::write(dir.path().join("daemon.afkd"), src).expect("write daemon.afkd");
+    let read_write = |hostname: &str, vars: &[(&str, &str)]| {
+        let config = lower_on(dir.path(), &[], vars, hostname).unwrap_or_else(|e| panic!("{e}"));
+        let [jail] = config.sandboxes.as_slice() else {
+            panic!("one sandbox: {:?}", config.sandboxes);
+        };
+        jail.policy.list("read_write")
+    };
+    let repo = [("REPO_DIR", "/home/dev/日本 ✓/app")];
+    assert_eq!(
+        read_write("build-01", &repo),
+        ["/srv/app", "/srv/app/.cache", "@{run:scratch_dir}"]
+    );
+    assert_eq!(
+        read_write("laptop", &repo),
+        [
+            "/home/dev/日本 ✓/app",
+            "/home/dev/日本 ✓/app/.cache",
+            "@{run:scratch_dir}"
+        ]
+    );
+    assert_eq!(
+        read_write("laptop", &[("HOME", "/home/dev")]),
+        [
+            "/home/dev/src/app",
+            "/home/dev/src/app/.cache",
+            "@{run:scratch_dir}"
+        ]
+    );
 }
 
 #[test]

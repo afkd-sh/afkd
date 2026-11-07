@@ -231,6 +231,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
         &ResolveOptions {
             installed: &installed,
             env: &env,
+            hostname: &|| "build-01".to_owned(),
         },
     );
     let schemas = Kanban::new();

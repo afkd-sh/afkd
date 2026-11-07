@@ -1,0 +1,32 @@
+// case: run
+// spec: 6.7, 5.2
+// `len`, `contains` and `has_key` give a top-level constant at load what they give a run:
+// each line prints the value worked out at load, then the same call made in the run.
+import "afkd"; import "service:manual"
+
+Target :: enum { staging, production }
+
+SITES   :: { blog: 1, "web-ui": 2, "日本": 3 }
+CHARS   :: len("日本 ✓")
+EMPTY   :: len("")
+ITEMS   :: len([ [ 1 ], [ 2, 3 ] ])
+ENTRIES :: len(SITES)
+ZERO    :: contains([ -0.0 ], 0.0)
+STAGED  :: contains([ Target.staging ], .production)
+NESTED  :: contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ])
+HAS     :: has_key(SITES, "日本")
+LACKS   :: has_key(SITES, "web")
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{CHARS} #{len("日本 ✓")}
+    $ echo #{EMPTY} #{len("")}
+    $ echo #{ITEMS} #{len([ [ 1 ], [ 2, 3 ] ])}
+    $ echo #{ENTRIES} #{len(SITES)}
+    $ echo #{ZERO} #{contains([ -0.0 ], 0.0)}
+    $ echo #{STAGED} #{contains([ Target.staging ], .production)}
+    $ echo #{NESTED} #{contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ])}
+    $ echo #{HAS} #{has_key(SITES, "日本")}
+    $ echo #{LACKS} #{has_key(SITES, "web")}
+  }
+}

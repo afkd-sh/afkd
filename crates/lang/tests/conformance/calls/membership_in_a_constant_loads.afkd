@@ -1,0 +1,24 @@
+// case: check
+// spec: 6.7, 5.2
+// A top-level constant calls `len`, `contains` and `has_key` at load, over other
+// constants, and its type is the call's.
+import "afkd"; import "service:manual"
+
+Target :: enum { staging, production }
+
+SITES   :: { blog: 1, "web-ui": 2, "日本": 3 }
+TARGETS :: [ Target.staging ]
+HAS     :: has_key(SITES, "blog")
+NAMED   :: has_key(SITES, "web-ui")
+LISTED  :: contains([ "blog", "日本" ], "日本")
+STAGED  :: contains(TARGETS, .staging)
+WIDTH   :: len("日本 ✓") + len(SITES) + len([ [ 1 ], [ 2, 3 ] ])
+ALL     :: HAS && NAMED && LISTED && STAGED && WIDTH == 9
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    if ALL {
+      $ echo #{WIDTH}
+    }
+  }
+}

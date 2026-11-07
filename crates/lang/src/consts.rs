@@ -32,6 +32,7 @@ use crate::types::Type;
 pub use entries::Entries;
 
 mod entries;
+mod run;
 
 /// A value known at load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +59,9 @@ pub enum Value {
         fields: Entries,
     },
     /// A member of an enum that carries values (§5.2), `.failed("red", 101)`: a member
-    /// that carries none is its name, a [`Str`](Self::Str).
+    /// that carries none is its name, a [`Str`](Self::Str). A result a proc builds at load
+    /// (§5.4) is the member `.ok(value)` or `.err(error)`, which no enum declares with a
+    /// value.
     Member {
         /// The member's name.
         name: String,
@@ -284,6 +287,14 @@ enum Node<'p> {
     Default(&'p str, &'p str, usize),
 }
 
+/// A node on the memo's stack, and the procs the node under it reads it through.
+struct Stacked<'p> {
+    node: Node<'p>,
+    /// The procs running at load the node under it on the stack reads it through, the
+    /// called one first: none when its value reads it directly.
+    via: Vec<run::ProcAt<'p>>,
+}
+
 /// Where a node's evaluation is.
 enum State {
     /// Under way: the node is on the memo's stack.
@@ -459,7 +470,7 @@ struct Charge {
 pub(crate) struct Memo<'p> {
     /// Each node forced, so one being forced already, a cycle, is found in one lookup.
     states: HashMap<Node<'p>, State>,
-    stack: Vec<Node<'p>>,
+    stack: Vec<Stacked<'p>>,
     /// Nodes on a cycle: they end with no value, whatever they computed.
     poisoned: HashSet<Node<'p>>,
     /// Each node forced, by the shape of its value, where that is not [`Shape::Other`]:
@@ -469,6 +480,15 @@ pub(crate) struct Memo<'p> {
     charge: Charge,
     /// What every read of the load has copied (§4.1).
     reads: ReadBudget,
+    /// The steps the procs the load's constants call have run in all (§5.2).
+    steps: usize,
+    /// How deep the procs running at load nest their calls, statements and expressions.
+    nesting: usize,
+    /// The procs running at load, innermost last.
+    calls: Vec<run::ProcAt<'p>>,
+    /// What the scan of each top-level proc a constant calls, or a proc it calls, found,
+    /// by the proc's file and where its name starts.
+    procs: HashMap<(FileId, usize), run::Scanned<'p>>,
 }
 
 impl<'p> Memo<'p> {
@@ -498,17 +518,27 @@ impl<'p> Memo<'p> {
     }
 }
 
-/// Where an expression is evaluated: its file, and whether it is a local constant's
-/// value.
+/// Where an expression is evaluated: its file, whether it is a local constant's value,
+/// and whether it may call.
 #[derive(Clone, Copy)]
 struct Cx {
     file: FileId,
     /// A local constant's (§4.4), whose unknown names the code walk reports.
     local: bool,
+    /// A top-level constant's own value, which may call a proc, `len`, `contains` and
+    /// `has_key` (§5.2).
+    calls: bool,
 }
 
+/// What a top-level constant's value holds, where it is refused something.
 const CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), operators, \
-     interpolation, lists, maps and struct literals";
+     interpolation, lists, maps and struct literals, and calls of procs and of len, contains \
+     and has_key";
+
+/// What every other load-time value holds, which calls nothing but `env.get(…)`: a local
+/// constant's, a field default's and a constant agent's argument.
+const LOCAL_CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), \
+     operators, interpolation, lists, maps and struct literals";
 
 /// What an `if`, `match` or `with` value is called where a constant is refused it: code,
 /// which runs only in a proc or slot.
@@ -592,20 +622,27 @@ impl<'p> Resolver<'p, '_> {
         match self.memo.states.get(&root) {
             Some(State::Done(_)) => return,
             Some(State::Forcing) => {
-                self.cycle(root);
+                self.cycle(root, &[]);
                 return;
             }
             None => {}
         }
-        self.enter(root);
+        self.enter(root, Vec::new());
         let mut frames = vec![(root, self.deps(root), 0)];
         while let Some((node, deps, next)) = frames.last_mut() {
-            if let Some(&dep) = deps.get(*next) {
+            if let Some((dep, via)) = deps.get_mut(*next) {
                 *next += 1;
-                // A dep being forced is a cycle, which evaluating the reader reports.
-                if !self.memo.states.contains_key(&dep) {
-                    self.enter(dep);
-                    frames.push((dep, self.deps(dep), 0));
+                let (dep, via) = (*dep, std::mem::take(via));
+                match self.memo.states.get(&dep) {
+                    None => {
+                        self.enter(dep, via);
+                        frames.push((dep, self.deps(dep), 0));
+                    }
+                    // A dep a proc reads being forced is a cycle, reported here, as the proc
+                    // may read it in a branch that does not run (§5.2). Any other is a cycle
+                    // evaluating the reader reports.
+                    Some(State::Forcing) if !via.is_empty() => self.cycle(dep, &via),
+                    Some(_) => {}
                 }
                 continue;
             }
@@ -654,15 +691,17 @@ impl<'p> Resolver<'p, '_> {
         None
     }
 
-    /// Starts `node`'s evaluation.
-    fn enter(&mut self, node: Node<'p>) {
-        self.memo.stack.push(node);
+    /// Starts `node`'s evaluation, read through the procs `via`.
+    fn enter(&mut self, node: Node<'p>, via: Vec<run::ProcAt<'p>>) {
+        self.memo.stack.push(Stacked { node, via });
         self.memo.states.insert(node, State::Forcing);
     }
 
     /// The nodes `node`'s value reads, in the order evaluating it reads them, looked up
-    /// where it is evaluated without recording a use: evaluating it records them.
-    fn deps(&mut self, node: Node<'p>) -> Vec<Node<'p>> {
+    /// where it is evaluated without recording a use: evaluating it records them. Then, for
+    /// a top-level constant, what the procs it calls read, each with the procs it is read
+    /// through.
+    fn deps(&mut self, node: Node<'p>) -> Vec<(Node<'p>, Vec<run::ProcAt<'p>>)> {
         let (file, expr, scope) = match node {
             Node::Const(pkg, name) => {
                 let top = &self.tables[pkg][name];
@@ -691,7 +730,7 @@ impl<'p> Resolver<'p, '_> {
         let mut found = Vec::new();
         reads(expr, &mut found);
         let outer = std::mem::replace(&mut self.scope, scope);
-        let deps = found
+        let mut deps: Vec<_> = found
             .iter()
             .filter(|read| read.name != "_")
             .filter_map(|read| match self.lookup(file, read.name)? {
@@ -703,7 +742,11 @@ impl<'p> Resolver<'p, '_> {
                 }
                 _ => None,
             })
+            .map(|dep| (dep, Vec::new()))
             .collect();
+        if let Node::Const(..) = node {
+            deps.extend(self.call_deps(file, expr));
+        }
         self.scope = outer;
         deps
     }
@@ -715,9 +758,14 @@ impl<'p> Resolver<'p, '_> {
             Node::Const(pkg, name) => {
                 let top = &self.tables[pkg][name];
                 let (decl, file) = (top.decl, top.file);
-                let cx = Cx { file, local: false };
+                let cx = Cx {
+                    file,
+                    local: false,
+                    calls: false,
+                };
                 match &decl.value {
                     DeclValue::Const(expr) => {
+                        let cx = Cx { calls: true, ..cx };
                         self.at_top(|this| (this.eval(cx, expr), this.expr_shape(cx, expr)))
                     }
                     DeclValue::Instance(instance) => {
@@ -743,7 +791,11 @@ impl<'p> Resolver<'p, '_> {
                 let Some(expr) = &field.default else {
                     return (None, Shape::Other);
                 };
-                let cx = Cx { file, local: false };
+                let cx = Cx {
+                    file,
+                    local: false,
+                    calls: false,
+                };
                 self.at_top(|this| {
                     let value = this.eval(cx, expr);
                     let shape = match &field.ty {
@@ -759,7 +811,11 @@ impl<'p> Resolver<'p, '_> {
                     return (None, Shape::Other);
                 };
                 let (file, scope) = (site.file, site.scope);
-                let cx = Cx { file, local: true };
+                let cx = Cx {
+                    file,
+                    local: true,
+                    calls: false,
+                };
                 let outer = self.scope.replace(scope);
                 let value = self.eval(cx, expr);
                 let shape = self.expr_shape(cx, expr);
@@ -964,17 +1020,20 @@ impl<'p> Resolver<'p, '_> {
         self.memo.states.insert(node, State::Done(value));
     }
 
-    /// Reports `node`, being evaluated already, as a cycle, once at `node`, and ends
-    /// every node on it with no value.
-    fn cycle(&mut self, node: Node<'p>) {
-        let start = self.memo.stack.iter().position(|n| *n == node);
+    /// Reports `node`, being evaluated already and read again through the procs `through`,
+    /// as a cycle, once at `node`, and ends every node on it with no value. The chain names
+    /// each node on it and each proc a read goes through.
+    fn cycle(&mut self, node: Node<'p>, through: &[run::ProcAt<'p>]) {
+        let start = self.memo.stack.iter().position(|s| s.node == node);
         let start = start.expect("a node being forced is on the stack");
-        let chain: Vec<Node<'p>> = self.memo.stack[start..].to_vec();
-        let names: Vec<String> = chain
-            .iter()
-            .chain([&node])
-            .map(|n| self.node_name(*n))
-            .collect();
+        let mut names = vec![self.node_name(node)];
+        for stacked in &self.memo.stack[start + 1..] {
+            names.extend(stacked.via.iter().map(|&proc| self.proc_identity(proc)));
+            names.push(self.node_name(stacked.node));
+        }
+        names.extend(through.iter().map(|&proc| self.proc_identity(proc)));
+        names.push(self.node_name(node));
+        let chain: Vec<Node<'p>> = self.memo.stack[start..].iter().map(|s| s.node).collect();
         self.memo.poisoned.extend(chain);
         let (file, span) = self.node_site(node);
         self.push(
@@ -1117,6 +1176,7 @@ impl<'p> Resolver<'p, '_> {
                     let values = values.into_iter().collect::<Option<Vec<_>>>()?;
                     Some(Value::Member { name, values })
                 }
+                None if cx.calls => self.load_call(cx, span, callee, args),
                 None => self.not_load_time(cx, span, "a call"),
             },
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
@@ -1394,7 +1454,11 @@ impl<'p> Resolver<'p, '_> {
     /// declared with `::` in `file`, a constant (§4.1, §9.1), in a block when `local`; its
     /// names are the code walk's, and its value the checker's.
     pub(crate) fn agent_arg(&mut self, file: FileId, local: bool, expr: &'p Expr) {
-        let cx = Cx { file, local };
+        let cx = Cx {
+            file,
+            local,
+            calls: false,
+        };
         match &expr.kind {
             ExprKind::Call { callee, args } if self.is_env_get(cx, callee) => {
                 for arg in args {
@@ -1464,7 +1528,11 @@ impl<'p> Resolver<'p, '_> {
                 span,
                 format!("a constant must be known at load: {what} is not"),
             )
-            .hint(CONST_HINT),
+            .hint(if cx.calls {
+                CONST_HINT
+            } else {
+                LOCAL_CONST_HINT
+            }),
         );
         None
     }

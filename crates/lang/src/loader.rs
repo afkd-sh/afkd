@@ -30,6 +30,9 @@ pub struct V2Options<'a> {
     pub schemas: &'a dyn Schemas,
     /// The environment `env.get(name)` reads.
     pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// The name of the machine that loads the config, which `os.hostname()` gives a proc a
+    /// constant calls at load (§5.2).
+    pub hostname: &'a dyn Fn() -> String,
     /// The entry file is run by hand (`afkd FILE`): a `main` proc makes it a script even
     /// beside services (§3.7). Every daemon-side load leaves it false.
     pub by_hand: bool,
@@ -80,7 +83,14 @@ impl std::fmt::Debug for V2Options<'_> {
 /// }
 /// "#)?;
 /// let env = |_: &str| None;
-/// let opts = V2Options { installed: &[], schemas: &NoPlugins, env: &env, by_hand: false };
+/// let hostname = || "build-01".to_owned();
+/// let opts = V2Options {
+///     installed: &[],
+///     schemas: &NoPlugins,
+///     env: &env,
+///     hostname: &hostname,
+///     by_hand: false,
+/// };
 /// let outcome = load_v2(&entry, &opts);
 /// assert!(outcome.errors.is_empty());
 /// assert_eq!(outcome.config.map(|c| c.services.len()), Some(1));
@@ -118,6 +128,7 @@ pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
     let resolve = ResolveOptions {
         installed: opts.installed,
         env: opts.env,
+        hostname: opts.hostname,
     };
     let resolved = crate::resolve(&program, &resolve);
     let check = CheckOptions {

@@ -119,15 +119,20 @@ pub struct ResolveOptions<'a> {
     /// The daemon's environment, which `env.get(name)` reads in a constant or a setting
     /// (§14.6).
     pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// The name of the machine that loads the config, which `os.hostname()` gives a proc a
+    /// constant calls at load (§5.2). It is asked only when such a proc reads it.
+    pub hostname: &'a dyn Fn() -> String,
 }
 
 impl<'a> ResolveOptions<'a> {
-    /// Options that read the process environment, a value that is not UTF-8 lossily.
+    /// Options that read the process environment, a value that is not UTF-8 lossily, and
+    /// the machine's name from `hostname`.
     #[must_use]
-    pub fn new(installed: &'a [InstalledPlugin]) -> Self {
+    pub fn new(installed: &'a [InstalledPlugin], hostname: &'a dyn Fn() -> String) -> Self {
         Self {
             installed,
             env: &process_env,
+            hostname,
         }
     }
 }
@@ -1134,6 +1139,15 @@ impl<'p, 'o> Resolver<'p, 'o> {
             .values()
             .position(|top| std::ptr::eq(top.decl, decl))?;
         Some(main_identity(n))
+    }
+
+    /// The file top-level declaration `decl` of `pkg` is declared in, package main's
+    /// `main` procs among them.
+    pub(crate) fn top_file(&self, pkg: &str, decl: &ast::Decl) -> Option<FileId> {
+        let top = self.tables.get(pkg)?.get(decl.name.name.as_str());
+        top.filter(|top| std::ptr::eq(top.decl, decl))
+            .or_else(|| self.mains.values().find(|top| std::ptr::eq(top.decl, decl)))
+            .map(|top| top.file)
     }
 
     /// The local definition `name` names in the current scope, innermost first.

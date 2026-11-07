@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the thirteen sources, so a new one cannot land without its case.
+//! diagnostic sites in the fourteen sources, so a new one cannot land without its case.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -233,6 +233,11 @@ fn cases() -> Vec<Case> {
     let large_text = text_upto(6);
     // `T5` read five times: the load's reads pass 16 MiB of text at `R5`.
     let large_text_reads = (1..=5).fold(text_upto(5), |text, i| text + &format!("R{i} :: T5\n"));
+    // Each proc calls the next, 100 deep: a call at load nests past 256 on the way down.
+    let proc_chain = (0..100).fold("X :: p0()\n".to_owned(), |mut text, i| {
+        let _ = write!(text, "\np{i} :: proc() -> int {{\n  p{}() + 1\n}}\n", i + 1);
+        text
+    }) + "\np100 :: proc() -> int {\n  0\n}\n";
     let big = "\n".repeat(MAX_FILE_BYTES as usize + 1);
     vec![
         // --- Lexer ----------------------------------------------------------------------
@@ -1328,6 +1333,11 @@ fn cases() -> Vec<Case> {
             "STAMP :: sh(\"date\")\n",
         ),
         main_case(
+            "consts/local_not_known_at_load",
+            "a constant must be known at load",
+            "go :: proc() {\n  WIDTH :: len(\"日本 ✓\")\n  $ echo #{WIDTH}\n}\n",
+        ),
+        main_case(
             "consts/index_out_of_range",
             "out of range",
             "PORTS :: [ 8787, 8788, 8789 ]\nAT :: PORTS[5]\n",
@@ -1382,6 +1392,22 @@ fn cases() -> Vec<Case> {
             "constants read more than 16 MiB of text in all",
             &large_text_reads,
         ),
+        main_case(
+            "consts/proc_reaches_at_load",
+            "cannot run at load",
+            "probe :: proc() -> str {\n  r := sh(\"uname -n\")\n  r.stdout\n}\n\nHOST :: probe()\n",
+        ),
+        main_case(
+            "consts/proc_fails_at_load",
+            "failed at load",
+            "import \"std:env\"\n\nrepo_dir :: proc() -> str {\n  env.get(\"REPO_DIR\") ?? fail(\"REPO_DIR is unset: 日本 ✓\")\n}\n\nDIR :: repo_dir()\n",
+        ),
+        main_case(
+            "consts/load_steps",
+            "ran past the load's 1000000 steps",
+            "spin :: proc() -> int {\n  n := 0\n  for _ in 0..<2000000 {\n    n += 1\n  }\n  n\n}\n\nN :: spin()\n",
+        ),
+        main_case("consts/load_nesting", "nests deeper than 256 at load", &proc_chain),
         // --- Types --------------------------------------------------------------------
         main_case(
             "check/mismatch_interpolate",
@@ -2857,7 +2883,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 387;
+const SITES: usize = 391;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -2869,6 +2895,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/resolve.rs"),
         include_str!("../src/naming.rs"),
         include_str!("../src/consts.rs"),
+        include_str!("../src/consts/run.rs"),
         include_str!("../src/check.rs"),
         include_str!("../src/check/members.rs"),
         include_str!("../src/check/reply.rs"),

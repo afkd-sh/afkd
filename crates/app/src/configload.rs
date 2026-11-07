@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use afkd_engine::host::Host as _;
 use afkd_lang::{Config, ConfigError, ConfigWarning, Finding, LoadOutcome};
+use afkd_system::host::SystemHost;
 
 use crate::factories::ProviderRegistry;
 
@@ -125,6 +127,7 @@ fn collect(path: &Path, providers: &ProviderRegistry, by_hand: bool) -> LoadOutc
             installed: &installed,
             schemas: &schemas,
             env: &process_env,
+            hostname: &|| SystemHost.hostname(),
             by_hand,
         },
     )

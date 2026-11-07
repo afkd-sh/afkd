@@ -1,0 +1,6 @@
+/srv/app /srv/app/.cache
+0:/srv/app:small
+1:/srv/app/.cache:large
+port 3080
+4 true true 10 31m30s 0.30000000000000004 4080 0 true
+4 true true 10 31m30s 0.30000000000000004 4080 0 true

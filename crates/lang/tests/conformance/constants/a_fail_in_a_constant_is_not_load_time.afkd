@@ -5,8 +5,8 @@
 // when the variable is set. The code reading them adds nothing.
 import "std:env"
 
-CHANNEL :: env.get("HOME") ?? fail("HOME is unset — 日本 ✓") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-NOTHING :: fail() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+CHANNEL :: env.get("HOME") ?? fail("HOME is unset — 日本 ✓") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+NOTHING :: fail() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
 
 go :: proc() {
   channel := CHANNEL

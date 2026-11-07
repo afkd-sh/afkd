@@ -1,0 +1,38 @@
+// case: fail
+// spec: 5.2
+// A constant that reaches itself through a proc it calls is a constant cycle, and the
+// chain names each proc it runs through, from the call to the read. A read in a branch
+// that does not run on this machine is a cycle all the same.
+import "std:env"
+import "std:os"
+
+repo_dirs :: proc() -> list[str] {
+  root := env.get("REPO_DIR") ?? "/srv/app"
+  [ root, ROOTS[0] ]
+}
+
+ROOTS :: repo_dirs() // error: constant cycle: ROOTS -> repo_dirs -> ROOTS // hint: a constant cannot depend on itself
+
+cache_dir :: proc() -> str {
+  "#{base_dir()}/.cache"
+}
+base_dir :: proc() -> str {
+  CACHE_ROOT
+}
+
+CACHE      :: cache_dir() // error: constant cycle: CACHE -> cache_dir -> base_dir -> CACHE_ROOT -> CACHE // hint: a constant cannot depend on itself
+CACHE_ROOT :: "#{CACHE}/.."
+
+TOP     :: [ PROBED ] // error: constant cycle: TOP -> PROBED -> probe -> TOP // hint: a constant cannot depend on itself
+PROBED  :: probe()
+probe :: proc() -> int {
+  len(TOP)
+}
+
+PORT :: listen_port() // error: constant cycle: PORT -> listen_port -> PORT // hint: a constant cannot depend on itself
+listen_port :: proc() -> int {
+  if os.platform() == "plan9" {
+    return PORT + 1
+  }
+  8080
+}

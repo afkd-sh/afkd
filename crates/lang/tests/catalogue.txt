@@ -1087,6 +1087,11 @@ ROOT :: "#{HOME}/リポ"
 daemon.afkd:1:10: error: a constant must be known at load: a call is not
 STAMP :: sh("date")
          ^^^^^^^^^^
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+== consts/local_not_known_at_load ==
+daemon.afkd:2:12: error: a constant must be known at load: a call is not
+  WIDTH :: len("日本 ✓")
+           ^^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 == consts/index_out_of_range ==
 daemon.afkd:2:7: error: index 5 is out of range for a list of 3 items
@@ -1139,6 +1144,26 @@ daemon.afkd:11:1: error: constants read more than 16 MiB of text in all
 R5 :: T5
 ^^
   hint: the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole
+== consts/proc_reaches_at_load ==
+daemon.afkd:6:9: error: probe() cannot run at load: it reaches sh at daemon.afkd:2
+HOST :: probe()
+        ^^^^^^^
+  hint: a proc called at load computes from its arguments, constants and env.get; run sh in a slot
+== consts/proc_fails_at_load ==
+daemon.afkd:7:8: error: repo_dir() failed at load: REPO_DIR is unset: 日本 ✓
+DIR :: repo_dir()
+       ^^^^^^^^^^
+  hint: a proc called at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+== consts/load_steps ==
+daemon.afkd:9:6: error: spin() ran past the load's 1000000 steps
+N :: spin()
+     ^^^^^^
+  hint: the procs a load's constants call run at most 1000000 steps in all; compute less at load, or call it in a slot
+== consts/load_nesting ==
+daemon.afkd:1:6: error: p0() nests deeper than 256 at load
+X :: p0()
+     ^^^^
+  hint: a proc called at load, with the procs it calls, nests calls, statements and expressions at most 256 deep
 == check/mismatch_interpolate ==
 daemon.afkd:6:9: error: expected str, found int
   greet(n)

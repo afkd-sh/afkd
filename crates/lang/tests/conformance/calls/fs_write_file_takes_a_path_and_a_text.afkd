@@ -3,7 +3,7 @@
 // Two strings in, an `fs.Error?` out, and a run-time call: no constant holds one.
 import "std:fs"
 
-W :: fs.write_file("ノート/計画 ✓.md", "日本\n") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+W :: fs.write_file("ノート/計画 ✓.md", "日本\n") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
 
 save :: proc(p: str) {
   fs.write_file(p, 3) // error: expected str, found int // note: parameter text of fs.write_file takes a str // hint: write "3" // warning: the fs.Error? that fs.write_file returns is never used // hint: check it, as in err := fs.write_file(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.write_file(…)

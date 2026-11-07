@@ -900,6 +900,106 @@ fn a_constant_cycle_of_1000_is_one_error_naming_every_link() {
     assert!(values.lines().all(|line| line.ends_with("= -")), "{values}");
 }
 
+/// A constant `X` calling `p0`, and procs `p0` to `p{n}`, each but the last returning
+/// one more than the next, the last with the statements `leaf` and then 0.
+fn proc_chain(n: usize, leaf: &str) -> String {
+    let links = (0..n).fold("X :: p0()\n".to_owned(), |mut out, i| {
+        let _ = write!(out, "\np{i} :: proc() -> int {{\n  p{}() + 1\n}}\n", i + 1);
+        out
+    });
+    links + &format!("\np{n} :: proc() -> int {{\n{leaf}  0\n}}\n")
+}
+
+#[test]
+fn a_chain_of_procs_called_at_load_nests_at_most_256_deep() {
+    // A call at load nests its calls, statements and expressions at most 256 deep
+    // (§5.2): 300 procs, each calling the next, are one error at the call, and the load
+    // stays inside a spawned thread's stack.
+    let (diagnostics, values) =
+        on_a_2_mib_thread(vec![("daemon.afkd".into(), proc_chain(300, ""))]);
+    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
+    assert_eq!(
+        diagnostics.lines().next(),
+        Some("daemon.afkd:1:6: error: p0() nests deeper than 256 at load"),
+        "{diagnostics}"
+    );
+    assert!(values.lines().any(|line| line == "X [X] = -"), "{values}");
+
+    // What a proc reaches is found on a work stack, so a chain of 10,000 procs is
+    // scanned to the `sh` at its end in constant stack, and the error names every link.
+    let n = 10_000;
+    let leaf = "  r := sh(\"uname -n\")\n  $ echo #{r.stdout}\n";
+    let (diagnostics, _) = on_a_2_mib_thread(vec![("daemon.afkd".into(), proc_chain(n, leaf))]);
+    let through: Vec<String> = (0..=n).map(|i| format!("p{i}")).collect();
+    assert_eq!(
+        diagnostics.lines().next(),
+        Some(
+            format!(
+                "daemon.afkd:1:6: error: p0() cannot run at load: it reaches sh at daemon.afkd:{}, \
+                 through {}",
+                4 * n + 4,
+                through.join(" -> ")
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
+}
+
+/// Constants `C0` to `C{n}`, one per line from line 1, each but the last calling a proc
+/// `p{i}` that returns one more than the next constant, and the last `leaf`; the procs
+/// follow.
+fn constants_through_procs(n: usize, leaf: &str) -> String {
+    let mut text: String = (0..n).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "C{i} :: p{i}()");
+        out
+    });
+    let _ = writeln!(text, "C{n} :: {leaf}");
+    for i in 0..n {
+        let _ = write!(text, "\np{i} :: proc() -> int {{\n  C{} + 1\n}}\n", i + 1);
+    }
+    text
+}
+
+#[test]
+fn a_chain_of_constants_through_procs_loads_in_constant_stack() {
+    // What a called proc reads is evaluated before the constant that calls it, on the
+    // work stack, so 10,000 constants that each call a proc reading the next load inside
+    // a spawned thread's stack.
+    let n = 10_000;
+    let (diagnostics, values) = on_a_2_mib_thread(vec![(
+        "daemon.afkd".into(),
+        constants_through_procs(n, "0"),
+    )]);
+    assert_eq!(diagnostics, "", "{diagnostics}");
+    assert!(
+        values.lines().any(|line| line == format!("C0 [C0] = {n}")),
+        "{values}"
+    );
+
+    // Closed into a cycle, it is one error naming every constant and every proc.
+    let (diagnostics, values) = on_a_2_mib_thread(vec![(
+        "daemon.afkd".into(),
+        constants_through_procs(n, "C0"),
+    )]);
+    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
+    let path: Vec<String> = (0..n)
+        .flat_map(|i| [format!("C{i}"), format!("p{i}")])
+        .chain([format!("C{n}"), "C0".to_owned()])
+        .collect();
+    assert_eq!(
+        diagnostics.lines().next(),
+        Some(
+            format!(
+                "daemon.afkd:1:1: error: constant cycle: {}",
+                path.join(" -> ")
+            )
+            .as_str()
+        )
+    );
+    assert!(values.lines().any(|line| line == "C0 [C0] = -"), "{values}");
+}
+
 /// A chain of constants `C0` to `C{n}` that wrap one another in `form`, one per line
 /// from line 1: each link is the next one wrapped (`[ C1 ]`, `{ k: C1 }`,
 /// `Repo{ next: C1 }`, `{ a: [ C1 ] }[K]`), and the last is `leaf`. The struct and key

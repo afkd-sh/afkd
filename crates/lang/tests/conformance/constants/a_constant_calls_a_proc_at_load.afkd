@@ -1,0 +1,81 @@
+// case: run
+// spec: 5.2, 6.3, 14.12
+// A top-level constant calls a proc, which runs at load on the machine that loads the
+// config, and what it returns is the constant's value. The procs use locals, `if`, `for`,
+// `match`, interpolation, a default, `env.get` and `os.hostname`: a check reads HOME as
+// /home/you, and its machine is afkd-docs. SUMMARY is worked out at load and worked_out() in
+// the run, and the last line prints both, so the two agree.
+import "afkd"; import "service:manual"
+import "std:env"; import "std:os"
+
+Tier :: enum { small, large }
+
+HOME :: env.get("HOME") ?? "/root"
+
+/// The repo and its cache, where this machine keeps them.
+repo_dirs :: proc() -> list[str] {
+  root := env.get("REPO_DIR") ?? "#{HOME}/src/日本 ✓"
+  if os.hostname() == "afkd-docs" {
+    root = "/srv/app"
+  }
+  [ root, "#{root}/.cache" ]
+}
+
+/// Each dir past `cutoff` characters is large.
+size_of :: proc(dir: str, cutoff := 9) -> Tier {
+  if len(dir) > cutoff { .large } else { .small }
+}
+
+/// Each dir with its tier's word, in order.
+labelled :: proc(dirs: list[str]) -> list[str] {
+  out: list[str] = [ ]
+  for i, dir in dirs {
+    word := match size_of(dir) {
+      .small => "small"
+      .large => "large"
+    }
+    out += [ "#{i}:#{dir}:#{word}" ]
+  }
+  out
+}
+
+/// A port read from `text`, or why there is none.
+parse_port :: proc(text: str) -> result[int, str] {
+  if text == "" {
+    return .err("no port")
+  }
+  .ok(len(text) * 1000 + 80)
+}
+
+/// What the operators, `len`, `contains`, `has_key` and a result give.
+worked_out :: proc() -> str {
+  total := 0
+  for n in 1..<5 {
+    total += n
+  }
+  wait := 90s + 30m
+  ratio := 0.1 + 0.2
+  sites := { blog: 1, "web-ui": 2 }
+  known := os.platform() == "linux" || os.platform() == "macos"
+  "#{len("日本 ✓")} #{contains([ -0.0 ], 0.0)} #{has_key(sites, "web-ui")} #{total} #{wait} #{ratio} #{parse_port("8080") ?? 0} #{parse_port("") ?? 0} #{known}"
+}
+
+DIRS    :: repo_dirs()
+LABELS  :: labelled(DIRS)
+PORT    :: parse_port("443")
+SUMMARY :: worked_out()
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{DIRS[0]} #{DIRS[1]}
+    for label in LABELS {
+      $ echo #{label}
+    }
+    match PORT {
+      .ok(n) => $ echo port #{n}
+      .err(why) => $ echo #{why}
+    }
+    $ echo #{SUMMARY}
+    $ echo #{worked_out()}
+  }
+}

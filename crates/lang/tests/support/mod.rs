@@ -1135,7 +1135,16 @@ pub(crate) fn with_env<'a>(
     installed: &'a [InstalledPlugin],
     env: &'a dyn Fn(&str) -> Option<String>,
 ) -> ResolveOptions<'a> {
-    ResolveOptions { installed, env }
+    ResolveOptions {
+        installed,
+        env,
+        hostname: &test_hostname,
+    }
+}
+
+/// The machine's name every test load reads.
+pub(crate) fn test_hostname() -> String {
+    "build-01".to_owned()
 }
 
 /// An environment of exactly `vars`.

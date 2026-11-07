@@ -10,6 +10,7 @@ use std::time::Instant;
 use afkd_lang::ast::{BinaryOp, UnaryOp};
 use afkd_lang::consts::{apply_binary, apply_unary, Instance, OpFault, ProcRef};
 use afkd_lang::ir::DefRef;
+use afkd_lang::parser::{ERR_MEMBER, OK_MEMBER};
 use afkd_lang::{Agent, Entries, Float, Value};
 
 use crate::daemoncall::Daemon;
@@ -238,6 +239,14 @@ impl Val {
                     .map(|(k, v)| (k.clone(), Self::from_value(v)))
                     .collect(),
             ),
+            // A result a proc built at load (§5.4): no enum's `ok` or `err` member carries
+            // a value.
+            Value::Member { name, values } if name == OK_MEMBER && values.len() == 1 => {
+                Self::Ok(Box::new(Self::from_value(&values[0])))
+            }
+            Value::Member { name, values } if name == ERR_MEMBER && values.len() == 1 => {
+                Self::Err(Box::new(Self::from_value(&values[0])))
+            }
             Value::Member { name, values } => Self::Member(Box::new(MemberVal {
                 name: name.clone(),
                 values: values.iter().map(Self::from_value).collect(),

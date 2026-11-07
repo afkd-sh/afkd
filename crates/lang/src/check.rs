@@ -471,6 +471,9 @@ struct Scope<'a> {
     file: FileId,
     frames: Frames<'a, Local<'a>>,
     site: Site,
+    /// Whether the walk is in a top-level constant's own value, which may call a proc,
+    /// `len`, `contains` and `has_key` at load (§5.2).
+    load_calls: bool,
     code: Code<'a>,
     /// How many `parallel` branches the walk is inside.
     branch: usize,
@@ -490,6 +493,7 @@ impl<'a> Scope<'a> {
             file,
             frames: Frames::default(),
             site,
+            load_calls: false,
             code: Code::None,
             branch: 0,
             loops: vec![0],
@@ -1454,6 +1458,7 @@ impl<'a> Checker<'a> {
         let mut ty = match &decl.value {
             DeclValue::Const(value) => {
                 let mut sc = self.site_scope(decl, Site::LoadTime);
+                sc.load_calls = self.resolved.local(sc.file, decl).is_none();
                 self.expr(&mut sc, value, None, VALUE)
             }
             _ => Type::Unknown,
@@ -5431,6 +5436,8 @@ impl<'a> Checker<'a> {
             // `env.get(…)` reads when it is evaluated, which in a constant or a default
             // is at load (§14.6).
             Site::LoadTime | Site::Default if self.is_env_get(sc, callee) => {}
+            // A top-level constant calls these at load, typed as in code.
+            Site::LoadTime if sc.load_calls && self.load_callee(sc, callee) => {}
             // Not known at load, which the evaluator reports; its arguments are not
             // looked at.
             Site::LoadTime => return vec![Type::Unknown],
@@ -5608,6 +5615,29 @@ impl<'a> Checker<'a> {
     fn is_env_get(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
         self.std_callee(sc, callee)
             .is_some_and(|f| f.ns == Some("env") && f.name == "get")
+    }
+
+    /// Whether `callee` runs at load where a top-level constant calls it (§5.2): a
+    /// top-level proc, by its name or through its package, or the prelude's `len`,
+    /// `contains` or `has_key`.
+    fn load_callee(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
+        let (root, members) = flatten(callee);
+        let ExprKind::Name(name) = &root.kind else {
+            return false;
+        };
+        let decl = match (self.lookup(sc.file, name, root.span), members.as_slice()) {
+            (Some(Target::Prelude(p)), []) => return matches!(p, "len" | "contains" | "has_key"),
+            (Some(Target::Decl { decl, .. }), []) => decl,
+            (Some(Target::Package(pkg)), [(member, _)]) => {
+                let names = &self.resolved.packages[pkg].names;
+                match names.get(&member_key(member)) {
+                    Some(declared) => declared.decl,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        };
+        matches!(decl.value, DeclValue::Proc(_)) && self.resolved.local(sc.file, decl).is_none()
     }
 
     /// Reports `callee`, called with `args`, when it is a compiled-in kind's retired

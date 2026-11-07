@@ -1,0 +1,23 @@
+// case: fail
+// spec: 5.2, 4.1
+// What a proc builds at load is held to a constant's bounds, at the call: a list doubled
+// past 100,000 values, and a struct wrapped past 256 levels.
+doubled :: proc() -> list[str] {
+  xs := [ "日本 ✓" ]
+  for _ in 0..<20 {
+    xs = xs + xs
+  }
+  xs
+}
+Link :: struct { next: Link? }
+
+wrapped :: proc() -> Link? {
+  link: Link? = nil
+  for _ in 0..<300 {
+    link = Link{ next: link }
+  }
+  link
+}
+
+WIDE :: doubled() // error: value larger than 100000 values // hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole
+DEEP :: wrapped() // error: nesting deeper than 256 // hint: lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type

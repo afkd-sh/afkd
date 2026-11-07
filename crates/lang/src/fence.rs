@@ -44,6 +44,10 @@ pub const PLACEHOLDER: &str = "REPLACE_ME";
 /// What `env.get("HOME")` reads in a check; every other name is unset, as on a reader's machine.
 pub const DOC_HOME: &str = "/home/you";
 
+/// What `os.hostname()` gives a proc a constant calls at load in a check, so a doc, the
+/// site's checker and a conformance case load the same values on every machine.
+pub const DOC_HOSTNAME: &str = "afkd-docs";
+
 /// The text before a `steps` block in its frame: a service whose `on_run` slot the
 /// block's statements are.
 const STEPS_OPEN: &str = "doc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n";
@@ -406,6 +410,11 @@ fn doc_env(name: &str) -> Option<String> {
     (name == "HOME").then(|| DOC_HOME.to_owned())
 }
 
+/// What a [`check`] gives for the machine's name: [`DOC_HOSTNAME`].
+fn doc_hostname() -> String {
+    DOC_HOSTNAME.to_owned()
+}
+
 /// Checks a package tree as [`check`] does, reading the environment from `env`: each
 /// diagnostic against the file it is about. Hands back the tree's IR beside the
 /// diagnostics when it built: when no error was found. Every IR path is relative to the
@@ -450,7 +459,14 @@ fn run(
             by_hand: false,
         },
     );
-    let resolved = resolve(&program, &ResolveOptions { installed, env });
+    let resolved = resolve(
+        &program,
+        &ResolveOptions {
+            installed,
+            env,
+            hostname: &doc_hostname,
+        },
+    );
     let opts = CheckOptions {
         installed,
         schemas: plugins,

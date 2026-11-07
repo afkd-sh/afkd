@@ -1532,6 +1532,7 @@ mod tests {
         let resolve = afkd_lang::ResolveOptions {
             installed: &[],
             env: &env,
+            hostname: &|| "build-01".to_owned(),
         };
         let resolved = afkd_lang::resolve(&program, &resolve);
         let opts = afkd_lang::CheckOptions {

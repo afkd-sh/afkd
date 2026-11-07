@@ -10,9 +10,12 @@ retry :: proc(cmd: str, tries := 3) -> bool { tries > 0 }
 some_proc :: proc() { }
 develop :: service(manual) { on_run proc(run: afkd.Run) { some_proc() } }
 
-X :: retry(1, 2, 3, 4) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-Y :: [ develop ] // error: a constant must be known at load: service "develop" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+X :: sh("true") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+Y :: [ develop ] // error: a constant must be known at load: service "develop" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
 Z :: some_proc
+// A proc a constant calls takes its arguments as code does, which the checker reports: the
+// call does not run, and the evaluator adds nothing.
+R :: retry(1, 2, 3, 4) // error: expected str, found int // note: parameter cmd of retry is declared here (daemon.afkd:9) // hint: write "1" // error: retry takes 2 positional arguments // hint: remove the extra argument // error: retry takes 2 positional arguments // hint: remove the extra argument
 
 tallies :: proc() {
   x := shared // error: package shared is not a value // hint: name one of its members, as in shared.<name>

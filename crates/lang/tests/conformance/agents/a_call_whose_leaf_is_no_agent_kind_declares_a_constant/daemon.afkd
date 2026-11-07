@@ -3,15 +3,16 @@
 // A call shaped like one that makes an agent, `<leaf>.agent(…)` or `<leaf>.<kind>_agent(…)`,
 // declares an agent only where its leaf can be an agent kind. Where the leaf is a package, a
 // conf pack, a std package that provides no agent kind, a parameter or a local, the call is a
-// call like any other, so the declaration is a constant, and a call is not known at load.
+// call like any other, so the declaration is a constant: a top-level one runs the proc it
+// calls at load, and any other call is not known at load.
 import "afkd"; import "std:fs"; import "service:manual"
 import "team"
 import "@local/notes"
 
-K :: team.new_agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-k :: team.agent() // error: constant "k" is not UPPER_SNAKE // hint: rename it to "K" // error: "k" and "K" differ only in case // note: "K" is declared here (daemon.afkd:11) // hint: names are case-sensitive but must not differ only in case; rename one // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-FILES :: fs.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-NOTES :: notes.fast_agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+K :: team.new_agent()
+k :: team.agent() // error: constant "k" is not UPPER_SNAKE // hint: rename it to "K" // error: "k" and "K" differ only in case // note: "K" is declared here (daemon.afkd:12) // hint: names are case-sensitive but must not differ only in case; rename one
+FILES :: fs.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+NOTES :: notes.fast_agent()
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

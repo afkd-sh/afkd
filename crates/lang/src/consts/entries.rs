@@ -63,6 +63,11 @@ impl Entries {
         self.find(key).ok().map(|at| &self.0[at].1)
     }
 
+    /// The value at `key`, to change.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.find(key).ok().map(|at| &mut self.0[at].1)
+    }
+
     /// Whether `key` has an entry.
     #[must_use]
     pub fn contains_key(&self, key: &str) -> bool {

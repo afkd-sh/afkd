@@ -10,7 +10,9 @@
 //! naming the kind, the key and the setting's line. A positional argument past an agent
 //! call's prompt is hinted by the setting of its type, and one no setting takes by a list of
 //! the settings; an empty list or map by the setting that takes a collection of its kind, or
-//! by a list of the settings when none does.
+//! by a list of the settings when none does. A proc a constant calls runs at load on the
+//! validating host, one that reaches `sh` is one error naming it and where, and a constant
+//! that reaches itself through procs is one cycle error naming them.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -890,4 +892,64 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
         !stderr.contains("timeout=[") && !stderr.contains("at=[") && !stderr.contains("at={"),
         "no hint writes a wrong-typed fix:\n{stderr}"
     );
+}
+
+#[test]
+fn a_constant_runs_a_proc_on_the_loading_host() {
+    // lang-v2 §5.2: a proc a constant calls runs at load, on the machine that loads the
+    // config, so `os.hostname()` in it is the validating host's own name, which a `fail`
+    // at load carries into its one error. A proc that reaches `sh`, through another, does
+    // not run: its one error names `sh`, its file and line, and the procs in between.
+    let host = std::process::Command::new("uname")
+        .arg("-n")
+        .output()
+        .expect("run uname -n");
+    let host = String::from_utf8_lossy(&host.stdout).trim().to_owned();
+    let dir = dir_with_config(
+        "import \"std:os\"\n\n/// Where this machine keeps the repo.\nrepo_dir :: proc() -> str {\n  \
+         fail(\"no repo on #{os.hostname()} — 日本 ✓\")\n}\n\nDIR :: repo_dir()\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let failed = format!("error: repo_dir() failed at load: no repo on {host} — 日本 ✓");
+    assert_eq!(stderr.matches(&failed).count(), 1, "{failed}:\n{stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+
+    let dir = dir_with_config(
+        "probe :: proc() -> str {\n  r := sh(\"uname -n\")\n  r.stdout\n}\n\n\
+         host_name :: proc() -> str {\n  probe()\n}\n\nHOST :: host_name()\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "error: host_name() cannot run at load: it reaches sh at daemon.afkd:2, through \
+             host_name -> probe"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "hint: a proc called at load computes from its arguments, constants and \
+             env.get; run sh in a slot"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+
+    let dir = dir_with_config(
+        "cache_dir :: proc() -> str {\n  \"#{base_dir()}/.cache\"\n}\n\n\
+         base_dir :: proc() -> str {\n  CACHE_ROOT\n}\n\n\
+         CACHE      :: cache_dir()\nCACHE_ROOT :: \"#{CACHE}/..\"\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "daemon.afkd:9:1: error: constant cycle: CACHE -> cache_dir -> base_dir -> \
+             CACHE_ROOT -> CACHE"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
 }

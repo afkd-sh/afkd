@@ -53,6 +53,7 @@ fn load_entry_as(
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
+            hostname: &|| "build-01".to_owned(),
             by_hand,
         },
     );

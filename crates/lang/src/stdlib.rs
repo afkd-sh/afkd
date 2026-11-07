@@ -1551,6 +1551,14 @@ pub(crate) fn namespaces_of(name: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// What `os.platform()` gives (§14.12): the system afkd was built for, `"linux"`, `"macos"`
+/// or `"windows"`. A proc a constant calls at load and a run both read it here, so the two
+/// cannot disagree.
+#[must_use]
+pub fn os_platform() -> &'static str {
+    std::env::consts::OS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

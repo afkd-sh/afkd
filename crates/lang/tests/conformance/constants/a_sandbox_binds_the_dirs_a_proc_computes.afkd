@@ -1,0 +1,25 @@
+// case: check
+// spec: 5.2, 13.1
+// The dirs a sandbox binds on this machine are worked out by a proc a constant calls at
+// load: its locals, its `if` and its interpolation run before the sandbox is read.
+import "std:env"
+import "std:os"
+
+HOME :: env.get("HOME") ?? "/root"
+
+/// The repo and its cache, where this machine keeps them.
+repo_dirs :: proc() -> list[str] {
+  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  if os.hostname() == "build-01" {
+    root = "/srv/app"
+  }
+  [ root, "#{root}/.cache" ]
+}
+
+DIRS :: repo_dirs()
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write DIRS
+  read_only  "/usr/", "/etc/ssl/"
+}
