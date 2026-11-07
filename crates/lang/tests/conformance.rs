@@ -61,6 +61,11 @@
 //! of a section no case can hold, each with why, and an entry that excuses nothing is
 //! reported too.
 //!
+//! The gate also holds §22, the decision ledger, to numbering each entry once: its
+//! subsections run `22.1`, `22.2`, … in written order, and its table rows number the
+//! decisions from 1 to the highest, each on exactly one row, in any order. Two issues that
+//! land in parallel and both take the next free number then go red, not silently green.
+//!
 //! A marker claims one diagnostic on its line, as Rust's UI tests and Go's `test/` do:
 //!
 //! ```text
@@ -88,6 +93,7 @@
 //! gives this error" is a case here, not Rust. A test of an API rather than the language
 //! (a token stream, the syntax tree, spans, how a diagnostic renders) stays Rust.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
@@ -259,6 +265,62 @@ fn real_gaps(cases: &[(Kind, Vec<String>)]) -> Vec<String> {
         .map(|(kind, spec)| (*kind, spec.as_slice()))
         .collect();
     gaps(&spec_sections(LANG_V2), &cases, EXEMPT)
+}
+
+/// Every way §22 of the spec `text` numbers its entries other than once each: a `22.N`
+/// subsection that is not one more than the one above it, and a decision number that two
+/// rows share or no row has, from 1 to the highest. A decision row is a line of §22 that
+/// opens `| <number> |`; the rows sit by topic, so only their numbers are held, not their
+/// order.
+fn ledger_faults(text: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    let mut above = 0;
+    for section in spec_sections(text) {
+        let Some(n) = section
+            .number
+            .strip_prefix("22.")
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if n != above + 1 {
+            let want = if above == 0 {
+                "§22's first subsection is §22.1".to_owned()
+            } else {
+                format!("the subsection after §22.{above} is §22.{}", above + 1)
+            };
+            faults.push(format!("docs/lang-v2.md §22.{n} {}: {want}", section.title));
+        }
+        above = n;
+    }
+    let mut rows: BTreeMap<u32, usize> = BTreeMap::new();
+    for line in text
+        .lines()
+        .skip_while(|line| !line.starts_with("## 22."))
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+    {
+        let number = line
+            .strip_prefix("| ")
+            .and_then(|rest| rest.split_once(" |"))
+            .and_then(|(number, _)| number.parse::<u32>().ok());
+        if let Some(number) = number {
+            *rows.entry(number).or_default() += 1;
+        }
+    }
+    let highest = rows.last_key_value().map_or(0, |(&number, _)| number);
+    for n in 1..=highest {
+        match rows.get(&n).copied().unwrap_or(0) {
+            0 => faults.push(format!(
+                "docs/lang-v2.md §22: no row numbers decision {n}, below the highest, {highest}"
+            )),
+            1 => {}
+            count => faults.push(format!(
+                "docs/lang-v2.md §22: {count} rows number decision {n}"
+            )),
+        }
+    }
+    faults
 }
 
 /// Checks every case of `kind`, which does not run, and reports every case that could not be read,
@@ -769,6 +831,75 @@ From v1.
             "EXEMPT names §20, which is not a gated section",
             "EXEMPT names §99.1, which is not a gated section",
         ]
+    );
+}
+
+#[test]
+fn the_ledger_numbers_each_subsection_and_decision_once() {
+    let faults = ledger_faults(LANG_V2);
+    assert!(
+        faults.is_empty(),
+        "{} numbering fault(s) in docs/lang-v2.md §22:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
+
+#[test]
+fn a_repeated_or_skipped_ledger_number_is_reported() {
+    let spec = "\
+## 21. Checklist
+| # | Item |
+| --- | --- |
+| 7 | not a decision |
+## 22. Decisions
+
+### 22.1 A
+| # | Decision | Section | Alternative |
+| --- | --- | --- | --- |
+| 2 | `日本` first | 2.1 | none |
+### 22.2 B
+| # | Decision | Section | Alternative |
+| --- | --- | --- | --- |
+| 1 | second | 2.2 | none |
+### 22.2 C
+| # | Decision | Section | Alternative |
+| --- | --- | --- | --- |
+| 2 | taken twice | 2.3 | none |
+### 22.4 D
+| # | Decision | Section | Alternative |
+| --- | --- | --- | --- |
+| 5 | past a gap | 2.4 | none |
+## 23. Parked
+### 23.1 E
+| 9 | not a decision |
+";
+    // One break is one fault, and the subsections after it are judged from it.
+    assert_eq!(
+        ledger_faults(spec),
+        [
+            "docs/lang-v2.md §22.2 C: the subsection after §22.2 is §22.3",
+            "docs/lang-v2.md §22.4 D: the subsection after §22.2 is §22.3",
+            "docs/lang-v2.md §22: 2 rows number decision 2",
+            "docs/lang-v2.md §22: no row numbers decision 3, below the highest, 5",
+            "docs/lang-v2.md §22: no row numbers decision 4, below the highest, 5",
+        ]
+    );
+    // Rows sit in any order: only their numbers are held.
+    let sorted_by_topic = "\
+## 22. Decisions
+### 22.1 A
+| 2 | a |
+### 22.2 B
+| 3 | b |
+### 22.3 C
+| 1 | c |
+## 23. Parked
+";
+    assert_eq!(ledger_faults(sorted_by_topic), Vec::<String>::new());
+    assert_eq!(
+        ledger_faults("## 22. Decisions\n### 22.2 B\n| 1 | b |\n"),
+        ["docs/lang-v2.md §22.2 B: §22's first subsection is §22.1"]
     );
 }
 
