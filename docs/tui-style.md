@@ -179,9 +179,10 @@ Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
 
 Coherent single-sourced families: the Badge state glyphs (`Badge::glyph`), the
 kind glyphs, the status (ST) glyphs, the 🔹/🔸/🔷/🔶 diamonds and their ▪️
-switched-off sibling (`layout::card_icon`), the 📦/📜 group icons
-(`layout::group_icon`) and the queue lane's 🧵 lead
-(`layout::QUEUE_LANE_GLYPH`) — every identity cell on the list is one of them,
+switched-off sibling, drawn at 24-bit as the `◇`/`◆`/`▫` text marks
+(`layout::Mark`, resolved by `layout::card_icon`), the 📦/📜 group icons
+(`layout::group_icon`) and the queue lane's 🧵 lead, `≡` at 24-bit
+(`layout::QUEUE_LANE_GLYPH`, `layout::QUEUE_LANE_GLYPH_NIGHT`) — every identity cell on the list is one of them,
 an icon and **one** space before the name — the eighths ladder `▁▂▃▄▅▆▇█`
 (`layout::TREND_LADDER`) every host-load trend lane draws on, and the `!`/`*`
 sigils. The strip's weight rule is the ladder's companion: each lane's **newest**
@@ -195,34 +196,58 @@ hold under `NO_COLOR` too (bold / dim / glyph carry it).
 
 The **state vocabulary** is eight words, each with one glyph and one accent —
 `◌ Starting` and `■ Stopping` yellow (transitional), `● Idle` gray, `▷ Queued`
-and `◎ Checking` the accent's dim **pre-run step** (spelled per depth below),
-`▶ Busy` bold in the accent itself (the one accent), `□ Stopped` dark
-gray, `✕ Crashed`
-red+bold. Shape carries meaning inside it: circles arm, squares tear down — a
+and `◎ Checking` the **pre-run step** (spelled per depth below), `▶ Busy` bold
+in the accent itself (the one accent), `□ Stopped` faint, `✕ Crashed`
+red+bold. At 24-bit `● Idle` splits: its dot takes the health green and its word
+the secondary gray, so a live service reads alive at a glance and stays quieter
+than every badge that is doing something. Shape carries meaning inside it: circles arm, squares tear down — a
 poller's beat looking at its board is still arming, so `Checking` takes the
 hollow-target circle — and hollow-vs-filled is that axis one step further: `▷` is
 `▶`'s hollow twin, so a
 run waiting at its `queue` lane's door reads as work that exists but is not
 running. What the two pre-run states are *spelled* in depends on the depth: at
-`ansi` they share `Busy`'s cyan at DIM, because sixteen colours hold no darker
-one to name, so there the DIM alone tells the tier apart; at `truecolor` they
-take a darker step of the accent (`#298ab9`) and keep the DIM over it, so the
-tier stops resting on an attribute a terminal is free to ignore. Either way
-`Busy` stays the only thing that shouts — at 24-bit by hue *and* weight.
+`ansi` they share `Busy`'s cyan at DIM, because sixteen colours hold no second
+blue to name, so there the DIM alone tells the tier apart; at `truecolor` they
+take a purple of their own (`#bb9af7`) and drop the DIM, so the tier stops
+resting on an attribute a terminal is free to ignore. Either way `Busy` stays
+the only thing that shouts — at 24-bit by hue *and* weight.
+
+A default-icon service's **row mark** is health × activity (`layout::card_mark`).
+Trouble outranks off and executing outranks both, so a receding mark never
+swallows an alarm or a live drain:
+
+| State | Below 24-bit | 24-bit |
+|---|---|---|
+| parked, clean | 🔹 | `◇` in the mark blue |
+| executing, clean | 🔷 | `◆` in the accent |
+| parked and troubled (failed since its arm, or crashed) | 🔸 | `◇` in the alarm red |
+| executing and failed | 🔶 | `◆` in the alarm red |
+| stopped, clean | ▪️ | `▫` faint |
+
+Below 24-bit size carries activity and the emoji's own colour carries health;
+at 24-bit fill carries activity and the shell's hue carries health. A custom
+`icon` is drawn as given at every depth and takes no hue. A text mark is one
+cell where an emoji is two, so at 24-bit the name sits one cell further left.
+`◇` and `◆` are East Asian Ambiguous, under the same single-width caveat
+`Badge::glyph` documents for `●`/`▶`, and so is the `≡` lane lead.
 
 The `Queues` section's `Usage` field **borrows** that vocabulary rather than
 owning a palette of its own: a lane's bar pictures its members, so a held `▮` is
 the accent a `▶ Busy` lane-mate wears, a waiting `∙` the pre-run step a
 `▷ Queued` one wears, and a free `▯` is nothing, so it takes the muted recede —
-as does the `╎` fence between the two runs. A held `▮` is drawn once per
+as does the `╎` fence between the two runs. At 24-bit the free run takes a
+darker tone of its own (`free`), the fence and the `≡` lead are faint, and a
+`Held` or `Waiting` count above 0 takes its run's hue, the accent or the pre-run
+purple; a zero stays in the ground. On the selection bar the free run, the fence
+and the lead keep the recede, since a dark tone sinks into the bar. A held `▮` is drawn once per
 **holder**, the ones past the lane's declared capacity included (a narrowing never
 evicts a live guard, so a draining lane holds more than it is wide), and every
 one of them takes `▶ Busy`'s accent: the field gains no fourth glyph and no hue
 of its own for them, and the `Capacity` count beside the bar is what tells an
 over-held lane from a full wider one. Each run's own ` +N` overflow mark
 rides that run's style, which is what keeps two marks in one row legible as two.
-`shell::queue_lane_spans` **asks** `badge_style`/
-`recede_style` for all four, so re-hueing a badge moves the bar with it and no
+`shell::queue_lane_spans` **asks** `badge_style` for the held and waiting runs
+and `recede_style` for the quiet ones, so re-hueing a badge moves the bar with it and no
 `Color` decision leaves `tui::palette`. A held cell is deliberately
 undifferentiated between `Busy` and `Checking` — the bar is a count, not a census
 (ADR-0025). Nothing else on the line moves, and `NO_COLOR` gains no new posture:
@@ -231,26 +256,29 @@ distinction on their own, with `BOLD` on held and `DIM` on the pips beneath them
 
 The footer's key cells carry a **third weight** below its two, on the
 grayscale/weight ladder and with no new hue: a key the selection cannot take
-right now paints `DarkGray` + `DIM` on its key cell **and** its label
-(`shell::hint_line`), against the live cell's `White` key over a `DIM` label.
-That is the same de-emphasis `shell::recede_style` already gives a receded
-`Last Activity`/`Next` cell, and that the whole `Stopped` **row** takes
-(`shell::row_line_style`, at its own `□ Stopped` badge's weight — so the row
-reads as one switched-off thing rather than a quiet badge on a loud line), so it
-stays inside the existing muted vocabulary. Under `NO_COLOR` it degrades to "the
+right now paints the faint tone (`DarkGray` at 16 colours) + `DIM` on its key
+cell **and** its label (`shell::hint_line`), against the live cell's bright key
+over a `DIM` label. That is the same faint tone `shell::recede_style` already
+gives a receded `Last Activity`/`Next` cell, and that the whole `Stopped` **row**
+takes (`shell::row_line_style`, at its own `□ Stopped` badge's weight — so the
+row reads as one switched-off thing rather than a quiet badge on a loud line), so
+it stays inside the existing faint vocabulary. At 24-bit the receded cell and the
+stopped row drop their `DIM`: the faint hue alone is the recede there, and a
+dimmed faint would be a darker tone than the one the night look names. Under `NO_COLOR` it degrades to "the
 key is not bold" — the live key keeps its `BOLD`, the unavailable one drops it,
 and no `DarkGray` is emitted — so the cue rides weight wherever hue is
 unavailable; the stopped row keeps its `DIM` there for the same reason, since a
 row with no palette has nothing else to recede with.
 
 That row recede has exactly three standing exemptions. The tree guide
-(`shell::connector_style`) and the ▪️ switched-off icon keep full weight — the
-guide so the group's column runs unbroken down a stack of stopped members, the
-icon because it is emoji-presented and self-styling — and the **selected** row
-lifts the recede entirely, badge included: `DarkGray` sinks into the selection
-bar and `DIM` under `REVERSED` is no better, so the one row the operator is
-looking at gets legibility, and still says "off" by shape (`□ Stopped`, the ▪️
-icon, the blank `Next Run`).
+(`shell::connector_style`) and the row mark keep their own look — the guide so
+the group's column runs unbroken down a stack of stopped members, the ▪️ because
+it is emoji-presented and self-styling, and at 24-bit the mark because it takes
+its own hue, faint for a clean `▫` and red for a stopped service that failed —
+and the **selected** row lifts the recede entirely, badge included: the faint
+tone sinks into the selection bar and `DIM` under `REVERSED` is no better, so the
+one row the operator is looking at gets legibility, and still says "off" by
+shape (`□ Stopped`, the ▪️ or `▫` mark, the blank `Next Run`).
 
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
 than hand-spelling it.
@@ -262,66 +290,113 @@ copy wears and the longest time a copy has been in it (`family::fold_row`), with
 so the column keeps its one width. `×` (U+00D7) is East Asian Width *Ambiguous*, under the
 same best-effort single-width caveat `Badge::glyph` documents for `●`/`▶`.
 
-### Colour depth: two arms, one vocabulary
+### Colour depth: the 16-colour arm and the night look
 
 Every hue above is a **role**, not a colour: ten of them, spelled once in
 `tui::palette` and named nowhere else in the shell. A role has two spellings,
 and which one paints is the client's own `top { color … }` key — `ansi` (the
-default) or `truecolor`, with `auto` deciding off `COLORTERM`. The contrast
+default) or `truecolor`, with `auto` deciding off `COLORTERM`. Six more roles
+(`palette::Night`) exist only at 24-bit: nothing paints them at 16 colours or
+under `NO_COLOR`, where their cells keep the look they have there. The contrast
 figures are measured on a dark `#0d1117` ground, which the 24-bit arm assumes
 and which is why it is opt-in.
 
 | Role | `ansi` | `truecolor` | Contrast | Where |
 |---|---|---|---|---|
-| accent | `Cyan` | `#2eb8f8` | 8.41 | `▶ Busy`, a held queue cell |
-| accent-dim | `Cyan` | `#298ab9` | 4.89 | `▷ Queued`, `◎ Checking`, a waiting pip |
-| caution | `Yellow` | `#d29922` | 7.50 | `◌ Starting`, `■ Stopping`, a recovered `↻` |
-| alarm | `Red` | `#f85149` | 5.65 | `✕ Crashed`, a failed/killed node |
-| ok | `Green` | `#3fb950` | 7.45 | the header's running dot, an `Ok` node |
-| idle | `Gray` | `#b1bac4` | 9.63 | `● Idle` |
-| muted | `DarkGray` | `#8b949e` | 6.15 | `□ Stopped`, a receded row/cell, a free queue cell, an unavailable key hint, the quiet node statuses |
+| accent | `Cyan` | `#7aa2f7` | 7.51 | `▶ Busy`, a held queue cell; at 24-bit the executing `◆` mark and a `Held` count above 0 |
+| pre-run | `Cyan` | `#bb9af7` | 8.18 | `▷ Queued`, `◎ Checking`, a waiting pip; at 24-bit a `Waiting` count above 0 |
+| caution | `Yellow` | `#e0af68` | 9.46 | `◌ Starting`, `■ Stopping`, a recovered `↻`; at 24-bit the header's cost |
+| alarm | `Red` | `#f7768e` | 7.15 | `✕ Crashed`, a failed/killed node; at 24-bit the header's down count and a troubled mark |
+| ok | `Green` | `#9ece6a` | 10.35 | the header's running dot, an `Ok` node; at 24-bit the up count and `● Idle`'s dot |
+| secondary | `Gray` | `#a9b1d6` | 8.96 | `● Idle`; at 24-bit only its word, and every trigger that is not a plugin's |
+| faint | `DarkGray` | `#565f89` | 3.06 | `□ Stopped`, a receded row/cell, an unavailable key hint, the quiet node statuses; below 24-bit a free queue cell; at 24-bit the header's `·`, a plugin trigger's `@scope/`, the stopped `▫` mark, a lane's `≡` lead and its fence |
 | bright | `White` | `#f0f6fc` | 17.39 | a live key cell, the selected tree label |
-| selection | `Indexed(24)` | `#0d4a63` | 1.96 (as a bg) | the selected row's bar |
+| selection | `Indexed(24)` | `#232a45` | 1.34 (as a bg) | the selected row's bar |
 | inherit | `Reset` | `Reset` | — | the tree connector |
+| text | — | `#c0caf5` | 11.72 | the ground: every cell no other role hues |
+| muted | — | `#737aa2` | 4.54 | the column headers, a fresh `Last Activity`, a soon `Next Run` |
+| rule | — | `#292e42` | 1.41 | the `─` rules under the load strip and above the footer |
+| plugin | — | `#7dcfff` | 11.03 | a plugin trigger's name after its `@scope/` |
+| mark | — | `#3d59a1` | 2.83 | a parked, clean service's `◇` mark |
+| free | — | `#3b4261` | 1.93 | a lane's free `▯` cells |
 
-The accent moves onto the terminal's **own** blue at 24-bit: the 🔹/🔷 row icons
-are self-coloured emoji already carrying `#2eb8f8`, and no palette can recolour
-them — so a busy row that showed that blue in its icon column and a
-terminal-defined cyan two cells later now agrees with itself.
+The faint, rule, selection, mark and free figures are low on purpose: they are
+structure and recede, not text to read, and every one of them sits below the
+muted step.
 
-`accent-dim` is the one role pair that **shares** a spelling with another inside
-the `ansi` arm, and the reason the pre-run tier is a role at all. Its 2.49 on the
-selection bar is the weakest figure in the table, beside the alarm's 2.88, and is
-accepted: the hue's job is to separate the tier from `▶ Busy`, and the `▷`/`◎`
-shapes and the DIM both survive the bar. The DIM **stays** in both arms —
-dropping it at 24-bit would break the "two arms differ only in hue" contract
-below to buy a cue the new hue already carries. The muted tier raises no such
-question: it already owns its own spelling in both arms, so there is nothing in
-it told apart by an attribute alone.
+**The 24-bit arm is the night look.** It spells afkd's own palette from the
+ground up rather than recolouring the 16-colour board:
+
+- **The ground.** Every cell no role hued (`Color::Reset`, the `inherit` connector
+  included) takes the text tone, laid over the finished frame by
+  `palette::paint_ground`, so the board reads one tone on any terminal theme.
+- **The hues** in the table, and the badges that drop their `DIM` (`▷ Queued`,
+  `◎ Checking`, `□ Stopped`), with the stopped row and an unselected receded cell
+  (a stale `Last Activity`, a far `Next Run`, a peek line) and the queue runs: the
+  hue alone carries the step there.
+- **The row marks**: the one-cell `◇`/`◆`/`▫` text marks in place of the emoji
+  diamonds, each in its own hue (above), and `≡` in place of the 🧵 lane lead, so
+  the list's and the section's names each sit one cell further left.
+- **The header**: the `●` and the up count in the ok green, the down count bold in
+  the alarm red above 0 and faint at 0 — spelled `· 0 down` at 24-bit, where it is
+  omitted at 16 colours — the cost in the caution amber, every `·` faint.
+- **The column headers**, the list's and the `Queues` section's, muted and **not**
+  bold; a fresh `Last Activity` and a soon `Next Run` muted, a stale or far one
+  faint.
+- **A plugin trigger** (`@afkd/linear.issue`) in two tones, its `@scope/` faint and
+  its name in the plugin blue; every other trigger secondary. A stopped row's
+  trigger and times keep the row's recede.
+- **Two rules** (§6), in the rule tone.
+- **The `Queues` runs and counts**: the free run dark, the lead and the fence
+  faint, a `Held` or `Waiting` count above 0 in its run's hue.
+
+On the selection bar a receded cell keeps the 16-colour rule — the row's own fg
+with `DIM` and without `BOLD` — since the faint tone (2.28 on the bar) sinks into
+it, and a fresh time cell keeps the row's look, so it never reads fainter than a
+stale one beside it. Every status fg stays legible on the `#232a45` bar: alarm
+5.33, accent 5.60, pre-run 6.10, secondary 6.68.
+
+What **never** moves at 16 colours and under `NO_COLOR`: the glyphs (the emoji
+diamonds and the 🧵 lead included), the widths, every `BOLD`/`DIM`, the blank
+row under the strip, the omitted `0 down` and the unhued header, triggers, times
+and queue counts. `NO_COLOR` outranks both arms and is
+unchanged. *Enforced by* `shell::tests::the_night_board_paints_every_role` (every
+role above, cell by cell, on one adversarial board),
+`shell::tests::the_night_cues_stay_off_the_16_colour_and_plain_boards` (the same
+board at `ansi` and under `NO_COLOR`: no rule, no `0 down`, bold headers, the
+emoji and 🧵, no 24-bit colour), `shell::tests::every_24_bit_role_reaches_a_cell`
+(every surface at 24-bit, so no role is a spelling nothing paints),
+`layout::tests::the_night_glyphs_measure_one_cell`,
+`shell::tests::no_color_flattens_every_requested_palette` and
+`e2e_top::top_paints_busy_in_the_brand_blue_under_truecolor` (the real binary).
+
+`pre-run` is the one role that **shares** a spelling with another inside the
+`ansi` arm, and the reason the pre-run tier is a role at all. Sixteen colours
+hold no second blue, so there the tier keeps `accent`'s `Cyan` and the DIM
+baseline carries the whole distinction; at 24-bit it is a purple of its own,
+`#bb9af7`, so a queued or checking service and a busy one differ by hue, not by
+an attribute a terminal is free to ignore, and the DIM goes.
 
 `inherit` is the same `Reset` in both arms on purpose. It means "the terminal's
 own foreground", which is exactly what the connector was peeled off to get; a
-triple there would reintroduce the tint.
-
-The 24-bit selection bar is a deliberate small darkening of `Indexed(24)`
-(`#005f87` → `#0d4a63`): every status fg it carries gains contrast on it — alarm
-2.10 → 2.88, accent 3.12 → 4.29, idle 3.58 → 4.91 — while the bar still reads as
-a band against the ground.
-
-**The two arms differ only in hue.** Same glyphs, same widths, same `BOLD`/`DIM`
-baseline — a depth switch is not a restyling, and a colocated differential guard
-(`shell::the_two_coloured_arms_differ_only_in_hue`) renders every surface at both
-depths and fails if anything but a cell's `fg`/`bg` moves. `NO_COLOR` outranks
-both and is unchanged. This supersedes the old tuning note about falling back to
-an `Rgb(…)` pair where a theme collapses ANSI 7/8: that is now the `truecolor`
-arm, which spells idle and muted as explicit triples.
+triple there would reintroduce the tint. At 24-bit the ground then paints it as
+text, like every other unhued cell, so the connector and the name it leads stay
+one tone.
 
 ## 6. Layout / separators
 
 The ` · ` connector, the tree gutters/guides, and right-flushed rails are used
 consistently — not a 3-space gap here and a ` · ` there. The list columns are
 one source (`COLUMN_ORDER`, `layout.rs`) feeding header, widths, cells **and
-alignment**.
+alignment**. The column-header row is bold below 24-bit; at 24-bit it is muted
+and not bold, so the rows under it carry the eye (§5).
+
+The list's pinned title band is three rows: the title, the host-load strip and
+one blank row. At 24-bit that blank row is a `─` rule, and a second `─` rule
+takes one row between the table and the footer, both the full content width in
+the rule tone; the footer is capped one row shorter for it, so the table keeps
+its body floor. The run view and the info view draw no rules. Below 24-bit the
+row stays blank and nothing sits above the footer.
 
 A **duration** column flushes **right** (`Column::align` — `Last Activity` and
 `Next Run`) so its magnitudes stack on one screen column, exactly as the run
@@ -342,7 +417,9 @@ carries its tree lead-in: a group header its `⊟`/`⊞` chevron, a member its
 row a blank of the chevron's width (`layout::TREE_TOP_LEVEL_INDENT`) so its icon
 shares the group-icon column. One helper (`layout::top_level_lead`) resolves that
 lead from the view flag, and the row and its activity peek both read it, so the
-peek's `▏` bar always descends from the icon it hangs off.
+peek's `▏` bar always descends from the icon it hangs off. At 24-bit the default
+icon is a one-cell text mark (§5), so the name sits one cell further left and the
+`▏` hangs straight under the mark.
 
 The **`Queues` section** (under the last service row, ADR-0025's 2026-09-06 amendment) is the
 one part of the list that does **not** ride this grid: it is its own small table, laid from
@@ -352,7 +429,7 @@ and its lane lines):
 
 | Column | Width | Content |
 |---|---|---|
-| `Queue` | the section's own lane names: the widest plus the `🧵` lead, floor 6, capped by what the width leaves | `🧵`, one space, the lane name |
+| `Queue` | the section's own lane names: the widest plus the lead and its space (3 cells behind `🧵`, 2 behind the 24-bit `≡`), floor 6, capped by what the width leaves | `🧵` (`≡` at 24-bit), one space, the lane name |
 | `Usage` | the width's slack, floor 16 | the bar: `▮` per run **holding** the lane, past the declared capacity included, then `▯` for each unit of free capacity the lane leaves, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with neither a holder nor a declared capacity (a paused `capacity 0` holding nothing) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
 | `Capacity` | 8 | the lane's capacity, `0` for a paused lane |
 | `Held` | 4 | the count |
@@ -380,8 +457,9 @@ Both the header line and every lane line escape the grid whole — a `Table` cel
 column — and are overpainted across the list's full content width (`shell::render_queue_rows`),
 the same escape the activity peek's rail takes, one column further left. Neither spends
 `top_level_lead`: both start at column 0 in the flat and the grouped view alike, so the section
-is byte-identical across `v`. The header row carries `Modifier::BOLD` — the weight the list's
-own column-header row takes — and no chevron and no icon: the section does not fold, and
+is byte-identical across `v`. The header row carries the list's own column-header style
+(`shell::column_header_style`) — `Modifier::BOLD` below 24-bit, the muted tone without the
+weight at 24-bit — and no chevron and no icon: the section does not fold, and
 nothing hangs off it. Exactly one **blank body row** sits above it — the section's separator,
 and the only blank row the list draws — so the header reads as a new section rather than as one
 more tree row; a board with lanes but no visible service row above them opens on the header
@@ -529,7 +607,7 @@ wraps first. That is why nothing else follows the name out of the footer either 
 group op's blast radius is stated in the confirm modal's title. Every footer hint is a glued
 `Bare` or a `Hint::Key`, and none is **hued**: the footer's style axes are exactly two —
 whitening a live key cell, and receding an unavailable one (key **and** label) to
-`DarkGray` + `DIM` (§5). Nothing else on the line carries a colour, and dynamic text
+the faint tone (`DarkGray` at 16 colours) + `DIM` (§5). Nothing else on the line carries a colour, and dynamic text
 carries neither.
 
 **A live flash owns the whole footer on all three views.** The list, the run view and the info
@@ -592,7 +670,7 @@ over >1 member, one shared body). They read as one designed system:
   after — is the only thing at full weight. That is what makes a modal read as
   modal and signals that input is captured. It is the `DIM` half of `recede_style`
   (§5) and **not** the helper itself: a whole-frame `set_style` cannot pick a leg
-  per cell, so its `DarkGray` fg would land on the selection bar (the one place
+  per cell, so its faint fg would land on the selection bar (the one place
   `recede_style` refuses it) and would flatten the status hues the operator reads
   *while* answering a confirm. Ungated by `color` — `DIM` is an attribute, not a
   colour, and `NO_COLOR` is where the popup has fewest other cues.

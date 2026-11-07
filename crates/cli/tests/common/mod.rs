@@ -594,7 +594,7 @@ impl CapturedTui {
     /// Selection is style-only (no cursor glyph), so it is invisible to
     /// [`screen`](Self::screen); this reads the vt100 cell attributes instead.
     /// A row counts as selected on **any** cue the TUI uses — the steel-blue `SELECTION_BG`
-    /// (`Color::Indexed(24)`) at the 16-colour depth, its 24-bit spelling `#0d4a63` under
+    /// (`Color::Indexed(24)`) at the 16-colour depth, its 24-bit spelling `#232a45` under
     /// `top { color truecolor }`, or `REVERSED` under `NO_COLOR` — so the assertion is
     /// palette-independent, as a client that picks its own depth from config requires.
     /// `REVERSED` appears nowhere else in the TUI, so no cue can be confused with another
@@ -608,7 +608,7 @@ impl CapturedTui {
             let selected = (0..cols).any(|c| {
                 screen.cell(r, c).is_some_and(|cell| {
                     cell.bgcolor() == vt100::Color::Idx(24)
-                        || cell.bgcolor() == vt100::Color::Rgb(0x0d, 0x4a, 0x63)
+                        || cell.bgcolor() == vt100::Color::Rgb(0x23, 0x2a, 0x45)
                         || cell.inverse()
                 })
             });

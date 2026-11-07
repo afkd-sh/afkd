@@ -1365,7 +1365,9 @@ executing-failed. A crash is terminal (never executing), so it only ever shows t
 the strip also answers "is anything switched off?" — trouble outranks off, though, so a
 stopped service that failed since it armed keeps 🔸 rather than hiding the alarm, and a
 draining one is still executing, so it keeps 🔷 until the drain ends. A custom `icon` is
-left as chosen — never recolored or resized.
+left as chosen — never recolored or resized. Under `top { color truecolor }` the strip draws
+one-cell text marks instead, the same states by fill and hue: `◇` parked, `◆` executing,
+either one red while troubled, and a faint `▫` when stopped.
 
 `Queued` is a run waiting at its lane's door, or a run already running whose
 `with queue(…)` block waits for a place on a lane: its run clock keeps counting, its `i`

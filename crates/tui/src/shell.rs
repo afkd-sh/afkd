@@ -36,14 +36,14 @@ use crate::infoview::{
 };
 use crate::keys::{self, act, Keys};
 use crate::layout::{
-    self, card_icon, list_view, plan_header, Align, Column, ListView, Row, RowKind, UsageRanges,
-    COLUMN_ORDER, TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
+    self, card_icon, list_view, plan_header, Align, Column, HeaderPlan, ListView, Mark, Row,
+    RowKind, UsageRanges, COLUMN_ORDER, TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
 };
 use crate::legend::{self, Hint};
 use crate::logview::{log_view, LogView};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, Pane, RunState, UiIntent};
 use crate::notice::Verb;
-use crate::palette::{Hue, Palette};
+use crate::palette::{self, Hue, Night, Palette};
 use crate::scrollbar::Scrollbar;
 use crate::tracetree::NodeStatus;
 use crate::treeview::{
@@ -468,6 +468,8 @@ impl Shell {
         );
         self.heartbeat_bucket = sample_bucket(self.anchor, now, HEARTBEAT_CADENCE);
         let civil = self.civil_now;
+        // Before any view lays out, so the layout and the paint read one depth.
+        model.set_depth(self.palette);
         if model.is_info_view() {
             return self.draw_info(model, now, civil);
         }
@@ -673,8 +675,10 @@ fn session_depth(requested: Palette, no_color: Option<&OsStr>) -> Palette {
 
 /// The accent style for a badge's `state` cell. The bold/dim baseline always applies, so the
 /// no-color render still carries the signal, and the palette fg layers on top: caution for
-/// transitions, the accent for `busy` alone, its dimmer step for the pre-run tier, red for a
-/// crash, and two grays for the resting states. `selected` only lifts a stopped row's recede.
+/// transitions, the accent for `busy` alone, the pre-run tier's own step, red for a crash, and
+/// two grays for the resting states. At 24-bit the hue alone recedes, so the `DIM` goes: a
+/// dimmed purple or faint is not the colour the night look names. `selected` only lifts a
+/// stopped row's recede.
 fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
     // Read the same predicate as the row's line style.
     if matches!(badge, Badge::Stopped) && !stopped_recede(badge, selected) {
@@ -684,7 +688,7 @@ fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
         // Bold, so both read with colour off.
         Badge::Crashed | Badge::Busy => Style::default().add_modifier(Modifier::BOLD),
         // Dimmed, which keeps the pre-run states' accent from competing with `busy`.
-        Badge::Stopped | Badge::Queued | Badge::Checking => {
+        Badge::Stopped | Badge::Queued | Badge::Checking if !palette.night() => {
             Style::default().add_modifier(Modifier::DIM)
         }
         _ => Style::default(),
@@ -697,26 +701,38 @@ fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
         Badge::Starting | Badge::Stopping => Hue::Caution,
         Badge::Busy => Hue::Accent,
         // The accent itself at `ansi`, where only the baseline's DIM separates it, and a
-        // darker step at `truecolor`.
-        Badge::Queued | Badge::Checking => Hue::AccentDim,
+        // purple of its own at `truecolor`.
+        Badge::Queued | Badge::Checking => Hue::PreRun,
         Badge::Crashed => Hue::Alarm,
         // Two shades, so on and off stay distinct below the active badges.
-        Badge::Idle => Hue::Idle,
-        Badge::Stopped => Hue::Muted,
+        Badge::Idle => Hue::Secondary,
+        Badge::Stopped => Hue::Faint,
     };
     palette.hue(role).map_or(base, |c| base.fg(c))
 }
 
 /// The `State` cell for a `badge`, shared by a service row and a crashed group header so
-/// the two cannot drift. An `elapsed` appends as `{label} {elapsed}`, in the badge's tint.
+/// the two cannot drift. An `elapsed` appends as `{label} {elapsed}`, in the badge's tint. At
+/// 24-bit `● Idle`'s dot takes the health green, so a live service reads alive at a glance
+/// while its word stays secondary.
 fn badge_cell(
     badge: Badge,
     elapsed: Option<&str>,
     selected: bool,
     palette: Palette,
 ) -> Cell<'static> {
-    aligned_cell(Line::from(badge_state_text(badge, elapsed)), Column::State)
-        .style(badge_style(badge, selected, palette))
+    let text = badge_state_text(badge, elapsed);
+    let line = match palette.hue(Hue::Ok) {
+        Some(ok) if palette.night() && matches!(badge, Badge::Idle) => {
+            let (dot, word) = text.split_at(badge.glyph().len_utf8());
+            Line::from(vec![
+                Span::styled(dot.to_owned(), Style::default().fg(ok)),
+                Span::raw(word.to_owned()),
+            ])
+        }
+        _ => Line::from(text),
+    };
+    aligned_cell(line, Column::State).style(badge_style(badge, selected, palette))
 }
 
 /// The exact text a `State` cell renders, factored out so the width pin measures the very
@@ -750,6 +766,99 @@ fn header_rest_style(run_state: RunState, palette: Palette) -> Style {
     }
 }
 
+/// A style that only sets `role`'s fg, or no style where the depth spells no hue.
+fn fg_style(palette: Palette, role: Hue) -> Style {
+    palette
+        .hue(role)
+        .map_or_else(Style::default, |c| Style::default().fg(c))
+}
+
+/// A style that only sets the night-only `role`'s fg, or no style below 24-bit.
+fn night_style(palette: Palette, role: Night) -> Style {
+    palette
+        .night_hue(role)
+        .map_or_else(Style::default, |c| Style::default().fg(c))
+}
+
+/// The title row's spans from the planned `plan`. At 24-bit a running header hues its runs:
+/// every `·` faint, the up count green, the down count bold red above 0 and faint at 0, and
+/// the cost in the caution amber; the rest takes the ground. A quitting left rest keeps its
+/// one caution tint. Below 24-bit only the dot and the quitting rest are hued.
+fn title_spans(plan: HeaderPlan, run_state: RunState, palette: Palette) -> Vec<Span<'static>> {
+    let night = palette.night();
+    let faint = fg_style(palette, Hue::Faint);
+    let mut spans = if night {
+        styled_partition(&plan.prefix, &[(plan.prefix_sep.clone(), faint)])
+    } else {
+        vec![Span::raw(plan.prefix)]
+    };
+    if let Some(skew) = plan.skew {
+        spans.push(Span::styled(skew, skew_style(palette)));
+    }
+    spans.push(Span::styled(
+        plan.dot.to_string(),
+        header_accent_style(run_state, palette),
+    ));
+    match run_state {
+        RunState::Running if night => {
+            let mut runs: Vec<(Range<usize>, Style)> = plan
+                .left_seps
+                .iter()
+                .map(|sep| (sep.clone(), faint))
+                .collect();
+            runs.push((plan.up.clone(), fg_style(palette, Hue::Ok)));
+            if let Some((down, above_zero)) = plan.down.clone() {
+                let style = if above_zero {
+                    fg_style(palette, Hue::Alarm).add_modifier(Modifier::BOLD)
+                } else {
+                    faint
+                };
+                runs.push((down, style));
+            }
+            runs.sort_by_key(|(range, _)| range.start);
+            spans.extend(styled_partition(&plan.left_rest, &runs));
+        }
+        _ => spans.push(Span::styled(
+            plan.left_rest,
+            header_rest_style(run_state, palette),
+        )),
+    }
+    spans.push(Span::raw(" ".repeat(plan.pad)));
+    if night {
+        let mut runs: Vec<(Range<usize>, Style)> = plan
+            .right_seps
+            .iter()
+            .map(|sep| (sep.clone(), faint))
+            .collect();
+        if let Some(cost) = plan.cost {
+            runs.push((cost, fg_style(palette, Hue::Caution)));
+        }
+        runs.sort_by_key(|(range, _)| range.start);
+        spans.extend(styled_partition(&plan.right, &runs));
+    } else {
+        spans.push(Span::raw(plan.right));
+    }
+    spans
+}
+
+/// The column headers' style: bold below 24-bit, so they read as headers with colour off, and
+/// at 24-bit the muted tone without the weight, so the rows under them carry the eye.
+fn column_header_style(palette: Palette) -> Style {
+    if palette.night() {
+        night_style(palette, Night::Muted)
+    } else {
+        Style::default().add_modifier(Modifier::BOLD)
+    }
+}
+
+/// A `─` rule `width` cells wide in the night rule tone, or `None` below 24-bit, where the
+/// list draws no rules.
+fn rule_line(width: u16, palette: Palette) -> Option<Line<'static>> {
+    palette
+        .night_hue(Night::Rule)
+        .map(|c| Line::styled("─".repeat(usize::from(width)), Style::default().fg(c)))
+}
+
 /// The header's `top <version>` skew segment: dim, never a status fg, since afkd bumps on
 /// every commit and a skewed client is the normal steady state.
 fn skew_style(palette: Palette) -> Style {
@@ -769,7 +878,7 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
         |c| Style::default().fg(c),
     );
     // Both spans of an unavailable cell, so a half-receded cell is unrepresentable.
-    let dim_style = palette.hue(Hue::Muted).map_or(base, |c| base.fg(c));
+    let dim_style = palette.hue(Hue::Faint).map_or(base, |c| base.fg(c));
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (i, h) in row.iter().enumerate() {
         if i > 0 && legend::gap(&row[i - 1], h) == 2 {
@@ -798,7 +907,8 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
 }
 
 /// Renders the neutral [`ListView`]: the pinned title band (title, host-load strip, spacer),
-/// the flexing table, and the pinned footer; no outer frame.
+/// the flexing table, and the pinned footer; no outer frame. At 24-bit the spacer is a `─`
+/// rule, and a second rule takes the row above the footer.
 fn render_list(
     frame: &mut ratatui::Frame<'_>,
     view: &ListView,
@@ -810,21 +920,7 @@ fn render_list(
     // here, so the right cluster lands on the edge and cannot overwrite the left.
     let area = frame.area();
     let plan = plan_header(&view.header, area.width as usize);
-    let mut spans = vec![Span::raw(plan.prefix)];
-    if let Some(skew) = plan.skew {
-        spans.push(Span::styled(skew, skew_style(palette)));
-    }
-    spans.push(Span::styled(
-        plan.dot.to_string(),
-        header_accent_style(run_state, palette),
-    ));
-    spans.push(Span::styled(
-        plan.left_rest,
-        header_rest_style(run_state, palette),
-    ));
-    spans.push(Span::raw(" ".repeat(plan.pad)));
-    spans.push(Span::raw(plan.right));
-    let title = Line::from(spans);
+    let title = Line::from(title_spans(plan, run_state, palette));
 
     // The host-load strip, already sized by `plan_load_strip`. One bool per run, weight only
     // and never a colour, so it reads identically under `NO_COLOR`; with none the row is blank.
@@ -845,18 +941,31 @@ fn render_list(
         None => Line::default(),
     };
 
+    // The rule above the footer, drawn only at 24-bit: its row comes off the height the footer
+    // is capped against, so the table keeps its body floor.
+    let rule = rule_line(area.width, palette);
+    let rule_rows = u16::from(rule.is_some());
     // The footer wraps to as many lines as it needs, capped to keep the table's body floor.
-    let footer_rows = footer_rows(&view.footer, area.width, area.height);
+    let footer_rows = footer_rows(
+        &view.footer,
+        area.width,
+        area.height.saturating_sub(rule_rows),
+    );
 
     let chunks = Layout::vertical([
         Constraint::Length(LIST_TITLE_ROWS),
         Constraint::Min(0),
+        Constraint::Length(rule_rows),
         Constraint::Length(footer_rows.len() as u16),
     ])
     .split(area);
 
-    // Two lines into a three-row rect leave row 2 blank.
-    frame.render_widget(Paragraph::new(vec![title, strip]), chunks[0]);
+    // Two lines into a three-row rect leave row 2 blank; at 24-bit the rule fills it.
+    let band: Vec<Line<'_>> = [Some(title), Some(strip), rule.clone()]
+        .into_iter()
+        .flatten()
+        .collect();
+    frame.render_widget(Paragraph::new(band), chunks[0]);
 
     // The header labels, the widths and the body cells all project this one set.
     let cols: Vec<Column> = visible_columns(area.width).collect();
@@ -868,7 +977,7 @@ fn render_list(
 
     // The header flushes to the same edge as the cells beneath it.
     let header = TableRow::new(cols.iter().map(|c| aligned_cell(Line::from(c.label()), *c)))
-        .style(Style::default().add_modifier(Modifier::BOLD));
+        .style(column_header_style(palette));
 
     // The selected row carries a background bar; the per-cell status fgs stay on top of it.
     let body: Vec<TableRow<'_>> = view
@@ -907,7 +1016,10 @@ fn render_list(
     // The `Queues` section is its own table, laid from column 0, overpainted the same way.
     render_queue_rows(frame, view, chunks[1], table_state.offset(), palette);
 
-    render_footer(frame, &footer_rows, chunks[2], palette);
+    if let Some(rule) = rule {
+        frame.render_widget(Paragraph::new(rule), chunks[2]);
+    }
+    render_footer(frame, &footer_rows, chunks[3], palette);
 }
 
 /// Renders a view's wrapped footer `rows` into `area`.
@@ -962,10 +1074,11 @@ fn render_peek_rails(
 
 /// Overpaints the `Queues` header and lane rows across the list's full content width, so the
 /// section reads as its own table rather than clipping to the `Service` column. A lane hues
-/// its `Usage` runs from the badge roles the rows above state; the header is bold. The spans
-/// are built from the composed string and only then clipped span-wise: eliding the string
-/// first would invalidate the byte offsets [`UsageRanges`] address. Each row keeps its
-/// selection style, so a selected lane wears the bar across the whole width.
+/// its `Usage` runs from the badge roles the rows above state; the header wears the list's
+/// column-header style. The spans are built from the composed string and only then clipped
+/// span-wise: eliding the string first would invalidate the byte offsets [`UsageRanges`]
+/// address. Each row keeps its selection style, so a selected lane wears the bar across the
+/// whole width.
 fn render_queue_rows(
     frame: &mut ratatui::Frame<'_>,
     view: &ListView,
@@ -977,7 +1090,12 @@ fn render_queue_rows(
         // The header spells no bar to hue.
         let usage = match &row.kind {
             RowKind::QueuesHeader => None,
-            RowKind::Queue { usage, .. } => Some(usage),
+            RowKind::Queue {
+                usage,
+                held,
+                waiting,
+                ..
+            } => Some((usage, (*held, *waiting))),
             _ => continue,
         };
         let header = usage.is_none();
@@ -997,11 +1115,13 @@ fn render_queue_rows(
         let selected = Some(d) == view.selected;
         let spans = match usage {
             None => vec![Span::raw(row.service.clone())],
-            Some(usage) => queue_lane_spans(row.service.as_str(), usage, selected, palette),
+            Some((usage, counts)) => {
+                queue_lane_spans(row.service.as_str(), usage, counts, selected, palette)
+            }
         };
         let mut style = row_style(selected, palette);
         if header {
-            style = style.add_modifier(Modifier::BOLD);
+            style = style.patch(column_header_style(palette));
         }
         frame.render_widget(
             Paragraph::new(Line::from(elide_spans(spans, rect.width as usize))).style(style),
@@ -1538,13 +1658,13 @@ fn dialog_item_line(text: &str) -> Line<'static> {
 /// to the bare name.
 fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
     match model.row_card(name) {
-        Some(card) => dialog_item_line(&format!("{} {name}", card_icon(card))),
+        Some(card) => dialog_item_line(&format!("{} {name}", card_icon(card, model.depth()))),
         None => dialog_item_line(name),
     }
 }
 
-/// The tail every draw closure ends with: the capturing overlay, then the wide-glyph pin,
-/// which must see the finished frame.
+/// The tail every draw closure ends with: the capturing overlay, the night ground under
+/// every cell no role hued, then the wide-glyph pin, which must see the finished frame.
 fn finish_frame(
     frame: &mut ratatui::Frame<'_>,
     model: &DashboardModel,
@@ -1552,6 +1672,7 @@ fn finish_frame(
     keys: Keys<'_>,
 ) {
     render_overlays(frame, model, palette, keys);
+    palette::paint_ground(frame.buffer_mut(), palette);
     pin_wide_glyph_widths(frame.buffer_mut());
 }
 
@@ -1884,25 +2005,47 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
 /// Splits a lane row's line into styled runs: held cells take `▶ Busy`'s style, waiting pips
 /// `▷ Queued`'s, and the free cells and the fence recede. The styles are asked of
 /// [`badge_style`] and [`recede_style`], never re-spelled, so re-hueing a badge moves the bar.
-/// The ranges come from the layout: a lane name could spell any of those glyphs.
+/// At 24-bit the lead and the fence are faint, the free cells take their own dark tone, and a
+/// `Held` or `Waiting` count above 0 takes its run's hue; on the selection bar the quiet runs
+/// keep the recede, since a dark tone sinks into the bar. The ranges come from the layout: a
+/// lane name could spell any of those glyphs.
 fn queue_lane_spans(
     cell: &str,
     usage: &UsageRanges,
+    (held, waiting): (usize, usize),
     selected: bool,
     palette: Palette,
 ) -> Vec<Span<'static>> {
     let recede = recede_style(true, selected, palette);
+    let held_style = badge_style(Badge::Busy, selected, palette);
+    let waiting_style = badge_style(Badge::Queued, selected, palette);
+    if !palette.night() {
+        let runs = [
+            (usage.held.clone(), held_style),
+            (usage.free.clone(), recede),
+            (usage.fence.clone(), recede),
+            (usage.waiting.clone(), waiting_style),
+        ];
+        return styled_partition(cell, &runs);
+    }
+    let quiet = |style: Style| if selected { recede } else { style };
+    let faint = quiet(fg_style(palette, Hue::Faint));
+    // A zero count takes the ground, so only a lane in use draws a hued number.
+    let count = |n: usize, role: Hue| {
+        if n > 0 {
+            fg_style(palette, role)
+        } else {
+            Style::default()
+        }
+    };
     let runs = [
-        (
-            usage.held.clone(),
-            badge_style(Badge::Busy, selected, palette),
-        ),
-        (usage.free.clone(), recede),
-        (usage.fence.clone(), recede),
-        (
-            usage.waiting.clone(),
-            badge_style(Badge::Queued, selected, palette),
-        ),
+        (usage.lead.clone(), faint),
+        (usage.held.clone(), held_style),
+        (usage.free.clone(), quiet(night_style(palette, Night::Free))),
+        (usage.fence.clone(), faint),
+        (usage.waiting.clone(), waiting_style),
+        (usage.held_count.clone(), count(held, Hue::Accent)),
+        (usage.waiting_count.clone(), count(waiting, Hue::PreRun)),
     ];
     styled_partition(cell, &runs)
 }
@@ -1911,22 +2054,32 @@ fn queue_lane_spans(
 /// content recedes with state. A no-fg guide span would pick up a `Stopped` row's tint
 /// through the cascade, so the guide's weight would wobble down a group of stopped members;
 /// [`connector_style`] resolves it the same for every badge. A top-level row's blank indent
-/// rides the content.
-fn service_prefix_spans(service: &str, palette: Palette) -> Vec<Span<'static>> {
-    let guide_style = connector_style(palette);
-    match service
-        .strip_prefix(TREE_CONNECTOR_MID)
-        .map(|body| (TREE_CONNECTOR_MID, body))
-        .or_else(|| {
-            service
-                .strip_prefix(TREE_CONNECTOR_LAST)
-                .map(|body| (TREE_CONNECTOR_LAST, body))
-        }) {
-        Some((guide, body)) => vec![
-            Span::styled(guide.to_owned(), guide_style),
-            Span::raw(body.to_owned()),
-        ],
-        None => vec![Span::raw(service.to_owned())],
+/// rides the content. A `mark` run, the icon's range and style, follows the connector.
+fn service_prefix_spans(
+    service: &str,
+    mark: Option<(Range<usize>, Style)>,
+    palette: Palette,
+) -> Vec<Span<'static>> {
+    let guide = [TREE_CONNECTOR_MID, TREE_CONNECTOR_LAST]
+        .into_iter()
+        .find(|guide| service.starts_with(guide))
+        .map(|guide| (0..guide.len(), connector_style(palette)));
+    let runs: Vec<(Range<usize>, Style)> = guide.into_iter().chain(mark).collect();
+    styled_partition(service, &runs)
+}
+
+/// The style of a default icon's text mark at 24-bit: the parked blue, the accent while it
+/// executes, the alarm while it is troubled, faint while it is stopped. Below 24-bit the mark
+/// is an emoji that carries its own colour, so it takes none.
+fn mark_style(mark: Mark, palette: Palette) -> Style {
+    if !palette.night() {
+        return Style::default();
+    }
+    match mark {
+        Mark::Parked => night_style(palette, Night::Mark),
+        Mark::Executing => fg_style(palette, Hue::Accent),
+        Mark::Troubled | Mark::ExecutingTroubled => fg_style(palette, Hue::Alarm),
+        Mark::Stopped => fg_style(palette, Hue::Faint),
     }
 }
 
@@ -1951,14 +2104,19 @@ fn stopped_recede(badge: Badge, selected: bool) -> bool {
 /// The whole-row line style: [`row_style`] with the stopped recede layered over, so a stopped
 /// row recedes across the whole line at its badge's weight. Only `stopped`: a crash's red
 /// lives in its `State` cell, not flooded across the line. The `DIM` applies under `NO_COLOR`
-/// too, where a stopped row has the fewest other cues.
+/// too, where a stopped row has the fewest other cues, and goes at 24-bit, where the faint
+/// hue is the recede.
 fn row_line_style(badge: Badge, selected: bool, palette: Palette) -> Style {
     let base = row_style(selected, palette);
     if !stopped_recede(badge, selected) {
         return base;
     }
-    let receded = base.add_modifier(Modifier::DIM);
-    palette.hue(Hue::Muted).map_or(receded, |c| receded.fg(c))
+    let receded = if palette.night() {
+        base
+    } else {
+        base.add_modifier(Modifier::DIM)
+    };
+    palette.hue(Hue::Faint).map_or(receded, |c| receded.fg(c))
 }
 
 /// One cell of a rendered [`Row`], keyed by its [`Column`], minted through [`aligned_cell`]
@@ -1983,11 +2141,18 @@ fn row_cell(row: &Row, col: Column, selected: bool, palette: Palette, term_w: u1
         },
         // The composed string, its leading connector on its own span so the guide keeps full
         // weight while the content recedes.
-        Column::Service => match row.kind {
-            RowKind::Service { .. } => aligned_cell(
-                Line::from(service_prefix_spans(row.service.as_str(), palette)),
-                col,
-            ),
+        // The mark keeps its hue on a receding row too, so a stopped service that failed still
+        // shows its alarm.
+        Column::Service => match &row.kind {
+            RowKind::Service { mark, icon, .. } => {
+                let mark = mark
+                    .filter(|_| palette.night())
+                    .map(|mark| (icon.clone(), mark_style(mark, palette)));
+                aligned_cell(
+                    Line::from(service_prefix_spans(row.service.as_str(), mark, palette)),
+                    col,
+                )
+            }
             // Bold, so the header reads as a section title.
             RowKind::Group { .. } => {
                 aligned_cell(Line::from(row.service.as_str()), col).style(GROUP_NAME_STYLE)
@@ -2008,22 +2173,80 @@ fn row_cell(row: &Row, col: Column, selected: bool, palette: Palette, term_w: u1
         // The app builds the cadence with no knowledge of this width, so it elides here,
         // against the stretched width the column actually got.
         Column::Trigger => aligned_cell(
-            Line::from(treeview::truncate_width(
-                row.trigger.as_str(),
-                trigger_col_width(term_w) as usize,
-            )),
+            trigger_line(
+                treeview::truncate_width(row.trigger.as_str(), trigger_col_width(term_w) as usize),
+                row_recedes(row, selected),
+                palette,
+            ),
             col,
         ),
         // Neutral in hue, no alarm-red: a stale age only dims.
-        Column::Liveness => aligned_cell(Line::from(row.liveness.as_str()), col)
-            .style(recede_style(row.liveness_stale, selected, palette)),
+        Column::Liveness => {
+            aligned_cell(Line::from(row.liveness.as_str()), col).style(time_cell_style(
+                &row.liveness,
+                row.liveness_stale,
+                row_recedes(row, selected),
+                selected,
+                palette,
+            ))
+        }
         // A far-off countdown dims the same way.
-        Column::Next => aligned_cell(Line::from(row.next.as_str()), col).style(recede_style(
+        Column::Next => aligned_cell(Line::from(row.next.as_str()), col).style(time_cell_style(
+            &row.next,
             row.next_far,
+            row_recedes(row, selected),
             selected,
             palette,
         )),
     }
+}
+
+/// Whether `row` is a stopped service's receding row, whose cells keep the row's recede and
+/// add no hue of their own.
+fn row_recedes(row: &Row, selected: bool) -> bool {
+    matches!(row.kind, RowKind::Service { badge, .. } if stopped_recede(badge, selected))
+}
+
+/// A `Trigger` cell's line. At 24-bit a plugin trigger (`@afkd/linear.issue`) splits into its
+/// faint `@scope/` and its name in the plugin tone, and every other trigger is secondary text.
+/// The split is made on the elided text, so a cut label hues what it shows. A receding row's
+/// trigger, and every trigger below 24-bit, takes no hue of its own.
+fn trigger_line(text: String, recedes: bool, palette: Palette) -> Line<'static> {
+    if !palette.night() || recedes {
+        return Line::from(text);
+    }
+    match text.strip_prefix('@').and_then(|rest| rest.find('/')) {
+        Some(slash) => {
+            // The scope runs through its `/`: the `@`, the slash's offset in the rest, the `/`.
+            let (scope, name) = text.split_at(1 + slash + 1);
+            Line::from(vec![
+                Span::styled(scope.to_owned(), fg_style(palette, Hue::Faint)),
+                Span::styled(name.to_owned(), night_style(palette, Night::Plugin)),
+            ])
+        }
+        None => Line::from(Span::styled(text, fg_style(palette, Hue::Secondary))),
+    }
+}
+
+/// The style of a `Last Activity` or `Next` cell showing `text`: [`recede_style`] when
+/// `recede` (a stale age, a far countdown). At 24-bit a fresh or soon cell is muted, one step
+/// above the faint recede, except on a receding row, whose recede it keeps, and on the
+/// selection bar, where it keeps the row's own look so a fresh cell never reads fainter than a
+/// stale one. A blank cell takes no style, so a line overpainted across it keeps the ground.
+fn time_cell_style(
+    text: &str,
+    recede: bool,
+    row_recedes: bool,
+    selected: bool,
+    palette: Palette,
+) -> Style {
+    if recede {
+        return recede_style(true, selected, palette);
+    }
+    if palette.night() && !text.is_empty() && !row_recedes && !selected {
+        return night_style(palette, Night::Muted);
+    }
+    Style::default()
 }
 
 /// One neutral [`Row`] as a `ratatui` table row over `cols`: the whole-row line style, with
@@ -2134,7 +2357,8 @@ fn pane_content_width(term_w: u16) -> usize {
 /// The recede style shared by the `Last Activity` and `Next` cells: a muted fg and `DIM`.
 /// Selection-aware: on the colour selection bar a muted fg sinks into the blue, so there it
 /// drops the fg and the row's BOLD and lets `DIM` carry the muting. Wherever the fg is
-/// dropped, `DIM` still carries the signal.
+/// dropped, `DIM` still carries the signal. At 24-bit, off the bar, the faint hue alone is the
+/// recede, without the `DIM` that would darken it past the tone the night look names.
 fn recede_style(recede: bool, selected: bool, palette: Palette) -> Style {
     if !recede {
         return Style::default();
@@ -2143,9 +2367,11 @@ fn recede_style(recede: bool, selected: bool, palette: Palette) -> Style {
     if selected && palette.on() {
         // Inherit the row's fg, which reads on the blue, and cancel its BOLD for this cell.
         base.remove_modifier(Modifier::BOLD)
+    } else if palette.night() {
+        Style::default().fg(palette.always_hue(Hue::Faint))
     } else {
         // Ungated: the one fg afkd paints under `NO_COLOR` too.
-        base.fg(palette.always_hue(Hue::Muted))
+        base.fg(palette.always_hue(Hue::Faint))
     }
 }
 
@@ -2178,7 +2404,7 @@ fn status_style(status: NodeStatus, recovered: bool, selected: bool, palette: Pa
         match status {
             NodeStatus::Ok => Hue::Ok,
             NodeStatus::Failed | NodeStatus::Killed => Hue::Alarm,
-            NodeStatus::Skipped | NodeStatus::Running | NodeStatus::Unknown => Hue::Muted,
+            NodeStatus::Skipped | NodeStatus::Running | NodeStatus::Unknown => Hue::Faint,
         }
     };
     palette.hue(role).map_or(base, |c| base.fg(c))
@@ -2882,10 +3108,11 @@ mod tests {
         // and busy bold, stopped and the pre-run tier dim, idle and the transitional states
         // bare — so the two resting states split normal/DIM. With colour ON the hue is layered
         // over that baseline, never traded for it: busy is the lone cyan accent, the pre-run
-        // tier keeps it at sixteen colours (told apart by the dim) and earns its own darker
-        // step at 24-bit — a different **foreground**, not merely a modifier a terminal may
-        // drop — the transitional states pop yellow, and the resting states recede in two
-        // shades, visibly distinct side by side.
+        // tier keeps it at sixteen colours (told apart by the dim) and earns its own purple at
+        // 24-bit — a different **foreground**, not merely a modifier a terminal may drop — the
+        // transitional states pop yellow, and the resting states recede in two shades,
+        // visibly distinct side by side. At 24-bit the hue alone carries the recede, so no
+        // badge is dimmed there, and the idle dot is the health green.
         use crate::model::{CardModel, DashboardModel};
         let (width, height) = (110u16, 24u16);
         // (a needle on the row, the service, its badge, the badge's glyph)
@@ -2919,13 +3146,22 @@ mod tests {
         // selection-blind and bold either way.
         assert_eq!(m.selected_card().map(|c| c.badge), Some(Badge::Busy));
         let (none, bold, dim) = (Modifier::empty(), Modifier::BOLD, Modifier::DIM);
-        let accent = Color::Rgb(0x2e, 0xb8, 0xf8);
-        let pre_run = Color::Rgb(0x29, 0x8a, 0xb9);
+        let accent = Color::Rgb(0x7a, 0xa2, 0xf7);
+        let pre_run = Color::Rgb(0xbb, 0x9a, 0xf7);
+        let caution = Color::Rgb(0xe0, 0xaf, 0x68);
+        let alarm = Color::Rgb(0xf7, 0x76, 0x8e);
+        let ok = Color::Rgb(0x9e, 0xce, 0x6a);
+        let faint = Color::Rgb(0x56, 0x5f, 0x89);
         // (palette, badge, fg, modifiers it must carry, modifiers it must not)
         let rows = [
-            (Palette::Rgb, Badge::Busy, accent, bold, none),
-            (Palette::Rgb, Badge::Queued, pre_run, dim, none),
-            (Palette::Rgb, Badge::Checking, pre_run, dim, none),
+            (Palette::Rgb, Badge::Crashed, alarm, bold, dim),
+            (Palette::Rgb, Badge::Busy, accent, bold, dim),
+            (Palette::Rgb, Badge::Queued, pre_run, none, bold | dim),
+            (Palette::Rgb, Badge::Checking, pre_run, none, bold | dim),
+            (Palette::Rgb, Badge::Starting, caution, none, bold | dim),
+            (Palette::Rgb, Badge::Stopping, caution, none, bold | dim),
+            (Palette::Rgb, Badge::Idle, ok, none, bold | dim),
+            (Palette::Rgb, Badge::Stopped, faint, none, bold | dim),
             (Palette::Ansi, Badge::Crashed, Color::Red, bold, none),
             (Palette::Ansi, Badge::Busy, Color::Cyan, bold, none),
             (Palette::Ansi, Badge::Queued, Color::Cyan, dim, none),
@@ -5542,6 +5778,8 @@ mod tests {
                 orphan: true,
                 stale: false,
                 elapsed: None,
+                mark: Some(Mark::Parked),
+                icon: 0.."🔹".len(),
             },
         );
         assert_eq!(service_cell_content_width(&peek), 0);
@@ -6590,7 +6828,7 @@ mod tests {
         // (2) the target line carries its status diamond, from the same `card_icon` resolver
         // the tree/list use — so the modal reads identically to the tree (🔷 for a running
         // clean service). Asserted same-row (the 2-cell emoji leaves a continuation cell).
-        let icon = card_icon(&m.cards[0]);
+        let icon = card_icon(&m.cards[0], Palette::Ansi);
         let target_row = (0..height)
             .map(|y| row_text(buf, y, width))
             .find(|line| line.contains("noodles_dev"))
@@ -6757,7 +6995,7 @@ mod tests {
                 .find(|line| line.contains(&as_painted("監視サービス")))
                 .expect("the wide-CJK target renders on some row");
             assert!(
-                cjk_row.contains(card_icon(&m.cards[1])),
+                cjk_row.contains(card_icon(&m.cards[1], Palette::Ansi)),
                 "{verb:?}: a seeded target carries its diamond: {cjk_row:?}"
             );
             let reindex_row = rows
@@ -7308,18 +7546,17 @@ mod tests {
         }
     }
 
-    // ---- the two coloured arms differ only in hue ----------------------------------
+    // ---- the 24-bit arm paints every role -----------------------------------------
 
-    /// The adversarial board the depth differential paints: an **expanded** group carrying
-    /// the wide-CJK `監視サービス` (`▶ Busy` — the accent), the long
-    /// `groom_backlog_and_reconcile_kanban` (`□ Stopped` — the mute), the combining-mark
-    /// `café_wörker` (`✕ Crashed` — the alarm), a mid-transition `◌ Starting` sibling (the
-    /// caution) and a `▷ Queued` one (the pre-run step, which is the accent's own hue at `ansi`
-    /// and its own triple at 24-bit — so the differential covers the one role the two arms
-    /// spell a different *number* of ways), over a plain top-level `● Idle` service. Between
-    /// them every hue role but `Inherit` reaches a cell: the header's running dot is the `Ok`
-    /// green, the footer's live keys are the bright, and the cursor puts the selection bar on a
-    /// member row.
+    /// The adversarial board the depth tests paint: an **expanded** group carrying the
+    /// wide-CJK `監視サービス` (`▶ Busy` — the accent, on a plugin's `@afkd/linear.issue`
+    /// trigger), the long `groom_backlog_and_reconcile_kanban` (`□ Stopped` — the faint
+    /// recede), the combining-mark `café_wörker` (`✕ Crashed` — the alarm), a mid-transition
+    /// `◌ Starting` sibling (the caution) and a `▷ Queued` one (the pre-run step, which is the
+    /// accent's own hue at `ansi` and its own triple at 24-bit), over a plain top-level `● Idle`
+    /// service. Between them every hue role but `Inherit` reaches a cell: the header's running
+    /// dot is the `Ok` green, the footer's live keys are the bright, and the cursor puts the
+    /// selection bar on a member row.
     ///
     /// Deliberately **not** [`recede_fixture`]: the popup tests' `popup_rect` geometry and
     /// row arithmetic are keyed to that board, and this one adds a row.
@@ -7347,6 +7584,10 @@ mod tests {
                 card("reindex", "", Badge::Idle),
             ],
         );
+        // A plugin's trigger label, as the wire sends it: the night look's two-tone trigger.
+        if let Some(busy) = m.cards.iter_mut().find(|c| c.name == "watch.監視サービス") {
+            busy.trigger_label = "@afkd/linear.issue".to_owned();
+        }
         m.apply_intent(UiIntent::GroupExpandAll);
         // Named, not positional: the selection bar has to land on a **member** row for the
         // `Selection` role to be painted at all, and this board is re-sorted by its rows.
@@ -7364,9 +7605,8 @@ mod tests {
             .unwrap_or_else(|| panic!("a row for {needle} renders"))
     }
 
-    /// Every distinct `Color::Rgb` a buffer paints, on either axis. The vacuity guard reads
-    /// the union of these across the surfaces: a differential over cells that carry no 24-bit
-    /// colour at all would pass trivially.
+    /// Every distinct `Color::Rgb` a buffer paints, on either axis. The role sweep reads the
+    /// union of these across the surfaces.
     fn rgb_hues(buf: &ratatui::buffer::Buffer) -> std::collections::BTreeSet<(u8, u8, u8)> {
         let mut seen = std::collections::BTreeSet::new();
         for cell in buf.content() {
@@ -7379,48 +7619,23 @@ mod tests {
         seen
     }
 
-    /// Asserts one surface rendered at two depths is the **same render** bar its hues: same
-    /// dimensions, and cell-for-cell the same symbol, the same cell width and the same
-    /// modifiers. Only `fg`/`bg` may move — which is exactly the contract a depth switch
-    /// signs, and what makes "`ansi` is byte-identical to yesterday" checkable rather than
-    /// merely claimed. Also asserts the two really *did* differ somewhere, so a colourless
-    /// surface cannot pass this as a no-op.
-    fn assert_only_the_hue_moved(
-        case: &str,
-        ansi: &ratatui::buffer::Buffer,
-        rgb: &ratatui::buffer::Buffer,
-    ) {
-        assert_eq!(
-            ansi.area, rgb.area,
-            "{case}: the two depths size the same grid"
-        );
-        let mut moved = 0usize;
-        for (i, (a, r)) in ansi.content().iter().zip(rgb.content().iter()).enumerate() {
-            let at = format!("{case}: cell #{i}");
-            assert_eq!(r.symbol(), a.symbol(), "{at}: the symbol moved");
-            assert_eq!(r.cell_width(), a.cell_width(), "{at}: the cell width moved");
-            assert_eq!(r.modifier, a.modifier, "{at}: the modifiers moved");
-            moved += usize::from((r.fg, r.bg) != (a.fg, a.bg));
-        }
-        assert!(
-            moved > 0,
-            "{case}: the RGB arm repainted nothing — the differential would be vacuous"
-        );
-    }
-
     #[test]
-    fn the_two_coloured_arms_differ_only_in_hue() {
+    fn every_24_bit_role_reaches_a_cell() {
         use ratatui::backend::TestBackend;
+        // Every surface the shell draws, at 24-bit, through the production draw tail: the
+        // list with its footer, the help overlay, the confirm modal, the `Queues` section, the
+        // info page and both run-view panes. Between them every role the 24-bit arm spells
+        // reaches a cell, so no role is a spelling nothing paints. The arms no longer differ
+        // only in hue: the night look moves weights and draws rules the 16-colour render does
+        // not, which `the_night_cues_stay_off_the_16_colour_and_plain_boards` holds apart.
         // Wide and tall enough for the long name to render unclipped and for the tallest
         // overlay (the help legend) to centre.
         let (width, height) = (110u16, 32u16);
+        let palette = Palette::Rgb;
         let mut seen: std::collections::BTreeSet<(u8, u8, u8)> = std::collections::BTreeSet::new();
 
-        // --- list + footer, help overlay, confirm modal --------------------------------
-        // Each model's `list_view` is computed **once** and drawn at both depths, so nothing
-        // clock-derived (an elapsed, a countdown) can drift between the two renders and be
-        // mistaken for a hue difference.
-        let list_cases: Vec<(&str, DashboardModel)> = {
+        // --- list + footer, help overlay, confirm modal, queues --------------------------
+        let list_cases: Vec<DashboardModel> = {
             let plain = depth_fixture();
             let mut help = depth_fixture();
             help.apply_intent(UiIntent::HelpToggle);
@@ -7429,33 +7644,22 @@ mod tests {
                 ConfirmVerb::Force,
                 vec!["watch.監視サービス".into(), "watch.café_wörker".into()],
             );
-            vec![
-                ("list+footer", plain),
-                ("help overlay", help),
-                ("confirm modal", confirm),
-                // The `Queues` section, which `depth_fixture` sets no lane on at all: its
-                // usage bar's three hues are coloured cells the other three cases never paint.
-                ("queues section", stamped_queue_board(width)),
-            ]
+            // The `Queues` section, which `depth_fixture` sets no lane on at all.
+            vec![plain, help, confirm, stamped_queue_board(width)]
         };
-        for (what, m) in &list_cases {
+        for m in &list_cases {
+            let m = &stamped_depth(m, palette);
             let view = list_view(m, m.started, stock());
-            let draw = |palette: Palette| {
-                let mut state = TableState::default();
-                state.select(view.selected);
-                Terminal::new(TestBackend::new(width, height))
-                    .unwrap()
-                    .draw(|frame| {
-                        render_list(frame, &view, &mut state, m.run_state, palette);
-                        finish_frame(frame, m, palette, stock());
-                    })
-                    .unwrap()
-                    .buffer
-                    .clone()
-            };
-            let (ansi, rgb) = (draw(Palette::Ansi), draw(Palette::Rgb));
-            assert_only_the_hue_moved(what, &ansi, &rgb);
-            seen.extend(rgb_hues(&rgb));
+            let mut state = TableState::default();
+            state.select(view.selected);
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let frame = terminal
+                .draw(|frame| {
+                    render_list(frame, &view, &mut state, m.run_state, palette);
+                    finish_frame(frame, m, palette, stock());
+                })
+                .unwrap();
+            seen.extend(rgb_hues(frame.buffer));
         }
 
         // --- info page ------------------------------------------------------------------
@@ -7465,20 +7669,14 @@ mod tests {
             m.apply_intent(UiIntent::InfoToggle);
             let view = info_view(&m, m.started + Duration::from_secs(8), stock())
                 .expect("the info view is open");
-            let draw = |palette: Palette| {
-                Terminal::new(TestBackend::new(width, height))
-                    .unwrap()
-                    .draw(|frame| {
-                        render_info(frame, &view, palette);
-                        finish_frame(frame, &m, palette, stock());
-                    })
-                    .unwrap()
-                    .buffer
-                    .clone()
-            };
-            let (ansi, rgb) = (draw(Palette::Ansi), draw(Palette::Rgb));
-            assert_only_the_hue_moved("info", &ansi, &rgb);
-            seen.extend(rgb_hues(&rgb));
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let frame = terminal
+                .draw(|frame| {
+                    render_info(frame, &view, palette);
+                    finish_frame(frame, &m, palette, stock());
+                })
+                .unwrap();
+            seen.extend(rgb_hues(frame.buffer));
         }
 
         // --- the run view: the tree pane and the log pane, each under its own header ------
@@ -7496,49 +7694,600 @@ mod tests {
             let card = m.tree_card().expect("the run service");
             let header = layout::service_row(&m, card, "", layout::NameStyle::Qualified, now);
             let cols: Vec<Column> = visible_columns(width).collect();
-            let draw = |palette: Palette| {
-                Terminal::new(TestBackend::new(width, height))
-                    .unwrap()
-                    .draw(|frame| {
-                        render_split(frame, &header, &cols, &tree, &log, &footer, focus, palette);
-                        finish_frame(frame, &m, palette, stock());
-                    })
-                    .unwrap()
-                    .buffer
-                    .clone()
-            };
-            let (ansi, rgb) = (draw(Palette::Ansi), draw(Palette::Rgb));
-            let what = format!("run view ({focus:?} pane)");
-            assert_only_the_hue_moved(&what, &ansi, &rgb);
-            seen.extend(rgb_hues(&rgb));
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let frame = terminal
+                .draw(|frame| {
+                    render_split(frame, &header, &cols, &tree, &log, &footer, focus, palette);
+                    finish_frame(frame, &m, palette, stock());
+                })
+                .unwrap();
+            seen.extend(rgb_hues(frame.buffer));
         }
 
-        // --- the vacuity guard -----------------------------------------------------------
-        // Every hue role but `Inherit` (which is the terminal's own fg in both arms, by
-        // design) reached a cell somewhere across the six renders above. Without this, "the
-        // buffers are equal except for colour" is trivially true of two colourless grids.
-        for role in [
+        // --- the sweep -------------------------------------------------------------------
+        // Every hue role but `Inherit` (the terminal's own fg, which the ground then paints
+        // as text), and every night-only role.
+        let hues = [
             Hue::Accent,
-            Hue::AccentDim,
+            Hue::PreRun,
             Hue::Caution,
             Hue::Alarm,
             Hue::Ok,
-            Hue::Idle,
-            Hue::Muted,
+            Hue::Secondary,
+            Hue::Faint,
             Hue::Bright,
             Hue::Selection,
-        ] {
-            let Some(Color::Rgb(r, g, b)) = Palette::Rgb.hue(role) else {
-                panic!("{role:?} has a 24-bit spelling");
+        ]
+        .map(|role| (format!("{role:?}"), palette.hue(role)));
+        let nights = [
+            Night::Text,
+            Night::Muted,
+            Night::Rule,
+            Night::Plugin,
+            Night::Mark,
+            Night::Free,
+        ]
+        .map(|role| (format!("Night::{role:?}"), palette.night_hue(role)));
+        for (role, colour) in hues.into_iter().chain(nights) {
+            let Some(Color::Rgb(r, g, b)) = colour else {
+                panic!("{role} has a 24-bit spelling");
             };
             assert!(
                 seen.contains(&(r, g, b)),
-                "{role:?} (#{r:02x}{g:02x}{b:02x}) is painted by no surface — the differential \
-                 would not cover it; painted: {seen:?}"
+                "{role} (#{r:02x}{g:02x}{b:02x}) is painted by no surface; painted: {seen:?}"
             );
         }
         // And `Inherit` really is the untinted `Reset` in the RGB arm, not a triple.
-        assert_eq!(Palette::Rgb.hue(Hue::Inherit), Some(Color::Reset));
+        assert_eq!(palette.hue(Hue::Inherit), Some(Color::Reset));
+    }
+
+    // ---- the night board ----------------------------------------------------------
+
+    /// The adversarial board the night tests paint, flat, one service per role the night look
+    /// paints: a busy service on a plugin's `@afkd/linear.issue` trigger (the cursor's row,
+    /// so the selection bar is on it) and one that failed since it armed, a queued one with a
+    /// long name, a checking one with a combining mark, an idle wide-CJK one on `Every 1h`
+    /// with a fresh `Last Activity` and a soon `Next Run`, an idle one with a stale age and a
+    /// far countdown, a starting and a stopping one, a crashed one and a stopped one (two
+    /// down), a custom icon, and two lanes: `ops.gpu` holding, free and waiting, `ops.io`
+    /// all zero. The session has spent `$3.41`.
+    fn night_board() -> DashboardModel {
+        use crate::model::{testkit, CardModel};
+        let now = Instant::now();
+        let ago = |secs: u64| now.checked_sub(Duration::from_secs(secs)).unwrap();
+        let card = |name: &str, trigger: &str, badge: Badge| {
+            let mut c = CardModel::seed(name, trigger, false);
+            c.badge = badge;
+            c
+        };
+        let on_lane = |mut c: CardModel, lane: &str, capacity: u32| {
+            c.queue = lane.to_owned();
+            c.queue_capacity = Some(capacity);
+            c
+        };
+        let mut intake = on_lane(
+            card("linear-intake", "@afkd/linear.issue", Badge::Busy),
+            "ops.gpu",
+            3,
+        );
+        intake.in_flight_since = Some(ago(12));
+        intake.cost_total = 3.41;
+        let mut report = on_lane(
+            card("nightly-report", "Daily at 02:00", Badge::Busy),
+            "ops.gpu",
+            3,
+        );
+        report.in_flight_since = Some(ago(40));
+        report.faulted_since_arm = true;
+        let groom = on_lane(
+            card(
+                "groom_backlog_and_reconcile_kanban",
+                "Every 5m",
+                Badge::Queued,
+            ),
+            "ops.gpu",
+            3,
+        );
+        let mut fresh = card("監視サービス", "Every 1h", Badge::Idle);
+        fresh.last_activity_at = Some(ago(40));
+        fresh.next_run_at = Some(now + Duration::from_mins(5));
+        let mut stale = card("reindex", "Daily at 03:00", Badge::Idle);
+        stale.last_activity_at = Some(ago(7_200));
+        stale.next_run_at = Some(now + Duration::from_hours(24));
+        let mut crab = card("crab-lint", "Manual", Badge::Idle);
+        crab.icon = "🦀".to_owned();
+        let cards = vec![
+            intake,
+            report,
+            groom,
+            card("cafe\u{301}_wo\u{308}rker", "Every 30s", Badge::Checking),
+            fresh,
+            stale,
+            card("arming_probe", "Manual", Badge::Starting),
+            card("draining_daemon", "Every 10m", Badge::Stopping),
+            card("夜間_backup", "Daily at 04:00", Badge::Crashed),
+            card("bravo-stopped", "Every 1h", Badge::Stopped),
+            crab,
+            on_lane(card("shipping-sync", "Every 1m", Badge::Idle), "ops.io", 1),
+        ];
+        let mut m = DashboardModel::seed("afkd.conf", now, cards);
+        testkit::set_lane(&mut m, "ops.gpu", 3, 2, 1);
+        testkit::set_lane(&mut m, "ops.io", 1, 0, 0);
+        m.set_list_content_width(110);
+        m.select_index(row_index_of(&m, "linear-intake"));
+        m
+    }
+
+    /// Row `y`'s symbols from column `x` on, each wide glyph once: the column it covers is
+    /// skipped, whatever ratatui left in it.
+    fn spelled_from(buf: &ratatui::buffer::Buffer, y: u16, x: u16, w: u16) -> String {
+        let mut text = String::new();
+        let mut at = x;
+        while at < w {
+            let symbol = glyph(buf, at, y);
+            at += (symbol.width() as u16).max(1);
+            text.push_str(&symbol);
+        }
+        text
+    }
+
+    /// The first screen column of row `y` where the cells spell `needle`, read cell by cell so
+    /// a wide glyph earlier on the row cannot shift it. `rightmost` takes the last match
+    /// instead, for a duration cell flushed right.
+    fn needle_col(
+        buf: &ratatui::buffer::Buffer,
+        y: u16,
+        w: u16,
+        needle: &str,
+        rightmost: bool,
+    ) -> u16 {
+        let hit = |&x: &u16| spelled_from(buf, y, x, w).starts_with(needle);
+        let found = if rightmost {
+            (0..w).rev().find(hit)
+        } else {
+            (0..w).find(hit)
+        };
+        found.unwrap_or_else(|| {
+            panic!(
+                "{needle:?} is not on row {y}: {:?}",
+                spelled_from(buf, y, 0, w)
+            )
+        })
+    }
+
+    /// The first screen row that spells `needle`.
+    fn needle_row(buf: &ratatui::buffer::Buffer, w: u16, h: u16, needle: &str) -> u16 {
+        (0..h)
+            .find(|&y| spelled_from(buf, y, 0, w).contains(needle))
+            .unwrap_or_else(|| panic!("no row holds {needle:?}"))
+    }
+
+    /// Asserts the `n` one-cell glyphs from `(x, y)` paint `fg` and carry exactly the
+    /// modifiers in `must` among `BOLD` and `DIM`.
+    fn assert_cells(
+        buf: &ratatui::buffer::Buffer,
+        (x, y): (u16, u16),
+        n: usize,
+        fg: Color,
+        must: Modifier,
+        what: &str,
+    ) {
+        for dx in 0..n as u16 {
+            let cell = buf.cell((x + dx, y)).expect("an in-grid cell");
+            assert_eq!(
+                (cell.fg, cell.modifier & (Modifier::BOLD | Modifier::DIM)),
+                (fg, must),
+                "{what}: the cell {:?} at ({}, {y})",
+                cell.symbol(),
+                x + dx
+            );
+        }
+    }
+
+    #[test]
+    fn the_night_board_paints_every_role() {
+        // The night look, read off the buffer of a 24-bit render of the night board, cell by
+        // cell and by screen column: each badge's glyph and word, the ground, the bar, each
+        // row's text mark, the header's runs, the column headers, the `Last Activity` and
+        // `Next Run` tones, the two-tone plugin trigger, the two rules, the blank line above
+        // the `Queues`, and each lane's lead, runs and counts.
+        let (w, h) = (110u16, 32u16);
+        let (none, bold) = (Modifier::empty(), Modifier::BOLD);
+        let text = Color::Rgb(0xc0, 0xca, 0xf5);
+        let secondary = Color::Rgb(0xa9, 0xb1, 0xd6);
+        let muted = Color::Rgb(0x73, 0x7a, 0xa2);
+        let faint = Color::Rgb(0x56, 0x5f, 0x89);
+        let rule = Color::Rgb(0x29, 0x2e, 0x42);
+        let bar = Color::Rgb(0x23, 0x2a, 0x45);
+        let accent = Color::Rgb(0x7a, 0xa2, 0xf7);
+        let pre_run = Color::Rgb(0xbb, 0x9a, 0xf7);
+        let ok = Color::Rgb(0x9e, 0xce, 0x6a);
+        let caution = Color::Rgb(0xe0, 0xaf, 0x68);
+        let alarm = Color::Rgb(0xf7, 0x76, 0x8e);
+        let plugin = Color::Rgb(0x7d, 0xcf, 0xff);
+        let mark = Color::Rgb(0x3d, 0x59, 0xa1);
+        let free = Color::Rgb(0x3b, 0x42, 0x61);
+
+        let board = night_board();
+        let view = list_view(&stamped_depth(&board, Palette::Rgb), board.started, stock());
+        let terminal = render_list_buf(&board, w, h, Palette::Rgb);
+        let buf = terminal.backend().buffer();
+        let row = |needle: &str| needle_row(buf, w, h, needle);
+        let col = |y: u16, needle: &str| needle_col(buf, y, w, needle, false);
+
+        // 1. Each badge: (row needle, glyph, glyph fg, word, word fg, weight). The selected
+        // busy row is bold anyway, so its weight is the badge's and the row's at once.
+        let badges = [
+            ("linear-intake", "▶", accent, "Busy", accent, bold),
+            ("groom_backlog", "▷", pre_run, "Queued", pre_run, none),
+            ("rker", "◎", pre_run, "Checking", pre_run, none),
+            ("監視", "●", ok, "Idle", secondary, none),
+            ("arming_probe", "◌", caution, "Starting", caution, none),
+            ("draining_daemon", "■", caution, "Stopping", caution, none),
+            ("夜間_backup", "✕", alarm, "Crashed", alarm, bold),
+            ("bravo-stopped", "□", faint, "Stopped", faint, none),
+        ];
+        for (needle, glyph, glyph_fg, word, word_fg, weight) in badges {
+            let y = row(needle);
+            let what = format!("the {word} badge");
+            assert_cells(buf, (col(y, glyph), y), 1, glyph_fg, weight, &what);
+            assert_cells(buf, (col(y, word), y), word.len(), word_fg, weight, &what);
+        }
+        // A name takes the ground, on the bar too, and a stopped name recedes to faint.
+        let y = row("arming_probe");
+        assert_cells(buf, (col(y, "arming_probe"), y), 12, text, none, "a name");
+        let y = row("linear-intake");
+        let x = col(y, "linear-intake");
+        assert_cells(buf, (x, y), 13, text, bold, "the selected name");
+        assert_eq!(buf.cell((x, y)).unwrap().bg, bar, "the selection bar");
+        let y = row("bravo-stopped");
+        assert_cells(
+            buf,
+            (col(y, "bravo-stopped"), y),
+            13,
+            faint,
+            none,
+            "a stopped name",
+        );
+
+        // 2. Each row's mark: (row needle, mark, fg, weight). Shape carries activity and hue
+        // health; a mark is one cell, so the name starts two columns after it. A custom icon
+        // is drawn as given and takes the ground.
+        let marks = [
+            ("linear-intake", "◆", accent, bold),
+            ("nightly-report", "◆", alarm, none),
+            ("groom_backlog", "◇", mark, none),
+            ("caf", "◇", mark, none),
+            ("監視", "◇", mark, none),
+            ("reindex", "◇", mark, none),
+            ("arming_probe", "◆", accent, none),
+            ("draining_daemon", "◆", accent, none),
+            ("夜間_backup", "◇", alarm, none),
+            ("bravo-stopped", "▫", faint, none),
+            ("crab-lint", "🦀", text, none),
+        ];
+        for (needle, icon, fg, weight) in marks {
+            let y = row(needle);
+            let what = format!("{needle}'s mark");
+            assert_eq!(glyph(buf, 0, y), icon, "{what}");
+            assert_cells(buf, (0, y), 1, fg, weight, &what);
+            let name_at = if icon.width() == 1 { 2 } else { 3 };
+            assert_eq!(col(y, needle), name_at, "{needle}: the name column");
+        }
+        let emoji = [
+            layout::DEFAULT_ICON,
+            layout::WARN_ICON,
+            layout::EXEC_ICON,
+            layout::EXEC_WARN_ICON,
+            layout::STOPPED_ICON,
+        ];
+        for y in 0..h {
+            let line = row_text(buf, y, w);
+            assert!(
+                !emoji.iter().any(|icon| line.contains(icon)),
+                "row {y} draws an emoji diamond: {line:?}"
+            );
+        }
+
+        // 3. The header: the dot and the up count green, the down count bold red, the cost
+        // amber, every `·` faint, and the rest the ground.
+        let total = board.cards.len();
+        let alive = board
+            .cards
+            .iter()
+            .filter(|card| card.badge.is_alive())
+            .count();
+        assert_eq!(total - alive, 2, "the board has two services down");
+        assert_cells(buf, (col(0, "●"), 0), 1, ok, none, "the running dot");
+        let up = format!("{alive} up");
+        assert_cells(buf, (col(0, &up), 0), up.len(), ok, none, "the up count");
+        assert_cells(buf, (col(0, "2 down"), 0), 6, alarm, bold, "the down count");
+        assert_cells(buf, (col(0, "$3.41"), 0), 5, caution, none, "the cost");
+        assert_cells(buf, (col(0, "afkd"), 0), 4, text, none, "the title");
+        let seps: Vec<u16> = (0..w).filter(|&x| glyph(buf, x, 0) == "·").collect();
+        assert!(
+            seps.len() >= 4,
+            "the prefix, the tally and the telemetry seps: {seps:?}"
+        );
+        for x in seps {
+            assert_cells(buf, (x, 0), 1, faint, none, "a header `·`");
+        }
+        // All alive, the down count is a faint zero.
+        let mut calm = board.clone();
+        for card in &mut calm.cards {
+            if !card.badge.is_alive() {
+                card.badge = Badge::Idle;
+            }
+        }
+        let calm_terminal = render_list_buf(&calm, w, h, Palette::Rgb);
+        let calm_buf = calm_terminal.backend().buffer();
+        let x = needle_col(calm_buf, 0, w, "0 down", false);
+        assert_cells(calm_buf, (x, 0), 6, faint, none, "the zero down count");
+
+        // 4. The column headers muted and not bold; a fresh age and a soon countdown muted,
+        // a stale age and a far countdown faint.
+        let header_y = LIST_TITLE_ROWS;
+        let labelled: Vec<u16> = (0..w)
+            .filter(|&x| !glyph(buf, x, header_y).trim().is_empty())
+            .collect();
+        assert!(
+            row_text(buf, header_y, w).contains("Next Run"),
+            "the header row holds every column"
+        );
+        for x in labelled {
+            assert_cells(buf, (x, header_y), 1, muted, none, "a column header");
+        }
+        let cells_of = |name: &str| {
+            let found = view
+                .rows
+                .iter()
+                .find(|row| row.name == name)
+                .expect("the row");
+            (
+                found.liveness.clone(),
+                found.liveness_stale,
+                found.next.clone(),
+                found.next_far,
+            )
+        };
+        for (name, needle, want_stale, fg) in [
+            ("監視サービス", "監視", false, muted),
+            ("reindex", "reindex", true, faint),
+        ] {
+            let (last, stale, next, far) = cells_of(name);
+            assert_eq!(
+                (stale, far),
+                (want_stale, want_stale),
+                "{name}: the fixture"
+            );
+            assert!(
+                !last.is_empty() && !next.is_empty(),
+                "{name}: both cells draw"
+            );
+            let y = row(needle);
+            for cell in [&last, &next] {
+                let x = needle_col(buf, y, w, cell, true);
+                let what = format!("{name}'s {cell:?}");
+                assert_cells(buf, (x, y), cell.chars().count(), fg, none, &what);
+            }
+        }
+
+        // 5. A plugin trigger in two tones, any other trigger secondary.
+        let y = row("linear-intake");
+        assert_cells(
+            buf,
+            (col(y, "@afkd/"), y),
+            6,
+            faint,
+            bold,
+            "the plugin scope",
+        );
+        assert_cells(
+            buf,
+            (col(y, "linear.issue"), y),
+            12,
+            plugin,
+            bold,
+            "the plugin name",
+        );
+        let y = row("監視");
+        assert_cells(
+            buf,
+            (col(y, "Every 1h"), y),
+            8,
+            secondary,
+            none,
+            "a schedule trigger",
+        );
+
+        // 6. A `─` rule under the strip and one above the footer, each the full width, and
+        // one blank row between the services and the `Queues`.
+        let footer_h = footer_rows(&view.footer, w, h - 1).len() as u16;
+        for y in [2, h - 1 - footer_h] {
+            for x in 0..w {
+                assert_eq!(glyph(buf, x, y), "─", "row {y} is a rule at column {x}");
+            }
+            assert_cells(buf, (0, y), usize::from(w), rule, none, "a rule");
+        }
+        let rules = (0..h)
+            .filter(|&y| (0..w).all(|x| glyph(buf, x, y) == "─"))
+            .count();
+        assert_eq!(rules, 2, "exactly the two rules");
+        let queues = view
+            .rows
+            .iter()
+            .position(|row| matches!(row.kind, RowKind::QueuesHeader))
+            .expect("the `Queues` section");
+        assert!(
+            matches!(view.rows[queues - 1].kind, RowKind::Spacer)
+                && matches!(view.rows[queues - 2].kind, RowKind::Service { .. }),
+            "one spacer between the services and the section"
+        );
+        let spacer_y = LIST_TITLE_ROWS + 1 + queues as u16 - 1;
+        assert!(
+            row_text(buf, spacer_y, w).trim().is_empty(),
+            "the spacer row is blank"
+        );
+        assert!(
+            !row_text(buf, spacer_y - 1, w).trim().is_empty(),
+            "a service sits right above it"
+        );
+        // The section's header wears the column headers' style.
+        let y = spacer_y + 1;
+        let labelled: Vec<u16> = (0..w)
+            .filter(|&x| !glyph(buf, x, y).trim().is_empty())
+            .collect();
+        assert!(!labelled.is_empty(), "the `Queues` header draws");
+        for x in labelled {
+            assert_cells(buf, (x, y), 1, muted, none, "the `Queues` header");
+        }
+
+        // 7. A lane's faint `≡` lead, its held `▮` run in the accent, its free `▯` run dark,
+        // its faint fence and its waiting `∙` purple, and a `Held` or `Waiting` count above 0
+        // in its run's hue; a lane in no use keeps its zeros in the ground.
+        let y = row("≡ ops.gpu");
+        assert_eq!(col(y, "≡ ops.gpu"), 0, "the lane leads its line");
+        assert_cells(buf, (0, y), 1, faint, none, "the lane lead");
+        assert_cells(buf, (col(y, "▮▮▯"), y), 2, accent, bold, "the held run");
+        assert_cells(buf, (col(y, "▯"), y), 1, free, none, "the free run");
+        assert_cells(buf, (col(y, "╎"), y), 1, faint, none, "the fence");
+        assert_cells(buf, (col(y, "∙"), y), 1, pre_run, none, "the waiting run");
+        let count_col = |y: u16, name: &str, pick: fn(&UsageRanges) -> Range<usize>| {
+            let lane = view
+                .rows
+                .iter()
+                .find(|row| row.name == name && matches!(row.kind, RowKind::Queue { .. }))
+                .expect("the lane row");
+            let range = pick(lane_usage(lane));
+            let x = lane.service[..range.start].width() as u16;
+            assert_eq!(
+                spelled_from(buf, y, x, w).split_whitespace().next(),
+                Some(&lane.service[range]),
+                "{name}: the count's column"
+            );
+            x
+        };
+        let held_x = count_col(y, "ops.gpu", |usage| usage.held_count.clone());
+        assert_cells(buf, (held_x, y), 1, accent, none, "the `Held` count");
+        let waiting_x = count_col(y, "ops.gpu", |usage| usage.waiting_count.clone());
+        assert_cells(buf, (waiting_x, y), 1, pre_run, none, "the `Waiting` count");
+        let y = row("≡ ops.io");
+        for pick in [
+            |usage: &UsageRanges| usage.held_count.clone(),
+            |usage: &UsageRanges| usage.waiting_count.clone(),
+        ] {
+            let x = count_col(y, "ops.io", pick);
+            assert_cells(buf, (x, y), 1, text, none, "a zero count");
+        }
+    }
+
+    #[test]
+    fn the_night_cues_stay_off_the_16_colour_and_plain_boards() {
+        // The night board at 16 colours and under `NO_COLOR` keeps the look it had: no rule
+        // anywhere and row 2 blank, no `0 down`, the header's tally unhued, the column headers
+        // bold with no fg, the triggers and the times unhued, the emoji diamonds and the 🧵
+        // lane lead with no text mark, and no 24-bit colour on any cell.
+        let (w, h) = (110u16, 32u16);
+        let board = night_board();
+        let mut calm = board.clone();
+        for card in &mut calm.cards {
+            if !card.badge.is_alive() {
+                card.badge = Badge::Idle;
+            }
+        }
+        for palette in [Palette::Ansi, Palette::Plain] {
+            let terminal = render_list_buf(&board, w, h, palette);
+            let buf = terminal.backend().buffer();
+            let at = format!("{palette:?}");
+            let row = |needle: &str| needle_row(buf, w, h, needle);
+            let col = |y: u16, needle: &str| needle_col(buf, y, w, needle, false);
+            assert!(
+                row_text(buf, 2, w).trim().is_empty(),
+                "{at}: row 2 stays blank"
+            );
+            assert!(
+                (0..h).all(|y| (0..w).any(|x| glyph(buf, x, y) != "─")),
+                "{at}: no rule row"
+            );
+            assert_cells(
+                buf,
+                (col(0, "2 down"), 0),
+                6,
+                Color::Reset,
+                Modifier::empty(),
+                &at,
+            );
+            let calm_terminal = render_list_buf(&calm, w, h, palette);
+            assert!(
+                !row_text(calm_terminal.backend().buffer(), 0, w).contains("down"),
+                "{at}: an all-alive tally reads a calm `N up`"
+            );
+            let header_y = LIST_TITLE_ROWS;
+            for x in (0..w).filter(|&x| !glyph(buf, x, header_y).trim().is_empty()) {
+                assert_cells(buf, (x, header_y), 1, Color::Reset, Modifier::BOLD, &at);
+            }
+            // The selected row is bold on its bar, and `REVERSED` alone under `NO_COLOR`.
+            let row_weight = if palette.on() {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            };
+            let y = row("linear-intake");
+            let trigger = col(y, "@afkd/linear.issue");
+            assert_cells(buf, (trigger, y), 18, Color::Reset, row_weight, &at);
+            let y = row("監視");
+            assert_cells(
+                buf,
+                (col(y, "Every 1h"), y),
+                8,
+                Color::Reset,
+                Modifier::empty(),
+                &at,
+            );
+            let x = needle_col(buf, y, w, "40s", true);
+            assert_cells(buf, (x, y), 3, Color::Reset, Modifier::empty(), &at);
+            let queues_y = (0..h)
+                .find(|&y| row_text(buf, y, w).starts_with("Queue "))
+                .expect("the `Queues` header line");
+            for x in (0..w).filter(|&x| !glyph(buf, x, queues_y).trim().is_empty()) {
+                assert_cells(buf, (x, queues_y), 1, Color::Reset, Modifier::BOLD, &at);
+            }
+            for (needle, icon) in [
+                ("linear-intake", layout::EXEC_ICON),
+                ("nightly-report", layout::EXEC_WARN_ICON),
+                ("監視", layout::DEFAULT_ICON),
+                ("夜間_backup", layout::WARN_ICON),
+                ("bravo-stopped", layout::STOPPED_ICON),
+            ] {
+                let y = row(needle);
+                assert!(
+                    spelled_from(buf, y, 0, w).starts_with(&format!("{icon} {needle}")),
+                    "{at}: {needle} keeps its {icon}"
+                );
+            }
+            let y = row("ops.io");
+            assert!(
+                spelled_from(buf, y, 0, w)
+                    .starts_with(&format!("{} ops.io", layout::QUEUE_LANE_GLYPH)),
+                "{at}: a lane keeps its 🧵 lead"
+            );
+            for y in 0..h {
+                let line = row_text(buf, y, w);
+                assert!(
+                    !["◇", "◆", "▫", "≡"]
+                        .iter()
+                        .any(|night| line.contains(night)),
+                    "{at}: row {y} draws a night glyph: {line:?}"
+                );
+            }
+            for cell in buf.content() {
+                assert!(
+                    !matches!(cell.fg, Color::Rgb(..)) && !matches!(cell.bg, Color::Rgb(..)),
+                    "{at}: {:?} carries a 24-bit colour",
+                    cell.symbol()
+                );
+            }
+        }
     }
 
     #[test]
@@ -7604,7 +8353,7 @@ mod tests {
         // any cell carries is the receded-cell mute — the one hue afkd paints under
         // `NO_COLOR` too, by the decision [`recede_style`] records. Nothing 24-bit reaches
         // the grid, whatever was requested.
-        let mute = Palette::Plain.always_hue(Hue::Muted);
+        let mute = Palette::Plain.always_hue(Hue::Faint);
         for (i, cell) in from_rgb.content().iter().enumerate() {
             assert!(
                 cell.fg == Color::Reset || cell.fg == mute,
@@ -7768,7 +8517,9 @@ mod tests {
     }
 
     /// Renders the list view of `m` to a `TestBackend` of `w`×`h`, with a fresh
-    /// [`TableState`] (the common case).
+    /// [`TableState`] (the common case). Like every `render_list_buf*` helper it lays the view
+    /// out from a copy of `m` stamped with `palette`, as [`Shell::draw`] stamps the model, and
+    /// lays the night ground as [`finish_frame`] does, so a 24-bit render is the night board.
     fn render_list_buf(
         m: &DashboardModel,
         w: u16,
@@ -7793,6 +8544,7 @@ mod tests {
         use crate::layout::list_view;
         use ratatui::backend::TestBackend;
         let now = m.started;
+        let m = &stamped_depth(m, palette);
         let view = list_view(m, now, stock());
         // Mirror the model's selection into ratatui's state each frame, as `draw_list`
         // does, so the `> ` selection marker renders (it rides the reserved column-0
@@ -7803,9 +8555,20 @@ mod tests {
         terminal
             // The run state comes from the model, as the prod caller passes it — so a
             // quitting board renders its drain header here too.
-            .draw(|frame| render_list(frame, &view, state, m.run_state, palette))
+            .draw(|frame| {
+                render_list(frame, &view, state, m.run_state, palette);
+                palette::paint_ground(frame.buffer_mut(), palette);
+            })
             .unwrap();
         terminal
+    }
+
+    /// A copy of `m` stamped with the depth `palette` paints at, as [`Shell::draw`] stamps it
+    /// before the layout runs.
+    fn stamped_depth(m: &DashboardModel, palette: Palette) -> DashboardModel {
+        let mut m = m.clone();
+        m.set_depth(palette);
+        m
     }
 
     #[test]
@@ -8672,12 +9435,16 @@ mod tests {
     ) -> Terminal<ratatui::backend::TestBackend> {
         use crate::layout::list_view;
         use ratatui::backend::TestBackend;
+        let m = &stamped_depth(m, palette);
         let view = list_view(m, now, stock());
         let mut state = TableState::default();
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_list(frame, &view, &mut state, m.run_state, palette))
+            .draw(|frame| {
+                render_list(frame, &view, &mut state, m.run_state, palette);
+                palette::paint_ground(frame.buffer_mut(), palette);
+            })
             .unwrap();
         terminal
     }
@@ -9242,7 +10009,7 @@ mod tests {
         );
         assert_eq!(
             peer,
-            card_icon(&m.cards[2]).to_owned(),
+            card_icon(&m.cards[2], Palette::Ansi).to_owned(),
             "…and carries its icon there, in the group-icon column",
         );
 
@@ -10776,6 +11543,14 @@ mod tests {
         }
     }
 
+    /// The `(held, waiting)` counts a lane row carries.
+    fn lane_counts(row: &Row) -> (usize, usize) {
+        match row.kind {
+            RowKind::Queue { held, waiting, .. } => (held, waiting),
+            ref other => panic!("not a lane row: {other:?}"),
+        }
+    }
+
     /// Asserts every cell of the `Usage` run at `range` paints what the composed `line` put
     /// there, in exactly the style `want` asks for over a row painted `row` — and hands back the
     /// `(fg, modifier)` pair observed, for the caller's pairwise-distinctness fold.
@@ -10822,10 +11597,19 @@ mod tests {
     /// the free cells it stands beside, so it takes their recede — which is why the pairwise
     /// distinctness fold below runs over the **three** roles that must differ, not over this.
     fn usage_roles(selected: bool, palette: Palette) -> [(&'static str, Style); 4] {
+        // At 24-bit, off the bar, the free cells take their own dark tone and the fence is
+        // faint; on the bar both keep the recede.
+        let quiet = |night: Style| {
+            if palette.night() && !selected {
+                night
+            } else {
+                recede_style(true, selected, palette)
+            }
+        };
         [
             ("held", badge_style(Badge::Busy, selected, palette)),
-            ("free", recede_style(true, selected, palette)),
-            ("fence", recede_style(true, selected, palette)),
+            ("free", quiet(night_style(palette, Night::Free))),
+            ("fence", quiet(fg_style(palette, Hue::Faint))),
             ("waiting", badge_style(Badge::Queued, selected, palette)),
         ]
     }
@@ -10906,42 +11690,45 @@ mod tests {
             if selected {
                 m.select_index(d);
             }
-            let view = list_view(&m, m.started, stock());
-            assert_eq!(view.selected == Some(d), selected, "{at}: the cursor");
-            let row = &view.rows[d];
-            let usage = lane_usage(row);
-            let ranges = [&usage.held, &usage.free, &usage.fence, &usage.waiting];
-            // The ranges slice the glyph runs they claim, built from the constants, so the
-            // render half below cannot be reading the wrong cells…
-            let sliced = ranges.map(|r| &row.service[r.clone()]);
-            assert_eq!(
-                sliced, want,
-                "{at}: the ranges miss the bar: {:?}",
-                row.service
-            );
-            // …and a lane drawing no bar keeps every empty run at the field's own offset.
-            if usage.held.is_empty() {
-                for r in ranges.iter().filter(|r| r.is_empty()) {
-                    assert_eq!(
-                        **r,
-                        usage.held.start..usage.held.start,
-                        "{at}: an empty run moved"
-                    );
-                }
-            }
-            // The displayed name's span and the door-to-pip field, in screen columns: the only
-            // places a `DIM` on a line holding no cell is legitimate.
-            let cols =
-                |r: Range<usize>| row.service[..r.start].width()..row.service[..r.end].width();
-            let name = cols(row.name_range.clone());
-            let field = cols(usage.fence.start..usage.waiting.end);
+            // Each depth lays its own view: the 24-bit lead is one cell narrower.
             for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
                 let at = format!("{at} ({palette:?})");
+                let view = list_view(&stamped_depth(&m, palette), m.started, stock());
+                assert_eq!(view.selected == Some(d), selected, "{at}: the cursor");
+                let row = &view.rows[d];
+                let usage = lane_usage(row);
+                let ranges = [&usage.held, &usage.free, &usage.fence, &usage.waiting];
+                // The ranges slice the glyph runs they claim, built from the constants, so the
+                // render half below cannot be reading the wrong cells…
+                let sliced = ranges.map(|r| &row.service[r.clone()]);
+                assert_eq!(
+                    sliced, want,
+                    "{at}: the ranges miss the bar: {:?}",
+                    row.service
+                );
+                // …and a lane drawing no bar keeps every empty run at the field's own offset.
+                if usage.held.is_empty() {
+                    for r in ranges.iter().filter(|r| r.is_empty()) {
+                        assert_eq!(
+                            **r,
+                            usage.held.start..usage.held.start,
+                            "{at}: an empty run moved"
+                        );
+                    }
+                }
+                // The displayed name's span and the door-to-pip field, in screen columns: the only
+                // places a `DIM` on a line holding no cell is legitimate.
+                let cols =
+                    |r: Range<usize>| row.service[..r.start].width()..row.service[..r.end].width();
+                let name = cols(row.name_range.clone());
+                let field = cols(usage.fence.start..usage.waiting.end);
                 let terminal = render_list_buf(&m, w, h, palette);
                 let buf = terminal.backend().buffer();
                 let y = LIST_TITLE_ROWS + 1 + d as u16;
                 let line = row_text(buf, y, w);
-                let row_look = row_style(selected, palette);
+                // The night ground fills whatever fg the row and the run leave unset.
+                let row_look =
+                    row_style(selected, palette).patch(night_style(palette, Night::Text));
                 // Every drawn run paints in exactly its role's style; an empty one is skipped,
                 // since `assert_usage_run` refuses a vacuous run.
                 let seen: Vec<Option<(Color, Modifier)>> = usage_roles(selected, palette)
@@ -10959,8 +11746,10 @@ mod tests {
                 };
                 // Three roles, three *different* looks, in one row. Under `Plain` two of them
                 // share a fg and are told apart by weight alone, which is why the pair is the
-                // unit of comparison. The fence is not a fourth look — it recedes with the free
-                // cells — so it stands in for them where the free run is empty.
+                // unit of comparison. Below 24-bit the fence is not a fourth look — it recedes
+                // with the free cells — so it stands in for them where the free run is empty. At
+                // 24-bit, off the bar, it is faint and the free cells take a darker tone of
+                // their own.
                 for trio in [[held, free, waiting], [held, fence, waiting]] {
                     let drawn: Vec<_> = trio.into_iter().flatten().collect();
                     for (i, a) in drawn.iter().enumerate() {
@@ -10969,16 +11758,25 @@ mod tests {
                         }
                     }
                 }
+                let night_off_bar = palette.night() && !selected;
                 if let (Some(fence), Some(free)) = (fence, free) {
-                    assert_eq!(
-                        fence, free,
-                        "{at}: the fence stopped receding with the free cells"
-                    );
+                    if night_off_bar {
+                        assert_ne!(
+                            fence, free,
+                            "{at}: the fence and the free cells paint alike"
+                        );
+                    } else {
+                        assert_eq!(
+                            fence, free,
+                            "{at}: the fence stopped receding with the free cells"
+                        );
+                    }
                 }
                 // The partition still rebuilds the composed line byte for byte: a run out of
                 // order degrades the whole cell to one flat, colourless span behind a
                 // `debug_assert`, a silent loss of every hue above.
-                let spans = queue_lane_spans(&row.service, usage, selected, palette);
+                let spans =
+                    queue_lane_spans(&row.service, usage, lane_counts(row), selected, palette);
                 let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
                 assert_eq!(
                     rebuilt, row.service,
@@ -11014,14 +11812,15 @@ mod tests {
                 }
                 // On the bar each helper's on-bar leg applies: held and the pips keep their
                 // weight and step, while the free cell keeps receding without sinking a
-                // `DarkGray` into the blue — it takes the row's fg and drops the row's BOLD.
+                // `DarkGray` into the blue — it takes the row's fg and drops the row's BOLD. At
+                // 24-bit a pip's step is its purple, which the pairwise fold above holds apart.
                 let (held, free, waiting) = (held.unwrap(), free.unwrap(), waiting.unwrap());
                 assert!(
                     held.1.contains(Modifier::BOLD),
                     "{at}: a held cell lost its weight"
                 );
                 assert!(
-                    waiting.1.contains(Modifier::DIM),
+                    palette.night() || waiting.1.contains(Modifier::DIM),
                     "{at}: a pip lost its step"
                 );
                 assert!(
@@ -11035,7 +11834,7 @@ mod tests {
                         "{at}: the free cell kept BOLD"
                     );
                 } else {
-                    assert_eq!(free.0, palette.always_hue(Hue::Muted), "{at}: free fg");
+                    assert_eq!(free.0, palette.always_hue(Hue::Faint), "{at}: free fg");
                 }
                 // …and the bar runs the **whole** table width: the section escapes the grid,
                 // so its overpaint carries the style or the bar would stop at the emptied
@@ -11095,6 +11894,7 @@ mod tests {
                 .map(|lane| lane.lane.width())
                 .max()
                 .expect("the fixture's lanes"),
+            layout::QUEUE_LANE_GLYPH,
         );
         let section = layout::queue_header_line(cols);
         let header = painted
@@ -11303,7 +12103,9 @@ mod tests {
                 .map(|lane| lane.lane.width())
                 .max()
                 .expect("the fixture's lanes");
-            let floor = (layout::QUEUE_LANE_PREFIX_W + widest + layout::queue_floor_cols()) as u16;
+            let floor = (layout::queue_prefix_w(layout::QUEUE_LANE_GLYPH)
+                + widest
+                + layout::queue_floor_cols()) as u16;
             for w in [floor, floor + 1, 200] {
                 let m = build(w);
                 let lanes = painted(&m, w);

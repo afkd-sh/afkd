@@ -14,6 +14,7 @@ use crate::logring::{LogEntry, LogRing, LogSeam};
 use crate::logsink::LogLine;
 use crate::logview::{civil_date, wrap_rows_of};
 use crate::notice::{Notice, Refusal, Verb};
+use crate::palette::Palette;
 use crate::ring::Ring;
 use crate::tracetree::TraceTree;
 use crate::treeview::{self, TreeRow};
@@ -1087,6 +1088,9 @@ pub struct UiState {
     /// The list's full content width, stamped by the shell each frame: the budget a peek line
     /// right-flushes its rail against.
     list_content_width: usize,
+    /// The palette depth the shell paints at, stamped each frame before the layout runs, so
+    /// a 24-bit board lays out its night cues (`0 down`) from the same depth it is painted at.
+    depth: Palette,
     /// The client's civil clock (`hh:mm:ss`), stamped by the shell each frame via
     /// The client's civil clock, stamped by the shell each frame: the `now` a running peek
     /// node's `TOOK` ticks against. `None` before the first draw.
@@ -1884,8 +1888,10 @@ impl DashboardModel {
         if !self.ui.is_peeked(&card.name) {
             return;
         }
-        // Measured once, so every peek line reserves the same icon width.
-        let icon_width = unicode_width::UnicodeWidthStr::width(crate::layout::card_icon(card));
+        // Measured once, at the depth the row draws its icon, so every peek line reserves the
+        // same icon width as the row above it.
+        let icon_width =
+            unicode_width::UnicodeWidthStr::width(crate::layout::card_icon(card, self.depth()));
         if card.peek.is_empty() {
             rows.push(VisibleRow::Peek {
                 line: None,
@@ -2083,6 +2089,16 @@ impl DashboardModel {
     /// The last list content width the shell stamped.
     pub(crate) fn list_content_width(&self) -> usize {
         self.ui.list_content_width
+    }
+
+    /// Stamps the palette depth the frame paints at, each frame, before the layout runs.
+    pub(crate) fn set_depth(&mut self, depth: Palette) {
+        self.ui.depth = depth;
+    }
+
+    /// The palette depth the shell last stamped; [`Palette::Ansi`] before the first draw.
+    pub(crate) fn depth(&self) -> Palette {
+        self.ui.depth
     }
 
     /// Stamps the client's civil clock, each frame, for the ticking `TOOK` cells.

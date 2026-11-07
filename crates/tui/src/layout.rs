@@ -10,6 +10,7 @@ use crate::model::{
     Badge, CardModel, DashboardModel, Filter, HostLoad, RunState, VisibleRow, PACKAGE_SEP,
     PEEK_EMPTY,
 };
+use crate::palette::Palette;
 use crate::tracetree::NodeStatus;
 use crate::treeview::{Connector, Guide};
 
@@ -165,6 +166,11 @@ pub enum RowKind {
         /// The state's elapsed, appended to the badge: a `Busy` run's age, or the dwell in
         /// `Starting`/`Stopping`; `None` for every other badge.
         elapsed: Option<String>,
+        /// The state the default icon shows, or `None` for a custom icon, which takes no hue.
+        mark: Option<Mark>,
+        /// The icon's byte range in [`Row::service`], composed with the row, so the shell hues
+        /// the mark without searching for a glyph a connector or a name could also spell.
+        icon: Range<usize>,
     },
     /// A group header row. A crash is the one state a group surfaces, so it survives a
     /// collapse.
@@ -191,17 +197,24 @@ pub enum RowKind {
     Queue {
         /// The lane's live capacity, which `h`/`l` compute their target from.
         capacity: u32,
+        /// How many runs hold the lane, the `Held` count.
+        held: usize,
+        /// How many runs wait outside the lane's door, the `Waiting` count.
+        waiting: usize,
         /// Where the `Usage` field's runs sit in the line, so the shell hues them without
         /// scanning for glyphs a lane name could also spell.
         usage: UsageRanges,
     },
 }
 
-/// The byte ranges of the four runs a lane's `Usage` field paints, composed by construction
-/// since a lane name could spell `▮` or `╎` itself. The runs are contiguous and ascending;
-/// an absent run is an empty range at the field's offset, so a `get` never panics.
+/// The byte ranges a lane's line hues: its lead, the four runs its `Usage` field paints, and
+/// its two counts. Composed by construction, since a lane name could spell `▮` or `╎` itself.
+/// The ranges are ascending and disjoint; the four runs are contiguous, and an absent run is
+/// an empty range at the field's offset, so a `get` never panics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageRanges {
+    /// The lane's lead glyph, before its name.
+    pub lead: Range<usize>,
     /// The `▮` run: the runs holding the lane.
     pub held: Range<usize>,
     /// The `▯` run, overflow mark included: the lane's free capacity.
@@ -211,6 +224,10 @@ pub struct UsageRanges {
     pub fence: Range<usize>,
     /// The `∙` run, overflow mark included: the runs waiting outside the door.
     pub waiting: Range<usize>,
+    /// The `Held` count.
+    pub held_count: Range<usize>,
+    /// The `Waiting` count.
+    pub waiting_count: Range<usize>,
 }
 
 /// The data behind the `afkd top` title bar: identity and health on the left, telemetry on
@@ -237,10 +254,14 @@ pub struct HeaderView {
     pub cost: f64,
     /// The endpoint to name (`Some(ip:port)`), or `None` for the hidden default socket.
     pub target: Option<String>,
+    /// Whether the tally spells `· 0 down` at zero, as the 24-bit night look does, where the
+    /// faint zero says nothing is down. Below 24-bit `M down` is drawn only when nonzero.
+    pub zero_down: bool,
 }
 
 /// The left cluster's health slot: a tally while running, the drain count while quitting.
-/// `M down` renders only when nonzero, so a healthy run reads a calm `13 up`.
+/// `M down` renders only when nonzero, unless [`HeaderView::zero_down`] asks for it, so a
+/// healthy run reads a calm `13 up`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeaderStatus {
     /// Running: `<alive> up [· <M down>]`, collapsing to `<alive>/<total> up`.
@@ -260,16 +281,80 @@ pub enum HeaderStatus {
 pub(crate) struct HeaderPlan {
     /// `afkd <version> · `, always present.
     pub prefix: String,
+    /// The byte range of the prefix's `·`.
+    pub prefix_sep: Range<usize>,
     /// `top <client> · ` on skew, painted dim.
     pub skew: Option<String>,
     /// The state dot glyph (accent-tinted).
     pub dot: char,
     /// ` <state> <elapsed> · <N up> [· <M down>]`, accent-tinted end to end while quitting.
     pub left_rest: String,
+    /// The byte ranges of the `·` separators in [`left_rest`](Self::left_rest).
+    pub left_seps: Vec<Range<usize>>,
+    /// The byte range of the `<N> up` run, or the collapsed `<N>/<M> up`, in
+    /// [`left_rest`](Self::left_rest); empty while quitting.
+    pub up: Range<usize>,
+    /// The byte range of the `<M> down` run in [`left_rest`](Self::left_rest), and whether M
+    /// is above 0; `None` when it is not drawn.
+    pub down: Option<(Range<usize>, bool)>,
     /// The spaces between the two clusters; below [`HEADER_MIN_GAP`] they collide and shed.
     pub pad: usize,
     /// `<tok> tok · $<cost> [· <target>]` after shedding.
     pub right: String,
+    /// The byte ranges of the `·` separators in [`right`](Self::right).
+    pub right_seps: Vec<Range<usize>>,
+    /// The byte range of the `$<cost>` run in [`right`](Self::right), `None` once shed.
+    pub cost: Option<Range<usize>>,
+}
+
+/// The separator between header segments, its `·` one byte range a night header hues.
+const HEADER_SEP: &str = " · ";
+
+/// A header cluster as it is built: the drawn text and the byte ranges of its `·`
+/// separators, recorded as each one is pushed rather than searched for, since a version or
+/// an endpoint could spell one.
+#[derive(Debug, Default)]
+struct HeaderRun {
+    /// The drawn text.
+    text: String,
+    /// The byte ranges of the `·` separators in [`text`](Self::text).
+    seps: Vec<Range<usize>>,
+}
+
+impl HeaderRun {
+    /// Appends ` · `, recording its `·`.
+    fn sep(&mut self) {
+        let dot = self.text.len() + 1;
+        self.text.push_str(HEADER_SEP);
+        self.seps.push(dot..dot + '·'.len_utf8());
+    }
+
+    /// Appends `part` and returns its byte range.
+    fn push(&mut self, part: &str) -> Range<usize> {
+        let at = self.text.len();
+        self.text.push_str(part);
+        at..self.text.len()
+    }
+}
+
+/// The left cluster after the accent dot, with the runs a night header hues.
+#[derive(Debug, Default)]
+struct HeaderLeft {
+    /// The text and its separators.
+    run: HeaderRun,
+    /// The `up` run, empty while quitting.
+    up: Range<usize>,
+    /// The `down` run and whether its count is above 0.
+    down: Option<(Range<usize>, bool)>,
+}
+
+/// The right telemetry cluster, with the cost run a night header hues.
+#[derive(Debug, Default)]
+struct HeaderRight {
+    /// The text and its separators.
+    run: HeaderRun,
+    /// The cost run, `None` once shed.
+    cost: Option<Range<usize>>,
 }
 
 /// The minimum gap between the two header clusters.
@@ -281,27 +366,36 @@ pub(crate) const HEADER_MIN_GAP: usize = 1;
 pub(crate) fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-    let prefix = format!("afkd {} · ", h.version);
+    let mut prefix = HeaderRun::default();
+    prefix.push(&format!("afkd {}", h.version));
+    prefix.sep();
     let skew = h.top_version.as_ref().map(|c| format!("top {c} · "));
     // Only the status tail collapses, so the left is re-measured inside the loop.
-    let fixed_left = UnicodeWidthStr::width(prefix.as_str())
+    let fixed_left = UnicodeWidthStr::width(prefix.text.as_str())
         + skew.as_deref().map_or(0, UnicodeWidthStr::width)
         + UnicodeWidthChar::width(h.dot).unwrap_or(0);
 
     for level in 0..=4 {
-        let left_rest = header_left_rest(h, level >= 4);
+        let left = header_left_rest(h, level >= 4);
         let right = header_right(h, level);
-        let left_w = fixed_left + UnicodeWidthStr::width(left_rest.as_str());
-        let right_w = UnicodeWidthStr::width(right.as_str());
+        let left_w = fixed_left + UnicodeWidthStr::width(left.run.text.as_str());
+        let right_w = UnicodeWidthStr::width(right.run.text.as_str());
         if level == 4 || left_w + HEADER_MIN_GAP + right_w <= width {
             let pad = width.saturating_sub(left_w + right_w);
+            let prefix_sep = prefix.seps[0].clone();
             return HeaderPlan {
-                prefix,
+                prefix: prefix.text,
+                prefix_sep,
                 skew,
                 dot: h.dot,
-                left_rest,
+                left_rest: left.run.text,
+                left_seps: left.run.seps,
+                up: left.up,
+                down: left.down,
                 pad,
-                right,
+                right: right.run.text,
+                right_seps: right.run.seps,
+                cost: right.cost,
             };
         }
     }
@@ -310,46 +404,63 @@ pub(crate) fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
 
 /// The left cluster after the accent dot: ` <state> <elapsed> · <health>`. `collapsed`
 /// folds a tally into `<alive>/<total> up`, the last shed step.
-fn header_left_rest(h: &HeaderView, collapsed: bool) -> String {
-    let health = match h.status {
-        HeaderStatus::Counts { alive, total } if collapsed => format!("{alive}/{total} up"),
-        HeaderStatus::Counts { alive, total } => {
-            let down = total - alive;
-            if down > 0 {
-                format!("{alive} up · {down} down")
-            } else {
-                format!("{alive} up")
-            }
-        }
+fn header_left_rest(h: &HeaderView, collapsed: bool) -> HeaderLeft {
+    let mut left = HeaderLeft::default();
+    let run = &mut left.run;
+    match h.status {
         // The drain count rides the `Quitting <elapsed>` label, suppressed at zero.
         HeaderStatus::Draining(n) => {
-            let suffix = if n > 0 {
-                format!(" ({n} busy)")
-            } else {
-                String::new()
-            };
-            return format!(" {} {}{suffix}", h.state_word, h.elapsed);
+            run.push(&format!(" {} {}", h.state_word, h.elapsed));
+            if n > 0 {
+                run.push(&format!(" ({n} busy)"));
+            }
+            // An empty `up` at the end, so a range read never panics.
+            left.up = run.text.len()..run.text.len();
         }
-    };
-    format!(" {} {} · {health}", h.state_word, h.elapsed)
+        HeaderStatus::Counts { alive, total } => {
+            run.push(&format!(" {} {}", h.state_word, h.elapsed));
+            run.sep();
+            if collapsed {
+                left.up = run.push(&format!("{alive}/{total} up"));
+            } else {
+                left.up = run.push(&format!("{alive} up"));
+                let down = total - alive;
+                if down > 0 || h.zero_down {
+                    run.sep();
+                    left.down = Some((run.push(&format!("{down} down")), down > 0));
+                }
+            }
+        }
+    }
+    left
 }
 
 /// The right telemetry cluster at shed `level`: `<tok> tok · $<cost> · <target>`, dropping
 /// `tok` at 1, the target at 2 and the cost at 3; level 4 collapses the left instead.
-fn header_right(h: &HeaderView, level: usize) -> String {
-    let mut segs: Vec<String> = Vec::new();
+fn header_right(h: &HeaderView, level: usize) -> HeaderRight {
+    let mut right = HeaderRight::default();
+    let mut segs: Vec<(String, bool)> = Vec::new();
     if level < 1 {
-        segs.push(format!("{} tok", h.tokens));
+        segs.push((format!("{} tok", h.tokens), false));
     }
     if level < 3 {
-        segs.push(format!("${:.2}", h.cost));
+        segs.push((format!("${:.2}", h.cost), true));
     }
     if level < 2 {
         if let Some(addr) = &h.target {
-            segs.push(addr.clone());
+            segs.push((addr.clone(), false));
         }
     }
-    segs.join(" · ")
+    for (i, (seg, cost)) in segs.iter().enumerate() {
+        if i > 0 {
+            right.run.sep();
+        }
+        let range = right.run.push(seg);
+        if *cost {
+            right.cost = Some(range);
+        }
+    }
+    right
 }
 
 /// One drawn run of the host-load strip: `lit` paints at normal weight, the rest dim. No
@@ -701,6 +812,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         tokens: format_tokens(model.total_tokens()),
         cost: model.total_cost(),
         target: model.target.clone(),
+        zero_down: model.depth().night(),
     };
 
     // One `VisibleRow → Row` mapping, used for both the displayed rows and the `Service`
@@ -714,6 +826,11 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
             .map(|lane| unicode_width::UnicodeWidthStr::width(lane.lane))
             .max()
             .unwrap_or(0),
+        if model.depth().night() {
+            QUEUE_LANE_GLYPH_NIGHT
+        } else {
+            QUEUE_LANE_GLYPH
+        },
     );
     let to_row = |guides: &[Guide], row: VisibleRow<'_>| -> Row {
         match row {
@@ -839,7 +956,12 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     service,
                     // The lane's canonical name, never the elided spelling.
                     name: lane.to_owned(),
-                    kind: RowKind::Queue { capacity, usage },
+                    kind: RowKind::Queue {
+                        capacity,
+                        held,
+                        waiting,
+                        usage,
+                    },
                     ..Row::default()
                 }
             }
@@ -957,11 +1079,8 @@ pub(crate) fn service_row(
     let stale = !model.is_quitting() && card.stale;
     // The marker sits between the icon's space and the name, so the icon keeps its column;
     // an unmarked row emits nothing there.
-    let prefix = format!(
-        "{connector}{} {}",
-        card_icon(card),
-        reconcile_marker(orphan, stale)
-    );
+    let icon = card_icon(card, model.depth());
+    let prefix = format!("{connector}{icon} {}", reconcile_marker(orphan, stale));
     // A family follows its name with its live copy count (`develop ×3`).
     let name = displayed_name(card, name_style);
     let copies = card
@@ -984,6 +1103,8 @@ pub(crate) fn service_row(
             orphan,
             stale,
             elapsed,
+            mark: card_mark(card),
+            icon: connector.len()..connector.len() + icon.len(),
         },
     }
 }
@@ -1114,27 +1235,76 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
     }
 }
 
-/// A card's icon. A custom icon is returned verbatim; the default one carries two cues,
-/// trouble (a failed run since the arm, or a crash) by hue and executing by size, plus ▪️ for
-/// a stopped card. Trouble outranks stopped and executing outranks both, so a receding glyph
-/// never swallows an alarm or a live drain. An empty icon from an older daemon counts as the
-/// default.
-pub(crate) fn card_icon(card: &CardModel) -> &str {
-    if card.icon.is_empty() || card.icon == DEFAULT_ICON {
-        // A crash leaves `faulted_since_arm` untouched but is as much a fault; both clear on
-        // the next arm.
-        let trouble = card.faulted_since_arm || card.badge == Badge::Crashed;
-        match (trouble, card.is_executing()) {
-            // A guard on the clean and parked cell, so neither precedence rule depends on arm
-            // order.
-            (false, false) if card.badge == Badge::Stopped => STOPPED_ICON, // ▪️ switched off
-            (false, false) => DEFAULT_ICON, // 🔹 parked, clean, armed
-            (true, false) => WARN_ICON,     // 🔸 parked, troubled (failed or crashed)
-            (false, true) => EXEC_ICON,     // 🔷 executing, clean
-            (true, true) => EXEC_WARN_ICON, // 🔶 executing, failed
+/// The state a default icon shows: two cues, trouble (a failed run since the arm, or a crash)
+/// and executing, plus a switched-off card. Below 24-bit each is an emoji whose own colour
+/// carries the trouble; the 24-bit night look draws a one-cell text mark the shell hues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// Parked, clean and armed.
+    Parked,
+    /// Executing and clean.
+    Executing,
+    /// Parked and troubled: failed since the arm, or crashed.
+    Troubled,
+    /// Executing and failed since the arm.
+    ExecutingTroubled,
+    /// Switched off, and clean.
+    Stopped,
+}
+
+impl Mark {
+    /// The mark's emoji, drawn below 24-bit: size carries activity and hue carries health.
+    pub(crate) fn emoji(self) -> &'static str {
+        match self {
+            Self::Parked => DEFAULT_ICON,
+            Self::Executing => EXEC_ICON,
+            Self::Troubled => WARN_ICON,
+            Self::ExecutingTroubled => EXEC_WARN_ICON,
+            Self::Stopped => STOPPED_ICON,
         }
-    } else {
-        &card.icon
+    }
+
+    /// The mark's one-cell text glyph, drawn at 24-bit: a filled diamond while executing, an
+    /// outline one while parked, a small outline square while stopped. The trouble is the
+    /// hue the shell gives it, so the shape alone carries activity.
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Parked | Self::Troubled => "◇",
+            Self::Executing | Self::ExecutingTroubled => "◆",
+            Self::Stopped => "▫",
+        }
+    }
+}
+
+/// The state a card's default icon shows, or `None` for a custom icon, which is drawn
+/// verbatim. Trouble outranks stopped and executing outranks both, so a receding glyph never
+/// swallows an alarm or a live drain. An empty icon from an older daemon counts as the
+/// default.
+pub(crate) fn card_mark(card: &CardModel) -> Option<Mark> {
+    if !card.icon.is_empty() && card.icon != DEFAULT_ICON {
+        return None;
+    }
+    // A crash leaves `faulted_since_arm` untouched but is as much a fault; both clear on the
+    // next arm.
+    let trouble = card.faulted_since_arm || card.badge == Badge::Crashed;
+    Some(match (trouble, card.is_executing()) {
+        // A guard on the clean and parked cell, so neither precedence rule depends on arm
+        // order.
+        (false, false) if card.badge == Badge::Stopped => Mark::Stopped,
+        (false, false) => Mark::Parked,
+        (true, false) => Mark::Troubled,
+        (false, true) => Mark::Executing,
+        (true, true) => Mark::ExecutingTroubled,
+    })
+}
+
+/// A card's icon at `depth`: a custom icon verbatim, else its [`Mark`], as text at 24-bit and
+/// as an emoji below.
+pub(crate) fn card_icon(card: &CardModel, depth: Palette) -> &str {
+    match card_mark(card) {
+        Some(mark) if depth.night() => mark.text(),
+        Some(mark) => mark.emoji(),
+        None => &card.icon,
     }
 }
 
@@ -1166,10 +1336,15 @@ fn group_row_label(collapsed: bool, display: &str) -> (String, Range<usize>) {
     (label, range)
 }
 
-/// The glyph leading a queue lane row: a spool of thread, unlike the 📦 and 🔹 above it. Two
-/// cells and no VS16, then one space. Nothing red-bearing like 🚦: red means broken, and a
-/// standing red on every healthy lane would be an alarm that never clears.
+/// The glyph leading a queue lane row below 24-bit: a spool of thread, unlike the 📦 and 🔹
+/// above it. Two cells and no VS16, then one space. Nothing red-bearing like 🚦: red means
+/// broken, and a standing red on every healthy lane would be an alarm that never clears.
 pub(crate) const QUEUE_LANE_GLYPH: char = '\u{1F9F5}';
+
+/// The glyph leading a queue lane row at 24-bit: a one-cell `≡`, a lane among the text marks
+/// above it. East Asian Ambiguous, like the marks, so a CJK-wide terminal draws it two cells
+/// wide.
+pub(crate) const QUEUE_LANE_GLYPH_NIGHT: char = '≡';
 
 /// A held cell in a lane's bar: one run holding the lane.
 pub(crate) const QUEUE_CELL_HELD: char = '\u{25AE}';
@@ -1261,19 +1436,28 @@ pub(crate) const QUEUE_COLUMN_ORDER: [QueueColumn; 5] = [
     QueueColumn::Waiting,
 ];
 
-/// Where the `Usage` field sits in [`QUEUE_COLUMN_ORDER`], folded out of the order so a new
-/// column cannot shift a hue onto a number.
-const QUEUE_USAGE_COL: usize = {
+/// Where `col` sits in [`QUEUE_COLUMN_ORDER`], folded out of the order so a new column cannot
+/// shift a hue onto a number.
+const fn queue_col_index(col: QueueColumn) -> usize {
     let mut i = 0;
-    while i < QUEUE_COLUMN_ORDER.len() && !matches!(QUEUE_COLUMN_ORDER[i], QueueColumn::Usage) {
+    while i < QUEUE_COLUMN_ORDER.len() && QUEUE_COLUMN_ORDER[i] as usize != col as usize {
         i += 1;
     }
     assert!(
         i < QUEUE_COLUMN_ORDER.len(),
-        "the section's order holds its `Usage` column"
+        "the section's order holds every column"
     );
     i
-};
+}
+
+/// Where the `Usage` field sits in [`QUEUE_COLUMN_ORDER`].
+const QUEUE_USAGE_COL: usize = queue_col_index(QueueColumn::Usage);
+
+/// Where the `Held` count sits in [`QUEUE_COLUMN_ORDER`].
+const QUEUE_HELD_COL: usize = queue_col_index(QueueColumn::Held);
+
+/// Where the `Waiting` count sits in [`QUEUE_COLUMN_ORDER`].
+const QUEUE_WAITING_COL: usize = queue_col_index(QueueColumn::Waiting);
 
 impl QueueColumn {
     /// The column's Title Case header label.
@@ -1304,21 +1488,28 @@ impl QueueColumn {
 /// overruns its pane rather than giving up a number cell.
 pub(crate) const QUEUE_NAME_COL_MIN: usize = 6;
 
-/// The lane prefix's display width; its byte length is not this, so the range is composed.
-pub(crate) const QUEUE_LANE_PREFIX_W: usize = 3;
+/// The display width of a lane's prefix, `lead` and one space; its byte length is not this,
+/// so the range is composed.
+pub(crate) fn queue_prefix_w(lead: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(lead).unwrap_or(0) + 1
+}
 
 /// The `Usage` floor: eight bar cells, the door and the pip floor, so nothing right of it
 /// moves as runs queue and are admitted.
 const QUEUE_USAGE_MIN: usize = QUEUE_BAR_MAX + QUEUE_FENCE_W + QUEUE_WAIT_CELLS;
 
-/// The section's two elastic column widths as one pair, so the header and its lanes cannot
-/// be resolved against two different ladders.
+/// The section's two elastic column widths as one pair, with the glyph the name column leads
+/// each lane with, so the header and its lanes cannot be resolved against two different
+/// ladders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QueueCols {
     /// The content fit over the section's own lane names.
     pub(crate) name: usize,
     /// Every cell the other four columns and their gutters leave.
     pub(crate) usage: usize,
+    /// The glyph before each lane's name: [`QUEUE_LANE_GLYPH`], or [`QUEUE_LANE_GLYPH_NIGHT`]
+    /// at 24-bit.
+    pub(crate) lead: char,
 }
 
 /// What the section costs past its name column with `Usage` at its floor. Folded from a
@@ -1327,22 +1518,23 @@ pub(crate) fn queue_floor_cols() -> usize {
     let floor = QueueCols {
         name: 0,
         usage: QUEUE_USAGE_MIN,
+        lead: QUEUE_LANE_GLYPH,
     };
     let cells: usize = QUEUE_COLUMN_ORDER.iter().map(|c| c.width(floor)).sum();
     cells + crate::shell::COLUMN_SPACING as usize * (QUEUE_COLUMN_ORDER.len() - 1)
 }
 
-/// The section's elastic widths at `content_w`, over a widest lane name of `widest_lane`:
-/// `Queue` fits the names, capped by the floor, and `Usage` sinks the rest, so the section
-/// reaches the right edge. It reads only its own lanes and no view state, so no service name
-/// moves it and it is identical across `v`.
-pub(crate) fn queue_cols(content_w: usize, widest_lane: usize) -> QueueCols {
+/// The section's elastic widths at `content_w`, over a widest lane name of `widest_lane`
+/// behind `lead`: `Queue` fits the names, capped by the floor, and `Usage` sinks the rest, so
+/// the section reaches the right edge. It reads only its own lanes and no view state, so no
+/// service name moves it and it is identical across `v`.
+pub(crate) fn queue_cols(content_w: usize, widest_lane: usize, lead: char) -> QueueCols {
     let cap = content_w.saturating_sub(queue_floor_cols());
     let name =
-        (QUEUE_LANE_PREFIX_W + widest_lane).clamp(QUEUE_NAME_COL_MIN, cap.max(QUEUE_NAME_COL_MIN));
+        (queue_prefix_w(lead) + widest_lane).clamp(QUEUE_NAME_COL_MIN, cap.max(QUEUE_NAME_COL_MIN));
     let rest = queue_floor_cols() - QUEUE_USAGE_MIN;
     let usage = content_w.saturating_sub(name + rest).max(QUEUE_USAGE_MIN);
-    QueueCols { name, usage }
+    QueueCols { name, usage, lead }
 }
 
 /// Lays `cells` over the section's columns, padded by display width and right-trimmed, with
@@ -1388,8 +1580,9 @@ pub(crate) fn queue_lane_line(
     held: usize,
     waiting: usize,
 ) -> (String, Range<usize>, UsageRanges) {
-    let prefix = format!("{QUEUE_LANE_GLYPH} ");
-    let name = crate::treeview::truncate_width(lane, cols.name.saturating_sub(QUEUE_LANE_PREFIX_W));
+    let prefix = format!("{} ", cols.lead);
+    let name =
+        crate::treeview::truncate_width(lane, cols.name.saturating_sub(queue_prefix_w(cols.lead)));
     let name_range = prefix.len()..prefix.len() + name.len();
     // Reserved, not fitted to what the pips leave, so a run queueing cannot move a bar cell.
     let bar_budget = cols.usage.saturating_sub(QUEUE_FENCE_W + QUEUE_WAIT_CELLS);
@@ -1423,6 +1616,8 @@ pub(crate) fn queue_lane_line(
         pips.push_str(&queue_overflow_mark(n));
     }
     let number = capacity.to_string();
+    let (held_text, waiting_text) = (held.to_string(), waiting.to_string());
+    let (held_count_len, waiting_count_len) = (held_text.len(), waiting_text.len());
     // The ranges below are arithmetic on these lengths, never a search for a glyph.
     let (bar_len, pips_len) = (bar.len(), pips.len());
     // No pips, no door: a bar-less lane nobody waits on is exactly blank, and a barred one
@@ -1439,8 +1634,8 @@ pub(crate) fn queue_lane_line(
             format!("{prefix}{name}"),
             usage,
             number,
-            held.to_string(),
-            waiting.to_string(),
+            held_text,
+            waiting_text,
         ],
     );
     // `waiting` is written from the field's end, so it lands right whatever the bar did.
@@ -1448,11 +1643,15 @@ pub(crate) fn queue_lane_line(
     let held_end = start + filled * QUEUE_CELL_HELD.len_utf8();
     let fence_start = start + bar_len;
     let fence_len = if pips_len == 0 { 0 } else { door.len() };
+    let (held_at, waiting_at) = (starts[QUEUE_HELD_COL], starts[QUEUE_WAITING_COL]);
     let ranges = UsageRanges {
+        lead: 0..cols.lead.len_utf8(),
         held: start..held_end,
         free: held_end..fence_start,
         fence: fence_start..fence_start + fence_len,
         waiting: start + usage_len - pips_len..start + usage_len,
+        held_count: held_at..held_at + held_count_len,
+        waiting_count: waiting_at..waiting_at + waiting_count_len,
     };
     (text, name_range, ranges)
 }
@@ -2177,6 +2376,7 @@ mod tests {
             tokens: "15.8M".into(),
             cost: 25.33,
             target: Some("198.51.100.4:7777".into()),
+            zero_down: false,
         }
     }
 
@@ -2301,6 +2501,107 @@ mod tests {
             assert!(p.pad >= HEADER_MIN_GAP, "{case}: the clusters keep a gap");
         }
         assert_eq!(plan_header(&header_fixture(), 5).pad, 0, "below the floor");
+    }
+
+    #[test]
+    fn plan_header_records_the_runs_a_night_header_hues() {
+        // The ranges the night header hues are composed as the strings are built, so each one
+        // slices exactly its run at every shed rung: the prefix's `·`, the left rest's `·`s,
+        // the `up` and `down` runs and the cost. A version and an endpoint that spell `·`
+        // themselves prove nothing is searched for. `zero_down` spells `· 0 down` on an
+        // all-alive board, and without it the tally stays a calm `N up`.
+        let slice = |text: &str, r: &Range<usize>| text[r.clone()].to_owned();
+        let slices = |text: &str, rs: &[Range<usize>]| -> Vec<String> {
+            rs.iter().map(|r| slice(text, r)).collect()
+        };
+        let tricky = HeaderView {
+            version: "0.2·543".into(),
+            target: Some("host·a:7777".into()),
+            zero_down: true,
+            ..header_fixture()
+        };
+        let all_alive = HeaderView {
+            status: HeaderStatus::Counts { alive: 5, total: 5 },
+            cost: 3.41,
+            ..tricky.clone()
+        };
+        let p = plan_header(&tricky, 200);
+        assert_eq!(p.prefix, "afkd 0.2·543 · ");
+        assert_eq!(slice(&p.prefix, &p.prefix_sep), "·");
+        assert_eq!(
+            p.prefix_sep.start,
+            "afkd 0.2·543 ".len(),
+            "the separator, not the version's dot"
+        );
+        assert_eq!(p.left_rest, " Running 9h 7m · 11 up · 2 down");
+        assert_eq!(slices(&p.left_rest, &p.left_seps), ["·", "·"]);
+        assert_eq!(slice(&p.left_rest, &p.up), "11 up");
+        let (down, above_zero) = p.down.clone().expect("a down run");
+        assert_eq!(
+            (slice(&p.left_rest, &down).as_str(), above_zero),
+            ("2 down", true)
+        );
+        assert_eq!(p.right, "15.8M tok · $25.33 · host·a:7777");
+        assert_eq!(slices(&p.right, &p.right_seps), ["·", "·"]);
+        assert_eq!(
+            p.right_seps.iter().map(|r| r.start).collect::<Vec<_>>(),
+            ["15.8M tok ".len(), "15.8M tok · $25.33 ".len()],
+            "the separators, not the endpoint's dot"
+        );
+        assert_eq!(
+            p.cost.as_ref().map(|r| slice(&p.right, r)).as_deref(),
+            Some("$25.33")
+        );
+
+        let p = plan_header(&all_alive, 200);
+        assert_eq!(p.left_rest, " Running 9h 7m · 5 up · 0 down");
+        assert_eq!(slice(&p.left_rest, &p.up), "5 up");
+        let (down, above_zero) = p.down.clone().expect("the zero down run");
+        assert_eq!(
+            (slice(&p.left_rest, &down).as_str(), above_zero),
+            ("0 down", false)
+        );
+        assert_eq!(
+            p.cost.as_ref().map(|r| slice(&p.right, r)).as_deref(),
+            Some("$3.41")
+        );
+        let calm = plan_header(
+            &HeaderView {
+                zero_down: false,
+                ..all_alive.clone()
+            },
+            200,
+        );
+        assert_eq!(
+            (calm.left_rest.as_str(), calm.down),
+            (" Running 9h 7m · 5 up", None)
+        );
+
+        // The shed rungs: the cost goes, then the tally collapses into one `up` run.
+        let shed = plan_header(&tricky, 50);
+        assert_eq!((shed.right.as_str(), shed.cost), ("", None));
+        assert!(
+            shed.right_seps.is_empty(),
+            "no separator in an empty cluster"
+        );
+        let collapsed = plan_header(&tricky, 45);
+        assert_eq!(collapsed.left_rest, " Running 9h 7m · 11/13 up");
+        assert_eq!(slice(&collapsed.left_rest, &collapsed.up), "11/13 up");
+        assert_eq!(collapsed.down, None);
+
+        // A drain draws no tally: `up` is empty and nothing is down.
+        let draining = plan_header(
+            &HeaderView {
+                dot: Badge::Stopping.glyph(),
+                state_word: "Quitting",
+                status: HeaderStatus::Draining(3),
+                ..tricky
+            },
+            200,
+        );
+        assert_eq!(draining.left_rest, " Quitting 9h 7m (3 busy)");
+        assert!(draining.up.is_empty() && draining.left_seps.is_empty());
+        assert_eq!(draining.down, None);
     }
 
     /// Each row's Service cell, `| trigger` when it has one, then `= identity` — the rendered
@@ -2629,10 +2930,12 @@ mod tests {
         // same while executing (a run in flight, or a `Stopping` drain's cleanup with or
         // without one) — and ▪️ once switched off, unless it faulted: trouble outranks off.
         // Each row is driven through the real folds over the grouped tree, and every glyph
-        // measures two cells, so `s1` lands on display column 6 whichever it wears.
+        // measures two cells, so `s1` lands on display column 6 whichever it wears. At 24-bit
+        // the same states draw one-cell text marks, ◇ parked (blue or, troubled, red), ◆
+        // executing and ▫ off, so `s1` lands on column 5.
         // (case, s1's (badge, running, faulted) set by hand, or `None`; the events folded onto
-        // it → the one status glyph its cell wears).
-        type Case<'a> = (&'a str, Option<(Badge, bool, bool)>, &'a [Event], &'a str);
+        // it → the one mark its cell wears).
+        type Case<'a> = (&'a str, Option<(Badge, bool, bool)>, &'a [Event], Mark);
         type Event = fn(String) -> ServiceEvent;
         let armed: Event = |service| ServiceEvent::Armed { service };
         let ran: Event = |service| ServiceEvent::RunStarted { service };
@@ -2656,64 +2959,69 @@ mod tests {
                 "parked, clean",
                 Some((Badge::Idle, false, false)),
                 &[],
-                DEFAULT_ICON,
+                Mark::Parked,
             ),
             (
                 "parked, faulted",
                 Some((Badge::Idle, false, true)),
                 &[],
-                WARN_ICON,
+                Mark::Troubled,
             ),
             (
                 "running, clean",
                 Some((Badge::Busy, true, false)),
                 &[],
-                EXEC_ICON,
+                Mark::Executing,
             ),
             (
                 "running, faulted",
                 Some((Badge::Busy, true, true)),
                 &[],
-                EXEC_WARN_ICON,
+                Mark::ExecutingTroubled,
             ),
             (
                 "a settling drain",
                 Some((Badge::Stopping, false, false)),
                 &[],
-                EXEC_ICON,
+                Mark::Executing,
             ),
             (
                 "a troubled drain",
                 Some((Badge::Stopping, false, true)),
                 &[],
-                EXEC_WARN_ICON,
+                Mark::ExecutingTroubled,
             ),
-            ("a crash is not a run failure", None, &[crashed], WARN_ICON),
-            ("a crash, re-armed", None, &[crashed, armed], DEFAULT_ICON),
-            ("a failed run", None, &[armed, ran, failed], WARN_ICON),
+            (
+                "a crash is not a run failure",
+                None,
+                &[crashed],
+                Mark::Troubled,
+            ),
+            ("a crash, re-armed", None, &[crashed, armed], Mark::Parked),
+            ("a failed run", None, &[armed, ran, failed], Mark::Troubled),
             (
                 "a failed run, re-armed",
                 None,
                 &[armed, ran, failed, armed],
-                DEFAULT_ICON,
+                Mark::Parked,
             ),
             (
                 "a drain with a live run",
                 None,
                 &[armed, ran, stopping],
-                EXEC_ICON,
+                Mark::Executing,
             ),
             (
                 "switched off",
                 None,
                 &[armed, stopping, stopped],
-                STOPPED_ICON,
+                Mark::Stopped,
             ),
             (
                 "off, but faulted",
                 None,
                 &[armed, ran, failed, stopping, stopped],
-                WARN_ICON,
+                Mark::Troubled,
             ),
         ];
         let glyphs = [
@@ -2734,6 +3042,7 @@ mod tests {
             for event in events {
                 m.apply(event("s1".into()), m.started);
             }
+            assert_eq!(card_mark(&m.cards[0]), Some(want), "{case}: the mark");
             let v = view(&m, m.started);
             let cell = &service_rows(&v)
                 .into_iter()
@@ -2741,7 +3050,7 @@ mod tests {
                 .expect("s1")
                 .service;
             let worn: Vec<&str> = glyphs.into_iter().filter(|g| cell.contains(g)).collect();
-            assert_eq!(worn, [want], "{case}: {cell:?}");
+            assert_eq!(worn, [want.emoji()], "{case}: {cell:?}");
             let prefix = cell
                 .strip_suffix("s1")
                 .expect("the cell ends with the name");
@@ -2749,6 +3058,42 @@ mod tests {
                 UnicodeWidthStr::width(prefix),
                 6,
                 "{case}: a two-cell glyph"
+            );
+            // The night board: the text mark, at the composed icon range, one cell wide, and
+            // no emoji anywhere on the row.
+            m.set_depth(Palette::Rgb);
+            let v = view(&m, m.started);
+            let row = service_rows(&v)
+                .into_iter()
+                .find(|r| r.name == "s1")
+                .expect("s1");
+            let RowKind::Service { mark, icon, .. } = &row.kind else {
+                unreachable!("a service row")
+            };
+            assert_eq!(*mark, Some(want), "{case}: the night row's mark");
+            assert_eq!(
+                &row.service[icon.clone()],
+                want.text(),
+                "{case}: the icon range"
+            );
+            assert!(
+                !glyphs.iter().any(|g| row.service.contains(g)),
+                "{case}: an emoji at night: {:?}",
+                row.service
+            );
+            let prefix = row
+                .service
+                .strip_suffix("s1")
+                .expect("the cell ends with the name");
+            assert_eq!(
+                UnicodeWidthStr::width(prefix),
+                5,
+                "{case}: a one-cell mark moves the name one cell left"
+            );
+            assert_eq!(
+                row.name_range.start,
+                icon.end + 1,
+                "{case}: the name follows the mark and its space"
             );
         }
         // The off square holds the diamonds' width class only through its VS16: the bare
@@ -2791,6 +3136,17 @@ mod tests {
             assert!(
                 s3.contains("🤖") && !glyphs.iter().any(|g| s3.contains(g)),
                 "{badge:?}: {s3:?}"
+            );
+            // At 24-bit too: a custom icon has no mark to draw.
+            assert_eq!(
+                card_mark(&m.cards[1]),
+                None,
+                "{badge:?}: a custom icon's mark"
+            );
+            assert_eq!(
+                card_icon(&m.cards[1], Palette::Rgb),
+                "🤖",
+                "{badge:?} at night"
             );
         }
     }
@@ -2948,7 +3304,7 @@ mod tests {
                 row.service,
                 format!(
                     "{connector}{} {marker}{}",
-                    card_icon(card),
+                    card_icon(card, Palette::Ansi),
                     displayed_name(card, NameStyle::Leaf)
                 ),
                 "the separator sits left of the marker: {:?}",
@@ -2998,7 +3354,7 @@ mod tests {
                 header.service,
                 format!(
                     "{} {}{}",
-                    card_icon(card),
+                    card_icon(card, Palette::Ansi),
                     reconcile_marker(card.orphan, card.stale),
                     card.name
                 ),
@@ -3095,7 +3451,7 @@ mod tests {
             m.cards[0].badge = badge;
             m.cards[0].in_flight_since = in_flight;
             assert_eq!(
-                is_large(card_icon(&m.cards[0])),
+                is_large(card_icon(&m.cards[0], Palette::Ansi)),
                 want_large,
                 "{badge:?}: executing ⟺ large icon",
             );
@@ -5318,7 +5674,8 @@ mod tests {
         // End to end, over a wide-CJK label with a long detail and both views of one model: the
         // bar column, read off the rendered strings, is the icon's last cell, and the gutter
         // ends at the name column — except under a marked row, whose name the marker pushes
-        // right while the peek stays put.
+        // right while the peek stays put. At 24-bit the mark is one cell, so the bar hangs
+        // straight under it.
         let mut m = peeked_service_detail(
             "日本語のラベル",
             "/home/marisa/Projects/afkd/crates/tui/src/layout.rs --check --very-long-flag",
@@ -5333,7 +5690,7 @@ mod tests {
                     .clone()
             };
             let (svc, peek) = (row(false), row(true));
-            let icon = card_icon(&m.cards[0]);
+            let icon = card_icon(&m.cards[0], m.depth());
             let col = |s: &str, at: usize| UnicodeWidthStr::width(&s[..at]);
             let icon_col = col(&svc.service, svc.service.find(icon).expect("the icon"));
             let bar_col = col(&peek.service, peek.service.find('▏').expect("the bar"));
@@ -5342,6 +5699,13 @@ mod tests {
             (icon_col, bar_col - icon_col, name_col - gutter_end)
         };
         assert_eq!(columns(&m), (0, 1, 0), "flat: the icon at column 0");
+        m.set_depth(Palette::Rgb);
+        assert_eq!(
+            columns(&m),
+            (0, 0, 0),
+            "flat at night: the bar under the mark"
+        );
+        m.set_depth(Palette::Ansi);
         m.cards[0].orphan = true;
         assert_eq!(
             columns(&m),
@@ -5354,6 +5718,12 @@ mod tests {
             columns(&m),
             (UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT), 1, 0),
             "grouped: the peer row keeps the chevron lead-in"
+        );
+        m.set_depth(Palette::Rgb);
+        assert_eq!(
+            columns(&m),
+            (UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT), 0, 0),
+            "grouped at night: the bar under the mark"
         );
     }
 
@@ -6407,7 +6777,7 @@ mod tests {
     /// its one call site, re-derived here so an assertion reads the very ladder the view was
     /// laid on rather than a hand-picked pair.
     fn cols_of(m: &DashboardModel) -> QueueCols {
-        queue_cols(m.list_content_width(), widest_lane(m))
+        queue_cols(m.list_content_width(), widest_lane(m), QUEUE_LANE_GLYPH)
     }
 
     /// The widest lane name on `m`'s board, in display cells — the section's only content
@@ -6431,7 +6801,9 @@ mod tests {
     fn stamped_queue_board() -> DashboardModel {
         let mut m = queue_board();
         m.set_list_content_width(
-            QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops.gpu") + queue_floor_cols(),
+            queue_prefix_w(QUEUE_LANE_GLYPH)
+                + UnicodeWidthStr::width("ops.gpu")
+                + queue_floor_cols(),
         );
         m
     }
@@ -6460,14 +6832,18 @@ mod tests {
         // one-digit capacity with one waiter, a lane of capacity 1 with nine stacked behind it, and
         // a 32-wide lane whose bar the floor's field has to cut — so both marks are documented.
         let cols = queue_cols(
-            QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops.gpu") + queue_floor_cols(),
+            queue_prefix_w(QUEUE_LANE_GLYPH)
+                + UnicodeWidthStr::width("ops.gpu")
+                + queue_floor_cols(),
             UnicodeWidthStr::width("ops.gpu"),
+            QUEUE_LANE_GLYPH,
         );
         assert_eq!(
             cols,
             QueueCols {
                 name: 10,
-                usage: QUEUE_USAGE_MIN
+                usage: QUEUE_USAGE_MIN,
+                lead: QUEUE_LANE_GLYPH
             }
         );
         let line = |lane: &str, capacity: u32, held: usize, waiting: usize| {
@@ -6619,8 +6995,9 @@ mod tests {
 
         // No lead: the section is its own table, so nothing about it is keyed to the
         // list's view-dependent top-level indent. Both kinds start at column 0 in either view,
-        // and a lane's name sits exactly `QUEUE_LANE_PREFIX_W` cells in — no connector, no
-        // chevron, no icon. This is what stops a view-keyed lead from creeping in.
+        // and a lane's name sits exactly `queue_prefix_w(QUEUE_LANE_GLYPH)` cells in — no
+        // connector, no chevron, no icon. This is what stops a view-keyed lead from creeping
+        // in.
         let mut m = stamped_queue_board();
         for view_name in ["grouped", "flat"] {
             let v = view(&m, m.started);
@@ -6651,7 +7028,7 @@ mod tests {
                         );
                         assert_eq!(
                             UnicodeWidthStr::width(&row.service[..row.name_range.start]),
-                            QUEUE_LANE_PREFIX_W,
+                            queue_prefix_w(QUEUE_LANE_GLYPH),
                             "{view_name}: the lane name sits off the prefix: {:?}",
                             row.service
                         );
@@ -6677,6 +7054,7 @@ mod tests {
         let cols = QueueCols {
             name: 12,
             usage: QUEUE_USAGE_MIN,
+            lead: QUEUE_LANE_GLYPH,
         };
         for (capacity, held) in [(1, 0), (8, 8), (32, 3), (0, 0)] {
             for waiting in [0, 1, QUEUE_WAIT_MAX, QUEUE_WAIT_MAX + 1, 9] {
@@ -6815,6 +7193,7 @@ mod tests {
         let floor = QueueCols {
             name: QUEUE_NAME_COL_MIN,
             usage: QUEUE_USAGE_MIN,
+            lead: QUEUE_LANE_GLYPH,
         };
         for col in QUEUE_COLUMN_ORDER {
             assert!(
@@ -6832,11 +7211,11 @@ mod tests {
     /// The widths the stretch is swept over, the first three folded from the section's own
     /// floor rather than picked: `QUEUE_NAME_COL_MIN + queue_floor_cols()` (**53**, the absolute
     /// floor, where the name column sits at its minimum and the two arms of the `max` swap),
-    /// `QUEUE_LANE_PREFIX_W + width("ops.gpu") + queue_floor_cols()` (**57**, the fixture's own
-    /// content floor) and one column above it (**58**); then a stock terminal, the shell
-    /// fixtures' 110, and two wide ones — 200 and a 400-column ultrawide, where the slack is
-    /// larger than the whole rest of the table. They stay literals so the sweep reads as a
-    /// ladder; the folds above are the recipe the next floor move follows.
+    /// `queue_prefix_w(QUEUE_LANE_GLYPH) + width("ops.gpu") + queue_floor_cols()` (**57**, the
+    /// fixture's own content floor) and one column above it (**58**); then a stock terminal,
+    /// the shell fixtures' 110, and two wide ones — 200 and a 400-column ultrawide, where the
+    /// slack is larger than the whole rest of the table. They stay literals so the sweep reads
+    /// as a ladder; the folds above are the recipe the next floor move follows.
     const STRETCH_WIDTHS: [usize; 7] = [53, 57, 58, 80, 110, 200, 400];
 
     /// The queue fixture stamped at content width `w`, with its `ops.io` lane renamed to
@@ -6923,12 +7302,13 @@ mod tests {
         // One column below the floor the section still overruns its width, exactly as it did
         // before the stretch: the floor is a floor, not a second regime — the name column
         // squeezes to its own minimum and `Usage` stops at its.
-        let cols = queue_cols(52, UnicodeWidthStr::width("ops.gpu"));
+        let cols = queue_cols(52, UnicodeWidthStr::width("ops.gpu"), QUEUE_LANE_GLYPH);
         assert_eq!(
             cols,
             QueueCols {
                 name: QUEUE_NAME_COL_MIN,
-                usage: QUEUE_USAGE_MIN
+                usage: QUEUE_USAGE_MIN,
+                lead: QUEUE_LANE_GLYPH
             }
         );
         let narrow = queue_header_line(cols);
@@ -7073,7 +7453,7 @@ mod tests {
             // prefix plus the widest lane name, capped by what the floor leaves of the width.
             assert_eq!(
                 cols.name,
-                (QUEUE_LANE_PREFIX_W + widest).min(w - queue_floor_cols()),
+                (queue_prefix_w(QUEUE_LANE_GLYPH) + widest).min(w - queue_floor_cols()),
                 "{w} cols: the name column is not the content fit"
             );
             assert_eq!(QueueColumn::Queue.width(cols), cols.name);
@@ -7121,13 +7501,16 @@ mod tests {
         // stopped growing by 59.
         for pair in STRETCH_WIDTHS.windows(2) {
             let (narrow, wide) = (pair[0], pair[1]);
-            let (a, b) = (queue_cols(narrow, widest), queue_cols(wide, widest));
+            let (a, b) = (
+                queue_cols(narrow, widest, QUEUE_LANE_GLYPH),
+                queue_cols(wide, widest, QUEUE_LANE_GLYPH),
+            );
             assert_eq!(
                 b.usage + b.name - (a.usage + a.name),
                 wide - narrow,
                 "{narrow} → {wide} cols: the slack went somewhere else"
             );
-            if narrow >= QUEUE_LANE_PREFIX_W + widest + queue_floor_cols() {
+            if narrow >= queue_prefix_w(QUEUE_LANE_GLYPH) + widest + queue_floor_cols() {
                 assert_eq!(
                     a.name, b.name,
                     "{narrow} → {wide} cols: the name column kept growing past its content"
@@ -7145,12 +7528,17 @@ mod tests {
         // slack, so the bar widens and `Held` stays put. Pinned as absolute origins over the
         // fixture's widest lane, so a wider label fails each one.
         let lane = UnicodeWidthStr::width("ops.gpu");
-        let floor = queue_cols(QUEUE_LANE_PREFIX_W + lane + queue_floor_cols(), lane);
+        let floor = queue_cols(
+            queue_prefix_w(QUEUE_LANE_GLYPH) + lane + queue_floor_cols(),
+            lane,
+            QUEUE_LANE_GLYPH,
+        );
         assert_eq!(
             floor,
             QueueCols {
                 name: 10,
-                usage: 16
+                usage: 16,
+                lead: QUEUE_LANE_GLYPH
             }
         );
         let header = queue_header_line(floor);
@@ -7168,12 +7556,13 @@ mod tests {
             );
         }
 
-        let wide = queue_cols(100, lane);
+        let wide = queue_cols(100, lane, QUEUE_LANE_GLYPH);
         assert_eq!(
             wide,
             QueueCols {
                 name: 10,
-                usage: 59
+                usage: 59,
+                lead: QUEUE_LANE_GLYPH
             }
         );
         let header = queue_header_line(wide);
@@ -7311,7 +7700,8 @@ mod tests {
                 .max()
                 .unwrap_or(0);
             let cap = w.saturating_sub(queue_floor_cols());
-            (QUEUE_LANE_PREFIX_W + widest).clamp(QUEUE_NAME_COL_MIN, cap.max(QUEUE_NAME_COL_MIN))
+            (queue_prefix_w(QUEUE_LANE_GLYPH) + widest)
+                .clamp(QUEUE_NAME_COL_MIN, cap.max(QUEUE_NAME_COL_MIN))
         };
         for lane in ADVERSARIAL_LANES {
             let m = queue_board_named(0, lane);
@@ -7321,10 +7711,10 @@ mod tests {
                 .map(|l| UnicodeWidthStr::width(l.lane))
                 .max()
                 .expect("the fixture's lanes");
-            let floor = QUEUE_LANE_PREFIX_W + widest + queue_floor_cols();
+            let floor = queue_prefix_w(QUEUE_LANE_GLYPH) + widest + queue_floor_cols();
             for w in 0..=400 {
                 let before = content_fit_name_col(&m, w);
-                let cols = queue_cols(w, widest);
+                let cols = queue_cols(w, widest, QUEUE_LANE_GLYPH);
                 assert_eq!(
                     cols.name, before,
                     "{lane} at {w} cols: the name column stopped being the content fit"
@@ -7351,6 +7741,7 @@ mod tests {
                 let pre = QueueCols {
                     name: before,
                     usage: QUEUE_USAGE_MIN,
+                    lead: QUEUE_LANE_GLYPH,
                 };
                 let m = queue_board_named(w, lane);
                 let v = view(&m, m.started);
@@ -7378,6 +7769,7 @@ mod tests {
         let cols = QueueCols {
             name: 12,
             usage: QUEUE_USAGE_MIN,
+            lead: QUEUE_LANE_GLYPH,
         };
         let cells = |capacity: u32, held: usize, waiting: usize, col: QueueColumn| {
             let (line, _, _) = queue_lane_line(cols, "ops.gpu", capacity, held, waiting);
@@ -7479,7 +7871,11 @@ mod tests {
         // cover is a bar the field had to cut, whose run is what fit beside its own `+N`; the
         // guard is the bar's **budget**, the field less its door and the pips' floor.
         for usage in [QUEUE_USAGE_MIN - 1, QUEUE_USAGE_MIN, QUEUE_USAGE_MIN + 1] {
-            let cols = QueueCols { name: 12, usage };
+            let cols = QueueCols {
+                name: 12,
+                usage,
+                lead: QUEUE_LANE_GLYPH,
+            };
             let bar_budget = usage - (QUEUE_FENCE_W + QUEUE_WAIT_CELLS);
             for capacity in [0, 1, 2, 8, 32] {
                 for held in [0usize, 1, 2, 5, 40] {
@@ -7511,7 +7907,11 @@ mod tests {
         // however both runs were cut. Swept over the bar's regimes crossed with the queue's,
         // at the floor and one cell either side of it.
         for usage in [QUEUE_USAGE_MIN - 1, QUEUE_USAGE_MIN, QUEUE_USAGE_MIN + 1] {
-            let cols = QueueCols { name: 12, usage };
+            let cols = QueueCols {
+                name: 12,
+                usage,
+                lead: QUEUE_LANE_GLYPH,
+            };
             for capacity in [0, 1, 8, 12, 32] {
                 for waiting in [0, 1, 4, 9, 40, 1_000] {
                     let (line, _, r) = queue_lane_line(cols, "ops.gpu", capacity, 2, waiting);
@@ -7529,6 +7929,7 @@ mod tests {
         let floor = QueueCols {
             name: 12,
             usage: QUEUE_USAGE_MIN,
+            lead: QUEUE_LANE_GLYPH,
         };
         // The column the field pads out to is the one the next column starts after, so pin that
         // ladder once — it is a property of the widths alone, which no lane's shape can move.
@@ -7592,6 +7993,7 @@ mod tests {
         let cols = QueueCols {
             name: 11,
             usage: 32 + QUEUE_FENCE_W + 40,
+            lead: QUEUE_LANE_GLYPH,
         };
         let (line, _, usage) = queue_lane_line(cols, "bulk", 32, 5, 40);
         assert_eq!(&line[usage.held.clone()], "▮".repeat(5));
@@ -7613,6 +8015,7 @@ mod tests {
         let cols = QueueCols {
             name: 10,
             usage: QUEUE_USAGE_MIN,
+            lead: QUEUE_LANE_GLYPH,
         };
         let (draining, _, _) = queue_lane_line(cols, "ops.gpu", 2, 4, 1);
         assert_eq!(
@@ -7668,10 +8071,19 @@ mod tests {
         // line it composed them against — never a `find('▮')` on the rendered text, which a lane
         // name spelling a bar glyph would fool. The expectations are **built** from the constants
         // and the case's own numbers, so a re-typed literal cannot agree with a wrong composition.
-        let cols = QueueCols {
-            name: 3 + UnicodeWidthStr::width("監視サービス"),
-            usage: QUEUE_USAGE_MIN,
-        };
+        // The lead and the two counts are sliced the same way, behind either lead glyph.
+        for lane_lead in [QUEUE_LANE_GLYPH, QUEUE_LANE_GLYPH_NIGHT] {
+            let cols = QueueCols {
+                name: queue_prefix_w(lane_lead) + UnicodeWidthStr::width("監視サービス"),
+                usage: QUEUE_USAGE_MIN,
+                lead: lane_lead,
+            };
+            lane_line_ranges_slice_their_runs(cols);
+        }
+    }
+
+    /// One leg of [`a_lane_lines_capacity_ranges_address_its_glyph_runs`], over `cols`.
+    fn lane_line_ranges_slice_their_runs(cols: QueueCols) {
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
         let fence = QUEUE_FENCE.to_owned();
         let lead = QUEUE_FENCE_LEAD.to_owned();
@@ -7790,7 +8202,31 @@ mod tests {
                 ),
             ] {
                 let (line, _, usage) = queue_lane_line(cols, lane, capacity, held, waiting);
-                let at = format!("{lane} ({capacity}, held {held}, waiting {waiting})");
+                let at = format!(
+                    "{lane} behind {:?} ({capacity}, held {held}, waiting {waiting})",
+                    cols.lead
+                );
+                assert_eq!(
+                    &line[usage.lead.clone()],
+                    cols.lead.to_string(),
+                    "{at}: the lead: {line:?}"
+                );
+                assert_eq!(
+                    (
+                        &line[usage.held_count.clone()],
+                        &line[usage.waiting_count.clone()]
+                    ),
+                    (held.to_string().as_str(), waiting.to_string().as_str()),
+                    "{at}: the counts: {line:?}"
+                );
+                // The counts stand right of the field, in order, so the shell's partition can
+                // hue them after the runs.
+                assert!(
+                    usage.lead.end <= usage.held.start
+                        && usage.waiting.end <= usage.held_count.start
+                        && usage.held_count.end <= usage.waiting_count.start,
+                    "{at}: the lead or the counts are out of order: {usage:?}"
+                );
                 // Every range lands on a char boundary and inside the line, pips or none — the
                 // promise a `get` on an absent run makes.
                 for (what, range) in [
@@ -7898,10 +8334,12 @@ mod tests {
             let roomy = QueueCols {
                 name: 60,
                 usage: QUEUE_USAGE_MIN,
+                lead: QUEUE_LANE_GLYPH,
             };
             let squeezed = QueueCols {
                 name: QUEUE_NAME_COL_MIN,
                 usage: QUEUE_USAGE_MIN,
+                lead: QUEUE_LANE_GLYPH,
             };
             let (wide, _, _) = queue_lane_line(roomy, lane, 3, 2, 1);
             let (tight, name, _) = queue_lane_line(squeezed, lane, 3, 2, 1);
@@ -7941,6 +8379,7 @@ mod tests {
         let cols = QueueCols {
             name: 3 + UnicodeWidthStr::width("監視サービス"),
             usage: QUEUE_USAGE_MIN,
+            lead: QUEUE_LANE_GLYPH,
         };
         let (wide, _, _) = queue_lane_line(cols, "監視サービス", 3, 2, 1);
         let (ascii, _, _) = queue_lane_line(cols, "abcdefghijkl", 3, 2, 1);
@@ -7970,7 +8409,8 @@ mod tests {
             cols_of(&m),
             QueueCols {
                 name: QUEUE_NAME_COL_MIN,
-                usage: QUEUE_USAGE_MIN
+                usage: QUEUE_USAGE_MIN,
+                lead: QUEUE_LANE_GLYPH
             }
         );
         let v = view(&m, m.started);
@@ -8061,9 +8501,111 @@ mod tests {
         );
         // The prefix the lane name sits behind is that glyph plus its one space.
         assert_eq!(
-            QUEUE_LANE_PREFIX_W,
+            queue_prefix_w(QUEUE_LANE_GLYPH),
             UnicodeWidthStr::width(format!("{QUEUE_LANE_GLYPH} ").as_str())
         );
+    }
+
+    #[test]
+    fn the_night_glyphs_measure_one_cell() {
+        // The night twin of the icons' width class: at 24-bit the row marks and the lane lead
+        // are one-cell text, a single `char` with no VS16, so the name column moves exactly
+        // one cell left and no wide-glyph pin is needed. `◇`, `◆` and `≡` are East Asian
+        // Ambiguous, which `unicode-width` and the layout both measure one, as they do `●`.
+        let marks = [
+            Mark::Parked,
+            Mark::Executing,
+            Mark::Troubled,
+            Mark::ExecutingTroubled,
+            Mark::Stopped,
+        ];
+        for mark in marks {
+            let text = mark.text();
+            assert_eq!(UnicodeWidthStr::width(text), 1, "{mark:?}: {text:?}");
+            assert_eq!(text.chars().count(), 1, "{mark:?}: one char, no VS16");
+            assert_eq!(
+                UnicodeWidthStr::width(mark.emoji()),
+                2,
+                "{mark:?}: its emoji twin is two cells"
+            );
+        }
+        assert_eq!(
+            UnicodeWidthStr::width(QUEUE_LANE_GLYPH_NIGHT.to_string().as_str()),
+            1,
+            "{QUEUE_LANE_GLYPH_NIGHT:?} is one cell"
+        );
+        assert_eq!(
+            queue_prefix_w(QUEUE_LANE_GLYPH_NIGHT),
+            UnicodeWidthStr::width(format!("{QUEUE_LANE_GLYPH_NIGHT} ").as_str())
+        );
+        assert_eq!(
+            queue_prefix_w(QUEUE_LANE_GLYPH) - queue_prefix_w(QUEUE_LANE_GLYPH_NIGHT),
+            1,
+            "the night lead is one cell narrower than the spool"
+        );
+    }
+
+    #[test]
+    fn a_night_lane_leads_with_its_one_cell_glyph() {
+        // At 24-bit a lane line leads with `≡ `, and the section's name column fits that
+        // narrower prefix plus the widest lane, so each lane's name sits two cells in and its
+        // `Usage` field starts one cell left of the 🧵 board's. The header is laid on the same
+        // columns. Below 24-bit nothing moves.
+        for mut m in [stamped_queue_board(), stretched_queue_board()] {
+            let width = m.list_content_width();
+            let lanes = |m: &DashboardModel| -> Vec<Row> {
+                view(m, m.started)
+                    .rows
+                    .into_iter()
+                    .filter(|r| matches!(r.kind, RowKind::QueuesHeader | RowKind::Queue { .. }))
+                    .collect()
+            };
+            let day = lanes(&m);
+            m.set_depth(Palette::Rgb);
+            let night = lanes(&m);
+            assert_eq!(day.len(), night.len(), "at {width}: the same rows");
+            assert!(night.len() > 1, "at {width}: the section draws its lanes");
+            let cols = queue_cols(width, widest_lane(&m), QUEUE_LANE_GLYPH_NIGHT);
+            assert_eq!(
+                cols.name,
+                queue_prefix_w(QUEUE_LANE_GLYPH_NIGHT) + widest_lane(&m),
+                "at {width}: the name column fits the night prefix"
+            );
+            assert_eq!(
+                night[0].service,
+                queue_header_line(cols),
+                "at {width}: the header"
+            );
+            let field_col = |row: &Row| match &row.kind {
+                RowKind::Queue { usage, .. } => {
+                    UnicodeWidthStr::width(&row.service[..usage.held.start])
+                }
+                other => panic!("not a lane: {other:?}"),
+            };
+            for (day, night) in day.iter().zip(&night).skip(1) {
+                let at = format!("{} at {width}", night.name);
+                assert!(
+                    day.service.starts_with(&format!("{QUEUE_LANE_GLYPH} ")),
+                    "{at}: below 24-bit the spool leads"
+                );
+                assert!(
+                    night
+                        .service
+                        .starts_with(&format!("{QUEUE_LANE_GLYPH_NIGHT} ")),
+                    "{at}: at 24-bit `≡` leads"
+                );
+                assert_eq!(
+                    UnicodeWidthStr::width(&night.service[..night.name_range.start]),
+                    2,
+                    "{at}: the name sits two cells in"
+                );
+                assert_eq!(
+                    field_col(day) - field_col(night),
+                    1,
+                    "{at}: the field moves one cell left"
+                );
+            }
+        }
     }
 
     #[test]
@@ -8084,6 +8626,7 @@ mod tests {
                 let cols = QueueCols {
                     name,
                     usage: QUEUE_USAGE_MIN,
+                    lead: QUEUE_LANE_GLYPH,
                 };
                 let (line, name_range, _) = queue_lane_line(cols, lane, 3, 2, 1);
                 let prefix = &line[..name_range.start];
@@ -8097,7 +8640,7 @@ mod tests {
                 );
                 assert_eq!(
                     UnicodeWidthStr::width(prefix),
-                    QUEUE_LANE_PREFIX_W,
+                    queue_prefix_w(QUEUE_LANE_GLYPH),
                     "…and the name still starts at the budgeted column: {line:?}"
                 );
             }
@@ -8109,14 +8652,15 @@ mod tests {
         // here rather than left to two constants agreeing by luck. Why each icon measures 2
         // (and `STOPPED_ICON`'s VS16) is the business of
         // `the_default_icon_reads_health_activity_and_off`; this test's own job is binding the
-        // lane lead to that family, and both of them to `QUEUE_LANE_PREFIX_W`, which is what
-        // stops them drifting apart.
+        // lane lead to that family, and both of them to `queue_prefix_w(QUEUE_LANE_GLYPH)`,
+        // which is what stops them drifting apart.
         //
         // The lead is read off a **composed** lane line, not respelled from the same
         // `format!` production uses.
         let cols = QueueCols {
             name: 40,
             usage: QUEUE_USAGE_MIN,
+            lead: QUEUE_LANE_GLYPH,
         };
         let (line, name_range, _) = queue_lane_line(cols, "ops.gpu", 3, 2, 1);
         let lead = &line[..name_range.start];
@@ -8137,7 +8681,10 @@ mod tests {
         }
         // …and that shared measure is the constant the section budgets and pads by, so no two
         // of the three can drift while the third still agrees.
-        assert_eq!(UnicodeWidthStr::width(lead), QUEUE_LANE_PREFIX_W);
+        assert_eq!(
+            UnicodeWidthStr::width(lead),
+            queue_prefix_w(QUEUE_LANE_GLYPH)
+        );
     }
 
     #[test]

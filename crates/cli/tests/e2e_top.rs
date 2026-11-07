@@ -550,9 +550,8 @@ fn top_dispatches_through_a_rebound_keymap_from_config() {
 
 /// The palette depth switch end-to-end (ADR-0060 §7): `color truecolor` in the
 /// **client's own** `top.afkd` makes a live `afkd top` paint the `▶ Busy` state cell in
-/// the terminal blue `#2eb8f8` — the same blue the 🔹/🔷 row icons already carry as
-/// self-coloured emoji, which is what the TUI's accent has to match — instead of the
-/// terminal-defined ANSI cyan.
+/// the night look's accent blue `#7aa2f7` instead of the terminal-defined ANSI cyan, and
+/// mark the running row with the one-cell `◆` text mark in that blue instead of the 🔷 emoji.
 ///
 /// A catchable Busy window: a `service(manual)` with a slow `on_run` (`sleep 4`), forced to run
 /// with `t`.
@@ -565,12 +564,12 @@ fn top_dispatches_through_a_rebound_keymap_from_config() {
 /// The same run proves two more halves of the switch at no extra cost. The **daemon** never
 /// reads `top.afkd` (lang-v2 §17.2), so it drains cleanly at exit 0 whatever depth the client
 /// paints at. And the client's selection bar is found by
-/// `selection_bar_rows` before any key is sent, which at this depth is the 24-bit `#0d4a63`
+/// `selection_bar_rows` before any key is sent, which at this depth is the 24-bit `#232a45`
 /// bar: the helper really is palette-independent, not quietly pinned to `Indexed(24)`.
 #[test]
 fn top_paints_busy_in_the_brand_blue_under_truecolor() {
-    /// The TUI's accent at 24-bit depth: `#2eb8f8`, the 🔹/🔷 row icons' own blue.
-    const BRAND_BLUE: vt100::Color = vt100::Color::Rgb(0x2e, 0xb8, 0xf8);
+    /// The TUI's accent at 24-bit depth: the night look's `#7aa2f7`.
+    const ACCENT: vt100::Color = vt100::Color::Rgb(0x7a, 0xa2, 0xf7);
     /// ANSI cyan (SGR 36), the accent at the 16-colour depth, which must appear nowhere here.
     const ANSI_CYAN: vt100::Color = vt100::Color::Idx(6);
 
@@ -639,8 +638,8 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     let cells = tui.row_cells(row);
     assert_eq!(
         cells[col].1,
-        BRAND_BLUE,
-        "the `▶ Busy` state cell paints the terminal blue under `color truecolor`; \
+        ACCENT,
+        "the `▶ Busy` state cell paints the accent blue under `color truecolor`; \
          last screen:\n{}",
         tui.screen()
     );
@@ -653,8 +652,25 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     );
     assert_eq!(
         cells[col + 2].1,
-        BRAND_BLUE,
+        ACCENT,
         "the badge label carries the accent too"
+    );
+    // The row leads with its executing mark, the one-cell text diamond in the same blue,
+    // and draws no emoji diamond.
+    let (mark, mark_fg) = cells
+        .iter()
+        .find(|(c, _)| !c.trim().is_empty())
+        .expect("the busy row draws its cells");
+    assert_eq!(
+        (mark.as_str(), *mark_fg),
+        ("◆", ACCENT),
+        "the busy row's first cell is the executing `◆` in the accent; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !cells.iter().any(|(c, _)| c.contains('🔷')),
+        "the busy row draws no 🔷 under `color truecolor`; last screen:\n{}",
+        tui.screen()
     );
 
     // The move, not an addition: the 16-colour cyan is gone from the whole frame.

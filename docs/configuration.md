@@ -1757,9 +1757,10 @@ defaults.
 ### The dashboard's colour depth
 
 By default `afkd top` paints from the 16-colour ANSI palette, so every hue it shows is one
-your terminal theme defines. `color truecolor` switches it to a 24-bit palette that spells
-afkd's own colours instead — the `▶ Busy` accent becomes the terminal blue `#2eb8f8`, the
-blue the 🔹/🔷 row icons already carry:
+your terminal theme defines. `color truecolor` switches it to the night look, a 24-bit
+palette that spells afkd's own colours instead — its own text and gray tones on every cell,
+the `▶ Busy` accent in `#7aa2f7`, one-cell text marks (`◇`, `◆`, `▫`) where the emoji
+diamonds stood, a `─` rule under the load strip and another above the footer:
 
 <!-- validate: top -->
 ```conf
@@ -1768,8 +1769,11 @@ color    truecolor
 ```
 
 Three values. `ansi` is the default. `truecolor` is the 24-bit palette. `auto` picks
-`truecolor` when `COLORTERM` says `truecolor` or `24bit`, and `ansi` otherwise. Nothing moves
-but the hues — the same glyphs, weights and widths — so the switch cannot move your layout.
+`truecolor` when `COLORTERM` says `truecolor` or `24bit`, and `ansi` otherwise. The night
+look moves more than hues: the row marks and the `≡` queue lead are one cell where the
+emoji are two, so the names sit one cell further left, the column headers lose their bold,
+the header spells `0 down` when nothing is down, and the rules take the blank row under the
+load strip and one row above the footer. The 16-colour render keeps its glyphs, weights and layout exactly.
 The 24-bit palette is tuned for a **dark** background, which is why it is opt-in: a light
 theme remaps a named ANSI colour to something legible, but it cannot remap an RGB triple.
 

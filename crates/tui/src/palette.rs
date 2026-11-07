@@ -1,12 +1,13 @@
 //! The dashboard's colour vocabulary: [`Palette`] is the depth (plain, 16-colour ANSI, or
-//! 24-bit), and [`Hue`] the role a coloured cell plays. The shell picks a role and this
-//! module spells it, so the crate names a `Color::` literal in this one file. The `Rgb` arm
-//! assumes a dark ground, which is why it is opt-in: a light theme can remap a named ANSI
-//! colour but not an RGB triple.
+//! 24-bit), [`Hue`] the role a coloured cell plays at both coloured depths, and [`Night`] a
+//! role only the 24-bit night look paints. The shell picks a role and this module spells it,
+//! so the crate names a `Color::` literal in this one file. The `Rgb` arm assumes a dark
+//! ground, which is why it is opt-in: a light theme can remap a named ANSI colour but not an
+//! RGB triple.
 
 use std::ffi::OsStr;
 
-use ratatui::style::Color;
+use ratatui::{buffer::Buffer, style::Color};
 
 /// The palette depth the shell paints from. There is no `Auto` variant: `auto` is resolved
 /// against the environment once, in [`from_setting`], so nothing below reads it.
@@ -17,37 +18,59 @@ pub enum Palette {
     /// The 16-colour ANSI palette, the default.
     #[default]
     Ansi,
-    /// The 24-bit palette, asked for by `top { color truecolor }`.
+    /// The 24-bit palette, asked for by `top { color truecolor }`: the night look.
     Rgb,
 }
 
 /// A hue role: what a coloured cell means, independent of which triple spells it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Hue {
-    /// afkd's accent: `▶ Busy`. Under [`Palette::Rgb`] it is the blue of the 🔹/🔷 row
-    /// icons, self-coloured emoji that no palette can recolour.
+    /// afkd's accent: `▶ Busy`, and the held run of a lane's `Usage`.
     Accent,
-    /// The pre-run tier: `▷ Queued`/`◎ Checking`. Under [`Palette::Ansi`] it is the accent
-    /// itself, since sixteen colours have no darker cyan; the `DIM` baseline separates them.
-    AccentDim,
-    /// A transition in flight: `◌ Starting`/`■ Stopping`, and a recovered `↻` node.
+    /// The pre-run tier: `▷ Queued`/`◎ Checking`, and a lane's waiting pips. Under
+    /// [`Palette::Ansi`] it is the accent itself, since sixteen colours have no second blue;
+    /// the `DIM` baseline separates them. At 24-bit it is a purple of its own.
+    PreRun,
+    /// A transition in flight: `◌ Starting`/`■ Stopping`, a recovered `↻` node, and at 24-bit
+    /// the header's cost.
     Caution,
-    /// A fault: `✕ Crashed`, and a failed/killed trace node.
+    /// A fault: `✕ Crashed`, a failed/killed trace node, and at 24-bit the header's down count.
     Alarm,
-    /// Health: the header's running dot, and an `Ok` trace node.
+    /// Health: the header's running dot, an `Ok` trace node, and at 24-bit the up count.
     Ok,
-    /// A live but unoccupied service: `● Idle`.
-    Idle,
-    /// De-emphasis: `□ Stopped`, a receded row or cell, an unavailable key hint, the
-    /// quiet trace-node statuses.
-    Muted,
+    /// Secondary text: a live but unoccupied service's `● Idle`, whose dot takes [`Hue::Ok`]
+    /// at 24-bit, and there a trigger that is not a plugin's.
+    Secondary,
+    /// De-emphasis: `□ Stopped`, a receded row or cell, an unavailable key hint, the quiet
+    /// trace-node statuses, and at 24-bit the header's `·` separators and a plugin trigger's
+    /// `@scope/`.
+    Faint,
     /// A structurally whitened cell: a live key hint, the selected tree label.
     Bright,
     /// The selected row's background bar. Used on the `bg` axis, never the `fg` one.
     Selection,
     /// The terminal's own foreground (`Color::Reset`), the tree connector's deliberate
-    /// non-choice; pinning it to a triple is the tint it was peeled off to escape.
+    /// non-choice; pinning it to a triple is the tint it was peeled off to escape. At 24-bit
+    /// the night ground paints it as text, like every other cell no role hues.
     Inherit,
+}
+
+/// A role only the 24-bit night look paints. It has no 16-colour spelling: at 16 colours and
+/// under `NO_COLOR` the cell it would hue keeps the look it has there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Night {
+    /// The ground: every cell no other role hues, which [`paint_ground`] fills.
+    Text,
+    /// The column headers, and a fresh `Last Activity` or a soon `Next`.
+    Muted,
+    /// The `─` rules under the host-load strip and above the footer.
+    Rule,
+    /// A plugin trigger's name, after its faint `@scope/`.
+    Plugin,
+    /// A parked, clean service's `◇` row mark.
+    Mark,
+    /// A lane's free capacity, the `▯` run of its `Usage`.
+    Free,
 }
 
 /// The selected row's background bar: a steel blue, a hue rather than a gray so it reads on
@@ -59,36 +82,47 @@ pub(crate) const SELECTION_BG: Color = Color::Indexed(24);
 /// The 16-colour spelling of each role.
 const fn ansi(role: Hue) -> Color {
     match role {
-        // No darker cyan among sixteen colours, so the pre-run tier keeps the accent and
+        // No second blue among sixteen colours, so the pre-run tier keeps the accent and
         // rides its `DIM`.
-        Hue::Accent | Hue::AccentDim => Color::Cyan,
+        Hue::Accent | Hue::PreRun => Color::Cyan,
         Hue::Caution => Color::Yellow,
         Hue::Alarm => Color::Red,
         Hue::Ok => Color::Green,
-        Hue::Idle => Color::Gray,
-        Hue::Muted => Color::DarkGray,
+        Hue::Secondary => Color::Gray,
+        Hue::Faint => Color::DarkGray,
         Hue::Bright => Color::White,
         Hue::Selection => SELECTION_BG,
         Hue::Inherit => Color::Reset,
     }
 }
 
-/// The 24-bit spelling of each role, tuned on a dark ground (`#0d1117`). The selection bar
-/// is a shade darker than `SELECTION_BG`, so every status fg on it gains contrast.
+/// The 24-bit spelling of each role: the night look, tuned on a dark ground (`#0d1117`). The
+/// selection bar is a blue-black a step above that ground, so every status fg stays legible on
+/// it, and the faint step sits below the text, the secondary and the muted ones.
 const fn rgb(role: Hue) -> Color {
     match role {
-        Hue::Accent => Color::from_u32(0x002e_b8f8),
-        // The accent's own OKLCH hue at 0.78 of its chroma: the weakest contrast on the
-        // selection bar, accepted because the `▷`/`◎` shapes and the `DIM` survive it.
-        Hue::AccentDim => Color::from_u32(0x0029_8ab9),
-        Hue::Caution => Color::from_u32(0x00d2_9922),
-        Hue::Alarm => Color::from_u32(0x00f8_5149),
-        Hue::Ok => Color::from_u32(0x003f_b950),
-        Hue::Idle => Color::from_u32(0x00b1_bac4),
-        Hue::Muted => Color::from_u32(0x008b_949e),
+        Hue::Accent => Color::from_u32(0x007a_a2f7),
+        Hue::PreRun => Color::from_u32(0x00bb_9af7),
+        Hue::Caution => Color::from_u32(0x00e0_af68),
+        Hue::Alarm => Color::from_u32(0x00f7_768e),
+        Hue::Ok => Color::from_u32(0x009e_ce6a),
+        Hue::Secondary => Color::from_u32(0x00a9_b1d6),
+        Hue::Faint => Color::from_u32(0x0056_5f89),
         Hue::Bright => Color::from_u32(0x00f0_f6fc),
-        Hue::Selection => Color::from_u32(0x000d_4a63),
+        Hue::Selection => Color::from_u32(0x0023_2a45),
         Hue::Inherit => Color::Reset,
+    }
+}
+
+/// The 24-bit spelling of each night-only role.
+const fn night_rgb(role: Night) -> Color {
+    match role {
+        Night::Text => Color::from_u32(0x00c0_caf5),
+        Night::Muted => Color::from_u32(0x0073_7aa2),
+        Night::Rule => Color::from_u32(0x0029_2e42),
+        Night::Plugin => Color::from_u32(0x007d_cfff),
+        Night::Mark => Color::from_u32(0x003d_59a1),
+        Night::Free => Color::from_u32(0x003b_4261),
     }
 }
 
@@ -115,6 +149,37 @@ impl Palette {
         match self {
             Self::Plain | Self::Ansi => ansi(role),
             Self::Rgb => rgb(role),
+        }
+    }
+
+    /// Whether this depth wears the night look: true only for [`Palette::Rgb`]. Every cue the
+    /// 16-colour and `NO_COLOR` renders do not draw (a rule, `0 down`, a two-tone trigger)
+    /// reads this one predicate.
+    #[must_use]
+    pub(crate) const fn night(self) -> bool {
+        matches!(self, Self::Rgb)
+    }
+
+    /// The colour this depth spells the night-only `role` in, or `None` below 24-bit, where
+    /// the cell keeps the look it has there.
+    pub(crate) const fn night_hue(self, role: Night) -> Option<Color> {
+        match self {
+            Self::Rgb => Some(night_rgb(role)),
+            Self::Plain | Self::Ansi => None,
+        }
+    }
+}
+
+/// Lays the night ground under a finished frame: at 24-bit every cell whose fg no role chose
+/// (`Color::Reset`) takes [`Night::Text`], so the board's text is one tone on any terminal
+/// theme. Below 24-bit it touches nothing, and an unhued cell keeps the terminal's own fg.
+pub(crate) fn paint_ground(buf: &mut Buffer, palette: Palette) {
+    let Some(text) = palette.night_hue(Night::Text) else {
+        return;
+    };
+    for cell in &mut buf.content {
+        if cell.fg == Color::Reset {
+            cell.fg = text;
         }
     }
 }
@@ -153,25 +218,26 @@ mod tests {
     use super::*;
 
     /// Every role's spelling on every arm: the ANSI column is the 16-colour render that
-    /// predates the switch, the RGB column the hexes `docs/tui-style.md` §5 quotes, and
+    /// predates the night look, the RGB column the hexes `docs/tui-style.md` §5 quotes, and
     /// `Plain` spells nothing — except through `always_hue`, which falls back to ANSI so the
-    /// one caller painting under `NO_COLOR` stays byte-identical.
+    /// one caller painting under `NO_COLOR` stays byte-identical. The night-only roles spell
+    /// only at 24-bit.
     #[test]
     fn every_role_spells_its_contract_colour_on_every_arm() {
         let roles = [
-            (Hue::Accent, Color::Cyan, Color::Rgb(0x2e, 0xb8, 0xf8)),
-            // The pre-run tier aliases the accent at sixteen colours (no darker cyan).
-            (Hue::AccentDim, Color::Cyan, Color::Rgb(0x29, 0x8a, 0xb9)),
-            (Hue::Caution, Color::Yellow, Color::Rgb(0xd2, 0x99, 0x22)),
-            (Hue::Alarm, Color::Red, Color::Rgb(0xf8, 0x51, 0x49)),
-            (Hue::Ok, Color::Green, Color::Rgb(0x3f, 0xb9, 0x50)),
-            (Hue::Idle, Color::Gray, Color::Rgb(0xb1, 0xba, 0xc4)),
-            (Hue::Muted, Color::DarkGray, Color::Rgb(0x8b, 0x94, 0x9e)),
+            (Hue::Accent, Color::Cyan, Color::Rgb(0x7a, 0xa2, 0xf7)),
+            // The pre-run tier aliases the accent at sixteen colours (no second blue).
+            (Hue::PreRun, Color::Cyan, Color::Rgb(0xbb, 0x9a, 0xf7)),
+            (Hue::Caution, Color::Yellow, Color::Rgb(0xe0, 0xaf, 0x68)),
+            (Hue::Alarm, Color::Red, Color::Rgb(0xf7, 0x76, 0x8e)),
+            (Hue::Ok, Color::Green, Color::Rgb(0x9e, 0xce, 0x6a)),
+            (Hue::Secondary, Color::Gray, Color::Rgb(0xa9, 0xb1, 0xd6)),
+            (Hue::Faint, Color::DarkGray, Color::Rgb(0x56, 0x5f, 0x89)),
             (Hue::Bright, Color::White, Color::Rgb(0xf0, 0xf6, 0xfc)),
             (
                 Hue::Selection,
                 Color::Indexed(24),
-                Color::Rgb(0x0d, 0x4a, 0x63),
+                Color::Rgb(0x23, 0x2a, 0x45),
             ),
             // The connector's non-choice: the terminal's own fg in both coloured arms.
             (Hue::Inherit, Color::Reset, Color::Reset),
@@ -192,59 +258,132 @@ mod tests {
             );
             assert_eq!(Palette::Rgb.always_hue(role), rgb, "{role:?} always, Rgb");
         }
-        // `on()` is exactly "not `Plain`" — the predicate every `if color` became.
-        assert_eq!(
-            [Palette::Plain, Palette::Ansi, Palette::Rgb].map(Palette::on),
-            [false, true, true]
-        );
+        let night = [
+            (Night::Text, Color::Rgb(0xc0, 0xca, 0xf5)),
+            (Night::Muted, Color::Rgb(0x73, 0x7a, 0xa2)),
+            (Night::Rule, Color::Rgb(0x29, 0x2e, 0x42)),
+            (Night::Plugin, Color::Rgb(0x7d, 0xcf, 0xff)),
+            (Night::Mark, Color::Rgb(0x3d, 0x59, 0xa1)),
+            (Night::Free, Color::Rgb(0x3b, 0x42, 0x61)),
+        ];
+        for (role, rgb) in night {
+            assert_eq!(Palette::Plain.night_hue(role), None, "{role:?} under Plain");
+            assert_eq!(Palette::Ansi.night_hue(role), None, "{role:?} under Ansi");
+            assert_eq!(
+                Palette::Rgb.night_hue(role),
+                Some(rgb),
+                "{role:?} under Rgb"
+            );
+        }
+        // `on()` is exactly "not `Plain`" — the predicate every `if color` became — and
+        // `night()` exactly `Rgb`.
+        let depths = [Palette::Plain, Palette::Ansi, Palette::Rgb];
+        assert_eq!(depths.map(Palette::on), [false, true, true]);
+        assert_eq!(depths.map(Palette::night), [false, false, true]);
     }
 
-    /// No coloured arm reuses one triple for two roles: ten meanings, ten spellings — bar
-    /// `Inherit`, the deliberate non-choice, and bar the one documented alias, `AccentDim`
-    /// under `Ansi`, which has no darker cyan to name and is separated by the shell's `DIM`
-    /// baseline instead. The alias is then asserted **positively** in both directions
-    /// below, so it stays a pinned decision rather than a hole: an accidental future
-    /// collision still fails here, and a change that split the alias fails there.
+    /// No coloured arm reuses one triple for two roles: one spelling per meaning — bar
+    /// `Inherit`, the deliberate non-choice, and bar the one documented alias, `PreRun` under
+    /// `Ansi`, which has no second blue to name and is separated by the shell's `DIM` baseline
+    /// instead. At 24-bit the night-only roles join the sweep. The alias is then asserted
+    /// **positively** in both directions below, so it stays a pinned decision rather than a
+    /// hole: an accidental future collision still fails here, and a change that split the
+    /// alias fails there.
     #[test]
     fn no_two_roles_share_a_spelling_within_an_arm() {
+        let hues = [
+            Hue::Accent,
+            Hue::PreRun,
+            Hue::Caution,
+            Hue::Alarm,
+            Hue::Ok,
+            Hue::Secondary,
+            Hue::Faint,
+            Hue::Bright,
+            Hue::Selection,
+        ];
+        let nights = [
+            Night::Text,
+            Night::Muted,
+            Night::Rule,
+            Night::Plugin,
+            Night::Mark,
+            Night::Free,
+        ];
         for depth in [Palette::Ansi, Palette::Rgb] {
-            let hues = [
-                Hue::Accent,
-                Hue::AccentDim,
-                Hue::Caution,
-                Hue::Alarm,
-                Hue::Ok,
-                Hue::Idle,
-                Hue::Muted,
-                Hue::Bright,
-                Hue::Selection,
-            ]
-            .map(|role| (role, depth.hue(role)));
-            for (i, (ra, a)) in hues.iter().enumerate() {
-                for (rb, b) in &hues[i + 1..] {
+            let spelled: Vec<(String, Option<Color>)> = hues
+                .iter()
+                .map(|&role| (format!("{role:?}"), depth.hue(role)))
+                .chain(
+                    nights
+                        .iter()
+                        .filter(|_| depth.night())
+                        .map(|&role| (format!("Night::{role:?}"), depth.night_hue(role))),
+                )
+                .collect();
+            for (i, (ra, a)) in spelled.iter().enumerate() {
+                for (rb, b) in &spelled[i + 1..] {
                     // The accent pair is the exemption, and only in the 16-colour arm.
-                    let aliased = matches!(
-                        (ra, rb),
-                        (Hue::Accent, Hue::AccentDim) | (Hue::AccentDim, Hue::Accent)
-                    ) && depth == Palette::Ansi;
+                    let pair = [ra.as_str(), rb.as_str()];
+                    let aliased = depth == Palette::Ansi
+                        && (pair == ["Accent", "PreRun"] || pair == ["PreRun", "Accent"]);
                     if aliased {
                         continue;
                     }
-                    assert_ne!(a, b, "{depth:?} spells {ra:?} and {rb:?} the same");
+                    assert_ne!(a, b, "{depth:?} spells {ra} and {rb} the same");
                 }
             }
         }
         // The exemption, stated as the decision it is: one spelling at sixteen colours, two
         // at 24-bit — which is the whole of what this role buys.
         assert_eq!(
-            Palette::Ansi.hue(Hue::AccentDim),
+            Palette::Ansi.hue(Hue::PreRun),
             Palette::Ansi.hue(Hue::Accent),
-            "the 16-colour arm has no darker cyan, so the pre-run tier keeps the accent"
+            "the 16-colour arm has no second blue, so the pre-run tier keeps the accent"
         );
         assert_ne!(
-            Palette::Rgb.hue(Hue::AccentDim),
+            Palette::Rgb.hue(Hue::PreRun),
             Palette::Rgb.hue(Hue::Accent),
-            "at 24-bit the pre-run tier owns its own step, not a modifier"
+            "at 24-bit the pre-run tier owns its own hue, not a modifier"
+        );
+    }
+
+    /// The ground fills exactly the cells no role hued, and only at 24-bit: a `Reset` fg turns
+    /// to the night text, a hued fg and every background stay, and at 16 colours and under
+    /// `NO_COLOR` the buffer comes back untouched.
+    #[test]
+    fn the_ground_fills_only_unhued_cells_at_night() {
+        use ratatui::layout::Rect;
+        let accent = Palette::Rgb.hue(Hue::Accent).unwrap();
+        let bar = Palette::Rgb.hue(Hue::Selection).unwrap();
+        let board = || {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 3, 1));
+            buf.set_string(0, 0, "a▶b", ratatui::style::Style::default());
+            buf.content[1].fg = accent;
+            buf.content[2].bg = bar;
+            buf
+        };
+        for depth in [Palette::Plain, Palette::Ansi] {
+            let mut buf = board();
+            paint_ground(&mut buf, depth);
+            assert_eq!(buf, board(), "{depth:?} lays no ground");
+        }
+        let mut buf = board();
+        paint_ground(&mut buf, Palette::Rgb);
+        let text = Color::Rgb(0xc0, 0xca, 0xf5);
+        let looks: Vec<(&str, Color, Color)> = buf
+            .content
+            .iter()
+            .map(|c| (c.symbol(), c.fg, c.bg))
+            .collect();
+        assert_eq!(
+            looks,
+            [
+                ("a", text, Color::Reset),
+                ("▶", accent, Color::Reset),
+                ("b", text, bar),
+            ],
+            "the ground fills the unhued fgs and nothing else"
         );
     }
 
