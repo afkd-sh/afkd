@@ -20,7 +20,7 @@ use crate::ast::{
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
 use crate::csv;
-use crate::diag::{Diagnostic, Severity, Span};
+use crate::diag::{Diagnostic, Lint, Severity, Span};
 use crate::endpoint::daemon_endpoint;
 use crate::frames::{Frames, Named};
 use crate::ir;
@@ -1088,6 +1088,7 @@ impl<'a> Checker<'a> {
                     self.push(
                         entry.id,
                         Diagnostic::warning(
+                            Lint::SkippedService,
                             decl.name.span,
                             format!(
                                 "{} is a service and is skipped when the file runs as a script",
@@ -2990,7 +2991,10 @@ impl<'a> Checker<'a> {
                 )
             }
         };
-        self.push(sc.file, Diagnostic::warning(value.span, message).hint(hint));
+        self.push(
+            sc.file,
+            Diagnostic::warning(Lint::UnusedValue, value.span, message).hint(hint),
+        );
     }
 
     fn assign(&mut self, sc: &mut Scope<'a>, target: &'a Expr, op: ast::AssignOp, value: &'a Expr) {
@@ -3717,6 +3721,7 @@ impl<'a> Checker<'a> {
         self.push(
             sc.file,
             Diagnostic::warning(
+                Lint::NeverRuns,
                 stmt.span,
                 format!("{NEVER_RUNS_HEAD}{after}{NEVER_RUNS_TAIL}"),
             )
@@ -7206,8 +7211,12 @@ impl<'a> Checker<'a> {
         };
         self.push(
             sc.file,
-            Diagnostic::warning(cmd.span, format!("this sh command duplicates {std}"))
-                .hint(format!("call {std}(…), which needs no shell")),
+            Diagnostic::warning(
+                Lint::ShDuplicatesStd,
+                cmd.span,
+                format!("this sh command duplicates {std}"),
+            )
+            .hint(format!("call {std}(…), which needs no shell")),
         );
     }
 

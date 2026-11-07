@@ -421,6 +421,38 @@ fn a_sibling_afkd_file_is_never_read() {
 }
 
 #[test]
+fn a_script_that_breaks_lint_rules_runs_with_no_warning() {
+    // An agent on a model afkd does not know and an `as` that renames nothing: `afkd lint`
+    // finds both, and the run prints neither, its `main` running as written.
+    let place = Place::new();
+    let script = place.write(
+        "s.afkd",
+        "import \"agent:claude\"\nimport \"std:fs\" as fs\n\n\
+         critic :: claude.agent(~model=\"claude-sonnet-6\")\n\n\
+         main :: proc() {\n  if fs.exists(\"/\") {\n    $ echo ran 日本\n  }\n}\n",
+    );
+
+    let out = place.run(&[script.to_str().unwrap()]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(text(&out.stdout), "ran 日本\n");
+    assert!(
+        !stderr.contains("warning") && !stderr.contains("claude-sonnet-6"),
+        "stderr=\n{stderr}"
+    );
+
+    let out = place.run(&["lint", script.to_str().unwrap()]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    for rule in ["redundant-as", "unknown-model"] {
+        assert!(
+            stderr.contains(&format!(": warning: {rule}: ")),
+            "lint finds {rule}:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn a_broken_script_prints_what_validate_prints() {
     // Parity: a load error reads the same from the script route as from `afkd validate`,
     // byte for byte on both streams, and both exit 1.
@@ -596,7 +628,7 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     );
 
     // A daemon under the same HOME: the reload reaches it over its control socket. A paused
-    // lane beside its config makes the reload answer with a warning.
+    // lane beside its config is an `afkd lint` finding, which the reload does not print.
     std::fs::create_dir_all(config_dir(place.home.path())).unwrap();
     std::fs::write(daemon_afkd(place.home.path()), NEUTRAL).unwrap();
     write_sibling(
@@ -612,23 +644,11 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     let out = place.run(&[script]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "reloaded\n");
-    let paused = "queue \"stray_lane\" is paused";
+    let stderr = text(&out.stderr);
     assert!(
-        text(&out.stderr).contains(paused),
-        "stderr=\n{}",
-        text(&out.stderr)
+        !stderr.contains("is paused") && !stderr.contains("warning"),
+        "stderr=\n{stderr}"
     );
-    // On a terminal the daemon's warning is coloured as `afkd reload` colours it. The script
-    // itself loads with no warning, so the colour is the reload's.
-    let run = run_with_stderr_on_pty_with_env(place.home.path(), &[script], &[("TERM", "xterm")]);
-    let raw = String::from_utf8_lossy(&run.raw);
-    assert_eq!(run.code, Some(0), "raw={raw:?}");
-    assert_eq!(run.stdout, "reloaded\n");
-    assert!(
-        raw.contains("\x1b[1m\x1b[33mwarning:\x1b[0m"),
-        "the reload's warning is bold yellow; raw={raw:?}"
-    );
-    assert!(run.screen.contains(paused), "screen=\n{}", run.screen);
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
     assert_eq!(out.status.code(), Some(0));
@@ -2330,9 +2350,12 @@ fn mixed(home: &Path) -> String {
     )
 }
 
-/// The skip warning for `service`, as a script run by hand prints it.
+/// The `skipped-service` finding for `service`, as `afkd lint` prints it.
 fn skipped(service: &str) -> String {
-    format!("warning: {service} is a service and is skipped when the file runs as a script")
+    format!(
+        "warning: skipped-service: {service} is a service and is skipped when the file runs as \
+         a script"
+    )
 }
 
 #[test]
@@ -2349,17 +2372,10 @@ fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
         let stderr = text(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{how}: stderr=\n{stderr}");
         assert_eq!(text(&out.stdout), "main 日本 引数 ✓\n", "{how}");
-        // One warning per declared service, a pool of copies once, in source order.
-        let warned: Vec<&str> = stderr
-            .lines()
-            .filter(|l| l.contains("is a service"))
-            .collect();
-        assert_eq!(warned.len(), 2, "{how}: stderr=\n{stderr}");
-        assert!(warned[0].ends_with(&skipped("tick")), "{how}: {warned:?}");
-        assert!(warned[1].ends_with(&skipped("pool")), "{how}: {warned:?}");
+        // The skipped services are `afkd lint`'s to report, not the run's.
         assert!(
-            warned[0].starts_with("tool.afkd:4:1: "),
-            "{how}: {warned:?}"
+            !stderr.contains("is a service") && !stderr.contains("warning"),
+            "{how}: stderr=\n{stderr}"
         );
         // No service started or ran.
         for marker in markers {
@@ -2373,6 +2389,23 @@ fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
     let report = text(&out.stdout) + &text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{report}");
     assert!(!report.contains("warning"), "{report}");
+
+    // `afkd lint` finds each declared service skipped, a pool of copies once, in source order.
+    let out = place.run(&["lint", file.to_str().unwrap()]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    let found: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains(": warning: "))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            format!("tool.afkd:4:1: {}", skipped("tick")),
+            format!("tool.afkd:19:1: {}", skipped("pool")),
+        ],
+        "stderr=\n{stderr}"
+    );
 }
 
 #[test]
@@ -2711,10 +2744,7 @@ fn two_installed_files_each_with_main_run_side_by_side() {
         let stderr = text(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{stem}: stderr=\n{stderr}");
         assert_eq!(text(&out.stdout), format!("{stem} 主 引数 ✓\n"), "{stem}");
-        assert!(
-            stderr.contains(&skipped(&format!("{stem}_svc"))),
-            "{stem}: {stderr}"
-        );
+        assert!(!stderr.contains("warning"), "{stem}: {stderr}");
         let other_ran = home.join(format!("{other}-main-ran"));
         assert!(!other_ran.exists(), "{stem} ran {other}'s main");
         std::fs::remove_file(home.join(format!("{stem}-main-ran"))).expect("its main ran");

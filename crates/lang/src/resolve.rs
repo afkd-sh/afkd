@@ -16,7 +16,7 @@ use crate::ast::{
 };
 use crate::collection::{self, StdBindings, StdFix, StdFixKey, StdPackage, StdType};
 use crate::consts::{Memo, ReadBudget, Size, Value};
-use crate::diag::{Diagnostic, Span};
+use crate::diag::{Diagnostic, Lint, Span};
 use crate::frames::{Folded, Frames, Named};
 use crate::naming;
 use crate::package::{
@@ -1946,8 +1946,12 @@ impl<'p> Resolver<'p, '_> {
     fn scratch_bound(&mut self, w: &Walk<'p>, item: &Expr) {
         self.push(
             w.file,
-            Diagnostic::warning(item.span, "the run's scratch dir is bound automatically")
-                .hint("remove it: every sandbox binds the run's scratch dir read-write"),
+            Diagnostic::warning(
+                Lint::ScratchDirBound,
+                item.span,
+                "the run's scratch dir is bound automatically",
+            )
+            .hint("remove it: every sandbox binds the run's scratch dir read-write"),
         );
     }
 
@@ -3345,6 +3349,7 @@ fn std_rename(package: &StdPackage) -> String {
 /// without it (§18.3).
 fn renames_nothing(span: Span, name: &str) -> Diagnostic {
     Diagnostic::warning(
+        Lint::RedundantAs,
         span,
         format!("\"as {name}\" renames nothing: the import binds {name} without it"),
     )

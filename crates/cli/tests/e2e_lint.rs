@@ -1,7 +1,13 @@
-//! End-to-end `afkd lint` tests: a line one character past the limit is one `line-length`
-//! finding at column 101 and exit 1, in text and in JSON; a line of exactly 100 characters
-//! passes, ASCII or two-byte `å`; a config `validate` refuses gets `validate`'s output byte
-//! for byte and no rule runs; and a package file the entry imports is linted too.
+//! End-to-end `afkd lint` tests: a config that breaks a rule gets that rule's finding under its
+//! name and exit 1, while `afkd validate` passes the same config with no warning and exit 0, for
+//! every rule in `LINT_RULES`; a line one character past the limit is one `line-length` finding
+//! at column 101, in text and in JSON; a line of exactly 100 characters passes, ASCII or
+//! two-byte `å`; a config `validate` refuses gets `validate`'s output byte for byte and no rule
+//! runs; a package file the entry imports is linted too; the `monthly` day, `instances auto`
+//! and webhook secret findings hold their words and their boundaries; and a claude agent's
+//! model is found unknown at its own file, hinted with no older generation, while the newest
+//! models pass. The `key-steal` row's finding is in the `top.afkd` beside the entry, which the
+//! verdict does not count among the files.
 //!
 //! `lint` is a non-interactive read-only mode, so each case is a straight spawn-and-capture
 //! (no PTY) over the default entry [`dir_with_config`] seeds. Every long line is built with
@@ -9,9 +15,13 @@
 
 use std::path::Path;
 
+use afkd_app::LINT_RULES;
 use common::*;
 
 mod common;
+
+/// The shipped examples, whose tour the package-agent case edits.
+const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 
 /// `afkd lint` over the seeded default config with `args` after it, returning
 /// `(stdout, stderr, code)`.
@@ -32,14 +42,316 @@ fn neutral_with(line: &str) -> (String, usize) {
     (config, NEUTRAL.lines().count() + 1)
 }
 
+/// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
+fn validate(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
+    let mut words = vec!["validate"];
+    words.extend(args);
+    let out = run_subcommand_args(dir, &words);
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code(),
+    )
+}
+
 /// The verdict line `lint` prints for the seeded entry of `dir`.
 fn verdict(dir: &Path, found: &str, files: &str) -> String {
     let root = daemon_afkd(dir);
     format!(
-        "{} {}: {found} — 1 rule over {files}\n",
+        "{} {}: {found} — {} rules over {files}\n",
         glyph(found),
-        root.display()
+        root.display(),
+        LINT_RULES.len()
     )
+}
+
+/// `n` findings, as the verdict counts them.
+fn found(n: usize) -> String {
+    match n {
+        0 => "no findings".to_owned(),
+        1 => "1 finding".to_owned(),
+        n => format!("{n} findings"),
+    }
+}
+
+/// The §18.1 headlines on `stderr`.
+fn headlines(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|l| l.contains(": warning: ") || l.contains(": error: "))
+        .collect()
+}
+
+/// A `daemon.afkd` holding `rest`, with the std imports `rest` uses on its first line.
+fn main(rest: &str) -> String {
+    format!("{}\n\n{rest}", std_imports(rest))
+}
+
+/// A `service(kind)` named `name` holding `settings` (each line indented two spaces) whose
+/// `on_run` runs `body` (indented for the slot).
+fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
+    let on_run = match kind {
+        "webhook" => "on_run proc(run: afkd.Run, request: webhook.Request)",
+        _ => "on_run proc(run: afkd.Run)",
+    };
+    format!("{name} :: service({kind}) {{\n{settings}  {on_run} {{\n{body}  }}\n}}\n")
+}
+
+/// A `manual` service whose `on_run` runs `body`.
+fn manual(body: &str) -> String {
+    service("notes", "manual", "", body)
+}
+
+/// One row of the rule table: a tree that breaks `rule` and nothing else, and the headline of
+/// its first finding.
+struct Case {
+    rule: &'static str,
+    tree: Vec<(&'static str, String)>,
+    headline: &'static str,
+}
+
+/// One config per rule in `LINT_RULES`, each breaking that rule alone, with realistic text:
+/// wide and accented names, nested paths, a long line.
+fn cases() -> Vec<Case> {
+    let entry = |text: String| vec![("daemon.afkd", text)];
+    vec![
+        Case {
+            rule: "line-length",
+            tree: entry(format!("{NEUTRAL}// 夜間 — {}\n", "x".repeat(93))),
+            headline: "daemon.afkd:8:101: warning: line-length: line is 101 characters long, \
+                       over the limit of 100",
+        },
+        Case {
+            rule: "unused-value",
+            tree: entry(main(&manual("    sh(\"echo 日本\")\n"))),
+            headline: "daemon.afkd:5:5: warning: unused-value: the afkd.Process_Result that sh \
+                       returns is never used",
+        },
+        Case {
+            rule: "never-runs",
+            tree: entry(main(&manual(
+                "    fail(\"stop — 停止\")\n    $ echo \"after — 後\"\n",
+            ))),
+            headline: "daemon.afkd:6:5: warning: never-runs: code after fail(…) never runs",
+        },
+        Case {
+            rule: "sh-duplicates-std",
+            tree: entry(main(&manual("    _ = sh(\"git fetch origin master\")\n"))),
+            headline: "daemon.afkd:5:12: warning: sh-duplicates-std: this sh command duplicates \
+                       git.fetch",
+        },
+        Case {
+            rule: "redundant-as",
+            tree: entry(main(&format!(
+                "import \"std:fs\" as fs\n\n{}",
+                manual("    _ = fs.write_file(\"/srv/ノート/today.md\", \"夜間 ✓\")\n")
+            ))),
+            headline: "daemon.afkd:3:20: warning: redundant-as: \"as fs\" renames nothing: the \
+                       import binds fs without it",
+        },
+        Case {
+            rule: "scratch-dir-bound",
+            tree: entry(main(&format!(
+                "jail :: sandbox {{\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}}\n\n{}",
+                service(
+                    "build",
+                    "manual",
+                    "  work_dir \"/srv/リポ/app\"\n  sandbox  jail\n",
+                    "    $ make\n"
+                )
+            ))),
+            headline: "daemon.afkd:4:27: warning: scratch-dir-bound: the run's scratch dir is \
+                       bound automatically",
+        },
+        Case {
+            rule: "work-dir-unbound",
+            tree: entry(main(&format!(
+                "jail :: sandbox {{\n  read_write \"/srv/データ\"\n}}\n\n{}",
+                service(
+                    "build",
+                    "manual",
+                    "  work_dir \"/srv/elsewhere\"\n  sandbox  jail\n",
+                    "    $ make\n"
+                )
+            ))),
+            headline: "daemon.afkd:8:12: warning: work-dir-unbound: work_dir \"/srv/elsewhere\" \
+                       is not under a path the sandbox binds",
+        },
+        Case {
+            rule: "paused-queue",
+            tree: entry(main(&format!(
+                "idle :: queue {{ capacity 0 }}\n\n{}",
+                manual("    $ true\n")
+            ))),
+            headline: "daemon.afkd:3:26: warning: paused-queue: queue \"idle\" is paused at \
+                       capacity 0",
+        },
+        Case {
+            rule: "instances-auto",
+            tree: entry(main(&service(
+                "bosse",
+                "interval",
+                "  every     1m\n  instances auto\n",
+                "    $ true\n",
+            ))),
+            headline: "daemon.afkd:5:13: warning: instances-auto: instances auto behind \
+                       service(interval) adds runs, not capacity",
+        },
+        Case {
+            rule: "monthly-day",
+            tree: entry(main(&service(
+                "month_end",
+                "monthly",
+                "  day [ 31 ]\n  at  [ \"09:00\" ]\n",
+                "    $ true\n",
+            ))),
+            headline: "daemon.afkd:4:9: warning: monthly-day: day 31 never runs in a month \
+                       shorter than 31 days",
+        },
+        Case {
+            rule: "short-webhook-secret",
+            tree: entry(main(&service(
+                "deploy",
+                "webhook",
+                "  secret \"deploy-hook\"\n",
+                "    $ echo \"デプロイ — deploy ✓\"\n",
+            ))),
+            headline: "daemon.afkd:4:10: warning: short-webhook-secret: webhook secret is \
+                       shorter than 32 characters",
+        },
+        Case {
+            rule: "password-nil",
+            tree: entry(main(&format!(
+                "daemon {{\n  listen   \"127.0.0.1:7878\"\n  password nil\n}}\n\n{}",
+                manual("    $ true\n")
+            ))),
+            headline: "daemon.afkd:5:12: warning: password-nil: password nil binds the TCP \
+                       endpoint unauthenticated",
+        },
+        Case {
+            rule: "unbundled-skill",
+            tree: entry(main(&format!(
+                "editor :: claude.agent(~skills=[ \"house-style\" ], ~tools=[ \"Bash\" ])\n\n{}",
+                manual("    $ true\n")
+            ))),
+            headline: "daemon.afkd:3:34: warning: unbundled-skill: skill \"house-style\" is not \
+                       bundled or provided by an installed plugin",
+        },
+        Case {
+            rule: "unread-file",
+            tree: vec![
+                ("daemon.afkd", NEUTRAL.to_owned()),
+                (
+                    "plugins/@nobody/ghost.afkd",
+                    "token \"s3cret — 秘密\"\n".to_owned(),
+                ),
+            ],
+            headline: "plugins/@nobody/ghost.afkd:1:1: warning: unread-file: no plugin \
+                       @nobody/ghost is installed, so this file is ignored",
+        },
+        Case {
+            rule: "skipped-service",
+            tree: entry(main(&format!(
+                "main :: proc() {{\n  $ echo \"日本 — main\"\n}}\n\n{}",
+                manual("    $ true\n")
+            ))),
+            headline: "daemon.afkd:7:1: warning: skipped-service: notes is a service and is \
+                       skipped when the file runs as a script",
+        },
+        Case {
+            rule: "unknown-model",
+            tree: entry(main(&format!(
+                "critic :: claude.agent(~model=\"claude-sonnet-6\", ~tools=[ \"Read\" ])\n\n{}",
+                manual("    _ = critic(\"レビュー — review ✓\")\n")
+            ))),
+            headline: "daemon.afkd:3:31: warning: unknown-model: unrecognized model \
+                       `claude-sonnet-6` in agent `critic` — forwarded to the worker as written",
+        },
+        Case {
+            rule: "key-steal",
+            tree: vec![
+                ("daemon.afkd", NEUTRAL.to_owned()),
+                (
+                    "top.afkd",
+                    "// 夜間 — the keys a night shift types.\nkeys {\n  overview {\n    \
+                     service_start \"x\"\n  }\n}\n"
+                        .to_owned(),
+                ),
+            ],
+            headline: "top.afkd:4:19: warning: key-steal: key `x` moves from `service_stop` to \
+                       `service_start` in `overview` — the last binding wins",
+        },
+    ]
+}
+
+/// The home `case`'s tree is seeded in: its `daemon.afkd` the default entry, its other files
+/// beside it.
+fn seeded(case: &Case) -> tempfile::TempDir {
+    let (_, entry) = &case.tree[0];
+    let dir = dir_with_config(entry);
+    for (rel, text) in &case.tree[1..] {
+        write_sibling(dir.path(), rel, text);
+    }
+    dir
+}
+
+#[test]
+fn every_rule_is_found_by_lint_and_passed_by_validate() {
+    let cases = cases();
+    let rules: Vec<&str> = cases.iter().map(|case| case.rule).collect();
+    let named: Vec<&str> = LINT_RULES.iter().map(afkd_app::LintRule::name).collect();
+    assert_eq!(rules, named, "one row per rule, in LINT_RULES' order");
+
+    for case in &cases {
+        let rule = case.rule;
+        let dir = seeded(case);
+        let root = daemon_afkd(dir.path());
+
+        let (stdout, stderr, code) = lint(dir.path(), &[]);
+        assert_eq!(
+            code,
+            Some(1),
+            "{rule}: a finding exits 1:\n{stdout}{stderr}"
+        );
+        let found_lines = headlines(&stderr);
+        assert!(!found_lines.is_empty(), "{rule}: no finding:\n{stderr}");
+        for line in &found_lines {
+            assert!(
+                line.contains(&format!(": warning: {rule}: ")),
+                "{rule}: a finding of another rule, or an error: {line}\n{stderr}"
+            );
+        }
+        assert_eq!(found_lines[0], case.headline, "{rule}:\n{stderr}");
+        assert_eq!(
+            stdout,
+            verdict(dir.path(), &found(found_lines.len()), "1 file"),
+            "{rule}"
+        );
+
+        let (stdout, stderr, code) = validate(dir.path(), &[]);
+        assert_eq!(code, Some(0), "{rule}: validate passes:\n{stdout}{stderr}");
+        assert_eq!(stdout, format!("✓ {}: valid\n", root.display()), "{rule}");
+        assert!(
+            !stderr.contains("warning") && !stderr.contains('⚠'),
+            "{rule}: validate prints no warning:\n{stderr}"
+        );
+    }
+
+    // Under `--log-format json`, a load rule's finding leads its message with its name too.
+    let case = cases.iter().find(|case| case.rule == "monthly-day");
+    let dir = seeded(case.expect("the table has a monthly-day row"));
+    let (_, stderr, code) = lint(dir.path(), &["--log-format=json"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    let objects: Vec<serde_json::Value> = stderr
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
+        .collect();
+    assert_eq!(objects.len(), 1, "{stderr}");
+    assert_eq!(
+        objects[0]["message"], "monthly-day: day 31 never runs in a month shorter than 31 days",
+        "{stderr}"
+    );
+    assert_eq!(objects[0]["severity"], "warning", "{stderr}");
 }
 
 fn glyph(found: &str) -> char {
@@ -163,4 +475,260 @@ fn a_package_file_is_linted_too() {
         "the one finding is in the package file: {stderr}"
     );
     assert_eq!(stdout, verdict(dir.path(), "1 finding", "2 files"));
+}
+
+/// `afkd lint` and `afkd validate` over the config `config`: the lint's one finding as its
+/// whole §18.1 block, after asserting that validate passes it with no warning.
+#[track_caller]
+fn lone_finding(config: &str) -> String {
+    let dir = dir_with_config(config);
+    let (stdout, stderr, code) = validate(dir.path(), &[]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a finding never fails validate:\n{stdout}{stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(
+        !stderr.contains("warning") && !stderr.contains('⚠') && !stdout.contains('⚠'),
+        "validate prints no warning:\n{stdout}{stderr}"
+    );
+
+    let (stdout, stderr, code) = lint(dir.path(), &[]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert_eq!(headlines(&stderr).len(), 1, "one finding:\n{stderr}");
+    assert_eq!(
+        stdout,
+        verdict(dir.path(), "1 finding", "1 file"),
+        "{stderr}"
+    );
+    stderr
+}
+
+/// A `service(monthly)` named `name` on the `day` list `days`, at nine.
+fn monthly(name: &str, days: &str) -> String {
+    main(&service(
+        name,
+        "monthly",
+        &format!("  day [ {days} ]\n  at  [ \"09:00\" ]\n"),
+        "    $ true\n",
+    ))
+}
+
+#[test]
+fn monthly_day_31_is_a_finding_and_stays_valid() {
+    // ADR-0048: a `day 31` overshoot is a nudge, not a fault: a finding naming the overshoot,
+    // its note and the always-present spelling, while the config stays valid.
+    let block = lone_finding(&monthly("month_end", "31"));
+    assert_eq!(
+        block,
+        "daemon.afkd:4:9: warning: monthly-day: day 31 never runs in a month shorter than 31 \
+         days\n  day [ 31 ]\n        ^^\n  note: such a month is skipped, not shifted to its \
+         last day\n  hint: use last or a last_<weekday> token for the end of every month\n"
+    );
+}
+
+#[test]
+fn monthly_fifth_ordinal_is_a_finding_and_stays_valid() {
+    // ADR-0054, the load half: a `fifth_mon` overshoot names the token and the weekday some
+    // months have only four of, with the same hint as `day 31`.
+    let block = lone_finding(&monthly("sweep", "fifth_mon"));
+    assert!(
+        block.starts_with(
+            "daemon.afkd:4:9: warning: monthly-day: fifth_mon never runs in a month with only \
+             four Mondays\n"
+        ),
+        "{block}"
+    );
+    assert!(
+        block.contains("hint: use last or a last_<weekday> token for the end of every month"),
+        "{block}"
+    );
+}
+
+#[test]
+fn instances_auto_without_claims_is_a_finding_and_stays_valid() {
+    // ADR-0047's `auto` amendment: an elastic pool behind a trigger that claims no work is a
+    // nudge, not a fault. The pool still loads and runs; the copies add runs, not capacity.
+    let block = lone_finding(&main(&service(
+        "bosse",
+        "interval",
+        "  every     1m\n  instances auto\n",
+        "    $ true\n",
+    )));
+    assert!(
+        block.starts_with(
+            "daemon.afkd:5:13: warning: instances-auto: instances auto behind service(interval) \
+             adds runs, not capacity\n"
+        ),
+        "{block}"
+    );
+    assert!(
+        block.contains(
+            "note: an auto pool grows with claimed work, and service(interval) claims nothing"
+        ),
+        "{block}"
+    );
+}
+
+#[test]
+fn a_short_webhook_secret_is_one_finding_in_text_and_json() {
+    // lang-v2 §11.7: a webhook `secret` under 32 characters is one finding at its span, in
+    // text and in JSON; 32 characters is clean. The length is counted in characters, so the
+    // boundary rows are wide: 31 and 32 characters in 36 and 37 bytes, which a byte count
+    // would get wrong both ways. `validate` prints no warning for any of them.
+    for (secret, chars, short) in [
+        ("short-id", 8, true),
+        ("0123456789abcdef0123456789ab部署ö", 31, true),
+        ("0123456789abcdef0123456789abc部署ö", 32, false),
+        (
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            64,
+            false,
+        ),
+    ] {
+        assert_eq!(secret.chars().count(), chars, "{secret}");
+        let config = main(&service(
+            "deploy",
+            "webhook",
+            &format!("  secret \"{secret}\"\n"),
+            "    $ echo \"デプロイ — deploy ✓\"\n",
+        ));
+        let dir = dir_with_config(&config);
+        for json in [false, true] {
+            let args: &[&str] = if json { &["--log-format=json"] } else { &[] };
+            let (stdout, stderr, code) = validate(dir.path(), args);
+            assert_eq!(code, Some(0), "{secret}: {stdout}{stderr}");
+            assert!(!stderr.contains("warning"), "{secret}: {stderr}");
+        }
+        if !short {
+            let (stdout, stderr, code) = lint(dir.path(), &[]);
+            assert_eq!(code, Some(0), "{secret}: {stderr}");
+            assert_eq!(stderr, "", "{secret}");
+            assert_eq!(
+                stdout,
+                verdict(dir.path(), "no findings", "1 file"),
+                "{secret}"
+            );
+            continue;
+        }
+        let block = lone_finding(&config);
+        assert!(
+            block.starts_with(
+                "daemon.afkd:4:10: warning: short-webhook-secret: webhook secret is shorter than \
+                 32 characters\n"
+            ),
+            "{secret}: {block}"
+        );
+        let (_, stderr, code) = lint(dir.path(), &["--log-format=json"]);
+        assert_eq!(code, Some(1), "{secret}: {stderr}");
+        let objects: Vec<serde_json::Value> = stderr
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
+            .collect();
+        let [object] = &objects[..] else {
+            panic!("{secret}: one object: {stderr}");
+        };
+        assert_eq!(object["line"], 4, "{secret}: {object}");
+        assert_eq!(
+            object["message"], "short-webhook-secret: webhook secret is shorter than 32 characters",
+            "{secret}: {object}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_sonnet_is_hinted_no_older_generation() {
+    // Every sonnet afkd knows is older than 6, so the finding has the caret on the value and
+    // no hint at all, where the edit distance alone would offer `claude-sonnet-5`.
+    let block = lone_finding(&main(&format!(
+        "critic :: claude.agent(~model=\"claude-sonnet-6\")\n\n{}",
+        manual("    _ = critic(\"レビュー — review ✓\")\n")
+    )));
+    assert_eq!(
+        block,
+        "daemon.afkd:3:31: warning: unknown-model: unrecognized model `claude-sonnet-6` in agent \
+         `critic` — forwarded to the worker as written\ncritic :: \
+         claude.agent(~model=\"claude-sonnet-6\")\n                              \
+         ^^^^^^^^^^^^^^^^^\n"
+    );
+
+    // A typo of the newest sonnet is hinted with it, not with the `claude-sonnet-4-5` the
+    // edit distance once found.
+    let block = lone_finding(&main(&format!(
+        "critic :: claude.agent(~model=\"claude-sonet-5-5\")\n\n{}",
+        manual("    _ = critic(\"レビュー — review ✓\")\n")
+    )));
+    assert!(
+        block.ends_with("  hint: did you mean `claude-sonnet-5-5`?\n"),
+        "{block}"
+    );
+}
+
+#[test]
+fn the_newest_claude_models_lint_clean() {
+    let config = main(&format!(
+        "critic :: claude.agent(~model=\"claude-sonnet-5-5\")\n\
+         scout :: claude.agent(~model=\"claude-haiku-5-5\")\n\n{}",
+        manual("    _ = critic(\"レビュー — review ✓\")\n    _ = scout(\"偵察\")\n")
+    ));
+    let dir = dir_with_config(&config);
+    let (stdout, stderr, code) = lint(dir.path(), &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(stderr, "", "no finding");
+    assert_eq!(stdout, verdict(dir.path(), "no findings", "1 file"));
+}
+
+#[test]
+fn a_package_agents_unknown_model_is_found_at_its_own_file() {
+    // The tour with `agents.coder`'s model changed to one afkd does not know: the finding names
+    // `agents/agents.afkd`, the file the `model` line is in, not the entry `daemon.afkd`, whose
+    // line of the same number is something else, and `validate` passes the tree in silence.
+    // The files are copied by read and write, so the copies are fresh, and the line is found,
+    // so a tour edit moves it along.
+    let dir = dir_with_config("");
+    let tour = Path::new(EXAMPLES).join("tour");
+    let read = |rel: &str| {
+        std::fs::read_to_string(tour.join(rel)).unwrap_or_else(|e| panic!("read tour/{rel}: {e}"))
+    };
+    let agents = read("agents/agents.afkd");
+    let coder = agents
+        .lines()
+        .position(|l| l.starts_with("coder :: claude.agent("))
+        .expect("the tour declares `coder`");
+    let offset = agents
+        .lines()
+        .skip(coder)
+        .position(|l| l.trim_start().starts_with("~model="))
+        .expect("`coder` sets a model");
+    let line = coder + offset + 1;
+    let mut lines: Vec<String> = agents.lines().map(str::to_owned).collect();
+    lines[line - 1] = lines[line - 1].replace("\"sonnet\"", "\"claude-sonnet-6\"");
+    let edited = lines.join("\n") + "\n";
+    assert_ne!(edited, agents, "the `coder` model line is rewritten");
+    std::fs::write(dir.path().join("daemon.afkd"), read("daemon.afkd")).expect("write the entry");
+    std::fs::create_dir_all(dir.path().join("agents")).expect("mk the agents package");
+    std::fs::write(dir.path().join("agents/agents.afkd"), edited).expect("write the package");
+
+    let (stdout, stderr, code) = validate(dir.path(), &["daemon.afkd"]);
+    assert_eq!(code, Some(0), "a finding is not a fault:\n{stdout}{stderr}");
+    assert!(
+        !stderr.contains("warning") && !stdout.contains("claude-sonnet-6"),
+        "validate prints no warning:\n{stdout}{stderr}"
+    );
+
+    let (stdout, stderr, code) = lint(dir.path(), &["daemon.afkd"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let found: Vec<&str> = headlines(&stderr)
+        .into_iter()
+        .filter(|l| l.contains(": warning: unknown-model: "))
+        .collect();
+    let [headline] = found[..] else {
+        panic!("one unknown-model finding:\n{stderr}");
+    };
+    assert!(
+        headline.starts_with(&format!("agents/agents.afkd:{line}:"))
+            && headline.contains("unrecognized model `claude-sonnet-6` in agent `agents.coder`"),
+        "the finding names the package file:\n{stderr}"
+    );
 }

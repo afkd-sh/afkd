@@ -533,9 +533,6 @@ pub enum Meta {
         /// card lands at its position.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         order: Vec<String>,
-        /// The loaded config's non-fatal warnings, each a finished `ConfigWarning` line.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        warnings: Vec<String>,
     },
     /// A lane's effective capacity after a [`Command::QueueCapacity`] or a reload, clamped,
     /// broadcast to every client so a second dashboard's next `+` starts from the truth.
@@ -573,7 +570,6 @@ impl Meta {
             dropped: Vec::new(),
             stale: Vec::new(),
             order: Vec::new(),
-            warnings: Vec::new(),
         }
     }
 }
@@ -1501,7 +1497,7 @@ mod tests {
 
     #[test]
     fn a_reloads_optional_members_are_omitted_when_empty_and_default_when_absent() {
-        // Every verdict list and `warnings` is `#[serde(default, skip_serializing_if)]`: a
+        // Every verdict list is `#[serde(default, skip_serializing_if)]`: a
         // reload carrying none never spells the key (so an older client that predates it
         // sees a shape it already understood), a line missing the key decodes to empty
         // (the additive rule, both directions), and present members cross whole.
@@ -1522,7 +1518,6 @@ mod tests {
             orphaned,
             adopted,
             dropped,
-            warnings,
             ..
         } = &mut rich
         {
@@ -1531,17 +1526,12 @@ mod tests {
             *orphaned = vec!["worker".into()];
             *adopted = vec!["cron".into()];
             *dropped = vec!["ghost".into()];
-            // Each the finished `ConfigWarning` line, wide-unicode path, `→` fix and all.
-            *warnings = crate::parity::reload_warnings();
         }
         let rich = Frame::Meta(rich);
         let line = to_line(&rich);
-        for key in [
-            "added", "changed", "orphaned", "adopted", "dropped", "warnings",
-        ] {
+        for key in ["added", "changed", "orphaned", "adopted", "dropped"] {
             assert!(line.contains(&format!(r#""{key}":["#)), "{key}: {line}");
         }
-        assert!(line.contains("サービス") && line.contains("→"), "{line}");
         assert_eq!(from_line::<Frame>(&line).unwrap(), rich);
 
         let quiet = Frame::Meta(Meta::reloaded(

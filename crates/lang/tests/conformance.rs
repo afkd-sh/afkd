@@ -82,7 +82,10 @@
 //! last line included. A diagnostic at the entry's line 1, which no line above can
 //! reach, is claimed by a marker after the kind: `// case: fail // error: …`. Markers
 //! are found in the raw text, so they work where lexing does not. The line is compared,
-//! never the column; `catalogue.txt` pins each kind's full rendering once.
+//! never the column; `catalogue.txt` pins each kind's full rendering once. A `warning:`
+//! marker claims one of the checker's lint findings, which `afkd lint` reports under its
+//! rule's name and `afkd validate` does not print; the marker matches the message without
+//! the name.
 //!
 //! Markers claim diagnostics greedily in source order, so where two markers on a line
 //! could claim the same diagnostic the more specific goes first. Every diagnostic must

@@ -22,6 +22,7 @@ use crate::package::MAIN;
 use crate::report::Finding;
 use crate::schema::AGENT_KINDS;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
+use crate::warning::ConfigWarning;
 use crate::Value;
 
 /// A checked v2 program that the model cannot hold, and where.
@@ -336,7 +337,8 @@ pub(crate) struct TopFaults {
 
 /// Lowers `top.afkd`'s settings (§17.2), read from `file`, onto the client's model:
 /// `endpoint`, `password` and `color` as the client [`TopSetting`] (`None` when none is
-/// written), and `keys` merged onto the default [`Keymap`] by the one keymap lowering.
+/// written), `keys` merged onto the default [`Keymap`] by the one keymap lowering, and each key
+/// a `keys` binding took from another action, which only `afkd lint` reports.
 #[cfg_attr(
     target_family = "wasm",
     expect(
@@ -347,7 +349,7 @@ pub(crate) struct TopFaults {
 pub(crate) fn lower_top(
     settings: &ir::Settings,
     file: &Path,
-) -> Result<(Option<TopSetting>, Keymap), TopFaults> {
+) -> Result<(Option<TopSetting>, Keymap, Vec<ConfigWarning>), TopFaults> {
     let mut lowering = Lowering::default();
     let verbatim = |word: &str| word.to_owned();
     let (keys, client): (Vec<_>, Vec<_>) = settings
@@ -375,10 +377,10 @@ pub(crate) fn lower_top(
         lower: lowering.errors,
         keys: Vec::new(),
     };
-    // A steal from the stock keymap is a warning the client's model has nowhere to carry.
-    let keymap = lower_keymap(keys.as_ref(), file, &mut faults.keys, &mut Vec::new());
+    let mut steals = Vec::new();
+    let keymap = lower_keymap(keys.as_ref(), file, &mut faults.keys, &mut steals);
     if faults.lower.is_empty() && faults.keys.is_empty() {
-        Ok((top, keymap))
+        Ok((top, keymap, steals))
     } else {
         Err(faults)
     }

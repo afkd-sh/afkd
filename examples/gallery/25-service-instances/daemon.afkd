@@ -51,7 +51,7 @@ shard_worker :: service(interval) {
 // `auto` buys THROUGHPUT only behind a claim-bearing trigger, a tracker plugin's kind,
 // where the extra copies pull the next unclaimed item off the shared queue. On a timer
 // or a watch trigger every copy would run its own schedule instead (more runs, not
-// more capacity), so afkd loads it with a warning. It also warns beside a `queue` of
+// more capacity), so `afkd lint` reports it. It also reports one beside a `queue` of
 // capacity 1, whose lane would serialize the copies right back into one. No compiled-in
 // trigger claims, so this lesson does not load a pool; with a tracker plugin installed
 // and imported, it reads:

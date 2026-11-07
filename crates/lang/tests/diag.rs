@@ -2,7 +2,7 @@
 //! own example, and the JSON form read back against the text form of the same
 //! diagnostic.
 
-use afkd_lang::{lex, Diagnostic, SourceFile, Span};
+use afkd_lang::{lex, Diagnostic, Lint, SourceFile, Span};
 use support::PATH;
 
 mod support;
@@ -53,7 +53,7 @@ fn a_warning_and_labels_with_and_without_a_location() {
         let start = src.find(needle).expect("in the fixture");
         Span::new(start, start + needle.len())
     };
-    let diag = Diagnostic::warning(at("2m"), "every is shorter than poll")
+    let diag = Diagnostic::warning(Lint::MonthlyDay, at("2m"), "every is shorter than poll")
         .note_at("poll is set here.", at("1m"))
         .hint("raise it");
     assert_eq!(

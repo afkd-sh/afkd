@@ -7,16 +7,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use afkd_engine::host::Host as _;
-use afkd_lang::{Config, ConfigError, ConfigWarning, Finding, LoadOutcome};
+use afkd_lang::{Config, ConfigError, Finding, LoadOutcome, TopConf};
 use afkd_system::host::SystemHost;
 
 use crate::factories::ProviderRegistry;
 
-/// The strict load of the config at `path`: the config and its warnings, or the first fault.
-pub(crate) fn strict(
-    path: &Path,
-    providers: &ProviderRegistry,
-) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+/// The strict load of the config at `path`: the config, or the first fault. Its lint findings
+/// are dropped: only `afkd lint` prints them.
+pub(crate) fn strict(path: &Path, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
     strict_as(path, providers, false)
 }
 
@@ -24,7 +22,7 @@ pub(crate) fn strict(
 pub(crate) fn strict_script(
     path: &Path,
     providers: &ProviderRegistry,
-) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+) -> Result<Config, ConfigError> {
     strict_as(path, providers, true)
 }
 
@@ -33,12 +31,12 @@ fn strict_as(
     path: &Path,
     providers: &ProviderRegistry,
     by_hand: bool,
-) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+) -> Result<Config, ConfigError> {
     let outcome = collect(path, providers, by_hand);
     match outcome.errors.into_iter().next() {
         Some(first) => Err(first.error),
         // A load carries a config exactly when it carries no error.
-        None => Ok((outcome.config.unwrap_or_default(), outcome.warnings)),
+        None => Ok(outcome.config.unwrap_or_default()),
     }
 }
 
@@ -79,6 +77,12 @@ fn client_in(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> ClientRead {
             notices: findings.iter().map(headline).collect(),
         },
     }
+}
+
+/// `top.afkd` beside the daemon config's entry file `path`, as `afkd lint` reads it: `None`
+/// when it holds a fault, which is `afkd top`'s to report. An absent file is the defaults.
+pub(crate) fn top(path: &Path) -> Option<TopConf> {
+    afkd_lang::load_top(&top_file(path), &process_env).ok()
 }
 
 /// The client file beside the entry file.
@@ -244,9 +248,8 @@ mod tests {
     fn strict_and_collecting_agree_on_a_v2_tree() {
         let providers = ProviderRegistry::builtin();
         let outcome = collecting(&fixture_entry(), &providers);
-        let (config, warnings) = strict(&fixture_entry(), &providers).expect("the tree loads");
+        let config = strict(&fixture_entry(), &providers).expect("the tree loads");
         assert_eq!(Some(&config), outcome.config.as_ref());
-        assert_eq!(warnings, outcome.warnings);
 
         let (_dir, broken) = write_tree(&[
             ("daemon.afkd", "\n\nimport \"tools\"\n"),
@@ -267,8 +270,7 @@ mod tests {
 
     #[test]
     fn v2_groups_are_packages_and_main_is_top_level() {
-        let (config, _) =
-            crate::load(fixture_entry(), &ProviderRegistry::builtin()).expect("loads");
+        let config = crate::load(fixture_entry(), &ProviderRegistry::builtin()).expect("loads");
         let groups: Vec<(&str, &str)> = config
             .services
             .iter()
@@ -282,7 +284,7 @@ mod tests {
         let daemon = |block: &str| {
             let (dir, entry) =
                 write_tree(&[("daemon.afkd", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
-            let (config, _) = crate::load(&entry, &ProviderRegistry::builtin())
+            let config = crate::load(&entry, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("`{block}` loads: {e}"));
             (dir, entry, config)
         };
@@ -378,7 +380,7 @@ mod tests {
         (dir, entry, ProviderRegistry::with_plugins(plugins))
     }
 
-    /// Every v2 diagnostic a collecting load of `entry` raised, errors then warnings, in
+    /// Every v2 diagnostic a collecting load of `entry` raised, errors then lint findings, in
     /// the §18.1 text form.
     fn rendered(entry: &Path, providers: &ProviderRegistry) -> String {
         let outcome = collecting(entry, providers);
@@ -386,11 +388,8 @@ mod tests {
             ConfigError::Lang { rendered, .. } => rendered.clone(),
             other => format!("{other}\n"),
         });
-        let warnings = outcome.warnings.iter().map(|w| match w {
-            ConfigWarning::Lang { rendered, .. } => rendered.clone(),
-            other => format!("{other}\n"),
-        });
-        errors.chain(warnings).collect()
+        let lints = outcome.lints.iter().map(|finding| finding.rendered.clone());
+        errors.chain(lints).collect()
     }
 
     #[test]

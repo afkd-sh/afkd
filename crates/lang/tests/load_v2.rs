@@ -7,7 +7,8 @@
 use std::fs;
 
 use afkd_lang::{
-    load_v2, ConfigError, ConfigWarning, ImportEdge, LoadOutcome, PluginSchema, Schemas, V2Options,
+    load_v2, ConfigError, ImportEdge, Lint, LintFinding, LoadOutcome, PluginSchema, Schemas,
+    V2Options,
 };
 
 /// No plugin is installed; every skill resolves.
@@ -69,7 +70,7 @@ fn refused(outcome: LoadOutcome) -> ConfigError {
         outcome.files.is_empty() && outcome.imports.is_empty(),
         "a refused entry reads no file or import"
     );
-    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    assert!(outcome.lints.is_empty(), "{:?}", outcome.lints);
     let [finding] = <[_; 1]>::try_from(outcome.errors).expect("exactly one finding");
     assert!(
         finding.error.is_fatal(),
@@ -133,7 +134,7 @@ fn a_nested_package_lowers_under_its_last_segment() {
         ),
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
-    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    assert!(outcome.lints.is_empty(), "{:?}", outcome.lints);
     let root = dir.path();
     assert_eq!(
         outcome.files,
@@ -156,7 +157,7 @@ fn a_nested_package_lowers_under_its_last_segment() {
 }
 
 #[test]
-fn a_warning_is_carried_rendered_at_its_file() {
+fn a_warning_is_carried_as_its_rules_finding_at_its_file() {
     let (dir, outcome) = load(&[
         ("daemon.afkd", MAIN),
         ("tools/tools.afkd", TOOLS),
@@ -164,27 +165,28 @@ fn a_warning_is_carried_rendered_at_its_file() {
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert!(outcome.config.is_some());
-    let [ConfigWarning::Lang {
+    let [LintFinding {
+        lint,
         file,
-        line,
         rendered,
         json,
-        ..
-    }] = outcome.warnings.as_slice()
+    }] = outcome.lints.as_slice()
     else {
-        panic!("one v2 warning: {:?}", outcome.warnings)
+        panic!("one lint finding: {:?}", outcome.lints)
     };
+    assert_eq!(*lint, Lint::PausedQueue);
     assert_eq!(*file, dir.path().join("媒体.afkd"));
-    assert_eq!(*line, 1);
+    // The rule's name leads the message, in the text form and the JSON one.
     assert!(
-        rendered.starts_with("媒体.afkd:1:26: warning: queue \"hold\" is paused at capacity 0\n"),
+        rendered.starts_with(
+            "媒体.afkd:1:26: warning: paused-queue: queue \"hold\" is paused at capacity 0\n"
+        ),
         "{rendered}"
     );
     assert!(json.contains("\"severity\":\"warning\""), "{json}");
-    // Its one-line form is the §18.1 headline.
-    assert_eq!(
-        outcome.warnings[0].to_string(),
-        rendered.lines().next().unwrap_or_default()
+    assert!(
+        json.contains("\"message\":\"paused-queue: queue \\\"hold\\\" is paused"),
+        "{json}"
     );
 }
 
@@ -381,9 +383,19 @@ fn headlines(outcome: &LoadOutcome) -> (Vec<String>, Vec<String>) {
         })
         .collect();
     let warnings = outcome
-        .warnings
+        .lints
         .iter()
-        .map(|w| message(&w.to_string(), "warning"))
+        .map(|finding| {
+            let named = message(
+                finding.rendered.lines().next().unwrap_or_default(),
+                "warning",
+            );
+            let rule = format!("{}: ", finding.lint.name());
+            named
+                .strip_prefix(&rule)
+                .unwrap_or_else(|| panic!("led by {rule}: {named}"))
+                .to_owned()
+        })
         .collect();
     (errors, warnings)
 }

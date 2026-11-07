@@ -601,17 +601,15 @@ s :: service(bogus) {
 }
 
 #[test]
-fn doctor_prints_config_warnings_before_the_host_section() {
-    // A config that is VALID but raises validation warnings prints ALL of them
-    // (here an unknown-model agent warning) as one block BEFORE the host readiness
-    // section — and still no `✓ valid` verdict. The `claude` agent declares a `claude`
-    // executable probe, so running under an empty PATH fails it (exit 3) and the host
-    // section is non-trivial.
+fn doctor_prints_no_lint_finding() {
+    // A config that is VALID but breaks a lint rule (an agent on a model afkd does not know)
+    // prints the host readiness section and no finding: a guess is `afkd lint`'s, not
+    // `doctor`'s. The `claude` agent declares a `claude` executable probe, so running under
+    // an empty PATH fails it (exit 3) and the host section is non-trivial.
     //
-    // The order claim is about interleaved streams (warnings on stderr, host rows on
-    // stdout), so it must be proven on ONE combined stream. `assert_cmd` splits the two,
-    // so this spawns `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the
-    // child inherits the empty PATH (the shell is found by its absolute path, not PATH).
+    // The claim is about both streams, so it is proven on ONE combined stream: this spawns
+    // `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the child inherits the
+    // empty PATH (the shell is found by its absolute path, not PATH).
     let home = home_with_config(
         r#"import "afkd"; import "service:interval"; import "agent:claude"
 
@@ -646,18 +644,13 @@ s :: service(interval) {
         "config valid, host not ready ⇒ exit 3"
     );
     let combined = String::from_utf8_lossy(&output.stdout);
-    // The unknown-model warning (naming `gpt-5`) lands ABOVE the first host row (`claude`).
-    // `gpt-5` earns no did-you-mean hint, so the warning line itself carries no `claude`
-    // and the `find` below can only land on the host section.
-    let warn_at = combined
-        .find("gpt-5")
-        .unwrap_or_else(|| panic!("the unknown-model warning prints: {combined}"));
-    let host_at = combined
-        .find("claude")
-        .unwrap_or_else(|| panic!("the claude host row prints: {combined}"));
     assert!(
-        warn_at < host_at,
-        "validation warnings must precede the host section: {combined}"
+        combined.contains("claude"),
+        "the claude host row prints: {combined}"
+    );
+    assert!(
+        !combined.contains("warning") && !combined.contains("gpt-5"),
+        "no lint finding prints: {combined}"
     );
     // Still no config verdict under `doctor` (that block is `validate`'s).
     assert!(
@@ -1007,16 +1000,20 @@ fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe
 }
 
 #[test]
-fn validate_warns_only_on_a_skill_nothing_supplies() {
-    // ADR-0017 §5, ADR-0082 amendment: `validate` may not stat, so a skill name neither
-    // the embed nor an installed plugin carries is a §18.1 warning — never an error, since
-    // a skills root on the running host may still hold it — placed at the name in the
-    // list. The suppression set is an EXACT inventory, not a prefix rule: a typo in the
-    // leaf (`triag`) warns though `@local/inbox` is installed, and so does a name whose
-    // plugin is not installed at all, while a bundled name and a plugin-supplied one stay
-    // silent together — so a config that raises no warning gets a byte-empty stderr.
+fn lint_finds_only_a_skill_nothing_supplies() {
+    // ADR-0017 §5, ADR-0082 amendment: the load may not stat, so a skill name neither the
+    // embed nor an installed plugin carries is an `unbundled-skill` finding of `afkd lint`,
+    // never an error, since a skills root on the running host may still hold it, placed at
+    // the name in the list. `validate` prints none of it: its stderr is byte-empty either
+    // way. The suppression set is an EXACT inventory, not a prefix rule: a typo in the leaf
+    // (`triag`) is found though `@local/inbox` is installed, and so is a name whose plugin is
+    // not installed at all, while a bundled name and a plugin-supplied one stay clean
+    // together.
     let warning = |name: &str| {
-        format!("warning: skill \"{name}\" is not bundled or provided by an installed plugin")
+        format!(
+            "warning: unbundled-skill: skill \"{name}\" is not bundled or provided by an \
+             installed plugin"
+        )
     };
     let typo = format!("daemon.afkd:3:31: {}", warning("telegram/commenting"));
     for (skills, plugin, expected) in [
@@ -1037,27 +1034,33 @@ fn validate_warns_only_on_a_skill_nothing_supplies() {
         if plugin {
             install_plugin_with_skills(&home, "@local/inbox", &["triage"], "git");
         }
-        let out = cmd_with_home(&home)
+        cmd_with_home(&home)
             .arg("validate")
             .assert()
             .code(0)
-            .stdout(predicate::str::contains(": valid"));
+            .stdout(predicate::str::contains(": valid"))
+            .stderr("");
+        let out = cmd_with_home(&home)
+            .arg("lint")
+            .assert()
+            .code(i32::from(expected.is_some()));
         let stderr = String::from_utf8_lossy(&out.get_output().stderr);
         match expected {
             Some(warning) => assert!(
                 stderr.contains(&warning) && stderr.contains("note: afkd doctor also looks in"),
                 "{skills:?}: no {warning:?} with its note in:\n{stderr}"
             ),
-            None => assert_eq!(stderr, "", "{skills:?}: a supplied name stays silent"),
+            None => assert_eq!(stderr, "", "{skills:?}: a supplied name is clean"),
         }
     }
 }
 
 #[test]
 fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
-    // End to end: a name the embed does NOT carry but a physical skills root DOES. `validate` warns
-    // (it may not stat, so it cannot know better) while `doctor`, which may, passes it — so an
-    // operator whose skills live in `~/.config/afkd/skills` is nudged, never blocked.
+    // End to end: a name the embed does NOT carry but a physical skills root DOES. `afkd lint`
+    // finds it (the load may not stat, so it cannot know better) while `validate` passes it
+    // silently and `doctor`, which may stat, passes it: an operator whose skills live in
+    // `~/.config/afkd/skills` is nudged, never blocked.
     let home = home_declaring_skills(&["team/helper"]);
     plant_skill(&home, "team/helper", "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
@@ -1066,8 +1069,13 @@ fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
         .assert()
         .code(0)
         .stdout(predicate::str::contains(": valid"))
+        .stderr("");
+    cmd_with_home(&home)
+        .arg("lint")
+        .assert()
+        .code(1)
         .stderr(predicate::str::contains(
-            "warning: skill \"team/helper\" is not bundled",
+            "warning: unbundled-skill: skill \"team/helper\" is not bundled",
         ));
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1381,13 +1389,13 @@ fn no_color_suppresses_colour_on_a_tty_stdout() {
 const TYPE_ERROR_SCRIPT: &str =
     "import \"std:io\"\n\nmain :: proc(args: List[str]) {\n  f := 1\n  io.println(f)\n}\n";
 
-/// A script beside a service, which it skips with a warning; it prints on stdout only.
+/// A script beside a service, which it skips, an `afkd lint` finding; it prints on stdout only.
 const SKIPPING_SCRIPT: &str = "import \"afkd\"; import \"std:io\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nmain :: proc(args: List[str]) {\n  io.println(\"日本 ✓\")\n}\n";
 
 /// A file `afkd fmt` refuses: a dangling operator, then an unterminated string with a hint.
 const SYNTAX_ERRORS: &str = "x :: 1 +\ny :: \"媒体 open\n";
 
-/// A lane nothing can run on, whose config warning `afkd --install` prints.
+/// A lane nothing can run on, an `afkd lint` finding with a note and a hint.
 const PAUSED_LANE: &str = "stray_lane :: queue { capacity 0 }\n";
 
 /// Each command that prints a diagnostic, run in a fresh [`diagnostic_home`]: its arguments,
@@ -1395,9 +1403,13 @@ const PAUSED_LANE: &str = "stray_lane :: queue { capacity 0 }\n";
 const DIAGNOSTIC_RUNS: [(&[&str], i32, &[&str]); 5] = [
     (&["validate", "bad.afkd"], 1, &[BOLD_ERROR, BOLD_LOCATION]),
     (&["typed.afkd"], 1, &[BOLD_ERROR, BOLD_NOTE, BOLD_HINT]),
-    (&["clash.afkd"], 0, &[BOLD_WARNING]),
+    (&["lint", "skip/clash.afkd"], 1, &[BOLD_WARNING]),
     (&["fmt", "broken.afkd"], 1, &[BOLD_ERROR, BOLD_HINT]),
-    (&["--install", "stray.afkd"], 0, &[BOLD_WARNING]),
+    (
+        &["lint", "lane/stray.afkd"],
+        1,
+        &[BOLD_WARNING, BOLD_NOTE, BOLD_HINT],
+    ),
 ];
 
 /// `error:` in bold red, as a terminal gets it.
@@ -1416,16 +1428,20 @@ const BOLD_HINT: &str = "\x1b[0m\x1b[1m\x1b[32mhint:\x1b[0m";
 const BOLD_LOCATION: &str = "\x1b[0m\x1b[1mbad.afkd:3:1\x1b[0m";
 
 /// A home whose daemon config is [`VALID`], with the files [`DIAGNOSTIC_RUNS`] name beside it.
+/// Each file `afkd lint` reads sits in a directory of its own, since a daemon config's load
+/// reads every file beside its entry.
 fn diagnostic_home() -> TempDir {
     let home = home_with_config(VALID);
     for (name, text) in [
         ("bad.afkd", INVALID),
         ("typed.afkd", TYPE_ERROR_SCRIPT),
-        ("clash.afkd", SKIPPING_SCRIPT),
+        ("skip/clash.afkd", SKIPPING_SCRIPT),
         ("broken.afkd", SYNTAX_ERRORS),
-        ("stray.afkd", PAUSED_LANE),
+        ("lane/stray.afkd", PAUSED_LANE),
     ] {
-        std::fs::write(home.path().join(name), text).expect("write the case's file");
+        let path = home.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("mk the case's dir");
+        std::fs::write(path, text).expect("write the case's file");
     }
     home
 }
@@ -1691,7 +1707,8 @@ s :: service(webhook) {
 #[test]
 fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
     // The lowering renames a webhook's `secret` to `id` and an fswatch's `match` to `glob`
-    // (lang-v2 §20.2); every finding on those settings still names the key the config wrote.
+    // (lang-v2 §20.2); every finding on those settings, `validate`'s and `afkd lint`'s, still
+    // names the key the config wrote.
     // The message after the `daemon.afkd:<line>` location never holds the lowered key as a
     // word, so a reader is never sent looking for a setting the config does not have.
     let webhook = |secret: &str| {
@@ -1705,9 +1722,10 @@ fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
                    {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: \
                    afkd.Run, changes: List[str]) {\n    $ true\n  }\n}\n"
         .to_owned();
-    for (config, code, line, want, lowered) in [
+    for (config, verb, code, line, want, lowered) in [
         (
             webhook("\"\""),
+            "validate",
             1,
             5,
             "Invalid webhook setting `secret`: setting `secret` must not be empty (an empty \
@@ -1716,6 +1734,7 @@ fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
         ),
         (
             fswatch,
+            "validate",
             1,
             5,
             "error: match: the text \"文書/@{run:x}/*.md\"",
@@ -1723,14 +1742,15 @@ fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
         ),
         (
             webhook("\"short-id\""),
-            0,
+            "lint",
+            1,
             5,
-            ":5:10: warning: webhook secret is shorter than 32 characters",
+            ":5:10: warning: short-webhook-secret: webhook secret is shorter than 32 characters",
             "id",
         ),
     ] {
         let home = home_with_config(&config);
-        let out = cmd_with_home(&home).arg("validate").assert().code(code);
+        let out = cmd_with_home(&home).arg(verb).assert().code(code);
         let out = out.get_output();
         let output = format!(
             "{}{}",

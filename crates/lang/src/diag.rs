@@ -57,6 +57,93 @@ impl Severity {
     }
 }
 
+/// The `afkd lint` rule a warning breaks. Every warning names one, so a warning is a lint
+/// finding and no load prints it (§18.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lint {
+    /// A line longer than the limit.
+    LineLength,
+    /// A call's value that is neither used nor dropped with `_ =`.
+    UnusedValue,
+    /// A statement after one that ends every path.
+    NeverRuns,
+    /// An `sh` command that does what a std call does.
+    ShDuplicatesStd,
+    /// An `as` that renames an import to the name it binds anyway.
+    RedundantAs,
+    /// A sandbox that lists the run's scratch dir, which every sandbox binds.
+    ScratchDirBound,
+    /// A sandboxed service's `work_dir` outside every path its sandbox binds.
+    WorkDirUnbound,
+    /// A queue declared at capacity 0.
+    PausedQueue,
+    /// `instances auto` where the pool cannot grow.
+    InstancesAuto,
+    /// A `monthly` day some months lack.
+    MonthlyDay,
+    /// A webhook `secret` shorter than the minimum.
+    ShortWebhookSecret,
+    /// `password nil` on the TCP endpoint.
+    PasswordNil,
+    /// A skill that is neither bundled nor provided by an installed plugin.
+    UnbundledSkill,
+    /// A plugin config file no installed plugin reads.
+    UnreadFile,
+    /// A service in a file with a `main` proc, which a run by hand skips.
+    SkippedService,
+    /// A claude agent's `model` the claude worker does not know.
+    UnknownModel,
+    /// A `keys` binding in `top.afkd` that takes a key from another action.
+    KeySteal,
+}
+
+impl Lint {
+    /// Every rule, in the order `afkd lint` prints their findings within a file.
+    pub const ALL: [Self; 17] = [
+        Self::LineLength,
+        Self::UnusedValue,
+        Self::NeverRuns,
+        Self::ShDuplicatesStd,
+        Self::RedundantAs,
+        Self::ScratchDirBound,
+        Self::WorkDirUnbound,
+        Self::PausedQueue,
+        Self::InstancesAuto,
+        Self::MonthlyDay,
+        Self::ShortWebhookSecret,
+        Self::PasswordNil,
+        Self::UnbundledSkill,
+        Self::UnreadFile,
+        Self::SkippedService,
+        Self::UnknownModel,
+        Self::KeySteal,
+    ];
+
+    /// The rule's kebab-case name, which leads every finding it makes.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::LineLength => "line-length",
+            Self::UnusedValue => "unused-value",
+            Self::NeverRuns => "never-runs",
+            Self::ShDuplicatesStd => "sh-duplicates-std",
+            Self::RedundantAs => "redundant-as",
+            Self::ScratchDirBound => "scratch-dir-bound",
+            Self::WorkDirUnbound => "work-dir-unbound",
+            Self::PausedQueue => "paused-queue",
+            Self::InstancesAuto => "instances-auto",
+            Self::MonthlyDay => "monthly-day",
+            Self::ShortWebhookSecret => "short-webhook-secret",
+            Self::PasswordNil => "password-nil",
+            Self::UnbundledSkill => "unbundled-skill",
+            Self::UnreadFile => "unread-file",
+            Self::SkippedService => "skipped-service",
+            Self::UnknownModel => "unknown-model",
+            Self::KeySteal => "key-steal",
+        }
+    }
+}
+
 /// Which of the two trailing line kinds a [`Label`] renders as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelKind {
@@ -100,26 +187,39 @@ pub struct Diagnostic {
     pub span: Span,
     /// The `hint:`/`note:` lines, in the order they render.
     pub labels: Vec<Label>,
+    /// The `afkd lint` rule a warning breaks; `None` on an error.
+    pub lint: Option<Lint>,
 }
 
 impl Diagnostic {
     /// An error about `span`.
     pub fn error(span: Span, message: impl Into<String>) -> Self {
-        Self::new(Severity::Error, span, message)
+        Self::new(Severity::Error, None, span, message)
     }
 
-    /// A warning about `span`.
-    pub fn warning(span: Span, message: impl Into<String>) -> Self {
-        Self::new(Severity::Warning, span, message)
+    /// A warning about `span`, a finding of the `afkd lint` rule `lint`.
+    pub fn warning(lint: Lint, span: Span, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, Some(lint), span, message)
     }
 
-    fn new(severity: Severity, span: Span, message: impl Into<String>) -> Self {
+    fn new(severity: Severity, lint: Option<Lint>, span: Span, message: impl Into<String>) -> Self {
         Self {
             severity,
             message: message.into(),
             span,
             labels: Vec::new(),
+            lint,
         }
+    }
+
+    /// The diagnostic as `afkd lint` prints it: its rule's name and `: ` lead the message.
+    /// A diagnostic that breaks no rule is returned as it is.
+    #[must_use]
+    pub fn named(mut self) -> Self {
+        if let Some(lint) = self.lint {
+            self.message = format!("{}: {}", lint.name(), self.message);
+        }
+        self
     }
 
     /// Adds a `hint:` line.
@@ -552,7 +652,11 @@ mod tests {
                 )
                 .note(hostile.clone())
                 .note_at("declared here", Span::new(0, 1)),
-            Diagnostic::warning(Span::new(text.len(), text.len()), "at the end"),
+            Diagnostic::warning(
+                Lint::NeverRuns,
+                Span::new(text.len(), text.len()),
+                "at the end",
+            ),
             Diagnostic::error(Span::new(1, 1), "no labels"),
         ];
         for diagnostic in &diagnostics {
@@ -606,8 +710,12 @@ mod tests {
     #[test]
     fn rendered_parts_splits_a_warning_and_a_headline_alone() {
         let file = SourceFile::new("x.afkd", "stray :: queue { capacity 0 }\n");
-        let rendered =
-            Diagnostic::warning(Span::new(0, 5), "queue \"stray\" is paused").render(&file);
+        let rendered = Diagnostic::warning(
+            Lint::PausedQueue,
+            Span::new(0, 5),
+            "queue \"stray\" is paused",
+        )
+        .render(&file);
         let parts = rendered_parts(&rendered);
         assert_eq!(
             parts,
@@ -640,6 +748,47 @@ mod tests {
                 part(Role::Message, "hello is a service and is skipped"),
             ],
         );
+    }
+
+    #[test]
+    fn named_leads_a_warnings_message_with_its_rule() {
+        let file = SourceFile::new("服务/daemon.afkd", "idle :: queue { capacity 0 }\n");
+        let span = Span::new(25, 26);
+        let warning = Diagnostic::warning(Lint::PausedQueue, span, "queue \"idle\" is paused")
+            .note("every run on it waits")
+            .hint_at("give it capacity", Span::new(0, 4));
+        let named = warning.clone().named();
+        assert_eq!(named.message, "paused-queue: queue \"idle\" is paused");
+        assert_eq!(
+            (named.span, &named.labels, named.lint),
+            (span, &warning.labels, Some(Lint::PausedQueue)),
+            "only the message changes"
+        );
+        assert!(
+            named
+                .render(&file)
+                .starts_with("服务/daemon.afkd:1:26: warning: paused-queue: queue \"idle\""),
+            "{}",
+            named.render(&file)
+        );
+
+        let error = Diagnostic::error(span, "unknown name \"idel\"");
+        assert_eq!(error.lint, None, "an error breaks no rule");
+        assert_eq!(error.clone().named(), error, "an error is not renamed");
+    }
+
+    #[test]
+    fn every_rule_has_its_own_kebab_case_name() {
+        let names: Vec<&str> = Lint::ALL.iter().map(|lint| lint.name()).collect();
+        for name in &names {
+            assert!(
+                name.split('-')
+                    .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase())),
+                "{name} is kebab-case"
+            );
+        }
+        let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), names.len(), "names are unique: {names:?}");
     }
 
     #[test]

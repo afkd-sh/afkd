@@ -22,11 +22,11 @@ run; this page is the reference.
 | Invocation | Takes | What it does |
 |---|---|---|
 | `afkd [PATH]` | an optional config path | Supervises the services, headlessly. The default action, and the only mode that seeds a missing config. |
-| `afkd FILE [ARGS...]` | a script, then its arguments | Runs a script once, in the foreground, with no daemon: a `.afkd` file with a `main` proc. Any service it declares is skipped, with a warning. |
+| `afkd FILE [ARGS...]` | a script, then its arguments | Runs a script once, in the foreground, with no daemon: a `.afkd` file with a `main` proc. Any service it declares is skipped, and `afkd lint` names it. |
 | `afkd --install FILE` | one `.afkd` file | Copies the file into the daemon's config folder, validates the config with it there, reloads a running daemon and starts the file's services. |
 | `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No agents. With an `@host` target, asks that daemon whether the config on *its* disk still loads — the dry run a reload is not. |
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
-| `afkd lint [PATH]` | an optional config path | `validate`, then the style rules over every file the config loads. Local files only. |
+| `afkd lint [PATH]` | an optional config path | `validate`, then the lint rules over the config and every file it loads. Local files only. |
 | `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
 | `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
@@ -123,8 +123,8 @@ log, and one directory per run.
 A script is a `.afkd` file that declares a `main` proc. When the first word on the
 command line names one, afkd loads that file alone and runs its `main` once, in the
 foreground, in the current directory, then exits. A file that also declares services
-still runs this way: each service is skipped, with a warning naming it on stderr. Loaded
-by the daemon or by `afkd validate`, the same file is a daemon config, and its `main` is
+still runs this way: each service is skipped, and nothing is printed about it: `afkd lint`
+reports each one as `skipped-service`. Loaded by the daemon or by `afkd validate`, the same file is a daemon config, and its `main` is
 never called. There is no daemon, no
 lock and no config tree: the folder around the script is never read.
 
@@ -227,10 +227,16 @@ daemon.afkd:49:13: error: unknown name "yes"
   autostart yes
             ^^^
   hint: did you mean "true"?
-✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error, 0 warnings
+✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error
 ```
 
 Every fault is reported in one pass, not only the first.
+
+`validate` reports only what keeps a config from running. Something that loads and runs
+but may be a mistake, such as a model afkd does not know or `day 31`, is a guess, and
+[`afkd lint`](#afkd-lint-path--hold-a-config-to-its-lint-rules) makes it: `validate`,
+`doctor`, the daemon's load and a script run print no warning, and none changes their exit
+code.
 
 Findings go to stderr and the verdict to stdout, so a script can keep the two
 apart. Unknown keys are rejected with a "did you mean …?" hint rather than
@@ -334,39 +340,62 @@ one, so a query arriving while another is in flight is refused rather than
 queued, and the answer describes the config as it stands **now** — which is also
 what a reload would load, and may differ from what the running daemon booted on.
 
-### `afkd lint [PATH]` — hold a config to style rules
+### `afkd lint [PATH]` — hold a config to its lint rules
 
-Some rules a config should keep are left alone by the loader and by `afkd fmt`.
-`afkd lint` checks them. It runs everything `validate` does first, in the same
-process. A config `validate` refuses gets `validate`'s card and its verdict, exits
-`1`, and no rule runs on it. A config that loads gets its warnings, as `doctor`
-prints them, and then every rule runs over every file `validate` checked: the main
-file and every package file it reaches.
+Some things a config should keep are not faults: the config loads and runs all the
+same, so `afkd validate` passes it. `afkd lint` checks them. It runs everything
+`validate` does first, in the same process. A config `validate` refuses gets
+`validate`'s card and its verdict, exits `1`, and no rule runs on it. On a config
+that loads, every rule runs: `line-length` over every file `validate` checked, the
+main file and every package file it reaches, and the rest over what the load found
+in them. `skipped-service` reads the entry file as `afkd FILE` would run it by hand,
+`unknown-model` reads each agent of the loaded config, and `key-steal` reads the `top.afkd`
+beside the entry file, which no other rule reads and the verdict does not count. A `top.afkd`
+that does not load is `afkd top`'s to report, and `key-steal` finds nothing in it.
 
 | Rule | What it checks |
 |---|---|
 | `line-length` | No line is longer than 100 characters. |
+| `unused-value` | A call's value is used, or dropped on purpose with `_ =`. |
+| `never-runs` | No statement follows one that ends every path. |
+| `sh-duplicates-std` | No `sh` command does what a std call does without a shell. |
+| `redundant-as` | No `as` renames an import to the name it binds without it. |
+| `scratch-dir-bound` | No sandbox lists the run's scratch dir, which every sandbox binds. |
+| `work-dir-unbound` | A sandboxed service's `work_dir` is under a path its sandbox binds. |
+| `paused-queue` | No queue is declared at capacity 0, which pauses it. |
+| `instances-auto` | `instances auto` is on a service that claims work, on a lane that admits more than one run. |
+| `monthly-day` | No `monthly` day is one some months lack: a day past 28 or a fifth weekday. |
+| `short-webhook-secret` | Every webhook `secret` is at least 32 characters long. |
+| `password-nil` | No `daemon` block binds its TCP endpoint unauthenticated with `password nil`. |
+| `unbundled-skill` | Every skill an agent names is bundled or provided by an installed plugin. |
+| `unread-file` | Every plugin config file is read by an installed plugin with a config schema. |
+| `skipped-service` | A file with a `main` proc declares no service, which running it by hand skips. |
+| `unknown-model` | Every claude agent's `model` is one afkd's claude worker knows. |
+| `key-steal` | No `keys` binding in `top.afkd` takes a key another action holds. |
 
 A line is counted in characters, not bytes, and without its line ending, so a line
 of 100 `å` passes and a CRLF file counts as an LF one. Code, strings, prose blocks
 and comments count alike.
 
-Each finding is a warning in the same form `validate` prints one: the file, the line
-and the column of the first character past the limit, the line itself and a caret.
-The rule's name leads its message. A verdict follows:
+Each finding is a warning in the same form `validate` prints an error: the file, the
+line and the column, the line itself and a caret under what it is about, then any
+`note:` and `hint:` lines. For `line-length` the column is the first character past
+the limit. The rule's name leads the message. A finding outside the files `validate`
+checked, such as a plugin config file nothing reads or `top.afkd`, prints after them. A verdict
+follows:
 
 ```text
 daemon.afkd:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 1 rule over 1 file
+✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 17 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afkd: no findings — 1 rule
-over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
+A clean config prints `✓ /home/you/.config/afkd/daemon.afkd: no findings — 17
+rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not
-load or a rule found a line, and `2` for a usage error.
+load or any rule found something, and `2` for a usage error.
 
 Lint reads this host's files only, so an `@host` target is a usage refusal that
 tells you to run it on that host instead.
@@ -703,9 +732,10 @@ and the previous config keeps running:
 Reload failed · unknown property in service block: bogus_key (line 4) · previous config still active
 ```
 
-A config that loads with warnings has them printed on stderr, one line apiece,
-ahead of the verdict line. They are the daemon's warnings about the file on its
-own disk, so a reload of a remote daemon reports that host's config, not yours.
+A reload prints no warning: a config that loads is applied, and what may still be a
+mistake in it is [`afkd lint`](#afkd-lint-path--hold-a-config-to-its-lint-rules)'s to
+report. A failed reload's diagnostic is the daemon's, about the file on its own disk, so a
+reload of a remote daemon reports that host's config, not yours.
 
 That exit code is the whole reason the verb exists. Signalling `SIGHUP` returns the
 moment the signal is delivered, long before the reload is even built, so it can only
@@ -1060,7 +1090,7 @@ no-op success — bump the version, or uninstall and install it again.
 **A plugin your config still uses advances only if your config still loads against the
 new version.** When a service holds one of its kinds — and, for a worker kind, through
 the agent on it that the service reaches — afkd loads your config against the new version
-before placing it. With no errors (warnings are fine) the plugin advances. Otherwise it is
+before placing it. With no errors the plugin advances. Otherwise it is
 refused, naming each service that holds it and each error the new version would cause —
 a kind or setting your config uses that is gone, say, or a setting whose type changed —
 and nothing is placed. A running daemon keeps the kinds it loaded with your config, so
@@ -1546,7 +1576,7 @@ prints that transcript where you can see it.
 | Code | Meaning |
 |---|---|
 | `0` | Success — a script whose `main` returned, a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, or a run that drained gracefully. |
-| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a line breaking a rule, or an unexpected fault escaped. |
+| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a rule broken, or an unexpected fault escaped. |
 | `2` | Usage error — a script after an option, an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain, or a script stopped by `Ctrl-C`. |

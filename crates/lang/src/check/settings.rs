@@ -17,7 +17,7 @@ use crate::ast::{
 };
 use crate::collection;
 use crate::consts::{self, Size, Value};
-use crate::diag::{Diagnostic, Span};
+use crate::diag::{Diagnostic, Lint, Span};
 use crate::error::ConfigError;
 use crate::ir;
 use crate::lower::atoms_value;
@@ -688,6 +688,7 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::warning(
+                    Lint::PausedQueue,
                     capacity.span,
                     format!("queue \"{name}\" is paused at capacity 0"),
                 )
@@ -1059,6 +1060,7 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::warning(
+                    Lint::UnbundledSkill,
                     span,
                     format!("skill \"{name}\" is not bundled or provided by an installed plugin"),
                 )
@@ -1153,6 +1155,7 @@ impl<'a> Checker<'a> {
                             self.push(
                                 sc.file,
                                 Diagnostic::warning(
+                                    Lint::ShortWebhookSecret,
                                     secret.span,
                                     format!(
                                         "webhook secret is shorter than {MIN_SECRET_LEN} characters"
@@ -1265,6 +1268,7 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::warning(
+                    Lint::InstancesAuto,
                     instances.span,
                     format!("instances auto behind service({kind}) adds runs, not capacity"),
                 )
@@ -1287,6 +1291,7 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::warning(
+                    Lint::InstancesAuto,
                     instances.span,
                     "instances auto on a lane of capacity 1 never grows",
                 )
@@ -1456,7 +1461,7 @@ impl<'a> Checker<'a> {
         };
         self.push(
             sc.file,
-            Diagnostic::warning(day.span, message)
+            Diagnostic::warning(Lint::MonthlyDay, day.span, message)
                 .note("such a month is skipped, not shifted to its last day")
                 .hint("use last or a last_<weekday> token for the end of every month"),
         );
@@ -1503,6 +1508,7 @@ impl<'a> Checker<'a> {
         self.push(
             sc.file,
             Diagnostic::warning(
+                Lint::WorkDirUnbound,
                 work_dir.span,
                 format!("work_dir \"{dir}\" is not under a path the sandbox binds"),
             )
@@ -1588,6 +1594,7 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::warning(
+                    Lint::PasswordNil,
                     password.span,
                     "password nil binds the TCP endpoint unauthenticated",
                 )
@@ -2033,6 +2040,7 @@ impl<'a> Checker<'a> {
                         self.push(
                             id,
                             Diagnostic::warning(
+                                Lint::UnreadFile,
                                 Span::default(),
                                 format!("plugin {name} has no config schema, so this file is ignored"),
                             )

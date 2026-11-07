@@ -913,10 +913,7 @@ where
             model.apply_config_order(&order);
             Repaint::Now
         }
-        #[expect(
-            clippy::unneeded_field_pattern,
-            reason = "the destructure is exhaustive, so a new field does not build until it is handled"
-        )]
+        // Exhaustive, so a new field does not build until it is handled.
         Frame::Meta(Meta::Reloaded {
             message,
             // Read only for the line's class: `Failed` kept the previous config and wears
@@ -929,8 +926,6 @@ where
             dropped,
             stale,
             order,
-            // Printed by the one-shot `afkd reload`; the footer flashes the verdict alone.
-            warnings: _,
         }) => {
             let now = Instant::now();
             let failed = outcome == proto::ReloadOutcome::Failed;
@@ -2124,7 +2119,6 @@ mod tests {
                 dropped: vec!["ghost".into()],
                 stale: vec!["web2".into()],
                 order: Vec::new(),
-                warnings: Vec::new(),
             }),
             &mut model,
             &no_sink,
@@ -2212,7 +2206,6 @@ mod tests {
                 dropped: Vec::new(),
                 stale: Vec::new(),
                 order: Vec::new(),
-                warnings: Vec::new(),
             }),
             &mut model,
             &no_sink,
@@ -2640,7 +2633,6 @@ mod tests {
                     dropped: Vec::new(),
                     stale: Vec::new(),
                     order: Vec::new(),
-                    warnings: Vec::new(),
                 }),
                 &mut model,
             ),
@@ -2973,7 +2965,6 @@ mod tests {
                 dropped: Vec::new(),
                 stale: Vec::new(),
                 order,
-                warnings: Vec::new(),
             }),
             &mut reloaded,
             &no_sink,

@@ -15,7 +15,7 @@ The reference is normative: it describes the language exactly as afkd builds and
 **Errors** are the diagnostics a construct can produce:
 
 - An **error** is a load error. `afkd validate` reports it, and the daemon refuses to load the config. Every error names the file, line and column, underlines the code at fault, and most carry a `hint:` line that writes the fix.
-- A **warning** is reported too, but it never stops a load and never changes `afkd validate`'s exit code.
+- A **warning** is an `afkd lint` finding, under its rule's name (§16.4). No load prints it: it never stops a load, and `afkd validate` passes a config that has one.
 - **Fails the run** means a fault at run time: the run stops, and the run's log names the reason.
 
 A message is quoted as afkd prints it. Angle brackets stand for the name, type or value it names: `` cannot apply + to <type> and <type> ``. Each section lists the errors its construct produces. An error that several constructs share is listed once, where it belongs, and the other sections point there.
@@ -1493,13 +1493,14 @@ if r.error != nil { fail("tests: #{r.error.message}") }
 _ = reviewer("Review the diff in #{run.scratch_dir}")
 ```
 
-Without its `_ =`, the last line is the warning:
+Without its `_ =`, the last line is the warning. `afkd validate` passes the config, and `afkd lint` reports it as `unused-value`:
 
 ```text
-daemon.afkd:9:5: warning: the Result[str, claude.Error] that reviewer(…) returns is never used
+daemon.afkd:9:5: warning: unused-value: the Result[str, claude.Error] that reviewer(…) returns is never used
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
+✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 17 rules over 1 file
 ```
 
 **Errors**
@@ -1979,7 +1980,7 @@ deploy :: service(manual) {
 | Assigned: `r := sh("cargo test")`, `r := $ cargo test`, `err := fs.make_dir(p)` | read `r.code`, and `r.error.message` once `r.error != nil`, or `err.message` once `err != nil` |
 | Dropped: `_ = $ make lint`, `_ = afkd.stop("develop")` | the value and its failure are dropped |
 | Passed, returned or stored: `report(sh("cargo test"))`, `return $ cargo test`, `[ sh("make") ]` | the receiver decides |
-| On its own: `sh("make lint")`, `builder(task)`, `afkd.stop("develop")` | the value and its failure are dropped, and the load warns (§4.2) |
+| On its own: `sh("make lint")`, `builder(task)`, `afkd.stop("develop")` | the value and its failure are dropped, and `afkd lint` reports it (§4.2) |
 
 **What fails the run:**
 
@@ -2918,7 +2919,7 @@ The call's arguments are the agent's settings, each named-only:
 - **A call overrides three.** A call to the agent may pass `timeout`, on every kind, and `model` and `effort`, on `claude` and `codex`, for that one call (§7.3). The others are the agent's alone.
 - **Enums.** A setting of words takes a member, written as an expression writes one: `~effort=.high`, `~session=.shared`, `~permission_mode=.bypass_permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `~effort=THOROUGH`, with `THOROUGH :: claude.Effort.high`. `session`, `permission_mode` and a plugin's word settings take their members only.
 - **Lists** are written as lists, `~tools=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
-- **Skills** are relative paths, each resolved first hit wins through four tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, an installed plugin's skills under its install name (`@local/inbox/triage`), and the skills bundled into afkd. `afkd validate` warns on a name that afkd does not bundle and no installed plugin provides, and `afkd doctor` looks in the first two tiers as well.
+- **Skills** are relative paths, each resolved first hit wins through four tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, an installed plugin's skills under its install name (`@local/inbox/triage`), and the skills bundled into afkd. `afkd lint` reports a name that afkd does not bundle and no installed plugin provides (`unbundled-skill`), and `afkd doctor` looks in the first two tiers as well.
 - **Permissions are not the boundary.** `tools`, `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a sandbox.
 
 ```afkd
@@ -2950,7 +2951,7 @@ critic :: claude.agent(
 - `timeout must be longer than 0s`. Hint: `write a duration above 0s, such as 30m`.
 - `unknown name "opus"`, for an unquoted model, with the note `only an agent's enum setting takes a word, as .word`. Hint: `a string is quoted: "opus"`.
 - Warning: `skill "<name>" is not bundled or provided by an installed plugin`, with the note `afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/`.
-- Warning, for `claude`: `` Unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written ``. Hint: `` Did you mean `<model>`? ``. `afkd validate` makes it as it builds the agent, so it is one line without a caret (§16.2).
+- Warning, for `claude`: `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written ``, at the `model` value. Hint: `` did you mean `<model>`? ``, only for a near model that is not an older generation of the same family. `afkd lint` reads it off the loaded agent, as `unknown-model` (§16.4).
 
 ### 7.3 Calling an agent
 
@@ -6218,7 +6219,7 @@ daemon_block = 'daemon' body                                 (§5.3)
 
 - **One, in main.** A config has at most one `daemon` block, at the top level of a file of package main. It is a settings body, not a declaration, and it stands after the file's imports like a declaration (§12.4).
 - **`listen`** binds one numeric address: a port left out is `8788`, and an IPv6 address takes brackets for an explicit port, `[::1]:9000`. A host name is not resolved: the daemon starts without its TCP endpoint and prints why. The endpoint is bound once, at startup; a reload notices a changed `listen` or `password` and says so, and only a restart of afkd binds the new one.
-- **`listen` needs a `password`.** The one way to bind without one is `password nil`, the literal `nil` written as the value, which opens the endpoint unauthenticated and warns on every load.
+- **`listen` needs a `password`.** The one way to bind without one is `password nil`, the literal `nil` written as the value, which opens the endpoint unauthenticated, and which `afkd lint` reports (`password-nil`).
 - **Nothing computed opens the endpoint.** A `password` that is `nil` at load, a `str?` constant or an `env.get` of an unset variable, is an error naming the variable, and so is a `nil` written into the value, as in `env.get("AFKD_PASSWORD") ?? nil`, whatever the environment holds.
 - **An empty password** is an error, written, held by a constant, or read from a variable that is set but empty. `password none` is an error whose hint writes `nil`, and `password "none"` is an ordinary password of four letters.
 - **`runs_dir`** moves every service's runs. After a reload that changes it, a stopped service writes its next run under the new root, and a running one adopts it when it is restarted.
@@ -6265,6 +6266,7 @@ daemon {
 - **`endpoint`** points `afkd top` at a remote daemon. `afkd @host top` on the command line wins over it.
 - **`password`** is a non-empty string. Left out, `afkd top` asks for it when the daemon wants one; `nil`, `none` and an empty password are errors.
 - **`keys`** is a patch on the stock keymap, written once: each scope a body of its own, each action a list of chords, and `[ ]` unbinding one. Its scopes, actions and chord spellings are the keymap's, which `afkd top` checks.
+- **A moved key is a lint finding.** A binding that takes a chord another action holds moves it, and the last binding wins. `afkd lint` reads the `top.afkd` beside the entry file for this alone and reports each move as `key-steal`; `afkd top` prints nothing about it.
 
 <!-- validate: top -->
 ```afkd
@@ -6292,16 +6294,21 @@ keys {
 - `a settings file value is a literal or env.get(…)` and the other settings-file errors (§13.9).
 - `color has no value "<word>"` (§5.3).
 
+**Warnings**
+
+- `` key `<key>` moves from `<action>` to `<action>` in `<scope>` — the last binding wins ``, at the winning binding's chord. Hint: `drop one binding, or rebind one action`. `afkd lint` reports it, as `key-steal`.
+
 ## 16. Load-time validation
 
 Everything this reference lists as an error is checked before anything runs. A config with one error does not load.
 
 ### 16.1 When it runs
 
-- **`afkd validate [PATH]`** checks the config, reports every finding, and exits non-zero when it found an error. A warning never changes its exit code.
+- **`afkd validate [PATH]`** checks the config, reports every error, and exits non-zero when it found one. It prints no warning.
+- **`afkd lint [PATH]`** runs `afkd validate`'s checks, then reports every warning as its rule's finding (§16.4), and exits non-zero on any.
 - **The daemon** checks the config when it starts, and refuses to start on an error.
 - **A reload**, from `afkd reload`, `afkd.reload()` or a `SIGHUP`, checks the new config first. One that fails leaves the running config in place, and the reload says so: `Reload failed · <why> · previous config still active`. One that passes applies between runs: a service it adds starts stopped, and a service whose definition changed keeps running the old one until it is restarted.
-- **`afkd doctor [PATH]`** runs the same checks, then probes the host: the programs the config needs, the sandbox backend, and every skill name in each place it may be found.
+- **`afkd doctor [PATH]`** runs the same checks, prints no warning either, then probes the host: the programs the config needs, the sandbox backend, and every skill name in each place it may be found.
 - **`afkd top`** checks `top.afkd` as it reads it, and nothing else does: a daemon call that reads its `password` takes none from a file with a fault (§15.2).
 - **`afkd fmt`** formats any file that parses, whether or not it loads, and reports a syntax error in the shape below.
 
@@ -6316,21 +6323,22 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
 ```
 
-- **The headline** is `file:line:col: error: message`, or `warning:`, the file shown by its path from the config root. The source line follows, then a caret under the code at fault, then any `hint:` and `note:` lines. A label that points at another place says where, `(file:line)`.
+- **The headline** is `file:line:col: error: message`, or, from `afkd lint`, `warning: <rule>: message`, the file shown by its path from the config root. The source line follows, then a caret under the code at fault, then any `hint:` and `note:` lines. A label that points at another place says where, `(file:line)`.
 - **Every finding, in one pass.** A load reports all its errors, not only the first, and errors in one package do not hide those in another.
 - **One mistake, one error.** A value that already failed is not reported again; a constant or a local of the wrong type is reported at its first use, once per type it is used as; a misspelt field, setting or argument is not also reported missing; and a schema field whose type did not read takes whatever an instance sets it to.
 - **In order.** The findings print sorted by file, then by position.
 - **Capped per file.** Past 200 errors in one file, the rest are one line, `... and <n> more in <file>`, in `afkd validate` and `afkd fmt` alike.
-- **The verdict** follows the findings: `✓ <path>: valid`, or `✗ <path>: invalid — <n> errors, <m> warnings`.
+- **The verdict** follows the findings: `✓ <path>: valid`, or `✗ <path>: invalid — <n> errors`.
 - **`--log-format json`** writes one JSON object per finding instead, uncapped, with the fields `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `hints`, `notes` and `source`.
 
-A few checks are not the language's own but `afkd validate`'s, made as it builds the services and agents the checked config describes: a `claude` agent's unrecognised `model` among them. Each is one line, naming the file and line:
+Two warnings are not the language's own but `afkd lint`'s, read off what the load built: a `claude` agent's unrecognised `model` (§7.2), at its value, and a `keys` binding in `top.afkd` that takes a key another action holds (§15.2):
 
 ```text
-  ⚠ /home/you/.config/afkd/daemon.afkd:6  Unrecognized model `sonet` in agent `writer` — forwarded to the worker as written  → Did you mean `sonnet`?
+daemon.afkd:6:31: warning: unknown-model: unrecognized model `sonet` in agent `writer` — forwarded to the worker as written
+writer :: claude.agent(~model="sonet")
+                              ^^^^^^^
+  hint: did you mean `sonnet`?
 ```
-
-Those checks are listed with their constructs.
 
 ### 16.3 Errors by area
 
@@ -6355,24 +6363,27 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 
 ### 16.4 Warnings
 
-A warning reports something that loads but is likely a mistake. It never stops a load and never changes `afkd validate`'s exit code.
+A warning reports something that loads but is likely a mistake. It is an `afkd lint` finding, whose message its rule's name leads: no load prints it, it never stops a load, and it never changes `afkd validate`'s exit code. `afkd lint` exits non-zero on any. The rules are listed in the [CLI reference](../cli.md#afkd-lint-path--hold-a-config-to-its-lint-rules), `line-length` among them.
 
-| Warning | Section |
-| --- | --- |
-| `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
-| `code after fail(…) never runs`, and the same after `return`, `break` and `if/else` | §4.7 to §4.9, §4.5 |
-| `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
-| `this sh command duplicates <function>` | §14.2 |
-| `skill "<name>" is not bundled or provided by an installed plugin` | §7.2 |
-| `the run's scratch dir is bound automatically` | §8.1 |
-| `work_dir "<path>" is not under a path the sandbox binds` | §8.2 |
-| `queue "<name>" is paused at capacity 0` | §9.1 |
-| `instances auto behind service(<kind>) adds runs, not capacity` | §10.6 |
-| `instances auto on a lane of capacity 1 never grows` | §10.6 |
-| `day 31 never runs in a month shorter than 31 days`, and `fifth_fri never runs in a month with only four Fridays` | §11.5 |
-| `webhook secret is shorter than 32 characters` | §11.7 |
-| `<plugin> is a conf pack, which reads no config file, so this file is ignored`, and the same for a plugin that is not installed and a plugin with no config schema | §13.9 |
-| `password nil binds the TCP endpoint unauthenticated` | §15.1 |
+| Rule | Warning | Section |
+| --- | --- | --- |
+| `unused-value` | `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
+| `never-runs` | `code after fail(…) never runs`, and the same after `return`, `break` and `if/else` | §4.7 to §4.9, §4.5 |
+| `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
+| `sh-duplicates-std` | `this sh command duplicates <function>` | §14.2 |
+| `unbundled-skill` | `skill "<name>" is not bundled or provided by an installed plugin` | §7.2 |
+| `unknown-model` | `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written `` | §7.2 |
+| `scratch-dir-bound` | `the run's scratch dir is bound automatically` | §8.1 |
+| `work-dir-unbound` | `work_dir "<path>" is not under a path the sandbox binds` | §8.2 |
+| `paused-queue` | `queue "<name>" is paused at capacity 0` | §9.1 |
+| `instances-auto` | `instances auto behind service(<kind>) adds runs, not capacity` | §10.6 |
+| `instances-auto` | `instances auto on a lane of capacity 1 never grows` | §10.6 |
+| `monthly-day` | `day 31 never runs in a month shorter than 31 days`, and `fifth_fri never runs in a month with only four Fridays` | §11.5 |
+| `short-webhook-secret` | `webhook secret is shorter than 32 characters` | §11.7 |
+| `unread-file` | `<plugin> is a conf pack, which reads no config file, so this file is ignored`, and the same for a plugin that is not installed and a plugin with no config schema | §13.9 |
+| `password-nil` | `password nil binds the TCP endpoint unauthenticated` | §15.1 |
+| `key-steal` | `` key `<key>` moves from `<action>` to `<action>` in `<scope>` — the last binding wins `` | §15.2 |
+| `skipped-service` | `<name> is a service and is skipped when the file runs as a script` | §18 |
 
 ### 16.5 The catalogue
 
@@ -6572,7 +6583,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 
 - An entry file run by hand is a script when its own top-level declarations hold a `main` proc. `afkd FILE [ARGS...]` runs it once in the foreground. So does executing the file through a `#!/usr/bin/env afkd` first line (§1.1), since that runs `afkd FILE ARGS...`.
 - A file with services and no `main` is a daemon config (§12.2). A file with both is one or the other by how it is loaded:
-  - **Run by hand**, it is a script. Each service is skipped, with a warning at its name, and `main` runs. Code outside the services cannot name one, since none of them runs. A service's own errors, such as an unknown kind or a missing setting, are still reported, since the file stays a valid daemon file.
+  - **Run by hand**, it is a script. Each service is skipped, with nothing printed, and `main` runs; `afkd lint` reports each one at its name (`skipped-service`). Code outside the services cannot name one, since none of them runs. A service's own errors, such as an unknown kind or a missing setting, are still reported, since the file stays a valid daemon file.
   - **Loaded by the daemon**, by `afkd validate` or by `afkd reload`, it is a daemon config, the entry `daemon.afkd` included. Its services load, and `main` is a proc nobody calls, with no warning.
 - `afkd --install FILE` copies a file into the daemon's config folder, beside `daemon.afkd`, validates the config with it there, and reloads a running daemon. It then starts the file's services, those written `autostart false` aside. It copies nothing when the config does not validate with the file or a file of that name is already there. The file joins package main, where each file's `main` is local to it, so any number of installed files may each declare one, and no other file can name it (§12.1).
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
@@ -6657,4 +6668,4 @@ main :: proc() {
 
 **Warnings**
 
-- `<name> is a service and is skipped when the file runs as a script`, at each service's name, once per declared service, when a file with `main` and services runs by hand.
+- `<name> is a service and is skipped when the file runs as a script`, at each service's name, once per declared service, when a file with `main` and services runs by hand. `afkd lint` reports it, as `skipped-service`, and the run prints nothing.

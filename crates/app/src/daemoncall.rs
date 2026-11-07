@@ -275,10 +275,9 @@ fn capacity_answer(
     .unwrap_or_else(|| Err(client::silent(endpoint)))
 }
 
-/// Asks the daemon at `endpoint` to reload, as `afkd reload` does. The warnings it sends
-/// back are about its own config, and the call leaves them to it.
+/// Asks the daemon at `endpoint` to reload, as `afkd reload` does.
 fn reload(endpoint: &Target) -> DaemonReply {
-    let (report, _warnings) = reloadclient::reload_over(dial(endpoint)?, &endpoint.label())?;
+    let report = reloadclient::reload_over(dial(endpoint)?, &endpoint.label())?;
     if report.ok {
         Ok(None)
     } else {

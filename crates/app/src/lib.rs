@@ -36,8 +36,8 @@ use afkd_engine::trace::TraceHandle;
 use afkd_engine::worker::Worker;
 use afkd_lang::ir;
 use afkd_lang::{
-    instance_base, name_segment, Agent, Config, ConfigError, ConfigWarning, Finding, LoadOutcome,
-    PoolSpec, Sandbox, Service, SettingsTree, SettingsValue,
+    instance_base, name_segment, Agent, Config, ConfigError, Finding, LoadOutcome, Sandbox,
+    Service, SettingsTree, SettingsValue,
 };
 use afkd_sandbox::Confiner;
 use afkd_system::service::ScratchPolicy;
@@ -46,7 +46,7 @@ use afkd_system::{
     SystemClock, SystemLogClock,
 };
 
-pub use afkd_lang::{declares_main, is_script, service_names};
+pub use afkd_lang::{declares_main, is_script, service_names, Lint, LintFinding};
 pub use bootstrap::{bootstrap_home, BootstrapError};
 pub use card::{
     card_lines, card_rows, checked_files_lines, invalid_verdict, more_errors_line, valid_verdict,
@@ -71,7 +71,7 @@ pub use install::{
     install_plugin, uninstall_plugin, update_plugins, InstallProgress, InstallReport, PluginUpdate,
     PluginVerbError, UninstallReport, UpdateOutcome, UpdateReport,
 };
-pub use lint::{lint_files, lint_verdict, LintFinding, LintRule, LINT_RULES, MAX_LINE_CHARS};
+pub use lint::{lint_files, lint_verdict, LintRule, LINT_RULES, MAX_LINE_CHARS};
 pub use paths::{default_config_path, DefaultConfigPathError, Family};
 pub use pluginindex::IndexFault;
 pub use queueclient::run_queue;
@@ -261,23 +261,19 @@ const WEBHOOK_KIND: &str = "webhook";
 /// `built.manual`, which stamps the run name's `-m`.
 const MANUAL_KIND: &str = "manual";
 
-/// Loads and validates the configuration rooted at `path`, and returns its non-fatal
-/// warnings, which the caller prints: the run path's chokepoint. The other surfaces share
-/// `configload::strict` but present warnings their own way. `providers` carries the installed
+/// Loads and validates the configuration rooted at `path`: the run path's chokepoint. Its lint
+/// findings are dropped, since only `afkd lint` prints them. `providers` carries the installed
 /// plugins imports resolve against; the load never discovers them itself.
 ///
 /// # Errors
 ///
 /// Returns the [`ConfigError`] of the first fault that stops the load.
-pub fn load(
-    path: impl AsRef<Path>,
-    providers: &ProviderRegistry,
-) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
     configload::strict(path.as_ref(), providers)
 }
 
 /// [`load`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script even
-/// beside services, each named in a warning as skipped (lang-v2 §3.7).
+/// beside services, each skipped (lang-v2 §3.7).
 ///
 /// # Errors
 ///
@@ -285,26 +281,14 @@ pub fn load(
 pub fn load_script(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
-) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+) -> Result<Config, ConfigError> {
     configload::strict_script(path.as_ref(), providers)
 }
-
-/// Prints one config warning's text, as the daemon or a load gave it, on stderr. The binary
-/// passes a writer that styles a §18.1 headline, so afkd-app prints a warning without knowing
-/// what the terminal supports.
-pub type WarningPrinter = fn(&str);
 
 /// The client verbs' best-effort read of the client defaults (`top.afkd`), `None` when it
 /// does not load. Warnings are dropped: they belong to the config commands.
 pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
     configload::client(path.as_ref()).config
-}
-
-/// Prints each non-fatal [`ConfigWarning`] to stderr, one line apiece.
-fn emit_config_warnings(warnings: &[ConfigWarning]) {
-    for warning in warnings {
-        eprintln!("{warning}");
-    }
 }
 
 /// Stamps `problem` with the `path:line` of `key` in a wiring-layer block (`bind`, `top`),
@@ -332,18 +316,14 @@ pub(crate) fn setting_stamp(
 /// reached here; the skill-executable collection only reads manifests.
 ///
 /// `providers` is passed explicitly by every caller, so no build reads the plugins root
-/// and a test is never steered by what is installed. Returns the warnings without
-/// emitting them, since the CLI cards them.
+/// and a test is never steered by what is installed.
 ///
 /// # Errors
 ///
 /// Returns the [`ConfigError`] of the first fault the load or the wiring meets.
-pub fn validate(
-    path: impl AsRef<Path>,
-    providers: &ProviderRegistry,
-) -> Result<Vec<ConfigWarning>, ConfigError> {
-    let (_services, warnings) = load_and_build(providers, path)?;
-    Ok(warnings)
+pub fn validate(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<(), ConfigError> {
+    load_and_build(providers, path)?;
+    Ok(())
 }
 
 /// The accumulating result the CLI's `validate` renders.
@@ -351,8 +331,8 @@ pub fn validate(
 pub struct ValidationReport {
     /// Every accumulated fault, located in its source file, in discovery order.
     pub errors: Vec<Finding>,
-    /// Non-fatal warnings the load raised, in discovery order.
-    pub warnings: Vec<ConfigWarning>,
+    /// The load's lint findings, ordered by file and position, which only `afkd lint` prints.
+    pub lints: Vec<LintFinding>,
     /// Whether a fatal fault cut the scan short, so the count is not exhaustive.
     pub stopped_early: bool,
     /// The config files the load read, the root and its `include` closure. Not
@@ -383,30 +363,16 @@ fn validate_report_as(
     if !outcome.errors.is_empty() || outcome.stopped_early || outcome.config.is_none() {
         return ValidationReport {
             errors: outcome.errors,
-            warnings: outcome.warnings,
+            lints: outcome.lints,
             stopped_early: outcome.stopped_early,
             files: outcome.files,
         };
     }
 
     let config = outcome.config.unwrap_or_default();
-    let (errors, mut worker_warnings) = collect_wiring_errors(providers, &config, path);
-    // The checker already raises these at the file and span that wrote them; the wiring
-    // pass's row would say it twice, at the root file.
-    worker_warnings.retain(|w| {
-        !matches!(
-            w,
-            ConfigWarning::UnbundledSkill { .. }
-                | ConfigWarning::MonthlyDayOvershoot { .. }
-                | ConfigWarning::MonthlyOrdinalOvershoot { .. }
-                | ConfigWarning::AutoInstancesWithoutClaims { .. }
-        )
-    });
-    let mut warnings = outcome.warnings;
-    warnings.extend(worker_warnings);
     ValidationReport {
-        errors,
-        warnings,
+        errors: collect_wiring_errors(providers, &config, path),
+        lints: outcome.lints,
         stopped_early: false,
         files: outcome.files,
     }
@@ -442,34 +408,20 @@ pub(crate) fn splice_manifest_faults(report: &mut ValidationReport, faults: Vec<
 
 /// Accumulates the wiring-layer faults of an otherwise-clean [`Config`]: the worker router
 /// (first-`Err`), each sandbox policy, and each service's trigger, independently so several
-/// surface together. Also returns the wiring's warnings, each stamped here with the file of
-/// the agent or service it names, the one seam that knows it; only a warning that names no
-/// definition takes the root config path.
+/// surface together.
 fn collect_wiring_errors(
     providers: &ProviderRegistry,
     config: &Config,
     path: &Path,
-) -> (Vec<Finding>, Vec<ConfigWarning>) {
+) -> Vec<Finding> {
     let mut errors: Vec<ConfigError> = Vec::new();
-    let mut warnings: Vec<ConfigWarning> = Vec::new();
     let agents = resolved_agents(config);
     // Construction never spawns.
     let process_groups = ChildProcessGroups::new();
     let roster: Arc<[String]> = service_roster(config).into();
 
-    // The vendor crate left each warning's `file` empty; it names its agent, whose file
-    // holds the line.
-    match build_worker_router(providers, &agents, &process_groups) {
-        Ok((_router, _reqs, worker_warnings)) => {
-            warnings.extend(worker_warnings.into_iter().map(|w| {
-                let file = match &w {
-                    ConfigWarning::UnknownModel { agent, .. } => agent_file(config, agent, path),
-                    _ => path,
-                };
-                w.with_source_file(file.to_path_buf())
-            }));
-        }
-        Err(e) => errors.push(e),
+    if let Err(e) = build_worker_router(providers, &agents, &process_groups) {
+        errors.push(e);
     }
     if let Err(err) = checked_sandbox_registry(config) {
         errors.push(err);
@@ -497,65 +449,27 @@ fn collect_wiring_errors(
         };
         match build_trigger(providers, service, &ctx, &process_groups) {
             Ok(built) => {
-                // The factory left `file` empty, as the worker's did.
-                warnings.extend(
-                    built
-                        .warnings
-                        .into_iter()
-                        .map(|w| w.with_source_file(service.file.clone())),
-                );
                 // A `@{run:thread}` an agent of a claim-less service could run is a hard
                 // fault: a keyless service has no claim.
                 if !built.provides_claim {
                     errors.extend(claim_ref_errors(config, service, &service.trigger.kind));
-                }
-                // An elastic pool only buys throughput behind a claim-bearing trigger; read
-                // off `provides_claim` rather than a second kind table. Non-fatal, and named
-                // as authored (`bosse`, not `bosse.0`), the block the operator edits.
-                if service.pool == Some(PoolSpec::Auto) && !built.provides_claim {
-                    warnings.push(ConfigWarning::AutoInstancesWithoutClaims {
-                        service: instance_base(&service.name)
-                            .unwrap_or(&service.name)
-                            .to_owned(),
-                        kind: service.trigger.kind.clone(),
-                        line: service.line,
-                        file: service.file.clone(),
-                    });
                 }
             }
             Err(e) => errors.push(e),
         }
     }
 
-    // A declared skill neither the embed nor a plugin carries is a note, not a fault:
-    // only `doctor` may stat the roots that could still supply it.
-    warnings.extend(collect_unbundled_skill_warnings(
-        config,
-        &providers.plugins.skill_names(),
-    ));
-
-    let findings = errors
+    errors
         .into_iter()
         .map(|error| Finding {
             file: path.to_path_buf(),
             error,
         })
-        .collect();
-    (findings, warnings)
-}
-
-/// The file the agent named `name` was defined in, or `root` when no agent has that name.
-fn agent_file<'a>(config: &'a Config, name: &str, root: &'a Path) -> &'a Path {
-    config
-        .agents
-        .iter()
-        .find(|agent| agent.name == name)
-        .map_or(root, |agent| &agent.file)
+        .collect()
 }
 
 /// Builds one service's trigger provider over `ctx`, shared by `validate`'s pass and
-/// [`build_service`] so the two cannot drift. The warnings come back with an empty `file`
-/// for the caller to stamp.
+/// [`build_service`] so the two cannot drift.
 fn build_trigger(
     providers: &ProviderRegistry,
     service: &Service,
@@ -647,12 +561,11 @@ fn collect_claim_refs(
 fn load_and_build(
     providers: &ProviderRegistry,
     path: impl AsRef<Path>,
-) -> Result<(Vec<SupervisedService>, Vec<ConfigWarning>), ConfigError> {
-    // Without emitting: both surfaces present the warnings themselves.
-    let (config, warnings) = configload::strict(path.as_ref(), providers)?;
+) -> Result<Vec<SupervisedService>, ConfigError> {
+    let config = configload::strict(path.as_ref(), providers)?;
     // Construction never spawns, so no confiner is needed or probed.
     let process_groups = ChildProcessGroups::new();
-    let services = build_services(
+    build_services(
         providers,
         &config,
         &process_groups,
@@ -664,8 +577,7 @@ fn load_and_build(
         None,
         None,
         LogFormat::Console,
-    )?;
-    Ok((services, warnings))
+    )
 }
 
 /// Host-readiness diagnosis: `validate` plus a readiness pass, answering "can
@@ -686,9 +598,7 @@ pub fn doctor(
     providers: &ProviderRegistry,
     ceilings: &Arc<MemoryCeilings>,
 ) -> Result<ReadinessReport, ConfigError> {
-    let (services, _warnings) = load_and_build(providers, path)?;
-    // The CLI prints every warning as one block from its up-front `validate_report`, so
-    // emitting here would double-print mid-probe.
+    let services = load_and_build(providers, path)?;
     let requirements = gather_host_requirements(&services);
     let confiner = probe_confiner();
     // The sandbox rows are judged against the chokepoint's verdict, and an executable
@@ -858,9 +768,6 @@ pub(crate) enum ReloadBuild {
         config: Box<Config>,
         /// The services, built against the retained chokepoint.
         services: Vec<SupervisedService>,
-        /// The warnings, already printed to the daemon's stderr, for the reload frame, so
-        /// the asker reports the daemon's file rather than its own.
-        warnings: Vec<ConfigWarning>,
     },
     /// The reload cannot be honored; nothing running is touched.
     Refused(String),
@@ -879,8 +786,7 @@ const RELOAD_NEEDS_CONFINER: &str =
 /// retained `process_groups`, `active_runs` and `queues`: a reloaded service must spawn
 /// where `kill_all` reaches, registers where Force reads, and share its lanes, or it would
 /// survive a `Q`, dodge a force-stop, or overlap the service it must not. The reload's
-/// provider settings are written into the retained table only once applied. The warnings
-/// print to the daemon's stderr on every arm.
+/// provider settings are written into the retained table only once applied.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per daemon-wide registry the built services share"
@@ -896,8 +802,7 @@ pub(crate) fn build_reload(
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
-    let (config, warnings) = configload::strict(path.as_ref(), providers)?;
-    emit_config_warnings(&warnings);
+    let config = configload::strict(path.as_ref(), providers)?;
     match select_confiner(&config) {
         ConfinerSelection::Refused(why) => Ok(ReloadBuild::Refused(why.message())),
         // Refuse rather than half-apply: a confiner cannot be hot-swapped.
@@ -920,7 +825,6 @@ pub(crate) fn build_reload(
             Ok(ReloadBuild::Ready {
                 config: Box::new(config),
                 services,
-                warnings,
             })
         }
     }
@@ -942,36 +846,6 @@ fn resolved_agents(config: &Config) -> Vec<Agent> {
 /// may ask it.
 fn is_bundled_skill(name: &str) -> bool {
     bootstrap::embedded_skills().contains(name)
-}
-
-/// Every declared `skills` name neither the embed nor an installed plugin carries, as
-/// [`ConfigWarning::UnbundledSkill`] notes at the agent's own file: such a name is silently
-/// dropped at run time. A warning, not a fault, since a physical root on the target may supply
-/// it and only `doctor` may stat. Takes no
-/// [`FileSystem`](afkd_engine::filesystem::FileSystem), so it cannot stat.
-fn collect_unbundled_skill_warnings(
-    config: &Config,
-    plugin_skills: &[String],
-) -> Vec<ConfigWarning> {
-    let mut warnings: Vec<ConfigWarning> = Vec::new();
-    for agent in &config.agents {
-        for skill in &agent.skills {
-            if is_bundled_skill(skill) || plugin_skills.iter().any(|name| name == skill) {
-                continue;
-            }
-            let warning = ConfigWarning::UnbundledSkill {
-                agent: agent.name.clone(),
-                skill: skill.clone(),
-                line: agent.line,
-                file: agent.file.clone(),
-            };
-            // One note per name per definition.
-            if !warnings.contains(&warning) {
-                warnings.push(warning);
-            }
-        }
-    }
-    warnings
 }
 
 /// Assembles one [`SupervisedService`] per service in `config`, validating every agent and
@@ -1025,10 +899,8 @@ fn build_selected(
     format: LogFormat,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
     let agents = resolved_agents(config);
-    // The router's host requirements are config-wide. Its warnings are dropped: they
-    // surface from the up-front `validate_report`, and this path has no root to stamp.
-    let (router, worker_requirements, _worker_warnings) =
-        build_worker_router(providers, &agents, process_groups)?;
+    // The router's host requirements are config-wide.
+    let (router, worker_requirements) = build_worker_router(providers, &agents, process_groups)?;
 
     // Built once, not per service.
     let registry = checked_sandbox_registry(config)?;
@@ -1292,8 +1164,6 @@ fn build_service(
         ephemeral_scratch_root: (!service.persist_runs)
             .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
     };
-    // `built.warnings` surfaced up-front from `validate_report`; re-emitting would
-    // double-print.
     let built = build_trigger(providers, service, &ctx, process_groups)?;
 
     // One `Confinable` requirement per distinct sandbox policy this service's reachable
@@ -1866,7 +1736,7 @@ mod tests {
     use afkd_lang::QueuePriority;
     use std::sync::PoisonError;
 
-    use crate::testconfig::{load_entry, load_src, load_tree, write_tree};
+    use crate::testconfig::{load_src, load_tree, write_tree};
     use std::os::unix::fs::PermissionsExt;
 
     // The bootstrap concern moved to the sibling `bootstrap` module (ADR-0020 §3/§4);
@@ -2126,7 +1996,7 @@ mod tests {
         // service, fails here.
         for entry in SHIPPED_EXAMPLES {
             let path = format!("{EXAMPLES_ROOT}/{}", entry.entry);
-            let (config, _) = load(&path, &ProviderRegistry::builtin())
+            let config = load(&path, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.entry));
             validate(&path, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.entry));
@@ -2163,7 +2033,7 @@ mod tests {
         // no `REPLACE_ME` outside a comment. And it is text afkd writes to the user's disk, so
         // it holds to the UI-string sweep: no em dash.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afkd");
-        let (config, _) = load(path, &ProviderRegistry::builtin()).expect("the template parses");
+        let config = load(path, &ProviderRegistry::builtin()).expect("the template parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -2186,7 +2056,7 @@ mod tests {
 
         let report = validate_report(path, &ProviderRegistry::builtin());
         assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert!(report.lints.is_empty(), "{:?}", report.lints);
         assert_eq!(report.files, [PathBuf::from(path)]);
 
         for (i, line) in CONFIG_TEMPLATE.lines().enumerate() {
@@ -2223,123 +2093,6 @@ mod tests {
             "import \"afkd\"; import \"service:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
              on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
         ))
-    }
-
-    #[test]
-    fn validate_report_carries_an_unknown_model_warning_stamped_with_the_path() {
-        // The one seam all three CLI surfaces consume: a clean config whose only
-        // wrinkle is an unrecognized `model` produces ZERO errors and exactly one
-        // `UnknownModel` warning in `report.warnings`, its `file` stamped with the root
-        // config path (the vendor crate left it empty) so it renders a usable location.
-        let (_dir, path) = write_tree(&[(
-            "daemon.afkd",
-            r#"import "afkd"; import "service:interval"; import "agent:claude"
-
-            bot :: claude.agent(~model="opus-4-8")
-
-            s :: service(interval) {
-              every    1s
-              work_dir "/repo"
-              on_run proc(run: afkd.Run) {
-                bot("x")
-              }
-            }
-            "#,
-        )]);
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        assert!(
-            report.errors.is_empty(),
-            "warning-only: {:?}",
-            report.errors
-        );
-        let model_warnings: Vec<_> = report
-            .warnings
-            .iter()
-            .filter(|w| matches!(w, ConfigWarning::UnknownModel { .. }))
-            .collect();
-        assert_eq!(model_warnings.len(), 1, "exactly one unknown-model warning");
-        let ConfigWarning::UnknownModel {
-            agent,
-            model,
-            suggestion,
-            file,
-            ..
-        } = model_warnings[0]
-        else {
-            unreachable!("filtered to UnknownModel");
-        };
-        assert_eq!(agent, "bot");
-        assert_eq!(model, "opus-4-8");
-        assert_eq!(suggestion.as_deref(), Some("claude-opus-4-8"));
-        assert_eq!(file, &path, "the wiring seam stamped the root config path");
-    }
-
-    #[test]
-    fn validate_report_stamps_a_package_agents_unknown_model_with_its_file() {
-        // An agent declared in a package file: its `UnknownModel` row names that file, the
-        // one its line is in, not the root `daemon.afkd`, whose line 6 is a comment.
-        let (dir, path) = write_tree(&[
-            (
-                "daemon.afkd",
-                r#"import "afkd"; import "service:interval"; import "agents"
-
-// The service below sends to the package's agent; nothing on this file's line 6 sets a
-// model, so a row reading `daemon.afkd:6` would point at this comment.
-//
-// — prose with a dash and 漢字, as a real comment has.
-s :: service(interval) {
-  every    1s
-  work_dir "/repo"
-  on_run proc(run: afkd.Run) {
-    agents.bot("x")
-  }
-}
-"#,
-            ),
-            (
-                "agents/agents.afkd",
-                r#"import "agent:claude"
-
-// The reviewer: a model afkd's list does not carry yet.
-bot :: claude.agent(
-  ~timeout=20m,
-  ~model="opus-4-8",
-)
-"#,
-            ),
-        ]);
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        assert!(
-            report.errors.is_empty(),
-            "warning-only: {:?}",
-            report.errors
-        );
-        let model_warnings: Vec<_> = report
-            .warnings
-            .iter()
-            .filter(|w| matches!(w, ConfigWarning::UnknownModel { .. }))
-            .collect();
-        let [warning] = &model_warnings[..] else {
-            panic!("exactly one unknown-model warning: {model_warnings:?}");
-        };
-        let ConfigWarning::UnknownModel {
-            agent, file, line, ..
-        } = warning
-        else {
-            unreachable!("filtered to UnknownModel");
-        };
-        let package_file = dir.path().join("agents/agents.afkd");
-        assert_eq!(agent, "agents.bot");
-        assert_eq!(
-            (file, *line),
-            (&package_file, 6),
-            "stamped with the agent's own file"
-        );
-        assert_eq!(
-            warning.location(),
-            format!("{}:6", package_file.display()),
-            "the row renders the package file's path and line"
-        );
     }
 
     #[test]
@@ -2536,8 +2289,7 @@ bot :: claude.agent(
             assert_eq!(*handed[0], ["selfdev.develop", "selfdev.discuss"], "{pass}");
         };
 
-        let (findings, _warnings) =
-            collect_wiring_errors(&providers, &config, Path::new("/etc/afkd.conf"));
+        let findings = collect_wiring_errors(&providers, &config, Path::new("/etc/afkd.conf"));
         assert!(findings.is_empty(), "{findings:?}");
         built("validate");
         build_services(
@@ -2648,181 +2400,6 @@ bot :: claude.agent(
         assert_eq!(
             wrap_service_sandbox(None, code.as_ref()),
             Body::new(code.clone())
-        );
-    }
-
-    // --- ADR-0047 `auto`: the two non-fatal pool warnings ----------------------
-
-    #[test]
-    fn the_pool_warning_names_only_an_auto_pool() {
-        // ADR-0047 `auto`: an `instances auto` pool behind a kind that claims nothing earns a
-        // non-fatal warning naming *which* service and *why*, sited at the authored block
-        // header (`Service` carries no `instances` line, and the header is what the operator
-        // edits) and stamped with the service's own file, not the root path the seam is
-        // handed. It keys on `pool`, not on `instances`: a fixed count expands at load and
-        // leaves nothing behind, so neither it nor a plain service on a timer or a lane earns
-        // a word.
-        let pool_warnings = |decl: &str, settings: &str| {
-            let config = load_src(&format!(
-                "import \"afkd\"; import \"service:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
-                 {settings}\n  on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
-            ));
-            let (_findings, warnings) = collect_wiring_errors(
-                &ProviderRegistry::builtin(),
-                &config,
-                Path::new("/etc/afkd.conf"),
-            );
-            let warnings = warnings
-                .into_iter()
-                .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
-                .collect::<Vec<_>>();
-            (config, warnings)
-        };
-
-        let (config, warnings) = pool_warnings("", "instances auto");
-        let [warning] = &warnings[..] else {
-            panic!("one warning: {warnings:?}");
-        };
-        let ConfigWarning::AutoInstancesWithoutClaims {
-            service,
-            kind,
-            line,
-            file,
-        } = warning
-        else {
-            unreachable!("filtered to AutoInstancesWithoutClaims");
-        };
-        let bosse = config
-            .services
-            .iter()
-            .find(|s| instance_base(&s.name).unwrap_or(&s.name) == "bosse")
-            .expect("the pool's service is loaded");
-        assert_eq!(
-            (service.as_str(), kind.as_str(), *line, file),
-            ("bosse", "interval", 5, &bosse.file)
-        );
-        assert!(
-            file.ends_with("daemon.afkd"),
-            "the service's own file: {file:?}"
-        );
-        assert!(warning.card_body().contains("bosse"));
-        assert!(
-            !warning.location().starts_with("/etc/afkd.conf"),
-            "the root path handed to the seam is not a service's file: {}",
-            warning.location()
-        );
-
-        for (decl, settings) in [
-            ("", ""),
-            ("", "instances 3"),
-            ("lane :: queue", "instances 3; queue lane"),
-        ] {
-            assert!(
-                pool_warnings(decl, settings).1.is_empty(),
-                "{decl} {settings}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_pool_warning_names_its_package_file() {
-        // A pool declared in a package file is named at that file and its header line, not
-        // at the root config path the seam is handed.
-        let (dir, entry) = write_tree(&[
-            ("daemon.afkd", "import \"workers\"\n"),
-            (
-                "workers/workers.afkd",
-                r#"import "afkd"; import "service:interval"
-
-// Röntgen's batch pool — an elastic pool behind a timer, which claims nothing.
-bosse :: service(interval) {
-  every     1m
-  instances auto
-  on_run proc(run: afkd.Run) {
-    $ true
-  }
-}
-"#,
-            ),
-        ]);
-        let config = load_entry(&entry, &ProviderRegistry::builtin());
-        let (_findings, warnings) =
-            collect_wiring_errors(&ProviderRegistry::builtin(), &config, &entry);
-        let pool: Vec<_> = warnings
-            .iter()
-            .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
-            .collect();
-        let [ConfigWarning::AutoInstancesWithoutClaims {
-            service,
-            file,
-            line,
-            ..
-        }] = &pool[..]
-        else {
-            panic!("one pool warning: {pool:?}");
-        };
-        assert_eq!(service, "workers.bosse");
-        assert_eq!(
-            (file, *line),
-            (&dir.path().join("workers/workers.afkd"), 4),
-            "the service's own file and header line"
-        );
-    }
-
-    #[test]
-    fn an_unbundled_skill_names_its_package_file() {
-        // A skill neither the embed nor a plugin carries, declared on a package agent, is
-        // named at the agent's file and header line, not at the root config path.
-        let (dir, entry) = write_tree(&[
-            (
-                "daemon.afkd",
-                r#"import "afkd"; import "service:interval"; import "agents"
-
-s :: service(interval) {
-  every 1m
-  on_run proc(run: afkd.Run) {
-    agents.coder("x")
-  }
-}
-"#,
-            ),
-            (
-                "agents/agents.afkd",
-                r#"import "agent:claude"
-
-// The coder, with a skill only the target's own skill root could supply.
-
-coder :: claude.agent(
-  ~timeout=30m,
-  ~skills=[ "no-such-skill-漢" ],
-)
-"#,
-            ),
-        ]);
-        let config = load_entry(&entry, &ProviderRegistry::builtin());
-        let (_findings, warnings) =
-            collect_wiring_errors(&ProviderRegistry::builtin(), &config, &entry);
-        let skills: Vec<_> = warnings
-            .iter()
-            .filter(|w| matches!(w, ConfigWarning::UnbundledSkill { .. }))
-            .collect();
-        let [ConfigWarning::UnbundledSkill {
-            agent,
-            skill,
-            file,
-            line,
-        }] = &skills[..]
-        else {
-            panic!("one unbundled-skill warning: {skills:?}");
-        };
-        assert_eq!(
-            (agent.as_str(), skill.as_str()),
-            ("agents.coder", "no-such-skill-漢")
-        );
-        assert_eq!(
-            (file, *line),
-            (&dir.path().join("agents/agents.afkd"), 5),
-            "the agent's own file and header line"
         );
     }
 
@@ -4311,7 +3888,7 @@ from . import helper
         // places in one line — which is the only arrangement in which a priority means anything at
         // all.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue", true));
-        let (config, _) = load(&path, &ProviderRegistry::builtin()).expect("loads");
+        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
         let services = build_services(
             &ProviderRegistry::builtin(),
             &config,
@@ -4367,7 +3944,7 @@ from . import helper
         // The shared lane declared three runs wide: the same three services, the same
         // levels, so the only difference is the declaration's `capacity`.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue { capacity 3 }", false));
-        let (config, _) = load(&path, &ProviderRegistry::builtin()).expect("loads");
+        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
 
         let retained = QueueRegistry::new();
         build_services(
@@ -4415,7 +3992,7 @@ from . import helper
         // the reloaded service would run alongside the very service it declared it must
         // never overlap — so the property asserted is pointer identity, not a race.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue", true));
-        let (config, _) = load(&path, &ProviderRegistry::builtin()).expect("loads");
+        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
         let (queues, first) = match build_first(
             &ProviderRegistry::builtin(),
             &config,
@@ -4465,12 +4042,10 @@ from . import helper
     }
 
     #[test]
-    fn build_reload_hands_out_the_configs_warnings() {
-        // The daemon side of `afkd reload`'s warnings: a config that loads with one — a
-        // queue paused at capacity 0, in a file of main beside the entry file — builds
-        // Ready and hands the warning out for the reload frame, located in the file it is
-        // about.
-        let (dir, path) = write_tree(&[
+    fn build_reload_builds_a_config_that_breaks_a_lint_rule() {
+        // A lint finding never keeps a config from running: a queue paused at capacity 0, in
+        // a file of main beside the entry file, builds Ready.
+        let (_dir, path) = write_tree(&[
             ("daemon.afkd", service_src("interval", "every 1s")),
             ("queues.afkd", "hold :: queue { capacity 0 }\n".to_owned()),
         ]);
@@ -4487,31 +4062,7 @@ from . import helper
         )
         .expect("loads + builds")
         {
-            ReloadBuild::Ready {
-                services, warnings, ..
-            } => {
-                assert_eq!(services.len(), 1, "the warning is non-fatal");
-                let warned: Vec<(&Path, usize, &str)> = warnings
-                    .iter()
-                    .map(|w| match w {
-                        ConfigWarning::Lang {
-                            file,
-                            line,
-                            message,
-                            ..
-                        } => (file.as_path(), *line, message.as_str()),
-                        other => panic!("not a load warning: {other}"),
-                    })
-                    .collect();
-                assert_eq!(
-                    warned,
-                    vec![(
-                        dir.path().join("queues.afkd").as_path(),
-                        1,
-                        "queue \"hold\" is paused at capacity 0"
-                    )]
-                );
-            }
+            ReloadBuild::Ready { services, .. } => assert_eq!(services.len(), 1),
             ReloadBuild::Refused(why) => panic!("unexpected refusal: {why}"),
         }
     }
@@ -4696,7 +4247,7 @@ role = "worker"
                     line: 3,
                 },
             }],
-            warnings: Vec::new(),
+            lints: Vec::new(),
             stopped_early: false,
             files: Vec::new(),
         };

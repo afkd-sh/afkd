@@ -26,8 +26,8 @@ use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_forge::drive::{DisposeRunDir, UnitTrigger};
 use afkd_lang::{
     daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, Agent, Config,
-    ConfigError, ConfigWarning, DayTargetToken, EventKindToken, Finding, OrdinalDayToken,
-    OrdinalToken, PluginShape, SettingsError, SettingsSchema, SettingsTree,
+    ConfigError, DayTargetToken, EventKindToken, Finding, OrdinalDayToken, OrdinalToken,
+    PluginShape, SettingsError, SettingsSchema, SettingsTree,
 };
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 
@@ -40,25 +40,16 @@ use crate::{
     DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
 
-/// Builds the worker for one `worker_kind`'s agents, with the host requirements it declares
-/// and the warnings its settings raised. The requirements are gathered here, while the
+/// Builds the worker for one `worker_kind`'s agents, with the host requirements it declares.
+/// The requirements are gathered here, while the
 /// concrete type is still known: a boxed `dyn Worker` cannot be asked.
 type WorkerFactory = fn(&[&Agent], &Arc<ChildProcessGroups>) -> Result<BuiltWorker, ConfigError>;
 
-/// One worker factory's output: the worker, its host requirements and its warnings.
-type BuiltWorker = (
-    Box<dyn Worker + Send + Sync>,
-    Vec<HostRequirement>,
-    Vec<ConfigWarning>,
-);
+/// One worker factory's output: the worker and its host requirements.
+type BuiltWorker = (Box<dyn Worker + Send + Sync>, Vec<HostRequirement>);
 
-/// The assembled router: the shared worker, the de-duplicated host requirements and the
-/// warnings.
-type BuiltRouter = (
-    Arc<dyn Worker + Send + Sync>,
-    Vec<HostRequirement>,
-    Vec<ConfigWarning>,
-);
+/// The assembled router: the shared worker and the de-duplicated host requirements.
+type BuiltRouter = (Arc<dyn Worker + Send + Sync>, Vec<HostRequirement>);
 
 /// Builds a trigger from its settings and its service context.
 pub(crate) type TriggerFactory =
@@ -76,8 +67,6 @@ pub(crate) struct BuiltTrigger {
     /// does, the keyless ones not. Read by the load-time check that refuses a
     /// `@{run:thread}` an unclaiming service could reach.
     pub(crate) provides_claim: bool,
-    /// The warnings its settings raised, with an empty `file` the wiring stamps later.
-    pub(crate) warnings: Vec<ConfigWarning>,
 }
 
 /// The per-service context a trigger factory needs: the working location and scratch root,
@@ -86,7 +75,7 @@ pub(crate) struct BuiltTrigger {
 pub(crate) struct ServiceCtx {
     pub(crate) root: PathBuf,
     pub(crate) scratch_root: PathBuf,
-    /// The service's name, for attributing a settings warning.
+    /// The service's name, for its claim and due journals and a plugin trigger's spine.
     pub(crate) service_name: String,
     /// Every service this daemon runs, instance suffixes stripped, for a claim-bearing
     /// plugin to tell a sibling from one the config no longer runs. Shared, one per build.
@@ -462,7 +451,6 @@ pub(crate) fn plugin_trigger_factory(
         prepares_scratch: true,
         manual: false,
         provides_claim: true,
-        warnings: Vec::new(),
     })
 }
 
@@ -495,10 +483,10 @@ fn claude_worker_factory(
     process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltWorker, ConfigError> {
     use afkd_engine::readiness::DeclaresHostNeeds;
-    let (worker, warnings) = afkd_claude::build_worker(agents, Arc::clone(process_groups))
+    let worker = afkd_claude::build_worker(agents, Arc::clone(process_groups))
         .map_err(|e| invalid_setting(afkd_claude::WORKER_KIND, e))?;
     let requirements = worker.host_requirements();
-    Ok((Box::new(worker), requirements, warnings))
+    Ok((Box::new(worker), requirements))
 }
 
 /// The Codex worker's factory, as Claude's. It resolves the session map itself, since the
@@ -516,7 +504,7 @@ fn codex_worker_factory(
     )
     .map_err(|e| invalid_setting(afkd_codex::WORKER_KIND, e))?;
     let requirements = worker.host_requirements();
-    Ok((Box::new(worker), requirements, Vec::new()))
+    Ok((Box::new(worker), requirements))
 }
 
 /// The interval trigger's factory: `every`, a duration or a `2m..3m` range sampled per cycle.
@@ -538,7 +526,6 @@ fn interval_trigger_factory(
         prepares_scratch: false,
         manual: false,
         provides_claim: false,
-        warnings: Vec::new(),
     })
 }
 
@@ -566,7 +553,6 @@ fn daily_trigger_factory(
         prepares_scratch: false,
         manual: false,
         provides_claim: false,
-        warnings: Vec::new(),
     })
 }
 
@@ -594,21 +580,17 @@ fn hourly_trigger_factory(
         prepares_scratch: false,
         manual: false,
         provides_claim: false,
-        warnings: Vec::new(),
     })
 }
 
-/// The `monthly` trigger's factory. A `day` past 28, or a `fifth-<weekday>`, is accepted with
-/// a warning built here, where the service name is known; `last` never overshoots.
+/// The `monthly` trigger's factory. A `day` past 28, or a `fifth-<weekday>`, is accepted as
+/// written: a month that lacks it is skipped, which `afkd lint` reports.
 fn monthly_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     let cfg = monthly_config(settings).map_err(|e| invalid_setting(MONTHLY_KIND, e))?;
-    let overshoot = cfg.overshoot_days();
-    let overshoot_ordinals = cfg.overshoot_ordinals();
-    let day_line = cfg.day_line;
     let ordinals = ordinal_days(&cfg.ordinals);
     let schedule = Schedule::Monthly(MonthlySchedule::new(
         cfg.at,
@@ -618,23 +600,6 @@ fn monthly_trigger_factory(
         cfg.timezone,
     ));
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
-    let mut warnings = Vec::new();
-    if !overshoot.is_empty() {
-        warnings.push(ConfigWarning::MonthlyDayOvershoot {
-            service: ctx.service_name.clone(),
-            days: overshoot,
-            line: day_line,
-            file: PathBuf::new(),
-        });
-    }
-    if !overshoot_ordinals.is_empty() {
-        warnings.push(ConfigWarning::MonthlyOrdinalOvershoot {
-            service: ctx.service_name.clone(),
-            tokens: overshoot_ordinals,
-            line: day_line,
-            file: PathBuf::new(),
-        });
-    }
     let mut trigger = CalendarTrigger::new(schedule, Box::new(SystemWallClock), base)
         .with_report(ctx.report.clone());
     if let Some(due) = due_tracker(settings, ctx, MONTHLY_KIND)? {
@@ -645,7 +610,6 @@ fn monthly_trigger_factory(
         prepares_scratch: false,
         manual: false,
         provides_claim: false,
-        warnings,
     })
 }
 
@@ -682,7 +646,6 @@ fn fswatch_trigger_factory(
         prepares_scratch: false,
         manual: false,
         provides_claim: false,
-        warnings: Vec::new(),
     })
 }
 
@@ -702,7 +665,6 @@ fn manual_trigger_factory(
         prepares_scratch: false,
         manual: true,
         provides_claim: false,
-        warnings: Vec::new(),
     })
 }
 
@@ -731,7 +693,7 @@ fn shared_webhook_registry(addr: SocketAddr) -> Arc<WebhookRegistry> {
 }
 
 /// A [`WebhookSource`] that blocks until `stop`: the hermetic build's, so a webhook trigger
-/// can be constructed for its warnings without binding a socket.
+/// can be constructed, its settings checked, without binding a socket.
 struct DetachedWebhookSource;
 
 impl WebhookSource for DetachedWebhookSource {
@@ -745,8 +707,8 @@ impl WebhookSource for DetachedWebhookSource {
 
 /// The `webhook` trigger's factory: resolve the bind address, which [`webhook_config`]
 /// validates on every path. On the run path the `secret`, lowered to `id`, registers against
-/// the shared server, the secret being the capability. A short secret is the checker's
-/// warning, at its span.
+/// the shared server, the secret being the capability. A short secret is an `afkd lint`
+/// finding, at its span.
 fn webhook_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -765,7 +727,6 @@ fn webhook_trigger_factory(
         prepares_scratch: false,
         manual: false,
         provides_claim: false,
-        warnings: Vec::new(),
     })
 }
 
@@ -827,8 +788,7 @@ fn invalid_setting(kind: &str, err: SettingsError) -> ConfigError {
 }
 
 /// Builds the worker router: groups the agents by kind, builds each kind's provider, and routes
-/// by kind. Also returns the de-duplicated host requirements, in sorted-kind order, and the
-/// providers' warnings.
+/// by kind. Also returns the de-duplicated host requirements, in sorted-kind order.
 pub(crate) fn build_worker_router(
     providers: &ProviderRegistry,
     agents: &[Agent],
@@ -844,7 +804,6 @@ pub(crate) fn build_worker_router(
     let mut workers: HashMap<String, Box<dyn Worker + Send + Sync>> = HashMap::new();
     // `groups` is a BTreeMap, so the probe order is deterministic.
     let mut requirements: Vec<HostRequirement> = Vec::new();
-    let mut warnings: Vec<ConfigWarning> = Vec::new();
     for (kind, group) in groups {
         let provision = providers
             .worker(&kind)
@@ -855,10 +814,10 @@ pub(crate) fn build_worker_router(
                 kind: kind.clone(),
                 line: group.first().map_or(0, |a| a.line),
             })?;
-        let (worker, reqs, warns): (Box<dyn Worker + Send + Sync>, _, _) = match provision {
+        let (worker, reqs): (Box<dyn Worker + Send + Sync>, _) = match provision {
             WorkerProvision::Builtin(factory) => factory(&group, process_groups)?,
             // A plugin kind's blocks were typed by the checker, so they are lowered from those
-            // typed values; a manifest declares no host requirement and raises no warnings.
+            // typed values; a manifest declares no host requirement.
             WorkerProvision::Plugin(decl) => {
                 let own = crate::pluginworker::v2_agent_schema(decl);
                 let settings = group
@@ -875,7 +834,6 @@ pub(crate) fn build_worker_router(
                         Arc::clone(process_groups),
                     )),
                     Vec::new(),
-                    Vec::new(),
                 )
             }
         };
@@ -884,10 +842,9 @@ pub(crate) fn build_worker_router(
                 requirements.push(req);
             }
         }
-        warnings.extend(warns);
         workers.insert(kind, worker);
     }
-    Ok((Arc::new(WorkerRouter { workers }), requirements, warnings))
+    Ok((Arc::new(WorkerRouter { workers }), requirements))
 }
 
 #[cfg(test)]
@@ -1320,7 +1277,7 @@ mod tests {
             ..agent("reviewer", "@acme/echoer.echoer", 4)
         };
         let groups = ChildProcessGroups::new();
-        let (router, _reqs, _warns) = build_worker_router(&providers, &[reviewer], &groups)
+        let (router, _reqs) = build_worker_router(&providers, &[reviewer], &groups)
             .unwrap_or_else(|e| panic!("a v2 plugin agent routes: {e:?}"));
 
         let task = WorkerTask::new("reviewer", "@acme/echoer.echoer", "review", tmp.path());
@@ -1356,7 +1313,7 @@ mod tests {
     }
 
     /// A minimal never-emitting [`ServiceCtx`] naming `service` — enough to drive a
-    /// trigger factory's construct + warning path without a live sink/report.
+    /// trigger factory's construct path without a live sink/report.
     fn ctx(service: &str) -> ServiceCtx {
         ServiceCtx {
             root: PathBuf::from("/work"),
@@ -1396,37 +1353,16 @@ mod tests {
     }
 
     #[test]
-    fn monthly_trigger_factory_warns_only_on_an_overshoot() {
-        // Every `day` list builds the trigger; an overshoot also raises a warning naming the
-        // service and the offending tokens at the `day` line, its `file` empty (stamped later
-        // at the wiring seam). A numeric `31` skips the short months, a `fifth-<wd>` the
-        // months with four (ADR-0054); `1`, `last`, `first-`…`fourth-` (which always occur)
-        // and `last-<wd>` (which always exists) are silent. Both kinds are separate siblings,
-        // the numeric one first.
-        let day = |days: Vec<u8>| ConfigWarning::MonthlyDayOvershoot {
-            service: "month_end".into(),
-            days,
-            line: 10,
-            file: PathBuf::new(),
-        };
-        let ordinal = |tokens: &[&str]| ConfigWarning::MonthlyOrdinalOvershoot {
-            service: "month_end".into(),
-            tokens: tokens.iter().map(ToString::to_string).collect(),
-            line: 10,
-            file: PathBuf::new(),
-        };
+    fn monthly_trigger_factory_builds_every_day_list() {
+        // Every `day` list builds the trigger, as written: a numeric `31` that skips the short
+        // months and a `fifth-<wd>` that skips the months with four (ADR-0054) as surely as
+        // `1`, `last`, `first-`…`fourth-` and `last-<wd>`, which always occur.
         let groups = ChildProcessGroups::new();
-        for (days, want) in [
-            ("31", vec![day(vec![31])]),
-            (
-                "first-mon fifth-mon last-fri",
-                vec![ordinal(&["fifth-mon"])],
-            ),
-            (
-                "1 last first-mon second-tue third-wed fourth-thu last-fri",
-                vec![],
-            ),
-            ("31 fifth-sun", vec![day(vec![31]), ordinal(&["fifth-sun"])]),
+        for days in [
+            "31",
+            "first-mon fifth-mon last-fri",
+            "1 last first-mon second-tue third-wed fourth-thu last-fri",
+            "31 fifth-sun",
         ] {
             let built = monthly_trigger_factory(
                 &settings(&[("day", days), ("at", "09:00")]),
@@ -1435,7 +1371,7 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("day {days} builds: {e:?}"));
             assert!(!built.prepares_scratch, "{days}");
-            assert_eq!(built.warnings, want, "day {days}");
+            assert!(!built.manual, "{days}");
         }
     }
 
@@ -1479,13 +1415,11 @@ mod tests {
 
     #[test]
     fn manual_trigger_factory_builds_on_empty() {
-        // A `manual` trigger takes no settings: an empty tree builds (no scratch, no
-        // warnings).
+        // A `manual` trigger takes no settings: an empty tree builds (no scratch).
         let groups = ChildProcessGroups::new();
         let built = manual_trigger_factory(&settings(&[]), &ctx("deploy"), &groups)
             .expect("empty manual settings build");
         assert!(!built.prepares_scratch);
-        assert_eq!(built.warnings, [] as [ConfigWarning; 0]);
         // The one `true`: the on-demand `t` naming signal (ADR-0050 §6a).
         assert!(built.manual);
     }
@@ -1510,16 +1444,16 @@ mod tests {
 
     #[test]
     fn webhook_trigger_factory_checks_its_id_and_listen() {
-        // A short id still builds the trigger (no scratch, not manual) and raises no warning:
-        // the checker's span warning is the one; a 32+-char id is silent too. `webhook_bind:
+        // A short id still builds the trigger (no scratch, not manual), as a 32+-char id
+        // does: its length is an `afkd lint` finding, at its span. `webhook_bind:
         // false` (the ctx default) uses the detached source, so no socket is bound. A missing
         // `id` and a malformed `host:port` fault at build, tagged with the `webhook` kind and
         // the key as the config writes it (`secret`, lowered to `id`).
         let groups = ChildProcessGroups::new();
         let strong = "0123456789abcdef0123456789abcdef";
         for (entries, want) in [
-            (&[("id", "short-id")][..], Ok(vec![])),
-            (&[("id", strong)], Ok(vec![])),
+            (&[("id", "short-id")][..], Ok(())),
+            (&[("id", strong)], Ok(())),
             (&[], Err("secret")),
             (
                 &[("id", strong), ("listen", "not-an-address")],
@@ -1530,10 +1464,9 @@ mod tests {
                 webhook_trigger_factory(&scalar_settings(entries), &ctx("deploy"), &groups),
                 want,
             ) {
-                (Ok(built), Ok(warnings)) => {
+                (Ok(built), Ok(())) => {
                     assert!(!built.prepares_scratch, "{entries:?}");
                     assert!(!built.manual, "{entries:?}");
-                    assert_eq!(built.warnings, warnings, "{entries:?}");
                 }
                 (Err(ConfigError::InvalidSetting { kind, key, .. }), Err(want)) => {
                     assert_eq!(kind, WEBHOOK_KIND, "{entries:?}");

@@ -150,7 +150,7 @@ daemon.afkd:49:13: error: unknown name "yes"
   autostart yes
             ^^^
   hint: did you mean "true"?
-✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error, 0 warnings
+✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error
 ```
 
 `doctor` adds the host half: one row per thing your config actually needs, and a

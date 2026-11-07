@@ -41,7 +41,6 @@ use crate::reloadclient::request_reload;
 use crate::top::Target;
 use crate::{
     bwrap_available, checked_sandbox_registry, resolved_agents, skill_prep_at, socket_path,
-    WarningPrinter,
 };
 
 /// The temp-dir leaf a script's scratch dirs live under, one dir per script by its stem.
@@ -72,8 +71,7 @@ pub enum ScriptEnd {
 
 /// Runs the script `config`, loaded from `path`, once with `args`, in the process's current
 /// directory. An interrupt stops it as a service stop does: the running step's groups are
-/// signalled and its `with` scopes tear down. `print_warning` prints the daemon's warnings an
-/// `afkd.reload()` brings back.
+/// signalled and its `with` scopes tear down.
 ///
 /// # Errors
 ///
@@ -83,7 +81,6 @@ pub fn run_script(
     path: &Path,
     args: Vec<String>,
     providers: &ProviderRegistry,
-    print_warning: WarningPrinter,
 ) -> Result<ScriptEnd, ConfigError> {
     let groups = if bwrap_available() {
         ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner))
@@ -92,8 +89,7 @@ pub fn run_script(
         ChildProcessGroups::new()
     };
     let agents = resolved_agents(config);
-    // Its warnings were printed with the validation.
-    let (router, _requirements, _warnings) = build_worker_router(providers, &agents, &groups)?;
+    let (router, _requirements) = build_worker_router(providers, &agents, &groups)?;
     let sandboxes = checked_sandbox_registry(config)?;
     // `.` still names it for every spawn when it cannot be read back.
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -152,10 +148,7 @@ pub fn run_script(
     watch_interrupts(&groups, token.as_str(), &stop, &interrupted);
     let base = RunContext::new(&cwd, &scratch, token)
         .with_payload(Payload::Args(args))
-        .with_report(ReportHandle::new(
-            Arc::new(ScriptReporter { print_warning }),
-            &stem,
-        ))
+        .with_report(ReportHandle::new(Arc::new(ScriptReporter), &stem))
         .with_stop(stop);
     let outcome = runner.run_once_facts(&base).outcome;
 
@@ -277,10 +270,7 @@ static STDIN: Mutex<()> = Mutex::new(());
 
 /// The observer of a script's run: there is no daemon in the process, so its daemon calls
 /// ask the local one over its control socket, through the clients the CLI's own verbs use.
-struct ScriptReporter {
-    /// Prints the daemon's warnings a reload brings back.
-    print_warning: WarningPrinter,
-}
+struct ScriptReporter;
 
 impl ScriptReporter {
     /// The local daemon's control socket.
@@ -306,11 +296,7 @@ impl Reporter for ScriptReporter {
     }
 
     fn reload_requested(&self, _: &str) -> Result<(), String> {
-        let (report, warnings) = request_reload(&mut Self::target()?)?;
-        // The daemon's warnings about its own config, as `afkd reload` prints them.
-        for warning in &warnings {
-            (self.print_warning)(warning);
-        }
+        let report = request_reload(&mut Self::target()?)?;
         if report.ok {
             Ok(())
         } else {

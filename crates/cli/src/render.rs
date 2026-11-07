@@ -3,9 +3,7 @@
 //! lines. All styling lives here; `afkd-app` stays free of terminal concerns.
 
 use afkd_app::afkd_lang::diag::{rendered_parts, Role};
-use afkd_app::afkd_lang::{
-    ConfigError, ConfigWarning, Finding, LabelKind, Severity, MAX_QUEUE_CAPACITY,
-};
+use afkd_app::afkd_lang::{ConfigError, Finding, LabelKind, Severity, MAX_QUEUE_CAPACITY};
 use afkd_app::{
     BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
     InstalledFile, LintFinding, PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome,
@@ -397,10 +395,8 @@ pub(crate) const INSTALL_USAGE: &str =
 /// The `afkd --install` usage line, for a missing file; the caller exits 2.
 pub(crate) const INSTALL_FILE_USAGE: &str = "afkd: --install needs a file: afkd --install FILE";
 
-/// Prints what `afkd --install` put in place: the config's warnings with it there on stderr,
-/// then where it went on stdout.
+/// Prints where `afkd --install` put the file, on stdout.
 pub(crate) fn file_installed(file: &str, installed: &InstalledFile) {
-    config_warnings(&installed.warnings, false);
     println!("installed {file} as {}", installed.dest.display());
 }
 
@@ -713,7 +709,6 @@ pub(crate) fn validate_report(path: &str, report: &ValidationReport, json: bool)
 /// faults cannot be worded twice. The findings go to stderr, the verdict to stdout; under
 /// `json` each row is its JSON object instead.
 pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
-    // Without errors the warnings are the same card minus the `✗` rows.
     let mut err = stderr_buffered();
     let _ = write_findings(&mut err, &card.rows, json);
     let _ = err.flush();
@@ -723,16 +718,10 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
         let verdict = afkd_app::invalid_verdict(
             &card.subject,
             card.n_errors,
-            card.n_warnings,
             card.stopped_early,
             card.k_files,
         );
-        let _ = write_invalid_verdict(
-            &mut stdout_stream(),
-            &verdict,
-            card.n_errors,
-            card.n_warnings,
-        );
+        let _ = write_invalid_verdict(&mut stdout_stream(), &verdict, card.n_errors);
         return;
     }
 
@@ -763,12 +752,8 @@ fn card_widths(lines: &[CardLine<'_>]) -> (usize, usize) {
 
 /// The findings card as plain strings, the rows [`write_findings_card`] colours.
 #[cfg(test)]
-pub(crate) fn findings_rows(
-    errors: &[Finding],
-    warnings: &[ConfigWarning],
-    root: &str,
-) -> Vec<String> {
-    let rows = afkd_app::card_rows(errors, warnings, root);
+pub(crate) fn findings_rows(errors: &[Finding], root: &str) -> Vec<String> {
+    let rows = afkd_app::card_rows(errors, root);
     let lines = afkd_app::card_lines(&rows);
     let (w1, w2) = card_widths(&lines);
     lines
@@ -792,12 +777,11 @@ fn row_tail(row: &CardRow, w1: usize, w2: usize) -> String {
     }
 }
 
-/// The one severity palette shared across `validate` and `doctor`: `✗` red, `⚠` yellow,
-/// `✓` green; any other char has no severity colour.
+/// The one severity palette shared across `validate`, `doctor` and `lint`: `✗` red, `✓`
+/// green; any other char has no severity colour.
 fn glyph_color(glyph: char) -> Option<Color> {
     match glyph {
         '✗' => Some(Color::Red),
-        '⚠' => Some(Color::Yellow),
         '✓' => Some(Color::Green),
         _ => None,
     }
@@ -843,18 +827,12 @@ fn write_styled(out: &mut dyn WriteColor, text: &str, spec: &ColorSpec) -> io::R
     out.reset()
 }
 
-/// Writes the invalid verdict: its glyph coloured, a nonzero error count in red and a
-/// nonzero warning count in yellow. A plain sink gets `line + "\n"`, and a line whose counts
-/// are not where [`afkd_app::invalid_verdict`] puts them is written as
-/// [`write_severity_line`] writes it.
-fn write_invalid_verdict(
-    out: &mut dyn WriteColor,
-    line: &str,
-    n_errors: usize,
-    n_warnings: usize,
-) -> io::Result<()> {
-    // The tail holds only counts and fixed words, so the last separator is the verdict's own
-    // even when the subject contains it.
+/// Writes the invalid verdict: its glyph coloured and its error count in red. A plain sink gets
+/// `line + "\n"`, and a line whose count is not where [`afkd_app::invalid_verdict`] puts it is
+/// written as [`write_severity_line`] writes it.
+fn write_invalid_verdict(out: &mut dyn WriteColor, line: &str, n_errors: usize) -> io::Result<()> {
+    // The tail holds only the count and fixed words, so the last separator is the verdict's
+    // own even when the subject contains it.
     const SEPARATOR: &str = ": invalid — ";
     let errors = format!("{n_errors} error{}", plural(n_errors));
     let Some(tail_at) = line
@@ -864,26 +842,9 @@ fn write_invalid_verdict(
     else {
         return write_severity_line(out, line);
     };
-    let warnings = format!("{n_warnings} warning{}", plural(n_warnings));
-    let rest = &line[tail_at + errors.len()..];
-    let middle = rest
-        .strip_suffix(&warnings)
-        .filter(|middle| middle.ends_with(", "))
-        .unwrap_or(rest);
-    let count = |out: &mut dyn WriteColor, text: &str, n: usize, color: Color| {
-        if n == 0 {
-            write!(out, "{text}")
-        } else {
-            write_styled(out, text, ColorSpec::new().set_fg(Some(color)))
-        }
-    };
     write_glyph_coloured(out, &line[..tail_at])?;
-    count(out, &errors, n_errors, Color::Red)?;
-    write!(out, "{middle}")?;
-    if middle.len() < rest.len() {
-        count(out, &warnings, n_warnings, Color::Yellow)?;
-    }
-    writeln!(out)
+    write_styled(out, &errors, ColorSpec::new().set_fg(Some(Color::Red)))?;
+    writeln!(out, "{}", &line[tail_at + errors.len()..])
 }
 
 /// Writes one diagnostic's text, each [`Role`] in its style: the location and the message
@@ -944,48 +905,6 @@ fn write_findings(out: &mut dyn WriteColor, rows: &[CardRow], json: bool) -> io:
     Ok(())
 }
 
-/// The wiring-seam warnings (an unrecognized `model`, an unbundled `skills` name) as plain
-/// lines. Only those two: `load()` returns the config-layer ones, printed after it, and does
-/// not produce these,
-/// so without this the bare run would stay silent about a skill it is about to drop.
-pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| {
-            matches!(
-                w,
-                ConfigWarning::UnknownModel { .. } | ConfigWarning::UnbundledSkill { .. }
-            )
-        })
-        .map(ToString::to_string)
-        .collect()
-}
-
-/// Every validation warning as plain lines, for `doctor`, the one surface that prints the
-/// config-layer warnings itself; under `json`, one JSON object each.
-pub(crate) fn warning_lines(warnings: &[ConfigWarning], json: bool) -> Vec<String> {
-    if json {
-        return afkd_app::card_rows(&[], warnings, "")
-            .into_iter()
-            .map(|row| row.json)
-            .collect();
-    }
-    warnings
-        .iter()
-        .map(|w| match w {
-            ConfigWarning::Lang { rendered, .. } => rendered.trim_end().to_owned(),
-            w => w.to_string(),
-        })
-        .collect()
-}
-
-/// Prints `doctor`'s [`warning_lines`] to stderr, a §18.1 one styled by [`write_diagnostic`]:
-/// `doctor` and `lint` print a loaded config's warnings this way.
-pub(crate) fn doctor_warnings(warnings: &[ConfigWarning], json: bool) {
-    let lines = warning_lines(warnings, json);
-    let _ = write_warning_lines(&mut stderr_stream(), &lines, json);
-}
-
 /// Prints `lint`'s findings to stderr, each as a §18.1 warning styled by [`write_diagnostic`]
 /// or as its JSON object under `json`, then the verdict over `files` files to stdout.
 pub(crate) fn lint_report(root: &str, findings: &[LintFinding], files: usize, json: bool) {
@@ -1004,19 +923,6 @@ pub(crate) fn lint_report(root: &str, findings: &[LintFinding], files: usize, js
     let _ = err.flush();
     let verdict = afkd_app::lint_verdict(root, findings.len(), files);
     let _ = write_severity_line(&mut stdout_stream(), &verdict);
-}
-
-/// Prints each config warning on its line to stderr, as its `Display` words it, a §18.1
-/// headline styled by [`write_diagnostic`]; under `json`, plain.
-pub(crate) fn config_warnings(warnings: &[ConfigWarning], json: bool) {
-    let lines: Vec<String> = warnings.iter().map(ToString::to_string).collect();
-    let _ = write_warning_lines(&mut stderr_stream(), &lines, json);
-}
-
-/// Prints one config warning's text on its line to stderr, styled as [`config_warnings`]
-/// styles one: the [`afkd_app::WarningPrinter`] the binary hands afkd-app.
-pub(crate) fn config_warning(text: &str) {
-    let _ = write_warning_lines(&mut stderr_stream(), &[text], false);
 }
 
 /// Writes each line and a newline, through [`write_diagnostic`] unless `json`: a JSON object,
@@ -1166,7 +1072,7 @@ pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
     let stopped_early = finding.error.is_fatal();
     let report = ValidationReport {
         errors: vec![finding],
-        warnings: Vec::new(),
+        lints: Vec::new(),
         stopped_early,
         // This fallback ran no collecting walk, so empty is the honest value.
         files: Vec::new(),
@@ -1457,7 +1363,7 @@ mod tests {
             .collect();
         let mut errors = lang_findings("媒体/a.afkd", &many);
         errors.extend(lang_findings("b.afkd", &few));
-        let rows = card_rows(&errors, &[], "b.afkd");
+        let rows = card_rows(&errors, "b.afkd");
 
         let mut buf = NoColor::new(Vec::new());
         write_findings(&mut buf, &rows, false).expect("write");
@@ -1477,11 +1383,7 @@ mod tests {
         // `validate` card and from `afkd fmt`, overflow line included, so the two surfaces
         // cannot drift on how they cap.
         let diagnostics = many_syntax_errors(afkd_app::MAX_ERRORS_PER_FILE + 7);
-        let rows = card_rows(
-            &lang_findings("媒体/a.afkd", &diagnostics),
-            &[],
-            "媒体/a.afkd",
-        );
+        let rows = card_rows(&lang_findings("媒体/a.afkd", &diagnostics), "媒体/a.afkd");
         let mut buf = NoColor::new(Vec::new());
         write_findings_card(&mut buf, &rows).expect("write");
         let card = String::from_utf8(buf.into_inner()).expect("utf-8");
@@ -1725,19 +1627,7 @@ mod tests {
         }
     }
 
-    /// A `KeySteal` warning fixture: a config-layer warning that carries a fix.
-    fn key_steal(file: &str, line: usize) -> ConfigWarning {
-        ConfigWarning::KeySteal {
-            key: "x".to_owned(),
-            loser: "service_stop".to_owned(),
-            winner: "service_run".to_owned(),
-            scope: "overview".to_owned(),
-            line,
-            file: PathBuf::from(file),
-        }
-    }
-
-    // --- the unified `validate` findings card (errors + warnings) --------------
+    // --- the `validate` findings card ------------------------------------------
 
     /// An error finding at `file:line` carrying `error`.
     fn err_finding(file: &str, error: ConfigError) -> Finding {
@@ -1748,11 +1638,10 @@ mod tests {
     }
 
     #[test]
-    fn findings_rows_measure_errors_and_warnings_together_and_sort_by_location() {
-        // AC A/C: errors (`✗`) and warnings (`⚠`) merge into ONE aligned, source-sorted
-        // block — the `→ fix` column is shared across the mixed set, and rows read in
-        // `file:line` order (line 3 before 11 before 22 before 27), not "errors then
-        // warnings". A fault with no one-line fix renders with no `→` at all.
+    fn findings_rows_share_one_arrow_column_and_sort_by_location() {
+        // The rows form ONE aligned, source-sorted block: the `→ fix` column is shared, and
+        // rows read in `file:line` order (line 3 before 11 before 22), not discovery order.
+        // A fault with no one-line fix renders with no `→` at all.
         let errors = vec![
             err_finding(
                 "afkd.conf",
@@ -1782,20 +1671,14 @@ mod tests {
                 },
             ),
         ];
-        let warnings = vec![ConfigWarning::MonthlyDayOvershoot {
-            service: "s".into(),
-            days: vec![31],
-            line: 27,
-            file: PathBuf::from("afkd.conf"),
-        }];
-        let rows = findings_rows(&errors, &warnings, "afkd.conf");
-        assert_eq!(rows.len(), 4);
+        let rows = findings_rows(&errors, "afkd.conf");
+        assert_eq!(rows.len(), 3);
         assert!(
             rows[0].contains("afkd.conf:3") && !rows[0].contains('→'),
             "no fix ⇒ no arrow: {rows:?}"
         );
         let rows = &rows[1..];
-        // Source order by line: 11 (kind), 22 (plugin), 27 (monthly overshoot).
+        // Source order by line: 11 (worker kind), 22 (trigger kind).
         assert!(
             rows[0].contains("afkd.conf:11") && rows[0].contains('✗'),
             "{rows:?}"
@@ -1804,16 +1687,9 @@ mod tests {
             rows[1].contains("afkd.conf:22") && rows[1].contains('✗'),
             "{rows:?}"
         );
-        assert!(
-            rows[2].contains("afkd.conf:27") && rows[2].contains('⚠'),
-            "{rows:?}"
-        );
-        // The `→` column is shared across the whole mixed set (errors + the warning),
-        // measured in terminal columns — the bodies carry em dashes, so a byte offset
-        // would disagree with what the terminal lays out.
+        // The `→` column is shared, measured in terminal columns.
         let arrows: Vec<usize> = rows.iter().map(|r| arrow_column(r)).collect();
         assert_eq!(arrows[0], arrows[1], "{rows:?}");
-        assert_eq!(arrows[1], arrows[2], "{rows:?}");
         // The wording flows from the config core verbatim.
         assert!(rows[0].contains("Unknown worker kind `claud`"));
         assert!(rows[0].contains("→ Did you mean `claude`?"));
@@ -1871,7 +1747,7 @@ mod tests {
                 },
             ),
         ];
-        let card = findings_rows(&errors, &[], "afkd.conf");
+        let card = findings_rows(&errors, "afkd.conf");
         assert!(
             card.iter().any(|r| r.contains(WIDE)),
             "the wide row really rendered: {card:?}"
@@ -1899,127 +1775,30 @@ mod tests {
 
     #[test]
     fn the_invalid_verdict_line() {
-        // `N errors, M warnings`, singular/plural per count; a stopped-early bail flags it and
-        // omits the warnings clause; the subject is the first error-bearing file — an
-        // include, never a falsely branded root — and `k > 1` such files append
+        // `N errors`, singular/plural per count, and no warnings clause, since `validate`
+        // counts none; a stopped-early bail flags it; the subject is the first error-bearing
+        // file — an include, never a falsely branded root — and `k > 1` such files append
         // ` across K files`.
-        for ((path, errors, warnings, stopped_early, files), want) in [
+        for ((path, errors, stopped_early, files), want) in [
             (
-                ("afkd.conf", 3, 2, false, 1),
-                "✗ afkd.conf: invalid — 3 errors, 2 warnings",
+                ("afkd.conf", 3, false, 1),
+                "✗ afkd.conf: invalid — 3 errors",
             ),
+            (("afkd.conf", 1, false, 1), "✗ afkd.conf: invalid — 1 error"),
             (
-                ("afkd.conf", 1, 1, false, 1),
-                "✗ afkd.conf: invalid — 1 error, 1 warning",
-            ),
-            (
-                ("afkd.conf", 1, 0, true, 1),
+                ("afkd.conf", 1, true, 1),
                 "✗ afkd.conf: invalid — 1 error (stopped early; fix and re-run)",
             ),
             (
-                ("child.conf", 1, 0, false, 1),
-                "✗ child.conf: invalid — 1 error, 0 warnings",
+                ("child.conf", 1, false, 1),
+                "✗ child.conf: invalid — 1 error",
             ),
             (
-                ("a.conf", 3, 0, false, 2),
-                "✗ a.conf: invalid — 3 errors across 2 files, 0 warnings",
+                ("a.conf", 3, false, 2),
+                "✗ a.conf: invalid — 3 errors across 2 files",
             ),
         ] {
-            assert_eq!(
-                invalid_verdict(path, errors, warnings, stopped_early, files),
-                want
-            );
-        }
-    }
-
-    /// One fixture per [`ConfigWarning`] variant, in declaration order, but `Lang`, which
-    /// renders as its block rather than a row — the corpus the `✓`-path drift guard folds. A
-    /// variant the card cannot render (or renders empty) makes
-    /// `every_warning_variant_renders_on_the_valid_path` red: on the `✓` path the config is
-    /// reported clean, so a swallowed nudge is silent.
-    ///
-    /// The data is the realistic shape, not `foo`/`bar`: a CJK service and skill (wide
-    /// cells the shared `→` column must measure in terminal columns), a namespaced skill
-    /// name, and one file per variant so the source sort has something to sort.
-    fn one_warning_per_variant() -> Vec<ConfigWarning> {
-        vec![
-            ConfigWarning::UnknownModel {
-                agent: "coder".to_owned(),
-                model: "opus-4-8".to_owned(),
-                line: 3,
-                suggestion: Some("claude-opus-4-8".to_owned()),
-                file: PathBuf::from("model.afkd"),
-            },
-            ConfigWarning::MonthlyDayOvershoot {
-                service: "媒体-billing".to_owned(),
-                days: vec![31],
-                line: 4,
-                file: PathBuf::from("monthly.afkd"),
-            },
-            ConfigWarning::MonthlyOrdinalOvershoot {
-                service: "billing".to_owned(),
-                tokens: vec!["fifth-mon".to_owned()],
-                line: 5,
-                file: PathBuf::from("monthly.afkd"),
-            },
-            ConfigWarning::AutoInstancesWithoutClaims {
-                service: "媒体-sweep".to_owned(),
-                kind: "interval".to_owned(),
-                line: 6,
-                file: PathBuf::from("pool.afkd"),
-            },
-            ConfigWarning::KeySteal {
-                key: "x".to_owned(),
-                loser: "service_stop".to_owned(),
-                winner: "service_run".to_owned(),
-                scope: "overview".to_owned(),
-                line: 8,
-                file: PathBuf::from("keys.afkd"),
-            },
-            ConfigWarning::UnbundledSkill {
-                agent: "編集者".to_owned(),
-                skill: "kanban/commenting".to_owned(),
-                line: 11,
-                file: PathBuf::from("skill.afkd"),
-            },
-        ]
-    }
-
-    #[test]
-    fn every_warning_variant_renders_on_the_valid_path() {
-        // The drift guard: a warning variant that renders NOWHERE on the `✓ valid` path
-        // is a silent swallow — the config is reported clean and the nudge is lost.
-        // Feeding one fixture per variant through the real writer and counting the
-        // emitted lines catches that the moment a variant stops being rendered.
-        let warnings = one_warning_per_variant();
-        let mut buf = NoColor::new(Vec::new());
-        write_findings_card(&mut buf, &card_rows(&[], &warnings, "afkd.conf")).expect("write");
-        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines.len(),
-            warnings.len(),
-            "one `⚠` line per variant — an unrendered variant is a silent swallow: {text}"
-        );
-        for line in &lines {
-            assert!(
-                line.starts_with("  ⚠ "),
-                "each notice carries the glyph: {line}"
-            );
-        }
-        // Every fixture's own wording reaches the output verbatim (the card only
-        // measures, pads and prefixes — it never re-phrases), body AND fix.
-        for warning in &warnings {
-            let body = warning.card_body();
-            assert!(
-                lines.iter().any(|l| l.contains(&body)),
-                "variant body rendered nowhere: {body}"
-            );
-            let fix = warning.card_fix();
-            assert!(
-                fix.is_empty() || lines.iter().any(|l| l.contains(&format!("→ {fix}"))),
-                "variant fix rendered nowhere: {fix}"
-            );
+            assert_eq!(invalid_verdict(path, errors, stopped_early, files), want);
         }
     }
 
@@ -2041,8 +1820,8 @@ mod tests {
     #[test]
     fn a_v2_block_renders_verbatim_and_widens_no_column() {
         // lang-v2 §18.1: a v2 fault's row is its rendered block, byte for byte, and the v1
-        // rows beside it (a wiring fault, a warning) keep exactly the aligned columns they
-        // have without it: its long location takes no part in the measurement.
+        // row beside it keeps exactly the aligned columns it has without it: its long location
+        // takes no part in the measurement.
         let v1_error = || {
             err_finding(
                 "afkd.conf",
@@ -2055,10 +1834,9 @@ mod tests {
             )
         };
         let v1_errors = vec![v1_error()];
-        let warnings = vec![key_steal("afkd.conf", 1)];
         let errors = vec![v1_error(), lang_finding()];
         let mut buf = NoColor::new(Vec::new());
-        write_findings_card(&mut buf, &card_rows(&errors, &warnings, "afkd.conf")).expect("write");
+        write_findings_card(&mut buf, &card_rows(&errors, "afkd.conf")).expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
 
         let ConfigError::Lang { rendered, .. } = &lang_finding().error else {
@@ -2069,11 +1847,11 @@ mod tests {
             "the block is verbatim: {text}"
         );
         let columned: Vec<&str> = text.lines().filter(|l| l.starts_with("  ")).collect();
-        let without = findings_rows(&v1_errors, &warnings, "afkd.conf");
+        let without = findings_rows(&v1_errors, "afkd.conf");
         assert_eq!(
             columned
                 .iter()
-                .filter(|l| l.starts_with("  ✗") || l.starts_with("  ⚠"))
+                .filter(|l| l.starts_with("  ✗"))
                 .copied()
                 .collect::<Vec<_>>(),
             without,
@@ -2097,8 +1875,7 @@ mod tests {
                 },
             ),
         ];
-        let warnings = vec![key_steal("afkd.conf", 1)];
-        let rows = card_rows(&errors, &warnings, "afkd.conf");
+        let rows = card_rows(&errors, "afkd.conf");
         let mut buf = NoColor::new(Vec::new());
         write_findings(&mut buf, &rows, true).expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
@@ -2123,8 +1900,8 @@ mod tests {
 
     #[test]
     fn findings_card_colours_only_the_glyph() {
-        // AC C: a colour-capable sink wraps `✗`/`⚠` in SGR codes but leaves the aligned
-        // tail plain; a `NoColor` sink drops the codes while keeping glyphs + alignment.
+        // A colour-capable sink wraps `✗` in SGR codes but leaves the aligned tail plain; a
+        // `NoColor` sink drops the codes while keeping glyphs + alignment.
         let errors = vec![err_finding(
             "afkd.conf",
             ConfigError::UnknownKind {
@@ -2134,47 +1911,38 @@ mod tests {
                 suggestion: None,
             },
         )];
-        let warnings = vec![key_steal("afkd.conf", 7)];
 
         let mut ansi = Ansi::new(Vec::new());
-        write_findings_card(&mut ansi, &card_rows(&errors, &warnings, "afkd.conf")).expect("write");
+        write_findings_card(&mut ansi, &card_rows(&errors, "afkd.conf")).expect("write");
         let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
         assert!(
             coloured.contains('\u{1b}'),
             "expected SGR codes: {coloured:?}"
         );
-        // Red (31) wraps `✗`; yellow (33) wraps `⚠`.
+        // Red (31) wraps `✗`.
         assert!(coloured.contains("\u{1b}[31m"), "{coloured:?}");
-        assert!(coloured.contains("\u{1b}[33m"), "{coloured:?}");
 
         let mut plain = NoColor::new(Vec::new());
-        write_findings_card(&mut plain, &card_rows(&errors, &warnings, "afkd.conf"))
-            .expect("write");
+        write_findings_card(&mut plain, &card_rows(&errors, "afkd.conf")).expect("write");
         let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
         assert!(
             !plain.contains('\u{1b}'),
             "no codes on a plain sink: {plain:?}"
         );
-        assert!(
-            plain.contains('✗') && plain.contains('⚠'),
-            "glyphs kept: {plain:?}"
-        );
+        assert!(plain.contains('✗'), "glyph kept: {plain:?}");
         // The plain sink's rows match the pure `findings_rows` bytes exactly.
-        let rows = findings_rows(&errors, &warnings, "afkd.conf").join("\n");
+        let rows = findings_rows(&errors, "afkd.conf").join("\n");
         assert_eq!(plain.trim_end(), rows);
     }
 
     #[test]
     fn severity_line_colours_each_glyph_by_severity() {
-        // AC "✗ red, ⚠ yellow, ✓ green": the one palette, on the leading glyph of a
-        // line. Proves the verdict-line and warnings-line colours (both route through
-        // this seam). A `NoColor` sink strips to exactly `line + "\n"` — the plain lock.
+        // "✗ red, ✓ green": the one palette, on the leading glyph of a line. Proves the
+        // verdict-line and readiness-row colours (both route through this seam). A `NoColor`
+        // sink strips to exactly `line + "\n"` — the plain lock.
         for (line, code) in [
             ("✗ afkd.conf: invalid — 1 error", "\u{1b}[31m"),
-            (
-                "  ⚠ afkd.conf:7  sandbox `loose` widens network to `host`",
-                "\u{1b}[33m",
-            ),
+            ("  ✗ afkd.conf:7  Unknown trigger kind `媒体`", "\u{1b}[31m"),
             ("✓ afkd.conf: valid", "\u{1b}[32m"),
         ] {
             let mut ansi = Ansi::new(Vec::new());
@@ -2215,7 +1983,7 @@ mod tests {
                 },
             ),
         ];
-        let rows = findings_rows(&errors, &[], "afkd.conf");
+        let rows = findings_rows(&errors, "afkd.conf");
         // Sorted by file:line — `afkd.conf:2` sorts before `child.conf:1` (file first).
         assert!(rows[0].contains("afkd.conf:2"), "{rows:?}");
         assert!(
@@ -2287,57 +2055,51 @@ mod tests {
     }
 
     /// The verdict lines a card ends on, each with the bytes a colour sink gets.
-    fn verdicts() -> Vec<(String, usize, usize, &'static str)> {
+    fn verdicts() -> Vec<(String, usize, &'static str)> {
         vec![
             (
-                invalid_verdict("t.afkd", 4, 1, false, 1),
+                invalid_verdict("t.afkd", 4, false, 1),
                 4,
-                1,
                 "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m4 errors\
-                 \u{1b}[0m, \u{1b}[0m\u{1b}[33m1 warning\u{1b}[0m\n",
+                 \u{1b}[0m\n",
             ),
             (
-                invalid_verdict("t.afkd", 1, 0, false, 1),
+                invalid_verdict("t.afkd", 1, false, 1),
                 1,
-                0,
                 "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m1 error\
-                 \u{1b}[0m, 0 warnings\n",
+                 \u{1b}[0m\n",
             ),
             (
-                invalid_verdict("t.afkd", 2, 3, false, 3),
+                invalid_verdict("t.afkd", 2, false, 3),
                 2,
-                3,
                 "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m2 errors\
-                 \u{1b}[0m across 3 files, \u{1b}[0m\u{1b}[33m3 warnings\u{1b}[0m\n",
+                 \u{1b}[0m across 3 files\n",
             ),
             (
-                invalid_verdict("t.afkd", 2, 5, true, 1),
+                invalid_verdict("t.afkd", 2, true, 1),
                 2,
-                5,
                 "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m2 errors\
                  \u{1b}[0m (stopped early; fix and re-run)\n",
             ),
-            // A subject holding the verdict's own words: only the tail's counts are coloured.
+            // A subject holding the verdict's own words: only the tail's count is coloured.
             (
-                invalid_verdict("媒体: invalid — 9 errors, 9 warnings", 1, 0, false, 1),
+                invalid_verdict("媒体: invalid — 9 errors", 1, false, 1),
                 1,
-                0,
-                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m 媒体: invalid — 9 errors, 9 warnings: invalid — \
-                 \u{1b}[0m\u{1b}[31m1 error\u{1b}[0m, 0 warnings\n",
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m 媒体: invalid — 9 errors: invalid — \
+                 \u{1b}[0m\u{1b}[31m1 error\u{1b}[0m\n",
             ),
         ]
     }
 
     #[test]
     fn the_verdict_counts_take_their_colour() {
-        for (line, n_errors, n_warnings, want) in verdicts() {
-            let (coloured, _) =
-                on_sinks(|out| write_invalid_verdict(out, &line, n_errors, n_warnings));
+        for (line, n_errors, want) in verdicts() {
+            let (coloured, _) = on_sinks(|out| write_invalid_verdict(out, &line, n_errors));
             assert_eq!(coloured, want, "{line}");
         }
-        // Counts the line does not hold are left to the glyph alone.
-        let line = invalid_verdict("t.afkd", 3, 1, false, 1);
-        let (coloured, _) = on_sinks(|out| write_invalid_verdict(out, &line, 4, 1));
+        // A count the line does not hold is left to the glyph alone.
+        let line = invalid_verdict("t.afkd", 3, false, 1);
+        let (coloured, _) = on_sinks(|out| write_invalid_verdict(out, &line, 4));
         let (glyph_only, _) = on_sinks(|out| write_severity_line(out, &line));
         assert_eq!(coloured, glyph_only);
         // The valid verdict has no counts, and keeps its green glyph alone.
@@ -2360,7 +2122,7 @@ mod tests {
                 .to_owned(),
             afkd_app::more_errors_line("t.afkd", 3) + "\n",
             "afkd fmt: t.afkd: permission denied\n".to_owned(),
-            "  ⚠ afkd.conf:7  sandbox `loose` widens network to `host`".to_owned(),
+            "  ✗ afkd.conf:7  Unknown trigger kind `媒体`".to_owned(),
         ]
     }
 
@@ -2371,9 +2133,8 @@ mod tests {
             let (_, plain) = on_sinks(|out| write_diagnostic(out, &block));
             assert_eq!(plain, block);
         }
-        for (line, n_errors, n_warnings, _) in verdicts() {
-            let (_, plain) =
-                on_sinks(|out| write_invalid_verdict(out, &line, n_errors, n_warnings));
+        for (line, n_errors, _) in verdicts() {
+            let (_, plain) = on_sinks(|out| write_invalid_verdict(out, &line, n_errors));
             assert_eq!(plain, format!("{line}\n"));
         }
         // The card, v1 and v2 rows together, is what it is with each block written verbatim.
@@ -2389,7 +2150,7 @@ mod tests {
                 },
             ),
         ];
-        let rows = card_rows(&errors, &[key_steal("afkd.conf", 1)], "afkd.conf");
+        let rows = card_rows(&errors, "afkd.conf");
         let (_, plain) = on_sinks(|out| write_findings_card(out, &rows));
         let lines = afkd_app::card_lines(&rows);
         let (w1, w2) = card_widths(&lines);
@@ -2412,13 +2173,9 @@ mod tests {
             .iter()
             .map(|block| on_sinks(|out| write_diagnostic(out, block)).0)
             .collect();
-        coloured.extend(
-            verdicts()
-                .into_iter()
-                .map(|(line, n_errors, n_warnings, _)| {
-                    on_sinks(|out| write_invalid_verdict(out, &line, n_errors, n_warnings)).0
-                }),
-        );
+        coloured.extend(verdicts().into_iter().map(|(line, n_errors, _)| {
+            on_sinks(|out| write_invalid_verdict(out, &line, n_errors)).0
+        }));
         for text in &coloured {
             for params in sgr_params(text) {
                 assert!(
@@ -2444,7 +2201,7 @@ mod tests {
         };
 
         // `validate`, a script that does not load, and the run's card.
-        let rows = card_rows(&[err_finding("t.afkd", lang(ERROR_BLOCK))], &[], "t.afkd");
+        let rows = card_rows(&[err_finding("t.afkd", lang(ERROR_BLOCK))], "t.afkd");
         let (card, _) = on_sinks(|out| write_findings_card(out, &rows));
         assert_eq!(card, want, "the card");
 
@@ -2453,34 +2210,16 @@ mod tests {
         let (fmt, _) = on_sinks(|out| write_fmt_fault(out, "t.afkd", &fault));
         assert_eq!(fmt, want, "afkd fmt");
 
-        // `doctor`'s warning lines, a block trimmed of its last newline.
-        let warning = ConfigWarning::Lang {
-            file: PathBuf::from("services/媒体.afkd"),
-            line: 3,
-            message: "queue \"媒体\" is paused".into(),
-            rendered: WARNING_BLOCK.to_owned(),
-            json: "{}".into(),
-        };
+        // `afkd lint`'s findings, each block trimmed of its last newline.
         let (want_warning, _) = on_sinks(|out| write_diagnostic(out, WARNING_BLOCK));
-        let lines = warning_lines(std::slice::from_ref(&warning), false);
-        let (doctor, _) = on_sinks(|out| write_warning_lines(out, &lines, false));
-        assert_eq!(doctor, want_warning, "doctor");
-
-        // A load's warnings and the daemon's after a reload, each its headline alone.
-        let headline = warning.to_string();
-        let (want_headline, _) = on_sinks(|out| write_diagnostic(out, &headline));
-        assert!(
-            want_headline.contains("\u{1b}[33mwarning:"),
-            "{want_headline:?}"
-        );
-        let lines: Vec<String> = [warning].iter().map(ToString::to_string).collect();
-        let (load, _) = on_sinks(|out| write_warning_lines(out, &lines, false));
-        let (reload, _) = on_sinks(|out| write_warning_lines(out, &[headline.as_str()], false));
-        assert_eq!(load, format!("{want_headline}\n"), "a load's warnings");
-        assert_eq!(reload, load, "the daemon's warnings");
+        let lines = [WARNING_BLOCK.trim_end()];
+        let (lint, _) = on_sinks(|out| write_warning_lines(out, &lines, false));
+        assert_eq!(lint, want_warning, "afkd lint");
+        assert!(lint.contains("\u{1b}[33mwarning:"), "{lint:?}");
 
         // Under `--log-format json` nothing is coloured.
-        let (json, _) = on_sinks(|out| write_warning_lines(out, &lines, true));
-        assert_eq!(json, format!("{headline}\n"), "json");
+        let object = r#"{"message":"paused-queue: queue \"媒体\" is paused","severity":"warning"}"#;
+        let (json, _) = on_sinks(|out| write_warning_lines(out, &[object], true));
+        assert_eq!(json, format!("{object}\n"), "json");
     }
 }

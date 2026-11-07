@@ -124,7 +124,7 @@ fn run() -> Result<Outcome> {
             service,
             target,
         } => control_mode(verb, service, target),
-        Route::Reload { target } => Ok(afkd_app::run_reload(target, render::config_warning)?),
+        Route::Reload { target } => Ok(afkd_app::run_reload(target)?),
         Route::Runs { service, target } => Ok(runs_mode(service, target)),
         Route::Queue {
             queue,
@@ -440,10 +440,7 @@ fn install_file_mode(file: Option<String>) -> Result<Outcome> {
     match afkd_app::install_file(Path::new(&file)) {
         Ok(installed) => {
             render::file_installed(&file, &installed);
-            Ok(afkd_app::install_file_live(
-                &installed,
-                render::config_warning,
-            )?)
+            Ok(afkd_app::install_file_live(&installed)?)
         }
         Err(err) => {
             if let afkd_app::InstallFileError::Invalid { entry, report } = &err {
@@ -568,9 +565,6 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
         render::validate_report(&path.display().to_string(), &report, json);
         return Ok(Outcome::Failure);
     }
-    // Every validation warning goes to stderr before `render::report` writes any stdout, so
-    // a `2>&1` capture sees the warnings above the host rows.
-    render::doctor_warnings(&report.warnings, json);
     // The collecting pass can recover from a fault the strict load raises; render that one
     // through the same card too. A local pass is never the daemon, so it cannot tell what
     // the host's daemon caps runs with; `afkd @host doctor` asks the daemon.
@@ -592,14 +586,12 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
 fn lint_mode(path: Option<String>, json: bool) -> Result<Outcome> {
     let path = resolve_config_path(path)?;
     let display = path.display().to_string();
-    let (report, _providers) = afkd_app::validate_report_installed(&path);
+    let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
         render::validate_report(&display, &report, json);
         return Ok(Outcome::Failure);
     }
-    // The load's own warnings lead, as `doctor` prints them, and do not change the exit.
-    render::doctor_warnings(&report.warnings, json);
-    match afkd_app::lint_files(&path, &report.files) {
+    match afkd_app::lint_files(&path, &report, &providers) {
         Ok(findings) => {
             render::lint_report(&display, &findings, report.files.len(), json);
             Ok(verdict(findings.is_empty()))
@@ -622,15 +614,8 @@ fn script_mode(path: &str, args: Vec<String>) -> Outcome {
         render::validate_report(&path.display().to_string(), &report, false);
         return Outcome::Failure;
     }
-    // `load_script()` below returns the config-layer warnings, printed after it.
-    for line in render::worker_warning_lines(&report.warnings) {
-        eprintln!("{line}");
-    }
     let config = match afkd_app::load_script(path, &providers) {
-        Ok((config, warnings)) => {
-            render::config_warnings(&warnings, false);
-            config
-        }
+        Ok(config) => config,
         Err(err) => {
             render::config_fault(path, err, false);
             return Outcome::Failure;
@@ -658,7 +643,7 @@ fn script_mode(path: &str, args: Vec<String>) -> Outcome {
         );
         return Outcome::Failure;
     }
-    match afkd_app::run_script(&config, path, args, &providers, render::config_warning) {
+    match afkd_app::run_script(&config, path, args, &providers) {
         Ok(afkd_app::ScriptEnd::Succeeded) => Outcome::Success,
         Ok(afkd_app::ScriptEnd::Failed { reason, kept }) => {
             render::script_failed(&reason, &kept);
@@ -712,18 +697,10 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
         render::validate_report(&path.display().to_string(), &report, json);
         return Ok(Outcome::Failure);
     }
-    // The wiring-seam warnings; `load()` below returns the config-layer ones, printed after
-    // it, so this filtered emit does not double-print.
-    for line in render::worker_warning_lines(&report.warnings) {
-        eprintln!("{line}");
-    }
     // The collecting pass is not a provable superset of the strict `load`: where it
     // recovers, `load` may still reject, and that fault goes on the same card too.
     let config = match afkd_app::load(&path, &providers) {
-        Ok((config, warnings)) => {
-            render::config_warnings(&warnings, json);
-            config
-        }
+        Ok(config) => config,
         Err(err) => {
             render::config_fault(&path, err, json);
             return Ok(Outcome::Failure);

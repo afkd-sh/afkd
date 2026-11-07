@@ -4,8 +4,8 @@
 //! The sibling of `e2e_doctor.rs` / `e2e_status.rs` — same two-home prologue, same `daemon_with`
 //! / `free_loopback_port` / `wait_for_log` barriers, no PTY: `validate` has no terminal, so the
 //! observables are the process's own stdout/stderr and its exit code. The **offline** arm is
-//! `e2e_validate.rs`. A running daemon's findings card and its own stderr each carry a short
-//! webhook secret's warning once.
+//! `e2e_validate.rs`. A short webhook secret, an `afkd lint` finding, reads valid with no warning
+//! line, on the card a running daemon serves, on the local one and in the daemon's own stderr.
 //!
 //! ## Why both arms name the daemon's own paths
 //!
@@ -227,15 +227,18 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
             "[{arm}] the exit gate is the local one, unchanged; stdout=\n{remote_out}"
         );
 
-        // Non-vacuity, per arm: neither capture is empty, and both really carry the things a
-        // wire hop is most likely to lose — an equality over two blank strings would pass
-        // whatever the daemon did.
+        // Non-vacuity, per arm: the captures really carry the things a wire hop is most likely
+        // to lose — an equality over two blank strings would pass whatever the daemon did. The
+        // paused lane `idle` is an `afkd lint` finding, which neither card prints.
         assert!(
-            local_err.contains("daemon.afkd:")
-                && local_err.contains("warning: queue \"idle\" is paused at capacity 0"),
-            "[{arm}] the warning must be on the compared findings; stderr=\n{local_err}"
+            !local_err.contains("warning") && !local_err.contains("is paused"),
+            "[{arm}] validate prints no lint finding; stderr=\n{local_err}"
         );
         if clean {
+            assert_eq!(
+                local_err, "",
+                "[{arm}] a clean config's card is its verdict alone"
+            );
             assert!(
                 local_out.contains("Checked 2 files under ") && local_out.contains(FRAGMENT),
                 "[{arm}] the closure listing must cross, wide path and all; stdout=\n{local_out}"
@@ -353,11 +356,12 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
     drain(daemon);
 }
 
-/// A running daemon reports a short webhook secret once: its findings card, which a remote
-/// `validate` reads in text and in JSON, holds the checker's one warning and no wiring row
-/// repeating it, and its own stderr, the headless log, names the secret's line once.
+/// A short webhook secret is an `afkd lint` finding, which no card prints: the card a running
+/// daemon serves and the local one both read `✓ valid` with no warning line, in text and in
+/// JSON, and the daemon's own stderr, the headless log, names neither the secret's line nor
+/// the finding.
 #[test]
-fn a_running_daemon_reports_a_short_webhook_secret_once() {
+fn a_short_webhook_secret_reads_valid_with_no_warning_served_and_local() {
     let port = free_loopback_port();
     let hook_port = std::iter::repeat_with(free_loopback_port)
         .find(|&p| p != port)
@@ -375,39 +379,25 @@ fn a_running_daemon_reports_a_short_webhook_secret_once() {
     let target = format!("@127.0.0.1:{port}");
     let message = "webhook secret is shorter than 32 characters";
 
-    let (code, stdout, stderr) = afkd(client.path(), &[&target, "validate"]);
-    assert_eq!(code, Some(0), "stdout=\n{stdout}\nstderr=\n{stderr}");
-    assert_eq!(stderr.matches("warning: ").count(), 1, "{stderr}");
-    assert!(
-        stderr.contains(&format!("daemon.afkd:9:10: warning: {message}")),
-        "{stderr}"
-    );
-    assert!(
-        !stderr.contains('⚠') && !stdout.contains('⚠'),
-        "no wiring row repeats the warning; stdout=\n{stdout}\nstderr=\n{stderr}"
-    );
-
-    let (code, stdout, stderr) = afkd(client.path(), &[&target, "validate", "--log-format=json"]);
-    assert_eq!(code, Some(0), "stdout=\n{stdout}\nstderr=\n{stderr}");
-    let warnings: Vec<serde_json::Value> = stderr
-        .lines()
-        .map(|line| {
-            serde_json::from_str(line)
-                .unwrap_or_else(|e| panic!("not one JSON object ({e}): {line}"))
-        })
-        .filter(|object: &serde_json::Value| object["severity"] == "warning")
-        .collect();
-    assert_eq!(warnings.len(), 1, "{stderr}");
-    assert_eq!(warnings[0]["message"], message, "{stderr}");
+    for args in [&["validate"][..], &["validate", "--log-format=json"]] {
+        let mut remote = vec![target.as_str()];
+        remote.extend(args);
+        let served = afkd(client.path(), &remote);
+        let local = afkd(dir.path(), args);
+        assert_eq!(served, local, "{args:?}: the served card is the local one");
+        let (code, stdout, stderr) = served;
+        assert_eq!(
+            code,
+            Some(0),
+            "{args:?}: stdout=\n{stdout}\nstderr=\n{stderr}"
+        );
+        assert!(stdout.contains(": valid"), "{args:?}: {stdout}");
+        assert_eq!(stderr, "", "{args:?}: no warning line");
+    }
 
     let headless = drain(daemon);
-    assert_eq!(headless.matches(message).count(), 1, "{headless}");
-    assert_eq!(
-        headless
-            .lines()
-            .filter(|l| l.contains("daemon.afkd:9"))
-            .count(),
-        1,
-        "the secret's line is named once; stderr=\n{headless}"
+    assert!(
+        !headless.contains(message) && !headless.contains("daemon.afkd:9"),
+        "the daemon's load names no finding; stderr=\n{headless}"
     );
 }

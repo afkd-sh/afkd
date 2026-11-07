@@ -106,8 +106,9 @@ three.
 ### `claude.agent(…)`
 
 `claude` runs the Claude Code CLI. `permission_mode` is written in snake case, and afkd
-passes claude its own spelling. `model` is free text — an unrecognized model earns a
-warning and is forwarded verbatim, so a brand-new model works before afkd learns its name.
+passes claude its own spelling. `model` is free text — an unrecognized model is an
+`afkd lint` finding and is forwarded verbatim, so a brand-new model works before afkd learns
+its name.
 
 `tools`, `allow` and `deny` carry Claude permission rules such as `"Bash(git *)"`; afkd
 forwards them verbatim and never parses the rule grammar, and a deny wins over an allow.
@@ -328,8 +329,8 @@ Bubblewrap (`bwrap`) on Linux.
   (`bwrap`'s `--dev-bind`), which is what lets a confined step open a GPU node; the same
   path under `read_only` is bound as a plain file. Every sandbox gets the backend's own
   minimal `/dev`, and no host device beyond it unless the policy names it.
-- A service with a `sandbox` whose `work_dir` is not at or under a bound path is a
-  validate warning: its commands would start somewhere that does not exist in the box.
+- A service with a `sandbox` whose `work_dir` is not at or under a bound path is an
+  `afkd lint` finding: its commands would start somewhere that does not exist in the box.
 
 **A sandbox confines processes, not just a filesystem.** Every confined step runs in its
 own **pid namespace**, so when the step ends — normally, faulting, on its deadline or on a
@@ -465,8 +466,8 @@ the `▷ Queued` badge in `afkd top`, `queued (heavy)` in the daemon log. Nothin
 nothing is cut: runs already holding the lane run to their own end, and putting the capacity
 back to 1 or more releases the waiters at once, in priority-then-arrival order. Pausing is an
 edit plus a reload, `afkd queue heavy 0` for a hold that lasts until the next reload, or
-`afkd.set_capacity("heavy", 0)` from code. `afkd validate` warns naming a paused lane, so a hold
-is never a silent one; the warning does not change the exit code. That is the move for the
+`afkd.set_capacity("heavy", 0)` from code. `afkd lint` names a lane declared paused, so a hold
+is never a silent one, and `afkd validate` passes it. That is the move for the
 hour the build host is down or the month the agent budget is spent: the work piles up
 against the lane and goes when the lane comes back, without touching a single member.
 
@@ -814,9 +815,9 @@ copy retires on its own 10-minute clock. `auto` injects `AFKD_INSTANCE` only —
 `AFKD_INSTANCE_COUNT` cannot be sound over a pool that resizes.
 
 A pool only adds **capacity** behind a claim-bearing trigger, where an extra copy claims the
-next item; on a clock, watch or webhook trigger each copy runs its own schedule, which is a
-validate warning, as is `auto` on a lane of capacity 1 (the lane serializes the copies). A copy
-waiting at a lane's door is never counted as capacity, so on a lane of capacity `N` a pool
+next item; on a clock, watch or webhook trigger each copy runs its own schedule, which is an
+`afkd lint` finding, as is `auto` on a lane of capacity 1 (the lane serializes the copies). A
+copy waiting at a lane's door is never counted as capacity, so on a lane of capacity `N` a pool
 settles at `N` running copies plus one waiting, and on a paused lane it grows nothing at all.
 A copy waiting there before it has claimed anything — every tracker trigger takes its lane
 before it checks for work — is a spare like an idle one: waiting does not restart its
@@ -1062,10 +1063,10 @@ Saturday. `weekday` belongs to `monthly`'s `day` only; `daily` and `hourly` want
 `last_weekday` are both the 30th while `last_fri` is the 26th.
 
 A numeric day above 28 runs only in the months that have it — no clamp, no shift — and
-warns at load, as does a `fifth_<weekday>` over a named day; use `last` for "the last day of
-every month". The first to fourth of a weekday always occur, `last_<weekday>` always
+`afkd lint` reports it, as it does a `fifth_<weekday>` over a named day; use `last` for "the
+last day of every month". The first to fourth of a weekday always occur, `last_<weekday>` always
 exists, and every class ordinal up to `fifth_weekday` occurs in every month (the shortest
-month holds exactly 20 business days), so none of those ever warns.
+month holds exactly 20 business days), so `afkd lint` reports none of those.
 
 <!-- validate: decl -->
 ```conf
@@ -1143,8 +1144,8 @@ outside, on demand.
 **The secret is the authentication.** A request to `POST /hook/<secret>` (a `GET` works too)
 whose secret matches runs the service; the secret is compared in constant time, and anything
 else is a uniform `404` with no side effect. So it must be a long, unguessable random string —
-a **capability URL**: a secret shorter than 32 characters loads but warns. Choose something
-like `openssl rand -hex 32`, and keep it out of the config text with `env.get(…)`.
+a **capability URL**: a secret shorter than 32 characters loads, and `afkd lint` reports it.
+Choose something like `openssl rand -hex 32`, and keep it out of the config text with `env.get(…)`.
 
 **Exposure and TLS.** The default bind is loopback, and `listen` binds the address you name
 as written, so securing exposure is the operator's job. afkd speaks plain HTTP: put a reverse
@@ -1462,8 +1463,9 @@ The two keys are the ones the repo's example companion declares, in
   start and on every reload. An unknown key gets the same did-you-mean a service's typo gets.
 - No file means the manifest's defaults; a missing required key — in the file, or with no
   file at all — is an error.
-- A file for a plugin that is not installed, or one with no config schema, is a validate
-  warning and is ignored. A reload picks up an install, an uninstall or a changed file.
+- A file for a plugin that is not installed, or one with no config schema, is an
+  `afkd lint` finding and is ignored. A reload picks up an install, an uninstall or a changed
+  file.
 
 A **provider** may declare a config schema too. Its file is checked the same way, and its
 settings reach each child afkd starts for one of its actions
@@ -1549,12 +1551,11 @@ resolved it is staged under the flattened segment `telegram-commenting`, which i
 the config spelling never changes.)
 
 **A name that resolves nowhere is dropped silently at run time**, and the agent runs without
-it. Both checking commands catch it first, and disagree deliberately: `afkd validate`
-**warns** — it never touches the filesystem, so it can prove a name is bundled or provided by
-an installed plugin but never that it is absent — while `afkd doctor` **fails** it (exit 3),
-since checking the config against *this* host is its job, naming each place it looked. So a
-skill you keep in `~/.config/afkd/skills` is warned about by `validate` and passed by
-`doctor`: that pair is intended.
+it. Two commands catch it first, and disagree deliberately: `afkd lint` **reports** it — it
+never touches the filesystem, so it can prove a name is bundled or provided by an installed
+plugin but never that it is absent — while `afkd doctor` **fails** it (exit 3), since checking
+the config against *this* host is its job, naming each place it looked. So a skill you keep in
+`~/.config/afkd/skills` is reported by `lint` and passed by `doctor`: that pair is intended.
 
 ---
 
@@ -1657,15 +1658,15 @@ Each action takes a `List[str]` of **alternative** chords, and any one of them r
 Two actions bound to one key in one context is an error. The grain is the dispatch context,
 so an `output` frame key collides with both `tree` and `log`, while `tree` and `log` never
 collide with each other — which is why the stock chords can bind `k` under both. Taking a
-chord the stock keymap gave another action is legal and merely warns: that is the ordinary
-shape of a rebind.
+chord the stock keymap gave another action is legal, and `afkd lint` reports it as
+`key-steal`: that is the ordinary shape of a rebind.
 
 <!-- validate: top -->
 ```conf
 keys {
   global { quit "ctrl-q" }
   overview {
-    filter        "s"      // take `s` from service_start: a warned steal
+    filter        "s"      // take `s` from service_start: a key-steal
     service_start "ctrl-s"
     service_run   "F", "t" // two alternatives; either runs the service
     show_info     [ ]      // unbound: `i` now opens nothing
@@ -1711,8 +1712,8 @@ daemon {
   reloading drifts every service: a stopped one writes its next run under the new root, and a
   running one is marked stale and adopts it when you restart it.
 - `listen` without `password` is an error. The one way out is `password nil`, the literal
-  `nil` written as the value, which binds deliberately unauthenticated and warns on every
-  load — anyone who can reach the address can attach, and afkd speaks plaintext either way.
+  `nil` written as the value, which binds deliberately unauthenticated, and `afkd lint`
+  reports it — anyone who can reach the address can attach, and afkd speaks plaintext either way.
   Nothing computed opens the endpoint: a password that is `nil` at load (an unset variable,
   a constant) is an error naming the variable, and so is a `nil` written into the value, as
   in `env.get("AFKD_PASSWORD") ?? nil`, whatever the environment holds.
@@ -1795,7 +1796,7 @@ agent runtime, a skill's tools) must resolve on `PATH` and run, and every sandbo
 enforceable by the platform backend. Neither checks that a `work_dir` exists or that a
 prompt file is there — that surfaces at run time.
 
-Each diagnostic is `file:line:col: error|warning: message`, the source line, a caret span,
+Each diagnostic is `file:line:col: error: message`, the source line, a caret span,
 then optional `hint:` and `note:` lines. All of them are reported in one pass, errors in one
 package never hide errors in another, and `--log-format json` emits one object per
 diagnostic with the same fields. They print sorted by file, then position; past 200 errors in
@@ -1825,13 +1826,16 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
 | daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a `nil`, `none` or empty password in `top.afkd` (`afkd top`'s check, not `afkd validate`'s), a missing required plugin config key, an uninstalled or unimported plugin |
 
-Warnings never change the exit code: a paused lane, a short webhook `secret`,
-`instances auto` behind a trigger that claims nothing or on a lane of capacity 1, a `monthly` day
-above 28 or a `fifth_<weekday>`, an unresolved skill, `password nil`, a sandboxed service whose
-`work_dir` is not bound, a config file for a plugin that is not
-installed or takes no config, an `sh` command a std function covers, code after
-`return`, `break` or `fail(…)` that never runs, a call whose value is never used, and
-an `as` that renames nothing.
+`afkd validate` reports errors only. What loads and runs but may be a mistake is an
+`afkd lint` finding, `file:line:col: warning: <rule>: message`, and the
+[rule list](cli.md#afkd-lint-path--hold-a-config-to-its-lint-rules) names each: a paused lane,
+a short webhook `secret`, `instances auto` behind a trigger that claims nothing or on a lane of
+capacity 1, a `monthly` day above 28 or a `fifth_<weekday>`, an unresolved skill, an unknown
+claude model, `password nil`, a sandboxed service whose `work_dir` is not bound, a sandbox that
+lists the scratch dir, a config file for a plugin that is not installed or takes no config, an
+`sh` command a std function covers, code after `return`, `break` or `fail(…)` that never runs,
+a call whose value is never used, an `as` that renames nothing, a service a script skips, and a
+`top.afkd` key-steal.
 
 ---
 

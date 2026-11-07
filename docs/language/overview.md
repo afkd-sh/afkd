@@ -1138,7 +1138,7 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 No call fails the run by itself. A call that can fail returns a process result, a `Result[T, E]` or an error: `sh` and `git.fetch` return a process result; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls return a `Result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions their error, `nil` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a process result's `.error` is not `nil` and its `.message` says why, a `Result[T, E]` is an `.err`, read with `match` or given a fallback with `??`, and an error is not `nil`. To stop the run on one, check it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
-A call whose value is never used, standing alone as a statement, is a load warning whose hint writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
+A call whose value is never used, standing alone as a statement, is a warning, which `afkd lint` reports with a hint that writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
 ```afkd
 import "afkd"
@@ -1586,7 +1586,7 @@ A sandbox confines what commands and agents can reach. `with` runs a block insid
 
 ### Sandboxes
 
-`name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. The service setting `sandbox name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or validate warns.
+`name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. The service setting `sandbox name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or `afkd lint` reports it.
 
 ```afkd
 import "afkd"
@@ -2046,7 +2046,7 @@ Full rules: [`hourly`](../lang-v2.md#133-hourly).
 
 ### `monthly`
 
-`day` lists day tokens: an int from 1 to 31, `last` for the month's last day, or an ordinal and a weekday such as `first_mon`, `last_fri` or `last_weekday`, the last business day. `at` and `timezone` work as in `daily`. A numeric day above 28 runs only in the months that have it, and validate warns.
+`day` lists day tokens: an int from 1 to 31, `last` for the month's last day, or an ordinal and a weekday such as `first_mon`, `last_fri` or `last_weekday`, the last business day. `at` and `timezone` work as in `daily`. A numeric day above 28 runs only in the months that have it, and `afkd lint` reports it.
 
 ```afkd
 import "afkd"
@@ -2101,7 +2101,7 @@ Full rules: [`fswatch`](../lang-v2.md#135-fswatch).
 
 ### `webhook`
 
-A request to `/hook/<secret>` on the `listen` address, `127.0.0.1:8787` by default, runs the service. The secret is the authentication, so make it long and random; a short one warns. Services sharing a `listen` share one server, routed by secret. `request.path` shows the secret as `***`, and `request.body` is untrusted text of at most 64 KiB.
+A request to `/hook/<secret>` on the `listen` address, `127.0.0.1:8787` by default, runs the service. The secret is the authentication, so make it long and random; `afkd lint` reports a short one. Services sharing a `listen` share one server, routed by secret. `request.path` shows the secret as `***`, and `request.body` is untrusted text of at most 64 KiB.
 
 ```afkd
 import "afkd"

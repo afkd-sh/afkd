@@ -10,7 +10,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use afkd_lang::{instance_family, ConfigError, ConfigWarning, Finding};
+use afkd_lang::{instance_family, ConfigError, Finding};
 
 use crate::control::{family_reports, ControlVerb};
 use crate::factories::ProviderRegistry;
@@ -19,7 +19,6 @@ use crate::top::Target;
 use crate::{
     configload, default_config_path, running_instance_pid, service_names, socket_path,
     splice_manifest_faults, validate_report, DefaultConfigPathError, Outcome, ValidationReport,
-    WarningPrinter,
 };
 
 /// The extension every config file ends in (lang-v2 §2.1).
@@ -33,8 +32,6 @@ const RESERVED: [&str; 2] = ["daemon.afkd", "top.afkd"];
 pub struct InstalledFile {
     /// Where it now lives, in the config folder.
     pub dest: PathBuf,
-    /// The config's warnings with the file in place.
-    pub warnings: Vec<ConfigWarning>,
     /// Its services that start with the daemon, by declared name: a reload arms them.
     pub arm: Vec<String>,
     /// Its `autostart false` services, by declared name, which stay stopped.
@@ -89,8 +86,8 @@ pub enum InstallFileError {
     Invalid {
         /// The config's entry file, which the report is rendered under.
         entry: PathBuf,
-        /// What `afkd validate` reports for it.
-        report: ValidationReport,
+        /// What `afkd validate` reports for it, boxed so the error is not sized to it.
+        report: Box<ValidationReport>,
     },
     /// The config validated and still did not load.
     #[error("{source}; it was not copied")]
@@ -176,11 +173,11 @@ fn install_file_into(
     if !report.errors.is_empty() {
         return refused(InstallFileError::Invalid {
             entry: entry.to_path_buf(),
-            report,
+            report: Box::new(report),
         });
     }
     let config = match configload::strict(entry, providers) {
-        Ok((config, _)) => config,
+        Ok(config) => config,
         Err(source) => return refused(InstallFileError::Load { source }),
     };
     // The file's services are package main's, so they lower ungrouped under their own
@@ -201,45 +198,32 @@ fn install_file_into(
             parked.push(name);
         }
     }
-    Ok(InstalledFile {
-        dest,
-        warnings: report.warnings,
-        arm,
-        parked,
-    })
+    Ok(InstalledFile { dest, arm, parked })
 }
 
 /// Hands an installed file to the daemon, when one runs: reloads it, then arms each of the
 /// file's services that starts with the daemon, since a reload parks the services it adds.
-/// Prints as `afkd reload` and `afkd start` do, the daemon's warnings through
-/// `print_warning`. A refused reload or start keeps the file and fails.
+/// Prints as `afkd reload` and `afkd start` do. A refused reload or start keeps the file and
+/// fails.
 ///
 /// # Errors
 ///
 /// Returns [`DefaultConfigPathError`] when a daemon runs and the state directory that holds its
 /// socket cannot be named. A refused reload or start is a failed outcome, not an `Err`.
-pub fn install_file_live(
-    installed: &InstalledFile,
-    print_warning: WarningPrinter,
-) -> Result<Outcome, DefaultConfigPathError> {
+pub fn install_file_live(installed: &InstalledFile) -> Result<Outcome, DefaultConfigPathError> {
     if running_instance_pid().is_none() {
         println!("no afkd daemon is running: the services start with it");
         return Ok(Outcome::Success);
     }
     let dest = installed.dest.display();
     let mut target = Target::Uds(socket_path()?);
-    let (report, warnings) = match request_reload(&mut target) {
-        Ok(answer) => answer,
+    let report = match request_reload(&mut target) {
+        Ok(report) => report,
         Err(message) => {
             eprintln!("afkd --install: {message}; {dest} is installed");
             return Ok(Outcome::Failure);
         }
     };
-    // The validation that installed the file printed the config's own warnings already.
-    let printed: Vec<String> = installed.warnings.iter().map(ToString::to_string).collect();
-    for warning in warnings.iter().filter(|w| !printed.contains(w)) {
-        print_warning(warning);
-    }
     if !report.ok {
         eprintln!("{}", report.line);
         eprintln!("afkd --install: {dest} is installed, but the daemon did not take it");
@@ -317,7 +301,6 @@ mod tests {
         // A pool is armed by its base name, once.
         assert_eq!(installed.arm, ["update", "pool"]);
         assert_eq!(installed.parked, ["later"]);
-        assert!(installed.warnings.is_empty(), "{:?}", installed.warnings);
     }
 
     #[test]
@@ -356,7 +339,6 @@ mod tests {
         let installed = install(&file, &entry).expect("it installs");
         assert_eq!(fs::read(&installed.dest).unwrap(), UPDATE.as_bytes());
         assert_eq!(installed.arm, ["update", "pool"]);
-        assert!(installed.warnings.is_empty(), "{:?}", installed.warnings);
         assert_eq!(
             listing(config.path()),
             ["daemon.afkd", "first.afkd", "update.afkd"]

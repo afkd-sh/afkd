@@ -78,7 +78,7 @@ daemon.afkd:5:3: error: unknown setting "workdir" for service(manual)
   workdir "/tmp"
   ^^^^^^^
   hint: did you mean "work_dir"?
-✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error, 0 warnings
+✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error
 ```
 
 Each fault names the file, line and column, marks the code at fault, and usually carries a `hint:` that writes the fix. Every fault in the file is reported in one pass, and the command exits `1`, so a script or a commit hook can run it. The daemon refuses a config with an error in the same way, so a mistake never reaches a run.
@@ -1385,7 +1385,7 @@ verify :: service(manual) {
 }
 ```
 
-- `work_dir` belongs at or under a path the sandbox binds, or its commands would start in a directory they cannot see. The load warns when it is not.
+- `work_dir` belongs at or under a path the sandbox binds, or its commands would start in a directory they cannot see. `afkd lint` reports it when it is not.
 - Wrapping every slot of a service in the same `with sandbox(…)` is a load error: the setting says it once.
 
 Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [service settings](reference.md#102-service-settings).
@@ -2009,14 +2009,14 @@ _ = $ cargo clean --doc
 - A proc that returns an `afkd.Process_Result` or a result is a call like any other: the failure is the caller's to read.
 
 
-A call left on a line of its own drops its result too, but that is usually a mistake, so the load warns. The config is still valid:
+A call left on a line of its own drops its result too, but that is usually a mistake. The config is still valid, so `afkd validate` passes it, and `afkd lint` reports it:
 
 ```text
-daemon.afkd:8:5: warning: the afkd.Process_Result that sh returns is never used
+daemon.afkd:8:5: warning: unused-value: the afkd.Process_Result that sh returns is never used
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
-✓ /home/you/.config/afkd/daemon.afkd: valid
+✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 17 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -2306,7 +2306,7 @@ build/services.afkd:44:19: error: package shared has no name "hevy"
   queue    shared.hevy
                   ^^^^
   hint: did you mean "heavy" (shared/queues.afkd:2)?
-✗ /home/you/.config/afkd/build/services.afkd: invalid — 1 error, 0 warnings
+✗ /home/you/.config/afkd/build/services.afkd: invalid — 1 error
 ```
 
 - Package paths are written from the config's directory: `build/services.afkd` writes `import "shared"`, never a path relative to itself.
@@ -2833,7 +2833,7 @@ daemon.afkd:10:1: error: proc "fetchCard" is not lower_snake
 fetchCard :: proc(target: deployTarget) -> str {
 ^^^^^^^^^
   hint: rename it to "fetch_card"
-✗ /home/you/.config/afkd/daemon.afkd: invalid — 3 errors, 0 warnings
+✗ /home/you/.config/afkd/daemon.afkd: invalid — 3 errors
 ```
 
 The same declarations in case:
@@ -3222,7 +3222,7 @@ main :: proc(args: List[str]) {
 - `main` takes nothing, `main :: proc()`, or its arguments, `main :: proc(args: List[str])`. It never takes the run.
 - `args` is every word after the file's path, as typed, flags included. A script whose `main` takes nothing refuses any: `afkd hello.afkd x` exits 1 before its first line, with `afkd: hello.afkd takes no arguments, given 1`.
 - `$AFKD_SCRATCH_DIR` is a fresh directory for this run, as in a service, which every command and agent sees. It is removed when `main` returns, and kept when the script fails.
-- The file may declare services too. Run by hand, it still runs as a script: each service is skipped, with a warning naming it. Loaded by the daemon, by `afkd validate` or by `afkd reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.
+- The file may declare services too. Run by hand, it still runs as a script: each service is skipped, which `afkd lint` reports. Loaded by the daemon, by `afkd validate` or by `afkd reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.
 
 ### 14.2 Running it
 
@@ -3251,7 +3251,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 - A script is loaded alone. Other `.afkd` files beside it are never read, so scripts kept in one folder never collide.
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
-- It declares constants, structs, enums, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, with a warning naming it, so a service's own errors are still reported.
+- It declares constants, structs, enums, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
 - `afkd.reload()` asks your running daemon to reload its config, and returns an error when none is running.
 - `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
 - `afkd.stop("lunchbox.develop")`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
@@ -3349,7 +3349,7 @@ main :: proc(args: List[str]) {
 }
 ```
 
-- `afkd update.afkd` runs `main`, which pulls at once. It first warns that `update` is skipped, since a script runs no service itself.
+- `afkd update.afkd` runs `main`, which pulls at once. It skips `update`, since a script runs no service itself.
 - `pull` is an ordinary proc that both share. By hand, `main` cannot name `update`, since the script skips it.
 
 `afkd --install update.afkd` hands the file to the daemon:

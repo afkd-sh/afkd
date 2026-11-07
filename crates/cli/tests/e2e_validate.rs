@@ -1,20 +1,18 @@
 //! End-to-end `afkd validate` tests: every shipped example passes the real binary, the
 //! package-tree listing names every file checked, `validate` stays static (no `top.afkd`
-//! read, no run artifacts), a §18.1 warning prints exactly once on a valid config, and
-//! `none` is no setting's word while `password nil` stays valid, and `daily` and `hourly`
-//! take `day`, with `days` an unknown setting, and a service kind imported from `core` is
-//! one error whose hint is its `service` import. A webhook `secret` shorter than 32 characters
-//! warns once, in text and in JSON, and a 32-character one not at all; an empty one is one
-//! error, the checker's, with no warning beside it. An unknown model on an agent of a package
-//! file warns at that file's line. A trigger's bad time, minute, window or address is one error
-//! naming the kind, the key and the setting's line. A positional argument past an agent
-//! call's prompt is hinted by the setting of its type, and one no setting takes by a list of
-//! the settings; an empty list or map by the setting that takes a collection of its kind, or
-//! by a list of the settings when none does. A proc a constant calls runs at load on the
-//! validating host, one that reaches `sh` is one error naming it and where, and a constant
-//! that reaches itself through procs is one cycle error naming them. A proc a setting calls
-//! runs there too, `doctor` reporting its failure as `validate` does, and a `work_dir` it
-//! gives is judged against the sandbox's binds.
+//! read, no run artifacts), and `none` is no setting's word while `password nil` stays valid,
+//! and `daily` and `hourly` take `day`, with `days` an unknown setting, and a service kind
+//! imported from `core` is one error whose hint is its `service` import. An empty webhook
+//! `secret` is one error, the checker's, with no warning beside it. An `effort` or a
+//! `permission_mode` the claude CLI refuses is still an error. A trigger's bad time, minute,
+//! window or address is one error naming the kind, the key and the setting's line. A positional
+//! argument past an agent call's prompt is hinted by the setting of its type, and one no setting
+//! takes by a list of the settings; an empty list or map by the setting that takes a collection
+//! of its kind, or by a list of the settings when none does. A proc a constant calls runs at
+//! load on the validating host, one that reaches `sh` is one error naming it and where, and a
+//! constant that reaches itself through procs is one cycle error naming them. A proc a
+//! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
+//! `work_dir` it gives is judged against the sandbox's binds by `afkd lint` alone.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -54,17 +52,6 @@ fn validate_json(dir: &Path) -> (String, String, Option<i32>) {
         String::from_utf8_lossy(&out.stderr).into_owned(),
         out.status.code(),
     )
-}
-
-/// The run warned exactly once: one §18.1 `warning:` headline, and no wiring pass's
-/// aligned `⚠` row repeating it in either stream.
-#[track_caller]
-fn assert_warns_once(stdout: &str, stderr: &str) {
-    assert_eq!(stderr.matches("warning: ").count(), 1, "{stderr}");
-    assert!(
-        !stderr.contains('⚠') && !stdout.contains('⚠'),
-        "{stdout}{stderr}"
-    );
 }
 
 /// Every file under `dir`, recursively, appended to `into` — except the `plugins/`
@@ -371,152 +358,6 @@ fn days_is_unknown_and_day_validates() {
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 
-/// A `service(monthly)` named `name` on the `day` list `days`, at nine.
-fn monthly(name: &str, days: &str) -> String {
-    main(&service(
-        name,
-        "monthly",
-        &format!("  day [ {days} ]\n  at  [ \"09:00\" ]\n"),
-        "    $ true\n",
-    ))
-}
-
-#[test]
-fn monthly_day_31_is_a_warning_and_stays_valid() {
-    // ADR-0048: a `day 31` overshoot is a NUDGE, not a fault — a warning naming the
-    // overshoot and the skipped months, but the config is still valid (exit 0,
-    // `✓ … valid`). This exercises the no-error render path end-to-end.
-    let dir = dir_with_config(&monthly("month_end", "31"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(
-        code,
-        Some(0),
-        "an overshoot warning never changes the exit code"
-    );
-    assert!(
-        stderr.contains(
-            "daemon.afkd:4:9: warning: day 31 never runs in a month shorter than 31 days"
-        ),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("hint: use last or a last_<weekday> token for the end of every month"),
-        "{stderr}"
-    );
-    assert_warns_once(&stdout, &stderr);
-    assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn instances_auto_without_claims_is_a_warning_and_stays_valid() {
-    // ADR-0047's `auto` amendment, through the real binary: an elastic pool behind a
-    // trigger that claims no work is a NUDGE, not a fault — a warning naming the kind,
-    // exit 0, and `✓ … valid`. The pool still loads and runs; the copies just double the
-    // schedule instead of adding capacity.
-    let dir = dir_with_config(&main(&service(
-        "bosse",
-        "interval",
-        "  every     1m\n  instances auto\n",
-        "    $ true\n",
-    )));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "a pool warning never changes the exit code");
-    assert!(
-        stderr.contains(
-            "daemon.afkd:5:13: warning: instances auto behind service(interval) adds runs, \
-             not capacity"
-        ),
-        "{stderr}"
-    );
-    assert_warns_once(&stdout, &stderr);
-    assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
-    // ADR-0054, the load half: a `fifth_mon` overshoot is a NUDGE, not a fault — a
-    // warning naming the token and the month-independent skip, and the config is still
-    // valid (exit 0, `✓ … valid`). The sibling of the `day 31` case above.
-    let dir = dir_with_config(&monthly("sweep", "fifth_mon"));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(
-        code,
-        Some(0),
-        "an overshoot warning never changes the exit code"
-    );
-    assert!(
-        stderr.contains(
-            "daemon.afkd:4:9: warning: fifth_mon never runs in a month with only four Mondays"
-        ),
-        "{stderr}"
-    );
-    assert_warns_once(&stdout, &stderr);
-    assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn a_short_webhook_secret_warns_once_in_text_and_json() {
-    // lang-v2 §11.7: a webhook `secret` under 32 characters is one warning at its span, in
-    // text and in JSON, and no wiring row repeats it; 32 characters is silent. The length is
-    // counted in characters, so the boundary rows are wide: 31 and 32 characters in 36 and 37
-    // bytes, which a byte count would get wrong both ways.
-    for (secret, chars, warns) in [
-        ("short-id", 8, true),
-        ("0123456789abcdef0123456789ab部署ö", 31, true),
-        ("0123456789abcdef0123456789abc部署ö", 32, false),
-        (
-            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-            64,
-            false,
-        ),
-    ] {
-        assert_eq!(secret.chars().count(), chars, "{secret}");
-        let dir = dir_with_config(&main(&service(
-            "deploy",
-            "webhook",
-            &format!("  secret \"{secret}\"\n"),
-            "    $ echo \"デプロイ — deploy ✓\"\n",
-        )));
-
-        let (stdout, stderr, code) = validate(dir.path());
-        assert_eq!(code, Some(0), "{secret}: {stdout}{stderr}");
-        assert!(stdout.contains(": valid"), "{secret}: {stdout}");
-        if warns {
-            assert_warns_once(&stdout, &stderr);
-            assert!(
-                stderr.contains(
-                    "daemon.afkd:4:10: warning: webhook secret is shorter than 32 characters"
-                ),
-                "{secret}: {stderr}"
-            );
-        } else {
-            assert!(
-                !stderr.contains("warning: ") && !stderr.contains('⚠') && !stdout.contains('⚠'),
-                "{secret}: {stdout}{stderr}"
-            );
-        }
-
-        let (stdout, stderr, code) = validate_json(dir.path());
-        assert_eq!(code, Some(0), "{secret}: {stdout}{stderr}");
-        let warnings: Vec<serde_json::Value> = stderr
-            .lines()
-            .map(|line| {
-                serde_json::from_str(line)
-                    .unwrap_or_else(|e| panic!("{secret}: not one JSON object ({e}): {line}"))
-            })
-            .filter(|object: &serde_json::Value| object["severity"] == "warning")
-            .collect();
-        assert_eq!(warnings.len(), usize::from(warns), "{secret}: {stderr}");
-        if let Some(warning) = warnings.first() {
-            assert_eq!(warning["line"], 4, "{secret}: {warning}");
-            assert_eq!(
-                warning["message"], "webhook secret is shorter than 32 characters",
-                "{secret}: {warning}"
-            );
-        }
-    }
-}
-
 #[test]
 fn an_empty_webhook_secret_is_one_error_in_text_and_json() {
     // Reference §11.7: an empty `secret` is the checker's error at its span, so `afkd validate`
@@ -731,7 +572,7 @@ fn a_package_tree_names_every_file_it_checked() {
 fn validate_is_static_and_creates_no_run_artifacts() {
     // ADR-0050 §4 (as amended) / ADR-0068: the per-run file-log tee AND the JSONL trace
     // sink both ride the run path only. The `validate` build constructs each service's
-    // trigger to read its warnings and drops it without ever running, so it stays
+    // trigger to read its faults and drops it without ever running, so it stays
     // `run_log: None` / `trace_sink: None` — and, more broadly, static: a successful
     // `validate` over a real service must leave no `<state dir>/runs` behind (so neither
     // `run.log` nor `trace.jsonl`).
@@ -751,56 +592,40 @@ fn validate_is_static_and_creates_no_run_artifacts() {
 }
 
 #[test]
-fn a_package_agents_unknown_model_warns_at_its_own_file() {
-    // The tour with `agents.coder`'s model changed to one afkd does not know: the row names
-    // `agents/agents.afkd`, the file the `model` line is in, not the entry `daemon.afkd`,
-    // whose line of the same number is something else. The files are copied by read and
-    // write, so the copies are fresh, and the line is found, so a tour edit moves it along.
-    let dir = dir_with_config("");
-    let tour = Path::new(EXAMPLES).join("tour");
-    let read = |rel: &str| {
-        std::fs::read_to_string(tour.join(rel)).unwrap_or_else(|e| panic!("read tour/{rel}: {e}"))
-    };
-    let agents = read("agents/agents.afkd");
-    let coder = agents
-        .lines()
-        .position(|l| l.starts_with("coder :: claude.agent("))
-        .expect("the tour declares `coder`");
-    let offset = agents
-        .lines()
-        .skip(coder)
-        .position(|l| l.trim_start().starts_with("~model="))
-        .expect("`coder` sets a model");
-    let line = coder + offset + 1;
-    let mut lines: Vec<String> = agents.lines().map(str::to_owned).collect();
-    lines[line - 1] = lines[line - 1].replace("\"sonnet\"", "\"claude-sonnet-5-5\"");
-    let edited = lines.join("\n") + "\n";
-    assert_ne!(edited, agents, "the `coder` model line is rewritten");
-    std::fs::write(dir.path().join("daemon.afkd"), read("daemon.afkd")).expect("write the entry");
-    std::fs::create_dir_all(dir.path().join("agents")).expect("mk the agents package");
-    std::fs::write(dir.path().join("agents/agents.afkd"), edited).expect("write the package");
-
-    let out = run_subcommand_args(dir.path(), &["validate", "daemon.afkd"]);
-    let printed = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "a warning is not a fault:\n{printed}"
-    );
-    assert!(
-        printed.contains(&format!(
-            "⚠ agents/agents.afkd:{line}  Unrecognized model `claude-sonnet-5-5`"
-        )),
-        "the row names the package file:\n{printed}"
-    );
-    assert!(
-        !printed.contains(&format!("daemon.afkd:{line}  Unrecognized")),
-        "the row is not stamped with the entry file:\n{printed}"
-    );
+fn a_bad_effort_or_permission_mode_still_fails() {
+    // What keeps a config from running stays an error while warnings leave `validate`: an
+    // `effort` or a `permission_mode` the claude CLI refuses fails at its value.
+    for (setting, refusal) in [
+        (
+            "~effort=.ludicrous",
+            "claude.Effort has no member \"ludicrous\"",
+        ),
+        ("~permission_mode=.yolo", "has no member \"yolo\""),
+    ] {
+        let dir = dir_with_config(&main(&format!(
+            "critic :: claude.agent(~model=\"sonnet\", {setting})\n\n{}",
+            service(
+                "review",
+                "manual",
+                "",
+                "    _ = critic(\"レビュー — review ✓\")\n"
+            )
+        )));
+        let (stdout, stderr, code) = validate(dir.path());
+        assert_eq!(code, Some(1), "{setting}:\n{stdout}{stderr}");
+        assert!(
+            stderr.contains("daemon.afkd:3:") && stderr.contains(refusal),
+            "{setting}:\n{stderr}"
+        );
+        assert_eq!(
+            stdout,
+            format!(
+                "✗ {}: invalid — 1 error\n",
+                daemon_afkd(dir.path()).display()
+            ),
+            "{setting}"
+        );
+    }
 }
 
 #[test]
@@ -962,7 +787,8 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
     // loads the config. Its `fail` carries `os.hostname()`, the validating host's own name,
     // into one error, and `doctor`, whose front half is `validate`'s, reports it byte for
     // byte. A config that loads is judged on what the proc gave: its work_dir, named after
-    // this host, is not under the sandbox's binds, which warns once with the dir.
+    // this host, is not under the sandbox's binds: `validate` passes it with no warning, and
+    // `afkd lint` finds it once, under `work-dir-unbound`, with the dir.
     let host = std::process::Command::new("uname")
         .arg("-n")
         .output()
@@ -1010,7 +836,17 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
     )));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    let warned = format!("warning: work_dir \"/srv/{host}\" is not under a path the sandbox binds");
-    assert_eq!(stderr.matches(&warned).count(), 1, "{warned}:\n{stderr}");
-    assert_warns_once(&stdout, &stderr);
+    assert!(
+        !stderr.contains("warning"),
+        "validate prints no warning:\n{stderr}"
+    );
+    let lint = run_subcommand(dir.path(), "lint");
+    assert_eq!(lint.status.code(), Some(1), "a finding exits 1: {lint:?}");
+    let found = String::from_utf8_lossy(&lint.stderr);
+    let warned = format!(
+        "warning: work-dir-unbound: work_dir \"/srv/{host}\" is not under a path the \
+         sandbox binds"
+    );
+    assert_eq!(found.matches(&warned).count(), 1, "{warned}:\n{found}");
+    assert_eq!(found.matches("warning: ").count(), 1, "{found}");
 }

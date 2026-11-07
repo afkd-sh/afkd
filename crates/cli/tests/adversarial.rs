@@ -15,11 +15,13 @@
 //!
 //! Each case is written fresh into an empty directory, then checked twice, by
 //! `afkd validate --log-format=json` and by `afkd validate`, with nothing in the
-//! environment but an empty `HOME` and a `PATH`. The JSON run is held to what the case
-//! expects, every diagnostic claimed. The text run must exit as the JSON run did and print
-//! each file's errors as it counted them: the first [`CAP`], then one
-//! `... and N more in <file>` line for the rest. A skipped case may miss either way, abort
-//! or time out included, but one that passes must lose its skip line.
+//! environment but an empty `HOME` and a `PATH`. The JSON run is held to the errors the case
+//! expects, every diagnostic claimed, so a warning it printed would be unclaimed. The text run
+//! must exit as the JSON run did and print each file's errors as it counted them: the first
+//! [`CAP`], then one `... and N more in <file>` line for the rest. A case whose markers name
+//! warnings, which are `afkd lint` findings, is checked a third time, by
+//! `afkd lint --log-format=json`, held to those. A skipped case may miss either way, abort or
+//! time out included, but one that passes must lose its skip line.
 //!
 //! A run that ends on its own must also keep half its CPU bound spare: CPU time grows on a
 //! loaded host (shared caches, SMT siblings), so a case that only just fits flakes, and a
@@ -1227,10 +1229,12 @@ impl Reported {
     }
 }
 
-/// Every way a JSON run that exited `code` with `stderr` misses `expect`, and the errors
-/// it reported in each file.
+/// Every way a JSON run that exited `code` with `stderr` misses `expect`'s diagnostics of
+/// `severity`, and the errors it reported in each file. `validate` is held to the errors a
+/// case expects and `afkd lint` to its warnings, and each exits 1 when it reports any.
 fn json_verdict(
     expect: &Expect,
+    severity: Severity,
     code: i32,
     stderr: &str,
 ) -> (Vec<String>, BTreeMap<String, usize>) {
@@ -1250,7 +1254,11 @@ fn json_verdict(
     let want = match expect {
         Expect::Clean => 0,
         Expect::Marked(markers) => {
-            for (file, marker) in markers {
+            let markers: Vec<&(String, Marker)> = markers
+                .iter()
+                .filter(|(_, marker)| marker.severity == severity)
+                .collect();
+            for (file, marker) in &markers {
                 let hit = reported
                     .iter()
                     .enumerate()
@@ -1264,7 +1272,7 @@ fn json_verdict(
                     )),
                 }
             }
-            i32::from(markers.iter().any(|(_, m)| m.severity == Severity::Error))
+            i32::from(!markers.is_empty())
         }
         Expect::Errors {
             file,
@@ -1388,29 +1396,27 @@ fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Took) {
         fs::create_dir_all(path.parent().expect("a link has a parent")).expect("a case directory");
         std::os::unix::fs::symlink(target, &path).expect("a case symlink");
     }
-    let validate = |json: bool| {
+    let run = |args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_afkd"));
-        cmd.arg("validate");
-        if json {
-            cmd.arg("--log-format=json");
-        }
+        cmd.args(args);
         cmd.arg(root.join(ENTRY));
         let started = Instant::now();
         let (ended, cpu) = bounded(cmd, &[("HOME", home)], BOUNDS);
         let wall = started.elapsed();
         (ended, Took { cpu, wall })
     };
-    let (json, json_took) = validate(true);
-    let (text, text_took) = validate(false);
+    let (json, json_took) = run(&["validate", "--log-format=json"]);
+    let (text, text_took) = run(&["validate"]);
     let (json_ok, text_ok) = (json.is_ok(), text.is_ok());
-    let took = Took {
+    let mut took = Took {
         cpu: json_took.cpu.max(text_took.cpu),
         wall: json_took.wall.max(text_took.wall),
     };
     let mut failures = Vec::new();
     let errors = match json {
         Ok(exit) => {
-            let (missed, errors) = json_verdict(&case.expect, exit.code, &exit.stderr);
+            let (missed, errors) =
+                json_verdict(&case.expect, Severity::Error, exit.code, &exit.stderr);
             failures.extend(missed);
             if !failures.is_empty() {
                 let summary = exit.stdout.lines().next().unwrap_or_default();
@@ -1431,10 +1437,31 @@ fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Took) {
         }
         Err(why) => failures.push(format!("validate {why}")),
     }
-    let forms = [
+    let mut forms = vec![
         ("validate --log-format=json", json_ok, json_took.cpu),
         ("validate", text_ok, text_took.cpu),
     ];
+    let marks = |severity: Severity| match &case.expect {
+        Expect::Marked(markers) => markers.iter().any(|(_, m)| m.severity == severity),
+        Expect::Clean | Expect::Errors { .. } => false,
+    };
+    if marks(Severity::Warning) && marks(Severity::Error) {
+        // `afkd lint` runs only on a config `validate` passes.
+        failures.push("a case that marks errors marks no warning".to_owned());
+    } else if marks(Severity::Warning) {
+        let (lint, lint_took) = run(&["lint", "--log-format=json"]);
+        took.cpu = took.cpu.max(lint_took.cpu);
+        took.wall = took.wall.max(lint_took.wall);
+        forms.push(("lint --log-format=json", lint.is_ok(), lint_took.cpu));
+        match lint {
+            Ok(exit) => {
+                let (missed, _) =
+                    json_verdict(&case.expect, Severity::Warning, exit.code, &exit.stderr);
+                failures.extend(missed.into_iter().map(|why| format!("lint: {why}")));
+            }
+            Err(why) => failures.push(format!("lint --log-format=json {why}")),
+        }
+    }
     failures.extend(
         forms
             .into_iter()
@@ -1602,11 +1629,12 @@ fn a_run_killed_by_a_signal_or_panicking_fails() {
 
 #[test]
 fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
-    let object = |line: usize, message: &str| {
+    let reported = |severity: &str, line: usize, message: &str| {
         format!(
-            r#"{{"col":1,"end_col":2,"end_line":{line},"file":"daemon.afkd","hints":["hint 媒体"],"line":{line},"message":"{message}","notes":[],"severity":"error","source":"X"}}"#
+            r#"{{"col":1,"end_col":2,"end_line":{line},"file":"daemon.afkd","hints":["hint 媒体"],"line":{line},"message":"{message}","notes":[],"severity":"{severity}","source":"X"}}"#
         )
     };
+    let object = |line: usize, message: &str| reported("error", line, message);
     let stderr = [
         object(1, "invalid number `1_`"),
         object(2, "unterminated string"),
@@ -1618,7 +1646,7 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
         (ENTRY.to_owned(), marker),
         (ENTRY.to_owned(), error(3, "unknown name")),
     ]);
-    let (failures, errors) = json_verdict(&expect, 1, &stderr);
+    let (failures, errors) = json_verdict(&expect, Severity::Error, 1, &stderr);
     assert_eq!(
         failures,
         [
@@ -1627,7 +1655,7 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
         ]
     );
     assert_eq!(errors, BTreeMap::from([(ENTRY.to_owned(), 2)]));
-    let (failures, _) = json_verdict(&Expect::Clean, 1, &stderr);
+    let (failures, _) = json_verdict(&Expect::Clean, Severity::Error, 1, &stderr);
     assert_eq!(failures.len(), 3, "{failures:?}");
     assert_eq!(failures[2], "exited 1, not 0");
     let count = Expect::Errors {
@@ -1635,12 +1663,42 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
         count: 3,
         message: "invalid".to_owned(),
     };
-    let (failures, _) = json_verdict(&count, 1, &stderr);
+    let (failures, _) = json_verdict(&count, Severity::Error, 1, &stderr);
     assert_eq!(
         failures,
         [
             "daemon.afkd: 1 errors with `invalid`, not 3",
             "unclaimed: daemon.afkd:2: error: unterminated string",
+        ]
+    );
+
+    // `validate` is held to the errors alone and `afkd lint` to the warnings: a warning
+    // marker is lint's, and a warning `validate` printed is unclaimed.
+    let warned = Expect::Marked(vec![(ENTRY.to_owned(), warning(4, "is paused"))]);
+    let paused = reported(
+        "warning",
+        4,
+        "paused-queue: queue \\\"idle\\\" is paused at capacity 0",
+    );
+    assert_eq!(
+        json_verdict(&warned, Severity::Error, 0, "").0,
+        [] as [String; 0],
+        "validate prints no warning"
+    );
+    assert_eq!(
+        json_verdict(&warned, Severity::Error, 0, &paused).0,
+        ["unclaimed: daemon.afkd:4: warning: paused-queue: queue \"idle\" is paused at capacity 0"]
+    );
+    assert_eq!(
+        json_verdict(&warned, Severity::Warning, 1, &paused).0,
+        [] as [String; 0],
+        "lint claims the warning and exits 1"
+    );
+    assert_eq!(
+        json_verdict(&warned, Severity::Warning, 0, "").0,
+        [
+            "daemon.afkd:4: marker not hit: warning: is paused",
+            "exited 0, not 1",
         ]
     );
 

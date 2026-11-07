@@ -272,11 +272,11 @@ impl DeclaresHostNeeds for ClaudeWorker {
 impl ClaudeWorker {
     /// The configuration `task` runs with: its made agent's, validated now, when a local's
     /// call made it as its code ran (lang-v2 §9.1), else the one validated for its agent
-    /// at construction, or none. A made agent's warnings were the load's to give.
+    /// at construction, or none.
     fn config_for(&self, task: &WorkerTask) -> Result<Cow<'_, ClaudeAgentConfig>, WorkerError> {
         if let Some(made) = &task.made {
             return crate::settings::validate(made)
-                .map(|(config, _)| Cow::Owned(config))
+                .map(Cow::Owned)
                 .map_err(|err| {
                     let name = &made.name;
                     WorkerError::Prepare(format!("agent '{name}': {}: {}", err.key, err.problem))
@@ -615,9 +615,7 @@ mod tests {
         // `build_worker` (the production entry point) names the `claude` program, with
         // a benign `--version` probe — what makes `afkd doctor` report a missing CLI as
         // a host need (ADR-0014 §3/§7).
-        let worker = crate::build_worker(&[], ChildProcessGroups::new())
-            .unwrap()
-            .0;
+        let worker = crate::build_worker(&[], ChildProcessGroups::new()).unwrap();
         assert_eq!(
             worker.host_requirements(),
             vec![HostRequirement::Executable {

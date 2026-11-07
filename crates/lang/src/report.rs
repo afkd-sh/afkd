@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
+use crate::diag::Lint;
 use crate::error::ConfigError;
 use crate::model::Config;
-use crate::warning::ConfigWarning;
 
 /// A [`ConfigError`] located in a concrete source file. `file` is the file the fault
 /// was found in: the file a diagnostic or a lowered construct is written in, else the
@@ -28,6 +28,19 @@ impl Finding {
             None => self.file.display().to_string(),
         }
     }
+}
+
+/// One `afkd lint` rule broken in one file, rendered against that file's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintFinding {
+    /// The rule it breaks.
+    pub lint: Lint,
+    /// The file it is in, as the load read it.
+    pub file: PathBuf,
+    /// The §18.1 text form, whose message leads with the rule's name, ending in a newline.
+    pub rendered: String,
+    /// The §18.1 JSON object, for `--log-format json`.
+    pub json: String,
 }
 
 /// Asserts that one card cell obeys the `validate` prose convention (ADR-0074): sentence
@@ -53,15 +66,16 @@ pub(crate) fn assert_card_prose(tag: &str, field: &str, text: &str) {
 }
 
 /// The result of a collecting load: the config, present iff there were no errors, every
-/// [`Finding`], the warnings, and whether a fatal fault cut the load short.
+/// [`Finding`], the lint findings, and whether a fatal fault cut the load short.
 #[derive(Debug, Default)]
 pub struct LoadOutcome {
     /// The lowered config — `Some` **iff** `errors.is_empty()` (a clean lower).
     pub config: Option<Config>,
     /// Every accumulated fault, ordered by file and position.
     pub errors: Vec<Finding>,
-    /// Non-fatal warnings the load raised, ordered by file and position.
-    pub warnings: Vec<ConfigWarning>,
+    /// The checker's warnings, each a finding of the `afkd lint` rule it names, ordered by
+    /// file and position. Only `afkd lint` prints them.
+    pub lints: Vec<LintFinding>,
     /// Whether a fatal fault — a missing entry file, or one not named `.afkd` — cut the
     /// load short before anything was read (the count is not exhaustive).
     pub stopped_early: bool,
@@ -98,21 +112,14 @@ mod tests {
         PathBuf::from("/home/ops/.config/afkd/services/媒体-ingest.afkd")
     }
 
-    /// The locating contract: a line-located fault renders `<file>:<line>` — the same
-    /// string [`ConfigWarning::location`] renders for the same `(file, line)`, since
-    /// both feed one column — while a **path-located** fault ([`ConfigError::line`] is
-    /// `None`) renders the bare path, with no `:0` noise.
-    ///
-    /// The parity half is asserted only over the line-located case: `ConfigWarning`
-    /// has no path-located variant (every warning carries a `line`), so the `None`
-    /// arm is `Finding`'s alone.
+    /// The locating contract: a line-located fault renders `<file>:<line>`, while a
+    /// **path-located** fault ([`ConfigError::line`] is `None`) renders the bare path, with
+    /// no `:0` noise.
     #[test]
     fn location_renders_file_and_line_and_omits_the_line_for_path_located_faults() {
         let file = fixture_file();
         let line = 137;
 
-        // Parity: one `(file, line)` fixture, both surfaces, one expected string —
-        // read from the warning surface rather than hand-written twice.
         let finding = Finding {
             file: file.clone(),
             error: ConfigError::InvalidSetting {
@@ -122,22 +129,10 @@ mod tests {
                 problem: "`1 hour` is not a duration".into(),
             },
         };
-        let warning = ConfigWarning::UnknownModel {
-            agent: "媒体-ingest".into(),
-            model: "opus-4-8".into(),
-            line,
-            suggestion: Some("claude-opus-4-8".into()),
-            file: file.clone(),
-        };
         assert_eq!(
             finding.location(),
-            warning.location(),
-            "a finding and a warning must locate the same (file, line) identically"
-        );
-        assert!(
-            finding.location().ends_with(":137"),
-            "{}",
-            finding.location()
+            format!("{}:{line}", file.display()),
+            "a line-located finding renders <file>:<line>"
         );
 
         // Path-located: the fault's own message carries the path, so the location is

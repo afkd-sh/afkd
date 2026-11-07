@@ -698,10 +698,9 @@ fn reload_reads_the_same_either_side_of_the_wire() {
     drain(daemon);
 }
 
-/// A file of `main` that loads with a **warning** and changes nothing for it: `stray.afkd`,
-/// written beside the stock tree, declares the lane `stray_lane` at capacity 0, which warns
-/// that the lane is paused (lang-v2 §18.3). Its `daemon.afkd`-relative path is where the
-/// warning lands.
+/// A file of `main` that breaks a lint rule and changes nothing for it: `stray.afkd`, written
+/// beside the stock tree, declares the lane `stray_lane` at capacity 0, the `paused-queue`
+/// finding of `afkd lint` (lang-v2 §18.3).
 const STRAY: &str = "stray.afkd";
 
 /// Plants [`STRAY`] in the config dir of `dir`.
@@ -718,14 +717,14 @@ fn stderr_lines(err: &str) -> Vec<&str> {
     err.lines().filter(|l| !l.is_empty()).collect()
 }
 
-/// The config's warnings belong to the config commands and the run, not to every verb that
-/// reads the config dir for its `top.afkd` defaults. Run from the daemon's own home — so the
-/// client reads the very tree that warns — `status`, `queue`, `runs` and `restart` each exit
-/// as they always have with no `stray` line on stderr (`queue` listing the declared lane the
-/// warning is about), while `reload` prints the warning exactly once, on stderr, ahead of its
-/// unchanged verdict line on stdout.
+/// A lint finding is `afkd lint`'s alone: no verb prints it, and neither does the daemon's
+/// load. Run from the daemon's own home, so the client reads the very tree that holds a
+/// paused lane, `status`, `queue`, `runs` and `restart` each exit as they always have with no
+/// `stray` line on stderr (`queue` listing the declared lane), and `reload` prints its verdict
+/// with an empty stderr, on the no-change arm and on the applied one. The daemon's own stderr,
+/// across its start and both reloads, holds no word of the lane being paused.
 #[test]
-fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
+fn a_paused_lane_prints_no_warning_on_any_verb() {
     let dir = dir_with_tree("", &[("lunchbox", DEVELOP)]);
     plant_stray(dir.path());
     let daemon = spawn_headless(dir.path(), &[]);
@@ -749,7 +748,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
         assert_eq!(code, want, "{args:?}: stdout=\n{out}\nstderr=\n{err}");
         assert!(
             !err.contains("stray"),
-            "{args:?} printed the local config's warning; stderr=\n{err}"
+            "{args:?} printed the local config's finding; stderr=\n{err}"
         );
     }
     // Nothing precedes the one diagnostic `runs` prints: no run.
@@ -770,29 +769,11 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
     assert!(stderr_lines(&err).is_empty(), "stderr=\n{err}");
 
     let (code, out, err) = control(dir.path(), &["reload"]);
-    assert_eq!(
-        code,
-        Some(0),
-        "a warned reload still applies; stderr=\n{err}"
-    );
-    assert_eq!(
-        out, "Config reloaded · no changes",
-        "stdout is the verdict alone"
-    );
-    let lines = stderr_lines(&err);
-    assert_eq!(
-        lines.len(),
-        1,
-        "the warning prints exactly once; stderr=\n{err}"
-    );
-    assert!(
-        lines[0].contains("queue \"stray_lane\" is paused")
-            && lines[0].starts_with(&format!("{STRAY}:")),
-        "the warning names the tree's own file; stderr=\n{err}"
-    );
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert_eq!(out, "Config reloaded · no changes");
+    assert_eq!(err, "", "a no-change reload prints no warning");
 
-    // The applied arm carries them too: an edit that adds a service reconciles and swaps the
-    // config, and its verdict comes out beside the same one warning.
+    // The applied arm: an edit that adds a service reconciles and swaps the config.
     write_tree(
         dir.path(),
         "",
@@ -810,68 +791,20 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
         out.starts_with("Config reloaded · 1 added"),
         "stdout=\n{out}"
     );
-    let lines = stderr_lines(&err);
-    assert_eq!(
-        lines.len(),
-        1,
-        "the warning prints exactly once; stderr=\n{err}"
-    );
-    assert!(
-        lines[0].contains("queue \"stray_lane\" is paused"),
-        "stderr=\n{err}"
-    );
+    assert_eq!(err, "", "an applied reload prints no warning");
 
-    drain(daemon);
-}
-
-/// `afkd reload` on a terminal prints the daemon's warning as any diagnostic is printed there,
-/// `warning:` bold yellow, and on a dumb terminal as the pipe above gets it.
-#[test]
-fn reload_colours_the_daemons_warnings_on_a_terminal() {
-    let dir = dir_with_tree("", &[("lunchbox", DEVELOP)]);
-    plant_stray(dir.path());
-    let daemon = spawn_headless(dir.path(), &[]);
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    let daemon_err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{daemon_err}");
     assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
+        daemon_err.contains("Config reloaded · 1 added"),
+        "the daemon's stderr is the one its reloads narrate on:\n{daemon_err}"
     );
     assert!(
-        wait_for_log(dir.path(), "loaded:"),
-        "the daemon never finished loading; log=\n{}",
-        log(dir.path())
+        !daemon_err.contains("is paused") && !daemon_err.contains("warning"),
+        "the daemon's loads print no warning:\n{daemon_err}"
     );
-
-    let run = run_with_stderr_on_pty_with_env(dir.path(), &["reload"], &[("TERM", "xterm")]);
-    let raw = String::from_utf8_lossy(&run.raw);
-    assert_eq!(
-        run.code,
-        Some(0),
-        "a warned reload still applies; raw={raw:?}"
-    );
-    assert_eq!(run.stdout.trim_end(), "Config reloaded · no changes");
-    assert!(
-        raw.contains("\x1b[1m\x1b[33mwarning:\x1b[0m"),
-        "the warning's severity is bold yellow; raw={raw:?}"
-    );
-    assert!(
-        run.screen.contains("queue \"stray_lane\" is paused"),
-        "screen=\n{}",
-        run.screen
-    );
-
-    let run = run_with_stderr_on_pty_with_env(dir.path(), &["reload"], &[("TERM", "dumb")]);
-    let raw = String::from_utf8_lossy(&run.raw);
-    assert_eq!(run.code, Some(0), "raw={raw:?}");
-    assert!(
-        !raw.contains('\x1b'),
-        "a dumb terminal gets no escape; raw={raw:?}"
-    );
-    assert!(
-        raw.contains("queue \"stray_lane\" is paused"),
-        "raw={raw:?}"
-    );
-
-    drain(daemon);
 }
 
 /// The property this verb exists for. A daemon running a valid config, whose config

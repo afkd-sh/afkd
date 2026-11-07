@@ -3,16 +3,14 @@
 //! line before any run. `worker`, `timeout` and `skills` are core fields, never settings
 //! here.
 
-use std::path::PathBuf;
-
-use afkd_lang::{Agent, ConfigWarning, SettingsError};
+use afkd_lang::{Agent, SettingsError};
 
 /// The effort levels the `claude` CLI accepts (`--effort`, verified v2.1.168).
 pub(crate) const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The Claude models afkd recognizes: a living list, not a gate. An unknown model still
 /// forwards to `--model` verbatim, so a brand-new one works before this list catches up;
-/// it only earns a [`ConfigWarning::UnknownModel`]. Checked against claude 2.1.280's
+/// it only earns `afkd lint`'s `unknown-model` finding. Checked against claude 2.1.312's
 /// catalog, newest first within a family so the substring hint names the current
 /// generation. Update it as models ship.
 pub(crate) const KNOWN_MODELS: &[&str] = &[
@@ -30,9 +28,11 @@ pub(crate) const KNOWN_MODELS: &[&str] = &[
     "claude-opus-4-6",
     "claude-opus-4-5",
     "claude-opus-4-1",
+    "claude-sonnet-5-5",
     "claude-sonnet-5",
     "claude-sonnet-4-6",
     "claude-sonnet-4-5",
+    "claude-haiku-5-5",
     "claude-haiku-4-5",
 ];
 
@@ -98,31 +98,17 @@ pub struct ClaudeAgentConfig {
 }
 
 /// Validates `agent`'s settings into a [`ClaudeAgentConfig`], or reports the first bad
-/// setting. An unrecognised `model` is the one non-fatal finding, returned as a
-/// [`ConfigWarning`] whose `file` the wiring stamps.
+/// setting. A `model` this worker does not know still validates, since it forwards to the
+/// CLI as written; [`is_known_model`] is `afkd lint`'s to ask.
 ///
 /// # Errors
 ///
 /// Returns the [`SettingsError`] of the first bad setting.
-pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>), SettingsError> {
+pub fn validate(agent: &Agent) -> Result<ClaudeAgentConfig, SettingsError> {
     let s = &agent.settings;
     s.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)?;
-    let mut warnings = Vec::new();
-    // An unknown model forwards as-is and only pushes a nudge.
-    let model = s.opt_scalar("model").map(str::to_owned);
-    if let Some(model) = &model {
-        if !KNOWN_MODELS.contains(&model.as_str()) {
-            warnings.push(ConfigWarning::UnknownModel {
-                agent: agent.name.clone(),
-                model: model.clone(),
-                line: s.line_of("model"),
-                suggestion: suggest_model(model),
-                file: PathBuf::new(),
-            });
-        }
-    }
-    let cfg = ClaudeAgentConfig {
-        model,
+    Ok(ClaudeAgentConfig {
+        model: s.opt_scalar("model").map(str::to_owned),
         // A bad `effort` or `permission_mode` is a hard error, short-circuiting here.
         effort: s.opt_member("effort", &EFFORTS, "is not a recognized effort level")?,
         permission_mode: s.opt_member(
@@ -136,21 +122,50 @@ pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>)
         disallowed_tools: s.list("disallowed_tools"),
         // Forwarded verbatim; its `@{run:thread}` resolves at run time.
         session: s.opt_scalar("session").map(str::to_owned),
-    };
-    Ok((cfg, warnings))
+    })
+}
+
+/// Whether `model` is one of the models afkd recognizes.
+#[must_use]
+pub fn is_known_model(model: &str) -> bool {
+    KNOWN_MODELS.contains(&model)
 }
 
 /// The "did you mean …?" hint for an unrecognized model: a typo-distance match, else the
-/// first known model containing the token (`opus-4-8 → claude-opus-4-8`), else none.
-fn suggest_model(unknown: &str) -> Option<String> {
-    afkd_lang::nearest_keyword(unknown, KNOWN_MODELS)
-        .or_else(|| {
-            KNOWN_MODELS
-                .iter()
-                .copied()
-                .find(|model| model.contains(unknown))
+/// first known model containing the token (`opus-4-8 → claude-opus-4-8`), else none. Neither
+/// names an older generation of the input's family, so `claude-sonnet-6` gets no hint where
+/// the distance alone would offer `claude-sonnet-5`.
+#[must_use]
+pub fn suggest_model(unknown: &str) -> Option<&'static str> {
+    let input = generation(unknown);
+    let candidates: Vec<&'static str> = KNOWN_MODELS
+        .iter()
+        .copied()
+        .filter(|model| match (&input, generation(model)) {
+            (Some((family, version)), Some((other, other_version))) => {
+                family != &other || other_version >= *version
+            }
+            _ => true,
         })
-        .map(str::to_owned)
+        .collect();
+    afkd_lang::nearest_keyword(unknown, &candidates).or_else(|| {
+        candidates
+            .iter()
+            .copied()
+            .find(|model| model.contains(unknown))
+    })
+}
+
+/// The family and numeric version of a model id shaped `[claude-]<family>-<n>[-<m>…]`
+/// (`claude-sonnet-4-5` is `sonnet`, `[4, 5]`), or `None` for any other shape: an alias,
+/// or an id with no version.
+fn generation(model: &str) -> Option<(&str, Vec<u32>)> {
+    let mut parts = model.strip_prefix("claude-").unwrap_or(model).split('-');
+    let family = parts.next().filter(|family| !family.is_empty())?;
+    let version = parts
+        .map(|part| part.parse().ok())
+        .collect::<Option<Vec<u32>>>()?;
+    (!version.is_empty()).then_some((family, version))
 }
 
 #[cfg(test)]
@@ -158,6 +173,7 @@ mod tests {
     use super::*;
 
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
+    use std::path::PathBuf;
     use std::time::Duration;
 
     fn agent_with(entries: Vec<SettingsEntry>) -> Agent {
@@ -205,27 +221,17 @@ mod tests {
     #[test]
     fn validate_reads_each_setting() {
         let owned = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
-        // An unknown model is never a hard error: it forwards verbatim and warns once,
-        // with the agent, the value, its line and the nearest recognized model — a
-        // typo by edit distance, else a full ID containing the token, else no guess.
-        // `file` stays empty until the wiring seam stamps it.
-        let unknown = |model: &str, suggestion: Option<&str>| {
+        // An unknown model is never an error: it forwards verbatim.
+        let model = |model: &str| {
             (
                 vec![scalar("model", model)],
                 ClaudeAgentConfig {
                     model: Some(model.into()),
                     ..ClaudeAgentConfig::default()
                 },
-                vec![ConfigWarning::UnknownModel {
-                    agent: "a".into(),
-                    model: model.into(),
-                    line: 7,
-                    suggestion: suggestion.map(Into::into),
-                    file: PathBuf::new(),
-                }],
             )
         };
-        let cases: Vec<(Vec<SettingsEntry>, ClaudeAgentConfig, Vec<ConfigWarning>)> = vec![
+        let cases: Vec<(Vec<SettingsEntry>, ClaudeAgentConfig)> = vec![
             (
                 vec![
                     scalar("model", "opus"),
@@ -238,7 +244,6 @@ mod tests {
                     permission_mode: Some("acceptEdits".into()),
                     ..ClaudeAgentConfig::default()
                 },
-                vec![],
             ),
             // The rule grammar (`Bash(git *)`) forwards unparsed (ADR-0013 §4), and a
             // list written on several lines folds into one permission set in source
@@ -264,7 +269,6 @@ mod tests {
                     disallowed_tools: owned(&["Bash(rm *)", "WebFetch", "WebSearch"]),
                     ..ClaudeAgentConfig::default()
                 },
-                vec![],
             ),
             // Its `@{run:thread}`, if any, is the worker's to resolve.
             (
@@ -273,15 +277,13 @@ mod tests {
                     session: Some("digest".into()),
                     ..ClaudeAgentConfig::default()
                 },
-                vec![],
             ),
-            (Vec::new(), ClaudeAgentConfig::default(), vec![]),
-            unknown("opus-4-8", Some("claude-opus-4-8")),
-            unknown("opsu", Some("opus")),
-            unknown("gpt-5", None),
+            (Vec::new(), ClaudeAgentConfig::default()),
+            model("opus-4-8"),
+            model("gpt-5"),
         ];
-        for (entries, cfg, warnings) in cases {
-            assert_eq!(validate(&agent_with(entries)), Ok((cfg, warnings)));
+        for (entries, cfg) in cases {
+            assert_eq!(validate(&agent_with(entries)), Ok(cfg));
         }
     }
 
@@ -330,5 +332,57 @@ mod tests {
             assert_eq!((err.key.as_str(), err.line), (key.as_str(), line));
             assert!(err.problem.contains(&problem), "{}", err.problem);
         }
+    }
+
+    #[test]
+    fn the_newest_models_are_known_before_their_family_elders() {
+        let position = |model: &str| {
+            KNOWN_MODELS
+                .iter()
+                .position(|known| *known == model)
+                .unwrap_or_else(|| panic!("{model} is not in KNOWN_MODELS"))
+        };
+        for (newest, elders) in [
+            (
+                "claude-sonnet-5-5",
+                &["claude-sonnet-5", "claude-sonnet-4-6", "claude-sonnet-4-5"][..],
+            ),
+            ("claude-haiku-5-5", &["claude-haiku-4-5"][..]),
+        ] {
+            assert!(is_known_model(newest), "{newest} is known");
+            for elder in elders {
+                assert!(
+                    position(newest) < position(elder),
+                    "{newest} before {elder}"
+                );
+            }
+        }
+        assert!(
+            !is_known_model("claude-sonnet-6"),
+            "claude-sonnet-6 is not known"
+        );
+    }
+
+    #[test]
+    fn suggest_model_never_looks_back_a_generation() {
+        let cases = [
+            // Every sonnet is older than 6, so there is nothing to offer.
+            ("claude-sonnet-6", None),
+            // A newer generation is still offered, an older one never.
+            ("claude-haiku-5", Some("claude-haiku-5-5")),
+            // A typo and a short token still find their model.
+            ("claude-sonet-5-5", Some("claude-sonnet-5-5")),
+            ("opus-4-8", Some("claude-opus-4-8")),
+            ("opsu", Some("opus")),
+            ("gpt-5", None),
+        ];
+        for (unknown, suggestion) in cases {
+            assert_eq!(suggest_model(unknown), suggestion, "{unknown}");
+        }
+        let hint = suggest_model("claude-sonnet-4-7");
+        assert!(
+            !hint.is_some_and(|model| model.starts_with("claude-sonnet-4-")),
+            "claude-sonnet-4-7 is offered {hint:?}"
+        );
     }
 }

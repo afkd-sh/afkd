@@ -621,24 +621,8 @@ impl SocketHost {
     /// Broadcasts a reload outcome as [`Meta::Reloaded`] with no verdicts: the failure and
     /// no-change arms. A pure relay that folds no per-service state, so it cannot desync a
     /// client's cards.
-    pub(crate) fn broadcast_reload(
-        &self,
-        outcome: ReloadOutcome,
-        message: String,
-        warnings: Vec<String>,
-    ) {
-        let line = framed(&Frame::Meta(Meta::Reloaded {
-            message,
-            outcome,
-            added: Vec::new(),
-            changed: Vec::new(),
-            orphaned: Vec::new(),
-            adopted: Vec::new(),
-            dropped: Vec::new(),
-            stale: Vec::new(),
-            order: Vec::new(),
-            warnings,
-        }));
+    pub(crate) fn broadcast_reload(&self, outcome: ReloadOutcome, message: String) {
+        let line = framed(&Frame::Meta(Meta::reloaded(outcome, message)));
         lock(&self.shared).broadcast(&line);
     }
 
@@ -678,7 +662,6 @@ impl SocketHost {
         dropped: &[String],
         stale: Vec<String>,
         order: &[String],
-        warnings: Vec<String>,
     ) {
         // From the live registry; the reload has already re-asserted declared capacities.
         let lanes = lock(&self.shared).lanes.clone();
@@ -695,7 +678,6 @@ impl SocketHost {
             dropped: dropped.to_vec(),
             stale: stale.clone(),
             order: order.to_vec(),
-            warnings,
         }));
         let mut inner = lock(&self.shared);
         // Overwrite a husk entry on a name match, else push.
@@ -3199,7 +3181,6 @@ mod tests {
             &[],
             Vec::new(),
             &[],
-            Vec::new(),
         );
 
         let mut client = TestClient::connect(&path);
@@ -3274,7 +3255,6 @@ mod tests {
             &[],
             Vec::new(),
             &[],
-            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -3288,7 +3268,6 @@ mod tests {
                 dropped: Vec::new(),
                 stale: Vec::new(),
                 order: Vec::new(),
-                warnings: Vec::new(),
             })
         );
 
@@ -3393,7 +3372,6 @@ mod tests {
             &[],
             Vec::new(),
             &[],
-            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -3407,7 +3385,6 @@ mod tests {
                 dropped: Vec::new(),
                 stale: Vec::new(),
                 order: Vec::new(),
-                warnings: Vec::new(),
             }),
             "the broadcast frame carries the changed service's fresh metadata"
         );
@@ -3505,7 +3482,6 @@ mod tests {
             &[],
             Vec::new(),
             &order,
-            Vec::new(),
         );
         assert!(
             matches!(a.read::<Frame>(), Frame::Meta(Meta::Reloaded { order: o, .. }) if o == order),
@@ -3559,7 +3535,6 @@ mod tests {
             &["worker".to_owned()],
             Vec::new(),
             &["web".to_owned()],
-            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -3573,7 +3548,6 @@ mod tests {
                 dropped: vec!["worker".into()],
                 stale: Vec::new(),
                 order: vec!["web".into()],
-                warnings: Vec::new(),
             }),
             "the broadcast frame carries the dropped name"
         );
@@ -3945,7 +3919,6 @@ mod tests {
             &[],
             vec!["web".into()],
             &[],
-            Vec::new(),
         );
         assert_eq!(bits("victim"), (true, false), "the orphan bit is durable");
         assert_eq!(bits("web"), (false, true), "the stale bit is durable");
@@ -3959,7 +3932,6 @@ mod tests {
             &[],
             Vec::new(),
             &[],
-            Vec::new(),
         );
         assert_eq!(
             bits("victim"),
@@ -5878,7 +5850,6 @@ mod tests {
             config_path: "/home/u/.config/afkd/afkd.conf".to_owned(),
             rows: (0..n).map(row).collect(),
             n_errors: n,
-            n_warnings: 0,
             stopped_early: false,
             subject: "/home/u/.config/afkd/afkd.conf".to_owned(),
             k_files: n,

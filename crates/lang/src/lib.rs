@@ -48,7 +48,7 @@ pub use collection::{
     writes_a_retired_agent_spelling, writes_core, StdBindings,
 };
 pub use consts::{Entries, Value};
-pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
+pub use diag::{Diagnostic, Label, LabelKind, Lint, Position, Severity, SourceFile, Span};
 pub use duration::DurationSpec;
 pub use endpoint::{daemon_endpoint, DEFAULT_PORT};
 pub use env::{bind_run_context, has_context_ref, CONTEXT_KEYS, ENV_SCRATCH_DIR};
@@ -84,7 +84,7 @@ pub use printer::{droppable_returns, format, format_settings, FormatError};
 pub use reply::{
     ReplyEnum, ReplyShape, ReplyStruct, SchemaForm, Shape, ShapeField, ShapeMember, REPLY_KEY,
 };
-pub use report::{Finding, ImportEdge, LoadOutcome};
+pub use report::{Finding, ImportEdge, LintFinding, LoadOutcome};
 pub use resolve::{
     is_reserved_word, reserved_words, resolve, Declared, FileScope, ImportedPlugin, PackageNames,
     ResolveOptions, Resolved,

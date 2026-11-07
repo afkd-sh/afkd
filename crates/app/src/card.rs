@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use afkd_lang::{ConfigError, ConfigWarning, Finding};
+use afkd_lang::{ConfigError, Finding};
 
 use crate::runs::plural;
 use crate::ValidationReport;
@@ -21,7 +21,7 @@ use crate::ValidationReport;
 /// of config types, so it is the wire form too; served rows arrive in the daemon's order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardRow {
-    /// The severity glyph: `✗` error, `⚠` warning.
+    /// The severity glyph, `✗`: every row is an error.
     pub glyph: char,
     /// The `file:line` location.
     pub loc: String,
@@ -50,8 +50,6 @@ pub struct ValidateCard {
     pub rows: Vec<CardRow>,
     /// How many rows are errors: the verdict's count and the exit-code gate.
     pub n_errors: usize,
-    /// How many of the rows are warnings.
-    pub n_warnings: usize,
     /// Whether a fatal fault cut the scan short, so the counts and files are partial.
     pub stopped_early: bool,
     /// The file the invalid verdict names; meaningless with no errors.
@@ -70,9 +68,8 @@ pub fn validate_card(root: &str, report: &ValidationReport) -> ValidateCard {
     let (subject, k_files) = verdict_subject(root, &report.errors);
     ValidateCard {
         config_path: root.to_owned(),
-        rows: card_rows(&report.errors, &report.warnings, root),
+        rows: card_rows(&report.errors, root),
         n_errors: report.errors.len(),
-        n_warnings: report.warnings.len(),
         stopped_early: report.stopped_early,
         subject,
         k_files,
@@ -84,13 +81,12 @@ pub fn validate_card(root: &str, report: &ValidationReport) -> ValidateCard {
     }
 }
 
-/// Merges errors and warnings into one list sorted stably by `(file, line)`, so ties keep
-/// discovery order. Public for the CLI's row-level tests.
+/// The errors as card rows, sorted stably by `(file, line)`, so ties keep discovery order.
+/// Public for the CLI's row-level tests.
 #[must_use]
-pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> Vec<CardRow> {
+pub fn card_rows(errors: &[Finding], root: &str) -> Vec<CardRow> {
     // The sort keys, kept beside the rows rather than on them.
-    let mut rows: Vec<(CardRow, (String, usize))> =
-        Vec::with_capacity(errors.len() + warnings.len());
+    let mut rows: Vec<(CardRow, (String, usize))> = Vec::with_capacity(errors.len());
     for e in errors {
         // A plugin manifest has no source position, so it sorts ahead of every config row
         // on an empty file key, the diagnosis order, with no include trail.
@@ -135,37 +131,6 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
             sort_key,
         ));
     }
-    for w in warnings {
-        let sort_key = warning_sort_key(w);
-        let (trail, block, json) = match w {
-            ConfigWarning::Lang { rendered, json, .. } => {
-                (String::new(), rendered.clone(), json.clone())
-            }
-            _ => (
-                trail_for(&sort_key.0, root),
-                String::new(),
-                v1_json(
-                    &sort_key.0,
-                    Some(sort_key.1),
-                    "warning",
-                    &w.card_body(),
-                    &w.card_fix(),
-                ),
-            ),
-        };
-        rows.push((
-            CardRow {
-                glyph: '⚠',
-                loc: w.location(),
-                body: w.card_body(),
-                fix: w.card_fix(),
-                trail,
-                block,
-                json,
-            },
-            sort_key,
-        ));
-    }
     rows.sort_by(|a, b| a.1.cmp(&b.1));
     rows.into_iter().map(|(row, _)| row).collect()
 }
@@ -194,7 +159,7 @@ pub enum CardLine<'a> {
 }
 
 /// What the text card prints of `rows`: each file's errors past the cap give way to one
-/// [`CardLine::More`] after its last row. Warnings are neither capped nor counted.
+/// [`CardLine::More`] after its last row.
 #[must_use]
 pub fn card_lines(rows: &[CardRow]) -> Vec<CardLine<'_>> {
     // Each file's tally, and each row's file as an index into them, hashed once.
@@ -208,18 +173,15 @@ pub fn card_lines(rows: &[CardRow]) -> Vec<CardLine<'_>> {
             tallies.push((0, 0, 0));
         }
         let (errors, last, _) = &mut tallies[at];
-        *errors += usize::from(row.glyph == '✗');
+        *errors += 1;
         *last = i;
         file_of.push(at);
     }
     let mut lines = Vec::with_capacity(rows.len());
     for ((i, row), at) in rows.iter().enumerate().zip(file_of) {
         let (errors, last, printed) = &mut tallies[at];
-        let keep = row.glyph != '✗' || {
-            *printed += 1;
-            *printed <= MAX_ERRORS_PER_FILE
-        };
-        if keep {
+        *printed += 1;
+        if *printed <= MAX_ERRORS_PER_FILE {
             lines.push(CardLine::Row(row));
         }
         if *last == i && *errors > MAX_ERRORS_PER_FILE {
@@ -235,10 +197,7 @@ pub fn card_lines(rows: &[CardRow]) -> Vec<CardLine<'_>> {
 /// The file `row` names where it prints: a v2 block's headline, or the location.
 fn shown_file(row: &CardRow) -> &str {
     let headline = row.block.lines().next().unwrap_or_default();
-    let located = headline
-        .split_once(": error: ")
-        .or_else(|| headline.split_once(": warning: "))
-        .map(|(located, _)| located);
+    let located = headline.split_once(": error: ").map(|(located, _)| located);
     let path = located.and_then(|located| {
         let (rest, col) = located.rsplit_once(':')?;
         let (path, line) = rest.rsplit_once(':')?;
@@ -275,13 +234,6 @@ fn trail_for(file: &str, root: &str) -> String {
     }
 }
 
-/// A warning's `(file, line)` sort key, from its location; a missing line is `0`.
-fn warning_sort_key(w: &ConfigWarning) -> (String, usize) {
-    let loc = w.location();
-    let (file, line) = split_loc(&loc);
-    (file.to_owned(), line.unwrap_or(0))
-}
-
 /// A `file:line` location split on the last `:`; with no numeric line it is all file.
 fn split_loc(loc: &str) -> (&str, Option<usize>) {
     match loc.rsplit_once(':') {
@@ -310,17 +262,10 @@ fn verdict_subject(root: &str, errors: &[Finding]) -> (String, usize) {
     (subject, files.len())
 }
 
-/// The `✗ <subject>: invalid — N error(s)[ across K files][, M warning(s)]` verdict. After a
-/// fatal bail the count is not exhaustive, so it says `(stopped early; fix and re-run)`
-/// and omits the warnings.
+/// The `✗ <subject>: invalid — N error(s)[ across K files]` verdict. After a fatal bail the
+/// count is not exhaustive, so it says `(stopped early; fix and re-run)` and names no files.
 #[must_use]
-pub fn invalid_verdict(
-    subject: &str,
-    n_err: usize,
-    m_warn: usize,
-    stopped_early: bool,
-    k_files: usize,
-) -> String {
+pub fn invalid_verdict(subject: &str, n_err: usize, stopped_early: bool, k_files: usize) -> String {
     let errs = format!("{n_err} error{}", plural(n_err));
     if stopped_early {
         format!("✗ {subject}: invalid — {errs} (stopped early; fix and re-run)")
@@ -330,8 +275,7 @@ pub fn invalid_verdict(
         } else {
             String::new()
         };
-        let warns = format!("{m_warn} warning{}", plural(m_warn));
-        format!("✗ {subject}: invalid — {errs}{across}, {warns}")
+        format!("✗ {subject}: invalid — {errs}{across}")
     }
 }
 
@@ -415,20 +359,6 @@ mod tests {
         file.rsplit_once("afkd/").map_or(file, |(_, rest)| rest)
     }
 
-    /// The warning a v2 load raises at `line` of `file`.
-    fn lang_warning(file: &str, line: usize) -> ConfigWarning {
-        ConfigWarning::Lang {
-            file: PathBuf::from(file),
-            line,
-            message: "the run's scratch dir is bound automatically".into(),
-            rendered: format!(
-                "{}:{line}:3: warning: the run's scratch dir is bound automatically\n",
-                shown(file)
-            ),
-            json: "{}".into(),
-        }
-    }
-
     /// What `lines` print, one entry each: a row's location, or the overflow line.
     fn printed(lines: &[CardLine<'_>]) -> Vec<String> {
         lines
@@ -442,10 +372,9 @@ mod tests {
 
     #[test]
     fn card_lines_cap_each_files_errors_at_the_limit() {
-        // 203 errors in one file and two in another, found out of order, with a warning in
-        // the first file past its 203rd error. By path, then line: the second file prints
-        // whole, then the first prints 200 errors and its warning, then one line for the
-        // other 3.
+        // 203 errors in one file and two in another, found out of order. By path, then line:
+        // the second file prints whole, then the first prints 200 errors, then one line for
+        // the other 3.
         let a = "/home/ops/.config/afkd/媒体/a.afkd";
         let b = "/home/ops/.config/afkd/b.afkd";
         let mut errors: Vec<Finding> = (1..=MAX_ERRORS_PER_FILE + 3)
@@ -453,21 +382,19 @@ mod tests {
             .map(|line| lang_error(a, line))
             .collect();
         errors.extend([lang_error(b, 7), lang_error(b, 2)]);
-        let rows = card_rows(&errors, &[lang_warning(a, 210)], a);
+        let rows = card_rows(&errors, a);
         let lines = printed(&card_lines(&rows));
         let mut expected = vec![format!("✗ {b}:2"), format!("✗ {b}:7")];
         expected.extend((1..=MAX_ERRORS_PER_FILE).map(|line| format!("✗ {a}:{line}")));
-        expected.push(format!("⚠ {a}:210"));
         // Named as the blocks above it name the file, from the config root.
         expected.push("... and 3 more in 媒体/a.afkd".to_owned());
         assert_eq!(lines, expected);
         // Every row is still on the card itself: only the printing caps.
-        assert_eq!(rows.len(), MAX_ERRORS_PER_FILE + 6);
+        assert_eq!(rows.len(), MAX_ERRORS_PER_FILE + 5);
 
         // The edges: exactly the limit prints whole and one more collapses to a line of
-        // one; warnings alone are never capped; and a path-located v1 fault's location is
-        // the bare path, the same file a `file:line` row names, so both count against one
-        // cap.
+        // one; and a path-located v1 fault's location is the bare path, the same file a
+        // `file:line` row names, so both count against one cap.
         let root = "/home/ops/.config/afkd/daemon.afkd";
         let v1 = "/home/ops/.config/afkd/afkd.conf";
         let at =
@@ -489,12 +416,10 @@ mod tests {
             v1,
             ConfigError::ReadMainConfig { path: v1.into() },
         ));
-        let warnings: Vec<ConfigWarning> = (1..=60).map(|line| lang_warning(root, line)).collect();
-        for (label, errors, warnings, root, len, more) in [
+        for (label, errors, root, len, more) in [
             (
                 "at the limit",
                 at(MAX_ERRORS_PER_FILE),
-                &[][..],
                 root,
                 MAX_ERRORS_PER_FILE,
                 None,
@@ -502,22 +427,19 @@ mod tests {
             (
                 "one past",
                 at(MAX_ERRORS_PER_FILE + 1),
-                &[],
                 root,
                 MAX_ERRORS_PER_FILE + 1,
                 Some("... and 1 more in daemon.afkd".to_owned()),
             ),
-            ("warnings only", vec![], &warnings[..], root, 60, None),
             (
                 "a path-located row",
                 path_located,
-                &[],
                 v1,
                 MAX_ERRORS_PER_FILE + 1,
                 Some(more_errors_line(v1, 1)),
             ),
         ] {
-            let lines = printed(&card_lines(&card_rows(&errors, warnings, root)));
+            let lines = printed(&card_lines(&card_rows(&errors, root)));
             assert_eq!(lines.len(), len, "{label}");
             match more {
                 Some(more) => assert_eq!(lines.last(), Some(&more), "{label}"),
@@ -602,7 +524,6 @@ mod tests {
                     },
                 ),
             ],
-            &[],
             root,
         );
         assert_eq!(rows[0].loc, manifest, "the manifest row leads: {rows:?}");
@@ -629,7 +550,6 @@ mod tests {
                     json: json.into(),
                 },
             )],
-            &[],
             root,
         );
         assert_eq!(rows[0].block, rendered);
@@ -654,7 +574,6 @@ mod tests {
                 ),
                 err_finding(root, ConfigError::ReadMainConfig { path: root.into() }),
             ],
-            &[],
             root,
         );
         let parse = |row: &CardRow| -> serde_json::Value {
@@ -714,8 +633,8 @@ mod tests {
     #[test]
     fn every_field_of_a_card_survives_the_round_trip() {
         // Field-level fidelity over the shared adversarial fixture: an `include`d fault (so a
-        // trail and a two-file subject cross), a row with no `→ fix`, a warning between two
-        // errors, and a wide/unicode location. The e2e compares rendered bytes; the wire's own
+        // trail and a two-file subject cross), a row with no `→ fix`, and a wide/unicode
+        // location. The e2e compares rendered bytes; the wire's own
         // losses are pinned here.
         let card = validation_fixture();
         let document = to_document(&card);

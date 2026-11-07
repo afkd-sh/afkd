@@ -11,7 +11,7 @@
 // `POST /hook/<secret>` whose `<secret>` matches runs the service; every non-match is
 // a uniform 404 with no side effect. Security rests entirely on the secret being
 // long, random, and unguessable: a CAPABILITY URL. A secret shorter than 32
-// characters earns a `validate` warning. Generate one with `openssl rand -hex 32`.
+// characters is an `afkd lint` finding. Generate one with `openssl rand -hex 32`.
 //
 // afkd speaks plain HTTP and binds `listen` (default `127.0.0.1:8787`) AS-IS: put a
 // reverse proxy (nginx/caddy) in front to terminate TLS before exposing it publicly,

@@ -14,10 +14,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use afkd_lang::{Agent, ConfigWarning, SettingsError};
+use afkd_lang::{Agent, SettingsError};
 use afkd_system::ChildProcessGroups;
 
-pub use settings::{ClaudeAgentConfig, DURATION_KEYS};
+pub use settings::{is_known_model, suggest_model, ClaudeAgentConfig, DURATION_KEYS};
 pub use worker::ClaudeWorker;
 
 pub mod args;
@@ -46,9 +46,7 @@ pub fn skill_staging_subdir() -> &'static std::path::Path {
 }
 
 /// Validates every agent's settings and builds a [`ClaudeWorker`] over them, spawning into
-/// the shared `process_groups`. An invalid setting short-circuits as a [`SettingsError`];
-/// the non-fatal [`ConfigWarning`]s come back beside the worker, their `file` for the
-/// wiring to stamp.
+/// the shared `process_groups`. An invalid setting short-circuits as a [`SettingsError`].
 ///
 /// # Errors
 ///
@@ -56,16 +54,14 @@ pub fn skill_staging_subdir() -> &'static std::path::Path {
 pub fn build_worker(
     agents: &[&Agent],
     process_groups: Arc<ChildProcessGroups>,
-) -> Result<(ClaudeWorker, Vec<ConfigWarning>), SettingsError> {
+) -> Result<ClaudeWorker, SettingsError> {
     let mut configs = BTreeMap::new();
-    let mut warnings = Vec::new();
     for agent in agents {
-        let (config, mut agent_warnings) = settings::validate(agent)?;
-        configs.insert(agent.name.clone(), config);
-        warnings.append(&mut agent_warnings);
+        configs.insert(agent.name.clone(), settings::validate(agent)?);
     }
-    Ok((
-        ClaudeWorker::with_program("claude", process_groups, configs),
-        warnings,
+    Ok(ClaudeWorker::with_program(
+        "claude",
+        process_groups,
+        configs,
     ))
 }

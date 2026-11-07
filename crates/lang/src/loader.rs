@@ -12,7 +12,7 @@ use crate::error::ConfigError;
 use crate::keymap::Keymap;
 use crate::lower::{lower, lower_top, LowerError};
 use crate::model::{Config, TopSetting};
-use crate::report::{Finding, ImportEdge, LoadOutcome};
+use crate::report::{Finding, ImportEdge, LintFinding, LoadOutcome};
 use crate::warning::ConfigWarning;
 use crate::{
     CheckOptions, Diagnostic, FileDiagnostic, FileId, InstalledPlugin, LoadOptions, LoadedFile,
@@ -49,7 +49,7 @@ impl std::fmt::Debug for V2Options<'_> {
 
 /// Loads the v2 tree whose entry file is `entry` into the collecting load's outcome: the
 /// lowered config when nothing is wrong, and every error and warning as a [`Finding`] or
-/// [`ConfigWarning`] rendered in the §18.1 shape. `files` lists the loaded packages' files,
+/// [`LintFinding`] rendered in the §18.1 shape. `files` lists the loaded packages' files,
 /// `main`'s first (the entry file leading), then the other packages by name, and `imports`
 /// every plugin import those files write, errors or not.
 ///
@@ -153,7 +153,7 @@ pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
         program: &program,
     };
     let mut outcome = LoadOutcome {
-        warnings: warnings.iter().map(|d| paths.warning(d)).collect(),
+        lints: warnings.iter().filter_map(|d| paths.lint(d)).collect(),
         files: paths.files(),
         imports: paths.imports(),
         ..LoadOutcome::default()
@@ -191,6 +191,9 @@ pub struct TopConf {
     /// The §18.1 headline of the fault that set a bad `color` aside, when one did: the
     /// file is read without it, and the caller prints this one line.
     pub color_fault: Option<String>,
+    /// Each key a `keys` binding took from another action, in the file's order: `afkd lint`'s
+    /// `key-steal` findings, which no other reader prints.
+    pub steals: Vec<ConfigWarning>,
 }
 
 /// Reads `top.afkd` at `path` (§17.2), reading `env.get(name)` from `env`. No file is the
@@ -217,7 +220,7 @@ pub fn load_top(
             })
             .collect::<Vec<_>>()
     })?;
-    let (top, keymap) = lower_top(&read.settings, path).map_err(|faults| {
+    let (top, keymap, steals) = lower_top(&read.settings, path).map_err(|faults| {
         faults
             .lower
             .iter()
@@ -234,6 +237,7 @@ pub fn load_top(
         color_fault: read
             .color_fault
             .map(|d| crate::error::headline(&d.render(&file.source)).to_owned()),
+        steals,
     })
 }
 
@@ -267,15 +271,18 @@ impl Paths<'_> {
         }
     }
 
-    fn warning(&self, d: &FileDiagnostic) -> ConfigWarning {
+    /// A warning as the finding of the rule it names, rendered with the rule's name leading
+    /// its message. `None` for a diagnostic that names no rule, which no warning is.
+    fn lint(&self, d: &FileDiagnostic) -> Option<LintFinding> {
         let source = self.program.source(d.file);
-        ConfigWarning::Lang {
+        let lint = d.diagnostic.lint?;
+        let named = d.diagnostic.clone().named();
+        Some(LintFinding {
+            lint,
             file: self.path(d.file),
-            line: source.position(d.diagnostic.span.start).line,
-            message: d.diagnostic.message.clone(),
-            rendered: d.diagnostic.render(source),
-            json: d.diagnostic.to_json(source),
-        }
+            rendered: named.render(source),
+            json: named.to_json(source),
+        })
     }
 
     /// A lowering error as a [`Finding`] rendered against its file, which the program

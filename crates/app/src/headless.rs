@@ -543,11 +543,11 @@ fn headless_reload(
     // The reporter here is the one every built service reports through, so a reload-added
     // service's countdown reaches attached clients. Each outcome goes to stderr, the daemon
     // log and the clients' footer, its `outcome` beside the prose for a scripted reload.
-    let narrate = |outcome: ReloadOutcome, msg: String, warnings: Vec<String>| {
+    let narrate = |outcome: ReloadOutcome, msg: String| {
         eprintln!("afkd: {msg}");
         daemon.reload(&msg);
         if let Some(host) = host {
-            host.broadcast_reload(outcome, msg, warnings);
+            host.broadcast_reload(outcome, msg);
         }
     };
     // A reconcile detail: stderr and the daemon log, never a client footer.
@@ -561,7 +561,6 @@ fn headless_reload(
         return narrate(
             ReloadOutcome::Failed,
             format!("reload refused: {QUIT_REFUSAL}"),
-            Vec::new(),
         );
     }
     // The reload's one plugin discovery; a manifest fault keeps the last good config, as a
@@ -572,7 +571,6 @@ fn headless_reload(
             return narrate(
                 ReloadOutcome::Failed,
                 format!("Reload failed · {err} · previous config still active"),
-                Vec::new(),
             );
         }
     };
@@ -594,21 +592,16 @@ fn headless_reload(
         Err(err) => narrate(
             ReloadOutcome::Failed,
             format!("Reload failed · {err} · previous config still active"),
-            Vec::new(),
         ),
         // An unhonorable sandbox: keep the last good config.
         Ok(ReloadBuild::Refused(why)) => narrate(
             ReloadOutcome::Failed,
             format!("{why} · previous config still active"),
-            Vec::new(),
         ),
         Ok(ReloadBuild::Ready {
             config: new,
             services,
-            warnings,
         }) => {
-            // As finished lines: the config layer carries no serde.
-            let warnings: Vec<String> = warnings.iter().map(ToString::to_string).collect();
             // Put every lane back to its declared capacity, above the no-op fast path: an
             // operator's runtime `+` leaves the file untouched, so the reload meant to undo
             // it is exactly one that behaves and renders the same. Only the two failure arms
@@ -625,7 +618,6 @@ fn headless_reload(
                 narrate(
                     ReloadOutcome::Applied,
                     reload_summary(0, 0, 0, 0, 0, lanes, false),
-                    warnings,
                 );
                 return;
             }
@@ -796,7 +788,6 @@ fn headless_reload(
                     &dropped,
                     stale,
                     &order,
-                    warnings,
                 );
             }
         }

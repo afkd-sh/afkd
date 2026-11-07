@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::ast::{self, ImportKind, Item};
 use crate::collection::{self, StdPackage};
-use crate::diag::{Diagnostic, Severity, SourceFile, Span};
+use crate::diag::{Diagnostic, Lint, Severity, SourceFile, Span};
 use crate::lexer::is_identifier;
 use crate::naming::{is_package_name, Case};
 use crate::parser::{parse, parse_settings, Parsed};
@@ -1277,8 +1277,12 @@ impl<'a> Loader<'a> {
         let id = self.add_source(SourceFile::new(self.display(path), ""));
         self.push(
             id,
-            Diagnostic::warning(Span::default(), format!("{why}, so this file is ignored"))
-                .hint(hint),
+            Diagnostic::warning(
+                Lint::UnreadFile,
+                Span::default(),
+                format!("{why}, so this file is ignored"),
+            )
+            .hint(hint),
         );
     }
 

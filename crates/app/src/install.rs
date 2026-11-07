@@ -957,7 +957,7 @@ fn config_at(
         return (None, Vec::new());
     }
     match crate::configload::strict(path, providers) {
-        Ok((config, _)) => (Some(config), Vec::new()),
+        Ok(config) => (Some(config), Vec::new()),
         Err(err) => (
             None,
             vec![format!(

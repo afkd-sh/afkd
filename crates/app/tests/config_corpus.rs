@@ -250,7 +250,7 @@ fn sandbox_paths<'a>(sandbox: &'a Sandbox, key: &str) -> BTreeSet<&'a str> {
 /// hermetic), its lowered model matches the header's mandatory facts, every service has
 /// an `on_run`, and each present optional directive holds.
 fn run_valid_case(entry: &Path, header: &Header, name: &str) {
-    let (config, _) = load(entry, &ProviderRegistry::builtin())
+    let config = load(entry, &ProviderRegistry::builtin())
         .unwrap_or_else(|e| panic!("{name}: expected to load, got {e}"));
     validate(entry, &ProviderRegistry::builtin())
         .unwrap_or_else(|e| panic!("{name}: expected to validate, got {e}"));

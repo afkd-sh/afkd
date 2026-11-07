@@ -5169,7 +5169,7 @@ fn the_cli_page_lists_every_lint_rule() {
         .collect();
     let rules: Vec<String> = afkd_app::LINT_RULES
         .iter()
-        .map(|rule| format!("| `{}` | {} |", rule.name, rule.description))
+        .map(|rule| format!("| `{}` | {} |", rule.name(), rule.description))
         .collect();
     assert_eq!(
         documented, rules,

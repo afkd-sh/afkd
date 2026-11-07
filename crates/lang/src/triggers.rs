@@ -121,7 +121,7 @@ impl OrdinalDayToken {
 }
 
 /// A validated `monthly` trigger: times of day, on the union of numeric days, `last` and
-/// ordinal weekdays, in a zone. `day_line` lets the app place the overshoot warning.
+/// ordinal weekdays, in a zone.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MonthlyConfig {
     /// Target times of day, minutes since midnight. Always non-empty after validation.
@@ -134,31 +134,6 @@ pub struct MonthlyConfig {
     pub ordinals: Vec<OrdinalDayToken>,
     /// IANA zone name (empty ⇒ system-local). Opaque to config.
     pub timezone: String,
-    /// Source line of the `day` setting, for the overshoot warning's `location()`.
-    pub day_line: usize,
-}
-
-impl MonthlyConfig {
-    /// The overshooting numeric days, `29` to `31`, which some months lack; the threshold
-    /// lives here so the app does not re-encode it.
-    #[must_use]
-    pub fn overshoot_days(&self) -> Vec<u8> {
-        self.days.iter().copied().filter(|&d| d > 28).collect()
-    }
-
-    /// The overshooting ordinals, a `fifth` over a named weekday, canonically spelled.
-    /// `fifth-weekday` is excluded: even a 28-day month holds 20 business days, and warning
-    /// would nudge the operator onto `last-weekday`, a different schedule.
-    pub fn overshoot_ordinals(&self) -> Vec<String> {
-        self.ordinals
-            .iter()
-            .copied()
-            .filter(|o| {
-                o.ordinal == OrdinalToken::Fifth && matches!(o.target, DayTargetToken::Named(_))
-            })
-            .map(OrdinalDayToken::token)
-            .collect()
-    }
 }
 
 /// The coarse event kinds a `fswatch` trigger runs on.
@@ -404,7 +379,6 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
             .opt_scalar("timezone")
             .unwrap_or_default()
             .to_owned(),
-        day_line: setting_line(settings, "day"),
     })
 }
 
@@ -806,29 +780,20 @@ mod tests {
 
     #[test]
     fn monthly_accepts_day_31() {
-        // An overshoot day is legal at parse time (it warns, but does not fault).
+        // An overshoot day is legal at parse time: some months skip it, which is `afkd lint`'s
+        // to report, not a fault.
         let cfg = monthly_config(&tree(vec![scalar("day", "31"), scalar("at", "09:00")]))
             .expect("day 31 parses");
         assert_eq!(cfg.days, vec![31]);
-        assert_eq!(cfg.overshoot_days(), vec![31]);
     }
 
     #[test]
     fn monthly_last_alone_parses() {
-        // `day last` with no numerics: the combined set is non-empty, and there is no
-        // overshoot (`last` never warns).
+        // `day last` with no numerics: the combined set is non-empty.
         let cfg = monthly_config(&tree(vec![scalar("day", "last"), scalar("at", "09:00")]))
             .expect("day last parses");
         assert_eq!(cfg.days, Vec::<u8>::new());
         assert!(cfg.last);
-        assert_eq!(cfg.overshoot_days(), Vec::<u8>::new());
-    }
-
-    #[test]
-    fn monthly_carries_the_day_line() {
-        let cfg =
-            monthly_config(&tree(vec![scalar("day", "31"), scalar("at", "09:00")])).expect("valid");
-        assert_eq!(cfg.day_line, 5); // the test `scalar`/`list` helpers stamp line 5
     }
 
     // --- monthly ordinal weekdays (ADR-0054) -------------------------------
@@ -937,34 +902,6 @@ mod tests {
         );
     }
 
-    /// Only `fifth-*` overshoots. `first`…`fourth` always occur and `last-<wd>`
-    /// always exists, so neither is reported.
-    #[test]
-    fn monthly_only_fifth_ordinals_overshoot() {
-        let quiet = monthly_config(&tree(vec![
-            list(
-                "day",
-                &[
-                    "first-mon",
-                    "second-mon",
-                    "third-mon",
-                    "fourth-mon",
-                    "last-fri",
-                ],
-            ),
-            scalar("at", "09:00"),
-        ]))
-        .expect("valid");
-        assert_eq!(quiet.overshoot_ordinals(), Vec::<String>::new());
-
-        let loud = monthly_config(&tree(vec![
-            list("day", &["fifth-mon", "first-tue", "fifth-fri"]),
-            scalar("at", "09:00"),
-        ]))
-        .expect("valid");
-        assert_eq!(loud.overshoot_ordinals(), vec!["fifth-mon", "fifth-fri"]);
-    }
-
     /// An ordinal alone satisfies the required-non-empty day set (no numerics, no `last`).
     #[test]
     fn monthly_an_ordinal_alone_satisfies_the_required_day_set() {
@@ -978,8 +915,7 @@ mod tests {
         assert_eq!(cfg.ordinals, vec![ord(OrdinalToken::Last, 4)]);
     }
 
-    /// A numeric-only config carries no ordinals and no overshoot of either kind:
-    /// `day 1 15 last` is a plain day list.
+    /// A numeric-only config carries no ordinals: `day 1 15 last` is a plain day list.
     #[test]
     fn monthly_numeric_only_config_has_no_ordinals() {
         let cfg = monthly_config(&tree(vec![
@@ -988,8 +924,6 @@ mod tests {
         ]))
         .expect("valid");
         assert_eq!(cfg.ordinals, Vec::<OrdinalDayToken>::new());
-        assert_eq!(cfg.overshoot_ordinals(), Vec::<String>::new());
-        assert_eq!(cfg.overshoot_days(), Vec::<u8>::new());
     }
 
     /// The required-`day` message names the ordinal form alongside the numerics/`last`.
@@ -1085,27 +1019,6 @@ mod tests {
                 ord_class(OrdinalToken::Last),
             ]
         );
-    }
-
-    /// The load half: `fifth-weekday` is **exempt** from the ordinal overshoot — every
-    /// month holds 20 business days, so it always runs (ADR-0078 §5.3). Asserted over a
-    /// **mixed** list, so a filter widened to exempt everything would fail here too.
-    #[test]
-    fn weekday_class_is_exempt_from_the_ordinal_overshoot() {
-        let mixed = monthly_config(&tree(vec![
-            list("day", &["fifth-mon", "fifth-weekday", "fifth-sun"]),
-            scalar("at", "09:00"),
-        ]))
-        .expect("valid");
-        assert_eq!(mixed.overshoot_ordinals(), vec!["fifth-mon", "fifth-sun"]);
-
-        // A class-only list warns about nothing at all, at any ordinal.
-        let quiet = monthly_config(&tree(vec![
-            list("day", &["fifth-weekday", "last-weekday", "first-weekday"]),
-            scalar("at", "09:00"),
-        ]))
-        .expect("valid");
-        assert_eq!(quiet.overshoot_ordinals(), Vec::<String>::new());
     }
 
     /// The required-`day` message names the class beside the named ordinal form, so an

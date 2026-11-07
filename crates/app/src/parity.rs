@@ -1463,7 +1463,6 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
         stale: Vec::new(),
         dropped: vec![STOPPED_ORPHAN.to_owned()],
         order: Vec::new(),
-        warnings: Vec::new(),
     }));
 
     // Parity, half one: the surviving card set. The prefix-sharing sibling and the
@@ -1566,7 +1565,6 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
         stale: Vec::new(),
         dropped: Vec::new(),
         order,
-        warnings: Vec::new(),
     }));
 
     // Parity, half one: the card set **and its order** — the whole point of carrying the
@@ -2159,16 +2157,13 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
 ///   service, a metadata-changed one, an orphaned and a re-adopted name, a stale and a
 ///   dropped one, plus the post-reload config order — over the adversarial names the
 ///   `orphan_group_snapshot` fixture already owns (namespaced, wide-unicode-iconed, one leaf
-///   name shared across two groups), and its summary names five non-zero verdicts. It also
-///   carries the loaded config's [`reload_warnings`], which neither surface may let into the
-///   verdict line.
+///   name shared across two groups), and its summary names five non-zero verdicts.
 /// - `Failed` carries the loader's own single-line fault inside the `Reload failed · … ·
-///   previous config still active` sentence, with **no** verdicts and no warnings — the
+///   previous config still active` sentence, with **no** verdicts — the
 ///   shape only its outcome key tells apart on the wire from the no-change reload.
 /// - `Unknown` is an **older** daemon's applied reload: the verdicts and the success-shaped
 ///   prose are all there, and only the missing outcome key says the daemon never answered
-///   the question. The trap the client must not fall into, so the fixture sets it. Such a
-///   daemon spells no warnings either.
+///   the question. The trap the client must not fall into, so the fixture sets it.
 pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
     let snapshot = orphan_group_snapshot();
     let entry = |name: &str| {
@@ -2220,41 +2215,8 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
             "gamla.清理",
             "gamlaste.rutin",
         ]),
-        warnings: if outcome == ReloadOutcome::Applied {
-            reload_warnings()
-        } else {
-            Vec::new()
-        },
     });
     (frame, message)
-}
-
-/// The config warnings an applied [`reload_fixture`] frame carries, rendered through the
-/// config layer's own `Display` exactly as the daemon puts them on the wire rather than
-/// written out by hand: an unknown model with its near match, in a file under a wide-unicode
-/// directory, and a suggestion-less one — the one shape whose line has no `→` fix column.
-pub(crate) fn reload_warnings() -> Vec<String> {
-    use afkd_lang::ConfigWarning;
-    use std::path::PathBuf;
-    [
-        ConfigWarning::UnknownModel {
-            agent: "deploy·デプロイ".to_owned(),
-            model: "opus-4-8".to_owned(),
-            line: 7,
-            suggestion: Some("claude-opus-4-8".to_owned()),
-            file: PathBuf::from("/srv/afkd/サービス/daemon.afkd"),
-        },
-        ConfigWarning::UnknownModel {
-            agent: "selfdev_critic".to_owned(),
-            model: "gpt-5".to_owned(),
-            line: 42,
-            suggestion: None,
-            file: PathBuf::from("/srv/afkd/サービス/daemon.afkd"),
-        },
-    ]
-    .iter()
-    .map(ToString::to_string)
-    .collect()
 }
 
 #[test]
@@ -2280,7 +2242,7 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
         crate::top::apply_frame(frame.clone(), &mut model, &sink_for, &mut sinks);
         let flashed = model.flash_message(now).expect("a reload posts a flash");
 
-        let (report, _) = crate::reloadclient::classify(&frame, ENDPOINT)
+        let report = crate::reloadclient::classify(&frame, ENDPOINT)
             .expect("a reload frame resolves the command");
         let rendered = afkd_tui::Notice::Reload {
             message: report.line.clone(),
@@ -2324,7 +2286,7 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
         "the footer flashes an older daemon's prose exactly as it always did, claiming it \
          neither a success nor a refusal"
     );
-    let (report, _) = crate::reloadclient::classify(&frame, ENDPOINT)
+    let report = crate::reloadclient::classify(&frame, ENDPOINT)
         .expect("a reload frame resolves the command");
     assert!(!report.ok, "no outcome is not a success: {report:?}");
     assert!(
@@ -3063,7 +3025,6 @@ pub(crate) fn readiness_fixture() -> ReadinessReport {
 /// - that file's directory named in **wide CJK** and at length, so a row's `loc` has a
 ///   terminal width its `char` count does not predict — the class the column-alignment bug
 ///   lives in,
-/// - a warning **between** two errors in source order, so the mixed sort is on the wire,
 /// - a row whose fault has no one-line fix (an empty `fix`, which the renderer's `→` column is
 ///   omitted for) beside rows that do,
 /// - a fault whose **body** quotes a wide/unicode plugin name, so the second aligned column is
@@ -3073,7 +3034,7 @@ pub(crate) fn readiness_fixture() -> ReadinessReport {
 /// Shared with [`crate::card`]'s and [`crate::validateclient`]'s tests, so the document's own
 /// field-level assertions and this cross-surface one cannot drift onto two different cards.
 pub(crate) fn validation_fixture() -> crate::ValidateCard {
-    use afkd_lang::{ConfigError, ConfigWarning, Finding};
+    use afkd_lang::{ConfigError, Finding};
 
     // A long, wide package directory: the row it produces is the one whose `loc` measures
     // differently in cells than in chars.
@@ -3132,14 +3093,7 @@ pub(crate) fn validation_fixture() -> crate::ValidateCard {
                 },
             ),
         ],
-        // Between the root's two errors in source order.
-        warnings: vec![ConfigWarning::UnknownModel {
-            agent: "lunchbox.develop".into(),
-            model: "opus-4-8".into(),
-            line: 9,
-            suggestion: Some("claude-opus-4-8".into()),
-            file: root.clone(),
-        }],
+        lints: Vec::new(),
         stopped_early: false,
         files: vec![root.clone(), package],
     };
