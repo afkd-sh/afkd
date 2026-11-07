@@ -6,7 +6,7 @@ import "afkd"
 import "service:interval"
 import "std:env"
 
-say :: proc(line: string) {
+say :: proc(line: str) {
   $ echo say: #{line}
 }
 

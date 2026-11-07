@@ -3,7 +3,7 @@
 import "std:fs"
 import "std:hash"
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   diff := $ git diff origin/master
   key := hash.sha256(diff.stdout)
   seen := fs.read_file(".reviewed") ?? ""

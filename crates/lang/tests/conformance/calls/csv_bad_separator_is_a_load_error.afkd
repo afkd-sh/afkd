@@ -8,7 +8,7 @@ import "std:csv"
 
 SEP :: ";;"
 
-report :: proc(text: string, wide: string) -> string {
+report :: proc(text: str, wide: str) -> str {
   a := csv.decode(text, sep=";;") ?? [ ] // error: invalid separator ";;": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
   b := csv.decode_rows(text, sep=("\"")) ?? [ ] // error: invalid separator "\"": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"
   c := csv.encode([ [ "日本", "✓" ] ], sep="\n") // error: invalid separator "\n": the separator is one character other than a quote or a line break // hint: write one character, such as ";" or "\t"

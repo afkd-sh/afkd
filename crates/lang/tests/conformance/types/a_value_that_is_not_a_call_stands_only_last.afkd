@@ -20,8 +20,8 @@ log :: proc(n: int) {
   n + 1 // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
 }
 
-shout :: proc(name: string) {
-  str.upper(name) // warning: the string that str.upper returns is never used
+shout :: proc(name: str) {
+  str.upper(name) // warning: the str that str.upper returns is never used
 }
 
 site :: service(manual) {

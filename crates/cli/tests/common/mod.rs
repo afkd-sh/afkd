@@ -1301,7 +1301,7 @@ exec = "afkd-linear"
 
 [[handle]]
 name = "Issue"
-field = [ { name = "title", type = "string" } ]
+field = [ { name = "title", type = "str" } ]
 
 [[kind]]
 name = "linear"
@@ -1311,17 +1311,17 @@ claims = true
 
   [[kind.setting]]
   name = "api_key"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "team"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "label"
-  type = "list[string]"
+  type = "list[str]"
 
   [[kind.slot]]
   name = "on_run"
@@ -1342,7 +1342,7 @@ role = "worker"
 
   [[kind.setting]]
   name = "model"
-  type = "string"
+  type = "str"
 
 [[action]]
 name = "comment"
@@ -1354,12 +1354,12 @@ name = "comment"
 
   [[action.param]]
   name = "text"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
   name = "label"
-  type = "list[string]"
+  type = "list[str]"
   named_only = true
 
 [[action]]
@@ -1441,7 +1441,7 @@ pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
          source = \"https://example.com/afkd-inbox\"\nexec = \"afkd-inbox\"\n\
          \n[[handle]]\nname = \"Item\"\n\
          \n[[kind]]\nname = \"inbox\"\nrole = \"trigger\"\nmain = true\nclaims = true\n\
-         \n  [[kind.setting]]\n  name = \"dir\"\n  type = \"string\"\n  required = true\n\
+         \n  [[kind.setting]]\n  name = \"dir\"\n  type = \"str\"\n  required = true\n\
          \n  [[kind.slot]]\n  name = \"on_run\"\n  \
          param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"item\", type = \"Item\" } ]\n",
     )

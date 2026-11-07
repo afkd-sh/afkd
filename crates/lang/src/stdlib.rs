@@ -22,7 +22,7 @@ enum StdTy {
     Duration,
     /// `time.Time`
     Time,
-    /// `map[string]`
+    /// `map[str]`
     Env,
     Sandbox,
     Queue,
@@ -36,7 +36,7 @@ enum StdTy {
     OptDaemon,
     /// A std error, optional: `fs.Error?`.
     Error(StdError),
-    /// `string?`
+    /// `str?`
     OptStr,
     /// `bool?`
     OptBool,
@@ -44,13 +44,13 @@ enum StdTy {
     OptInt,
     /// `float?`
     OptFloat,
-    /// `list[string]`
+    /// `list[str]`
     StrList,
     /// `list[int]`
     IntList,
-    /// `list[list[string]]`
+    /// `list[list[str]]`
     StrListList,
-    /// `list[map[string]]`
+    /// `list[map[str]]`
     StrMapList,
     /// `http.Response`
     HttpResponse,
@@ -79,13 +79,13 @@ enum StdTy {
     ComparableList,
     /// A list or a string.
     Sliceable,
-    /// The type of the call's list or string: `list[T]` for a list, `string` for a string.
+    /// The type of the call's list or string: `list[T]` for a list, `str` for a string.
     Same,
     /// A list of the value type of the call's map.
     Values,
     /// `never`: `fail`'s, which never returns.
     Never,
-    /// `sh`'s command: a string or a `list[string]`.
+    /// `sh`'s command: a string or a `list[str]`.
     Command,
     /// An int or a float. As a return, the int or float the call's `Number` argument is,
     /// or the item type of its `Numbers` argument.
@@ -214,7 +214,7 @@ pub(crate) struct StdFn {
     /// What it does, in one line, as the reference's §14 words it.
     description: &'static str,
     /// The error it returns in a `result[T, E]` when it fails (§5.4, §7.9): `fs.Error` for
-    /// `fs.read_file`'s `result[string, fs.Error]`.
+    /// `fs.read_file`'s `result[str, fs.Error]`.
     pub(crate) error: Option<StdError>,
 }
 
@@ -393,7 +393,7 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("env", StdTy::Env, "{ }"),
         ],
         Some(StdTy::ProcessResult),
-        "runs a command, `cmd` a `string` or a `list[string]`",
+        "runs a command, `cmd` a `str` or a `list[str]`",
     ),
     fun(
         None,
@@ -421,7 +421,7 @@ static FUNCTIONS: &[StdFn] = &[
         "delete_key",
         &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
         None,
-        "removes `key`, a `string` or an enum value, from a map that a local holds (§4.4); a \
+        "removes `key`, a `str` or an enum value, from a map that a local holds (§4.4); a \
          statement only",
     ),
     fun(

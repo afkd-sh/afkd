@@ -5,7 +5,7 @@
 // the whole loop, and a name declared in one is out of scope after it.
 import "std:env"; import "std:io"
 
-again :: proc(n: int?, names: list[string]) -> int {
+again :: proc(n: int?, names: list[str]) -> int {
   if n == nil {
     return 0
   }

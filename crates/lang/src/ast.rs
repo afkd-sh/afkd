@@ -162,7 +162,7 @@ pub struct Definition {
     /// `interval` in `service(interval)`; an agent's kind, `claude` in `claude.agent(…)` and
     /// `kanban.fast` in `kanban.fast_agent(…)`, spanning the callee.
     pub arg: Option<QName>,
-    /// The `[T]` of an agent's call, the type of its reply; none is `[string]`.
+    /// The `[T]` of an agent's call, the type of its reply; none is `[str]`.
     pub ret: Option<Type>,
     /// The settings; a bare `queue` and an agent have none.
     pub body: Option<Body>,
@@ -364,7 +364,7 @@ pub struct FieldDecl {
 }
 
 /// `enum { member, … }` (lang-v2 §5.2): each member a name alone, or a name with the
-/// types of the values it carries, `failed(string, int)`.
+/// types of the values it carries, `failed(str, int)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDecl {
     /// The members, in order; the parser reports an empty list.
@@ -377,7 +377,7 @@ pub struct EnumDecl {
     pub description: Option<String>,
 }
 
-/// One member of an enum: `queued`, or `failed(string, int)`.
+/// One member of an enum: `queued`, or `failed(str, int)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumMember {
     /// The member's name.
@@ -401,7 +401,7 @@ impl EnumMember {
     }
 }
 
-/// One value an enum member carries: `string` of `failed(string, int)`.
+/// One value an enum member carries: `str` of `failed(str, int)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberValue {
     /// The value's type.
@@ -518,7 +518,7 @@ pub enum TypeKind {
     Float,
     /// `bool`
     Bool,
-    /// `string`
+    /// `str`
     String,
     /// `duration`
     Duration,

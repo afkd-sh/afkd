@@ -22,7 +22,7 @@ pub enum Type {
     Float,
     /// `bool`
     Bool,
-    /// `string`
+    /// `str`
     String,
     /// `duration`
     Duration,
@@ -39,7 +39,7 @@ pub enum Type {
     Enum(Arc<EnumType>),
     /// A reference to an agent of the kind: `claude.Agent`, `codex.Agent`, a plugin
     /// worker kind's `<leaf>.Agent` or `<leaf>.<Kind>_Agent` (§9.3), and the type of its
-    /// reply's value, `string` for one declared without `[T]`.
+    /// reply's value, `str` for one declared without `[T]`.
     Agent(AgentKind, Box<Self>),
     /// `afkd.Sandbox`
     Sandbox,
@@ -390,7 +390,7 @@ impl Type {
 /// The hint on a value that does not interpolate: the types [`Type::interpolates`] takes, in
 /// the words of §2.6. The checker and the settings check of a settings file share it.
 pub(crate) const INTERPOLATES_HINT: &str =
-    "#{…} takes a string, int, float, duration, bool, time.Time or enum value";
+    "#{…} takes a str, int, float, duration, bool, time.Time or enum value";
 
 /// A proc type's signature (§8.1): its parameters, named as written, and its return
 /// types. Two are equal when their types are; the names never count.
@@ -434,7 +434,7 @@ impl PartialEq for ProcSig {
 
 impl Eq for ProcSig {}
 
-/// `proc(dir: string) -> bool`, `proc(a: int) -> (int, string)`, as the type is written.
+/// `proc(dir: str) -> bool`, `proc(a: int) -> (int, str)`, as the type is written.
 impl fmt::Display for ProcSig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let params: Vec<String> = self
@@ -561,7 +561,7 @@ pub struct EnumType {
     pub local: Option<(FileId, usize)>,
     /// The members, in declaration order.
     pub members: Vec<String>,
-    /// Whether a member carries values, `failed(string, int)` (§5.2): such an enum's
+    /// Whether a member carries values, `failed(str, int)` (§5.2): such an enum's
     /// values are no words, so they neither interpolate nor key a map. Never for afkd's or
     /// a plugin's set of words.
     pub carries: bool,
@@ -575,14 +575,14 @@ impl EnumType {
     }
 }
 
-/// The §5.1 spelling: `list[string]`, `Target`, `claude.Agent`, `claude.Session`.
+/// The §5.1 spelling: `list[str]`, `Target`, `claude.Agent`, `claude.Session`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Int => f.write_str("int"),
             Self::Float => f.write_str("float"),
             Self::Bool => f.write_str("bool"),
-            Self::String => f.write_str("string"),
+            Self::String => f.write_str("str"),
             Self::Duration => f.write_str("duration"),
             // An empty literal where no collection was expected.
             Self::List(item) if **item == Self::Unknown => f.write_str("list"),
@@ -642,7 +642,7 @@ fn shows_reply(reply: &Type) -> bool {
     !matches!(reply, Type::String | Type::Unknown)
 }
 
-/// `ty` with its article: `an int`, `a claude.Agent`, `a list[string]`, `an Item`,
+/// `ty` with its article: `an int`, `a claude.Agent`, `a list[str]`, `an Item`,
 /// `an fs.Error` (said "ef-ess").
 pub(crate) fn with_article(ty: &Type) -> String {
     article(&ty.to_string())
@@ -912,7 +912,7 @@ pub(crate) enum ParamTy {
     ComparableList,
     /// A list or a string: `slice`'s.
     Sliceable,
-    /// `sh`'s command: a string or a `list[string]`.
+    /// `sh`'s command: a string or a `list[str]`.
     Command,
     /// An int or a float: `math.abs`'s.
     Number,
@@ -1090,7 +1090,7 @@ mod tests {
     fn types_print_as_written() {
         assert_eq!(
             Type::Map(Box::new(list(Type::String))).to_string(),
-            "map[list[string]]"
+            "map[list[str]]"
         );
         let target = user_enum("shared", "Target", &["staging", "production"]);
         assert_eq!(target.to_string(), "Target");
@@ -1296,12 +1296,12 @@ mod tests {
             Some(read.clone())
         );
         assert_eq!(read.join(&result(Type::Int, fs_error.clone())), None);
-        assert_eq!(read.to_string(), "result[string, fs.Error]");
+        assert_eq!(read.to_string(), "result[str, fs.Error]");
         assert_eq!(
             Type::optional(result(list(Type::Int), Type::String)).to_string(),
-            "result[list[int], string]?"
+            "result[list[int], str]?"
         );
-        assert_eq!(with_article(&read), "a result[string, fs.Error]");
+        assert_eq!(with_article(&read), "a result[str, fs.Error]");
         assert!(!read.comparable() && !list(read.clone()).comparable());
         assert!(!read.interpolates() && !read.ordered());
     }
@@ -1519,14 +1519,14 @@ mod tests {
         // write the same: `?` binds to the nearest type.
         for written in [
             "proc()",
-            "proc(dir: string) -> bool",
-            "proc(a: int, names: list[string]) -> (int, string)",
+            "proc(dir: str) -> bool",
+            "proc(a: int, names: list[str]) -> (int, str)",
             "proc() -> proc(x: int) -> bool",
             "proc()?",
             "proc() -> bool?",
             "(proc() -> bool)?",
             "proc() -> (proc() -> bool)?",
-            "list[(proc(dir: string) -> bool)?]",
+            "list[(proc(dir: str) -> bool)?]",
             "map[proc() -> (proc()?, duration)]",
         ] {
             let src = format!("p :: proc(t: {written}) {{ }}\n");
@@ -1601,12 +1601,9 @@ mod tests {
             );
             assert_eq!(checked.to_string(), written);
         }
-        // `[string]` is the text agent, which the bare name writes.
-        assert_eq!(written_param("claude.Agent[string]").1, Type::agent(CLAUDE));
-        assert_eq!(
-            written_param("codex.Session[string]").1,
-            Type::session(CODEX)
-        );
+        // `[str]` is the text agent, which the bare name writes.
+        assert_eq!(written_param("claude.Agent[str]").1, Type::agent(CLAUDE));
+        assert_eq!(written_param("codex.Session[str]").1, Type::session(CODEX));
         // A plugin kind's agent and any other type have no reply type to write.
         assert_eq!(written_param("kanban.Fast_Agent[int]").1, Type::Unknown);
         assert_eq!(written_param("Repo[int]").1, Type::Unknown);

@@ -27,7 +27,7 @@ const PLUGINS_MD: &str = include_str!(concat!(
 
 /// `@test/kanban`'s proto 2 manifest: the handle type `Card`, a claiming main trigger kind
 /// `card` whose `on_run` is passed one, the action `note` taking a string and a named-only
-/// `list[string]`, and two withables: `lock`, taking a `Card` as the guide's manifest
+/// `list[str]`, and two withables: `lock`, taking a `Card` as the guide's manifest
 /// declares it, and `hold`, taking a string.
 const MANIFEST: &str = r#"name = "@test/kanban"
 version = "0.1.0"
@@ -38,7 +38,7 @@ exec = "afkd-kanban"
 
 [[handle]]
 name = "Card"
-field = [ { name = "title", type = "string" } ]
+field = [ { name = "title", type = "str" } ]
 
 [[kind]]
 name = "card"
@@ -48,7 +48,7 @@ claims = true
 
   [[kind.setting]]
   name = "board"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.slot]]
@@ -60,12 +60,12 @@ name = "note"
 
   [[action.param]]
   name = "text"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
   name = "labels"
-  type = "list[string]"
+  type = "list[str]"
   named_only = true
   default = []
 
@@ -82,7 +82,7 @@ name = "hold"
 
   [[withable.param]]
   name = "name"
-  type = "string"
+  type = "str"
   required = true
 "#;
 

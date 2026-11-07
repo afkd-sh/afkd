@@ -2,10 +2,10 @@
 // spec: 8.1, 5.1
 // `?` binds to the nearest type (§5.1), so a hint making a proc type that returns
 // something optional writes it in parentheses: `proc() -> bool?` returns a `bool?`.
-run_all :: proc(on_fail: proc(name: string) -> bool = nil, on_done: proc(name: string) -> bool? = nil) { // error: expected proc(name: string) -> bool, found nil // note: parameter on_fail is declared here (daemon.afkd:5) // hint: make parameter on_fail a (proc(name: string) -> bool)? to hold nil // error: expected proc(name: string) -> bool?, found nil // note: parameter on_done is declared here (daemon.afkd:5) // hint: make parameter on_done a (proc(name: string) -> bool?)? to hold nil
-  x: proc(dir: string) -> bool = nil // error: expected proc(dir: string) -> bool, found nil // note: local x is declared here (daemon.afkd:6) // hint: make local x a (proc(dir: string) -> bool)? to hold nil
+run_all :: proc(on_fail: proc(name: str) -> bool = nil, on_done: proc(name: str) -> bool? = nil) { // error: expected proc(name: str) -> bool, found nil // note: parameter on_fail is declared here (daemon.afkd:5) // hint: make parameter on_fail a (proc(name: str) -> bool)? to hold nil // error: expected proc(name: str) -> bool?, found nil // note: parameter on_done is declared here (daemon.afkd:5) // hint: make parameter on_done a (proc(name: str) -> bool?)? to hold nil
+  x: proc(dir: str) -> bool = nil // error: expected proc(dir: str) -> bool, found nil // note: local x is declared here (daemon.afkd:6) // hint: make local x a (proc(dir: str) -> bool)? to hold nil
 }
 
-mk :: proc() -> proc(dir: string) -> bool {
-  nil // error: expected proc(dir: string) -> bool, found nil // note: mk returns proc(dir: string) -> bool (daemon.afkd:9) // hint: declare the return type (proc(dir: string) -> bool)? to return nil
+mk :: proc() -> proc(dir: str) -> bool {
+  nil // error: expected proc(dir: str) -> bool, found nil // note: mk returns proc(dir: str) -> bool (daemon.afkd:9) // hint: declare the return type (proc(dir: str) -> bool)? to return nil
 }

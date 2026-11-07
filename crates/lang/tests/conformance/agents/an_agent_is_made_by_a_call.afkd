@@ -8,8 +8,8 @@
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 Level :: enum { low, high }
-Bad_File :: struct { path: string, reason: string, level: Level }
-Report :: struct { files: list[Bad_File], note: string? }
+Bad_File :: struct { path: str, reason: str, level: Level }
+Report :: struct { files: list[Bad_File], note: str? }
 
 GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
 THOROUGH :: claude.Effort.high
@@ -25,7 +25,7 @@ finder :: claude.agent[list[Bad_File]](
   deny=GIT_WRITES,
   skills=[ ],
 )
-text :: claude.agent[string](model="opus — 日本")
+text :: claude.agent[str](model="opus — 日本")
 maybe :: claude.agent[Report?](effort=.xhigh)
 deep :: codex.agent[map[list[Bad_File?]]](model="gpt-5.1-codex", effort=.minimal)
 counter :: codex.agent[int](timeout=90s)
@@ -34,7 +34,7 @@ count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = .high) ->
   len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
-audit :: proc(card: string) -> claude.Session[list[Bad_File]] {
+audit :: proc(card: str) -> claude.Session[list[Bad_File]] {
   claude.session(finder, key="#{card}/files")
 }
 
@@ -42,8 +42,8 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     critic :: claude.agent[Level](effort=.low, model="haiku")
     level: Level = critic("how bad is it?") ?? .low
-    said: string = plain("hi ✓") ?? ""
-    same: string = text("hi") ?? ""
+    said: str = plain("hi ✓") ?? ""
+    same: str = text("hi") ?? ""
     report := maybe("report") ?? nil
     nested := deep("nest") ?? { }
     n: int = counter("how many?") ?? 0

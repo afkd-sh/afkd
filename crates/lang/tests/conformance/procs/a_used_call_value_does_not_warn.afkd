@@ -11,7 +11,7 @@ report :: proc(r: afkd.Process_Result) {
   $ echo #{r.code}
 }
 
-uses :: proc(p: string, card: kanban.Card) -> afkd.Process_Result {
+uses :: proc(p: str, card: kanban.Card) -> afkd.Process_Result {
   _ = sh("make lint — 日本")
   _ = critic("review ✓")
   _ = git.is_merged("HEAD", into="origin/master")

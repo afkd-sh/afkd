@@ -2,17 +2,17 @@
 // spec: 7.11, 5.4
 // A `$` value is an afkd.Process_Result, wherever it goes.
 import "afkd"; import "service:manual"
-Repo :: struct { path: string }
+Repo :: struct { path: str }
 
-names :: proc() -> string {
-  // error-next: expected string, found afkd.Process_Result // note: names returns string (daemon.afkd:7)
+names :: proc() -> str {
+  // error-next: expected str, found afkd.Process_Result // note: names returns str (daemon.afkd:7)
   return $ ls
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     s := "日本"
-    // error-next: expected string, found afkd.Process_Result // note: s is declared here (daemon.afkd:14)
+    // error-next: expected str, found afkd.Process_Result // note: s is declared here (daemon.afkd:14)
     s = $ ls
     // error-next: 2 names, but $ ls gives 1 value // hint: give one name per value; _ drops one
     a, b := $ ls

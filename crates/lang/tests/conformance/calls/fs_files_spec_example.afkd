@@ -4,10 +4,10 @@ import "std:fs"
 import "std:io"
 import "std:path"
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   site := path.abs("site — 日本")
   with fs.lock("#{site}.lock") {
-    pages: list[string] = [ ]
+    pages: list[str] = [ ]
     match fs.glob("#{site}/docs/**/*.md") {
       Ok(found) => pages = found
       Err(bad) => fail("#{bad.path}: #{bad.message}")

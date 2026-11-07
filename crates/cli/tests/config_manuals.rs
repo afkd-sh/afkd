@@ -557,7 +557,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
         (
             "lang-v2 §5.1: primitive types".to_owned(),
             words(&[
-                "int", "float", "bool", "string", "duration", "list", "map", "result",
+                "int", "float", "bool", "str", "duration", "list", "map", "result",
             ]),
         ),
     ]);
@@ -2565,8 +2565,8 @@ REPO     :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then 
 CAPACITY :: { heavy: 2 }                // a map key spelled like the lane below
 
 Target :: struct {
-  heavy: string,                     // …and a struct field spelled like it
-  path:  string,
+  heavy: str,                     // …and a struct field spelled like it
+  path:  str,
 }
 
 scribe :: claude.agent(
@@ -2747,8 +2747,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     );
     // A call of a parameter, a local or a loop variable frames nothing: the fence already
     // has that agent, and a second one of the same name would clash with it.
-    let bound =
-        "ask :: proc(a: claude.Agent, prompt: string) -> string {\n  r := a(prompt) ?? \"\"\n  \
+    let bound = "ask :: proc(a: claude.Agent, prompt: str) -> str {\n  r := a(prompt) ?? \"\"\n  \
                  for b in [ a ] {\n    _ = b(r)\n  }\n  return r\n}\n";
     assert_eq!(frame_definitions(bound), "");
 

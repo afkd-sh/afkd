@@ -4,7 +4,7 @@ import "afkd"; import "service:manual"; import "agent:claude"; import "agent:cod
 
 coder :: claude.agent(model="opus", effort=.high)
 
-implement :: proc(a: claude.Agent, task: string) -> bool {
+implement :: proc(a: claude.Agent, task: str) -> bool {
   match a(task) {
     Ok(_) => true
     Err(_) => false

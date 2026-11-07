@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.1, 5.7
-Repo :: struct { url: string }
+Repo :: struct { url: str }
 // `T??` lexes as `T` then `??`, and `T? ?` as two marks: each type is one error, and
 // it still reads as `T?`, so `a ?? 0` after it does not cascade.
 f :: proc(a: int??, b: list[Repo]? ?) -> int?? { // error: a type is optional once // hint: write `int?` // error: a type is optional once // hint: write `list[Repo]?` // error: a type is optional once // hint: write `int?`

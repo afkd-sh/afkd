@@ -97,7 +97,7 @@ prep :: proc() {
 Verdict :: enum { blocked, approved, rejected }
 
 // A prompt file's text; a missing or unreadable one fails the run.
-prompt :: proc(name: string) -> string {
+prompt :: proc(name: str) -> str {
   match fs.read_file("#{PROMPTS}/#{name}") {
     Ok(text) => text
     Err(err) => fail("cannot read #{err.path}: #{err.message}")
@@ -105,7 +105,7 @@ prompt :: proc(name: string) -> string {
 }
 
 // Builds, then critiques, up to three times.
-gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> Verdict {
+gate :: proc(run: afkd.Run, phase: str, build: str, critique: str) -> Verdict {
   for _ in 0..<3 {
     match builder(prompt(build)) {
       Ok(_) => { }

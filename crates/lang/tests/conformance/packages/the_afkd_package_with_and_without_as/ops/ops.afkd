@@ -14,10 +14,10 @@ Held :: struct {
 
 Ran :: struct {
   run: rt.Run,
-  label: string,
+  label: str,
 }
 
-restart_all :: proc(s: rt.Service, q: string) {
+restart_all :: proc(s: rt.Service, q: str) {
   _ = rt.start(s.name)
   _ = rt.stop(s.name, wait=true, timeout=1m)
   _ = rt.restart(s.name, wait=true, timeout=1m)

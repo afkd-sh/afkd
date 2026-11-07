@@ -5,7 +5,7 @@ var banner = [ // error: `var` is not a keyword // hint: a constant is declared 
   "日本",
 ]
 
-announce :: proc(name: string) {
+announce :: proc(name: str) {
   let label = "日本 ✓ #{name}" // error: `let` is not a keyword // hint: a local is declared with `:=`: write `label := "日本 ✓ #{name}"`
   var tries = 3 // error: `var` is not a keyword // hint: a local is declared with `:=`: write `tries := 3`
   const X = 1 // error: local "X" is not lower_snake // hint: rename it to "x" // error: `const` is not a keyword // hint: a local is declared with `:=`: write `x := 1`

@@ -1,6 +1,6 @@
 //! User enums (lang-v2 §5.2): how a program over them formats, and the names its enum values fold
 //! and lower to. Whether a program's enums check (`.member` where the type is known, `==` and `!=`
-//! only, no conversion to or from `string`) is the conformance cases in `tests/conformance/types/`.
+//! only, no conversion to or from `str`) is the conformance cases in `tests/conformance/types/`.
 
 use afkd_lang::ir::{Arg, Callee, Expr, StmtKind};
 use afkd_lang::{format, resolve, Value};

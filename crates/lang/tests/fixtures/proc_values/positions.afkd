@@ -2,40 +2,40 @@
 // from go with the position's name.
 
 Steps :: struct {
-  before: proc(dir: string),
-  checks: list[proc(dir: string) -> bool],
+  before: proc(dir: str),
+  checks: list[proc(dir: str) -> bool],
 }
 
 HOOKS :: { lint: lint, test: run_tests }
 
-lint :: proc(dir: string) -> bool {
+lint :: proc(dir: str) -> bool {
   $ echo lint #{dir}
   true
 }
 
-run_tests :: proc(dir: string) -> bool {
+run_tests :: proc(dir: str) -> bool {
   $ echo test #{dir}
   true
 }
 
-announce :: proc(dir: string) {
+announce :: proc(dir: str) {
   $ echo announce #{dir}
 }
 
-twice :: proc(step: proc(dir: string) -> bool, dir: string) -> bool {
+twice :: proc(step: proc(dir: str) -> bool, dir: str) -> bool {
   step(dir) && step(dir)
 }
 
-pick :: proc(fast: bool) -> proc(dir: string) -> bool {
+pick :: proc(fast: bool) -> proc(dir: str) -> bool {
   if fast { return lint }
   run_tests
 }
 
-named :: proc() -> (string, proc(dir: string) -> bool) {
+named :: proc() -> (str, proc(dir: str) -> bool) {
   return "テスト 🦀", run_tests
 }
 
-maybe :: proc(on: bool) -> proc(dir: string)? {
+maybe :: proc(on: bool) -> proc(dir: str)? {
   if on { return announce }
   nil
 }
@@ -48,7 +48,7 @@ go :: proc() {
   label, check := named()
   _ = check(label)
   // an annotated local, and an inferred one
-  f: proc(dir: string) -> bool = lint
+  f: proc(dir: str) -> bool = lint
   _ = f("annotated local")
   g := run_tests
   _ = g("inferred local")
@@ -79,7 +79,7 @@ go :: proc() {
 
 // A local proc as a value: passed, and held in a local constant.
 locals :: proc() {
-  helper :: proc(dir: string) -> bool {
+  helper :: proc(dir: str) -> bool {
     $ echo helper #{dir}
     true
   }

@@ -322,7 +322,7 @@ import "@afkd/trello"
 
 reviewer :: claude.agent(model="opus")
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
@@ -355,7 +355,7 @@ enum's member, `.high`, and a list as a list, `tools=[ "Bash", "Read" ]`.
 | `timeout`         | all           | `duration`                                | `1h`         |
 | `skills`          | all           | `list[string]` (Skills, below)            | `[ ]`        |
 | `session`         | all           | `.fresh`, `.per_claim`, `.shared`         | `.fresh`     |
-| `model`           | claude, codex | `string`, forwarded verbatim              | the vendor's |
+| `model`           | claude, codex | `str`, forwarded verbatim                 | the vendor's |
 | `effort`          | claude        | `.low` to `.max` (a `claude.Effort`)      | the vendor's |
 | `effort`          | codex         | `.minimal` to `.xhigh` (a `codex.Effort`) | the vendor's |
 | `permission_mode` | claude        | one of six modes (below)                  | none         |
@@ -380,7 +380,7 @@ a setting can be a value the code picked, and one afkd refuses, such as a `timeo
 fails the run there. A local agent keeps no conversation: a `session` other than `.fresh`,
 or a session key on it, is a load error whose hint declares it with `::`.
 
-**Calls.** `reviewer(prompt)` runs the agent once with a `string` prompt, its first argument;
+**Calls.** `reviewer(prompt)` runs the agent once with a `str` prompt, its first argument;
 a prompt over several lines is a backtick string inside the parentheses, the `)` on the
 line after its closing backtick, and `fs.read_file("p.md")` reads a prompt file at run
 time, as a result read with `??` or `match`. `reviewer <- prompt` is a load error,
@@ -696,7 +696,7 @@ builder :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ ./build.sh
   }
 }
@@ -750,7 +750,7 @@ the trigger's first, a blank line, the service's, then the slots.
 | `on_run`       | slot, passed what the kind passes | **required**             |
 | `on_start`     | slot, no parameters               | empty                    |
 | `on_stop`      | slot, no parameters               | empty                    |
-| `work_dir`     | `string`, absolute                | afkd's working directory |
+| `work_dir`     | `str`, absolute                   | afkd's working directory |
 | `sandbox`      | a sandbox's name                  | unconfined               |
 | `queue`        | a lane's name                     | no lane                  |
 | `priority`     | `low`, `normal` or `high`         | `normal`                 |
@@ -759,8 +759,8 @@ the trigger's first, a blank line, the service's, then the slots.
 | `keep_runs`    | `always` or `on_fail`             | `on_fail`                |
 | `stop_on_fail` | `bool`                            | `false`                  |
 | `instances`    | `int` 1 to 10, or `auto`          | `1`                      |
-| `icon`         | `string`, at most 8 display cells | 🔹                       |
-| `description`  | `string`, 1 to 200 characters     | none                     |
+| `icon`         | `str`, at most 8 display cells    | 🔹                       |
+| `description`  | `str`, 1 to 200 characters        | none                     |
 
 No trigger kind may declare one of these keys; every other key in the block is the
 kind's (§8), and an unknown key is an error with a did-you-mean over both sets.
@@ -929,23 +929,23 @@ overlap.
 | `hourly`   | `at`       | `list[string]` of `":MM"`                  | **required**       |
 | `hourly`   | `between`  | `list[string]` of two `"HH:MM"`, half-open | all day            |
 | `hourly`   | `day`      | `list` of `mon` … `sun`                    | every day          |
-| `hourly`   | `timezone` | `string`, an IANA zone                     | system local       |
+| `hourly`   | `timezone` | `str`, an IANA zone                        | system local       |
 | `hourly`   | `catch_up` | `bool`                                     | `false`            |
 | `daily`    | `at`       | `list[string]` of `"HH:MM"`                | **required**       |
 | `daily`    | `day`      | `list` of `mon` … `sun`                    | every day          |
-| `daily`    | `timezone` | `string`, an IANA zone                     | system local       |
+| `daily`    | `timezone` | `str`, an IANA zone                        | system local       |
 | `daily`    | `catch_up` | `bool`                                     | `false`            |
 | `monthly`  | `day`      | `list` of day tokens                       | **required**       |
 | `monthly`  | `at`       | `list[string]` of `"HH:MM"`                | **required**       |
-| `monthly`  | `timezone` | `string`, an IANA zone                     | system local       |
+| `monthly`  | `timezone` | `str`, an IANA zone                        | system local       |
 | `monthly`  | `catch_up` | `bool`                                     | `false`            |
 | `fswatch`  | `paths`    | `list[string]`                             | **required**       |
 | `fswatch`  | `events`   | `list` of `create`, `modify`, `delete`     | all three          |
 | `fswatch`  | `match`    | `list[string]` of globs                    | everything         |
 | `fswatch`  | `ignore`   | `list[string]` of globs                    | nothing            |
 | `fswatch`  | `debounce` | `duration`, no jitter                      | `500ms`            |
-| `webhook`  | `secret`   | `string`, embedded in the URL              | **required**       |
-| `webhook`  | `listen`   | `string`, `host:port`                      | `"127.0.0.1:8787"` |
+| `webhook`  | `secret`   | `str`, embedded in the URL                 | **required**       |
+| `webhook`  | `listen`   | `str`, `host:port`                         | `"127.0.0.1:8787"` |
 | `manual`   | none       |                                            |                    |
 
 **`interval`.** `every` is the **gap between runs**, not a rate: the next wait starts
@@ -1068,7 +1068,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/srv/repo"
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1267,11 +1267,11 @@ the file `top.afkd`.
 
 | Key        | In         | Type                              | Default                       |
 |------------|------------|-----------------------------------|-------------------------------|
-| `runs_dir` | `daemon`   | `string`, absolute                | the state directory's `runs/` |
-| `listen`   | `daemon`   | `string`, a numeric `host[:port]` | no TCP endpoint               |
-| `password` | `daemon`   | a non-empty `string`, or `nil`    | required with `listen`        |
-| `endpoint` | `top.afkd` | `string`, `host[:port]`           | the local socket              |
-| `password` | `top.afkd` | a non-empty `string`              | prompted for                  |
+| `runs_dir` | `daemon`   | `str`, absolute                   | the state directory's `runs/` |
+| `listen`   | `daemon`   | `str`, a numeric `host[:port]`    | no TCP endpoint               |
+| `password` | `daemon`   | a non-empty `str`, or `nil`       | required with `listen`        |
+| `endpoint` | `top.afkd` | `str`, `host[:port]`              | the local socket              |
+| `password` | `top.afkd` | a non-empty `str`                 | prompted for                  |
 | `color`    | `top.afkd` | `ansi`, `truecolor` or `auto`     | `ansi`                        |
 | `keys`     | `top.afkd` | the keymap patch (below)          | the stock keymap              |
 

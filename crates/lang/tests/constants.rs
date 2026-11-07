@@ -266,7 +266,7 @@ TYPE  :: "a" + 1
 #[test]
 fn a_parenthesized_constant_read_is_plain_in_a_constant() {
     // `DIR` and `WEB` are plain strings, as `SITES["blog"]["dir"]` is, so they pass where a
-    // `string` is expected.
+    // `str` is expected.
     let dir = config_dir(&[(
         "daemon.afkd",
         r#"
@@ -274,7 +274,7 @@ SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 DIR :: (SITES)["blog"]["dir"]
 WEB :: ((SITES))["web-ui"]["dir"]
 
-need :: proc(s: string) {
+need :: proc(s: str) {
   $ echo #{s}
 }
 
@@ -392,8 +392,8 @@ Batch :: schema {
   summed:  list[list[int]],
   deep:    list[list[list[list[int]]]],
   wrapped: list[list[int]],
-  one:     list[string],
-  names:   list[string],
+  one:     list[str],
+  names:   list[str],
 }
 
 big :: Batch {
@@ -445,13 +445,13 @@ Color :: enum { red, green }
 
 Batch :: schema {
   items:  list[int]?,
-  labels: map[string]?,
+  labels: map[str]?,
   hues:   list[Color]?,
   paren:  list[int]?,
-  one:    list[string]?,
-  names:  list[string]?,
-  set:    list[string]?,
-  unset:  list[string]?,
+  one:    list[str]?,
+  names:  list[str]?,
+  set:    list[str]?,
+  unset:  list[str]?,
   rows:   list[list[int]?],
   left:   list[int]?,
 }
@@ -1397,16 +1397,16 @@ fn every_code_and_setting_read_of_a_constant_counts() {
     // or `H` once more at load, so `before` reads `P` three times there.
     let services = "import \"afkd\"\nimport \"service:fswatch\"\nimport \"service:interval\"\n";
     let box_of_h = format!(
-        "Box :: schema {{\n  items: list[string],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
+        "Box :: schema {{\n  items: list[str],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
         list_of_strings("H", "h", 99_999),
     );
     let forms: [(&str, &str, usize, &str, &str, &str); 7] = [
-        ("", "", 4, "after :: proc() -> list[string] {\n  return P\n}\n", "  return P", "P"),
+        ("", "", 4, "after :: proc() -> list[str] {\n  return P\n}\n", "  return P", "P"),
         (
             "import \"other\"\n",
             "",
             4,
-            "after :: proc() -> list[string] {\n  return other.Q\n}\n",
+            "after :: proc() -> list[str] {\n  return other.Q\n}\n",
             "  return other.Q",
             "other.Q",
         ),
@@ -1414,7 +1414,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             "",
             3,
-            "after :: proc() -> list[string] {\n  L :: P\n  return L\n}\n",
+            "after :: proc() -> list[str] {\n  L :: P\n  return L\n}\n",
             "  return L",
             "L",
         ),
@@ -1422,7 +1422,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             &box_of_h,
             3,
-            "after :: proc() -> list[string] {\n  return b.items\n}\n",
+            "after :: proc() -> list[str] {\n  return b.items\n}\n",
             "  return b.items",
             "b",
         ),
@@ -1438,8 +1438,8 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             "",
             4,
-            "after :: proc(x := P) -> list[string] {\n  return x\n}\n",
-            "after :: proc(x := P) -> list[string] {",
+            "after :: proc(x := P) -> list[str] {\n  return x\n}\n",
+            "after :: proc(x := P) -> list[str] {",
             "P",
         ),
         (
@@ -1447,7 +1447,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             4,
             "w :: service(fswatch) {\n  paths \"src\"\n  ignore P\n  work_dir \"/srv/w\"\n  \
-             on_run proc(run: afkd.Run, changes: list[string]) {\n    $ echo hi\n  }\n}\n",
+             on_run proc(run: afkd.Run, changes: list[str]) {\n    $ echo hi\n  }\n}\n",
             "  ignore P",
             "P",
         ),
@@ -1476,7 +1476,7 @@ fn an_instance_field_and_a_constant_value_are_counted_once() {
     // values, and `Q` reads `P`, 100,000; each with three reads of `P` in code is under
     // or at the bound, and builds, where counting the read twice would cross it.
     let box_of_h = format!(
-        "Box :: schema {{\n  items: list[string],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
+        "Box :: schema {{\n  items: list[str],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
         list_of_strings("H", "h", 99_999),
     );
     for decls in [box_of_h.as_str(), "Q :: P\n"] {

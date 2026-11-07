@@ -5,7 +5,7 @@
 // holds is read as every package error is (§5.4).
 import "std:strconv"
 
-total :: proc(text: string, e: strconv.Eror) -> int { // error: unknown type "strconv.Eror" // hint: strconv's only type is strconv.Error
+total :: proc(text: str, e: strconv.Eror) -> int { // error: unknown type "strconv.Eror" // hint: strconv's only type is strconv.Error
   sure: int = strconv.parse_int(text) // error: expected int, found result[int, strconv.Error] // note: local sure is declared here (daemon.afkd:9)
   // error-next: cannot interpolate a result[float, strconv.Error] // hint: match it first, then interpolate the value
   $ echo #{strconv.parse_float(text)}

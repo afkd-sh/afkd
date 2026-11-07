@@ -2,7 +2,7 @@
 Verdict :: enum {
   approve,
   /// It goes in once these change, one line each.
-  change(list[string]),
+  change(list[str]),
   /// It can never go in, and why.
-  reject(string),
+  reject(str),
 }

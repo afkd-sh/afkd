@@ -13,7 +13,7 @@ name = "release"
 
   [[action.param]]
   name = "name"
-  type = "string"
+  type = "str"
   required = true
 
 [[withable]]
@@ -21,7 +21,7 @@ name = "lock"
 
   [[withable.param]]
   name = "name"
-  type = "string"
+  type = "str"
   required = true
 
   [[withable.param]]

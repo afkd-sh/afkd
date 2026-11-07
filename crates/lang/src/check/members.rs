@@ -320,7 +320,7 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// Member `member` with the types of its values, `failed(string, int)`, as a hint writes
+/// Member `member` with the types of its values, `failed(str, int)`, as a hint writes
 /// it.
 fn member_types(member: &str, values: &[Type]) -> String {
     let types: Vec<String> = values.iter().map(ToString::to_string).collect();

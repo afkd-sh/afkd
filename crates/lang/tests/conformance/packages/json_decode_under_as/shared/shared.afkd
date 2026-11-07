@@ -1,1 +1,1 @@
-Repo :: struct { url: string, stars: int, labels: list[string] }
+Repo :: struct { url: str, stars: int, labels: list[str] }

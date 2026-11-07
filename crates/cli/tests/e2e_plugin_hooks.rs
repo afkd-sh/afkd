@@ -37,7 +37,7 @@ exec = "afkd-kanban"
 
 [[handle]]
 name = "Card"
-field = [ { name = "title", type = "string" }, { name = "url", type = "string" } ]
+field = [ { name = "title", type = "str" }, { name = "url", type = "str" } ]
 
 [[handle]]
 name = "Pull_Request"
@@ -51,7 +51,7 @@ claims = true
 
   [[kind.setting]]
   name = "board"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.slot]]
@@ -114,7 +114,7 @@ name = "add_member"
 
   [[action.param]]
   name = "member"
-  type = "string"
+  type = "str"
   default = "afkd-bot ✓"
 
 [[action]]
@@ -127,7 +127,7 @@ name = "move_to"
 
   [[action.param]]
   name = "list"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
@@ -147,7 +147,7 @@ name = "comment"
 
   [[action.param]]
   name = "text"
-  type = "string"
+  type = "str"
   required = true
 "#;
 

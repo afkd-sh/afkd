@@ -9,8 +9,8 @@ import "std:time"
 import "agent:claude"
 import "@test/kanban"
 
-Row :: struct { name: string, when: duration }
-Repo :: schema { url: string }
+Row :: struct { name: str, when: duration }
+Repo :: schema { url: str }
 
 upstream :: Repo {
   url "https://git.example.com/日本.git"
@@ -27,10 +27,10 @@ on_card :: proc(card: kanban.Card, run: afkd.Run) {
   _ = json.encode(run) // error: json.encode writes JSON data, not an afkd.Run
 }
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   wait := 90s
-  _ = json.encode(wait) // error: json.encode writes JSON data, not a duration // hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
-  _ = json.encode([ Row { name: "Kia — 日本 ✓", when: 2m } ]) // error: json.encode writes JSON data, and Row.when is a duration // hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = json.encode(wait) // error: json.encode writes JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = json.encode([ Row { name: "Kia — 日本 ✓", when: 2m } ]) // error: json.encode writes JSON data, and Row.when is a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
   _ = json.encode(helper) // error: json.encode writes JSON data, not a proc(x: int) -> int
   _ = json.encode(researcher) // error: json.encode writes JSON data, not a claude.Agent
   _ = json.encode(time.now()) // error: json.encode writes JSON data, not a time.Time

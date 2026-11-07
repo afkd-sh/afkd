@@ -21,11 +21,11 @@ site :: service(manual) {
   }
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return "a", "b"
 }
 
-quote :: proc(xs: list[string]) -> (string, string) {
+quote :: proc(xs: list[str]) -> (str, str) {
   for x in xs {
     if x == "日本 x" {
       return x, "it's"
@@ -34,6 +34,6 @@ quote :: proc(xs: list[string]) -> (string, string) {
   return "none", "line one\nline two"
 }
 
-counted :: proc(xs: list[string]) -> (int, list[string]) {
+counted :: proc(xs: list[str]) -> (int, list[str]) {
   return len(xs), xs
 }

@@ -16,7 +16,7 @@ Crew :: struct {
   chat: claude.Session,
 }
 
-ask :: proc(a: claude.Agent, chat: claude.Session, prompt: string) -> string {
+ask :: proc(a: claude.Agent, chat: claude.Session, prompt: str) -> str {
   first := a(prompt)
   again := chat("and now? — 次は")
   "#{first ?? ""} #{again ?? ""}"

@@ -4,9 +4,9 @@ import "shared"
 Empty :: struct { } // error: a struct declares at least one field // hint: write its fields: `Name :: struct { field: type, … }`
 
 Twice :: struct {
-  path:   string,
-  branch: string,
-  path:   string, // error: field "path" is declared twice // note: the first is here (apps/repos.afkd:7) // hint: delete one
+  path:   str,
+  branch: str,
+  path:   str, // error: field "path" is declared twice // note: the first is here (apps/repos.afkd:7) // hint: delete one
 }
 
 One :: struct { x: int, } // error: trailing `,` in a one-line field list // hint: drop it; only a field list spanning lines ends in `,`
@@ -16,7 +16,7 @@ Two :: struct {
 }
 
 Repo :: struct {
-  path:   string,
-  branch: string,
-  checks: list[string],
+  path:   str,
+  branch: str,
+  checks: list[str],
 }

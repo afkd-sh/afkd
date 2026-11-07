@@ -3,11 +3,11 @@
 // A type writes a typed agent or session as messages print it, the reply's type in
 // brackets: `claude.Agent[list[Bad_File]]`, for claude and codex alike. It is a parameter,
 // a return, a local, a struct field, a list's item, and an optional in parentheses, and a
-// call through one returns a result of its type. `claude.Agent[string]` is the text agent,
+// call through one returns a result of its type. `claude.Agent[str]` is the text agent,
 // and a typed one fits the same type with an optional reply type.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-Bad_File :: struct { path: string, reason: string, lines: map[int] }
+Bad_File :: struct { path: str, reason: str, lines: map[int] }
 Crew :: struct { finder: claude.Agent[list[Bad_File]], count: codex.Agent[int] }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
@@ -71,7 +71,7 @@ loose :: proc(a: claude.Agent[list[Bad_File]?]) -> int {
   len(files ?? [])
 }
 
-text :: proc(a: claude.Agent[string]) -> string {
+text :: proc(a: claude.Agent[str]) -> str {
   a("hi ✓") ?? ""
 }
 

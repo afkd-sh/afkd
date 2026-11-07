@@ -5,12 +5,12 @@ import "afkd"
 ROOTS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
 
 deploy :: proc(n: int, site: afkd.Service) {
-  for i in 0..<"3" { // error: expected int, found string // hint: write 3 without quotes
+  for i in 0..<"3" { // error: expected int, found str // hint: write 3 without quotes
     $ echo #{i}
   }
   for name, root in ROOTS {
     $ echo #{name} #{root}
-    afkd.set_capacity(name, root) // error: expected int, found string // note: parameter capacity of afkd.set_capacity takes an int // note: "root" is a string, declared here (daemon.afkd:11) // warning: the afkd.Daemon_Error? that afkd.set_capacity returns is never used // hint: check it, as in err := afkd.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = afkd.set_capacity(…)
+    afkd.set_capacity(name, root) // error: expected int, found str // note: parameter capacity of afkd.set_capacity takes an int // note: "root" is a str, declared here (daemon.afkd:11) // warning: the afkd.Daemon_Error? that afkd.set_capacity returns is never used // hint: check it, as in err := afkd.set_capacity(…) then if err != nil { fail(err.message) }, or drop it with _ = afkd.set_capacity(…)
   }
   for x in n { // error: cannot iterate an int // hint: a for iterates a list, a map or a range such as 0..<n
     $ echo #{x}

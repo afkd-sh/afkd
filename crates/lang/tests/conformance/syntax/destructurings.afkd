@@ -1,6 +1,6 @@
 // case: fail
 // spec: 7.2, 7.3
-split :: proc(s: string) -> (string, string) { return s, s }
+split :: proc(s: str) -> (str, str) { return s, s }
 f :: proc() {
   m := { k: "x" }
   m.k, b := split("日本 x") // error: `:=` declares a plain name // hint: assign into a field or index with `=`

@@ -15,9 +15,9 @@ Ran :: struct { result: afkd.Process_Result }
 
 typed :: proc(fast: kanban.Fast_Agent, outcome: afkd.Outcome) {
   r := sh("cargo test — 日本")
-  reply: result[string, claude.Error] = writer("summarise ✓")
-  codex_reply: result[string, codex.Error] = reviewer("review")
-  k: result[string, kanban.Error] = fast("triage")
+  reply: result[str, claude.Error] = writer("summarise ✓")
+  codex_reply: result[str, codex.Error] = reviewer("review")
+  k: result[str, kanban.Error] = fast("triage")
   e: afkd.Process_Error? = r.error
   o: afkd.Error? = outcome.error
   w: claude.Error? = r.error // error: expected claude.Error?, found afkd.Process_Error? // note: local w is declared here (daemon.afkd:23)

@@ -11,7 +11,7 @@ heavy :: queue {
   capacity 2
 }
 
-Fleet :: struct { daemon: afkd.Daemon, lane: string }
+Fleet :: struct { daemon: afkd.Daemon, lane: str }
 
 web :: service(manual) {
   queue heavy
@@ -20,7 +20,7 @@ web :: service(manual) {
   }
 }
 
-drain :: proc(d: afkd.Daemon?, name: string) -> afkd.Daemon_Error? {
+drain :: proc(d: afkd.Daemon?, name: str) -> afkd.Daemon_Error? {
   afkd.stop(name, daemon=d, timeout=2h)
 }
 

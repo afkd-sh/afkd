@@ -1,10 +1,10 @@
 
-greet :: proc(name: string) {
+greet :: proc(name: str) {
   $ echo #{name}
 }
 
 go :: proc(n: int) {
-  label := n + "日本 ✓" // error: cannot apply + to int and string // hint: write "#{n}日本 ✓"
+  label := n + "日本 ✓" // error: cannot apply + to int and str // hint: write "#{n}日本 ✓"
   $ echo #{label}
   greet(label)
   if label == "x" {

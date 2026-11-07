@@ -1,7 +1,7 @@
 // case: fail
 // spec: 8.1
 
-go :: proc(x: string) {
+go :: proc(x: str) {
   a := ""
   parallel {
     a, _ = split(x) // error: a parallel branch cannot assign a, declared outside it // note: a is declared here (daemon.afkd:5) // hint: declare a local in the branch with :=, or assign after the parallel
@@ -13,6 +13,6 @@ go :: proc(x: string) {
   $ echo #{a}
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

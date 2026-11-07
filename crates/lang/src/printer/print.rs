@@ -892,7 +892,7 @@ impl<'s> Printer<'s> {
         self.list_item(&param.trivia, Doc::text(text))
     }
 
-    /// An enum's member: `queued`, or `failed(string, int)`.
+    /// An enum's member: `queued`, or `failed(str, int)`.
     fn member(&mut self, member: &EnumMember) -> Doc {
         let name = Doc::text(&member.name.name);
         if member.values.is_empty() {
@@ -930,7 +930,7 @@ impl<'s> Printer<'s> {
             TypeKind::Int => "int".into(),
             TypeKind::Float => "float".into(),
             TypeKind::Bool => "bool".into(),
-            TypeKind::String => "string".into(),
+            TypeKind::String => "str".into(),
             TypeKind::Duration => "duration".into(),
             TypeKind::List(item) => format!("list[{}]", self.ty(item)),
             TypeKind::Map(item) => format!("map[{}]", self.ty(item)),

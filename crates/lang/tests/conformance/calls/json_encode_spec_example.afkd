@@ -6,7 +6,7 @@ import "service:manual"
 
 Level :: enum { low, high }
 
-Row :: struct { id: string, title: string, level: Level, seats: int?, labels: map[string] }
+Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str] }
 
 catalog :: service(manual) {
   on_run proc(run: afkd.Run) {

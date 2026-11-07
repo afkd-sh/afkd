@@ -1,5 +1,5 @@
 
-greet :: proc(name: string) {
+greet :: proc(name: str) {
   $ echo #{name}
 }
 

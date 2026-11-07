@@ -3,11 +3,11 @@
 // A value of an enum whose members carry values is no word: it does not interpolate and
 // keys no map. It compares only when every value it carries compares, and never with a
 // value of another enum.
-Build :: enum { queued, running(int), failed(string, int) }
+Build :: enum { queued, running(int), failed(str, int) }
 
 Hook :: enum { none, run(proc()) }
 
-Step :: enum { idle, ran(result[int, string]) }
+Step :: enum { idle, ran(result[int, str]) }
 
 Other :: enum { queued, running(int) }
 

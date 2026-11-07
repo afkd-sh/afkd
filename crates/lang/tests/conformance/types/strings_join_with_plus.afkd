@@ -1,26 +1,26 @@
 // case: check
 // spec: 5.1, 6.2, 7.3
 // `+` joins two strings and `+=` appends to any string place (§6.2, §7.3); `+`
-// binds tighter than `==`, and `+=` keeps a narrowed local a `string`.
+// binds tighter than `==`, and `+=` keeps a narrowed local a `str`.
 import "std:env"
 
 BASE :: "/srv/日本"
 URL  :: BASE + "/api"
 
-join :: proc(a: string, b: string) -> string {
+join :: proc(a: str, b: str) -> str {
   a + b
 }
 
-joins :: proc(first: string, last: string, name: string, n: int, key: string) {
-  full: string = first + " " + last
+joins :: proc(first: str, last: str, name: str, n: int, key: str) {
+  full: str = first + " " + last
   same: bool = "a" + first == last
   label := name + "-日本 🦀"
   label += " (#{n})"
   name += "\n"
-  m: map[string] = { k: "v" }
+  m: map[str] = { k: "v" }
   m["k"] += "x"
   m[key] += "y"
-  xs: list[string] = [ "a", "b" ]
+  xs: list[str] = [ "a", "b" ]
   xs[0] += "z"
   t := env.get("T")
   if t != nil {

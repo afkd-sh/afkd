@@ -14,18 +14,18 @@ first_big :: proc(xs: list[int]) -> int {
   -1
 }
 
-sign :: proc(n: int) -> string {
+sign :: proc(n: int) -> str {
   if n < 0 { "minus — 負" } else if n == 0 { "zero" } else { "plus" }
 }
 
-lane_of :: proc(name: string) -> result[int, string] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return Ok(7)
   }
   Err("no lane named #{name}")
 }
 
-lane :: proc(name: string) -> int {
+lane :: proc(name: str) -> int {
   match lane_of(name) {
     Ok(v) => v * 2
     Err(e) => {
@@ -35,7 +35,7 @@ lane :: proc(name: string) -> int {
   }
 }
 
-scratch_note :: proc() -> string {
+scratch_note :: proc() -> str {
   with fs.temp_dir() {
     _ = fs.write_file("メモ.md", "✓")
     path.abs("メモ.md")

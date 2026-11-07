@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.1
 // `env[…]` is an error whose hint writes the same name as `env.get(…)`, under the
-// name the file binds `std:env` as; the read it meant is a `string?`, so nothing
+// name the file binds `std:env` as; the read it meant is a `str?`, so nothing
 // after it is reported again.
 
 import "apps"

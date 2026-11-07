@@ -6,13 +6,13 @@
 // values, whichever side holds it, in code, in a constant and inside `contains`.
 import "afkd"; import "service:manual"; import "std:io"
 
-Ran :: struct { sha: string, took: duration }
+Ran :: struct { sha: str, took: duration }
 
 Build :: enum {
   queued,
   running(int),
-  failed(string, int),
-  changes(list[string]),
+  failed(str, int),
+  changes(list[str]),
   done(Ran),
 }
 
@@ -39,7 +39,7 @@ site :: service(manual) {
   }
 }
 
-state_of :: proc(name: string) -> Build {
+state_of :: proc(name: str) -> Build {
   if name == "ops" {
     return .running(2)
   }
@@ -55,7 +55,7 @@ state_of :: proc(name: string) -> Build {
   Build.failed("clippy is red", 101)
 }
 
-report :: proc(name: string, b: Build = .running(7)) {
+report :: proc(name: str, b: Build = .running(7)) {
   match b {
     .queued => io.println("#{name} waits")
     .running(lane) => io.println("#{name} on lane #{lane}")

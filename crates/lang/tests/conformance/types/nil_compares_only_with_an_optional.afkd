@@ -1,10 +1,10 @@
 // case: fail
 // spec: 5.7, 6.3
 import "std:fs"
-Node :: struct { name: string, next: Node? }
+Node :: struct { name: str, next: Node? }
 
-compare :: proc(s: string, maybe: string?, a: Node, b: Node) {
-  if s == nil || nil == nil { // error: s is a string, which is never nil // hint: only a T? may be nil, and a string always holds a value: drop the comparison // error: nil compared with nil // hint: compare a T? value with nil: if x != nil { … }
+compare :: proc(s: str, maybe: str?, a: Node, b: Node) {
+  if s == nil || nil == nil { // error: s is a str, which is never nil // hint: only a T? may be nil, and a str always holds a value: drop the comparison // error: nil compared with nil // hint: compare a T? value with nil: if x != nil { … }
     $ echo never
   }
   if maybe == s || "日本" == maybe || maybe != nil || a == b || a.next == nil {
@@ -12,9 +12,9 @@ compare :: proc(s: string, maybe: string?, a: Node, b: Node) {
   }
 }
 
-Problem :: struct { reason: string, hint: string? }
+Problem :: struct { reason: str, hint: str? }
 
-check :: proc(path: string) -> (int, Problem?) {
+check :: proc(path: str) -> (int, Problem?) {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "日本 missing", hint: nil }
   }

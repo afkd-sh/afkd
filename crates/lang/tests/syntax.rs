@@ -119,10 +119,10 @@ board  :: service(kanban.pr) {
   on_run proc(run: afkd.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
 ship   :: sandbox(jail)
-retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool {
+retry  :: proc(cmd: str, tries := 3, ~pause: duration = 5s, ~into: str) -> bool {
   return true
 }
-names  :: proc() -> list[string] { return [ ] }
+names  :: proc() -> list[str] { return [ ] }
 pick   :: proc(a: claude.Agent, b: claude.Agent, m: map[list[int]]) -> claude.Agent { return b }
 Target :: enum { staging, production }
 Verdict :: enum {
@@ -153,9 +153,9 @@ board :: service(kanban.pr)
   on_run(run: afkd.Run, pr: kanban.Pull_Request)
     task(run, pr)
 ship :: sandbox(jail)
-retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool
+retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s, ~into: str) -> bool
   return true
-names :: proc() -> list[string]
+names :: proc() -> list[str]
   return []
 pick :: proc(a: claude.Agent, b: claude.Agent, m: map[list[int]]) -> claude.Agent
   return b
@@ -257,7 +257,7 @@ fn a_jitter_range_is_lo_tilde_hi_with_or_without_spaces() {
 fn a_tilde_is_a_named_only_marker_in_params_and_a_jitter_range_in_a_setting() {
     // The two never meet, so position tells them apart (§2.6, §8.1).
     assert_tree(
-        r#"wait :: proc(cmd: string, ~at: duration = 1m) -> bool {
+        r#"wait :: proc(cmd: str, ~at: duration = 1m) -> bool {
   return true
 }
 poll :: service(interval) {
@@ -267,7 +267,7 @@ poll :: service(interval) {
   }
 }
 "#,
-        r#"wait :: proc(cmd: string, ~at: duration = 1m) -> bool
+        r#"wait :: proc(cmd: str, ~at: duration = 1m) -> bool
   return true
 poll :: service(interval)
   every 4m~7m
@@ -495,14 +495,14 @@ p :: proc(run: afkd.Run) {
 #[test]
 fn several_return_values_and_destructurings() {
     assert_tree(
-        r#"split :: proc(s: string) -> (string, list[int]) {
+        r#"split :: proc(s: str) -> (str, list[int]) {
   head, _ := split(s)
   m.k, xs[i], _ = (split(s))
   _ = sh("cargo fmt --check")
   return "日本 x", [ 1, 2 ]
 }
 "#,
-        r#"split :: proc(s: string) -> (string, list[int])
+        r#"split :: proc(s: str) -> (str, list[int])
   head, _ := split(s)
   m.k, xs[i], _ = (split(s))
   _ = sh("cargo fmt --check")
@@ -523,29 +523,29 @@ fn several_return_values_and_destructurings() {
     assert_eq!(paren.rets.len(), 1);
     assert_eq!(paren.rets[0].kind, bare.rets[0].kind);
     assert_tree(
-        "f :: proc() -> (\n  string,\n  int,\n) {\n  return \"\", 0\n}\n",
-        "f :: proc() -> (string, int)\n  return \"\", 0\n",
+        "f :: proc() -> (\n  str,\n  int,\n) {\n  return \"\", 0\n}\n",
+        "f :: proc() -> (str, int)\n  return \"\", 0\n",
     );
 }
 
 #[test]
 fn optional_types_and_nil() {
     assert_tree(
-        r#"check :: proc(path: string?, repos: list[string?]?, by: map[Repo?], ~hint: string? = nil) -> (int, Problem?) {
+        r#"check :: proc(path: str?, repos: list[str?]?, by: map[Repo?], ~hint: str? = nil) -> (int, Problem?) {
   if path != nil && by.x == nil {
     return 0, nil
   }
   return 1, Problem{ reason: path ?? "日本 missing", hint: nil }
 }
 "#,
-        r#"check :: proc(path: string?, repos: list[string?]?, by: map[Repo?], ~hint: string? = nil) -> (int, Problem?)
+        r#"check :: proc(path: str?, repos: list[str?]?, by: map[Repo?], ~hint: str? = nil) -> (int, Problem?)
   if ((path != nil) && (by.x == nil))
     return 0, nil
   return 1, Problem{reason: (path ?? "日本 missing"), hint: nil}
 "#,
     );
     // The mark is part of the type's span, and one `?` wraps it once.
-    let src = "f :: proc(x: list[string]?) {\n}\n";
+    let src = "f :: proc(x: list[str]?) {\n}\n";
     let Item::Decl(decl) = &parse(src).file.items[0] else {
         panic!("a declaration")
     };
@@ -553,7 +553,7 @@ fn optional_types_and_nil() {
         panic!("a proc")
     };
     let ty = proc.params[0].ty.as_ref().unwrap();
-    assert_eq!(&src[ty.span.start..ty.span.end], "list[string]?");
+    assert_eq!(&src[ty.span.start..ty.span.end], "list[str]?");
     let TypeKind::Optional(inner) = &ty.kind else {
         panic!("an optional type")
     };
@@ -700,7 +700,7 @@ fn interpolations(block: &Block) -> Vec<&Expr> {
 #[test]
 fn every_node_keeps_its_span() {
     let src = r#"import "@test/kanban" as board
-retry :: proc(cmd: string, ~pause: duration = 5s) -> bool {
+retry :: proc(cmd: str, ~pause: duration = 5s) -> bool {
   r := sh("cargo test #{cmd}", timeout=10m)
   return r.error == nil || r.stdout == "名前 🦀"
 }
@@ -836,7 +836,7 @@ fn a_typed_local_names_its_type_and_its_braces_are_a_block() {
     Review the café diff — 差分を確認.
     `
 )
-home: string? = nil
+home: str? = nil
 status: afkd.Process_Result = $ git status --short
 if ok { r: claude.Reply = a("go #{n}") }
 for x in xs { n: list[int] = [ len(x) ] }
@@ -850,7 +850,7 @@ m := Repo{
     assert_body(
         body,
         r#"reply: claude.Reply = coder(`Review the café diff — 差分を確認.`)
-home: string? = nil
+home: str? = nil
 status: afkd.Process_Result = $ git status --short
 if ok
   r: claude.Reply = a("go #{n}")
@@ -948,9 +948,9 @@ fn proc_types_and_their_optional_marks() {
     // A proc type goes wherever a type goes (§5.1). A return arrow after one belongs to
     // it, `?` binds to the nearest type, and a type in parentheses is the type itself.
     let src = r"Steps :: struct {
-  run:    proc(dir: string) -> bool,
-  hooks:  list[proc(name: string)],
-  by_key: map[proc() -> (int, string)],
+  run:    proc(dir: str) -> bool,
+  hooks:  list[proc(name: str)],
+  by_key: map[proc() -> (int, str)],
 }
 
 make :: proc() -> proc(x: int) -> bool {
@@ -963,7 +963,7 @@ p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> (bo
 ";
     assert_tree(
         src,
-        r"Steps :: struct { run: proc(dir: string) -> bool, hooks: list[proc(name: string)], by_key: map[proc() -> (int, string)] }
+        r"Steps :: struct { run: proc(dir: str) -> bool, hooks: list[proc(name: str)], by_key: map[proc() -> (int, str)] }
 make :: proc() -> proc(x: int) -> bool
   return lint
 p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> bool?, e: int) -> (proc() -> bool)?
@@ -1094,10 +1094,10 @@ fn a_mark_after_several_return_types_is_eaten() {
     // Several values are not one optional type: the `?` is reported
     // (`conformance/syntax/several_return_values_optional.afkd`), every mark eaten, and
     // the list read unwrapped, so nothing after it cascades.
-    let src = "ship :: proc(pick: proc(repo: string) -> (int, string?)??) {\n}\n\nf :: proc() -> (int, list[string])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: schema {\n  on_done: proc() -> (int, string)?,\n}\n";
+    let src = "ship :: proc(pick: proc(repo: str) -> (int, str?)??) {\n}\n\nf :: proc() -> (int, list[str])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: schema {\n  on_done: proc() -> (int, str)?,\n}\n";
     assert_eq!(
         support::tree(src),
-        "ship :: proc(pick: proc(repo: string) -> (int, string?))\nf :: proc() -> (int, list[string])\n  return 1, [\"日本\"]\nTarget :: schema { on_done: proc() -> (int, string) }\n"
+        "ship :: proc(pick: proc(repo: str) -> (int, str?))\nf :: proc() -> (int, list[str])\n  return 1, [\"日本\"]\nTarget :: schema { on_done: proc() -> (int, str) }\n"
     );
 }
 

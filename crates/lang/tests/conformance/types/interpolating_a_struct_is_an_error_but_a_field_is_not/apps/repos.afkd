@@ -13,7 +13,7 @@ report :: proc(repo: Repo) {
 }
 
 Repo :: struct {
-  path:   string,
-  branch: string,
-  checks: list[string],
+  path:   str,
+  branch: str,
+  checks: list[str],
 }

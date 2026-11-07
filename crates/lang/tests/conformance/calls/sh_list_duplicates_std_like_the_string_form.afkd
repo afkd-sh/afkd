@@ -2,7 +2,7 @@
 // spec: 6.6
 import "afkd"
 
-tidy :: proc(dir: string, a: string, b: string, prog: string) {
+tidy :: proc(dir: str, a: str, b: str, prog: str) {
   _ = sh(["git", "fetch", "origin", "master"]) // warning: this sh command duplicates git.fetch // hint: call git.fetch(…), which needs no shell
   _ = sh(["rm", "-rf", dir]) // warning: this sh command duplicates fs.remove_dir // hint: call fs.remove_dir(…), which needs no shell
   _ = sh(["mkdir", "-p", "日本"]) // warning: this sh command duplicates fs.make_dir // hint: call fs.make_dir(…), which needs no shell

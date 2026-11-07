@@ -21,12 +21,12 @@ writer :: claude.agent(
 )
 
 Note :: struct {
-  title: string,
+  title: str,
   tries: int,
 }
 
 Target :: schema {
-  host:  string,
+  host:  str,
   ready: bool = false,
 }
 
@@ -34,7 +34,7 @@ staging :: Target {
   host "staging.example.com"
 }
 
-describe :: proc(t: Target, n: Note) -> string {
+describe :: proc(t: Target, n: Note) -> str {
   "#{t.host} — #{n.title} ×#{n.tries}"
 }
 

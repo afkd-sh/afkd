@@ -16,7 +16,7 @@ gate :: proc(len: int) { // error: "len" is a reserved word and cannot be a name
   for _ in 0..<3 { }
 }
 fail :: proc() { } // error: "fail" is a reserved word and cannot be a name // hint: pick another name
-notify :: proc(fail: string) { } // error: "fail" is a reserved word and cannot be a name // hint: pick another name
+notify :: proc(fail: str) { } // error: "fail" is a reserved word and cannot be a name // hint: pick another name
 report :: proc() {
   fail := "失敗 ✗" // error: "fail" is a reserved word and cannot be a name // hint: pick another name
 }

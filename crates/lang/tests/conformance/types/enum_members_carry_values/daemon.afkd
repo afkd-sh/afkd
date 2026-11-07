@@ -8,7 +8,7 @@
 import "std:io"
 import "shared"
 
-Ran :: struct { sha: string, took: duration }
+Ran :: struct { sha: str, took: duration }
 
 /// Where an issue's build stands.
 Build :: enum {
@@ -16,21 +16,21 @@ Build :: enum {
   /// It builds, on the lane it was given.
   running(int),
   /// The gate said no: why, and the exit code.
-  failed(string, int),
+  failed(str, int),
   /// What it would change, one line each.
-  changes(list[string]),
+  changes(list[str]),
   done(Ran),
 }
 
 Level :: enum { low, high }
 
-Job :: struct { name: string, state: Build }
+Job :: struct { name: str, state: Build }
 
 LANE :: Build.running(2)
 RED  :: Build.failed("clippy は赤 — red", 101)
 SAME :: RED == Build.failed("clippy は赤 — red", 101)
 
-state_of :: proc(name: string) -> Build {
+state_of :: proc(name: str) -> Build {
   if name == "ops" {
     return .running(2)
   }
@@ -46,7 +46,7 @@ state_of :: proc(name: string) -> Build {
   Build.failed("clippy is red", 101)
 }
 
-report :: proc(name: string, b: Build = .running(7)) {
+report :: proc(name: str, b: Build = .running(7)) {
   match b {
     .queued => io.println("#{name} waits")
     .running(lane) => io.println("#{name} on lane #{lane}")
@@ -64,7 +64,7 @@ lane_of :: proc(b: Build) -> int {
   match b { .running(n) => n; _ => 0 }
 }
 
-review :: proc(verdict: shared.Verdict) -> string {
+review :: proc(verdict: shared.Verdict) -> str {
   match verdict {
     .approve => "merge"
     .change(items) => "#{len(items)} to change"
@@ -72,7 +72,7 @@ review :: proc(verdict: shared.Verdict) -> string {
   }
 }
 
-go :: proc(name: string, level: Level) {
+go :: proc(name: str, level: Level) {
   b: Build = .queued
   b = .failed("timed out — タイムアウト", 124)
   report(name, b)

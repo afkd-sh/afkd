@@ -8,26 +8,26 @@ import "std:io"
 import "std:json"
 import "std:strconv"
 
-lane_of :: proc(name: string) -> result[int, string] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return Ok(1)
   }
   Err("no lane named #{name} — 日本")
 }
 
-hint_of :: proc(name: string) -> result[string?, string] {
+hint_of :: proc(name: str) -> result[str?, str] {
   Ok(nil)
 }
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   lane := lane_of("ウェブ") ?? 0
   io.println("lane #{lane + 1}")
   sure := lane_of("ops") ?? fail("no ops lane")
   io.println("ops is lane #{sure}")
   hint := hint_of("ops") ?? nil ?? "none"
   io.println(hint)
-  notes: string = fs.read_file("ノート — 日本.md") ?? ""
+  notes: str = fs.read_file("ノート — 日本.md") ?? ""
   n: int = strconv.parse_int(args[0]) ?? fail("not a number")
-  key: string? = json.string(notes, "key") ?? nil
+  key: str? = json.string(notes, "key") ?? nil
   io.println("#{len(notes)} #{n} #{key ?? "no key"}")
 }

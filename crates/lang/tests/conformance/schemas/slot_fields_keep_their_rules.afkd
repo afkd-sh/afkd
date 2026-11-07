@@ -6,16 +6,16 @@
 ship :: proc(on_done: proc()) {
 }
 
-notify :: proc(note: string, tries: int) {
+notify :: proc(note: str, tries: int) {
 }
 
 Hooks :: struct { done: proc() }
 
 Target :: schema {
-  on_done: proc(note: string) = "./notify.sh", // error: a slot field has no default // hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note: string) { … }`
+  on_done: proc(note: str) = "./notify.sh", // error: a slot field has no default // hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note: str) { … }`
   on_fail: proc()?, // error: a slot field is never optional // hint: a slot that returns nothing may be left out of an instance already
-  on_done2 := notify, // error: a slot field has no default // hint: leave it out of an instance to do nothing, or write it there: `on_done2 proc(note: string, tries: int) { … }`
-  pick:    proc(xs) -> string, // error: parameter `xs` of a slot type needs a type // hint: write `xs: T`
+  on_done2 := notify, // error: a slot field has no default // hint: leave it out of an instance to do nothing, or write it there: `on_done2 proc(note: str, tries: int) { … }`
+  pick:    proc(xs) -> str, // error: parameter `xs` of a slot type needs a type // hint: write `xs: T`
   hooks:   list[proc()],
 }
 

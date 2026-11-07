@@ -3,17 +3,17 @@
 // A struct field's default is read as an expression, not a `$` value: one error at the
 // `$`, its hint the lexer's, and nothing cascades past the struct.
 Repo :: struct {
-  path: string,
+  path: str,
   // error-next: expected an expression, found a `$` line // hint: write `r := $ …` on its own line, or call `sh(…)`
-  a: string = $ ls 日本
+  a: str = $ ls 日本
 }
 
 // A schema field's default and a call's argument are the same: the `$` line takes the
 // `,` that would end its line, so the list is not also missing its trailing one.
 Mirror :: schema {
-  path: string,
+  path: str,
   // error-next: expected an expression, found a `$` line
-  host: string = $ hostname
+  host: str = $ hostname
 }
 
 add :: proc(a: int, b: int) -> int { a + b }

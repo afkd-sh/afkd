@@ -257,10 +257,10 @@
     },
 
     "primitive-type": {
-      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink; list, map and result only right before [. So an indexed local named list, or a map key spelled string, paints as a type. int and float before ( are the prelude's conversions.",
+      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink; list, map and result only right before [. So an indexed local named list, or a map key spelled str, paints as a type, and str before a . is the std:str package. int and float before ( are the prelude's conversions.",
       "patterns": [
         { "match": "(?<!\\.)\\b(int|float)\\b(?!\\s*\\()", "name": "support.type.primitive.afkd" },
-        { "match": "(?<!\\.)\\b(bool|string|duration)\\b", "name": "support.type.primitive.afkd" },
+        { "match": "(?<!\\.)\\b(bool|str|duration)\\b(?!\\s*\\.)", "name": "support.type.primitive.afkd" },
         { "match": "(?<!\\.)\\b(list|map|result)(?=\\[)", "name": "support.type.primitive.afkd" }
       ]
     },

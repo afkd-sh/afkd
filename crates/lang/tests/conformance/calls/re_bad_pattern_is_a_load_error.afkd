@@ -6,7 +6,7 @@
 // Unicode class and a pattern past the size limit. A pattern made at run time is not judged.
 import "std:re"
 
-scan :: proc(text: string) -> string {
+scan :: proc(text: str) -> str {
   a := re.match("日本(語", text) ?? false // error: invalid pattern "日本(語" at character 3: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
   b := re.find_all("(\\w+) \\1", text) ?? [ ] // error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported // hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
   c := re.replace(("foo(?=bar)"), text, "") ?? "" // error: invalid pattern "foo(?=bar)" at character 4: look-around, including look-ahead and look-behind, is not supported // hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code

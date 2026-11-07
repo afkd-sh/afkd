@@ -3,7 +3,7 @@
 import "afkd"
 import "@test/kanban"
 
-label :: proc(card: kanban.Card, text: string) {
+label :: proc(card: kanban.Card, text: str) {
   $ echo #{text}
 }
 

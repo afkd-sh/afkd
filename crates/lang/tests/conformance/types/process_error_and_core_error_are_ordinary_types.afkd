@@ -15,7 +15,7 @@ Failures :: struct {
   second: codex.Error?,
 }
 
-why :: proc(e: afkd.Process_Error) -> string {
+why :: proc(e: afkd.Process_Error) -> str {
   "#{e.message} (exit #{e.code})"
 }
 

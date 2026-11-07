@@ -9,7 +9,7 @@ SITES :: { blog: "/srv/blog" }
 GIT_WRITES :: [ "Bash(git push *)" ]
 builder :: claude.agent()
 gate :: proc() { }
-deploy :: proc(target: string) {
+deploy :: proc(target: str) {
   for repo in [ "blog" ] {
     REPO = "/x" // error: cannot assign to constant "REPO" // hint: constants are immutable; copy it into a local with :=
     SITES["blog"] = "/x" // error: cannot assign to constant "SITES" // hint: constants are immutable; copy it into a local with :=

@@ -5,7 +5,7 @@
 // never used is a warning; `??` reads the answer.
 import "std:git"
 
-landed :: proc(branch: string) -> bool {
+landed :: proc(branch: str) -> bool {
   if !git.is_merged("HEAD", into="origin/master") { fail("the push did not land") } // error: a condition is a bool, found result[bool, git.Error] // hint: read it with match, or give a fallback: git.is_merged("HEAD", into="origin/master") ?? …
   x: bool = git.is_merged(branch, into="master") // error: expected bool, found result[bool, git.Error] // note: local x is declared here (daemon.afkd:10)
   takes(git.is_merged(branch, into="master")) // error: expected bool, found result[bool, git.Error] // note: parameter merged of takes is declared here (daemon.afkd:21)

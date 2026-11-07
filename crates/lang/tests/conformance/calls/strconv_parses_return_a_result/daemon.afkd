@@ -4,7 +4,7 @@
 // package error under whatever name the file imports `std:strconv` as.
 import "std:strconv"
 
-total :: proc(text: string, e: strconv.Error?) -> int {
+total :: proc(text: str, e: strconv.Error?) -> int {
   sure := 0
   match strconv.parse_int(text) {
     Ok(n) => sure = n

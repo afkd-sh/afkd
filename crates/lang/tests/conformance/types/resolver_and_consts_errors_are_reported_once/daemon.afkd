@@ -6,7 +6,7 @@ import "afkd"; import "std:env"; import "std:fs"; import "service:manual"
 import "shared"
 import "@test/kanban"
 
-retry :: proc(cmd: string, tries := 3) -> bool { tries > 0 }
+retry :: proc(cmd: str, tries := 3) -> bool { tries > 0 }
 some_proc :: proc() { }
 develop :: service(manual) { on_run proc(run: afkd.Run) { some_proc() } }
 

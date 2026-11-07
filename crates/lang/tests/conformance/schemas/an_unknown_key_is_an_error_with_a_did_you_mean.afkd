@@ -4,17 +4,17 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[string]) -> string,
+  pick:    proc(xs: list[str]) -> str,
 }
 
 staging :: Target {
   host    "staging.example.com"
   retires 5 // error: unknown setting "retires" for instance of Target // hint: did you mean "retries"?
-  pick proc(xs: list[string]) {
+  pick proc(xs: list[str]) {
     return xs[0]
   }
 }

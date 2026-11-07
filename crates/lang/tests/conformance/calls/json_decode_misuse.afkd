@@ -8,17 +8,17 @@ import "std:env"
 import "std:io"
 import "std:json"
 
-Row :: struct { name: string }
+Row :: struct { name: str }
 LIMIT :: 3
 
 helper :: proc() -> int {
   1
 }
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   t := args[0]
   n := 1
-  _ = json.decode(t, n) // error: json.decode's second argument is a type, as in json.decode(text, list[Row]) // hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
+  _ = json.decode(t, n) // error: json.decode's second argument is a type, as in json.decode(text, list[Row]) // hint: write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?
   _ = json.decode(t, args) // error: json.decode's second argument is a type
   _ = json.decode(t, LIMIT) // error: json.decode's second argument is a type
   _ = json.decode(t, helper) // error: json.decode's second argument is a type

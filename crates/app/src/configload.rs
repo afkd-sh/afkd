@@ -362,7 +362,7 @@ mod tests {
         let web_ui = "name = \"@examples/web_ui\"\nversion = \"0.2.0\"\nproto = 2\n\
                       shape = \"companion\"\nsource = \"/src/web_ui\"\nexec = \"web_ui\"\n\
                       [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
-                      [[config.setting]]\nname = \"token\"\ntype = \"string\"\nrequired = true\n";
+                      [[config.setting]]\nname = \"token\"\ntype = \"str\"\nrequired = true\n";
         let kanban = crate::manifest_v2::kanban_fixture("@acme/kanban");
         let mut all: Vec<(&str, &str)> = vec![
             ("plugins/@acme/kanban/afkd-plugin.toml", &kanban),
@@ -474,7 +474,7 @@ board/elsewhere.afkd:7:34: error: unknown type "kanban.Pull_Request"
   on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
                                  ^^^^^^^^^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
-plugins/@examples/web_ui.afkd:1:6: error: expected int, found string
+plugins/@examples/web_ui.afkd:1:6: error: expected int, found str
 port "8080"
      ^^^^^^
   note: setting "port" takes an int

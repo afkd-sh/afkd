@@ -3,13 +3,13 @@
 // `fail(…)` is `never` (lang-v2 §7.10): it fits every expected type, and where it
 // meets another type the result is that type, so `?? fail(…)` gives a plain `T`.
 
-greet :: proc(name: string) { }
-names :: proc(xs: list[string]) { }
-count :: proc(m: map[string]) -> int {
+greet :: proc(name: str) { }
+names :: proc(xs: list[str]) { }
+count :: proc(m: map[str]) -> int {
   fail("no count — 日本 ✓")
 }
 
-go :: proc(state: map[string], ok: bool, n: int) {
+go :: proc(state: map[str], ok: bool, n: int) {
   branch := state["web-ui"] ?? fail("no branch for 日本 ✓")
   greet(branch)
   greet(fail())
@@ -33,6 +33,6 @@ go :: proc(state: map[string], ok: bool, n: int) {
   if contains(ys, fail()) || has_key(state, fail()) { }
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

@@ -224,7 +224,7 @@ s :: claude.agent(model="opus")
 o :: claude.agent(model="opus")
 
 Target :: schema {
-  host:    string,
+  host:    str,
   on_done: proc(),
 }
 
@@ -341,7 +341,7 @@ note :: proc() {
 }
 
 Target :: schema {
-  host:    string,
+  host:    str,
   on_done: proc(),
 }
 

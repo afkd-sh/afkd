@@ -5,7 +5,7 @@ NOTES :: "/srv/notes ünï"
 
 builder :: claude.agent()
 
-go :: proc(p: string) {
+go :: proc(p: str) {
   notes := "no notes"
   match fs.read_file("#{NOTES}/40 commit ✓.md") {
     Ok(text) => notes = text
@@ -14,7 +14,7 @@ go :: proc(p: string) {
   prompt := fs.read_file("#{NOTES}/prompt.md") ?? ""
   _ = builder(prompt)
   text := (fs.read_file(p)) ?? ""
-  read: result[string, fs.Error] = fs.read_file(p)
+  read: result[str, fs.Error] = fs.read_file(p)
   read = fs.read_file("#{NOTES}/日本.md")
   _ = fs.read_file(p)
   match read {
@@ -24,6 +24,6 @@ go :: proc(p: string) {
   $ echo #{notes} #{text}
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

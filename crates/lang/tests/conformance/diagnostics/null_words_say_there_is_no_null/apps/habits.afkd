@@ -1,7 +1,7 @@
 import "afkd"; import "service:manual"
 TOKEN :: null // error: unknown name "null" // hint: afkd spells "no value" nil, and only a T? holds it
 
-check :: proc(name: string) {
+check :: proc(name: str) {
   last := nil // error: nil has no type of its own // hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env.get(name), a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
   if name == undefined { // error: unknown name "undefined" // hint: afkd spells "no value" nil, and only a T? holds it
     $ echo "名前なし"

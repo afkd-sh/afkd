@@ -8,7 +8,7 @@ import "afkd"; import "service:manual"; import "agent:claude"; import "agent:cod
 
 import "@test/scribe"
 
-Bad_File :: struct { path: string, reason: string }
+Bad_File :: struct { path: str, reason: str }
 
 critic :: claude.agent(model="opus")
 rev :: codex.agent(model="gpt-5.1-codex")

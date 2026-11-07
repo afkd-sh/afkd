@@ -39,11 +39,11 @@ fn an_agent_kind_without_its_import_is_what_the_repo_gate_reads() {
 builder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
-draft :: proc(task: string) -> result[string, claude.Error] {
+draft :: proc(task: str) -> result[str, claude.Error] {
   return builder(task)
 }
 
-again :: proc(task: string) -> result[string, claude.Error] {
+again :: proc(task: str) -> result[str, claude.Error] {
   return builder("again: #{task}")
 }
 "#;

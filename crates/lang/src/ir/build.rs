@@ -1125,7 +1125,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            // `env.get(name)` is a `string?`: unset is `nil`.
+            // `env.get(name)` is a `str?`: unset is `nil`.
             Expr::EnvGet(name) => {
                 if let Value::Str(name) = self.settle(file, span, *name)? {
                     (self.opts.env)(&name).map_or(Value::Nil, Value::Str)
@@ -2108,13 +2108,13 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Crew :: struct { critic: claude.Agent }
 
-ask :: proc(a: claude.Agent, chat: claude.Session) -> string {
+ask :: proc(a: claude.Agent, chat: claude.Session) -> str {
   first := a("from a parameter — 日本")
   again := chat("and now?")
   return "#{first ?? ""} #{again ?? ""}"
 }
 
-label :: proc(n: string) -> string {
+label :: proc(n: str) -> str {
   return "#{n} ✓"
 }
 

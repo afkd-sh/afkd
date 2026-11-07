@@ -17,7 +17,7 @@ site :: service(manual) {
     $ echo #{ns[0]} #{ns[1]} #{ns[2]} #{ns[3]} #{ns[4]}
     zs := sort([ 2.5, -0.0, 0.0, -1.5 ])
     $ echo #{zs[0]} #{zs[1]} #{zs[2]} #{zs[3]}
-    none: list[string] = [ ]
+    none: list[str] = [ ]
     $ echo #{len(reverse(none))} #{join(reverse([ "only" ]))} #{join(reverse(words))}
     branches := [ "fix/login", "feat/日本", "chore/deps", "docs" ]
     $ echo #{join(slice(branches, 1, to=3))} + #{join(slice(branches, 2))} + #{join(slice(branches, 3, to=99))} + #{join(slice(branches, 9))} + #{join(slice(branches, 3, to=1))} + #{join(slice(branches, -5, to=2))} + #{join(slice(branches, 0, to=nil))}
@@ -42,7 +42,7 @@ site :: service(manual) {
 }
 
 // `xs` joined by `,`.
-join :: proc(xs: list[string]) -> string {
+join :: proc(xs: list[str]) -> str {
   text := ""
   for i, x in xs {
     if i > 0 {
@@ -55,6 +55,6 @@ join :: proc(xs: list[string]) -> string {
 
 Target :: enum { staging, production }
 
-Mirror :: struct { name: string, port: int }
+Mirror :: struct { name: str, port: int }
 
 OWNERS :: { web: "grace", api: "ada", "": "nobody", "édition": "chen", "日本": "花子", Zed: "zoe" }

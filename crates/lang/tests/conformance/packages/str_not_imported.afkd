@@ -18,7 +18,7 @@ tidy :: service(manual) {
     h := ends_with("notes.md", ".md") // error: unknown name "ends_with" // hint: did you mean "str.ends_with()"?
     i := join([ "a", "日本" ], ", ") // error: unknown name "join" // hint: did you mean "path.join()" or "str.join()"?
     j := replace("rapport — 日本", "日本", "ü") // error: unknown name "replace" // hint: did you mean "re.replace()" or "str.replace()"?
-    k := contains("rapport — 日本", "日本") // error: expected a list, found string // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
+    k := contains("rapport — 日本", "日本") // error: expected a list, found str // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
     $ echo #{len(a)} #{len(b)} #{c} #{len(d)} #{e} #{f} #{g} #{h} #{i} #{j} #{k}
   }
 }

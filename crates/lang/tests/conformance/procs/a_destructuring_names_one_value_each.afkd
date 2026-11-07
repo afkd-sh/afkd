@@ -5,18 +5,18 @@ one :: proc() -> int {
   1
 }
 
-go :: proc(x: string) {
+go :: proc(x: str) {
   a, b, c := split(x) // error: 3 names, but split(x) gives 2 values // hint: give one name per value; _ drops one
   d, e := 3 // error: 2 names, but 3 gives 1 value // hint: give one name per value; _ drops one
   n := 0
   s := ""
   s, n = one() // error: 2 names, but one() gives 1 value // hint: give one name per value; _ drops one
-  s, n = split(x) // error: expected int, found string // note: n is declared here (daemon.afkd:11)
+  s, n = split(x) // error: expected int, found str // note: n is declared here (daemon.afkd:11)
   p, q = split(x) // error: "p" is not declared // hint: declare it with `:=`: write `p, q := split(x)` // error: "q" is not declared // hint: declare it with `:=`: write `p, q := split(x)`
   t, t := split(x) // error: "t" is already declared in this block // note: the first is here (daemon.afkd:16) // hint: use `=` to reassign
   $ echo #{a} #{b} #{c} #{d} #{e} #{n} #{s} #{p} #{q} #{t}
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

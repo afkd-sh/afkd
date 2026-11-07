@@ -11,7 +11,7 @@ nightly :: service(daily) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome, extra: string, more: int) { } // error: too many parameters: on_done under service(kanban) gives (run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) // hint: write on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome, extra: str, more: int) { } // error: too many parameters: on_done under service(kanban) gives (run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) // hint: write on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
   on_fail proc(_: afkd.Run, _: kanban.Card, outcome: afkd.Outcome) {
     if outcome.error != nil {
       $ echo "#{outcome.error.message}"

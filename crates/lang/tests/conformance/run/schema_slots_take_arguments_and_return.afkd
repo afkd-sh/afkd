@@ -16,23 +16,23 @@ site :: service(manual) {
 }
 
 Target :: schema {
-  host:    string,
-  notify:  string?,
-  pick:    proc(xs: list[string]) -> string,
-  on_done: proc(note: string),
+  host:    str,
+  notify:  str?,
+  pick:    proc(xs: list[str]) -> str,
+  on_done: proc(note: str),
 }
 
 staging :: Target {
   host   "staging.example.com"
   notify "ops ✓"
-  pick proc(xs: list[string]) {
+  pick proc(xs: list[str]) {
     return xs[len(xs) - 1]
   }
 }
 
 production :: Target {
   host "例え.example.com"
-  pick proc(items: list[string]) {
+  pick proc(items: list[str]) {
     return items[0]
   }
 }

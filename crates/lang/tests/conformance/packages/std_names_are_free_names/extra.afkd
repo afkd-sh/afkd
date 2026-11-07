@@ -2,11 +2,11 @@ import "env"
 import "daemon"
 import "lib/core"
 
-shown :: proc(afkd: string) {
+shown :: proc(afkd: str) {
   $ echo #{afkd} #{homed()} #{daemon.NAME} #{core.LEVEL}
 }
 
-homed :: proc() -> string {
+homed :: proc() -> str {
   afkd := "#{env.HOME_DIR}/夜"
   afkd
 }

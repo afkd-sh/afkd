@@ -9,11 +9,11 @@ import "@test/scribe"
 critic :: claude.agent()
 writer :: scribe.agent(model="scribe-2")
 
-same :: proc(diff: string) -> bool {
+same :: proc(diff: str) -> bool {
   a := critic("Review #{diff}")
   b := critic("Review it again — もう一度: #{diff}")
   if (a ?? "") == (b ?? "") { return true }
-  a == b // error: result[string, claude.Error] values cannot be compared // hint: read a result with match or ??
+  a == b // error: result[str, claude.Error] values cannot be compared // hint: read a result with match or ??
 }
 
 drafted :: proc() -> bool {

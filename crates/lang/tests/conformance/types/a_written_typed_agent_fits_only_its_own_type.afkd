@@ -6,7 +6,7 @@
 // codex type is wanted, and a call's result where its type's is.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-Bad_File :: struct { path: string, reason: string }
+Bad_File :: struct { path: str, reason: str }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 plain :: claude.agent(model="sonnet")
@@ -30,24 +30,24 @@ found :: proc(r: result[list[Bad_File], claude.Error]) -> int {
   n
 }
 
-tally :: proc(a: codex.Agent[int]) -> string {
-  s: string = a("how many?") // error: expected string, found result[int, codex.Error]
+tally :: proc(a: codex.Agent[int]) -> str {
+  s: str = a("how many?") // error: expected str, found result[int, codex.Error]
   s
 }
 
-tally_on :: proc(s: codex.Session[int]) -> string {
-  t: string = s("and now?") // error: expected string, found result[int, codex.Error]
+tally_on :: proc(s: codex.Session[int]) -> str {
+  t: str = s("and now?") // error: expected str, found result[int, codex.Error]
   t
 }
 
-counted :: proc(r: result[int, codex.Error]) -> string {
-  s: string = r // error: expected string, found result[int, codex.Error]
+counted :: proc(r: result[int, codex.Error]) -> str {
+  s: str = r // error: expected str, found result[int, codex.Error]
   s
 }
 
 text_agent :: proc(a: codex.Agent) -> bool { a == a }
 text_session :: proc(s: codex.Session) -> bool { s == s }
-text_reply :: proc(r: result[string, codex.Error]) -> bool { (r ?? "") != "" }
+text_reply :: proc(r: result[str, codex.Error]) -> bool { (r ?? "") != "" }
 numbers :: proc(a: claude.Agent[int]) -> bool { a == a }
 
 site :: service(manual) {
@@ -57,16 +57,16 @@ site :: service(manual) {
     c: claude.Session[list[Bad_File]] = claude.session(number) // error: expected claude.Session[list[Bad_File]], found claude.Session[int]
     d: claude.Session[list[Bad_File]] = claude.session(plain) // error: expected claude.Session[list[Bad_File]], found claude.Session
     e: result[list[Bad_File], claude.Error] = number("go") // error: expected result[list[Bad_File], claude.Error], found result[int, claude.Error]
-    f: result[list[Bad_File], claude.Error] = plain("go") // error: expected result[list[Bad_File], claude.Error], found result[string, claude.Error]
+    f: result[list[Bad_File], claude.Error] = plain("go") // error: expected result[list[Bad_File], claude.Error], found result[str, claude.Error]
     g: codex.Agent[int] = yes // error: expected codex.Agent[int], found codex.Agent[bool]
     h: codex.Agent[int] = chatty // error: expected codex.Agent[int], found codex.Agent
     i: codex.Session[int] = codex.session(yes) // error: expected codex.Session[int], found codex.Session[bool]
     j: codex.Session[int] = codex.session(chatty) // error: expected codex.Session[int], found codex.Session
     k: result[int, codex.Error] = yes("go") // error: expected result[int, codex.Error], found result[bool, codex.Error]
-    l: result[int, codex.Error] = chatty("go") // error: expected result[int, codex.Error], found result[string, codex.Error]
+    l: result[int, codex.Error] = chatty("go") // error: expected result[int, codex.Error], found result[str, codex.Error]
     m := text_agent(count) // error: expected codex.Agent, found codex.Agent[int]
     o := text_session(codex.session(count)) // error: expected codex.Session, found codex.Session[int]
-    p := text_reply(count("go")) // error: expected result[string, codex.Error], found result[int, codex.Error]
+    p := text_reply(count("go")) // error: expected result[str, codex.Error], found result[int, codex.Error]
     q := numbers(count) // error: expected claude.Agent[int], found codex.Agent[int]
     $ echo "#{review(finder)} #{follow(claude.session(finder))} #{found(finder("go"))}"
     $ echo "#{tally(count)} #{tally_on(codex.session(count))} #{counted(count("go"))}"

@@ -5,11 +5,11 @@
 import "afkd"; import "service:manual"; import "std:str" as text
 
 Label :: struct {
-  str: string,
+  str: str,
   width: int,
 }
 
-shout :: proc(str: string) {
+shout :: proc(str: str) {
   $ echo #{text.upper(str)}
 }
 

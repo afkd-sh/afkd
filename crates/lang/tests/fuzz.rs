@@ -642,11 +642,11 @@ impl Ty {
     fn spelled(self) -> &'static str {
         match self {
             Self::Int => "int",
-            Self::Text => "string",
+            Self::Text => "str",
             Self::Bool => "bool",
             Self::Duration => "duration",
             Self::Ints => "list[int]",
-            Self::Texts => "map[string]",
+            Self::Texts => "map[str]",
         }
     }
 

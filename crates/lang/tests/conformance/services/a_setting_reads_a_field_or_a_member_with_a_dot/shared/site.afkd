@@ -1,4 +1,4 @@
-Place :: struct { path: string }
+Place :: struct { path: str }
 
 SITE     :: Place{ path: "/srv/共有 shared" }
 GREETING :: "hej — 日本 ✓"

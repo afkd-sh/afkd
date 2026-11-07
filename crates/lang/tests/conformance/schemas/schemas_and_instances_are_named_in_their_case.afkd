@@ -4,18 +4,18 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[string]) -> string,
+  pick:    proc(xs: list[str]) -> str,
 }
 
-deploy_target :: schema { host: string } // error: schema "deploy_target" is not Ada_Case // hint: rename it to "Deploy_Target"
+deploy_target :: schema { host: str } // error: schema "deploy_target" is not Ada_Case // hint: rename it to "Deploy_Target"
 
 Staging :: Target { // error: instance "Staging" is not lower_snake // hint: rename it to "staging"
   host "staging.example.com"
-  pick proc(xs: list[string]) {
+  pick proc(xs: list[str]) {
     return xs[0]
   }
 }

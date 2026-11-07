@@ -11,7 +11,7 @@ main = true
 
   [[kind.setting]]
   name = "timeout"
-  type = "string"
+  type = "str"
 
   [[kind.setting]]
   name = "skills"

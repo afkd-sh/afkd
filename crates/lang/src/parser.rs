@@ -35,20 +35,24 @@ pub const PRIMITIVE_TYPES: [(&str, TypeKind); 5] = [
     ("int", TypeKind::Int),
     ("float", TypeKind::Float),
     ("bool", TypeKind::Bool),
-    ("string", TypeKind::String),
+    ("str", TypeKind::String),
     ("duration", TypeKind::Duration),
 ];
+
+/// The text type's retired spelling (§5.1): written as a type, it is an error, and the
+/// type is read as `str`. Anywhere else it is an ordinary name, free for a local or a field.
+pub const RETIRED_STR: &str = "string";
 
 /// How an item type builds its type around the type in its brackets.
 pub type BuildItemType = fn(Box<Type>) -> TypeKind;
 
-/// The types that take an item type in brackets (§5.1), `list[string]`, and what each
+/// The types that take an item type in brackets (§5.1), `list[str]`, and what each
 /// builds around it.
 pub const ITEM_TYPES: [(&str, BuildItemType); 2] =
     [("list", TypeKind::List), ("map", TypeKind::Map)];
 
 /// The type that takes a value type and an error type in brackets (§5.4),
-/// `result[string, fs.Error]`.
+/// `result[str, fs.Error]`.
 pub const RESULT_TYPE: &str = "result";
 
 /// The word that starts a match statement (§7.12): reserved, but lexed as a name, so it
@@ -87,13 +91,15 @@ pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
 }
 
 /// The type expression `expr` spells, when it spells one (§3.7): a type argument's own
-/// type; a name, `Row` or `string`; a qualified name, `shared.Repo`; `list[…]` or `map[…]`
-/// of one; or one in parentheses. Each part takes its expression's span.
+/// type; a name, `Row` or `str`, and [`RETIRED_STR`] read as `str`; a qualified name,
+/// `shared.Repo`; `list[…]` or `map[…]` of one; or one in parentheses. Each part takes its
+/// expression's span.
 pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
     let kind = match &expr.kind {
         ExprKind::Type(ty) => return Some((**ty).clone()),
         ExprKind::Name(word) => match PRIMITIVE_TYPES.iter().find(|(name, _)| name == word) {
             Some((_, kind)) => kind.clone(),
+            None if word == RETIRED_STR => TypeKind::String,
             None => TypeKind::Named(QName {
                 segments: vec![Ident {
                     name: word.clone(),
@@ -132,6 +138,11 @@ pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
         kind,
         span: expr.span,
     })
+}
+
+/// "string is str now" at `span`, a written type's retired word for the text type (§5.1).
+pub(crate) fn string_is_str(span: Span) -> Diagnostic {
+    Diagnostic::error(span, "string is str now").hint("write str")
 }
 
 /// "nesting deeper than [`MAX_DEPTH`]" at `span`; the lexer reports a `#{…}` nested
@@ -1601,7 +1612,7 @@ impl<'s> Parser<'s> {
     }
 
     /// A member, `name` or `name(type, …)`, the types of the values it carries (§5.2). A
-    /// place written with a name, `why: string`, is reported, and its type kept; so is an
+    /// place written with a name, `why: str`, is reported, and its type kept; so is an
     /// empty `( )`.
     fn enum_member(&mut self) -> PResult<EnumMember> {
         let name = self.ident("a member name")?;
@@ -1624,7 +1635,7 @@ impl<'s> Parser<'s> {
                     "a member's ( ) hold at least one type",
                 )
                 .hint(format!(
-                    "write {0} alone, or the types it carries: {0}(string)",
+                    "write {0} alone, or the types it carries: {0}(str)",
                     name.name
                 )),
             );
@@ -1713,8 +1724,13 @@ impl<'s> Parser<'s> {
                 let item_type = ITEM_TYPES.iter().find(|(name, _)| *name == word);
                 match (primitive, item_type) {
                     (Some((_, kind)), _) => kind.clone(),
+                    // Read the retired word as the type it spelled, so nothing cascades.
+                    (None, None) if word == RETIRED_STR => {
+                        self.diags.push(string_is_str(span));
+                        TypeKind::String
+                    }
                     (None, Some((_, build))) => {
-                        let what = format!("`[` and the item type, as in `{word}[string]`");
+                        let what = format!("`[` and the item type, as in `{word}[str]`");
                         self.expect(&TokenKind::LBracket, &what)?;
                         let item = Box::new(self.ty(owner)?);
                         self.expect(&TokenKind::RBracket, "`]`")?;
@@ -1722,10 +1738,10 @@ impl<'s> Parser<'s> {
                     }
                     (None, None) if word == RESULT_TYPE => {
                         let what = "`[` and the value and error types, as in \
-                                    `result[string, fs.Error]`";
+                                    `result[str, fs.Error]`";
                         self.expect(&TokenKind::LBracket, what)?;
                         let value = Box::new(self.ty(owner)?);
-                        let what = "`,` and the error type, as in `result[string, fs.Error]`";
+                        let what = "`,` and the error type, as in `result[str, fs.Error]`";
                         self.expect(&TokenKind::Comma, what)?;
                         let error = Box::new(self.ty(owner)?);
                         self.expect(&TokenKind::RBracket, "`]`")?;

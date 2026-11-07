@@ -1,6 +1,6 @@
 import "std:fs"
 
-wait_for :: proc(path: string) {
+wait_for :: proc(path: str) {
   for _ in 0..<10 {
     if fs.exists(path) { return }
     sleep(30s) // error: sleep is time.sleep // hint: write time.sleep(30s), and add import "std:time" at the top of the file

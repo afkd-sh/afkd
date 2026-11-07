@@ -2,20 +2,20 @@
 // retry_with, which takes a proc, and an optional proc told of a failure.
 
 Check :: struct {
-  name: string,
-  run: proc(dir: string) -> bool,
+  name: str,
+  run: proc(dir: str) -> bool,
 }
 
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
-retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> bool {
+retry_with :: proc(step: proc(dir: str) -> bool, dir: str, tries := 3) -> bool {
   for _ in 0..<tries {
     if step(dir) { return true }
   }
   false
 }
 
-run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
+run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
   for c in CHECKS {
     if !retry_with(c.run, dir) {
       if on_fail != nil { on_fail(c.name) }
@@ -24,14 +24,14 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
   }
 }
 
-lint :: proc(dir: string) -> bool {
+lint :: proc(dir: str) -> bool {
   sh("cd #{dir} && make lint").error == nil
 }
 
-run_tests :: proc(dir: string) -> bool {
+run_tests :: proc(dir: str) -> bool {
   sh("cd #{dir} && cargo test").error == nil
 }
 
-report :: proc(name: string) {
+report :: proc(name: str) {
   $ echo #{name} failed in チェック
 }

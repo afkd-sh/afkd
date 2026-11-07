@@ -4,9 +4,9 @@
 // may take the name.
 import "agent:claude"
 
-Job :: struct { agent: string, prompt: string }
+Job :: struct { agent: str, prompt: str }
 
-ask :: proc(agent: claude.Agent, job: Job) -> string {
+ask :: proc(agent: claude.Agent, job: Job) -> str {
   agent("#{job.agent}: #{job.prompt}") ?? ""
 }
 

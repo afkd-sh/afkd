@@ -15,7 +15,7 @@ stamp :: service(manual) {
     d := time.from_unix() // error: missing argument seconds of time.from_unix
     e := time.weekday() // error: missing argument t of time.weekday
     f := time.today(1) // error: time.today takes 0 positional arguments // hint: remove the extra argument
-    g := time.from_unix("1793379900") // error: expected int, found string // note: parameter seconds of time.from_unix takes an int // hint: write 1793379900 without quotes
+    g := time.from_unix("1793379900") // error: expected int, found str // note: parameter seconds of time.from_unix takes an int // hint: write 1793379900 without quotes
     h := time.add(t, 5) // error: expected duration, found int // note: parameter d of time.add takes a duration
     i := time.format(5, "%Y — 日本 ✓") // error: expected time.Time, found int // note: parameter t of time.format takes a time.Time
     j: time.Time = time.parse("2026-11-02", "%F") // error: expected time.Time, found result[time.Time, time.Error] // note: local j is declared here (daemon.afkd:21)

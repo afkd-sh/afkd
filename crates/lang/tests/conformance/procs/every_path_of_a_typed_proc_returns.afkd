@@ -2,17 +2,17 @@
 // spec: 8
 import "std:fs"; import "std:git"
 
-pick :: proc(ok: bool) -> string {
+pick :: proc(ok: bool) -> str {
   if ok { return "yes" }
-} // error: proc "pick" can reach its end without returning string // hint: end the body on its value, or every path with return or fail(…)
+} // error: proc "pick" can reach its end without returning str // hint: end the body on its value, or every path with return or fail(…)
 
-scan :: proc(xs: list[string]) -> int {
+scan :: proc(xs: list[str]) -> int {
   for x in xs {
     return len(x)
   }
 } // error: proc "scan" can reach its end without returning int // hint: end the body on its value, or every path with return or fail(…)
 
-first :: proc(xs: list[string]) -> string {
+first :: proc(xs: list[str]) -> str {
   for x in xs {
     return x
   }
@@ -31,7 +31,7 @@ decide :: proc(ok: bool) -> Decision {
   }
 }
 
-version :: proc() -> string {
+version :: proc() -> str {
   with git.worktree("origin/master") {
     fs.read_file("VERSION") ?? ""
   }

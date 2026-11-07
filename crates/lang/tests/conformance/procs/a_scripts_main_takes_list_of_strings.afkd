@@ -1,5 +1,5 @@
 // case: fail
 // spec: 3.7
-// A script's main takes () or (args: list[string]).
-main :: proc(args: list[int]) { // error: a script's main takes () or (args: list[string]) // hint: write main :: proc(args: list[string])
+// A script's main takes () or (args: list[str]).
+main :: proc(args: list[int]) { // error: a script's main takes () or (args: list[str]) // hint: write main :: proc(args: list[str])
 }

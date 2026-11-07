@@ -839,7 +839,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
         "import \"@test/kanban\"",
         "  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.error == nil}\n  }",
     );
-    let daemon = format!("{hooks}\ntidy :: proc(dir: string) {{\n  $ echo #{{dir}}\n}}\n");
+    let daemon = format!("{hooks}\ntidy :: proc(dir: str) {{\n  $ echo #{{dir}}\n}}\n");
     let h = Harness::files(&[("daemon.afkd", &daemon)]);
     let plugin = RecordingActions::refusing("move_to", "the board is held — 保持中");
     let mut ctx = h.ctx();
@@ -2817,7 +2817,7 @@ fn changes_reach_an_fswatch_slot() {
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for c in changes {
       $ echo changed #{c}
     }
@@ -2858,7 +2858,7 @@ fn a_scripts_arguments_reach_its_main() {
     // §3.7: a script's `main` runs as a slot whose payload is its arguments, verbatim: an
     // empty one, a flag and CJK with spaces among them, under the name `main` gives them.
     let h = Harness::case(
-        "main :: proc(words: list[string]) {\n  $ echo #{len(words)}\n  for w in words {\n    $ echo #{w}\n  }\n}\n",
+        "main :: proc(words: list[str]) {\n  $ echo #{len(words)}\n  for w in words {\n    $ echo #{w}\n  }\n}\n",
     );
     assert_eq!(
         run_script(&h, &["", "--log-format=json", "日本 語 ✓"]),
@@ -3171,7 +3171,7 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
 
 /// The lang-v2 §4.4 example: `review` declares its agent and its bound locally.
 const REVIEW: &str = r#"
-review :: proc(run: afkd.Run, diff: string) -> bool {
+review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: claude.agent(
     model="opus",
     effort=.high,
@@ -3246,7 +3246,7 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
 
 /// A typed agent (§9.3): a struct of each JSON type there is, a map keyed by wide text,
 /// an optional field, and a list of the struct as the reply.
-const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: string, level: Level, lines: map[int], note: string? }\n\nfinder :: claude.agent[list[Bad_File]](\n  timeout=20m,\n)\n";
+const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: map[int], note: str? }\n\nfinder :: claude.agent[list[Bad_File]](\n  timeout=20m,\n)\n";
 
 #[test]
 fn a_typed_reply_reads_as_the_agents_type() {
@@ -3479,7 +3479,7 @@ fn a_failed_send_reaches_err_with_its_message() {
 
 /// Typed agents (§9.3) whose replies are enums with members that carry values (§5.2): a
 /// list, a string, several values, and a struct.
-const VERDICTS: &str = "\nVerdict :: enum { approve, change(list[string]), reject(string) }\n\nRan :: struct { sha: string, took: int }\n\nBuild :: enum { queued, running(int), failed(string, int), done(Ran) }\n\nreviewer :: claude.agent[Verdict](\n  timeout=20m,\n)\n\nbuilder :: codex.agent[Build](\n  timeout=20m,\n)\n";
+const VERDICTS: &str = "\nVerdict :: enum { approve, change(list[str]), reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { queued, running(int), failed(str, int), done(Ran) }\n\nreviewer :: claude.agent[Verdict](\n  timeout=20m,\n)\n\nbuilder :: codex.agent[Build](\n  timeout=20m,\n)\n";
 
 #[test]
 fn a_typed_reply_decodes_into_the_member_it_names() {
@@ -3758,7 +3758,7 @@ review :: proc(chat: claude.Session) {
 fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
     let h = Harness::new(
         "chat := claude.session(coder)\nagain := claude.session(coder)\nmemory := claude.session(coder, key=\"notes — メモ ✓\")\nnone := claude.session(coder, key=nil)\npassed := open_with()\nchat(\"one\")\nagain(\"two\")\nmemory(\"three\")\nnone(\"four\")\npassed(\"five\")",
-        &format!("{CODERS}\nopen_with :: proc(key: string? = nil) -> claude.Session {{\n  return claude.session(coder, key=key)\n}}\n"),
+        &format!("{CODERS}\nopen_with :: proc(key: str? = nil) -> claude.Session {{\n  return claude.session(coder, key=key)\n}}\n"),
     );
     for run in ["run1", "run2"] {
         for _ in 0..5 {
@@ -3839,7 +3839,7 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
     // conversation.
     let h = Harness::new(
         "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\na(\"one\")\n(by_name[\"first\"] ?? a)(\"two\")\npair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
-        &format!("{CODERS}\ncritic :: claude.agent(timeout=5m)\n\nPair :: struct {{\n  chat: claude.Session,\n  label: string,\n}}\n"),
+        &format!("{CODERS}\ncritic :: claude.agent(timeout=5m)\n\nPair :: struct {{\n  chat: claude.Session,\n  label: str,\n}}\n"),
     );
     for _ in 0..3 {
         h.worker.push(RunOutcome::finished());
@@ -3864,7 +3864,7 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
     // agent the load declared, as a `::` one is.
     let h = Harness::new(
         "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(model=\"haiku\")\nplain(\"hi\")",
-        "\npick :: proc(model: string) -> string {\n  effort := claude.Effort.high\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  ask(writer)\n  chat := claude.session(writer)\n  chat(\"again\")\n  return writer(\"write one line about #{model}\") ?? fail(\"no line\")\n}\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\")\n}\n",
+        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.high\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  ask(writer)\n  chat := claude.session(writer)\n  chat(\"again\")\n  return writer(\"write one line about #{model}\") ?? fail(\"no line\")\n}\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\")\n}\n",
     );
     for _ in 0..7 {
         h.worker.push(RunOutcome::finished());
@@ -4366,7 +4366,7 @@ fn the_std_imports_example_runs() {
 #[test]
 fn fs_read_file_gives_ok_or_err() {
     let h = Harness::new(
-        "text := \"no notes\"\nreason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  Ok(read) => text = read\n  Err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\na: result[string, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  Ok(read) => $ printf %s #{read}\n  Err(y) => $ printf %s #{y.path} #{y.message}\n}",
+        "text := \"no notes\"\nreason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  Ok(read) => text = read\n  Err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\na: result[str, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  Ok(read) => $ printf %s #{read}\n  Err(y) => $ printf %s #{y.path} #{y.message}\n}",
         "",
     );
     h.fs.put("/work/notes ünï.md", "line one\nünï 日本 it's\n");
@@ -6316,7 +6316,7 @@ $ echo #{d} #{time.to_unix(d)} #{time.format(d, "%F")}"#,
 /// A proc showing what `time.parse` gives: the time its `Ok` holds, or `Err:` and its error's
 /// `message`.
 const SHOW_PARSE: &str = r##"
-show_parse :: proc(text: string, layout: string) -> string {
+show_parse :: proc(text: str, layout: str) -> str {
   match time.parse(text, layout) {
     Ok(t) => return "#{t}"
     Err(err) => return "Err: #{err.message}"
@@ -6637,14 +6637,14 @@ fn the_spec_example_stops_when_its_time_is_spent() {
 /// Procs showing what a parse gives: the number its `Ok` holds, or `Err:` and its error's
 /// `message`.
 const SHOW_PARSES: &str = r##"
-show_int :: proc(text: string) -> string {
+show_int :: proc(text: str) -> str {
   match strconv.parse_int(text) {
     Ok(n) => return "#{n}"
     Err(err) => return "Err: #{err.message}"
   }
 }
 
-show_float :: proc(text: string) -> string {
+show_float :: proc(text: str) -> str {
   match strconv.parse_float(text) {
     Ok(f) => return "#{f}"
     Err(err) => return "Err: #{err.message}"
@@ -6679,14 +6679,14 @@ $ echo #{x}"#,
 /// Procs showing what an `re` call gives: the value its `Ok` holds, or `Err:` and its error's
 /// `message`.
 const SHOW_RE: &str = r##"
-show_match :: proc(pattern: string, text: string) -> string {
+show_match :: proc(pattern: str, text: str) -> str {
   match re.match(pattern, text) {
     Ok(matched) => return "#{matched}"
     Err(err) => return "Err: #{err.message}"
   }
 }
 
-show_found :: proc(pattern: string, text: string) -> string {
+show_found :: proc(pattern: str, text: str) -> str {
   match re.find_all(pattern, text) {
     Ok(found) => {
       out := "#{len(found)}:"
@@ -6697,7 +6697,7 @@ show_found :: proc(pattern: string, text: string) -> string {
   }
 }
 
-show_replaced :: proc(pattern: string, text: string, with_text: string) -> string {
+show_replaced :: proc(pattern: str, text: str, with_text: str) -> str {
   match re.replace(pattern, text, with_text) {
     Ok(replaced) => return replaced
     Err(err) => return "Err: #{err.message}"
@@ -6828,7 +6828,7 @@ fn math_faults_fail_the_run() {
 /// Procs showing what a csv decoder gives: the rows its `Ok` holds, or its error's `line` and
 /// `column` as one int, and its `message`.
 const SHOW_CSV: &str = r##"
-show_maps :: proc(text: string, sep: string) -> string {
+show_maps :: proc(text: str, sep: str) -> str {
   match csv.decode(text, sep=sep) {
     Ok(rows) => {
       out := "#{len(rows)}:"
@@ -6839,7 +6839,7 @@ show_maps :: proc(text: string, sep: string) -> string {
   }
 }
 
-show_rows :: proc(text: string, sep: string) -> string {
+show_rows :: proc(text: str, sep: str) -> str {
   match csv.decode_rows(text, sep=sep) {
     Ok(rows) => {
       out := "#{len(rows)}:"
@@ -7169,14 +7169,14 @@ fn a_negative_http_timeout_fails_the_run() {
 /// Procs showing what a getter gives: the value its `Ok` holds, `nil`, or its error's `path`
 /// and `message`.
 const SHOW_JSON: &str = r##"
-show_string :: proc(text: string, path: string) -> string {
+show_string :: proc(text: str, path: str) -> str {
   match json.string(text, path) {
     Ok(v) => return v ?? "nil"
     Err(err) => return "#{err.path} — #{err.message}"
   }
 }
 
-show_int :: proc(text: string, path: string) -> string {
+show_int :: proc(text: str, path: str) -> str {
   match json.int(text, path) {
     Ok(v) => {
       if v == nil { return "nil" }
@@ -7186,7 +7186,7 @@ show_int :: proc(text: string, path: string) -> string {
   }
 }
 
-show_float :: proc(text: string, path: string) -> string {
+show_float :: proc(text: str, path: str) -> str {
   match json.float(text, path) {
     Ok(v) => {
       if v == nil { return "nil" }
@@ -7196,7 +7196,7 @@ show_float :: proc(text: string, path: string) -> string {
   }
 }
 
-show_bool :: proc(text: string, path: string) -> string {
+show_bool :: proc(text: str, path: str) -> str {
   match json.bool(text, path) {
     Ok(v) => {
       if v == nil { return "nil" }
@@ -7206,7 +7206,7 @@ show_bool :: proc(text: string, path: string) -> string {
   }
 }
 
-show_strings :: proc(text: string, path: string) -> string {
+show_strings :: proc(text: str, path: str) -> str {
   match json.strings(text, path) {
     Ok(vs) => {
       out := "#{len(vs)}:"
@@ -7217,7 +7217,7 @@ show_strings :: proc(text: string, path: string) -> string {
   }
 }
 
-show_ints :: proc(text: string, path: string) -> string {
+show_ints :: proc(text: str, path: str) -> str {
   match json.ints(text, path) {
     Ok(vs) => {
       out := "#{len(vs)}:"
@@ -7411,9 +7411,9 @@ fn the_json_decode_example_sends_each_high_row() {
 
 const SHOW_DECODED: &str = r##"
 Level :: enum { low, high }
-Seat_Row :: struct { name: string, level: Level, seats: int?, tags: map[int] }
+Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[int] }
 
-show_rows :: proc(text: string) -> string {
+show_rows :: proc(text: str) -> str {
   match json.decode(text, list[Seat_Row]) {
     Ok(rows) => {
       out := "#{len(rows)}:"
@@ -7497,7 +7497,7 @@ fn the_json_encode_example_posts_the_row() {
 
 const SHOW_ENCODED: &str = r"
 Level :: enum { low, high }
-Seat_Row :: struct { name: string, level: Level, seats: int?, tags: map[int], price: float }
+Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[int], price: float }
 ";
 
 #[test]

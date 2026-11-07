@@ -14,9 +14,9 @@ site :: service(manual) {
 }
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
 }
 

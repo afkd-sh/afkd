@@ -12,7 +12,7 @@ after_return :: proc() -> int {
   $ echo twice
 }
 
-after_fail :: proc(reason: string) {
+after_fail :: proc(reason: str) {
   fail(reason)
   // warning-next: code after fail(…) never runs // note: fail(…) ends the run here (daemon.afkd:16)
   $ echo never
@@ -37,7 +37,7 @@ after_if :: proc(ok: bool) -> int {
   $ echo never
 }
 
-after_with :: proc(rev: string) -> int {
+after_with :: proc(rev: str) -> int {
   with git.worktree(rev) {
     return 1
   }
@@ -53,7 +53,7 @@ after_block :: proc() {
   $ echo never
 }
 
-in_a_loop :: proc(xs: list[string]) {
+in_a_loop :: proc(xs: list[str]) {
   for x in xs {
     break
     // warning-next: code after break never runs // note: break leaves the loop here (daemon.afkd:58)
@@ -71,7 +71,7 @@ plain :: service(manual) {
   }
 }
 
-fine :: proc(ok: bool, x: string?) -> int {
+fine :: proc(ok: bool, x: str?) -> int {
   if ok {
     return 1
   }
@@ -84,6 +84,6 @@ fine :: proc(ok: bool, x: string?) -> int {
   len(y) + z
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

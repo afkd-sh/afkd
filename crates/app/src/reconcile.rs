@@ -869,7 +869,7 @@ mod tests {
         let config = load_src(&format!(
             "{}; import \"agent:claude\"\n\n\
              coder :: claude.agent(model=\"haiku\")\n\n\
-             pick :: proc() -> string {{\n  return \"claude-sonnet-5 — 日本\"\n}}\n\n\
+             pick :: proc() -> str {{\n  return \"claude-sonnet-5 — 日本\"\n}}\n\n\
              slow :: proc() -> duration {{\n  return 2h\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \

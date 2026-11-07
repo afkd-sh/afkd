@@ -8,9 +8,9 @@ import "shared"
 MASTER :: "master"
 
 Repo :: struct {
-  path:   string,
-  branch: string,
-  checks: list[string],
+  path:   str,
+  branch: str,
+  checks: list[str],
 }
 
 AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test" ] }

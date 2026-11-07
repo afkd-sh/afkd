@@ -566,7 +566,7 @@ REGION :: "東京"
 
 lane :: queue
 
-deploy :: proc(target: string) {
+deploy :: proc(target: str) {
   $ echo deploying #{target}
 }
 
@@ -782,7 +782,7 @@ fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
     // `??` on a `result[T, E]` unwraps an `Ok` and falls back on `Err` (§5.4); on a `T?`,
     // a `result[T, E]?` among them, it falls back on `nil` alone and keeps a result whole.
     let program = ir_of(
-        r#"lanes :: proc(r: result[int, string], maybe: result[int, string]?, n: int?) {
+        r#"lanes :: proc(r: result[int, str], maybe: result[int, str]?, n: int?) {
   a := r ?? 0
   b := maybe ?? Err("no lane — 車線なし")
   c := n ?? 1
@@ -848,9 +848,9 @@ fn json_decode_lowers_to_its_shape() {
             r#"import "std:json"{import}
 
 Level :: enum {{ low, high }}
-Row :: struct {{ name: string, level: Level, note: string?, tags: map[int] }}
+Row :: struct {{ name: str, level: Level, note: str?, tags: map[int] }}
 
-read :: proc(text: string) {{
+read :: proc(text: str) {{
   rows := {ns}.decode(text, list[Row])
   maybe := {ns}.decode("null — 日本 ✓", Row?)
 }}
@@ -912,17 +912,17 @@ fn a_local_described_struct_lowers_with_its_descriptions() {
     // carries the descriptions; a `//` comment over a field gives it none.
     let src = r#"import "std:json"
 
-read :: proc(text: string) {
+read :: proc(text: str) {
   /// How bad a row is.
   Level :: enum { low, high }
   /// One row of the report — 日本 ✓.
   Row :: struct {
     /// The row's title.
-    title: string,
+    title: str,
     /// How bad it is.
     level: Level,
     // A note, if any.
-    note: string?,
+    note: str?,
   }
   rows := json.decode(text, list[Row])
 }
@@ -986,7 +986,7 @@ fn json_encode_lowers_to_its_shape() {
             r#"import "std:json"{import}
 
 Level :: enum {{ low, high }}
-Row :: struct {{ title: string, id: int, level: Level, note: string? }}
+Row :: struct {{ title: str, id: int, level: Level, note: str? }}
 
 write :: proc(row: Row) {{
   flat := {ns}.encode(row)
@@ -1039,7 +1039,7 @@ write :: proc(row: Row) {{
                     &Expr::List(vec![Expr::Value(text("日本 ✓"))]),
                     Some(&Expr::Value(Value::Bool(true))),
                     &ReplyShape {
-                        shown: "list[string]".into(),
+                        shown: "list[str]".into(),
                         root: Shape::List(Box::new(Shape::String)),
                         structs: vec![],
                         enums: Vec::new(),
@@ -1057,7 +1057,7 @@ fn env_get_folds_in_a_setting_and_stays_a_read_in_code() {
     // in code it is read when the line runs.
     let src = r#"import "afkd"; import "std:env"; import "service:manual"
 
-notify :: proc(repo: string, p := env.get("AFKD_U") ?? "x") {
+notify :: proc(repo: str, p := env.get("AFKD_U") ?? "x") {
   h := env.get("HOOK_#{repo}")
   $ echo #{h ?? p}
 }
@@ -1141,7 +1141,7 @@ w :: service(fswatch) {
   paths    [ "src" ]
   work_dir "#{BASE}/日本"
   sandbox  jail
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for c in changes {
       $ echo #{run.id} #{c} → 本番
     }
@@ -1221,8 +1221,8 @@ warm :: proc() {
 }
 
 Target :: schema {
-  host: string,
-  pick: proc(xs: list[string]) -> string,
+  host: str,
+  pick: proc(xs: list[str]) -> str,
 }
 
 staging :: Target {
@@ -1230,7 +1230,7 @@ staging :: Target {
   pick first_host
 }
 
-first_host :: proc(hosts: list[string]) -> string {
+first_host :: proc(hosts: list[str]) -> str {
   hosts[0]
 }
 "#,
@@ -1289,7 +1289,7 @@ t :: proc() {
     );
     assert_eq!(
         errors.lines().next(),
-        Some("daemon.afkd:4:8: error: cannot apply + to int and string"),
+        Some("daemon.afkd:4:8: error: cannot apply + to int and str"),
         "{errors}"
     );
 }
@@ -1330,7 +1330,7 @@ fn a_struct_is_a_value_at_load_and_a_map_in_code() {
     let program = ir_of(
         r#"import "afkd"; import "service:manual"
 
-Repo :: struct { path: string, branch: string }
+Repo :: struct { path: str, branch: str }
 
 AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main" }
 
@@ -1367,7 +1367,7 @@ fn a_destructuring_and_a_discard_lower_with_none_for_each_underscore() {
     let program = ir_of(
         r#"import "afkd"; import "service:manual"
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }
 
@@ -1475,14 +1475,14 @@ b :: claude.agent(
 
 #[test]
 fn a_missing_literal_key_of_a_constant_fails_the_build() {
-    // The checker types `SITES["shop"]["dir"]` a plain `string`, with or without parentheses,
+    // The checker types `SITES["shop"]["dir"]` a plain `str`, with or without parentheses,
     // so the key is checked at load, in code too, in the constant evaluator's words.
     let errors = errors_of(
         r#"
 
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
-need :: proc(s: string) {
+need :: proc(s: str) {
   $ echo #{s}
 }
 
@@ -1635,7 +1635,7 @@ site :: service(manual) {
             r#"
 import "apps"
 
-need :: proc(s: string) {
+need :: proc(s: str) {
   $ echo #{s}
 }
 
@@ -1794,7 +1794,7 @@ docs :: service(fswatch) {
   events modify
   match  "**/*.md"
   sandbox jail
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
   }
 }

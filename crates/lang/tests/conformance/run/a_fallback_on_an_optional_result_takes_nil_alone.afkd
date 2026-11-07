@@ -4,7 +4,7 @@
 // kept whole, for a `match` or a second `??` to read, a map read's result too.
 import "afkd"; import "service:manual"
 
-lane_of :: proc(name: string) -> result[int, string]? {
+lane_of :: proc(name: str) -> result[int, str]? {
   if name == "ops" {
     return Ok(1)
   }
@@ -23,7 +23,7 @@ site :: service(manual) {
       }
     }
     $ echo #{lane_of("ops") ?? Err("gone") ?? 7} #{lane_of("db") ?? Ok(2) ?? 7} #{lane_of("none") ?? Ok(3) ?? 7}
-    lanes: map[result[int, string]] = { web: Err("web is down — 停止"), ops: Ok(4) }
+    lanes: map[result[int, str]] = { web: Err("web is down — 停止"), ops: Ok(4) }
     for name in [ "web", "ops", "db" ] {
       match lanes[name] ?? Err("no entry for #{name}") {
         Ok(v) => $ echo ok #{v}

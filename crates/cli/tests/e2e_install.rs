@@ -350,7 +350,7 @@ const LINEAR_BREAKS_REFUSAL: &str = "afkd update: @local/linear: refused — tri
 /// `manifest` without its `team` setting: a new version that breaks [`holding_config`],
 /// which sets it.
 fn without_team(manifest: &str) -> String {
-    let team = "  [[kind.setting]]\n  name = \"team\"\n  type = \"string\"\n  required = true\n\n";
+    let team = "  [[kind.setting]]\n  name = \"team\"\n  type = \"str\"\n  required = true\n\n";
     assert!(manifest.contains(team), "the fixture declares `team`");
     manifest.replacen(team, "", 1)
 }

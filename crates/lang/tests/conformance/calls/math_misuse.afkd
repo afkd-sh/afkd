@@ -17,10 +17,10 @@ ledger :: service(manual) {
     e := math.round() // error: missing argument x of math.round
     g := math.pow(2.0, 3.0, 4.0) // error: math.pow takes 2 positional arguments // hint: remove the extra argument
     w: float = math.abs(-3) // error: expected float, found int // hint: write float(math.abs(-3))
-    h := math.abs("3") // error: expected an int or a float, found string
+    h := math.abs("3") // error: expected an int or a float, found str
     i := math.abs(maybe) // error: expected an int or a float, found int? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
     s: float = math.sum(oere) // error: expected float, found int // hint: write float(math.sum(oere))
-    j := math.sum([ "a", "b" ]) // error: expected a list[int] or a list[float], found list[string]
+    j := math.sum([ "a", "b" ]) // error: expected a list[int] or a list[float], found list[str]
     k := math.sum([]) // error: cannot infer the item type of an empty list
     l := math.rond(2.5) // error: std namespace math has no member "rond" // hint: did you mean "round"?
     m := math.summ(oere) // error: std namespace math has no member "summ" // hint: did you mean "sum"?

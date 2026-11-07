@@ -1,0 +1,79 @@
+// case: check
+// spec: 5.1, 5.4, 9.3, 14.10
+// The text type is written `str` wherever a type is written: a parameter, a return, a
+// struct field, a schema field, an annotated local, an optional, a list's or a map's item,
+// either side of a result, a proc type, a typed agent's reply and its fields, a written
+// typed agent and json.decode's type. `string` is an ordinary name, free for a local and a
+// field.
+import "afkd"; import "service:manual"; import "agent:claude"; import "std:fs"; import "std:json"
+
+Report :: struct { summary: str, files: list[str], owner: str? }
+Note :: struct { title: str, string: int, tags: map[str] }
+
+Target :: schema {
+  host:    str,
+  notify:  str?,
+  on_done: proc(note: str),
+}
+
+staging :: Target {
+  host "staging.例え.jp"
+  on_done proc(note: str) {
+    $ echo "#{note} — 日本 ✓"
+  }
+}
+
+summarise :: claude.agent[str](model="sonnet")
+reviewer :: claude.agent[Report](model="sonnet")
+
+greet :: proc(name: str, owner: str?) -> str {
+  "こんにちは, #{name} (#{owner ?? "nobody"}) ✓"
+}
+
+lane_of :: proc(name: str) -> result[int, str] {
+  if name == "ops 🚦" {
+    return Ok(1)
+  }
+  Err("no lane named #{name} — 日本")
+}
+
+notes :: proc(path: str) -> result[str, fs.Error] {
+  fs.read_file(path)
+}
+
+keep :: proc(paths: list[str], check: proc(dir: str) -> bool) -> list[str] {
+  kept: list[str] = []
+  for p in paths {
+    if check(p) {
+      kept += [ p ]
+    }
+  }
+  kept
+}
+
+named :: proc(dir: str) -> bool {
+  dir != ""
+}
+
+ask :: proc(a: claude.Agent[str]) -> str {
+  a("summarise the diff — 差分 ✓") ?? ""
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    label: str = greet("Zoë 🦀", nil)
+    labels: map[str] = { en: "build", ja: "ビルド" }
+    string := len(label)
+    note := Note{ title: "夜間 ✓", string: string, tags: labels }
+    lane: result[int, str] = lane_of("ops 🚦")
+    text: result[str, fs.Error] = notes("notes ünï.md")
+    names: result[list[str], json.Error] = json.decode(text ?? "[]", list[str])
+    check: proc(dir: str) -> bool = named
+    kept := keep(names ?? [], check)
+    match reviewer("review the café diff — 差分") {
+      Ok(r) => $ echo "#{r.summary} #{len(r.files)} #{r.owner ?? "–"}"
+      Err(e) => fail(e.message)
+    }
+    staging.on_done("#{note.title} #{lane ?? 0} #{len(kept)} #{ask(summarise)}")
+  }
+}

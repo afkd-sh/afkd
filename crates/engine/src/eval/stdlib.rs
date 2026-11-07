@@ -115,7 +115,7 @@ impl Evaluator<'_, '_> {
                 let taken = text.chars().skip(range.start).take(range.len());
                 Ok(Val::Str(taken.collect()))
             }
-            _ => Err(frame.fault("slice takes a list or a string")),
+            _ => Err(frame.fault("slice takes a list or a str")),
         }
     }
 
@@ -276,12 +276,12 @@ impl Evaluator<'_, '_> {
                 .into_iter()
                 .map(|(header, value)| match value {
                     Val::Str(value) => Ok((header, value)),
-                    other => Err(frame.fault(expected("a header", "a string", &other))),
+                    other => Err(frame.fault(expected("a header", "a str", &other))),
                 })
                 .collect::<Result<_, _>>()?,
             Some(other) => {
                 let what = format!("http.{name}'s headers");
-                return Err(frame.fault(expected(&what, "a map[string]", &other)));
+                return Err(frame.fault(expected(&what, "a map[str]", &other)));
             }
         };
         let timeout = match timeout {
@@ -871,11 +871,7 @@ impl Evaluator<'_, '_> {
                     None | Some(Val::Nil) => None,
                     Some(Val::Str(password)) => Some(password),
                     Some(other) => {
-                        return Err(frame.fault(expected(
-                            "the password",
-                            "a string or nil",
-                            &other,
-                        )))
+                        return Err(frame.fault(expected("the password", "a str or nil", &other)))
                     }
                 };
                 Ok(Val::Daemon(Box::new(Daemon::new(endpoint, password))))
@@ -895,7 +891,7 @@ impl Evaluator<'_, '_> {
                         return Err(frame.fault(format!("{kind}.session: the key is empty")))
                     }
                     Some(Val::Str(key)) => key,
-                    Some(other) => return Err(frame.fault(expected("the key", "a string", &other))),
+                    Some(other) => return Err(frame.fault(expected("the key", "a str", &other))),
                 };
                 Ok(Val::Session(Box::new(Session { agent, key, made })))
             }
@@ -1406,7 +1402,7 @@ fn digit_run(bytes: &[u8]) -> usize {
 pub(super) fn string(frame: &Frame, value: Option<Val>, what: &str) -> Result<String, Fault> {
     match value {
         Some(Val::Str(text)) => Ok(text),
-        other => Err(frame.fault(expected_opt(what, "a string", other))),
+        other => Err(frame.fault(expected_opt(what, "a str", other))),
     }
 }
 
@@ -1447,7 +1443,7 @@ fn numbers(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Val>, Fa
     }
 }
 
-/// A `list[list[string]]` argument: its rows of fields, each checked to be a string.
+/// A `list[list[str]]` argument: its rows of fields, each checked to be a string.
 fn string_rows(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Vec<String>>, Fault> {
     let Some(Val::List(rows)) = value else {
         return Err(frame.fault(expected_opt(what, "a list", value)));
@@ -1458,11 +1454,9 @@ fn string_rows(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Vec<
                 .into_iter()
                 .map(|field| match field {
                     Val::Str(text) => Ok(text),
-                    other => Err(frame.fault(expected(
-                        &format!("a field of {what}"),
-                        "a string",
-                        &other,
-                    ))),
+                    other => {
+                        Err(frame.fault(expected(&format!("a field of {what}"), "a str", &other)))
+                    }
                 })
                 .collect(),
             other => Err(frame.fault(expected(&format!("a row of {what}"), "a list", &other))),
@@ -1470,7 +1464,7 @@ fn string_rows(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Vec<
         .collect()
 }
 
-/// A `list[string]` argument: its items, each checked to be a string.
+/// A `list[str]` argument: its items, each checked to be a string.
 pub(super) fn strings(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<String>, Fault> {
     let Some(Val::List(items)) = value else {
         return Err(frame.fault(expected_opt(what, "a list", value)));
@@ -1479,7 +1473,7 @@ pub(super) fn strings(frame: &Frame, value: Option<Val>, what: &str) -> Result<V
         .into_iter()
         .map(|item| match item {
             Val::Str(text) => Ok(text),
-            other => Err(frame.fault(expected(&format!("an item of {what}"), "a string", &other))),
+            other => Err(frame.fault(expected(&format!("an item of {what}"), "a str", &other))),
         })
         .collect()
 }

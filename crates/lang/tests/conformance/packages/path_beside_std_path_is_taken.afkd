@@ -5,7 +5,7 @@
 // `as` another name to free the name (`path_under_as_frees_the_name`).
 import "afkd"; import "service:manual"; import "std:path"
 
-copy :: proc(path: string) { // error: "path" is already declared // note: the imported std package path is here (daemon.afkd:6) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+copy :: proc(path: str) { // error: "path" is already declared // note: the imported std package path is here (daemon.afkd:6) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
   $ cp #{path} /srv/site/
 }
 

@@ -42,7 +42,7 @@ pub enum Value {
     Float(Float),
     /// A `bool`.
     Bool(bool),
-    /// A `string`.
+    /// A `str`.
     Str(String),
     /// A `duration`, in milliseconds.
     Duration(i64),

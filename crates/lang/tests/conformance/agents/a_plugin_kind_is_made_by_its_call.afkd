@@ -10,7 +10,7 @@ import "@test/scribe"
 writer :: scribe.agent(model="scribe-2", timeout=10m)
 thinker :: scribe.deep_agent(tier=.large, session=.shared)
 
-draft :: proc(a: scribe.Agent, b: scribe.Deep_Agent) -> string {
+draft :: proc(a: scribe.Agent, b: scribe.Deep_Agent) -> str {
   notes := a("draft the notes — メモ ✓") ?? fail("no notes")
   notes.value + (b("think it over") ?? "")
 }

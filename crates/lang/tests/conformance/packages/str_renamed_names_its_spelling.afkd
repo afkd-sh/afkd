@@ -11,7 +11,7 @@ tidy :: service(manual) {
     t := trim("  rapport — 日本 ") // error: unknown name "trim" // hint: did you mean "text.trim()"?
     j := join([ "a", "✓" ], ", ") // error: unknown name "join" // hint: did you mean "text.join()"?
     u := str.trim("  ü ") // error: unknown name "str" // hint: this file imports "std:str" as text: write text.trim
-    c := contains("rapport — 日本", "日本") // error: expected a list, found string // hint: did you mean "text.contains()"?
+    c := contains("rapport — 日本", "日本") // error: expected a list, found str // hint: did you mean "text.contains()"?
     $ echo #{t} #{j} #{u} #{c}
   }
 }

@@ -5,7 +5,7 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   checks:  list[proc() -> bool],
   on_done: proc(),
 }

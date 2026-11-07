@@ -1,9 +1,9 @@
 // case: check
 // spec: 8.1
 
-Pair :: struct { head: string, tail: string }
+Pair :: struct { head: str, tail: str }
 
-go :: proc(line: string) -> (int, list[string]) {
+go :: proc(line: str) -> (int, list[str]) {
   head, tail := split(line)
   head2, _ := split(line)
   _, tail2 := (split(line))
@@ -25,6 +25,6 @@ go :: proc(line: string) -> (int, list[string]) {
   return len(head), [ tail ]
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

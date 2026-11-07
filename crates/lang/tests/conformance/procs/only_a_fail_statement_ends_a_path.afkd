@@ -3,16 +3,16 @@
 // §7.6: a `fail(…)` inside an expression ends no path, and narrows nothing but the
 // local it gives a value to.
 
-first :: proc(m: map[string]) -> int {
+first :: proc(m: map[str]) -> int {
   y: int = fail()
 } // error: proc "first" can reach its end without returning int // hint: end the body on its value, or every path with return or fail(…)
 
-second :: proc(x: string?) -> int {
+second :: proc(x: str?) -> int {
   y := x ?? fail()
   n := len(y)
-  len(x) // error: expected a list, map or string, found string? // hint: x may be nil: check it first with if x != nil { … }, or give a fallback: x ?? …
+  len(x) // error: expected a list, map or str, found str? // hint: x may be nil: check it first with if x != nil { … }, or give a fallback: x ?? …
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

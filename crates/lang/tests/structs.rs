@@ -25,21 +25,21 @@ const LITERALS: [(&str, &str); 2] = [
 #[test]
 fn a_struct_declaration_parses() {
     let src = r"Repo :: struct {
-  path:   string,
-  branch: string,
-  checks: list[string],
+  path:   str,
+  branch: str,
+  checks: list[str],
 }
 
 Stage :: enum { canary, stable }
 
-Job :: struct { repo: shared.Repo, tags: map[string], stage: Stage }
+Job :: struct { repo: shared.Repo, tags: map[str], stage: Stage }
 ";
     assert_text(&parse_diagnostics(src), "");
     assert_text(
         &tree(src),
-        r"Repo :: struct { path: string, branch: string, checks: list[string] }
+        r"Repo :: struct { path: str, branch: str, checks: list[str] }
 Stage :: enum { canary, stable }
-Job :: struct { repo: shared.Repo, tags: map[string], stage: Stage }
+Job :: struct { repo: shared.Repo, tags: map[str], stage: Stage }
 ",
     );
 }

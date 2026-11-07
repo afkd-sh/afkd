@@ -23,7 +23,7 @@ upkeep :: service(manual) {
     _ = afkd.stop(self, wait=nil)
     _ = afkd.stop(self, wait=nil, timeout=5m) // error: timeout bounds a wait, and this call does not wait // hint: a call on the running service never waits: drop the timeout
     _ = afkd.stop(self, timeout=5m) // error: timeout bounds a wait, and this call does not wait // hint: a call on the running service never waits: drop the timeout
-    _ = afkd.stop("web", wait="yes") // error: expected bool?, found string // note: parameter wait of afkd.stop takes a bool?
+    _ = afkd.stop("web", wait="yes") // error: expected bool?, found str // note: parameter wait of afkd.stop takes a bool?
     _ = afkd.restart("web", wait=false)
     _ = afkd.run(self)
     _ = afkd.stop("web", timeout=2h)     // 長い: a drain that outlasts 10m

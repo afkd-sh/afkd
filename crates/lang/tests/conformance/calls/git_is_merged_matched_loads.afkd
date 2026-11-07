@@ -4,7 +4,7 @@
 // read like any, and its `Err` holds a `git.Error` like any package's (§5.4).
 import "std:git"
 
-pushed :: proc(branch: string, e: git.Error?) -> bool {
+pushed :: proc(branch: str, e: git.Error?) -> bool {
   match git.is_merged("HEAD", into="origin/master") {
     Ok(merged) => {
       if !merged { fail("the commit never reached origin/master - the push did not land") }

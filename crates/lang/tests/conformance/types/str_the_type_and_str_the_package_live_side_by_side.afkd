@@ -1,0 +1,16 @@
+// case: check
+// spec: 5.1, 3.4
+// In a file that imports `std:str`, `str` where a type is written is the text type and
+// `str.<name>` in an expression is the package: the two never meet, so neither needs `as`.
+import "std:json"
+import "std:str"
+
+shout :: proc(words: list[str], sep: str) -> str {
+  str.upper(str.join(words, sep))
+}
+
+main :: proc(args: list[str]) {
+  name: str? = str.trim("  Zoë — 日本 ✓  ")
+  title := json.decode(args[0], str) ?? shout([ "夜間", name ?? "" ], " · ")
+  _ = str.contains(title, "日本")
+}

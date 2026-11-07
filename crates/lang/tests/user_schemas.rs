@@ -83,7 +83,7 @@ fn the_schema_example_prints_folds_and_formats() {
     assert_text(
         &tree(src),
         r#"import "afkd" Std
-Target :: schema { host: string, retries: int = 3, notify: string?, on_done: proc() }
+Target :: schema { host: str, retries: int = 3, notify: str?, on_done: proc() }
 staging :: Target
   host "staging.example.com"
   on_done()
@@ -120,9 +120,9 @@ staging :: Target { host = "staging.example.com", notify = nil, retries = 3 } sl
         r#"import "afkd"
 
 Target :: schema {
-  host: string,
+  host: str,
   retries: int = 3,
-  notify: string?,
+  notify: str?,
   on_done: proc(),
 }
 
@@ -165,7 +165,7 @@ fn instances_build_slot_procs() {
     // Each written slot is a proc of its own under `<instance>::<slot>`, with its
     // parameters as the instance writes them; a slot left out builds none.
     let src = format!(
-        "{}\nreviewed :: Target {{\n  host \"review ✓.example.com\"\n  on_done proc() {{\n    log :: proc(line: string) {{\n      $ echo #{{line}}\n    }}\n    log(\"done — 完了\")\n  }}\n}}\n",
+        "{}\nreviewed :: Target {{\n  host \"review ✓.example.com\"\n  on_done proc() {{\n    log :: proc(line: str) {{\n      $ echo #{{line}}\n    }}\n    log(\"done — 完了\")\n  }}\n}}\n",
         case_source(EXAMPLE)
     );
     let ir = ir_of(&[("daemon.afkd", &src)]);
@@ -320,7 +320,7 @@ fn a_default_typed_field_folds_as_a_typed_one() {
     let untyped = r#"Base :: schema { mode := Mode.fast }
 
 Target :: schema {
-  host:   string,
+  host:   str,
   retries := 3,
   pause   := 5s,
   label   := "café — カフェ",
@@ -338,10 +338,10 @@ Target :: schema {
     let typed = r#"Base :: schema { mode: Mode = Mode.fast }
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
   pause:   duration = 5s,
-  label:   string = "café — カフェ",
+  label:   str = "café — カフェ",
   mode:    Mode = Mode.fast,
   mode2:   Mode = DEFAULT_MODE,
   mode3:   Mode = shared.mode,
@@ -350,7 +350,7 @@ Target :: schema {
   mode6:   Mode = PRESET.mode,
   tags:    list[Stage] = [ Stage.canary ],
   labels:  map[Stage] = { a: Stage.canary },
-  names:   list[string] = [ "日本" ],
+  names:   list[str] = [ "日本" ],
 }
 "#;
     let folded = |schemas: &str| {

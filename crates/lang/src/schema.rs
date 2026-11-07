@@ -130,7 +130,7 @@ pub enum ValueType {
     Float,
     /// A `bool`.
     Bool,
-    /// A `string`, with what a path must look like.
+    /// A `str`, with what a path must look like.
     Str(StrRule),
     /// A `duration`.
     Duration,
@@ -158,7 +158,7 @@ pub enum ValueType {
     /// A value of a user schema's field (§5.11), of its written type: a constant, a
     /// literal, `env.get(…)`, an instance by name, a struct literal, `nil` for a `T?`.
     Typed(Type),
-    /// A non-empty `string`; `open` when a literally written `nil` binds unauthenticated
+    /// A non-empty `str`; `open` when a literally written `nil` binds unauthenticated
     /// (the daemon's, §17.1), else left out to have none (`top.afkd`'s, §17.2).
     Password {
         /// Whether `nil` is a value.
@@ -1165,19 +1165,19 @@ const NIL_NOTE: &str = "only password nil, written as the value, binds unauthent
 const NONE_WORDS: [(&str, &str); 2] = [("session", "fresh"), ("network", "off")];
 
 /// A `password`'s value (§17.1, §17.2): a non-empty string, or, where `open`, `nil`
-/// written as the value. A bare `none` is the old spelling of that `nil`. A `string?`
+/// written as the value. A bare `none` is the old spelling of that `nil`. A `str?`
 /// types where `open`, so its value, not its type, says whether it is `nil`.
 fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, open: bool) {
     if let ExprKind::Name(word) = &expr.kind {
         if !cx.resolves(word, expr.span) {
             match (word.as_str(), open) {
                 ("none", true) => cx.push(
-                    Diagnostic::error(expr.span, "password takes a string or nil, not none")
+                    Diagnostic::error(expr.span, "password takes a str or nil, not none")
                         .note("password nil binds the TCP endpoint unauthenticated, and a quoted \"none\" is a literal password")
                         .hint("write nil"),
                 ),
                 ("none", false) => cx.push(
-                    Diagnostic::error(expr.span, "password takes a string, not none")
+                    Diagnostic::error(expr.span, "password takes a str, not none")
                         .hint(LEAVE_OUT),
                 ),
                 _ => unknown_word(cx, word, expr.span, &ValueType::string()),
@@ -1190,9 +1190,7 @@ fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, open: 
     }
     if is_nil(expr) {
         if !open {
-            cx.push(
-                Diagnostic::error(expr.span, "password takes a string, not nil").hint(LEAVE_OUT),
-            );
+            cx.push(Diagnostic::error(expr.span, "password takes a str, not nil").hint(LEAVE_OUT));
         }
         return;
     }
@@ -1252,7 +1250,7 @@ fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, open: 
 }
 
 /// The `nil` written inside password `expr`, through parentheses and either side of
-/// `??`: the one way a load-time `string?` takes it in.
+/// `??`: the one way a load-time `str?` takes it in.
 fn written_nil(expr: &Expr) -> Option<&Expr> {
     match &expr.kind {
         ExprKind::Nil => Some(expr),
@@ -1775,7 +1773,7 @@ impl FileCx<'_> {
 
     /// `expr`, of type `found`, where a string is needed, with `hint` when there is one.
     fn not_a_string(&mut self, expr: &Expr, found: &Type, hint: Option<String>) {
-        let mut diag = Diagnostic::error(expr.span, format!("expected string, found {found}"));
+        let mut diag = Diagnostic::error(expr.span, format!("expected str, found {found}"));
         if let Some(hint) = hint {
             diag = diag.hint(hint);
         }
@@ -1832,8 +1830,8 @@ impl FileCx<'_> {
                 }
                 Type::optional(Type::String)
             }
-            // `left ?? right` (§6.4): the left side is a `string?`, and the right side the
-            // string it falls back to, or a `string?` that chains on to another `??`.
+            // `left ?? right` (§6.4): the left side is a `str?`, and the right side the
+            // string it falls back to, or a `str?` that chains on to another `??`.
             ExprKind::Binary {
                 op: ast::BinaryOp::Coalesce,
                 lhs,
@@ -1857,7 +1855,7 @@ impl FileCx<'_> {
                 } else if ty.fits(&Type::optional(Type::String)) {
                     ty
                 } else {
-                    let hint = "the default of a variable is a string: write \"…\"";
+                    let hint = "the default of a variable is a str: write \"…\"";
                     self.not_a_string(rhs, &ty, Some(hint.to_owned()));
                     Type::String
                 }
@@ -2263,7 +2261,7 @@ mod tests {
         for kind in ["interval", "daily", "hourly", "monthly", "manual"] {
             assert_eq!(on_run(kind), "(run: afkd.Run)", "{kind}");
         }
-        assert_eq!(on_run("fswatch"), "(run: afkd.Run, changes: list[string])");
+        assert_eq!(on_run("fswatch"), "(run: afkd.Run, changes: list[str])");
         assert_eq!(
             on_run("webhook"),
             "(run: afkd.Run, request: webhook.Request)"

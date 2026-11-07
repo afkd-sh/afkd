@@ -1,7 +1,7 @@
-Repo :: struct { url: string }
+Repo :: struct { url: str }
 
 LIMIT :: 50
 
-load :: proc() -> string {
+load :: proc() -> str {
   "{}"
 }

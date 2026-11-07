@@ -14,6 +14,6 @@ site :: service(manual) {
   }
 }
 
-tidy :: proc(dir: string, tries := 2, ~verbose: bool = false) {
+tidy :: proc(dir: str, tries := 2, ~verbose: bool = false) {
   $ echo #{dir} #{tries} #{verbose}
 }

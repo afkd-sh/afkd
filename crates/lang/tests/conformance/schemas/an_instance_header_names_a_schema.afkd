@@ -5,14 +5,14 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[string]) -> string,
+  pick:    proc(xs: list[str]) -> str,
 }
 
-Repo :: struct { path: string }
+Repo :: struct { path: str }
 
 Stage :: enum { canary, stable }
 

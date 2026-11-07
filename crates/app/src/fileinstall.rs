@@ -273,7 +273,7 @@ mod tests {
 
     /// A file to install: `main` and services, a pool of two among them, and one that does
     /// not start with the daemon.
-    const UPDATE: &str = "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {\n  for a in args {\n    $ echo \"更新 #{a}\"\n  }\n}\n\nupdate :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo update\n  }\n}\n\npool :: service(manual) {\n  instances 2\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n\nlater :: service(manual) {\n  autostart false\n  on_run proc(run: afkd.Run) {\n    $ echo later\n  }\n}\n";
+    const UPDATE: &str = "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"更新 #{a}\"\n  }\n}\n\nupdate :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo update\n  }\n}\n\npool :: service(manual) {\n  instances 2\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n\nlater :: service(manual) {\n  autostart false\n  on_run proc(run: afkd.Run) {\n    $ echo later\n  }\n}\n";
 
     /// A config folder holding `files`, and a file `name` holding `text` outside it.
     fn setup(
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn a_config_that_does_not_validate_with_the_file_gets_nothing() {
         let duplicate = DAEMON.replace("echo 日本", "echo 重複");
-        let first_main = "main :: proc(args: list[string]) {\n}\n";
+        let first_main = "main :: proc(args: list[str]) {\n}\n";
         let calls_main = DAEMON
             .replace("hello", "rerun")
             .replace("$ echo 日本", "main([\"再\"])");

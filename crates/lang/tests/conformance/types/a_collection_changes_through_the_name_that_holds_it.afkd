@@ -4,11 +4,11 @@
 // changes only through the name that holds it.
 import "afkd"; import "service:manual"
 
-make :: proc() -> map[string] {
+make :: proc() -> map[str] {
   return { "日本": "✓" }
 }
 
-items :: proc() -> list[string] {
+items :: proc() -> list[str] {
   [ "a", "b" ]
 }
 

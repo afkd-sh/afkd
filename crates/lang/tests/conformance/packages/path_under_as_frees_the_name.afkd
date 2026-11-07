@@ -5,11 +5,11 @@
 import "afkd"; import "service:webhook"; import "std:path" as paths
 
 Upload :: struct {
-  path: string,
+  path: str,
   size: int,
 }
 
-copy :: proc(path: string) {
+copy :: proc(path: str) {
   $ cp #{path} /srv/site/
 }
 

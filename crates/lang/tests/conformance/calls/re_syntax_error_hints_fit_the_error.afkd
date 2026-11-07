@@ -6,7 +6,7 @@
 // backslash written twice or an escape the syntax knows.
 import "std:re"
 
-scan :: proc(text: string) -> string {
+scan :: proc(text: str) -> str {
   a := re.match("(ab", text) ?? false // error: invalid pattern "(ab" at character 1: unclosed group // hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
   b := re.match("(?z)x", text) ?? false // error: invalid pattern "(?z)x" at character 3: unrecognized flag // hint: the flags are i, m, s, x, R, U and u: "(?i)" ignores case
   c := re.match("(?P<1x>a)", text) ?? false // error: invalid pattern "(?P<1x>a)" at character 5: invalid capture group character // hint: a group name is a letter or _, then any letters, digits, _, ., [ and ]: "(?P<x1>a)"

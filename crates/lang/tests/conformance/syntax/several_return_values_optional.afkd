@@ -2,13 +2,13 @@
 // spec: 5.7, 8.1
 // Several values are not one optional type: the `?` is reported, every mark eaten,
 // and the list read unwrapped, so nothing after it cascades.
-ship :: proc(pick: proc(repo: string) -> (int, string?)??) { // error: several return values are not optional together // hint: write `(proc(repo: string) -> (int, string?))?` for a proc that may be nil, or `-> (int?, string?)` for values that may be nil
+ship :: proc(pick: proc(repo: str) -> (int, str?)??) { // error: several return values are not optional together // hint: write `(proc(repo: str) -> (int, str?))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil
 }
 
-f :: proc() -> (int, list[string])? { // error: several return values are not optional together // hint: write `-> (int?, list[string]?)` for values that may be nil
+f :: proc() -> (int, list[str])? { // error: several return values are not optional together // hint: write `-> (int?, list[str]?)` for values that may be nil
   return 1, [ "日本" ]
 }
 
 Target :: schema {
-  on_done: proc() -> (int, string)?, // error: a slot field is never optional // hint: a slot that returns nothing may be left out of an instance already
+  on_done: proc() -> (int, str)?, // error: a slot field is never optional // hint: a slot that returns nothing may be left out of an instance already
 }

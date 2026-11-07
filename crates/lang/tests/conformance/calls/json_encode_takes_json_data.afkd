@@ -6,10 +6,10 @@
 import "std:json"
 
 Level :: enum { low, high }
-Row :: struct { name: string, level: Level, seats: int?, tags: map[float] }
-Tree :: struct { name: string, kids: list[Tree] }
+Row :: struct { name: str, level: Level, seats: int?, tags: map[float] }
+Tree :: struct { name: str, kids: list[Tree] }
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   row := Row { name: "Kia — 日本 ✓", level: .high, seats: nil, tags: { "a.b": 1.5 } }
   tree := Tree { name: "root", kids: [ Tree { name: "leaf", kids: [ ] } ] }
   maybe: Row? = row
@@ -33,5 +33,5 @@ main :: proc(args: list[string]) {
   pretty := json.encode(tree, indent=true)
   flag := len(args) > 1
   either := json.encode(texts, indent=flag)
-  all: list[string] = texts
+  all: list[str] = texts
 }

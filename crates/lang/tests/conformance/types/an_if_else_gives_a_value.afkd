@@ -6,12 +6,12 @@
 // type to each branch, so one branch's `nil` fits a `T?`.
 import "std:io"
 
-sign :: proc(n: int) -> string {
+sign :: proc(n: int) -> str {
   word := if n < 0 { "minus" } else if n == 0 { "zero" } else { "plus" }
   "#{n} is #{word}"
 }
 
-banner :: proc(title: string, wide: bool) -> string {
+banner :: proc(title: str, wide: bool) -> str {
   width := if wide {
     pad := 4
     len(title) + pad * 2
@@ -21,9 +21,9 @@ banner :: proc(title: string, wide: bool) -> string {
   "#{title} (#{width})"
 }
 
-owner :: proc(name: string, claimed: bool) -> string {
+owner :: proc(name: str, claimed: bool) -> str {
   io.println(if claimed { "claimed by #{name}" } else { "free — 空き" })
   io.println("lane #{if claimed { 1 } else { 0 }}")
-  who: string? = if claimed { name } else { nil }
+  who: str? = if claimed { name } else { nil }
   who ?? "nobody"
 }

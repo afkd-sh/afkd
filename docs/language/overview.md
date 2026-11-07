@@ -355,7 +355,7 @@ import "std:time"
 
 RETRIES :: 3
 
-retry :: proc(cmd: string, tries := RETRIES, ~pause := 5s) -> bool {
+retry :: proc(cmd: str, tries := RETRIES, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).error == nil {
       return true
@@ -385,7 +385,7 @@ Every value is copied when it is assigned and when it is passed, so nothing is s
 import "afkd"
 import "service:manual"
 
-note :: proc(steps: list[string]) {
+note :: proc(steps: list[str]) {
   steps += [ "bench" ]
   $ echo #{len(steps)} steps in the copy
 }
@@ -435,12 +435,12 @@ import "service:manual"
 OWNERS :: { blog: "ada", shop: "grace" }
 
 announce :: proc(
-  title: string,
+  title: str,
   attempt: int,
   took: duration,
   passed: bool,
-  tags: list[string],
-  owners: map[string],
+  tags: list[str],
+  owners: map[str],
 ) {
   $ echo #{title} #{attempt} #{took} #{passed} #{len(tags)} #{owners["blog"] ?? "nobody"}
 }
@@ -501,9 +501,9 @@ import "afkd"
 import "service:daily"
 
 Repo :: struct {
-  path: string,
-  branch: string,
-  checks: list[string],
+  path: str,
+  branch: str,
+  checks: list[str],
 }
 
 APP :: Repo{ path: "/srv/app", branch: "main", checks: [ "cargo test" ] }
@@ -540,9 +540,9 @@ import "afkd"
 import "service:manual"
 
 Target :: schema {
-  host: string,
+  host: str,
   retries: int = 3,
-  notify: string?,
+  notify: str?,
   on_done: proc(),
 }
 
@@ -591,7 +591,7 @@ import "std:env"
 HOOK  :: env.get("HOOK_URL") ?? "http://localhost:8788"
 PORTS :: { web: 8080, api: 9090 }
 
-Problem :: struct { reason: string }
+Problem :: struct { reason: str }
 
 check :: proc(port: int) -> Problem? {
   if port < 1024 {
@@ -688,11 +688,11 @@ import "service:manual"
 
 reviewer :: claude.agent(timeout=20m, model="opus")
 
-ask :: proc(who: claude.Agent, question: string) -> string {
+ask :: proc(who: claude.Agent, question: str) -> str {
   who(question) ?? ""
 }
 
-record :: proc(svc: afkd.Service, run: afkd.Run, answer: string) {
+record :: proc(svc: afkd.Service, run: afkd.Run, answer: str) {
   $ echo #{svc.name} #{run.id} #{answer} >> #{run.scratch_dir}/review.log
 }
 
@@ -823,7 +823,7 @@ import "std:fs"
 
 LOGS :: [ "/var/log/app/web.log", "/var/log/app/worker.log" ]
 
-rotate :: proc(path: string) {
+rotate :: proc(path: str) {
   if !fs.is_file(path) {
     return
   }
@@ -856,7 +856,7 @@ import "service:manual"
 
 Level :: enum { low, medium, high }
 
-notify :: proc(level: Level, site: string) {
+notify :: proc(level: Level, site: str) {
   match level {
     .low => $ echo #{site} is calm
     .medium => $ ./notify --channel ops #{site}
@@ -867,7 +867,7 @@ notify :: proc(level: Level, site: string) {
   }
 }
 
-owner :: proc(level: Level) -> string {
+owner :: proc(level: Level) -> str {
   match level {
     .high => "on-call — 当番"
     _ => "ops"
@@ -896,7 +896,7 @@ Every parameter has a type, a default, or both, and the ones with defaults come 
 import "afkd"
 import "service:manual"
 
-notify :: proc(channel: string, text: string, urgent := false) {
+notify :: proc(channel: str, text: str, urgent := false) {
   $ ./notify --urgent=#{urgent} #{channel} #{text}
 }
 
@@ -921,7 +921,7 @@ A `~` before a parameter makes it named-only, so the caller writes `via="slack"`
 import "afkd"
 import "service:manual"
 
-notify :: proc(channel: string, text: string, urgent := false, ~via: string, ~retries := 2) {
+notify :: proc(channel: str, text: str, urgent := false, ~via: str, ~retries := 2) {
   $ ./notify --via #{via} --retries #{retries} --urgent=#{urgent} #{channel} #{text}
 }
 
@@ -948,7 +948,7 @@ import "service:manual"
 
 CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 
-count_failures :: proc(checks: list[string]) -> int {
+count_failures :: proc(checks: list[str]) -> int {
   failed := 0
   for check in checks {
     if sh(check, timeout=20m).error != nil {
@@ -990,7 +990,7 @@ import "service:manual"
 
 OWNERS :: { blog: "ada", shop: "grace" }
 
-owner_of :: proc(owners: map[string], site: string) -> string {
+owner_of :: proc(owners: map[str], site: str) -> str {
   owners[site] ?? "ops"
 }
 
@@ -1018,7 +1018,7 @@ import "service:manual"
 
 PORTS :: { blog: 8789, shop: 8790 }
 
-port_of :: proc(site: string) -> result[int, string] {
+port_of :: proc(site: str) -> result[int, str] {
   port := PORTS[site] ?? 0
   if port == 0 {
     return Err("no port for #{site}")
@@ -1049,28 +1049,28 @@ import "afkd"
 import "service:manual"
 
 Check :: struct {
-  name: string,
-  run: proc(dir: string) -> bool,
+  name: str,
+  run: proc(dir: str) -> bool,
 }
 
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
-lint :: proc(dir: string) -> bool {
+lint :: proc(dir: str) -> bool {
   sh([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]).error == nil
 }
 
-run_tests :: proc(dir: string) -> bool {
+run_tests :: proc(dir: str) -> bool {
   sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m).error == nil
 }
 
-retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> bool {
+retry_with :: proc(step: proc(dir: str) -> bool, dir: str, tries := 3) -> bool {
   for _ in 0..<tries {
     if step(dir) { return true }
   }
   false
 }
 
-run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
+run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
   for c in CHECKS {
     if !retry_with(c.run, dir) {
       if on_fail != nil { on_fail(c.name) }
@@ -1079,7 +1079,7 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
   }
 }
 
-page :: proc(name: string) {
+page :: proc(name: str) {
   $ ./page ops "#{name} stayed red"
 }
 
@@ -1111,7 +1111,7 @@ import "std:fs"
 REPOS    :: [ "/srv/web", "/srv/api" ]
 BRANCHES :: { "/srv/web": "main", "/srv/api": "release" }
 
-pull :: proc(path: string) {
+pull :: proc(path: str) {
   if !fs.is_dir("#{path}/.git") {
     fail("#{path} is not a git checkout")
   }
@@ -1371,7 +1371,7 @@ Declared with `:=` instead, an agent is a local, made each time its code runs wi
 ```afkd
 import "agent:claude"
 
-pick :: proc(model: string) -> string {
+pick :: proc(model: str) -> str {
   writer := claude.agent(model=model)
 
   writer("write one line about #{model}") ?? fail("no line")
@@ -1472,12 +1472,12 @@ Severity :: enum { low, high }
 /// One unchecked unwrap.
 Finding :: struct {
   /// The file's path, from the repo root.
-  file: string,
+  file: str,
   /// The 1-based line of the unwrap.
   line: int,
   severity: Severity,
   /// Why it can panic, in one sentence.
-  why: string,
+  why: str,
 }
 
 auditor :: claude.agent[list[Finding]](timeout=15m, model="sonnet")
@@ -1906,7 +1906,7 @@ Full rules: [lifecycle](../lang-v2.md#123-lifecycle), [slots and payloads](../la
 import "afkd"
 import "service:daily"
 
-collect :: proc(run: afkd.Run, title: string) {
+collect :: proc(run: afkd.Run, title: str) {
   $ ./collect-metrics --title #{title} > #{run.scratch_dir}/metrics.txt
   $ echo run #{run.id} >> #{run.scratch_dir}/metrics.txt
 }
@@ -1954,7 +1954,7 @@ docs_watch :: service(fswatch) {
 
   work_dir "/srv/app"
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ ./build-docs --out #{run.scratch_dir}/site
   }
 }
@@ -2081,7 +2081,7 @@ render :: service(fswatch) {
 
   work_dir "/srv/app"
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     if len(changes) == 0 {
       $ ./render --all
       return
@@ -2289,7 +2289,7 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins), [slots and pay
 import "afkd"
 import "@acme/kanban"
 
-report :: proc(card: kanban.Card, summary: string) -> kanban.Error? {
+report :: proc(card: kanban.Card, summary: str) -> kanban.Error? {
   kanban.comment(card, summary)
 }
 
@@ -2343,7 +2343,7 @@ build_api :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ cargo build --release -p api
   }
 }
@@ -2354,7 +2354,7 @@ build_web :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ pnpm --dir web build
   }
 }
@@ -2540,7 +2540,7 @@ config_watch :: service(fswatch) {
   match    "**/*.afkd"
   debounce 2s
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     check := sh("afkd validate", timeout=1m)
     if check.error != nil {
       fail("#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}")

@@ -5,20 +5,20 @@
 // without the brackets still does.
 import "afkd"; import "service:manual"; import "agent:claude"
 
-Bad_File :: struct { path: string, reason: string }
+Bad_File :: struct { path: str, reason: str }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 plain :: claude.agent(model="sonnet")
 
-ask :: proc(a: claude.Agent) -> string {
+ask :: proc(a: claude.Agent) -> str {
   a("go") ?? ""
 }
 
-read :: proc(s: claude.Session) -> string {
+read :: proc(s: claude.Session) -> str {
   s("go") ?? ""
 }
 
-worked :: proc(r: result[string, claude.Error]) -> bool {
+worked :: proc(r: result[str, claude.Error]) -> bool {
   (r ?? "") != ""
 }
 
@@ -27,7 +27,7 @@ site :: service(manual) {
     a := ask(plain)
     b := ask(finder) // error: expected claude.Agent, found claude.Agent[list[Bad_File]]
     c := read(claude.session(finder)) // error: expected claude.Session, found claude.Session[list[Bad_File]]
-    d := worked(finder("go")) // error: expected result[string, claude.Error], found result[list[Bad_File], claude.Error]
+    d := worked(finder("go")) // error: expected result[str, claude.Error], found result[list[Bad_File], claude.Error]
     e := read(claude.session(plain))
     $ echo "#{a} #{b} #{c} #{d} #{e}"
   }

@@ -4,7 +4,7 @@ import "shared"
 import "@test/kanban"
 
 REPO :: "/srv"
-deploy :: proc(target: string) {
+deploy :: proc(target: str) {
   for repo in [ "blog" ] {
     target := "x" // error: "target" is already declared // note: the parameter target is here (daemon.afkd:7) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
     step := 1

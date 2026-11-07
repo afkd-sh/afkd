@@ -8,15 +8,15 @@ builder :: claude.agent(
   model="#{MODEL}",
 )
 
-notify :: proc(repos: list[string], ports: map[int], attempt: int, reason: string) {
-  // error-next: cannot interpolate a list[string] // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
+notify :: proc(repos: list[str], ports: map[int], attempt: int, reason: str) {
+  // error-next: cannot interpolate a list[str] // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
   $ echo #{repos}
   r := sh("cargo test")
-  builder("summarise #{r} and #{ports}") // warning: the result[string, claude.Error] that builder(…) returns is never used // hint: match it, as in match builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = builder(…) // error: cannot interpolate an afkd.Process_Result // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value // error: cannot interpolate a map[int] // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
-  // warning-next: the result[string, claude.Error] that builder(…) returns is never used // hint: match it, as in match builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = builder(…)
+  builder("summarise #{r} and #{ports}") // warning: the result[str, claude.Error] that builder(…) returns is never used // hint: match it, as in match builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = builder(…) // error: cannot interpolate an afkd.Process_Result // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value // error: cannot interpolate a map[int] // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
+  // warning-next: the result[str, claude.Error] that builder(…) returns is never used // hint: match it, as in match builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = builder(…)
   builder(`
     Implement task.md, try #{attempt + 1}.
-    // error-next: cannot interpolate a list[string] // hint: takes a string, int, float, duration, bool, time.Time or enum value
+    // error-next: cannot interpolate a list[str] // hint: takes a str, int, float, duration, bool, time.Time or enum value
     日本語のメモ: #{repos} is not text.
     `
   )

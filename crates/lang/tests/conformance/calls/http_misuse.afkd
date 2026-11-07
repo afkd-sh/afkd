@@ -11,7 +11,7 @@ pinger :: service(manual) {
     b := http.post("https://api.example.com/v1/日本") ?? fail() // error: missing argument body of http.post
     c := http.request("PATCH") ?? fail() // error: missing argument url of http.request
     names := [ "accept", "application/json" ]
-    d := http.get("https://api.example.com", headers=names) ?? fail() // error: expected map[string], found list[string] // note: parameter headers of http.get takes a map[string] // note: "names" is a list[string], declared here (daemon.afkd:13)
+    d := http.get("https://api.example.com", headers=names) ?? fail() // error: expected map[str], found list[str] // note: parameter headers of http.get takes a map[str] // note: "names" is a list[str], declared here (daemon.afkd:13)
     e := http.get("https://api.example.com", timeout=30) ?? fail() // error: expected duration, found int // note: parameter timeout of http.get takes a duration // hint: a duration has a unit: write 30s or 30m
     f := http.request("PUT", "https://api.example.com", "{}") ?? fail() // error: body is named-only // hint: pass it by name: body="{}"
     g := http.post("https://api.example.com", "{}", { accept: "✓" }) ?? fail() // error: headers is named-only // hint: pass it by name: headers={ accept: "✓" }

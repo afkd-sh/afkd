@@ -10,17 +10,17 @@ SITES :: {
 }
 BLOG_DIR :: SITES["blog"]["dir"]
 
-Target :: schema { dir: string }
+Target :: schema { dir: str }
 
 blog :: Target {
   dir SITES["blog"]["dir"]
 }
 
-need :: proc(s: string) {
+need :: proc(s: str) {
   $ echo #{s}
 }
 
-roots :: proc(m: map[string], repo: string) {
+roots :: proc(m: map[str], repo: str) {
   a := m["blog"]
   c := m["web-ui"]
   d := m["#{repo}-dir"]
@@ -29,7 +29,7 @@ roots :: proc(m: map[string], repo: string) {
   m["blog"] = "x"
   m["n"] += "y"
   $ echo #{a ?? ""} #{c ?? ""} #{d ?? ""} #{m["blog"] ?? "—"}
-  f := m[1] // error: expected string, found int // hint: write "1"
+  f := m[1] // error: expected str, found int // hint: write "1"
 }
 
 site :: service(manual) {

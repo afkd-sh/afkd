@@ -7,19 +7,19 @@
 // scope is torn down, so the file its temporary directory held is gone right after.
 import "afkd"; import "std:fs"; import "std:path"; import "service:manual"
 
-lane_of :: proc(name: string) -> result[int, string] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return Ok(7)
   }
   Err("no lane named #{name}")
 }
 
-sign :: proc(n: int) -> string {
+sign :: proc(n: int) -> str {
   word := if n < 0 { "minus" } else if n == 0 { "zero" } else { "plus" }
   "#{n} is #{word}"
 }
 
-early :: proc(n: int) -> string {
+early :: proc(n: int) -> str {
   word := if n < 0 { return "early — 早い" } else { "late" }
   word
 }
@@ -39,7 +39,7 @@ site :: service(manual) {
     }
     $ echo #{early(-1)} #{early(1)}
     shout := if len(run.scratch_dir) > 0 {
-      loud :: proc(s: string) -> string {
+      loud :: proc(s: str) -> str {
         "#{s}!"
       }
       loud("日本")

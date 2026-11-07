@@ -9,22 +9,22 @@ import "std:math"
 
 Target :: enum { staging, production }
 
-Site :: struct { name: string, owners: map[string] }
+Site :: struct { name: str, owners: map[str] }
 
 OWNERS :: { blog: "ada", "web-ui": "グレース", "日本": "花子" }
 
-report :: proc(names: list[string]) {
+report :: proc(names: list[str]) {
   $ echo #{len(names)}
 }
 
-ship :: proc(names: list[string], counts: map[int], sites: list[Site], title: string) {
+ship :: proc(names: list[str], counts: map[int], sites: list[Site], title: str) {
   ns: list[int] = sort([ 3, -1, 2 ])
   zs: list[float] = sort([ 2.5, -0.0 ])
-  ws: list[string] = reverse(names)
-  t: string = slice("naïve — 素朴", 2, to=5)
-  head: string = slice(title, 0)
+  ws: list[str] = reverse(names)
+  t: str = slice("naïve — 素朴", 2, to=5)
+  head: str = slice(title, 0)
   xs: list[Target] = unique([ Target.staging, .production, .staging ])
-  ks: list[string] = keys(OWNERS)
+  ks: list[str] = keys(OWNERS)
   vs: list[float] = values({ a: 1.5 })
   for k in keys(counts) {
     $ echo #{k} #{counts[k] ?? 0}

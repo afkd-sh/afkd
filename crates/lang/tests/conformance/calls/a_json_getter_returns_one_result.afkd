@@ -4,9 +4,9 @@
 // destructure into a value and an error, and `== nil` cannot compare it; `??` reads its value.
 import "std:json"
 
-first :: proc(text: string) -> string {
-  x: string? = json.string(text, "items[0].id") // error: expected string?, found result[string?, json.Error] // note: local x is declared here (daemon.afkd:8)
-  ids, err := json.strings(text, "items[].id") // error: json.strings(text, "items[].id") gives one result[list[string], json.Error], not 2 values // hint: match it: match json.strings(text, "items[].id") { Ok(ids) => …; Err(err) => … }
+first :: proc(text: str) -> str {
+  x: str? = json.string(text, "items[0].id") // error: expected str?, found result[str?, json.Error] // note: local x is declared here (daemon.afkd:8)
+  ids, err := json.strings(text, "items[].id") // error: json.strings(text, "items[].id") gives one result[list[str], json.Error], not 2 values // hint: match it: match json.strings(text, "items[].id") { Ok(ids) => …; Err(err) => … }
   n := json.int(text, "total") ?? 0
   if json.bool(text, "done") == nil { return "" } // error: result[bool?, json.Error] values cannot be compared // hint: read a result with match or ??
   "#{n ?? 0}"

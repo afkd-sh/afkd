@@ -12,7 +12,7 @@ site :: service(manual) {
 
 Target :: enum { staging, production }
 
-label :: proc(name: string, t: Target, d: duration) {
+label :: proc(name: str, t: Target, d: duration) {
   same := "#{name}"
   member := "#{t}"
   took := "#{d}"

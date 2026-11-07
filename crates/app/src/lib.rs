@@ -4593,12 +4593,12 @@ main = true
 
   [[kind.setting]]
   name = "api_key"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "team"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
@@ -4607,7 +4607,7 @@ main = true
 
   [[kind.setting]]
   name = "label"
-  type = "list[string]"
+  type = "list[str]"
 
   [[kind.slot]]
   name = "on_run"

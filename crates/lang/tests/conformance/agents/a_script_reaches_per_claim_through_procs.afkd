@@ -20,16 +20,16 @@ idle :: claude.agent(
   session=.per_claim,
 )
 
-ask :: proc(diff: string) {
+ask :: proc(diff: str) {
   _ = reviewer("review this diff ✓\n#{diff}")
 }
 
-grade :: proc(text: string) {
+grade :: proc(text: str) {
   _ = notes("note: #{text}")
 }
 
-main :: proc(args: list[string]) {
-  check :: proc(path: string) {
+main :: proc(args: list[str]) {
+  check :: proc(path: str) {
     _ = checker("check «#{path}» for 日本語 typos")
   }
   for arg in args {

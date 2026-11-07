@@ -5,7 +5,7 @@ import "Tools" // error: directory "Tools/" cannot be a package: "Tools" is not 
 import "@test/kanban"
 import "@acme/kanban" as acmeKanban // error: plugin name "acmeKanban" is not lower_snake // hint: rename it to "acme_kanban"
 
-DoThing :: proc(phaseName: string) { // error: proc "DoThing" is not lower_snake // hint: rename it to "do_thing" // error: parameter "phaseName" is not lower_snake // hint: rename it to "phase_name"
+DoThing :: proc(phaseName: str) { // error: proc "DoThing" is not lower_snake // hint: rename it to "do_thing" // error: parameter "phaseName" is not lower_snake // hint: rename it to "phase_name"
   Verdict := "#{phaseName} #{Tools.LIMIT}" // error: local "Verdict" is not lower_snake // hint: rename it to "verdict"
   for Item in [ "a", "b" ] { // error: loop variable "Item" is not lower_snake // hint: rename it to "item"
     $ echo #{Item} #{Verdict}
@@ -31,4 +31,4 @@ review :: service(acmeKanban) {
   on_run proc(_: afkd.Run, card: acmeKanban.Card) { }
 }
 
-Branch :: struct { branchName: string } // error: field "branchName" is not lower_snake // hint: rename it to "branch_name"
+Branch :: struct { branchName: str } // error: field "branchName" is not lower_snake // hint: rename it to "branch_name"

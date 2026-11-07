@@ -1714,13 +1714,11 @@ impl<'p> Resolver<'p, '_> {
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
                     None if used == TypeUse::Instance => SCHEMA_HINT.to_owned(),
-                    None => {
-                        "the types are int, float, bool, string, duration, list[T], map[T], an \
+                    None => "the types are int, float, bool, str, duration, list[T], map[T], an \
                              enum or struct of this package or an imported one, and qualified \
                              types: a std package's types such as claude.Agent and fs.Error, and a \
                              plugin's handle types such as kanban.Card"
-                            .to_owned()
-                    }
+                        .to_owned(),
                 }
             }
             (_, [first, ..], _) => {
@@ -2392,6 +2390,7 @@ impl<'p> Resolver<'p, '_> {
             return;
         };
         if let Some(ty) = parser::expr_type(reply) {
+            self.retired_str(w.file, reply);
             self.walk_type(w.file, &ty, TypeUse::Signature);
             self.type_args
                 .insert((w.file, reply.span), TypeArg::Type(ty));
@@ -2431,6 +2430,7 @@ impl<'p> Resolver<'p, '_> {
         match kind {
             Some(ArgKind::Type) => {
                 let ty = parser::expr_type(value).expect("an expression read as a type spells one");
+                self.retired_str(w.file, value);
                 self.walk_type(w.file, &ty, TypeUse::Argument);
                 self.type_args
                     .insert((w.file, value.span), TypeArg::Type(ty));
@@ -2440,6 +2440,20 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_value_arg(w, value);
             }
             None => self.walk_expr(w, value, VALUE),
+        }
+    }
+
+    /// Reports each bare [`parser::RETIRED_STR`] in `expr`, an expression read as a type,
+    /// which [`parser::expr_type`] reads as `str`: `json.decode(text, list[str])`. A
+    /// type the parser read as one reported its own already.
+    fn retired_str(&mut self, file: FileId, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Name(word) if word == parser::RETIRED_STR => {
+                self.push(file, parser::string_is_str(expr.span));
+            }
+            ExprKind::Index { index, .. } => self.retired_str(file, index),
+            ExprKind::Paren(inner) => self.retired_str(file, inner),
+            _ => {}
         }
     }
 

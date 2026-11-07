@@ -235,7 +235,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     let found = block(Shape::Steps, steps);
     assert!(found.is_empty(), "{}", rendered(&found));
 
-    let decl = "git :: proc(repo: string) {\n  $ git -C #{repo} fetch\n}\n\n\
+    let decl = "git :: proc(repo: str) {\n  $ git -C #{repo} fetch\n}\n\n\
                 env := 1\ncodex := 2\nhourly := 3\nimport \"@acme/fs\"\nimport \"service:webhook\" as hook\n\
                 import \"shared\" as time\n";
     let imports = frame_imports(decl);
@@ -255,7 +255,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     }
     let found = block(
         Shape::Decl,
-        "git :: proc(repo: string) {\n  $ git -C #{repo} fetch\n}\n",
+        "git :: proc(repo: str) {\n  $ git -C #{repo} fetch\n}\n",
     );
     assert!(found.is_empty(), "{}", rendered(&found));
 

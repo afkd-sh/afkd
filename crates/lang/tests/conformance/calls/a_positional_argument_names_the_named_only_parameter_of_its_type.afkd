@@ -9,7 +9,7 @@ import "afkd"; import "service:manual"; import "agent:claude"
 reviewer :: claude.agent(model="sonnet")
 fast :: claude.agent("opus") // error: model is named-only // hint: pass it by name: model="opus"
 
-notify :: proc(message: string, ~via := "slack", ~retries := 2) { }
+notify :: proc(message: str, ~via := "slack", ~retries := 2) { }
 ping :: proc(~at := 0) { }
 
 site :: service(manual) {
@@ -23,6 +23,6 @@ site :: service(manual) {
     _ = chat("x", "opus — 作品") // error: model is named-only // hint: pass it by name: model="opus — 作品"
     notify("deploy — 配備 ✓", 3) // error: retries is named-only // hint: pass it by name: retries=3
     notify("deploy", true) // error: notify takes 1 positional argument // hint: its named-only parameters are via and retries, and none takes a bool
-    ping("now") // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a string
+    ping("now") // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a str
   }
 }

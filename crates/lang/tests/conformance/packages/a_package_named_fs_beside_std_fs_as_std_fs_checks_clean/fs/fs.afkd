@@ -1,3 +1,3 @@
-archive :: proc(path: string) {
+archive :: proc(path: str) {
   $ tar czf #{path}.tgz #{path}
 }

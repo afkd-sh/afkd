@@ -1,6 +1,6 @@
 import "std:time"
 
-retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
+retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).error == nil { return true }
     time.sleep(pause)
@@ -8,6 +8,6 @@ retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
   false
 }
 
-deploy :: proc(target: string, version: string) {
+deploy :: proc(target: str, version: str) {
   $ deploy #{target} #{version}
 }

@@ -2,7 +2,7 @@ import "afkd"
 LIMIT :: "3"
 
 heavy :: queue {
-  capacity LIMIT // error: expected int, found string // note: setting "capacity" takes an int // note: "LIMIT" is a string, declared here (apps/lanes.afkd:2)
+  capacity LIMIT // error: expected int, found str // note: setting "capacity" takes an int // note: "LIMIT" is a str, declared here (apps/lanes.afkd:2)
 }
 
 light :: queue {

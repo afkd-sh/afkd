@@ -47,12 +47,12 @@ fn companion_manifest(name: &str, required: bool) -> String {
          source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
          \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\n{port}\n\
          \n[[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
-         \n[[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
-         \n[[config.setting]]\nname = \"title\"\ntype = \"string\"\n\
+         \n[[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
+         \n[[config.setting]]\nname = \"title\"\ntype = \"str\"\n\
          \n[[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
          values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\
          \n[[config.setting]]\nname = \"verbose\"\ntype = \"bool\"\n\
-         \n[[config.setting]]\nname = \"token\"\ntype = \"string\"\n"
+         \n[[config.setting]]\nname = \"token\"\ntype = \"str\"\n"
     )
 }
 

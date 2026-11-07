@@ -714,17 +714,17 @@ main = true
 
   [[kind.setting]]
   name = "api_key"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "team"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "label"
-  type = "list[string]"
+  type = "list[str]"
 
   [[kind.setting]]
   name = "every"
@@ -740,7 +740,7 @@ role = "worker"
 
   [[kind.setting]]
   name = "model"
-  type = "string"
+  type = "str"
 
   [[kind.setting]]
   name = "think_time"
@@ -778,7 +778,7 @@ exec = "webui"
 
   [[config.setting]]
   name = "allow"
-  type = "list[string]"
+  type = "list[str]"
 "#
         .trim_start()
         .to_owned()
@@ -1118,6 +1118,22 @@ exec = "webui"
                 renamed("@/webui"),
                 unusable("@/webui"),
             ),
+            // The text type is `str`: a handle field typed `string` refuses the whole plugin,
+            // naming the field and the word to write.
+            (
+                "a handle field typed string",
+                "@local/kanban",
+                crate::manifest_v2::kanban_fixture("@local/kanban").replacen(
+                    "{ name = \"url\", type = \"str\" }",
+                    "{ name = \"url\", type = \"string\" }",
+                    1,
+                ),
+                Says::Exactly(
+                    "declares field `url` on handle `Card` with type `string`; `string` is \
+                     `str` now: write `str`"
+                        .into(),
+                ),
+            ),
             // A conf pack ships config fragments and nothing else (ADR-0082 §8): an `exec`
             // is a protocol it does not speak.
             (
@@ -1267,9 +1283,9 @@ settings = ["port"]
             "name = \"@examples/web_ui\"\nversion = \"0.2.0\"\nproto = 2\n\
              shape = \"companion\"\nsource = \"/src/web_ui\"\nexec = \"web_ui\"\n\
              [[config.setting]]\nname = \"port\"\ntype = \"int\"\nrequired = true\n\
-             [[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
+             [[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
              [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"1m\"\n\
-             [[config.setting]]\nname = \"title\"\ntype = \"string\"\ndefault = \"監視 — afkd\"\n",
+             [[config.setting]]\nname = \"title\"\ntype = \"str\"\ndefault = \"監視 — afkd\"\n",
         );
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");

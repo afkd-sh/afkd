@@ -14,7 +14,7 @@ Tried :: struct {
   fetched: git.Error?,
 }
 
-make :: proc(p: string) -> fs.Error? {
+make :: proc(p: str) -> fs.Error? {
   fs.make_dir(p, parents=true)
 }
 

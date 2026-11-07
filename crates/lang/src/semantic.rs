@@ -248,7 +248,7 @@ watch :: service(fswatch) {
   debounce 500ms
   work_dir "/repo"
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
   }
 }

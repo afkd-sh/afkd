@@ -7,14 +7,14 @@ import "afkd"
 import "service:manual"
 import "git"
 
-daemon_of :: proc(fs: string, env: map[string], time: int) -> string {
+daemon_of :: proc(fs: str, env: map[str], time: int) -> str {
   io := "#{fs} #{time}"
   daily := env["home"] ?? "~"
   webhook := [ io, daily ]
   "#{len(webhook)}"
 }
 
-every_std_name :: proc(os: string, hash: int) -> string {
+every_std_name :: proc(os: str, hash: int) -> str {
   re := "#{os} #{hash}"
   math := [ re ]
   csv := len(math)

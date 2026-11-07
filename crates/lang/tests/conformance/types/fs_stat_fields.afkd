@@ -5,15 +5,15 @@
 // `fs.stat`'s result, so it is read after a `match`.
 import "std:fs"; import "std:time"
 
-describe :: proc(path: string) -> string {
+describe :: proc(path: str) -> str {
   match fs.stat(path) {
     Ok(stat) => {
       big: bool = stat.size > 1024
       when: time.Time = stat.modified
       kind: bool = stat.is_file || stat.is_dir || stat.is_link
       mode := stat.mode // error: fs.Stat has no field "mode" // hint: its fields are size, modified, is_file, is_dir and is_link
-      size: string = stat.size // error: expected string, found int // note: local size is declared here (daemon.afkd:15) // hint: interpolate it: "#{stat.size}"
-      "#{stat} #{big} #{when} #{kind} 日本" // error: cannot interpolate an fs.Stat // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
+      size: str = stat.size // error: expected str, found int // note: local size is declared here (daemon.afkd:15) // hint: interpolate it: "#{stat.size}"
+      "#{stat} #{big} #{when} #{kind} 日本" // error: cannot interpolate an fs.Stat // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
     }
     Err(err) => "#{err.path} — #{err.message}"
   }

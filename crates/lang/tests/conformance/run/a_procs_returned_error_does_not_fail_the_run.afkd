@@ -16,6 +16,6 @@ site :: service(manual) {
   }
 }
 
-make :: proc(p: string) -> fs.Error? {
+make :: proc(p: str) -> fs.Error? {
   fs.make_dir(p)
 }

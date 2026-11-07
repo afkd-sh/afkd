@@ -11,7 +11,7 @@ X :: W{a: 1 + } // error: expected an expression, found `}`
 X2 :: W2{a: 1 + , b: 2} // error: expected an expression, found `,`
 X3 :: W2{a: 1, b 2} // error: expected `:` after the field name, found `2`
 
-Repo :: struct { path: string, branch: string }
+Repo :: struct { path: str, branch: str }
 R :: Repo{
   path: "/srv/日本" + , // error: expected an expression, found `,`
   branch: "main",
@@ -25,7 +25,7 @@ T :: struct { a: int = 1 + , b: int } // error: expected an expression, found `,
 Y3 :: T{a: 1, b: 2}
 
 f :: proc() -> (int, 1 + ) { return 1, 2 } // error: expected a type, found `1`
-g :: proc() -> (1 + , string) { return 1, "a" } // error: expected a type, found `1`
+g :: proc() -> (1 + , str) { return 1, "a" } // error: expected a type, found `1`
 h :: proc() -> int {
   a, b := f()
   _ = b

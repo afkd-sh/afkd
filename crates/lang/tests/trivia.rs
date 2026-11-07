@@ -127,9 +127,9 @@ REPO :: \"/srv/afkd\"
 
 Repo :: struct {
   // where it is checked out
-  path: string,
+  path: str,
   /* its branch */
-  branch: string,
+  branch: str,
 }
 
 jail :: sandbox {
@@ -166,8 +166,8 @@ tidy :: proc(
 leading "import \"shared\"" <- "// second header line" blank=0
 leading "REPO :: \"/srv/afkd\"" <- "// the shared repo" blank=1
 blank=1 "Repo :: struct {"
-leading "path: string" <- "// where it is checked out" blank=0
-leading "branch: string" <- "/* its branch */" blank=0
+leading "path: str" <- "// where it is checked out" blank=0
+leading "branch: str" <- "/* its branch */" blank=0
 blank=1 "jail :: sandbox {"
 leading "network off" <- "// no network for agents" blank=0
 leading "network off" <- "// (they fetch through git)" blank=0
@@ -228,7 +228,7 @@ open :: sandbox {
   // none yet
 }
 Repo :: struct {
-  path: string,
+  path: str,
   // more fields to come
 }
 p :: proc() {
@@ -420,22 +420,22 @@ const DESCRIBED: &str = "\
 /// パス — ünï \t
 Bad_File :: struct {
   /// Where it is, from the repo root.
-  path: string,
+  path: str,
   // Why it is wrong.
-  reason: string,
+  reason: str,
   /// Set apart by a blank line.
 
   lines: map[int],
   /// A doc line, then a plain one.
   // plain
-  owner: string,
+  owner: str,
   // plain, then a doc line
   /// Only this line.
-  team: string,
+  team: str,
   //// Four slashes.
-  four: string,
+  four: str,
   /* /// inside a block comment */
-  block: string,
+  block: str,
   late: bool, /// Trails late.
   next: bool,
 }
@@ -446,7 +446,7 @@ Level :: enum {
   low,
   high,
   /// The gate said no: why, and the exit code.
-  failed(string, int),
+  failed(str, int),
 }
 
 // A plain comment only.
@@ -457,7 +457,7 @@ sweep :: proc() {
   /// A local row.
   Row :: struct {
     /// Its cell.
-    cell: string,
+    cell: str,
   }
   /// A local mark.
   Mark :: enum { on, off }
@@ -480,11 +480,11 @@ fn a_doc_comment_describes_the_struct_enum_or_field_below_it() {
     assert_each_comment_once(DESCRIBED, &holders(&parsed.file), "the source");
     assert_eq!(
         support::tree(DESCRIBED),
-        r#"Bad_File :: struct { path: string /// "Where it is, from the repo root.", reason: string, lines: map[int], owner: string, team: string /// "Only this line.", four: string, block: string, late: bool, next: bool } /// "A file afkd found wrong.\n\n Indented once more.\nパス — ünï"
-Level :: enum { low /// "Worth a look.", high, failed(string, int) /// "The gate said no: why, and the exit code." } /// "How bad a finding is."
+        r#"Bad_File :: struct { path: str /// "Where it is, from the repo root.", reason: str, lines: map[int], owner: str, team: str /// "Only this line.", four: str, block: str, late: bool, next: bool } /// "A file afkd found wrong.\n\n Indented once more.\nパス — ünï"
+Level :: enum { low /// "Worth a look.", high, failed(str, int) /// "The gate said no: why, and the exit code." } /// "How bad a finding is."
 Plain :: struct { a: int }
 sweep :: proc()
-  Row :: struct { cell: string /// "Its cell." } /// "A local row."
+  Row :: struct { cell: str /// "Its cell." } /// "A local row."
   Mark :: enum { on, off } /// "A local mark."
   $ true
 LIMIT :: 3

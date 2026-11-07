@@ -2,7 +2,7 @@
 // spec: 5.7, 6.4
 // The optional types program: a proc that may have no problem to hand back returns
 // `nil` in a multi-value return, the caller narrows it with `!= nil`, and `??` gives a
-// `string?` parameter its fallback. The file is there, so there is no problem.
+// `str?` parameter its fallback. The file is there, so there is no problem.
 import "afkd"; import "service:manual"; import "std:fs"
 
 site :: service(manual) {
@@ -13,16 +13,16 @@ site :: service(manual) {
   }
 }
 
-Problem :: struct { reason: string, hint: string? }
+Problem :: struct { reason: str, hint: str? }
 
-check :: proc(path: string) -> (int, Problem?) {
+check :: proc(path: str) -> (int, Problem?) {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "日本 missing: #{path}", hint: nil }
   }
   return 1, nil
 }
 
-go :: proc(p: string, name: string?) {
+go :: proc(p: str, name: str?) {
   n, problem := check(p)
   if problem != nil {
     fail(problem.reason)

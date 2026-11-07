@@ -1,7 +1,7 @@
 // case: check
 // spec: 15.2, 6.6, 5.2
-// `@test/locker` declares the withable `lock(name: string, ~wait: duration = 30s,
-// ~mode: shared|exclusive = exclusive)` and the action `release(name: string)`: a call
+// `@test/locker` declares the withable `lock(name: str, ~wait: duration = 30s,
+// ~mode: shared|exclusive = exclusive)` and the action `release(name: str)`: a call
 // of each that fits its manifest is valid, a withable's directly after `with`.
 import "afkd"
 import "std:git"

@@ -5,11 +5,11 @@
 // the one error, naming the case.
 Level :: enum { low, medium, high }
 
-lane_of :: proc(name: string) -> result[int, string] {
+lane_of :: proc(name: str) -> result[int, str] {
   Err("no lane named #{name} — 日本")
 }
 
-route :: proc(name: string, level: Level, maybe: Level?) {
+route :: proc(name: str, level: Level, maybe: Level?) {
   match lane_of(name) { // error: match does not cover Err // hint: add an arm for it: Err(e) => …, or _ => … for the rest
     Ok(lane) => $ echo #{lane}
   }
@@ -38,7 +38,7 @@ route :: proc(name: string, level: Level, maybe: Level?) {
     _ => $ echo rest
   }
   match lane_of(name) {
-    .low => $ echo calm // error: .low is not a pattern of a result[int, string] // hint: its patterns are Ok(…), Err(…) and _
+    .low => $ echo calm // error: .low is not a pattern of a result[int, str] // hint: its patterns are Ok(…), Err(…) and _
     _ => $ echo rest
   }
   match level {
@@ -52,7 +52,7 @@ route :: proc(name: string, level: Level, maybe: Level?) {
   match maybe { // error: cannot match a Level?, which may be nil // hint: maybe may be nil
     .low => $ echo calm
   }
-  match name { // error: cannot match a string // hint: match takes a result[T, E] or an enum value
+  match name { // error: cannot match a str // hint: match takes a result[T, E] or an enum value
     _ => $ echo #{name}
   }
 }

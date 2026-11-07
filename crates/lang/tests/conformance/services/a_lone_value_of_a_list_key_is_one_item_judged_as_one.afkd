@@ -23,7 +23,7 @@ docs :: service(fswatch) {
   paths  DOC_PATHS
   events modify
   match  "**/*.md"
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
   }
 }
@@ -31,7 +31,7 @@ docs :: service(fswatch) {
 home :: service(fswatch) {
   paths  "~/src/日本" // error: a path in paths cannot start with ~ // hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
   events "modify" // error: modify is a bare word here // hint: write modify, without quotes
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make
   }
 }
@@ -40,7 +40,7 @@ typo :: service(fswatch) {
   paths  "src"
   events modfy // error: events has no value "modfy" // hint: did you mean "modify"? // note: events takes create, modify or delete
   ignore EVENTS
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make
   }
 }
@@ -48,7 +48,7 @@ typo :: service(fswatch) {
 words :: service(fswatch) {
   paths  "src"
   events EVENTS // error: events takes a bare word // hint: write one of create, modify or delete
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make
   }
 }
@@ -65,7 +65,7 @@ month_end :: service(monthly) {
 
 late :: service(monthly) {
   day 32 // error: day must be 1 to 31 or last, first_mon, first_tue, first_wed, first_thu, first_fri, first_sat, first_sun, first_weekday, second_mon, second_tue, second_wed, …, not 32
-  at  5 // error: expected list[string], found int // note: setting "at" takes a list[string]
+  at  5 // error: expected list[str], found int // note: setting "at" takes a list[str]
   on_run proc(run: afkd.Run) {
     $ make
   }

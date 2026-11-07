@@ -7,8 +7,8 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Ran :: struct {
   result: afkd.Process_Result,
-  replies: list[result[string, claude.Error]],
-  last: result[string, codex.Error]?,
+  replies: list[result[str, claude.Error]],
+  last: result[str, codex.Error]?,
 }
 
 check :: proc(r: afkd.Process_Result) -> bool {
@@ -22,15 +22,15 @@ fetch :: proc() -> (int, fs.Error?) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
 
-ask :: proc(who: codex.Agent, q: string) -> result[string, codex.Error] {
+ask :: proc(who: codex.Agent, q: str) -> result[str, codex.Error] {
   who(q)
 }
 
-draft :: proc(task: string) -> result[string, claude.Error] {
+draft :: proc(task: str) -> result[str, claude.Error] {
   builder(task)
 }
 
-settle :: proc(r: fs.Error? = nil) -> string {
+settle :: proc(r: fs.Error? = nil) -> str {
   if r != nil {
     return r.message
   }

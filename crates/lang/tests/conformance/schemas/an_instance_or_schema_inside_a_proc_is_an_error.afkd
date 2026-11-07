@@ -4,17 +4,17 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[string]) -> string,
+  pick:    proc(xs: list[str]) -> str,
 }
 
 ship :: proc() {
   staging :: Target { // error: an instance is declared at the top level, not inside a proc or slot // hint: move "staging" to the top level of the file
     host "staging.example.com"
   }
-  Local :: schema { host: string } // error: a schema is declared at the top level, not inside a proc or slot // hint: move "Local" to the top level of the file
+  Local :: schema { host: str } // error: a schema is declared at the top level, not inside a proc or slot // hint: move "Local" to the top level of the file
   $ echo shipped
 }

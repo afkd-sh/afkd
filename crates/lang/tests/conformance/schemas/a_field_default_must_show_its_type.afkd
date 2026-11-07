@@ -7,7 +7,7 @@
 Stage :: enum { canary, stable }
 
 Target :: schema {
-  host:   string,
+  host:   str,
   notify := nil, // error: nil has no type of its own // hint: write `notify: T = default`
   hook   := ( nil ), // error: nil has no type of its own // hint: write `hook: T = default`
   tags   := [ ], // error: cannot infer the item type of an empty list // hint: write `tags: T = default`

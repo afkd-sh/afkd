@@ -17,8 +17,8 @@ site :: service(manual) {
     _ = critic("a", "b") // error: model is named-only // hint: pass it by name: model="b"
     _ = critic(prompt="x") // error: prompt is positional // hint: pass it without the name: "x"
     _ = critic(timeout=5m) // error: missing argument prompt of critic
-    _ = critic(3) // error: expected string, found int // note: parameter prompt of critic takes a string // hint: write "3"
+    _ = critic(3) // error: expected str, found int // note: parameter prompt of critic takes a str // hint: write "3"
     chat := claude.session(critic)
-    _ = chat(1, 2) // error: expected string, found int // note: parameter prompt of chat takes a string // hint: write "1" // error: chat takes 1 positional argument // hint: its named-only parameters are timeout, model and effort, and none takes an int
+    _ = chat(1, 2) // error: expected str, found int // note: parameter prompt of chat takes a str // hint: write "1" // error: chat takes 1 positional argument // hint: its named-only parameters are timeout, model and effort, and none takes an int
   }
 }

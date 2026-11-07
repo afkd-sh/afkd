@@ -12,19 +12,19 @@ name = "note"
 
   [[action.param]]
   name = "text"
-  type = "string"
+  type = "str"
   required = true
 
 [config]
 
 [[config.setting]]
 name = "token"
-type = "string"
+type = "str"
 required = true
 
 [[config.setting]]
 name = "boards"
-type = "list[string]"
+type = "list[str]"
 
 [[config.setting]]
 name = "refresh"

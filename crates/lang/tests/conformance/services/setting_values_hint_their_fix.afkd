@@ -5,10 +5,10 @@
 // queue or sandbox name nothing declares each hint their fix.
 import "afkd"; import "service:interval"; import "service:manual"
 
-heavy :: queue { capacity "4"; size 2 } // error: expected int, found string // note: setting "capacity" takes an int // hint: write 4 without quotes // error: unknown setting "size" for queue // hint: its settings are capacity
+heavy :: queue { capacity "4"; size 2 } // error: expected int, found str // note: setting "capacity" takes an int // hint: write 4 without quotes // error: unknown setting "size" for queue // hint: its settings are capacity
 
 PORT :: "8080 — 日本"
-q2 :: queue { capacity PORT } // error: expected int, found string // note: "PORT" is a string, declared here
+q2 :: queue { capacity PORT } // error: expected int, found str // note: "PORT" is a str, declared here
 
 ticker :: service(interval) { // error: missing required setting "every" for service(interval) // hint: add every 5m
   on_run proc(run: afkd.Run) { }

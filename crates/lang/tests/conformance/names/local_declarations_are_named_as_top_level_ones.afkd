@@ -4,25 +4,25 @@
 // definitions included; correctly named ones report nothing.
 import "agent:claude"
 
-review :: proc(diff: string) {
+review :: proc(diff: str) {
   maxTries :: 3 // error: constant "maxTries" is not UPPER_SNAKE // hint: rename it to "MAX_TRIES"
-  repoInfo :: struct { Path: string } // error: struct "repoInfo" is not Ada_Case // hint: rename it to "Repo_Info" // error: field "Path" is not lower_snake // hint: rename it to "path"
+  repoInfo :: struct { Path: str } // error: struct "repoInfo" is not Ada_Case // hint: rename it to "Repo_Info" // error: field "Path" is not lower_snake // hint: rename it to "path"
   Phase :: enum { Draft, live } // error: enum member "Draft" is not lower_snake // hint: rename it to "draft"
   Critic :: claude.agent(model="opus") // error: agent "Critic" is not lower_snake // hint: rename it to "critic"
   JAIL :: sandbox { network off } // error: sandbox "JAIL" is not lower_snake // hint: rename it to "jail"
-  Helper :: proc(Text: string) { // error: proc "Helper" is not lower_snake // hint: rename it to "helper" // error: parameter "Text" is not lower_snake // hint: rename it to "text"
+  Helper :: proc(Text: str) { // error: proc "Helper" is not lower_snake // hint: rename it to "helper" // error: parameter "Text" is not lower_snake // hint: rename it to "text"
     innerLimit :: 2 // error: constant "innerLimit" is not UPPER_SNAKE // hint: rename it to "INNER_LIMIT"
     $ echo #{Text}
   }
 }
 
-fine :: proc(diff: string) {
+fine :: proc(diff: str) {
   MAX_TRIES :: 3
-  Repo_Info :: struct { path: string }
+  Repo_Info :: struct { path: str }
   critic :: claude.agent(model="opus — 日本")
-  helper :: proc(text: string) {
+  helper :: proc(text: str) {
     $ echo #{text}
   }
   helper(diff)
-  critic("review #{diff}, at most #{MAX_TRIES} times") // warning: the result[string, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = critic(…)
+  critic("review #{diff}, at most #{MAX_TRIES} times") // warning: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = critic(…)
 }

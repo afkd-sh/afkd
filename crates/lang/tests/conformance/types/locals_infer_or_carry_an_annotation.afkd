@@ -13,18 +13,18 @@ coder :: claude.agent(
   model="opus",
 )
 
-pick :: proc(name: string, tries := TRIES, target: Target = .staging, hint: string? = nil, ~pause: duration = 5s) -> string {
+pick :: proc(name: str, tries := TRIES, target: Target = .staging, hint: str? = nil, ~pause: duration = 5s) -> str {
   label := "#{name} ×#{tries} 日本"
   ratio: float = 1.5
-  items: list[string] = [ ]
+  items: list[str] = [ ]
   seen: map[int] = { }
-  maybe: string? = nil
+  maybe: str? = nil
   if hint != nil { maybe = hint }
   if len(items) > 0 && ratio > 1.0 || !(len(seen) == 0) {
     label += " ✓"
   }
   if name != "" && target == .production && pause > 1s {
-    reply: result[string, claude.Error] = coder(label)
+    reply: result[str, claude.Error] = coder(label)
     match reply {
       Ok(_) => { }
       Err(e) => fail(e.message)

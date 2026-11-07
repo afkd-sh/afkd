@@ -4,11 +4,11 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[string]) -> string,
+  pick:    proc(xs: list[str]) -> str,
 }
 
 STAGING :: Target{ host: "staging.example.com", retries: 5 } // error: a schema's instance is a settings body, not a literal // hint: declare it at the top level: name :: Target { host "staging.example.com"; retries 5 }

@@ -2,11 +2,11 @@
 // spec: 7.12, 7.2
 // The name an arm binds is a local of that arm, so it reuses no parameter's, local's or
 // package name; two arms may each bind the same name, and `_` binds nothing.
-lane_of :: proc(name: string) -> result[int, string] {
+lane_of :: proc(name: str) -> result[int, str] {
   Err("no lane named #{name} — 日本")
 }
 
-route :: proc(name: string, x: int) -> int {
+route :: proc(name: str, x: int) -> int {
   seen := 0
   match lane_of(name) {
     Ok(x) => x // error: "x" is already declared // hint: a local cannot reuse a name from an enclosing block or the package
@@ -14,7 +14,7 @@ route :: proc(name: string, x: int) -> int {
   }
 }
 
-again :: proc(name: string) -> int {
+again :: proc(name: str) -> int {
   seen := 0
   match lane_of(name) {
     Ok(seen) => seen // error: "seen" is already declared
@@ -22,7 +22,7 @@ again :: proc(name: string) -> int {
   }
 }
 
-twice :: proc(name: string) -> int {
+twice :: proc(name: str) -> int {
   match lane_of(name) {
     Ok(v) => v
     Err(v) => fail(v)

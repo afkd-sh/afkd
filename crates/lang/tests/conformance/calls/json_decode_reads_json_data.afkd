@@ -7,12 +7,12 @@
 import "std:json"
 
 Level :: enum { low, high }
-Row :: struct { name: string, level: Level, seats: int?, tags: map[float] }
-Tree :: struct { name: string, kids: list[Tree] }
+Row :: struct { name: str, level: Level, seats: int?, tags: map[float] }
+Tree :: struct { name: str, kids: list[Tree] }
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   t := args[0]
-  text: result[string, json.Error] = json.decode(t, string)
+  text: result[str, json.Error] = json.decode(t, str)
   n: result[int, json.Error] = json.decode(t, int)
   x: result[float, json.Error] = json.decode(t, float)
   ok: result[bool, json.Error] = json.decode(t, bool)

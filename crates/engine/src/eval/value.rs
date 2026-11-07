@@ -329,7 +329,7 @@ impl Val {
             Self::Int(_) => "an int",
             Self::Float(_) => "a float",
             Self::Bool(_) => "a bool",
-            Self::Str(_) => "a string",
+            Self::Str(_) => "a str",
             Self::Duration(_) => "a duration",
             Self::List(_) => "a list",
             Self::Map(_) => "a map",
@@ -505,6 +505,20 @@ mod tests {
             .iter()
             .map(|item| item.interp_text().expect("data"))
             .collect()
+    }
+
+    #[test]
+    fn a_fault_names_a_text_value_by_its_type_str() {
+        let text = Val::Str("Zoë — 日本 ✓".to_owned());
+        assert_eq!(text.describe(), "a str");
+        assert_eq!(
+            unary(UnaryOp::Neg, &text),
+            Err("operator - does not apply to a str".to_owned())
+        );
+        assert_eq!(
+            binary(BinaryOp::Sub, &Val::Int(3), &text),
+            Err("operator - does not apply to an int and a str".to_owned())
+        );
     }
 
     #[test]

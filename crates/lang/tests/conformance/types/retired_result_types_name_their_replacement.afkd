@@ -3,7 +3,7 @@
 import "afkd"; import "std:fs"
 import "@test/kanban"
 
-keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[string, fs.Error]
+keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[str, fs.Error]
 ran :: proc(p: afkd.Process_Result) { }
 typo :: proc(e: fs.Eror) { } // error: unknown type "fs.Eror" // hint: did you mean "fs.Error"?
 odd :: proc(w: kanban.Widget, e: kanban.Error?) { } // error: plugin kanban has no handle type "Widget" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent

@@ -15,11 +15,11 @@ short :: proc(run: afkd.Run, card: kanban.Card) {
   $ echo "#{run.id} #{card.title}"
 }
 
-notify :: proc(run: afkd.Run, ~via: string = "mail ✉") {
+notify :: proc(run: afkd.Run, ~via: str = "mail ✉") {
   $ echo "#{run.id} via #{via}"
 }
 
-first_len :: proc(hosts: list[string]) -> int {
+first_len :: proc(hosts: list[str]) -> int {
   len(hosts)
 }
 
@@ -45,11 +45,11 @@ cards :: service(kanban) {
 }
 
 Target :: schema {
-  host: string,
-  pick: proc(xs: list[string]) -> string,
+  host: str,
+  pick: proc(xs: list[str]) -> str,
 }
 
 staging :: Target {
   host "staging.example.com"
-  pick first_len // error: pick is proc(xs: list[string]) -> string, found proc(hosts: list[string]) -> int // note: first_len is declared here (daemon.afkd:22) // hint: write pick proc(xs: list[string])
+  pick first_len // error: pick is proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int // note: first_len is declared here (daemon.afkd:22) // hint: write pick proc(xs: list[str])
 }

@@ -9,11 +9,11 @@ notes :: proc(run: core.Run, ran: Process_Result) -> core.Outcome? { // error: c
   nil
 }
 
-again :: proc(run: core.Run, failed: core.Process_Error) -> string { // error: core.Process_Error is now afkd.Process_Error // hint: write afkd.Process_Error, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+again :: proc(run: core.Run, failed: core.Process_Error) -> str { // error: core.Process_Error is now afkd.Process_Error // hint: write afkd.Process_Error, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   "#{run.id}: #{failed.message}"
 }
 
-keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[string, fs.Error]
+keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[str, fs.Error]
 
 ask :: proc(a: core.Agent) { } // error: unknown type "core.Agent" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo
 

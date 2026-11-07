@@ -5,11 +5,11 @@
 
 NOTES :: { plan: "計画 ✓" }
 
-last :: proc(reason: string) -> int {
+last :: proc(reason: str) -> int {
   fail(reason)
 }
 
-pick :: proc(ok: bool) -> (int, string) {
+pick :: proc(ok: bool) -> (int, str) {
   if ok {
     return 1, "日本 ✓"
   } else if !ok {
@@ -19,7 +19,7 @@ pick :: proc(ok: bool) -> (int, string) {
   }
 }
 
-size :: proc(key: string) -> int {
+size :: proc(key: str) -> int {
   path := NOTES[key]
   if path == nil {
     fail("no path for #{key} — 日本")
@@ -31,6 +31,6 @@ wrapped :: proc() -> int {
   (fail("in parentheses"))
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

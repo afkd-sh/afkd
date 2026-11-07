@@ -120,7 +120,7 @@ fn a_local_definition_is_visible_in_its_whole_block_and_nested_blocks() {
     let program = ir_of(
         r#"import "agent:claude"
 
-review :: proc(diff: string) {
+review :: proc(diff: str) {
   early := critic("before the declaration")
   critic :: claude.agent(model="opus")
   if diff != "" {

@@ -13,7 +13,7 @@ ship :: proc(target: Target) {
   $ ./deploy #{target}
 }
 
-label :: proc(text: string) {
+label :: proc(text: str) {
   $ echo #{text}
 }
 
@@ -33,19 +33,19 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
 
   on_claim proc(card: kanban.Card) {
-    ship("staging") // error: expected Target, found string // note: parameter target of ship is declared here (apps/misuse.afkd:12) // hint: write .staging
+    ship("staging") // error: expected Target, found str // note: parameter target of ship is declared here (apps/misuse.afkd:12) // hint: write .staging
     ship(.stagng) // error: Target has no member "stagng" // hint: did you mean .staging?
     m := Http.get
     m = .POST // error: Http has no member "POST" // hint: did you mean .post?
     x := .staging // error: cannot tell which enum .staging belongs to // hint: write x: Target = .staging
     y := .get // error: cannot tell which enum .get belongs to // hint: write it with its enum, as in y: Http = .get or y: Method = .get
     t := Target.production
-    if t == "production" { // error: cannot compare Target with string // hint: write .production
+    if t == "production" { // error: cannot compare Target with str // hint: write .production
       $ echo prod
     }
     late := t < .staging // error: cannot order Target // hint: enum values are not ordered: compare them with == or !=
     mixed := t == Http.post // error: cannot compare Target with Http // hint: compare values of one type
-    label(t) // error: expected string, found Target // note: parameter text of label is declared here (apps/misuse.afkd:16) // note: "t" is a Target, declared here (apps/misuse.afkd:42) // hint: interpolate it: "#{t}"
+    label(t) // error: expected str, found Target // note: parameter text of label is declared here (apps/misuse.afkd:16) // note: "t" is a Target, declared here (apps/misuse.afkd:42) // hint: interpolate it: "#{t}"
     v := Target // error: enum "Target" is a type, not a value // hint: write one of its members: Target.staging
     built := Target{} // error: a Target cannot be built from a literal // hint: an enum value is Name.member, or .member where its type is known
     gone := Target.canary // error: Target has no member "canary" // hint: its members are Target.staging and Target.production

@@ -132,7 +132,7 @@ notes :: claude.agent(
   session=.shared,
 )
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   _ = notes("summarise «#{args[0]}» 日本")
 }
 
@@ -162,11 +162,11 @@ coder :: claude.agent(
   session=.per_claim,
 )
 
-ask :: proc(what: string) {
+ask :: proc(what: str) {
   _ = coder("remember «#{what}» ✓")
 }
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   ask("kiwi")
 }
 
@@ -201,7 +201,7 @@ writer :: scribe.agent(
   session=.per_claim,
 )
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   _ = writer("write «#{args[0]}» in 日本語")
 }
 "#,

@@ -5,7 +5,7 @@
 // with `match` or `??`. What the agent has spent is read off the agent.
 import "afkd"; import "std:io"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-Bad_File :: struct { path: string, reason: string }
+Bad_File :: struct { path: str, reason: str }
 
 adder :: claude.agent[int](model="sonnet")
 finder :: claude.agent[list[Bad_File]](model="sonnet")
@@ -35,7 +35,7 @@ site :: service(manual) {
       }
       Err(e) => fail("finder: #{e.message}")
     }
-    t: result[string, codex.Error] = rev("review the diff — レビュー")
+    t: result[str, codex.Error] = rev("review the diff — レビュー")
     match t {
       Ok(said) => $ echo "#{said}"
       Err(e) => fail("rev: #{e.message}")
@@ -43,7 +43,7 @@ site :: service(manual) {
     chat := claude.session(finder, key="files — ファイル")
     again: list[Bad_File] = chat("and the ones you missed?") ?? []
     pair := codex.session(rev)
-    noted: string = pair("and now?") ?? ""
+    noted: str = pair("and now?") ?? ""
     $ echo "#{add(2, 3)} #{double(4)} #{len(again)} #{noted}"
   }
 }

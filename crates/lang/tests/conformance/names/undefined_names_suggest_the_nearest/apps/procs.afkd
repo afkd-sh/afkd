@@ -1,4 +1,4 @@
-gate :: proc(phase: string) {
+gate :: proc(phase: str) {
   verdict := "pending"
   buidler("go") // error: unknown name "buidler" // hint: did you mean "builder" (apps/agents.afkd:3)?
   // error-next: unknown name "phse" // hint: did you mean "phase" (apps/procs.afkd:1)? // error-next: unknown name "verdcit" // hint: did you mean "verdict" (apps/procs.afkd:2)?

@@ -3,9 +3,9 @@
 // `nil` may be written for a `T?` field, a `list[T]?` or `map[T]?` one included, which
 // is then `nil`; a `list[T]` field never holds it.
 Target :: schema {
-  hosts:   list[string]?,
-  labels:  map[string]?,
-  tags:    list[string]?,
+  hosts:   list[str]?,
+  labels:  map[str]?,
+  tags:    list[str]?,
   retries: list[int],
 }
 

@@ -5,11 +5,11 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[string]) -> string,
+  pick:    proc(xs: list[str]) -> str,
 }
 
 staging :: Target {
@@ -17,14 +17,14 @@ staging :: Target {
   on_done proc(code: int) { // error: too many parameters: on_done takes none // hint: write on_done proc()
     $ echo #{code}
   }
-  pick proc(xs: map[string]) { // error: parameter "xs" of pick is list[string], not map[string] // hint: write pick proc(xs: list[string])
+  pick proc(xs: map[str]) { // error: parameter "xs" of pick is list[str], not map[str] // hint: write pick proc(xs: list[str])
     return "x"
   }
 }
 
 production :: Target {
   host "example.com"
-  pick proc() { // error: pick is missing parameter "xs" // hint: write pick proc(xs: list[string])
+  pick proc() { // error: pick is missing parameter "xs" // hint: write pick proc(xs: list[str])
     return "y"
   }
 }

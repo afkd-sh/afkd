@@ -5,7 +5,7 @@
 
 SITES :: { blog: { dir: "/srv/ブログ 📝" }, "web-ui": { dir: "ui — 日本" } }
 
-Target :: schema { dir: string, url: string }
+Target :: schema { dir: str, url: str }
 
 bracketed :: Target {
   dir SITES["blog"]["dir"]

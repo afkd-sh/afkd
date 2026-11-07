@@ -983,7 +983,7 @@ mod tests {
              source = \"https://github.com/example/afkd-webui\"\nexec = \"webui\"\n\
              \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\nrequired = true\n\
              \n[[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\n\
-             \n[[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n",
+             \n[[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n",
         );
         plant(
             "notes",
@@ -1026,9 +1026,9 @@ mod tests {
              source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
              [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
              [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
-             [[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
+             [[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
              [[config.setting]]\nname = \"limits\"\ntype = \"map[int]\"\n\
-             [[config.setting]]\nname = \"title\"\ntype = \"string\"\n\
+             [[config.setting]]\nname = \"title\"\ntype = \"str\"\n\
              [[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
              values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\
              [[config.setting]]\nname = \"verbose\"\ntype = \"bool\"\n",
@@ -1161,11 +1161,11 @@ mod tests {
         plant(
             "@acme/kanban",
             &format!(
-                "{}\n[config]\n\n[[config.setting]]\nname = \"token\"\ntype = \"string\"\n\
+                "{}\n[config]\n\n[[config.setting]]\nname = \"token\"\ntype = \"str\"\n\
                  required = true\n\n[[config.setting]]\nname = \"refresh\"\n\
                  type = \"duration\"\ndefault = \"30s\"\n\n[[config.setting]]\n\
                  name = \"retries\"\ntype = \"int\"\ndefault = 3\n\n[[config.setting]]\n\
-                 name = \"proxy\"\ntype = \"string\"\n",
+                 name = \"proxy\"\ntype = \"str\"\n",
                 crate::manifest_v2::kanban_fixture("@acme/kanban")
             ),
         );
@@ -1227,11 +1227,11 @@ mod tests {
                 "name = \"linear\"\nversion = \"0.3.1\"\nproto = 2\nshape = \"provider\"\n\
                  source = \"/srv/linear\"\nexec = \"afkd-linear\"\n\
                  \n[[kind]]\nname = \"linear\"\nrole = \"trigger\"\nmain = true\n",
-                &setting("board", "type = \"string\"\nrequired = true"),
-                &setting("api_key", "type = \"string\"\nrequired = true"),
-                &setting("token", "type = \"string\"\nrequired = true"),
+                &setting("board", "type = \"str\"\nrequired = true"),
+                &setting("api_key", "type = \"str\"\nrequired = true"),
+                &setting("token", "type = \"str\"\nrequired = true"),
                 &setting("every", "type = \"duration\""),
-                &setting("without_label", "type = \"list[string]\""),
+                &setting("without_label", "type = \"list[str]\""),
                 "[[kind.slot]]\nname = \"on_run\"\n\
                  param = [ { name = \"run\", type = \"afkd.Run\" } ]\n",
             ]
@@ -1283,11 +1283,11 @@ mod tests {
                 "name = \"@acme/echoer\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
                  source = \"/srv/echoer\"\nexec = \"bin/echoer\"\n\
                  [[kind]]\nname = \"echoer\"\nrole = \"worker\"\nmain = true\n",
-                &setting("model", "type = \"string\""),
+                &setting("model", "type = \"str\""),
                 &setting("budget", "type = \"duration\"\ndefault = \"30s\""),
-                &setting("note", "type = \"string\""),
-                &setting("timeout", "type = \"string\""),
-                &setting("session", "type = \"string\""),
+                &setting("note", "type = \"str\""),
+                &setting("timeout", "type = \"str\""),
+                &setting("session", "type = \"str\""),
                 "[[kind.reply]]\nname = \"score\"\ntype = \"int\"\n",
             ]
             .concat(),

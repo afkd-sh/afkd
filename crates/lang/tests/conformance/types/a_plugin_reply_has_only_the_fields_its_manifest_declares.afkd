@@ -17,18 +17,18 @@ site :: service(manual) {
       `
     ) ?? fail("no notes")
     count: int = r.score
-    tags: list[string] = r.tags
-    verdict: string = r.verdict
+    tags: list[str] = r.tags
+    verdict: str = r.verdict
     $ echo #{count} #{len(tags)} #{verdict} #{r.value}
     _ = r.verdikt // error: scribe.Reply has no field "verdikt" // hint: did you mean "verdict"?
     _ = r.turns // error: scribe.Reply has no field "turns" // hint: its fields are value, score, tags and verdict
     _ = r.cost // error: scribe.Reply has no field "cost" // hint: its fields are value, score, tags and verdict
     _ = r.duration // error: scribe.Reply has no field "duration" // hint: its fields are value, score, tags and verdict
     _ = r.error // error: scribe.Reply has no field "error" // hint: its fields are value, score, tags and verdict
-    bad := r.score + "x" // error: cannot apply + to int and string // hint: write "#{r.score}x"
-    wrong: string = r.tags // error: expected string, found list[string]
+    bad := r.score + "x" // error: cannot apply + to int and str // hint: write "#{r.score}x"
+    wrong: str = r.tags // error: expected str, found list[str]
     $ echo #{bad} #{wrong}
     d := thinker("think it over ✓") ?? ""
-    _ = d.score // error: string has no field "score" // hint: a field is read off a struct, a handle, a map or an afkd value
+    _ = d.score // error: str has no field "score" // hint: a field is read off a struct, a handle, a map or an afkd value
   }
 }

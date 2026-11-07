@@ -6,7 +6,7 @@
 // gives nothing.
 import "std:io"
 
-label :: proc(name: string, urgent: bool) -> string {
+label :: proc(name: str, urgent: bool) -> str {
   tag := if urgent { "!" } // error: an if used as a value needs an else // hint: add an else that gives a value: if urgent { … } else { … }
   word := if name == "" { "nobody" } else { if urgent { "至急 #{name}" } } // error: an if used as a value needs an else // hint: add an else that gives a value: if urgent { … } else { … }
   note := if name == "" {

@@ -253,7 +253,7 @@ deploy :: service(manual) {
 rebuild :: service(fswatch) {
   paths [ "src/", "docs/日本語/" ]
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make #{changes[0]}
   }
 }
@@ -297,7 +297,7 @@ fn one_service(import: &str, kind: &str, name: &str) -> String {
         _ => "",
     };
     let params = match kind {
-        "fswatch" => ", changes: list[string]".to_owned(),
+        "fswatch" => ", changes: list[str]".to_owned(),
         "webhook" => format!(", request: {name}.Request"),
         _ => String::new(),
     };
@@ -518,7 +518,7 @@ later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
   return a < b
 }}
 
-why :: proc(err: {ns}.Error?) -> string {{
+why :: proc(err: {ns}.Error?) -> str {{
   if err == nil {{ return "" }}
   return err.message
 }}
@@ -1119,12 +1119,12 @@ tidy :: service(manual) {{
 
 #[test]
 fn a_list_function_given_no_string_takes_no_str_hint() {
-    // A bare `contains` given a string hints `str.contains()`, the case
+    // A bare `contains` given a str hints `str.contains()`, the case
     // `calls/a_bare_contains_on_a_string_hints_str_contains`. A list of the wrong item type,
     // and `reverse`, which `str` has no twin of, keep their errors without it.
     let src = r#"import "std:str"
 
-go :: proc(xs: list[string]) {
+go :: proc(xs: list[str]) {
   a := contains([ 1, 2 ], "日本")
   b := contains(xs, "✓")
   c := reverse("rapport — 日本")
@@ -1133,11 +1133,11 @@ go :: proc(xs: list[string]) {
 "#;
     assert_text(
         &diagnostics_of(src),
-        r#"daemon.afkd:4:8: error: cannot compare string with int
+        r#"daemon.afkd:4:8: error: cannot compare str with int
   a := contains([ 1, 2 ], "日本")
        ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: the second argument of contains is one item of the list
-daemon.afkd:6:16: error: expected a list, found string
+daemon.afkd:6:16: error: expected a list, found str
   c := reverse("rapport — 日本")
                ^^^^^^^^^^^^^^^^
 "#,

@@ -5,11 +5,11 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[string]) -> string,
+  pick:    proc(xs: list[str]) -> str,
 }
 
 staging :: Target {
@@ -18,7 +18,7 @@ staging :: Target {
     // error-next: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
     $ echo #{self.name}
   }
-  pick proc(xs: list[string]) {
+  pick proc(xs: list[str]) {
     return xs[0]
   }
 }

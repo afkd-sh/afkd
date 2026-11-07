@@ -4,6 +4,6 @@
 // left either, so `afkd.Agent` and `afkd.Reply` are each afkd's unknown type.
 import "afkd"
 
-ask :: proc(a: afkd.Agent, q: string) -> afkd.Reply { // error: unknown type "afkd.Agent" // hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error // error: unknown type "afkd.Reply" // hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
+ask :: proc(a: afkd.Agent, q: str) -> afkd.Reply { // error: unknown type "afkd.Agent" // hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error // error: unknown type "afkd.Reply" // hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
   a(q)
 }

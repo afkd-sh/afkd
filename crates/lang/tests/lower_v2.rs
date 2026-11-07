@@ -500,7 +500,7 @@ fn local_definitions_lower_under_their_hidden_identities() {
         "apps/review.afkd",
         r#"import "afkd"; import "service:interval"; import "agent:claude"
 
-review :: proc(run: afkd.Run, diff: string) -> bool {
+review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: claude.agent(
     model="opus",
     effort=.high,
@@ -509,7 +509,7 @@ review :: proc(run: afkd.Run, diff: string) -> bool {
     network off
     read_only "/srv/日本"
   }
-  helper :: proc(text: string) {
+  helper :: proc(text: str) {
     with sandbox(jail) {
       $ echo #{text}
     }
@@ -1084,14 +1084,14 @@ fn a_scripts_main_lowers_as_a_run_slot() {
     assert_eq!(main.body.stmts.len(), 1);
     assert_eq!(no_args.workflows[0].name, "main");
 
-    let with_args = v2("main :: proc(words: list[string]) {\n}\n", &[]);
+    let with_args = v2("main :: proc(words: list[str]) {\n}\n", &[]);
     let main = code(with_args.main.as_ref());
     assert_eq!(main.slot_params, [Some("words".into())]);
     assert!(!main.passed_run);
 
     // A daemon config has no `main` slot, even beside a proc of another name.
     let config = v2(
-        "import \"afkd\"; import \"service:manual\"\n\nhelper :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper([\"a\"])\n  }\n}\n",
+        "import \"afkd\"; import \"service:manual\"\n\nhelper :: proc(args: list[str]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper([\"a\"])\n  }\n}\n",
         &[],
     );
     assert_eq!(config.main, None);

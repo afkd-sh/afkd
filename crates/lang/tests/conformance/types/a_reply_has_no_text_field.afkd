@@ -6,7 +6,7 @@
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 import "@test/scribe"
 
-Bad_File :: struct { path: string, reason: string }
+Bad_File :: struct { path: str, reason: str }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 reviewer :: codex.agent(model="gpt-5.1-codex")
@@ -23,7 +23,7 @@ site :: service(manual) {
     w := writer("draft it") ?? fail("no draft")
     // error-next: result[list[Bad_File], claude.Error] has no field "text" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }
     $ echo "#{r.text}"
-    // error-next: result[string, codex.Error] has no field "text" // hint: read the error with match: match s { Ok(v) => …; Err(e) => … }
+    // error-next: result[str, codex.Error] has no field "text" // hint: read the error with match: match s { Ok(v) => …; Err(e) => … }
     $ echo "#{s.text}"
     // error-next: scribe.Reply has no field "text" // hint: its fields are value, score, tags and verdict
     $ echo "#{w.text}"

@@ -7,22 +7,22 @@ import "afkd"; import "std:env"
 
 Stage :: enum { canary, stable }
 
-Repo :: struct { path: string, branch: string }
+Repo :: struct { path: str, branch: str }
 
 Hook :: schema {
-  command: string,
+  command: str,
 }
 
 Target :: schema {
-  host:    string,
+  host:    str,
   stage:   Stage = .canary,
-  regions: list[string] = [ "eu" ],
+  regions: list[str] = [ "eu" ],
   stages:  list[Stage],
   backup:  Hook?,
-  notify:  string?,
+  notify:  str?,
   repo:    Repo,
-  labels:  map[string] = { team: "ops" },
-  home:    string = env.get("HOME") ?? "/home/afkd",
+  labels:  map[str] = { team: "ops" },
+  home:    str = env.get("HOME") ?? "/home/afkd",
 }
 
 MAIN_BRANCH :: "日本/main"

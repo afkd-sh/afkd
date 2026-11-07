@@ -3,7 +3,7 @@
 // A member pattern writes one place for each value its member carries, and a member that
 // carries none is matched without parentheses. Coverage, `_` last and one arm per member
 // hold as for any enum, and two places of one pattern never bind one name.
-Build :: enum { queued, running(int), failed(string, int) }
+Build :: enum { queued, running(int), failed(str, int) }
 
 route :: proc(b: Build) {
   match b {

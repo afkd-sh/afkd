@@ -878,11 +878,11 @@ impl Evaluator<'_, '_> {
                     .into_iter()
                     .map(|item| match item {
                         Val::Str(item) => Ok(item),
-                        other => Err(frame.fault(expected("cmd", "a list of strings", &other))),
+                        other => Err(frame.fault(expected("cmd", "a list[str]", &other))),
                     })
                     .collect::<Result<_, _>>()?,
             ),
-            _ => return Err(frame.fault("sh takes its command as a string or a list of strings")),
+            _ => return Err(frame.fault("sh takes its command as a str or a list[str]")),
         };
         let timeout = match timeout {
             None => None,
@@ -1077,7 +1077,7 @@ impl Evaluator<'_, '_> {
     fn text(&self, frame: &mut Frame, expr: &ir::Expr, ctx: &RunContext) -> Result<String, Fault> {
         match self.eval(frame, expr, ctx)? {
             Val::Str(text) => Ok(text),
-            other => Err(frame.fault(format!("expected a string, not {}", other.describe()))),
+            other => Err(frame.fault(format!("expected a str, not {}", other.describe()))),
         }
     }
 }

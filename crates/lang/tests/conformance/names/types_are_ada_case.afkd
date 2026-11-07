@@ -1,11 +1,11 @@
 // case: fail
 // spec: 2.4
 // A misnamed struct still names its type, so its uses report nothing more.
-myRepo      :: struct { path: string } // error: struct "myRepo" is not Ada_Case // hint: rename it to "My_Repo"
-repo_info   :: struct { path: string, branch: string } // error: struct "repo_info" is not Ada_Case // hint: rename it to "Repo_Info"
-HTTPRequest :: struct { url: string } // error: struct "HTTPRequest" is not Ada_Case // hint: rename it to "Http_Request"
+myRepo      :: struct { path: str } // error: struct "myRepo" is not Ada_Case // hint: rename it to "My_Repo"
+repo_info   :: struct { path: str, branch: str } // error: struct "repo_info" is not Ada_Case // hint: rename it to "Repo_Info"
+HTTPRequest :: struct { url: str } // error: struct "HTTPRequest" is not Ada_Case // hint: rename it to "Http_Request"
 
-Repo          :: struct { path: string }
+Repo          :: struct { path: str }
 My_Struct     :: struct { repo: myRepo, info: repo_info, site: Repo }
 Http2_Request :: struct { request: HTTPRequest }
 

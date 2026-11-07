@@ -25,7 +25,7 @@ mod common;
 
 /// `@test/kanban`'s proto 2 manifest: the handle type `Card`, a claiming main trigger kind
 /// `card` whose `on_run` is passed one, one action, `note`, taking a string, a positional
-/// string `by` defaulted to [`BY_DEFAULT`], and a named-only `list[string]` defaulted to
+/// string `by` defaulted to [`BY_DEFAULT`], and a named-only `list[str]` defaulted to
 /// empty, and a `[config]` for its own settings file: a required `token`, a list of
 /// `boards`, and a `refresh` and `retries` that default.
 const MANIFEST: &str = r#"name = "@test/kanban"
@@ -37,7 +37,7 @@ exec = "afkd-kanban"
 
 [[handle]]
 name = "Card"
-field = [ { name = "title", type = "string" } ]
+field = [ { name = "title", type = "str" } ]
 
 [[kind]]
 name = "card"
@@ -47,7 +47,7 @@ claims = true
 
   [[kind.setting]]
   name = "board"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.slot]]
@@ -59,17 +59,17 @@ name = "note"
 
   [[action.param]]
   name = "text"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
   name = "by"
-  type = "string"
+  type = "str"
   default = "afkd-bot — 自分 ✓"
 
   [[action.param]]
   name = "labels"
-  type = "list[string]"
+  type = "list[str]"
   named_only = true
   default = []
 
@@ -77,12 +77,12 @@ name = "note"
 
 [[config.setting]]
 name = "token"
-type = "string"
+type = "str"
 required = true
 
 [[config.setting]]
 name = "boards"
-type = "list[string]"
+type = "list[str]"
 
 [[config.setting]]
 name = "refresh"

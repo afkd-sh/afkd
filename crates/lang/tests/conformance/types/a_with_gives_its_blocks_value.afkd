@@ -4,12 +4,12 @@
 // above it have run inside the scope: a local's value, an argument, and a typed local's.
 import "std:fs"; import "std:git"; import "std:io"
 
-version :: proc() -> string {
+version :: proc() -> str {
   v := with git.worktree("origin/master") { fs.read_file("VERSION") ?? "0.0.0" }
   v
 }
 
-notes :: proc(path: string) -> int {
+notes :: proc(path: str) -> int {
   io.println(with fs.temp_dir() {
     _ = fs.write_file("notes.md", "# 日本 ✓\n")
     fs.read_file("notes.md") ?? ""

@@ -30,7 +30,7 @@ mod tests {
     pub(super) const KANBAN: &str = r#"
 [[handle]]
 name = "Card"
-field = [ { name = "title", type = "string" }, { name = "url", type = "string" } ]
+field = [ { name = "title", type = "str" }, { name = "url", type = "str" } ]
 
 [[handle]]
 name = "Pull_Request"
@@ -47,7 +47,7 @@ claims = true
 
   [[kind.setting]]
   name = "board"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
@@ -69,7 +69,7 @@ claims = true
 
   [[kind.setting]]
   name = "review_list"
-  type = "string"
+  type = "str"
   default = "Revue — 監視 ✓"
 
   [[kind.setting]]
@@ -126,7 +126,7 @@ claims = true
 
   [[kind.setting]]
   name = "repo"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.slot]]
@@ -157,7 +157,7 @@ role = "worker"
 
   [[kind.reply]]
   name = "labels"
-  type = "list[string]"
+  type = "list[str]"
 
 [[action]]
 name = "move_to"
@@ -169,7 +169,7 @@ name = "move_to"
 
   [[action.param]]
   name = "list"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
@@ -181,7 +181,7 @@ name = "move_to"
 
   [[action.param]]
   name = "note"
-  type = "string"
+  type = "str"
   named_only = true
 
 [[withable]]
@@ -492,13 +492,13 @@ name = "lock"
     fn a_companion_or_provider_config_is_typed() {
         let companion = "[config]\n\
             [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
-            [[config.setting]]\nname = \"token\"\ntype = \"string\"\nrequired = true\n\
-            [[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
+            [[config.setting]]\nname = \"token\"\ntype = \"str\"\nrequired = true\n\
+            [[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
             [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
-            [[config.setting]]\nname = \"env\"\ntype = \"map[string]\"\n";
+            [[config.setting]]\nname = \"env\"\ntype = \"map[str]\"\n";
         let provider = "\n[config]\n\
-            [[config.setting]]\nname = \"token\"\ntype = \"string\"\nrequired = true\n\
-            [[config.setting]]\nname = \"boards\"\ntype = \"list[string]\"\n\
+            [[config.setting]]\nname = \"token\"\ntype = \"str\"\nrequired = true\n\
+            [[config.setting]]\nname = \"boards\"\ntype = \"list[str]\"\n\
             [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n";
         for (text, install, shape, names, listing) in [
             (
@@ -595,7 +595,7 @@ name = "lock"
         let main_worker = kind("echoer", "worker", "main = true\n");
         let deep = kind("deep_think", "worker", "");
         let handles =
-            handle("Card", &[("title", "string")]) + &handle("Pull_Request", &[("number", "int")]);
+            handle("Card", &[("title", "str")]) + &handle("Pull_Request", &[("number", "int")]);
         let claiming = |body: &str| {
             handles.clone()
                 + &kind(
@@ -607,13 +607,13 @@ name = "lock"
                     ),
                 )
         };
-        let card = handle("Card", &[("title", "string")]);
+        let card = handle("Card", &[("title", "str")]);
         let first = param("card", "type = \"Card\"\nrequired = true");
         let mut rows: Vec<(String, &str, PluginShape, Result<(), String>)> = vec![
             // What a shape may declare.
             (kind("card", "trigger", ""), kanban, Companion, only_provider.clone()),
             (
-                handle("Card", &[("title", "string")]),
+                handle("Card", &[("title", "str")]),
                 "@examples/web_ui",
                 Companion,
                 only_provider,
@@ -628,22 +628,22 @@ name = "lock"
             // A plugin exposes no values, so a `[[value]]` is refused whatever it holds and
             // whatever the shape, a conf pack included.
             (
-                action("move_to", "") + &value("name = \"me\"\ntype = \"string\""),
+                action("move_to", "") + &value("name = \"me\"\ntype = \"str\""),
                 kanban,
                 Provider,
                 values("`me`"),
             ),
             (
-                value("name = \"me\"\ntype = \"string\"") + &value("name = \"自分 ✓\""),
+                value("name = \"me\"\ntype = \"str\"") + &value("name = \"自分 ✓\""),
                 kanban,
                 Provider,
                 values("`me`, `自分 ✓`"),
             ),
-            (value("name = \"me\"\ntype = \"string\""), kanban, ConfPack, values("`me`")),
+            (value("name = \"me\"\ntype = \"str\""), kanban, ConfPack, values("`me`")),
             (value("name = \"me\""), kanban, Companion, values("`me`")),
             // A nameless one is still malformed, so none is refused unnamed.
             (
-                value("type = \"string\""),
+                value("type = \"str\""),
                 kanban,
                 Provider,
                 no("TOML parse error at line 7, column 1 7 | [[value]] missing field `name`"),
@@ -688,14 +688,14 @@ name = "lock"
                     name a plugin's setting"),
             ),
             (
-                kind("fast", "worker", "[[kind.reply]]\nname = \"in\"\ntype = \"string\"\n"),
+                kind("fast", "worker", "[[kind.reply]]\nname = \"in\"\ntype = \"str\"\n"),
                 kanban,
                 Provider,
                 no("declares reply field `in` on kind `fast`, which is a keyword; a keyword \
                     cannot name a plugin's reply field"),
             ),
             (
-                action("move_to", &param("else", "type = \"string\"\nnamed_only = true")),
+                action("move_to", &param("else", "type = \"str\"\nnamed_only = true")),
                 kanban,
                 Provider,
                 no("declares parameter `else` on action `move_to`, which is a keyword; a \
@@ -703,7 +703,7 @@ name = "lock"
             ),
             // A name is an identifier, and not the discard.
             (
-                kind("card", "trigger", &setting("_", "type = \"string\"")),
+                kind("card", "trigger", &setting("_", "type = \"str\"")),
                 kanban,
                 Provider,
                 no("declares setting `_` on kind `card`, the discard name; it cannot name a \
@@ -730,7 +730,7 @@ name = "lock"
                     "fast",
                     "worker",
                     &["sandbox", "env", "queue"]
-                        .map(|name| setting(name, "type = \"string\""))
+                        .map(|name| setting(name, "type = \"str\""))
                         .concat(),
                 ),
                 kanban,
@@ -738,7 +738,7 @@ name = "lock"
                 ok.clone(),
             ),
             (
-                "[config]\n[[config.setting]]\nname = \"env\"\ntype = \"string\"\n".into(),
+                "[config]\n[[config.setting]]\nname = \"env\"\ntype = \"str\"\n".into(),
                 "@acme/web",
                 Companion,
                 ok.clone(),
@@ -746,7 +746,7 @@ name = "lock"
             // A trigger kind may not, for §12.1's reason: every service has the key already,
             // however it is passed.
             (
-                trigger("card", &setting("work_dir", "type = \"string\"")),
+                trigger("card", &setting("work_dir", "type = \"str\"")),
                 kanban,
                 Provider,
                 no("declares `work_dir` on kind `card`, a key every service has (lang-v2 \
@@ -792,7 +792,7 @@ name = "lock"
                 shared("Card", "a handle type", "an action"),
             ),
             (
-                handle("Card", &[]) + &handle("Card", &[("title", "string")]),
+                handle("Card", &[]) + &handle("Card", &[("title", "str")]),
                 kanban,
                 Provider,
                 no("declares handle type `Card` twice"),
@@ -830,7 +830,7 @@ name = "lock"
                 no("declares a reply field on trigger kind `card`; only a worker kind replies"),
             ),
             (
-                kind("fast", "worker", "[[kind.reply]]\nname = \"value\"\ntype = \"string\"\n"),
+                kind("fast", "worker", "[[kind.reply]]\nname = \"value\"\ntype = \"str\"\n"),
                 kanban,
                 Provider,
                 no("declares reply field `value` on kind `fast`, which every reply has: the \
@@ -846,7 +846,7 @@ name = "lock"
             ),
             // No reply has `error`: a failure is the call's Err.
             (
-                kind("fast", "worker", "[[kind.reply]]\nname = \"error\"\ntype = \"string\"\n"),
+                kind("fast", "worker", "[[kind.reply]]\nname = \"error\"\ntype = \"str\"\n"),
                 kanban,
                 Provider,
                 no("declares reply field `error` on kind `fast`, which no reply has: a failed \
@@ -854,11 +854,23 @@ name = "lock"
             ),
             // No reply has `text`: the plugin's answer is the reply's value, read one way.
             (
-                kind("fast", "worker", "[[kind.reply]]\nname = \"text\"\ntype = \"string\"\n"),
+                kind("fast", "worker", "[[kind.reply]]\nname = \"text\"\ntype = \"str\"\n"),
                 kanban,
                 Provider,
                 no("declares reply field `text` on kind `fast`, which no reply has: a reply's \
                     answer is its value"),
+            ),
+            // The text type is `str`: a reply field typed `string` is refused with the rename.
+            (
+                kind(
+                    "fast",
+                    "worker",
+                    "[[kind.reply]]\nname = \"summary\"\ntype = \"list[string]\"\n",
+                ),
+                kanban,
+                Provider,
+                no("declares reply field `summary` on kind `fast` with type `list[string]`; \
+                    `string` is `str` now: write `list[str]`"),
             ),
             // No reply has `ok`: a failure is the call's Err.
             (
@@ -896,7 +908,7 @@ name = "lock"
                     itself"),
             ),
             (
-                trigger("card", &setting("on_claim", "type = \"string\"")),
+                trigger("card", &setting("on_claim", "type = \"str\"")),
                 kanban,
                 Provider,
                 no("declares setting `on_claim` on kind `card`, which starts `on_`; a name \
@@ -905,7 +917,7 @@ name = "lock"
             (
                 trigger(
                     "card",
-                    &(setting("board", "type = \"string\"")
+                    &(setting("board", "type = \"str\"")
                         + &slot("on_done", "post", &run_post)
                         + &slot("on_done", "post", &run_post)),
                 ),
@@ -922,7 +934,7 @@ name = "lock"
             (
                 trigger(
                     "card",
-                    &(setting("board", "type = \"string\"") + &setting("board", "type = \"int\"")),
+                    &(setting("board", "type = \"str\"") + &setting("board", "type = \"int\"")),
                 ),
                 kanban,
                 Provider,
@@ -932,7 +944,7 @@ name = "lock"
             // type — but a worker kind that is not main gives no bare `Reply`, and a plugin
             // with no worker kind gives none at all.
             (
-                handle("Reply", &[("body", "string")]) + &main_worker,
+                handle("Reply", &[("body", "str")]) + &main_worker,
                 kanban,
                 Provider,
                 afkd_reserves("Reply", "echoer", "reply"),
@@ -1051,7 +1063,7 @@ name = "lock"
                 kanban,
                 Provider,
                 no("declares parameter `card` on action `move_to` with type `kanban.Card`; a \
-                    type is int, float, bool, string, duration, enum, list[T], map[T] or a \
+                    type is int, float, bool, str, duration, enum, list[T], map[T] or a \
                     handle type it declares (Card, Pull_Request)"),
             ),
             (
@@ -1061,7 +1073,7 @@ name = "lock"
                 kanban,
                 Provider,
                 no("declares parameter `card` on withable `lock` with type `Issue`; a type is \
-                    int, float, bool, string, duration, enum, list[T], map[T] or a handle type \
+                    int, float, bool, str, duration, enum, list[T], map[T] or a handle type \
                     it declares (Card, Pull_Request)"),
             ),
             // With no handle type declared, the slot names none and a param's types are the
@@ -1079,11 +1091,18 @@ name = "lock"
                     and it declares none"),
             ),
             (
+                action("move_to", &param("list", "type = \"string\"\nrequired = true")),
+                kanban,
+                Provider,
+                no("declares parameter `list` on action `move_to` with type `string`; `string` \
+                    is `str` now: write `str`"),
+            ),
+            (
                 action("move_to", &param("card", "type = \"Card\"\nrequired = true")),
                 kanban,
                 Provider,
                 no("declares parameter `card` on action `move_to` with type `Card`; a type is \
-                    int, float, bool, string, duration, enum, list[T] or map[T]"),
+                    int, float, bool, str, duration, enum, list[T] or map[T]"),
             ),
             // A handle parameter is the required first positional, a withable's as an
             // action's.
@@ -1091,7 +1110,7 @@ name = "lock"
                 card.clone()
                     + &action(
                         "move_to",
-                        &(param("list", "type = \"string\"\nrequired = true") + &first),
+                        &(param("list", "type = \"str\"\nrequired = true") + &first),
                     ),
                 kanban,
                 Provider,
@@ -1140,10 +1159,7 @@ name = "lock"
         // A parameter may use no reserved word at all — not even one that is no keyword.
         for word in ["len", "sandbox"] {
             rows.push((
-                action(
-                    "move_to",
-                    &param(word, "type = \"string\"\nrequired = true"),
-                ),
+                action("move_to", &param(word, "type = \"str\"\nrequired = true")),
                 kanban,
                 Provider,
                 no(&format!(
@@ -1161,7 +1177,7 @@ name = "lock"
             "fast",
             "worker",
             &["sandbox", "env", "queue"]
-                .map(|name| setting(name, "type = \"string\""))
+                .map(|name| setting(name, "type = \"str\""))
                 .concat(),
         );
         let read = read(&format!("{HEADER}{worker}"), kanban, Provider).expect("reads");
@@ -1233,11 +1249,7 @@ name = "lock"
                 "{HEADER}{}",
                 handle(
                     "Card",
-                    &[
-                        ("title", "string"),
-                        ("labels", "list[string]"),
-                        ("votes", "int")
-                    ]
+                    &[("title", "str"), ("labels", "list[str]"), ("votes", "int")]
                 )
             ),
             "@acme/kanban",
@@ -1270,23 +1282,28 @@ name = "lock"
                  declares only the fields beyond id and key",
             ),
             (
-                handle("Card", &[("key", "string")]),
+                handle("Card", &[("key", "str")]),
                 "declares field `key` on handle `Card`, which every handle has; a handle type \
                  declares only the fields beyond id and key",
             ),
             (
-                handle("Card", &[("title", "string"), ("title", "int")]),
+                handle("Card", &[("title", "str"), ("title", "int")]),
                 "declares field `title` on handle `Card` twice",
             ),
             (
-                handle("Card", &[("in", "string")]),
+                handle("Card", &[("in", "str")]),
                 "declares field `in` on handle `Card`, which is a keyword; a keyword cannot \
                  name a plugin's field",
             ),
             (
+                handle("Card", &[("title", "string")]),
+                "declares field `title` on handle `Card` with type `string`; `string` is `str` \
+                 now: write `str`",
+            ),
+            (
                 handle("Card", &[("list", "enum")]),
                 "declares field `list` on handle `Card` with type `enum`; a type is int, float, \
-                 bool, string, duration, list[T] or map[T]",
+                 bool, str, duration, list[T] or map[T]",
             ),
             (
                 handle("for", &[]),
@@ -1321,7 +1338,7 @@ name = "lock"
                 "declares handle type `_1`, which is not Ada_Case; start it with a letter",
             ),
             (
-                handle("Error", &[("board", "string")]),
+                handle("Error", &[("board", "str")]),
                 "declares handle type `Error`, which afkd provides for every plugin as its \
                  actions' error type; name the handle type otherwise",
             ),
@@ -1334,7 +1351,7 @@ name = "lock"
     #[test]
     fn slots_are_passed_the_run_once_it_exists_the_item_and_after_the_run_the_outcome() {
         let handles =
-            handle("Card", &[("title", "string")]) + &handle("Pull_Request", &[("number", "int")]);
+            handle("Card", &[("title", "str")]) + &handle("Pull_Request", &[("number", "int")]);
         let run = ("run", "afkd.Run");
         let card = ("card", "Card");
         let outcome = ("outcome", "afkd.Outcome");
@@ -1489,7 +1506,7 @@ name = "lock"
             (
                 "type = \"text\"",
                 "declares setting `pick_from` on kind `card` with type `text`; a type is int, \
-                 float, bool, string, duration, enum, list[T] or map[T]",
+                 float, bool, str, duration, enum, list[T] or map[T]",
             ),
             (
                 "type = \"map[enum]\"\nvalues = [\"a\"]",
@@ -1499,7 +1516,7 @@ name = "lock"
             (
                 "type = \"list[list[int]]\"",
                 "declares setting `pick_from` on kind `card` with type `list[list[int]]`; a \
-                 type is int, float, bool, string, duration, enum, list[T] or map[T]",
+                 type is int, float, bool, str, duration, enum, list[T] or map[T]",
             ),
             (
                 "type = \"enum\"",
@@ -1521,17 +1538,37 @@ name = "lock"
                 "declares setting `pick_from` on kind `card` with enum word `top` listed twice",
             ),
             (
-                "type = \"string\"\nvalues = [\"top\"]",
+                "type = \"str\"\nvalues = [\"top\"]",
                 "declares setting `pick_from` on kind `card` with `values`, but its type \
-                 `string` is not an enum",
+                 `str` is not an enum",
             ),
             (
-                "type = \"string\"\njitter = true",
+                "type = \"string\"",
+                "declares setting `pick_from` on kind `card` with type `string`; `string` is \
+                 `str` now: write `str`",
+            ),
+            (
+                "type = \"list[string]\"\ndefault = [\"Backlog — 未着手\"]",
+                "declares setting `pick_from` on kind `card` with type `list[string]`; \
+                 `string` is `str` now: write `list[str]`",
+            ),
+            (
+                "type = \"map[string]\"",
+                "declares setting `pick_from` on kind `card` with type `map[string]`; \
+                 `string` is `str` now: write `map[str]`",
+            ),
+            (
+                "type = \"string\"\nvalues = [\"top\"]",
+                "declares setting `pick_from` on kind `card` with type `string`; `string` is \
+                 `str` now: write `str`",
+            ),
+            (
+                "type = \"str\"\njitter = true",
                 "declares setting `pick_from` on kind `card` with `jitter`, but its type is \
                  not `duration`",
             ),
             (
-                "type = \"string\"\nrequired = true\ndefault = \"Backlog\"",
+                "type = \"str\"\nrequired = true\ndefault = \"Backlog\"",
                 "declares setting `pick_from` on kind `card` with both `required` and a \
                  `default`; a required key has no default",
             ),
@@ -1561,7 +1598,7 @@ name = "lock"
                  type `list[int]`",
             ),
             (
-                "type = \"string\"\nnamed_only = true",
+                "type = \"str\"\nnamed_only = true",
                 "declares setting `pick_from` on kind `card` with `named_only`; only a \
                  parameter is named-only",
             ),
@@ -1575,19 +1612,19 @@ name = "lock"
     fn parameters_follow_the_proc_order() {
         let cases = [
             (
-                param("at", "type = \"string\"\nnamed_only = true")
-                    + &param("list", "type = \"string\"\nrequired = true"),
+                param("at", "type = \"str\"\nnamed_only = true")
+                    + &param("list", "type = \"str\"\nrequired = true"),
                 "declares positional parameter `list` on action `move_to` after named-only \
                  parameter `at`; named-only parameters come last",
             ),
             (
-                param("at", "type = \"string\"\ndefault = \"top\"")
-                    + &param("list", "type = \"string\"\nrequired = true"),
+                param("at", "type = \"str\"\ndefault = \"top\"")
+                    + &param("list", "type = \"str\"\nrequired = true"),
                 "declares required parameter `list` on action `move_to` after defaulted \
                  parameter `at`; required positionals come first",
             ),
             (
-                param("list", "type = \"string\""),
+                param("list", "type = \"str\""),
                 "declares positional parameter `list` on action `move_to` with neither \
                  `required` nor a `default`; only a named-only parameter may be optional",
             ),
@@ -1600,7 +1637,7 @@ name = "lock"
                  takes a jitter range",
             ),
             (
-                param("list", "type = \"string\"\nrequired = true")
+                param("list", "type = \"str\"\nrequired = true")
                     + &param("list", "type = \"int\"\nrequired = true"),
                 "declares parameter `list` on action `move_to` twice",
             ),

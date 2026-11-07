@@ -13,7 +13,7 @@ site :: service(manual) {
   }
 }
 
-pair :: proc() -> (string, int) {
+pair :: proc() -> (str, int) {
   $ echo in pair
   return "日本", 1
 }

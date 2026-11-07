@@ -262,9 +262,9 @@ Repo :: struct {}
         ^^^^^^^^^
   hint: write its fields: `Name :: struct { field: type, … }`
 == parser/struct_field_default ==
-daemon.afkd:1:30: error: struct fields have no defaults
-Repo :: struct { url: string = "x" }
-                             ^^^^^
+daemon.afkd:1:27: error: struct fields have no defaults
+Repo :: struct { url: str = "x" }
+                          ^^^^^
   hint: every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER
 == parser/schema_without_fields ==
 daemon.afkd:1:11: error: a schema declares at least one field
@@ -277,13 +277,13 @@ Target :: schema { on_done: proc()? }
                                   ^
   hint: a slot that returns nothing may be left out of an instance already
 == parser/slot_field_default ==
-daemon.afkd:1:50: error: a slot field has no default
-Target :: schema { on_done: proc(note: string) = "./notify.sh ✓" }
-                                                 ^^^^^^^^^^^^^^^
-  hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note: string) { … }`
+daemon.afkd:1:47: error: a slot field has no default
+Target :: schema { on_done: proc(note: str) = "./notify.sh ✓" }
+                                              ^^^^^^^^^^^^^^^
+  hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note: str) { … }`
 == parser/slot_type_parameter_without_type ==
 daemon.afkd:1:31: error: parameter `xs` of a slot type needs a type
-Target :: schema { pick: proc(xs) -> string }
+Target :: schema { pick: proc(xs) -> str }
                               ^^
   hint: write `xs: T`
 == parser/proc_type_parameter_without_type ==
@@ -292,10 +292,10 @@ ship :: proc(on_done: proc(dir) -> bool) {
                            ^^^
   hint: write `dir: T`
 == parser/optional_return_list ==
-daemon.afkd:1:55: error: several return values are not optional together
-ship :: proc(pick: proc(repo: string) -> (int, string)?) {
-                                                      ^
-  hint: write `(proc(repo: string) -> (int, string))?` for a proc that may be nil, or `-> (int?, string?)` for values that may be nil
+daemon.afkd:1:49: error: several return values are not optional together
+ship :: proc(pick: proc(repo: str) -> (int, str)?) {
+                                                ^
+  hint: write `(proc(repo: str) -> (int, str))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil
 == parser/agent_reply_brackets_hold_no_type ==
 daemon.afkd:3:24: error: the brackets after claude.agent hold its reply type
 finder :: claude.agent[1 + 2](model="sonnet")
@@ -318,19 +318,24 @@ Target :: enum { }
   hint: write its members: `Name :: enum { a, b }`
 == parser/a_member_names_its_values ==
 daemon.afkd:1:32: error: the values a member carries have no names
-Build :: enum { queued, failed(why: string, code: int) }
-                               ^^^^^^^^^^^
-  hint: write failed(string, int)
+Build :: enum { queued, failed(why: str, code: int) }
+                               ^^^^^^^^
+  hint: write failed(str, int)
 == parser/a_member_with_empty_parentheses ==
 daemon.afkd:1:31: error: a member's ( ) hold at least one type
 Build :: enum { queued, failed() }
                               ^^
-  hint: write failed alone, or the types it carries: failed(string)
+  hint: write failed alone, or the types it carries: failed(str)
 == parser/lowercase_builtin_type ==
 daemon.afkd:1:15: error: unknown type `agent`
 go :: proc(a: agent) {
               ^^^^^
   hint: an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent`
+== parser/string_is_str_now ==
+daemon.afkd:1:21: error: string is str now
+greet :: proc(name: string) -> str {
+                    ^^^^^^
+  hint: write str
 == parser/top_level_for ==
 daemon.afkd:3:1: error: a `for` runs only inside a proc or a slot
 for repo, dir in REPOS {
@@ -392,10 +397,10 @@ daemon.afkd:6:3: error: a destructuring of only _ keeps nothing
   ^^^^
   hint: drop every value with `_ = …`
 == parser/optional_twice ==
-daemon.afkd:1:24: error: a type is optional once
-go :: proc(name: string??) {
-                       ^^
-  hint: write `string?`
+daemon.afkd:1:21: error: a type is optional once
+go :: proc(name: str??) {
+                    ^^
+  hint: write `str?`
 == parser/stray_question ==
 daemon.afkd:2:11: error: unexpected `?`
   n := ok ? 1 : 2
@@ -888,15 +893,15 @@ X :: shared
      ^^^^^^
   hint: name one of its members, as in shared.<name>
 == resolve/field_declared_twice ==
-daemon.afkd:1:31: error: field "url" is declared twice
-Repo :: struct { url: string, url: string }
-                              ^^^
+daemon.afkd:1:28: error: field "url" is declared twice
+Repo :: struct { url: str, url: str }
+                           ^^^
   note: the first is here (daemon.afkd:1)
   hint: delete one
 == resolve/schema_field_declared_twice ==
-daemon.afkd:1:34: error: field "host" is declared twice
-Target :: schema { host: string, host: string = "例え.example.com" }
-                                 ^^^^
+daemon.afkd:1:31: error: field "host" is declared twice
+Target :: schema { host: str, host: str = "例え.example.com" }
+                              ^^^^
   note: the first is here (daemon.afkd:1)
   hint: delete one
 == resolve/instance_of_a_struct ==
@@ -906,7 +911,7 @@ main_repo :: Repo {
   hint: a struct's value is a literal: NAME :: Repo{ … }
 == resolve/schema_in_a_proc ==
 daemon.afkd:2:3: error: a schema is declared at the top level, not inside a proc or slot
-  Target :: schema { host: string }
+  Target :: schema { host: str }
   ^^^^^^
   hint: move "Target" to the top level of the file
 == resolve/assign_to_an_instance ==
@@ -945,9 +950,9 @@ daemon.afkd:2:3: error: cannot assign to a name of std namespace "fs"
   ^^
   hint: declare a local with := and assign to that
 == resolve/parameter_declared_twice ==
-daemon.afkd:1:26: error: parameter "path" is declared twice
-go :: proc(path: string, path: string) {
-                         ^^^^
+daemon.afkd:1:23: error: parameter "path" is declared twice
+go :: proc(path: str, path: str) {
+                      ^^^^
   note: the first is here (daemon.afkd:1)
   hint: rename one
 == resolve/local_declared_twice ==
@@ -1034,7 +1039,7 @@ daemon.afkd:3:14: error: local proc "helper" cannot capture parameter "diff"
   hint: add a parameter to "helper" and pass diff in
 == resolve/case_only_top_level ==
 daemon.afkd:2:1: error: "Repo" and "REPO" differ only in case
-Repo :: struct { url: string }
+Repo :: struct { url: str }
 ^^^^
   note: "REPO" is declared here (daemon.afkd:1)
   hint: names are case-sensitive but must not differ only in case; rename one
@@ -1045,7 +1050,7 @@ Repo_Path :: "/srv"
   hint: rename it to "REPO_PATH"
 == naming/type ==
 daemon.afkd:1:1: error: struct "repo" is not Ada_Case
-repo :: struct { url: string }
+repo :: struct { url: str }
 ^^^^
   hint: rename it to "Repo"
 == naming/lower_snake ==
@@ -1115,14 +1120,14 @@ R5 :: T5
 ^^
   hint: the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole
 == check/mismatch_interpolate ==
-daemon.afkd:6:9: error: expected string, found int
+daemon.afkd:6:9: error: expected str, found int
   greet(n)
         ^
   note: parameter name of greet is declared here (daemon.afkd:1)
   note: "n" is an int, declared here (daemon.afkd:5)
   hint: interpolate it: "#{n}"
 == check/mismatch_quoted_literal ==
-daemon.afkd:3:11: error: expected int, found string
+daemon.afkd:3:11: error: expected int, found str
   tries = "3"
           ^^^
   note: tries is declared here (daemon.afkd:2)
@@ -1146,19 +1151,19 @@ daemon.afkd:4:14: error: expected duration, found int
   note: parameter d of time.sleep takes a duration
   hint: a duration has a unit: write 30s or 30m
 == check/mismatch_one_item_list ==
-daemon.afkd:5:11: error: expected list[string], found string
+daemon.afkd:5:11: error: expected list[str], found str
   run_all("cargo test — 日本")
           ^^^^^^^^^^^^^^^^^^^
   note: parameter cmds of run_all is declared here (daemon.afkd:1)
   hint: write [ "cargo test — 日本" ]
 == check/mismatch_enum ==
-daemon.afkd:7:8: error: expected Target, found string
+daemon.afkd:7:8: error: expected Target, found str
   ship("staging")
        ^^^^^^^^^
   note: parameter target of ship is declared here (daemon.afkd:3)
   hint: write .staging
 == check/mismatch_struct_from_map ==
-daemon.afkd:7:9: error: expected Repo, found map[string]
+daemon.afkd:7:9: error: expected Repo, found map[str]
   build({ url: "/srv/リポ", branch: "main" })
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: parameter r of build is declared here (daemon.afkd:3)
@@ -1209,7 +1214,7 @@ daemon.afkd:2:26: error: a call through a proc value takes no named arguments
                            ^^^^^
   hint: drop "tries=" and pass it in its place
 == check/optional_proc_called ==
-daemon.afkd:2:3: error: cannot call on_fail, a proc(name: string)?, which may be nil
+daemon.afkd:2:3: error: cannot call on_fail, a proc(name: str)?, which may be nil
   on_fail("lint")
   ^^^^^^^
   hint: on_fail may be nil: check it first with if on_fail != nil { … }, or give a fallback: on_fail ?? …
@@ -1235,16 +1240,16 @@ daemon.afkd:2:12: error: cannot iterate an int
   hint: a for iterates a list, a map or a range such as 0..<n
 == check/positional_after_named_only ==
 daemon.afkd:1:34: error: positional parameter target follows a named-only one
-ship :: proc(~dry: bool = false, target: string) {
+ship :: proc(~dry: bool = false, target: str) {
                                  ^^^^^^
   hint: move target before the ~ parameters
 == check/required_after_defaulted ==
 daemon.afkd:1:26: error: required parameter cmd follows a defaulted one
-poll :: proc(tries := 3, cmd: string) {
+poll :: proc(tries := 3, cmd: str) {
                          ^^^
   hint: move cmd before the defaulted parameters, or give it a default
 == check/proc_can_reach_its_end ==
-daemon.afkd:5:1: error: proc "label" can reach its end without returning string
+daemon.afkd:5:1: error: proc "label" can reach its end without returning str
 }
 ^
   hint: end the body on its value, or every path with return or fail(…)
@@ -1259,7 +1264,7 @@ daemon.afkd:2:3: error: recursive call: plan -> review -> plan
   ^^^^^^^^
   hint: a proc cannot call itself, directly or through other procs
 == check/schema_slot_can_reach_its_end ==
-daemon.afkd:8:3: error: slot "pick" of "staging" can reach its end without returning string
+daemon.afkd:8:3: error: slot "pick" of "staging" can reach its end without returning str
   }
   ^
   hint: end every path with return or fail(…)
@@ -1304,7 +1309,7 @@ daemon.afkd:2:10: error: an if used as a value needs an else
          ^^
   hint: add an else that gives a value: if urgent { … } else { … }
 == check/value_branch_of_another_type ==
-daemon.afkd:5:5: error: expected int, found string
+daemon.afkd:5:5: error: expected int, found str
     if n < -5 { "負" } else { "零" }
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: the first branch gives int (daemon.afkd:3)
@@ -1321,7 +1326,7 @@ daemon.afkd:4:5: error: a parallel branch cannot assign total, declared outside 
   note: total is declared here (daemon.afkd:2)
   hint: declare a local in the branch with :=, or assign after the parallel
 == check/compound_assignment ==
-daemon.afkd:3:3: error: += needs an int, float, duration, string or list, found bool
+daemon.afkd:3:3: error: += needs an int, float, duration, str or list, found bool
   done += true
   ^^^^
   hint: use = to replace the value
@@ -1354,7 +1359,7 @@ daemon.afkd:2:10: error: proc "go" declares no return type, so return takes no v
 daemon.afkd:2:10: error: return gives 1 value, but proc "split" returns 2
   return "日本 x"
          ^^^^^^^^
-  hint: give one value per return type, comma-separated: (string, string)
+  hint: give one value per return type, comma-separated: (str, str)
 == check/destructure_count ==
 daemon.afkd:6:14: error: 3 names, but split("a b") gives 2 values
   a, b, c := split("a b")
@@ -1376,12 +1381,12 @@ daemon.afkd:4:12: error: a slot returns no value
            ^
   hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
 == check/condition_not_a_bool ==
-daemon.afkd:2:6: error: a condition is a bool, found string
+daemon.afkd:2:6: error: a condition is a bool, found str
   if name {
      ^^^^
   hint: compare it: name != ""
 == check/cannot_negate ==
-daemon.afkd:2:8: error: cannot apply - to string
+daemon.afkd:2:8: error: cannot apply - to str
   n := -name
        ^^^^^
   hint: - negates an int, float or duration
@@ -1477,12 +1482,12 @@ daemon.afkd:7:16: error: the values a member carries have no names
 daemon.afkd:7:8: error: Build.failed takes 2 values, found 1
   ship(Build.failed("clippy は赤"))
        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write a value for each of failed(string, int)
+  hint: write a value for each of failed(str, int)
 == check/a_member_without_its_values ==
 daemon.afkd:7:8: error: Build.failed takes 2 values
   ship(.failed)
        ^^^^^^^
-  hint: write .failed(…, …) with a value for each of failed(string, int)
+  hint: write .failed(…, …) with a value for each of failed(str, int)
 == check/an_enum_carrying_values_keys_no_map ==
 daemon.afkd:4:17: error: a Build cannot key a map
   return counts[b] ?? 0
@@ -1495,10 +1500,10 @@ daemon.afkd:4:46: error: unknown name "top"
   note: an enum value is written with a leading dot
   hint: write .top
 == check/cannot_interpolate ==
-daemon.afkd:2:12: error: cannot interpolate a list[string]
+daemon.afkd:2:12: error: cannot interpolate a list[str]
   $ echo #{xs}
            ^^
-  hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
+  hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
 == check/empty_literal ==
 daemon.afkd:2:9: error: cannot infer the item type of an empty list
   xs := [ ]
@@ -1510,12 +1515,12 @@ daemon.afkd:2:12: error: cannot infer the value type of an empty map
            ^^^
   hint: write it where its type is known, such as an argument or an assignment to a typed local
 == check/list_items_share_one_type ==
-daemon.afkd:1:32: error: list items share one type: expected string, found int
+daemon.afkd:1:32: error: list items share one type: expected str, found int
 ALLOW :: [ "Bash(git push *)", 3 ]
                                ^
   hint: write "3"
 == check/cannot_add_string_and_int ==
-daemon.afkd:2:12: error: cannot apply + to string and int
+daemon.afkd:2:12: error: cannot apply + to str and int
   label := "日本-" + count
            ^^^^^^^^^^^^^^^
   hint: write "日本-#{count}"
@@ -1525,7 +1530,7 @@ daemon.afkd:2:8: error: cannot apply + to int and duration
        ^^^^^
   hint: + takes two ints, two floats, two durations, two strings or two lists
 == check/cannot_compare ==
-daemon.afkd:2:11: error: cannot compare int with string
+daemon.afkd:2:11: error: cannot compare int with str
   same := n == name
           ^^^^^^^^^
   hint: compare values of one type
@@ -1535,12 +1540,12 @@ daemon.afkd:2:11: error: afkd.Process_Result values cannot be compared
           ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: compare their fields one by one
 == check/cannot_order ==
-daemon.afkd:2:11: error: cannot order list[string]
+daemon.afkd:2:11: error: cannot order list[str]
   less := xs < xs
           ^^^^^^^
   hint: <, <=, > and >= take ints, floats, durations, strings and time.Time values
 == check/contains_item_type ==
-daemon.afkd:2:12: error: cannot compare int with string
+daemon.afkd:2:12: error: cannot compare int with str
   found := contains([ "a", "日本" ], 3)
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: the second argument of contains is one item of the list
@@ -1576,14 +1581,14 @@ X :: nil
      ^^^
   hint: nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place
 == check/untyped_field_default ==
-daemon.afkd:1:44: error: nil has no type of its own
-Target :: schema { host: string, notify := nil }
-                                           ^^^
+daemon.afkd:1:41: error: nil has no type of its own
+Target :: schema { host: str, notify := nil }
+                                        ^^^
   hint: write `notify: T = default`
 == check/untyped_parameter_default ==
-daemon.afkd:1:39: error: cannot infer the item type of an empty list
-deploy :: proc(host: string, tries := [ ]) {
-                                      ^^^
+daemon.afkd:1:36: error: cannot infer the item type of an empty list
+deploy :: proc(host: str, tries := [ ]) {
+                                   ^^^
   hint: write `tries: T = default`
 == check/nil_local ==
 daemon.afkd:2:11: error: nil has no type of its own
@@ -1591,16 +1596,16 @@ daemon.afkd:2:11: error: nil has no type of its own
           ^^^
   hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env.get(name), a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
 == check/nil_for_a_plain_type ==
-daemon.afkd:6:9: error: expected string, found nil
+daemon.afkd:6:9: error: expected str, found nil
   greet(nil)
         ^^^
   note: parameter name of greet is declared here (daemon.afkd:1)
-  hint: declare name: string? to take nil, then check it with if name != nil { … }
+  hint: declare name: str? to take nil, then check it with if name != nil { … }
 == check/never_nil_compared ==
-daemon.afkd:2:6: error: name is a string, which is never nil
+daemon.afkd:2:6: error: name is a str, which is never nil
   if name != nil {
      ^^^^^^^^^^^
-  hint: only a T? may be nil, and a string always holds a value: drop the comparison
+  hint: only a T? may be nil, and a str always holds a value: drop the comparison
 == check/nil_compared_with_nil ==
 daemon.afkd:2:6: error: nil compared with nil
   if nil == nil {
@@ -1612,12 +1617,12 @@ daemon.afkd:4:12: error: cannot read .reason of a Problem?, which may be nil
            ^^^^^^^^^^^^^^
   hint: problem may be nil: check it first with if problem != nil { … problem.reason … }, or give a fallback: (problem ?? …).reason
 == check/index_an_optional ==
-daemon.afkd:2:12: error: cannot index a list[string]?, which may be nil
+daemon.afkd:2:12: error: cannot index a list[str]?, which may be nil
   $ echo #{names[0]}
            ^^^^^
   hint: names may be nil: check it first with if names != nil { … }, or give a fallback: names ?? …
 == check/iterate_an_optional ==
-daemon.afkd:2:15: error: cannot iterate a list[string]?, which may be nil
+daemon.afkd:2:15: error: cannot iterate a list[str]?, which may be nil
   for name in names {
               ^^^^^
   hint: names may be nil: check it first with if names != nil { … }, or give a fallback: names ?? …
@@ -1625,7 +1630,7 @@ daemon.afkd:2:15: error: cannot iterate a list[string]?, which may be nil
 daemon.afkd:2:10: error: .1 selects a service's instance copy
   x := m.1
          ^
-  note: this is a map[string]
+  note: this is a map[str]
   hint: drop .1
 == check/std_namespace_not_a_value ==
 daemon.afkd:3:8: error: std namespace fs is not a value
@@ -1726,7 +1731,7 @@ daemon.afkd:5:9: error: cmd is positional
         ^^^
   hint: pass it without the name: "cargo test — 日本"
 == check/expected_a_sized_value ==
-daemon.afkd:2:12: error: expected a list, map or string, found int
+daemon.afkd:2:12: error: expected a list, map or str, found int
   n := len(3)
            ^
 == check/missing_argument ==
@@ -1735,7 +1740,7 @@ daemon.afkd:5:3: error: missing argument target of deploy
   ^^^^^^^^
   note: deploy is declared here (daemon.afkd:1)
 == check/sh_command_type ==
-daemon.afkd:2:10: error: expected a string or a list[string], found int
+daemon.afkd:2:10: error: expected a str or a list[str], found int
   _ = sh(3)
          ^
 == check/sh_empty_command_list ==
@@ -1820,7 +1825,7 @@ daemon.afkd:4:40: error: invalid separator ";;": the separator is one character 
 daemon.afkd:5:26: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
   a := json.decode(text, n)
                          ^
-  hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
+  hint: write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?
 daemon.afkd:6:26: error: prelude function "len" is not a value
   b := json.decode(text, len)
                          ^^^
@@ -1828,11 +1833,11 @@ daemon.afkd:6:26: error: prelude function "len" is not a value
 daemon.afkd:6:26: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
   b := json.decode(text, len)
                          ^^^
-  hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
+  hint: write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?
 daemon.afkd:7:26: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
   c := json.decode(text, shared.LIMIT)
                          ^^^^^^^^^^^^
-  hint: write a type, as a parameter's is written: string, Row, list[Row], map[int] or Row?
+  hint: write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?
 == check/type_is_not_a_value ==
 daemon.afkd:4:14: error: a type is not a value
   return len(list[Row]?) + len(list[Row?])
@@ -1846,25 +1851,25 @@ daemon.afkd:4:32: error: a type is not a value
 daemon.afkd:6:29: error: json.decode reads JSON data, and Row.when is a duration
   rows := json.decode(text, list[Row])
                             ^^^^^^^^^
-  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 daemon.afkd:7:26: error: json.decode reads JSON data, not a duration
   d := json.decode(text, duration)
                          ^^^^^^^^
-  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/encode_not_json_data ==
 daemon.afkd:6:22: error: json.encode writes JSON data, and Row.when is a duration
   return json.encode(rows) + json.encode(wait, indent=true)
                      ^^^^
-  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 daemon.afkd:6:42: error: json.encode writes JSON data, not a duration
   return json.encode(rows) + json.encode(wait, indent=true)
                                          ^^^^
-  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_not_json_data ==
 daemon.afkd:5:24: error: a reply is JSON data, and Bad_File.when is a duration
 finder :: claude.agent[list[Bad_File]](model="sonnet")
                        ^^^^^^^^^^^^^^
-  hint: declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them
+  hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_on_a_type_without_replies ==
 daemon.afkd:3:20: error: only a claude or codex agent or session type has a reply type
 count :: proc(run: afkd.Run[int]) -> int {
@@ -1908,8 +1913,8 @@ daemon.afkd:4:13: error: cannot tell which enum .high belongs to
   hint: write effort: claude.Effort = .high
 == check/plugin_agent_declares_a_reply_type ==
 daemon.afkd:3:24: error: only a claude or codex agent declares its reply type
-writer :: scribe.agent[list[string]](model="scribe-2")
-                       ^^^^^^^^^^^^
+writer :: scribe.agent[list[str]](model="scribe-2")
+                       ^^^^^^^^^
   note: an agent of a plugin's worker kind replies with text
   hint: drop the brackets: scribe.agent(…)
 == check/plugin_member_of_another_role ==
@@ -1943,16 +1948,16 @@ daemon {
 ^^^^^^
   hint: a script runs once, outside the daemon: delete it, or delete main to make this file a daemon config
 == check/a_scripts_main_has_one_of_two_signatures ==
-daemon.afkd:1:1: error: a script's main takes () or (args: list[string])
+daemon.afkd:1:1: error: a script's main takes () or (args: list[str])
 main :: proc(args: list[int]) {
 ^^^^
-  hint: write main :: proc(args: list[string])
+  hint: write main :: proc(args: list[str])
 == check/a_scripts_main_takes_no_run ==
 daemon.afkd:3:1: error: a script's main takes no run
-main :: proc(run: afkd.Run, args: list[string]) {
+main :: proc(run: afkd.Run, args: list[str]) {
 ^^^^
   note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line
-  hint: write main :: proc(args: list[string])
+  hint: write main :: proc(args: list[str])
 == check/a_script_names_no_skipped_service ==
 daemon.afkd:4:16: error: a script cannot name the service tick, which it skips
   _ = afkd.run(tick)
@@ -1988,12 +1993,12 @@ daemon.afkd:4:9: error: cannot match a Level?, which may be nil
         ^^^^^
   hint: level may be nil: check it first with if level != nil { … }, or give a fallback: level ?? …
 == check/a_match_on_a_string ==
-daemon.afkd:2:9: error: cannot match a string
+daemon.afkd:2:9: error: cannot match a str
   match word {
         ^^^^
   hint: match takes a result[T, E] or an enum value
 == check/a_member_pattern_on_a_result ==
-daemon.afkd:7:5: error: .low is not a pattern of a result[int, string]
+daemon.afkd:7:5: error: .low is not a pattern of a result[int, str]
     .low => $ echo 日本
     ^^^^
   hint: its patterns are Ok(…), Err(…) and _
@@ -2023,17 +2028,17 @@ daemon.afkd:2:7: error: Err("半分 — 日本") does not say its value type
       ^^^^^^^^^^^^^^^^^^
   hint: write it where its result type is known: a return, an argument or a typed local
 == check/a_result_has_no_value_field ==
-daemon.afkd:7:14: error: result[int, string] has no field "value"
+daemon.afkd:7:14: error: result[int, str] has no field "value"
   $ echo #{r.value}
              ^^^^^
   hint: read the value with ?? or match: r ?? …, or match r { Ok(v) => …; Err(e) => … }
 == check/a_result_never_compares ==
-daemon.afkd:6:6: error: result[int, string] values cannot be compared
+daemon.afkd:6:6: error: result[int, str] values cannot be compared
   if half(n) == half(2) {
      ^^^^^^^^^^^^^^^^^^
   hint: read a result with match or ??
 == check/a_result_does_not_interpolate ==
-daemon.afkd:6:18: error: cannot interpolate a result[int, string]
+daemon.afkd:6:18: error: cannot interpolate a result[int, str]
   $ echo "半分 — #{half(n)}"
                    ^^^^^^^
   hint: match it first, then interpolate the value
@@ -2139,16 +2144,16 @@ daemon.afkd:4:5: error: "GH-TOKEN" is not an environment variable name
   note: a name is letters, digits and _, not starting with a digit
   hint: write GH_TOKEN
 == settings/mismatch ==
-daemon.afkd:2:12: error: expected int, found string
+daemon.afkd:2:12: error: expected int, found str
   capacity "4"
            ^^^
   note: setting "capacity" takes an int
   hint: write 4 without quotes
 == settings/list_mismatch ==
-daemon.afkd:5:6: error: expected list[string], found int
+daemon.afkd:5:6: error: expected list[str], found int
   at PORT
      ^^^^
-  note: setting "at" takes a list[string]
+  note: setting "at" takes a list[str]
   note: "PORT" is an int, declared here (daemon.afkd:2)
 == settings/int_out_of_range ==
 daemon.afkd:2:12: error: capacity must be 0 to 32, not 33
@@ -2271,7 +2276,7 @@ daemon.afkd:2:3: error: listen needs a password
   ^^^^^^
   hint: set password, or password nil to bind unauthenticated
 == settings/password_none ==
-daemon.afkd:3:12: error: password takes a string or nil, not none
+daemon.afkd:3:12: error: password takes a str or nil, not none
   password none
            ^^^^
   note: password nil binds the TCP endpoint unauthenticated, and a quoted "none" is a literal password
@@ -2321,8 +2326,8 @@ daemon.afkd:3:17: error: too many parameters: on_start gives none
   hint: write on_start proc()
 == settings/slot_too_many_parameters ==
 daemon.afkd:3:30: error: too many parameters: on_run under service(manual) gives (run: afkd.Run)
-  on_run proc(run: afkd.Run, item: string) {
-                             ^^^^^^^^^^^^
+  on_run proc(run: afkd.Run, item: str) {
+                             ^^^^^^^^^
   hint: write on_run proc(run: afkd.Run)
 == settings/slot_parameter_without_a_type ==
 daemon.afkd:3:15: error: parameter "run" of on_run under service(manual) has no type
@@ -2330,9 +2335,9 @@ daemon.afkd:3:15: error: parameter "run" of on_run under service(manual) has no 
               ^^^
   hint: write on_run proc(run: afkd.Run)
 == settings/slot_parameter_type ==
-daemon.afkd:3:20: error: parameter "run" of on_run is afkd.Run under service(manual), not string
-  on_run proc(run: string) {
-                   ^^^^^^
+daemon.afkd:3:20: error: parameter "run" of on_run is afkd.Run under service(manual), not str
+  on_run proc(run: str) {
+                   ^^^
   hint: write on_run proc(run: afkd.Run)
 == settings/slot_missing_parameters ==
 daemon.afkd:8:14: error: on_run under service(kanban) is missing parameter "card"
@@ -2362,7 +2367,7 @@ LABEL :: "日本"
 ^
   hint: create plugins/@examples/web_ui.afkd and set token there
 == settings/plugin_config_file ==
-plugins/@examples/web_ui.afkd:3:7: error: expected int, found string
+plugins/@examples/web_ui.afkd:3:7: error: expected int, found str
 port  "8080"
       ^^^^^^
   note: setting "port" takes an int
@@ -2381,12 +2386,12 @@ top.afkd:3:10: error: quit takes a list of chords
 top.afkd:1:13: error: cannot interpolate a list[int]
 endpoint "#{[ 1 ]}:8788"
             ^^^^^
-  hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
+  hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
 == top/env_default ==
-top.afkd:1:38: error: expected string, found int
+top.afkd:1:38: error: expected str, found int
 password env.get("AFKD_PASSWORD") ?? 3
                                      ^
-  hint: the default of a variable is a string: write "…"
+  hint: the default of a variable is a str: write "…"
 == top/coalesce_never_nil ==
 top.afkd:1:10: error: the left side of ?? is never nil
 password 5 ?? "x"
@@ -2399,12 +2404,12 @@ password env.AFKD_PASSWORD ?? "x"
   hint: write env.get("AFKD_PASSWORD")
   note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 == top/password_none ==
-top.afkd:2:10: error: password takes a string, not none
+top.afkd:2:10: error: password takes a str, not none
 password none
          ^^^^
   hint: leave password out to be prompted for it
 == top/password_nil ==
-top.afkd:2:10: error: password takes a string, not nil
+top.afkd:2:10: error: password takes a str, not nil
 password nil
          ^^^
   hint: leave password out to be prompted for it

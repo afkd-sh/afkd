@@ -5,7 +5,7 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   on_done: proc(),
 }
 

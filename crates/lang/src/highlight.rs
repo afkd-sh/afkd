@@ -224,7 +224,7 @@ fn word_role(
         }
         // A type, or before a `(` the prelude's conversion; after a `.`, a package's own.
         "int" | "float" if after_dot && !next(TokenKind::LParen) => Role::Plain,
-        "bool" | "string" | "duration" if !after_dot => Role::Identity,
+        "bool" | "str" | "duration" if !after_dot => Role::Identity,
         "list" | "map" | "result" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
         "fs" | "git" | "env" | "int" | "float" | "sh" | "len" | "delete_key" | "has_key"
         | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values" | "fail"

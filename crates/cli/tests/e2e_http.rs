@@ -63,7 +63,7 @@ host_box :: sandbox {{
   network host
 }}
 
-ping :: proc() -> string {{
+ping :: proc() -> str {{
   match http.get(URL, headers={{ accept: "application/json" }}) {{
     Ok(resp) => return "#{{resp.status}}|#{{resp.body}}"
     Err(err) => return "Err|#{{err.message}}"
@@ -76,7 +76,7 @@ caller :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     if sh("test -f done.marker").error != nil {{
-      lines: list[string] = [ ]
+      lines: list[str] = [ ]
       with sandbox(off_box) {{
         lines += [ ping() ]
       }}

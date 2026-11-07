@@ -12,7 +12,7 @@ t :: Target {
   host "x"
 }
 
-Mirror :: schema { host: string = 1 + , port: int } // error: expected an expression, found `,`
+Mirror :: schema { host: str = 1 + , port: int } // error: expected an expression, found `,`
 
 primary :: Mirror {
   host "git.example.com — 日本"

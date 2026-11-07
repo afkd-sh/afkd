@@ -125,7 +125,7 @@ welcome :: service(interval) {
 // ===========================================================================
 // PROC - a named, typed, reusable sequence of statements that services call.
 // ===========================================================================
-// ship_task :: proc(task: string) {
+// ship_task :: proc(task: str) {
 //   // `with` runs a block inside a scope and always tears it down afterwards. Here
 //   // every command and agent inside is confined to `repo_only`.
 //   with sandbox(repo_only) {
@@ -234,7 +234,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run proc(run: afkd.Run, changes: list[string]) {
+//   on_run proc(run: afkd.Run, changes: list[str]) {
 //     $ make docs
 //   }
 // }

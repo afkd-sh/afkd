@@ -7,7 +7,7 @@
 import "afkd"; import "service:manual"; import "std:io"; import "std:json"
 
 Level :: enum { low, high }
-Row :: struct { title: string, id: int, level: Level, note: string?, seats: map[int], price: float, kids: list[Row] }
+Row :: struct { title: str, id: int, level: Level, note: str?, seats: map[int], price: float, kids: list[Row] }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

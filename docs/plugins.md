@@ -139,7 +139,7 @@ exec = "afkd-inbox"
 
 [[handle]]
 name = "Item"
-field = [ { name = "title", type = "string" } ]
+field = [ { name = "title", type = "str" } ]
 
 [[kind]]
 name = "inbox"
@@ -149,7 +149,7 @@ claims = true
 
   [[kind.setting]]
   name = "dir"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.slot]]
@@ -178,12 +178,12 @@ name = "note"
 
   [[action.param]]
   name = "text"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
   name = "labels"
-  type = "list[string]"
+  type = "list[str]"
   named_only = true
   default = []
 ```
@@ -208,7 +208,7 @@ main = true
 
   [[kind.setting]]
   name = "model"
-  type = "string"
+  type = "str"
 
   [[kind.reply]]
   name = "words"
@@ -220,7 +220,7 @@ kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, 
 a parameter that takes such an agent, and `echoer.Reply`, the reply a call to one returns
 in its `Ok`, as `result[echoer.Reply, echoer.Error]`, whose `words` field the
 `[[kind.reply]]` table above adds to `value`. A kind that declares no reply fields has no
-reply type: a call to it returns `result[string, echoer.Error]`. Each worker kind has its own
+reply type: a call to it returns `result[str, echoer.Error]`. Each worker kind has its own
 types: a second, non-main kind `deep` would be made by `echoer.deep_agent(…)`, with
 `echoer.Deep_Agent`, and `echoer.Deep_Reply` if it declared reply fields. A proc that takes
 an `echoer.Agent` takes no claude or other kind's agent, and reads its `duration`, the time
@@ -293,7 +293,7 @@ exec = "afkd-kanban"
 
 [[handle]]
 name = "Card"
-field = [ { name = "title", type = "string" }, { name = "url", type = "string" } ]
+field = [ { name = "title", type = "str" }, { name = "url", type = "str" } ]
 
 [[kind]]
 name = "card"
@@ -303,7 +303,7 @@ claims = true
 
   [[kind.setting]]
   name = "board"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
@@ -342,7 +342,7 @@ role = "trigger"
 
   [[kind.setting]]
   name = "repo"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.slot]]
@@ -372,7 +372,7 @@ name = "move_to"
 
   [[action.param]]
   name = "list"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
@@ -426,7 +426,7 @@ A `type` is one of:
 
 | `type` | What a config writes |
 |---|---|
-| `int`, `float`, `bool`, `string` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
+| `int`, `float`, `bool`, `str` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
 | `enum` | one of `values`, written bare in a setting, `discuss_with anyone`, and `.anyone` as an action's argument |
 | `list[T]` | `[ a, b ]` of `T`, a scalar or `enum` |

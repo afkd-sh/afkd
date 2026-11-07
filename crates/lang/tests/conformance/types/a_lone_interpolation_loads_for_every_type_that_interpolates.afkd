@@ -12,7 +12,7 @@ builder :: claude.agent(
   model="#{MODEL}",
 )
 
-go :: proc(name: string, t: Target, n: int, f: float, d: duration, flag: bool) {
+go :: proc(name: str, t: Target, n: int, f: float, d: duration, flag: bool) {
   label := "#{name}"
   member := "#{t}"
   count := "#{n}"

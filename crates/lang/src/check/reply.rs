@@ -62,7 +62,7 @@ impl Defs {
 
 impl<'a> Checker<'a> {
     /// The type the replies of agent definition `def` of `decl` have: its `[T]`, or
-    /// `string` without one (§9.3).
+    /// `str` without one (§9.3).
     pub(super) fn agent_reply_type(&self, decl: &'a ast::Decl, def: &Definition) -> Type {
         let Some(ret) = &def.ret else {
             return Type::String;
@@ -94,7 +94,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The type local agent `name` replies with, made by `made` of kind `kind` in `file`
-    /// (§9.1, §9.3): its `[T]`, as the resolver read it, or `string` without one; checked
+    /// (§9.1, §9.3): its `[T]`, as the resolver read it, or `str` without one; checked
     /// as a definition's, and its shape kept for the IR by the local's name. Brackets that
     /// hold no type are reported, and the agent replies with a type already explained.
     pub(super) fn made_reply(
@@ -190,7 +190,7 @@ impl<'a> Checker<'a> {
                         ),
                     )
                     .hint(
-                        "write a type, as a parameter's is written: string, Row, list[Row], \
+                        "write a type, as a parameter's is written: str, Row, list[Row], \
                          map[int] or Row?",
                     ),
                 );
@@ -473,6 +473,6 @@ fn not_data(lead: &str, span: Span, at: Option<(String, Type)>, ty: &Type) -> Di
         None => format!("{lead} JSON data, not {}", a(ty)),
     };
     Diagnostic::error(span, message).hint(
-        "declare it as string, int, float, bool, an enum, a struct, or a list, map or optional of them",
+        "declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them",
     )
 }

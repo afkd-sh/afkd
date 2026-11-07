@@ -6,11 +6,11 @@
 import "afkd"; import "service:manual"
 import "shared"
 
-Checkout :: struct { path: string, labels: map[string] }
+Checkout :: struct { path: str, labels: map[str] }
 
 REPO :: Checkout{ path: "/srv/日本 repo", labels: { "bug 🐞": "triage" } }
 
-Target :: schema { dir: string }
+Target :: schema { dir: str }
 
 blog :: Target { dir "#{shared.SITE.path}/ブログ 📝" }
 

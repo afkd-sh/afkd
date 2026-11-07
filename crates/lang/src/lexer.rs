@@ -63,7 +63,7 @@ pub enum TokenKind {
     FatArrow,
     /// `??`
     QuestionQuestion,
-    /// `?`, the optional type's suffix (`string?`).
+    /// `?`, the optional type's suffix (`str?`).
     Question,
     /// `!`
     Bang,

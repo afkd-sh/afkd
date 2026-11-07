@@ -5,11 +5,11 @@ import "std:fs"
 
 W :: fs.write_file("ノート/計画 ✓.md", "日本\n") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 
-save :: proc(p: string) {
-  fs.write_file(p, 3) // error: expected string, found int // note: parameter text of fs.write_file takes a string // hint: write "3" // warning: the fs.Error? that fs.write_file returns is never used // hint: check it, as in err := fs.write_file(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.write_file(…)
+save :: proc(p: str) {
+  fs.write_file(p, 3) // error: expected str, found int // note: parameter text of fs.write_file takes a str // hint: write "3" // warning: the fs.Error? that fs.write_file returns is never used // hint: check it, as in err := fs.write_file(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.write_file(…)
   fs.write_file(p) // warning: the fs.Error? that fs.write_file returns is never used // hint: check it, as in err := fs.write_file(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.write_file(…) // error: missing argument text of fs.write_file
 }
 
-count :: proc(p: string) -> int {
+count :: proc(p: str) -> int {
   fs.write_file(p, "x") // error: expected int, found fs.Error? // note: count returns int (daemon.afkd:13)
 }

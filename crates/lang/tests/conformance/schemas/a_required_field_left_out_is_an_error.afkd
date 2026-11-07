@@ -5,14 +5,14 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[string]) -> string,
+  pick:    proc(xs: list[str]) -> str,
 }
 
-staging :: Target { // error: missing required setting "host" for instance of Target // hint: add host "…" // error: missing required setting "pick" for instance of Target // hint: add pick proc(xs: list[string]) { … }
+staging :: Target { // error: missing required setting "host" for instance of Target // hint: add host "…" // error: missing required setting "pick" for instance of Target // hint: add pick proc(xs: list[str]) { … }
   retries 5
   notify  "ops — 運用"
 }

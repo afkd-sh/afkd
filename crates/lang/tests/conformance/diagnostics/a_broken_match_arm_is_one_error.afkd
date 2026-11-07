@@ -2,18 +2,18 @@
 // spec: 7.12, 18.1
 // An arm whose pattern cannot be read is the one error: the match is not also missing a
 // case, and the arms after it are read and checked.
-lane_of :: proc(name: string) -> result[int, string] {
+lane_of :: proc(name: str) -> result[int, str] {
   Err("no lane named #{name} — 日本")
 }
 
-route :: proc(name: string) -> int {
+route :: proc(name: str) -> int {
   match lane_of(name) {
     Ok(1) => return 1 // error: expected a name to bind, or _, found `1`
     Err(e) => fail("✗ #{e}")
   }
 }
 
-level_of :: proc(name: string) {
+level_of :: proc(name: str) {
   match lane_of(name) {
     lane => $ echo #{lane} // error: expected a pattern: Ok(name), Err(name), .member, .member(…) or _, found `lane` // hint: an arm is <pattern> => <statement>
     _ => $ echo rest

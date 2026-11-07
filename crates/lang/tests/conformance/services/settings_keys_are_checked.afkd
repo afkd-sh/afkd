@@ -42,7 +42,7 @@ watcher :: service(fswatch) {
   paths    [ "~/src", "src", "/srv/afkd/docs" ] // error: a path in paths cannot start with ~ // hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
   debounce 1s~2s // error: debounce takes no jitter range // hint: write one duration
   events   [ create, modfy ] // error: events has no value "modfy" // hint: did you mean "modify"? // note: events takes create, modify or delete
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make
   }
 }
@@ -64,7 +64,7 @@ poller :: service(interval) {
 tuned :: claude.agent(
   model=opus, // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: did you mean "open" (daemon.afkd:17)?
   tools=[ Bash, "Read" ], // error: unknown name "Bash" // hint: did you mean "hash"? add import "std:hash"
-  effort="high", // error: expected claude.Effort, found string // note: parameter effort of claude.agent takes a claude.Effort // hint: write .high
+  effort="high", // error: expected claude.Effort, found str // note: parameter effort of claude.agent takes a claude.Effort // hint: write .high
 )
 
 envs :: service(manual) {

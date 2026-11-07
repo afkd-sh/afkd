@@ -265,7 +265,7 @@ render :: service(fswatch) {
 
   work_dir "/home/you/notes"
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for path in changes {
       $ pandoc #{path} -o site/#{path}.html
     }
@@ -383,7 +383,7 @@ render :: service(fswatch) {
 
   work_dir NOTES
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for path in changes {
       $ pandoc #{path} -o site/#{path}.html
     }
@@ -599,7 +599,7 @@ Made with `:=` inside code instead, an agent is a local, made each time that cod
 
 <!-- validate: decl -->
 ```afkd
-pick :: proc(model: string) -> string {
+pick :: proc(model: str) -> str {
   writer := claude.agent(model=model)
 
   writer("write one line about #{model}") ?? fail("no line")
@@ -675,7 +675,7 @@ An agent can say what type its answer has, in brackets after the call's name, as
 
 <!-- validate: decl -->
 ```afkd
-Bad_File :: struct { path: string, reason: string }
+Bad_File :: struct { path: str, reason: str }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 
@@ -697,11 +697,11 @@ A proc that takes such an agent writes its type the way messages print it, the r
 
 <!-- validate: decl -->
 ```afkd
-Bad_File :: struct { path: string, reason: string }
+Bad_File :: struct { path: str, reason: str }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 
-count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: string) -> int {
+count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: str) -> int {
   files := a("Find every invalid file in #{dir} — 無効なファイル.") ?? [ ]
   len(files)
 }
@@ -769,12 +769,12 @@ Chapter 4's nightly run does one thing twice: it runs the tests, then decides wh
 
 <!-- validate: decl -->
 ```afkd
-run_tests :: proc(dir: string) -> bool {
+run_tests :: proc(dir: str) -> bool {
   tests := sh("cargo test --workspace", cwd=dir, timeout=30m)
   tests.error == nil
 }
 
-note :: proc(text: string) {
+note :: proc(text: str) {
   $ echo #{text} >> $AFKD_SCRATCH_DIR/notes.txt
 }
 
@@ -816,7 +816,7 @@ Some tests fail now and then for reasons of their own. A proc that runs a comman
 
 <!-- validate: decl -->
 ```afkd
-retry :: proc(cmd: string, tries := 3, ~pause := 30s) -> bool {
+retry :: proc(cmd: str, tries := 3, ~pause := 30s) -> bool {
   for _ in 0..<tries {
     r := sh(cmd, timeout=30m)
     if r.error == nil {
@@ -885,7 +885,7 @@ Full rules: [parameters](reference.md#62-parameters), [`for`](reference.md#46-fo
 ```afkd
 COMMANDS :: [ "cargo clippy --workspace", "cargo test --workspace", "pnpm --dir web test" ]
 
-count_failures :: proc(cmds: list[string]) -> (int, string) {
+count_failures :: proc(cmds: list[str]) -> (int, str) {
   failed := 0
   first := ""
   for cmd in cmds {
@@ -924,7 +924,7 @@ nightly :: service(daily) {
 ```afkd
 LANES :: { ops: 1, web: 2 }
 
-lane_of :: proc(name: string) -> result[int, string] {
+lane_of :: proc(name: str) -> result[int, str] {
   lane := LANES[name] ?? 0
   if lane == 0 {
     return Err("no lane named #{name}")
@@ -1073,8 +1073,8 @@ The nightly build grows from one test command to three checks: a linter, the tes
 <!-- validate: decl -->
 ```afkd
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
 }
 ```
@@ -1088,8 +1088,8 @@ Full rules: [structs](reference.md#25-structs), [naming conventions](reference.m
 <!-- validate: decl -->
 ```afkd
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
 }
 
@@ -1135,10 +1135,10 @@ Only the tests come with advice for the fixer. A field that may hold nothing has
 <!-- validate: decl -->
 ```afkd
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
-  hint: string?,
+  hint: str?,
 }
 
 LINT :: Check{
@@ -1148,7 +1148,7 @@ LINT :: Check{
   hint: nil,
 }
 
-advice :: proc(check: Check) -> string {
+advice :: proc(check: Check) -> str {
   hint := check.hint
   if hint == nil {
     return "No advice for #{check.name}."
@@ -1169,10 +1169,10 @@ Full rules: [optional types and nil](reference.md#26-optional-types-and-nil), [f
 <!-- validate: decl -->
 ```afkd
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
-  hint: string?,
+  hint: str?,
 }
 
 CHECKS :: [
@@ -1218,10 +1218,10 @@ import "std:fs"
 REPO :: "/home/you/src/app"
 
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
-  hint: string?,
+  hint: str?,
 }
 
 CHECKS :: [
@@ -1431,10 +1431,10 @@ import "std:fs"
 REPO :: "/home/you/src/app"
 
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
-  hint: string?,
+  hint: str?,
 }
 
 CHECKS :: [
@@ -1605,10 +1605,10 @@ import "std:git"
 REPO :: "/home/you/src/app"
 
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
-  hint: string?,
+  hint: str?,
 }
 
 CHECKS :: [
@@ -1734,8 +1734,8 @@ Full rules: [`parallel`](reference.md#411-parallel).
 <!-- validate: decl -->
 ```afkd
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
 }
 
@@ -1841,10 +1841,10 @@ import "std:git"
 REPO :: "/home/you/src/app"
 
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
-  hint: string?,
+  hint: str?,
 }
 
 CHECKS :: [
@@ -2062,7 +2062,7 @@ match git.is_merged("HEAD", into="origin/master") {
 ```afkd
 page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true&limit=50'
 if page.error != nil { fail("catalog: #{page.error.message}") }
-ids: list[string] = [ ]
+ids: list[str] = [ ]
 match json.strings(page.stdout, "items[].id") {
   Ok(found) => ids = found
   Err(err) => fail("catalog: #{err.message}")
@@ -2124,10 +2124,10 @@ import "std:git"
 REPO :: "/home/you/src/app"
 
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
-  hint: string?,
+  hint: str?,
 }
 
 CHECKS :: [
@@ -2371,10 +2371,10 @@ import "std:fs"
 REPO :: "/home/you/src/app"
 
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
   timeout: duration,
-  hint: string?,
+  hint: str?,
 }
 
 CHECKS :: [
@@ -2841,10 +2841,10 @@ The same declarations in case:
 SITES :: [ "blog", "docs — ドキュメント" ]
 
 Deploy_Target :: struct {
-  host: string,
+  host: str,
 }
 
-fetch_card :: proc(target: Deploy_Target) -> string {
+fetch_card :: proc(target: Deploy_Target) -> str {
   target.host
 }
 ```
@@ -2873,24 +2873,24 @@ The same goes for your own procs. In a package about checks that also writes rep
 <!-- validate: decl -->
 ```afkd
 Check :: struct {
-  name: string,
-  cmd: string,
+  name: str,
+  cmd: str,
 }
 
 Report :: struct {
-  title: string,
-  lines: list[string],
+  title: str,
+  lines: list[str],
 }
 
 run_check :: proc(check: Check) -> bool {
   sh(check.cmd, timeout=20m).error == nil
 }
 
-report_add_line :: proc(report: Report, line: string) -> Report {
+report_add_line :: proc(report: Report, line: str) -> Report {
   Report{ title: report.title, lines: report.lines + [ line ] }
 }
 
-report_write :: proc(report: Report, path: string) -> fs.Error? {
+report_write :: proc(report: Report, path: str) -> fs.Error? {
   text := "# #{report.title}\n"
   for line in report.lines {
     text += "- #{line}\n"
@@ -2965,7 +2965,7 @@ Three types hold several values under names. Pick by what the names are:
 <!-- validate: decl -->
 ```afkd
 Target :: schema {
-  host: string,
+  host: str,
   retries: int = 3,
   on_done: proc(),
 }
@@ -3088,8 +3088,8 @@ import "std:time"
 Tier :: enum { critical, best_effort }
 
 Site :: struct {
-  name: string,
-  url: string,
+  name: str,
+  url: str,
   tier: Tier,
 }
 
@@ -3108,8 +3108,8 @@ check_site :: proc(site: Site) -> bool {
   r.error == nil
 }
 
-find_down_sites :: proc() -> map[string] {
-  down: map[string] = { }
+find_down_sites :: proc() -> map[str] {
+  down: map[str] = { }
   for site in SITES {
     if contains(MUTED, site.name) {
       $ echo #{site.name} is muted
@@ -3124,7 +3124,7 @@ find_down_sites :: proc() -> map[string] {
   down
 }
 
-recheck_down_sites :: proc(down: map[string]) -> map[string] {
+recheck_down_sites :: proc(down: map[str]) -> map[str] {
   still := down
   for site in SITES {
     if has_key(still, site.name) && check_site(site) {
@@ -3134,7 +3134,7 @@ recheck_down_sites :: proc(down: map[string]) -> map[string] {
   still
 }
 
-write_report :: proc(down: map[string], run: afkd.Run) -> string {
+write_report :: proc(down: map[str], run: afkd.Run) -> str {
   report := "#{len(down)} site(s) down:\n"
   for name, team in down {
     report += "- #{name}: page #{team}\n"
@@ -3206,7 +3206,7 @@ import "@afkd/trello"
 
 reviewer :: claude.agent(model="opus")
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
@@ -3262,7 +3262,7 @@ This script stops a service on two machines, then reloads the daemon on this one
 import "afkd"
 import "std:io"
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   for host in args {
     stopped := afkd.stop("lunchbox.develop", daemon=afkd.connect(host), timeout=30m)
     if stopped != nil { fail("#{host}: #{stopped.message}") }
@@ -3296,7 +3296,7 @@ main :: proc() {
 ```afkd
 import "std:io"
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   io.println("reviewing #{len(args)} branches")
   for branch in args {
     io.println("- #{branch}")
@@ -3340,7 +3340,7 @@ update :: service(manual) {
   }
 }
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   pull()
 }
 ```

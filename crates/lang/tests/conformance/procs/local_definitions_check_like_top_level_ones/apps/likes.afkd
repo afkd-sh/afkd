@@ -10,13 +10,13 @@ likes :: proc() {
     s := self // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
     helper() // error: recursive call: helper -> helper // hint: a proc cannot call itself, directly or through other procs
   }
-  Repo :: struct { path: string, tries: int }
+  Repo :: struct { path: str, tries: int }
   Stage :: enum { draft, live }
   R :: Repo{ path: "/srv/日本", tries: 2 }
-  p: string = R.path
+  p: str = R.path
   st: Stage = .live
   q: Stage = Stage.live
-  wrong: int = R.path // error: expected int, found string // note: local wrong is declared here (apps/likes.afkd:19)
+  wrong: int = R.path // error: expected int, found str // note: local wrong is declared here (apps/likes.afkd:19)
   ZERO :: 0
   parallel(max=ZERO) { // error: max must be at least 1, not 0 // hint: give max 1 or more, or drop it to start every branch at once
     $ echo a
@@ -29,6 +29,6 @@ nightly :: service(daily) {
     groomer :: claude.agent(
       session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (apps/likes.afkd:26), and service(daily) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
     )
-    groomer("groom") // warning: the result[string, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = groomer(…)
+    groomer("groom") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = groomer(…)
   }
 }

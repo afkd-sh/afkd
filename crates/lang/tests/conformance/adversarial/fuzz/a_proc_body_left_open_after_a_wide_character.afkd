@@ -4,5 +4,5 @@
 // its end, at a span that splits the character.
 import "afkd"
 
-shout :: proc(word: string) -> string { // error: unclosed `{` // hint: close it with `}`
+shout :: proc(word: str) -> str { // error: unclosed `{` // hint: close it with `}`
   $ echo #{word} 日本

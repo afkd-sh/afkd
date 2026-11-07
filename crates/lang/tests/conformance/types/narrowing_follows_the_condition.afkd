@@ -3,7 +3,7 @@
 // `else`, `&&`, `||`, `!` and an `if` that returns or fails all narrow; only the read
 // after an `if` that does not end, and the one after the checked block, are errors.
 import "std:fs"
-narrow :: proc(a: string?, b: string?, c: string?, d: bool?) {
+narrow :: proc(a: str?, b: str?, c: str?, d: bool?) {
   if a == nil {
     $ echo none
   } else if len(a) > 0 {
@@ -31,18 +31,18 @@ narrow :: proc(a: string?, b: string?, c: string?, d: bool?) {
   if a == nil {
     $ echo nope
   }
-  // error-next: cannot interpolate a string? // hint: a may be nil: #{a ?? "…"}, or check it first: if a != nil { … }
+  // error-next: cannot interpolate a str? // hint: a may be nil: #{a ?? "…"}, or check it first: if a != nil { … }
   $ echo #{a}
   if a != nil {
     $ echo #{a}
   }
-  // error-next: cannot interpolate a string? // hint: a may be nil: #{a ?? "…"}, or check it first: if a != nil { … }
+  // error-next: cannot interpolate a str? // hint: a may be nil: #{a ?? "…"}, or check it first: if a != nil { … }
   $ echo #{a}
 }
 
-Problem :: struct { reason: string, hint: string? }
+Problem :: struct { reason: str, hint: str? }
 
-check :: proc(path: string) -> (int, Problem?) {
+check :: proc(path: str) -> (int, Problem?) {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "日本 missing", hint: nil }
   }

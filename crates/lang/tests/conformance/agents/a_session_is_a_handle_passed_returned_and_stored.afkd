@@ -9,14 +9,14 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Pair :: struct {
   chat: claude.Session,
-  label: string,
+  label: str,
 }
 
-open :: proc(a: claude.Agent, key: string) -> claude.Session {
+open :: proc(a: claude.Agent, key: str) -> claude.Session {
   claude.session(a, key=key)
 }
 
-critique :: proc(s: codex.Session) -> result[string, codex.Error] {
+critique :: proc(s: codex.Session) -> result[str, codex.Error] {
   s(`
     Review the diff — 差分を確認.
     Line two.

@@ -6,7 +6,7 @@ builder :: claude.agent(model="opus")
 
 Ran :: struct { result: afkd.Process_Result }
 
-said :: proc(r: result[string, codex.Error]) -> string {
+said :: proc(r: result[str, codex.Error]) -> str {
   r ?? ""
 }
 
@@ -24,7 +24,7 @@ stopped :: proc() -> afkd.Daemon_Error? {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    // error-next: expected result[string, codex.Error], found result[string, claude.Error] // note: parameter r of said is declared here (daemon.afkd:9)
+    // error-next: expected result[str, codex.Error], found result[str, claude.Error] // note: parameter r of said is declared here (daemon.afkd:9)
     $ echo #{said(builder("plan the release"))}
     // error-next: expected afkd.Process_Result, found fs.Error? // note: parameter r of exited is declared here (daemon.afkd:13)
     $ echo #{exited(fs.make_dir("/srv/キャッシュ"))}

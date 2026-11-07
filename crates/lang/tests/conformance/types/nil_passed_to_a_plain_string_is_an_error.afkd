@@ -1,17 +1,17 @@
 // case: fail
 // spec: 5.7
 import "std:fs"
-greet :: proc(s: string) {
+greet :: proc(s: str) {
   $ echo "こんにちは #{s}"
 }
 
 go :: proc() {
-  greet(nil) // error: expected string, found nil // note: parameter s of greet is declared here (daemon.afkd:4) // hint: declare s: string? to take nil, then check it with if s != nil { … }
+  greet(nil) // error: expected str, found nil // note: parameter s of greet is declared here (daemon.afkd:4) // hint: declare s: str? to take nil, then check it with if s != nil { … }
 }
 
-Problem :: struct { reason: string, hint: string? }
+Problem :: struct { reason: str, hint: str? }
 
-check :: proc(path: string) -> (int, Problem?) {
+check :: proc(path: str) -> (int, Problem?) {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "日本 missing", hint: nil }
   }

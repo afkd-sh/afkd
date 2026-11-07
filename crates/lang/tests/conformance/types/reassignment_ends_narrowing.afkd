@@ -4,17 +4,17 @@
 // `n += 1` keeps it; a field written through a narrowed local is fine, and one through
 // an unchecked one is the nil error, not "read-only".
 import "std:fs"
-Box :: struct { label: string }
+Box :: struct { label: str }
 
-maybe :: proc() -> string? {
+maybe :: proc() -> str? {
   nil
 }
 
-again :: proc(x: string?, n: int?, box: Box?, other: Box?) {
+again :: proc(x: str?, n: int?, box: Box?, other: Box?) {
   if x != nil {
     $ echo #{x}
     x = maybe()
-    // error-next: cannot interpolate a string? // hint: x may be nil: #{x ?? "…"}, or check it first: if x != nil { … }
+    // error-next: cannot interpolate a str? // hint: x may be nil: #{x ?? "…"}, or check it first: if x != nil { … }
     $ echo #{x}
   }
   if n == nil {
@@ -33,9 +33,9 @@ again :: proc(x: string?, n: int?, box: Box?, other: Box?) {
   other.label = "x" // error: cannot read .label of a Box?, which may be nil // hint: check it first: if other != nil { … other.label … }
 }
 
-Problem :: struct { reason: string, hint: string? }
+Problem :: struct { reason: str, hint: str? }
 
-check :: proc(path: string) -> (int, Problem?) {
+check :: proc(path: str) -> (int, Problem?) {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "日本 missing", hint: nil }
   }

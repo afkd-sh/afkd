@@ -4,23 +4,23 @@
 import "afkd"
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries: int = 3,
-  notify:  string?,
+  notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[string]) -> string,
+  pick:    proc(xs: list[str]) -> str,
 }
 
 staging :: Target {
   host "staging.example.com"
-  pick proc(xs: list[string]) {
+  pick proc(xs: list[str]) {
     return xs[0]
   }
 }
 
 ship :: proc(t: Target) {
   if t == staging { // error: Target values cannot be compared // hint: compare their fields one by one
-    // error-next: cannot interpolate a Target // hint: #{…} takes a string, int, float, duration, bool, time.Time or enum value
+    // error-next: cannot interpolate a Target // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
     $ echo #{t}
   }
   if contains([ staging ], t) { // error: Target values cannot be compared // hint: compare their fields one by one
@@ -29,7 +29,7 @@ ship :: proc(t: Target) {
   hook := t.on_done // error: "on_done" is a slot of Target, called rather than read // hint: call it: t.on_done(…)
   // error-next: Target has no field "hots" // hint: did you mean "host"?
   $ echo #{t.hots}
-  t.host() // error: "t.host", a string, is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: t.host
+  t.host() // error: "t.host", a str, is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: t.host
   first := t.pick([ "a", "b" ], 2) // error: t.pick takes 1 positional argument // hint: remove the extra argument
   staging() // error: instance "staging" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: call one of its slots: staging.<slot>(…)
   Target() // error: schema "Target" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: fill it in at the top level: name :: Target { … }

@@ -1,7 +1,7 @@
 // case: fail
 // spec: 6.6
-// `@test/kanban` declares `move_to(card: kanban.Card, list: string, ~at: top|bottom = top)`
-// and `comment(card: kanban.Card, text: string)`, each returning a kanban.Error?, nil when it worked; an
+// `@test/kanban` declares `move_to(card: kanban.Card, list: str, ~at: top|bottom = top)`
+// and `comment(card: kanban.Card, text: str)`, each returning a kanban.Error?, nil when it worked; an
 // action it does not declare is an error. `at` is an enum of its words, written `.top`.
 import "afkd"
 import "@test/kanban"
@@ -13,12 +13,12 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "In Progress — 進行中 ✓", at=.top) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
-    kanban.move_to(card, "Doing", at="bottom") // error: expected enum { top, bottom }, found string // note: parameter at of kanban.move_to takes an enum { top, bottom } // hint: write .bottom // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
+    kanban.move_to(card, "Doing", at="bottom") // error: expected enum { top, bottom }, found str // note: parameter at of kanban.move_to takes an enum { top, bottom } // hint: write .bottom // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
     kanban.archive(card, "anything", at=whatever) // error: plugin kanban has no action "archive" // hint: its actions are add_label, add_member, comment or move_to
     kanban.move_to("Review — 査読") // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…) // error: a kanban.Card cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action // error: missing argument list of kanban.move_to
     kanban.move_to(card, "x", colour=red) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…) // error: kanban.move_to has no parameter "colour" // hint: its parameters are card, list and at
     kanban.move_to(card, crad) // error: unknown name "crad" // note: only an enum parameter of a plugin action or withable takes a bare word // hint: did you mean "card" (daemon.afkd:14)? // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
-    kanban.move_to(card, "x", at="middle") // error: expected enum { top, bottom }, found string // note: parameter at of kanban.move_to takes an enum { top, bottom } // hint: an enum value is one of .top or .bottom // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
+    kanban.move_to(card, "x", at="middle") // error: expected enum { top, bottom }, found str // note: parameter at of kanban.move_to takes an enum { top, bottom } // hint: an enum value is one of .top or .bottom // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
     kanban.move_to(card, "x", at=tpo) // error: unknown name "tpo" // note: an enum value is written with a leading dot // hint: did you mean .top? // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
     kanban.move_to(card, list="x") // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…) // error: list is positional // hint: pass it without the name: "x"
     r := kanban.comment(card, "landed ✓\nsecond line `$(id)`")

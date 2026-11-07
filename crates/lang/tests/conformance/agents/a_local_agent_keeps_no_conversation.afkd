@@ -5,7 +5,7 @@
 // hint declares it with `::`. A fresh one, and a session with no key, are not.
 import "agent:claude"
 
-talk :: proc(model: string) {
+talk :: proc(model: str) {
   shared := claude.agent(model=model, session=.shared) // error: a local agent cannot keep a conversation // hint: declare it with ::, as in shared :: claude.agent(model=model, session=.shared)
   claimed := claude.agent(session=.per_claim) // error: a local agent cannot keep a conversation // hint: declare it with ::, as in claimed :: claude.agent(session=.per_claim)
   fresh := claude.agent(model=model, session=.fresh)

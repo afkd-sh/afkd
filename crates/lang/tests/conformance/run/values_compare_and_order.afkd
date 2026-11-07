@@ -4,7 +4,7 @@
 // `0.0`, a duration is its length however it is written, and strings order byte-wise.
 import "afkd"; import "service:manual"
 
-Repo :: struct { path: string, checks: list[string] }
+Repo :: struct { path: str, checks: list[str] }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -9,8 +9,8 @@ site :: service(manual) {
     n: int? = 5
     none: int? = nil
     $ echo #{10 - 3 - 2} #{12 / 3 / 2} #{n ?? 0 + 1} #{none ?? 0 + 1} #{n ?? 0 > 3} #{none ?? 0 > 3}
-    a: string? = nil
-    b: string? = nil
+    a: str? = nil
+    b: str? = nil
     $ echo #{a ?? b ?? "c — 日本"}
   }
 }

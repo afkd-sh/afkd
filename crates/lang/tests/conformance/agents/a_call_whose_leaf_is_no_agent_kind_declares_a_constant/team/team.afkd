@@ -1,7 +1,7 @@
-new_agent :: proc() -> string {
+new_agent :: proc() -> str {
   "a recruit — 新人 ✓"
 }
 
-agent :: proc() -> string {
+agent :: proc() -> str {
   "an agent's name, not an agent"
 }

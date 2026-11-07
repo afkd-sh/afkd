@@ -89,10 +89,10 @@ top.afkd:4:10: error: a settings file value is a literal or env.get(…)
 password run.id
          ^^^^^^
   hint: write the value itself, or env.get("NAME") ?? … to read it from the environment
-top.afkd:7:30: error: expected string, found int
+top.afkd:7:30: error: expected str, found int
   output { focus_next [ "w", 1 ] }
                              ^
-  note: setting "focus_next" takes a list[string]
+  note: setting "focus_next" takes a list[str]
   hint: write "1"
 top.afkd:9:1: error: setting "keys" is set twice
 keys { }
@@ -291,26 +291,26 @@ fn top_reads_env_get_without_an_import() {
             "{vars:?}"
         );
     }
-    // A read is a `string?`: a `string` key asks for its fallback.
+    // A read is a `str?`: a `str` key asks for its fallback.
     assert_text(
         &top(
             "password env.get(\"AFKD_PASSWORD\")\nendpoint env.get(\"AFKD_ENDPOINT\") ?? env.get(\"AFKD_HOST\") ?? 8788\ncolor env.get(3) ?? \"ansi\"\n",
             &[],
         ),
-        r#"top.afkd:1:10: error: expected string, found string?
+        r#"top.afkd:1:10: error: expected str, found str?
 password env.get("AFKD_PASSWORD")
          ^^^^^^^^^^^^^^^^^^^^^^^^
-  note: setting "password" takes a string
+  note: setting "password" takes a str
   hint: env.get("AFKD_PASSWORD") may be nil: give a fallback with env.get("AFKD_PASSWORD") ?? …
-top.afkd:2:62: error: expected string, found int
+top.afkd:2:62: error: expected str, found int
 endpoint env.get("AFKD_ENDPOINT") ?? env.get("AFKD_HOST") ?? 8788
                                                              ^^^^
-  hint: the default of a variable is a string: write "…"
+  hint: the default of a variable is a str: write "…"
 top.afkd:3:7: error: color takes a bare word
 color env.get(3) ?? "ansi"
       ^^^^^^^^^^^^^^^^^^^^
   hint: write one of ansi, truecolor or auto
-top.afkd:3:15: error: expected string, found int
+top.afkd:3:15: error: expected str, found int
 color env.get(3) ?? "ansi"
               ^
   hint: write "3"
@@ -324,15 +324,11 @@ fn top_password_rules() {
     // out already means "prompt me", so `nil`, `none` and an empty password are each an
     // error whose hint is to leave it out.
     let refused = [
-        (
-            "nil",
-            &[][..],
-            "2:10: error: password takes a string, not nil",
-        ),
+        ("nil", &[][..], "2:10: error: password takes a str, not nil"),
         (
             "none",
             &[][..],
-            "2:10: error: password takes a string, not none",
+            "2:10: error: password takes a str, not none",
         ),
         ("\"\"", &[][..], "2:10: error: password is empty"),
         (
@@ -412,10 +408,10 @@ fn an_error_outside_color_drops_the_whole_file() {
     // colour fault beside it too, so nothing is hidden.
     assert_text(
         &top_read("endpoint 5\ncolor neon\n", &[]).expect_err("an endpoint fault"),
-        r#"top.afkd:1:10: error: expected string, found int
+        r#"top.afkd:1:10: error: expected str, found int
 endpoint 5
          ^
-  note: setting "endpoint" takes a string
+  note: setting "endpoint" takes a str
   hint: write "5"
 top.afkd:2:7: error: color has no value "neon"
 color neon
@@ -441,7 +437,7 @@ fn a_setting_reads_the_same_in_a_definition_and_a_settings_file() {
     let body = |rendered: &str| rendered.split_once(": ").map(|(_, rest)| rest.to_owned());
     assert_eq!(body(&program), body(&file));
     assert!(
-        program.contains("error: expected string, found int"),
+        program.contains("error: expected str, found int"),
         "{program}"
     );
 }

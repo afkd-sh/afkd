@@ -3,4 +3,4 @@ heavy :: queue {
   capacity LIMIT
 }
 
-STAMP :: LIMIT + 1 // error: cannot apply + to string and int // hint: write "#{LIMIT}1"
+STAMP :: LIMIT + 1 // error: cannot apply + to str and int // hint: write "#{LIMIT}1"

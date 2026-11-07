@@ -3204,7 +3204,7 @@ mod tests {
             "name = \"linear\"\nversion = \"0.3.1\"\nproto = 2\nshape = \"provider\"\n\
              source = \"https://example.com/linear\"\nexec = \"afkd-linear\"\n\n\
              [[kind]]\nname = \"linear\"\nrole = \"trigger\"\nmain = true\n\
-             [[kind.setting]]\nname = \"board\"\ntype = \"string\"\nrequired = true\n\
+             [[kind.setting]]\nname = \"board\"\ntype = \"str\"\nrequired = true\n\
              [[kind.setting]]\nname = \"every\"\ntype = \"duration\"\n\
              [[kind.slot]]\nname = \"on_run\"\n\
              param = [ { name = \"run\", type = \"afkd.Run\" } ]\n",

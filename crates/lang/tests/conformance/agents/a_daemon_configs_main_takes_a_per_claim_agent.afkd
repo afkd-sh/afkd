@@ -9,7 +9,7 @@ coder :: claude.agent(
   session=.per_claim,
 )
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   _ = coder("remember the word kiwi and answer only ok")
 }
 

@@ -87,7 +87,7 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 | `timeout`         | all            | `duration`                                            | `1h`                    |
 | `skills`          | all            | `list[string]`, resolved as [Skills](#skills) says    | `[ ]`                   |
 | `session`         | all            | `.fresh`, `.per_claim` or `.shared` ([Sessions](#sessions)) | `.fresh`         |
-| `model`           | claude, codex  | `string`, forwarded verbatim                          | the vendor's            |
+| `model`           | claude, codex  | `str`, forwarded verbatim                             | the vendor's            |
 | `effort`          | claude         | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh`, `.max` | the vendor's    |
 | `effort`          | codex          | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high`, `.xhigh` | the vendor's |
 | `permission_mode` | claude         | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual`, `.plan` | none emitted |
@@ -162,7 +162,7 @@ overrides afkd's choice.
 
 ### Calls, results and spend
 
-`critic(prompt)` runs the agent once with the prompt, a `string`, its first argument. A prompt
+`critic(prompt)` runs the agent once with the prompt, a `str`, its first argument. A prompt
 over several lines is a backtick string inside the parentheses, with the `)` on the line
 after its closing backtick. `fs.read_file(path)` reads a prompt file at run time and
 returns a result, its text or an error; `?? fail(…)` after it, or a `match` whose `Err` arm
@@ -213,20 +213,20 @@ agent:
 
 <!-- validate: decl -->
 ```conf
-ask :: proc(a: claude.Agent, prompt: string) -> string {
-  reply: result[string, claude.Error] = a(prompt)
+ask :: proc(a: claude.Agent, prompt: str) -> str {
+  reply: result[str, claude.Error] = a(prompt)
   "#{reply ?? ""} ($#{a.cost})"
 }
 ```
 
-`Ok` holds the agent's final message, a `string`, unless the agent declares the type of
+`Ok` holds the agent's final message, a `str`, unless the agent declares the type of
 its reply in brackets after the call's name, `claude.agent[T](…)`. afkd then hands the agent's CLI a JSON schema of the type, and
 `Ok` holds that type. A reply that does not fit is an `Err` that says where: `the reply
 does not fit list[Bad_File]: value[1].path is a number, not a string`:
 
 <!-- validate: decl -->
 ```conf
-Bad_File :: struct { path: string, reason: string }
+Bad_File :: struct { path: str, reason: str }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 
@@ -262,7 +262,7 @@ makes one as a value, with a call of the agent kind's package:
 
 <!-- validate: decl -->
 ```conf
-plan_and_build :: proc(coder: claude.Agent, key: string) {
+plan_and_build :: proc(coder: claude.Agent, key: str) {
   chat := claude.session(coder) // a new conversation, for this run
   match chat("read task.md and plan the change") {
     Ok(_) => { }
@@ -399,7 +399,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ ./build.sh
   }
 }
@@ -676,7 +676,7 @@ plugin's, may declare one:
 | `on_run`       | slot                                   | required                 | once per run, passed what the kind passes |
 | `on_start`     | slot                                   | empty                    | once when the service starts; no parameters |
 | `on_stop`      | slot                                   | empty                    | once when it stops, always; no parameters |
-| `work_dir`     | `string`, absolute                     | afkd's working directory | a relative one is an error, even `"."` |
+| `work_dir`     | `str`, absolute                        | afkd's working directory | a relative one is an error, even `"."` |
 | `sandbox`      | a sandbox's name                       | unconfined               | wraps every slot, hooks included ([Sandboxes](#sandboxes)) |
 | `queue`        | a lane's name                          | no lane                  | [Queues](#queues) |
 | `priority`     | `low`, `normal` or `high`              | `normal`                 | requires `queue` |
@@ -685,8 +685,8 @@ plugin's, may declare one:
 | `keep_runs`    | `always` or `on_fail`                  | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
 | `stop_on_fail` | `bool`                                 | `false`                  | stop the service after its first faulted run |
 | `instances`    | `int` 1 to 10, or `auto`               | `1`                      | copies of the service ([below](#instances)) |
-| `icon`         | `string`                               | 🔹                       | at most 8 display cells |
-| `description`  | `string`                               | none                     | 1 to 200 characters, no control characters |
+| `icon`         | `str`                                  | 🔹                       | at most 8 display cells |
+| `description`  | `str`                                  | none                     | 1 to 200 characters, no control characters |
 
 Every other key belongs to the trigger kind in the header ([Triggers](#triggers)), and an
 unknown key is an error with a did-you-mean over both sets. A service must name a kind and
@@ -988,7 +988,7 @@ Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 | `at`       | `list[string]` of `":MM"`                        | required     |
 | `between`  | `list[string]` of exactly two `"HH:MM"`, half-open | all day    |
 | `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
-| `timezone` | `string`, an IANA zone name                      | system local |
+| `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
 
 <!-- validate: decl -->
@@ -1013,7 +1013,7 @@ Runs at wall-clock times, on chosen weekdays.
 |------------|--------------------------------------------------|--------------|
 | `at`       | `list[string]` of `"HH:MM"`, 24-hour             | required     |
 | `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
-| `timezone` | `string`, an IANA zone name                      | system local |
+| `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
 
 `daily`, `hourly` and `monthly` are **edge-triggered**: a target that passed unrun is
@@ -1044,7 +1044,7 @@ Runs at wall-clock times on chosen days of the month.
 |------------|---------------------------------------|--------------|
 | `day`      | `list` of day tokens                  | required     |
 | `at`       | `list[string]` of `"HH:MM"`           | required     |
-| `timezone` | `string`, an IANA zone name           | system local |
+| `timezone` | `str`, an IANA zone name              | system local |
 | `catch_up` | `bool`                                | `false`      |
 
 A day token is an int `1` to `31`, `last` — the month's real last day — or
@@ -1120,7 +1120,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run, changes: list[string]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1137,8 +1137,8 @@ outside, on demand.
 
 | Key      | Type                                | Default            |
 |----------|-------------------------------------|--------------------|
-| `secret` | `string`, embedded in the URL       | required           |
-| `listen` | `string`, `host:port`               | `"127.0.0.1:8787"` |
+| `secret` | `str`, embedded in the URL          | required           |
+| `listen` | `str`, `host:port`                  | `"127.0.0.1:8787"` |
 
 **The secret is the authentication.** A request to `POST /hook/<secret>` (a `GET` works too)
 whose secret matches runs the service; the secret is compared in constant time, and anything
@@ -1698,9 +1698,9 @@ daemon {
 
 | Key        | Type                                  | Default                   |
 |------------|---------------------------------------|---------------------------|
-| `runs_dir` | `string`, absolute                    | the state directory's `runs/` |
-| `listen`   | `string`, a numeric `host[:port]`     | no TCP endpoint           |
-| `password` | a non-empty `string`, or `nil`        | required with `listen`    |
+| `runs_dir` | `str`, absolute                       | the state directory's `runs/` |
+| `listen`   | `str`, a numeric `host[:port]`        | no TCP endpoint           |
+| `password` | a non-empty `str`, or `nil`           | required with `listen`    |
 
 - At most one `daemon` block, and only in `package main`.
 - `runs_dir` is the root every service's run tree lives under,
@@ -1736,8 +1736,8 @@ color    truecolor
 
 | Key        | Type                                  | Default                           |
 |------------|---------------------------------------|-----------------------------------|
-| `endpoint` | `string`, `host[:port]`               | the local socket                  |
-| `password` | a non-empty `string`                  | prompted for                      |
+| `endpoint` | `str`, `host[:port]`                  | the local socket                  |
+| `password` | a non-empty `str`                     | prompted for                      |
 | `color`    | `ansi`, `truecolor` or `auto`         | `ansi`                            |
 | `keys`     | the keymap patch                      | the stock keymap ([Keybindings](#keybindings-the-keys-block)) |
 

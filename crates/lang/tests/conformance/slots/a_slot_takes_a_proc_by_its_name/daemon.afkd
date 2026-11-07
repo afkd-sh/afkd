@@ -17,7 +17,7 @@ warm :: proc() {
   $ echo "warming — 予熱 ✓"
 }
 
-first_host :: proc(hosts: list[string]) -> string {
+first_host :: proc(hosts: list[str]) -> str {
   hosts[0]
 }
 
@@ -48,8 +48,8 @@ cards :: service(kanban) {
 }
 
 Target :: schema {
-  host:    string,
-  pick:    proc(xs: list[string]) -> string,
+  host:    str,
+  pick:    proc(xs: list[str]) -> str,
   on_done: proc(),
 }
 

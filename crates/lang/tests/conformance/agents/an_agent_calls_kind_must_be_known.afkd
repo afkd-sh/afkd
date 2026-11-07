@@ -14,7 +14,7 @@ misspelt :: kanban.fsat_agent() // error: unknown agent kind "kanban.fsat_agent"
 trigger :: kanban.pr_agent() // error: kanban.pr_agent is a service kind, not an agent kind // hint: declare a service of it: service(kanban.pr)
 spelt :: scribe.scribe_agent() // error: scribe.scribe_agent is the main kind of plugin scribe // hint: write scribe.agent(…)
 
-pick :: proc(model: string) -> string {
+pick :: proc(model: str) -> str {
   writer := codex.agent(model=model) // error: agent kind codex is not imported in this file // hint: add import "agent:codex" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   writer("write one line") ?? ""
 }

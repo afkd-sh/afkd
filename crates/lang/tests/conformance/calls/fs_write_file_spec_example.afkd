@@ -2,7 +2,7 @@
 // spec: 14.2
 import "std:fs"
 
-save :: proc(dir: string, notes: string) {
+save :: proc(dir: str, notes: str) {
   err := fs.write_file("#{dir}/notes.md", notes)
   if err != nil { fail("could not save notes: #{err.message}") }
 

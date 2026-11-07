@@ -2,11 +2,11 @@
 import "shared"
 
 import "afkd"
-Job :: struct { name: string, run: afkd.Run }
-Other :: struct { path: string, branch: string, checks: list[string] }
+Job :: struct { name: str, run: afkd.Run }
+Other :: struct { path: str, branch: str, checks: list[str] }
 
 compare :: proc(a: Repo, o: Other, j: Job, k: Job) {
-  if a == "x" { // error: cannot compare Repo with string // hint: compare values of one type
+  if a == "x" { // error: cannot compare Repo with str // hint: compare values of one type
     $ echo string
   }
   if a == o { // error: cannot compare Repo with Other // hint: compare values of one type
@@ -18,7 +18,7 @@ compare :: proc(a: Repo, o: Other, j: Job, k: Job) {
 }
 
 Repo :: struct {
-  path:   string,
-  branch: string,
-  checks: list[string],
+  path:   str,
+  branch: str,
+  checks: list[str],
 }

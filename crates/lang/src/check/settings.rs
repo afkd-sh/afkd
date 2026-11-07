@@ -2263,7 +2263,7 @@ mod tests {
     #[test]
     fn an_agents_arguments_are_its_kinds_settings_by_name() {
         use Presence::{Default, Optional, Required};
-        let strings = "list[string]".to_owned();
+        let strings = "list[str]".to_owned();
         let claude = agent_params(&builtin("claude"));
         assert_eq!(
             shown(&claude),
@@ -2276,7 +2276,7 @@ mod tests {
                     true,
                     Default
                 ),
-                ("model", "string".to_owned(), true, Optional),
+                ("model", "str".to_owned(), true, Optional),
                 ("effort", "claude.Effort".to_owned(), true, Optional),
                 (
                     "permission_mode",

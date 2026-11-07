@@ -3,7 +3,7 @@
 import "afkd"; import "std:git"; import "service:daily"
 import "@test/kanban"
 
-plan :: proc(run: afkd.Run, phase: string) {
+plan :: proc(run: afkd.Run, phase: str) {
   $ echo #{run.id} #{phase}
 }
 

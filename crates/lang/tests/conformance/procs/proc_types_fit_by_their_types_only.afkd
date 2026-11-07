@@ -10,7 +10,7 @@ by_a :: proc(a: int) -> bool {
   a > 0
 }
 
-by_text :: proc(a: string) -> bool {
+by_text :: proc(a: str) -> bool {
   a != "名前"
 }
 
@@ -28,7 +28,7 @@ maybe :: proc(a: int?) -> bool {
 
 go :: proc() {
   _ = apply(by_a)
-  _ = apply(by_text) // error: expected proc(b: int) -> bool, found proc(a: string) -> bool // note: parameter f of apply is declared here (daemon.afkd:5)
+  _ = apply(by_text) // error: expected proc(b: int) -> bool, found proc(a: str) -> bool // note: parameter f of apply is declared here (daemon.afkd:5)
   _ = apply(by_two) // error: expected proc(b: int) -> bool, found proc(a: int, b: int) -> bool // note: parameter f of apply is declared here (daemon.afkd:5)
   _ = apply(by_count) // error: expected proc(b: int) -> bool, found proc(a: int) -> int // note: parameter f of apply is declared here (daemon.afkd:5)
   _ = apply(maybe) // error: expected proc(b: int) -> bool, found proc(a: int?) -> bool // note: parameter f of apply is declared here (daemon.afkd:5)

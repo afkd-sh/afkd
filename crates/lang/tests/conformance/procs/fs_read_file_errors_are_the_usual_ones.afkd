@@ -10,39 +10,39 @@ NOTES :: "/srv/notes ünï"
 
 builder :: claude.agent()
 
-both :: proc(p: string) -> (string, fs.Error?) {
-  return fs.read_file(p) // error: return gives 1 value, but proc "both" returns 2 // hint: give one value per return type, comma-separated: (string, fs.Error?)
+both :: proc(p: str) -> (str, fs.Error?) {
+  return fs.read_file(p) // error: return gives 1 value, but proc "both" returns 2 // hint: give one value per return type, comma-separated: (str, fs.Error?)
 }
 
-whole :: proc(p: string) -> string {
-  fs.read_file(p) // error: expected string, found result[string, fs.Error] // note: whole returns string (daemon.afkd:17)
+whole :: proc(p: str) -> str {
+  fs.read_file(p) // error: expected str, found result[str, fs.Error] // note: whole returns str (daemon.afkd:17)
 }
 
-kept :: proc(p: string) -> result[string, fs.Error] {
+kept :: proc(p: str) -> result[str, fs.Error] {
   fs.read_file(p)
 }
 
-wc :: proc(text: string) -> int {
+wc :: proc(text: str) -> int {
   len(text)
 }
 
-go :: proc(p: string) {
-  text, err := fs.read_file(p) // error: fs.read_file(p) gives one result[string, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }
-  a, b, c := fs.read_file(p) // error: fs.read_file(p) gives one result[string, fs.Error], not 3 values // hint: match it: match fs.read_file(p) { Ok(a) => …; Err(b) => … }
+go :: proc(p: str) {
+  text, err := fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }
+  a, b, c := fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 3 values // hint: match it: match fs.read_file(p) { Ok(a) => …; Err(b) => … }
   s := ""
-  s = fs.read_file(p) // error: expected string, found result[string, fs.Error] // note: s is declared here (daemon.afkd:32)
-  fs.read_file(p) // warning: the result[string, fs.Error] that fs.read_file returns is never used // hint: match it, as in match fs.read_file(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = fs.read_file(…)
+  s = fs.read_file(p) // error: expected str, found result[str, fs.Error] // note: s is declared here (daemon.afkd:32)
+  fs.read_file(p) // warning: the result[str, fs.Error] that fs.read_file returns is never used // hint: match it, as in match fs.read_file(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = fs.read_file(…)
   x := fs.read_file(p)
-  builder(fs.read_file("#{NOTES}/プロンプト ✓.md")) // warning: the result[string, claude.Error] that builder(…) returns is never used // hint: match it, as in match builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = builder(…) // error: expected string, found result[string, fs.Error] // note: parameter prompt of builder takes a string
-  n := wc(fs.read_file(p)) // error: expected string, found result[string, fs.Error] // note: parameter text of wc is declared here (daemon.afkd:25)
-  // error-next: cannot interpolate a result[string, fs.Error] // hint: match it first, then interpolate the value
-  // error-next: cannot interpolate a result[string, fs.Error] // hint: match it first, then interpolate the value
+  builder(fs.read_file("#{NOTES}/プロンプト ✓.md")) // warning: the result[str, claude.Error] that builder(…) returns is never used // hint: match it, as in match builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = builder(…) // error: expected str, found result[str, fs.Error] // note: parameter prompt of builder takes a str
+  n := wc(fs.read_file(p)) // error: expected str, found result[str, fs.Error] // note: parameter text of wc is declared here (daemon.afkd:25)
+  // error-next: cannot interpolate a result[str, fs.Error] // hint: match it first, then interpolate the value
+  // error-next: cannot interpolate a result[str, fs.Error] // hint: match it first, then interpolate the value
   $ echo #{fs.read_file(p)} #{x} #{n}
   why: fs.Error? = nil
-  s, why = fs.read_file(p) // error: fs.read_file(p) gives one result[string, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(e) => why = e }
-  s, _ = fs.read_file(p) // error: fs.read_file(p) gives one result[string, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(_) => … }
+  s, why = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(e) => why = e }
+  s, _ = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(_) => … }
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

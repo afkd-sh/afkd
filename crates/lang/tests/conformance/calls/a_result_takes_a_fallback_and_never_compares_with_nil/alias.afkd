@@ -1,5 +1,5 @@
 import "std:strconv" as conv
 
-count :: proc(s: string) -> int {
+count :: proc(s: str) -> int {
   conv.parse_int(s) ?? 0
 }

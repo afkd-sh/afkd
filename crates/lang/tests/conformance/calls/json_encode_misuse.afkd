@@ -5,13 +5,13 @@
 // reported as anywhere else.
 import "std:json"
 
-Row :: struct { name: string }
+Row :: struct { name: str }
 
-main :: proc(args: list[string]) {
+main :: proc(args: list[str]) {
   r := Row { name: args[0] }
   t, err := json.encode(r) // error: 2 names, but json.encode(r) gives 1 value // hint: give one name per value; _ drops one
   _ = json.encode(r, true) // error: indent is named-only // hint: pass it by name: indent=true
-  _ = json.encode(r, indent="yes") // error: expected bool, found string // note: parameter indent of json.encode takes a bool
+  _ = json.encode(r, indent="yes") // error: expected bool, found str // note: parameter indent of json.encode takes a bool
   _ = json.encode() // error: missing argument value of json.encode
   _ = json.encode(value=r) // error: value is positional // hint: pass it without the name: r
   _ = json.encode(nil) // error: nil has no type here

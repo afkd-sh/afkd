@@ -99,7 +99,7 @@ impl ShapeMember {
 /// One position of a [`ReplyShape`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
-    /// `string`
+    /// `str`
     String,
     /// `int`: an integral number in 64 bits.
     Int,
@@ -399,8 +399,8 @@ mod tests {
     use super::*;
 
     /// `Report :: struct { level: Level, files: list[Bad_File], tree: Tree? }` with
-    /// `Bad_File :: struct { path: string, lines: map[int], score: float, ok: bool }` and
-    /// `Tree :: struct { name: string, kids: list[Tree] }`: every position there is.
+    /// `Bad_File :: struct { path: str, lines: map[int], score: float, ok: bool }` and
+    /// `Tree :: struct { name: str, kids: list[Tree] }`: every position there is.
     fn report() -> ReplyShape {
         let levels = Shape::Enum {
             members: vec!["low".into(), "high".into()],
@@ -521,7 +521,7 @@ mod tests {
 ///   Each one is reported once.
 Bad_File :: struct {
   /// The path, from the repo root.
-  path: string,
+  path: str,
   /// How bad it is.
   level: Level,
   /// Every level it was seen at.
@@ -533,14 +533,14 @@ Bad_File :: struct {
   /// Line counts by author.
   lines: map[int],
   // Why it is wrong.
-  reason: string,
+  reason: str,
 }
 
 /// How bad a finding is.
 Level :: enum { low, high }
 
 // A person.
-Owner :: struct { name: string }
+Owner :: struct { name: str }
 
 finder :: claude.agent[list[Bad_File]](
   timeout=5m,
@@ -632,12 +632,12 @@ finder :: claude.agent[list[Bad_File]](
 Verdict :: enum {
   approve,
   /// It goes in once these change, one line each.
-  change(list[string]),
+  change(list[str]),
   /// It can never go in, and why.
-  reject(string),
+  reject(str),
 }
 
-Ran :: struct { sha: string, took: int }
+Ran :: struct { sha: str, took: int }
 
 /// Where an issue's build stands — 日本 ✓.
 Build :: enum {
@@ -647,14 +647,14 @@ Build :: enum {
   /// It builds, on the lane it was given.
   running(int),
   /// The gate said no: why, and the exit code.
-  failed(string, int),
+  failed(str, int),
   done(Ran),
 }
 
 reviewer :: claude.agent[Verdict](model=\"sonnet\")
 builder :: claude.agent[Build](model=\"sonnet\")
 
-review :: proc(diff: string) -> int {
+review :: proc(diff: str) -> int {
   verdict := reviewer(\"Review this diff:\\n#{diff}\") ?? fail(\"no verdict\")
   match verdict {
     .approve => 0
@@ -794,7 +794,7 @@ mooder :: claude.agent[Mood]()
     fn an_enum_that_carries_itself_refers_to_its_own_def() {
         let src = "import \"agent:codex\"
 
-Expr :: enum { lit(int), add(list[Expr]), neg(Expr?, string) }
+Expr :: enum { lit(int), add(list[Expr]), neg(Expr?, str) }
 
 parser :: codex.agent[map[Expr]]()
 ";
@@ -874,7 +874,7 @@ parser :: codex.agent[map[Expr]]()
     #[test]
     fn a_shape_without_structs_has_no_defs() {
         let shape = ReplyShape {
-            shown: "map[string?]".into(),
+            shown: "map[str?]".into(),
             root: Shape::Map(Box::new(Shape::Optional(Box::new(Shape::String)))),
             structs: Vec::new(),
             enums: Vec::new(),

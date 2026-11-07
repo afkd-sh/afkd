@@ -5,23 +5,23 @@
 // own.
 import "afkd"; import "service:manual"
 
-lint :: proc(dir: string) -> bool { dir != "" }
+lint :: proc(dir: str) -> bool { dir != "" }
 
-strict :: proc(dir: string) -> bool { false }
+strict :: proc(dir: str) -> bool { false }
 
-check :: proc(dir: string, step: proc(dir: string) -> bool = lint) -> bool { step(dir) }
+check :: proc(dir: str, step: proc(dir: str) -> bool = lint) -> bool { step(dir) }
 
-check2 :: proc(dir: string, step := lint) -> bool { step(dir) }
+check2 :: proc(dir: str, step := lint) -> bool { step(dir) }
 
-Target :: schema { host: string }
+Target :: schema { host: str }
 
 staging :: Target { host "日本 x" }
 
 prod :: Target { host "prod" }
 
-host :: proc(t: Target = staging) -> string { t.host }
+host :: proc(t: Target = staging) -> str { t.host }
 
-host2 :: proc(t := staging) -> string { t.host }
+host2 :: proc(t := staging) -> str { t.host }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

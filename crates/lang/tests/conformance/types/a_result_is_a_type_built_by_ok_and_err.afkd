@@ -6,25 +6,25 @@
 import "std:fs"; import "std:io"
 
 Lookup :: struct {
-  name: string,
-  lane: result[int, string],
+  name: str,
+  lane: result[int, str],
 }
 
-lane_of :: proc(name: string) -> result[int, string] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return Ok(1)
   }
   Err("no lane named #{name} — 日本")
 }
 
-listing :: proc(path: string) -> result[string, fs.Error]? {
+listing :: proc(path: str) -> result[str, fs.Error]? {
   if path == "" {
     return nil
   }
   Ok("📁 #{path}")
 }
 
-report :: proc(r: result[int, string]) -> string {
+report :: proc(r: result[int, str]) -> str {
   match r {
     Ok(lane) => "lane #{lane}"
     Err(e) => e
@@ -32,10 +32,10 @@ report :: proc(r: result[int, string]) -> string {
 }
 
 main :: proc() {
-  first: result[int, string] = Ok(3)
-  missing: result[int, string] = Err("none")
+  first: result[int, str] = Ok(3)
+  missing: result[int, str] = Err("none")
   lookup := Lookup{ name: "web", lane: Err("not yet") }
-  lanes: list[result[int, string]] = [ lane_of("ops"), first, missing, lookup.lane ]
+  lanes: list[result[int, str]] = [ lane_of("ops"), first, missing, lookup.lane ]
   for r in lanes {
     io.println(report(r))
   }

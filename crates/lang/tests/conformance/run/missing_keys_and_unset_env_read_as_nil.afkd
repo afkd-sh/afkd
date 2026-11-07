@@ -28,4 +28,4 @@ site :: service(manual) {
   }
 }
 
-Pair :: struct { left: string, right: string? }
+Pair :: struct { left: str, right: str? }

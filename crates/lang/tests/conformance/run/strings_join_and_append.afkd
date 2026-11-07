@@ -27,7 +27,7 @@ site :: service(manual) {
 BASE :: "/srv/日本"
 URL  :: BASE + "/api"
 
-tag :: proc(name: string, n: int) -> string {
+tag :: proc(name: str, n: int) -> str {
   name += " (#{n})"
   name + "\n✓"
 }

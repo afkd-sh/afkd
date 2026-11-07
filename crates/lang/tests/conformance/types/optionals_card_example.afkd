@@ -4,11 +4,11 @@ import "std:env"; import "std:fs"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 HOME  :: env.get("HOME") ?? "/root"
 
-named :: proc(name: string?, ~fallback: string? = nil) -> string {
+named :: proc(name: str?, ~fallback: str? = nil) -> str {
   name ?? fallback ?? "unnamed"
 }
 
-go :: proc(p: string, name: string?, hooks: map[string], key: string) {
+go :: proc(p: str, name: str?, hooks: map[str], key: str) {
   n, problem := check(p)
   if problem != nil {
     fail(problem.reason)
@@ -35,9 +35,9 @@ go :: proc(p: string, name: string?, hooks: map[string], key: string) {
   $ echo #{first} #{named(nil)} #{named(name, fallback="ラベル")}
 }
 
-Problem :: struct { reason: string, hint: string? }
+Problem :: struct { reason: str, hint: str? }
 
-check :: proc(path: string) -> (int, Problem?) {
+check :: proc(path: str) -> (int, Problem?) {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "日本 missing", hint: nil }
   }

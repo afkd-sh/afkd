@@ -18,17 +18,17 @@ Severity :: enum {
 ///   Each file is reported once.
 Finding :: struct {
   /// The path, from the repo root.
-  file: string,
+  file: str,
   /// How bad it is.
   severity: Severity,
   /// Who owns the file, if anyone does.
   owner: Owner?,
   // Why it is wrong.
-  reason: string,
+  reason: str,
 }
 
 // A person, by name.
-Owner :: struct { name: string }
+Owner :: struct { name: str }
 
 /// The prompt the auditor is sent.
 ASK :: "audit the dir"
@@ -37,11 +37,11 @@ auditor :: claude.agent[list[Finding]](model="sonnet")
 counter :: codex.agent[map[Finding]]()
 
 /// Reads the findings a file holds.
-read :: proc(text: string) -> int {
+read :: proc(text: str) -> int {
   /// One row of a saved report.
   Row :: struct {
     /// The finding's path.
-    file: string,
+    file: str,
     /// How bad a row is.
     level: Level,
   }

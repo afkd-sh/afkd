@@ -51,9 +51,9 @@ const BAD_FILE: &str = r#"/// A file the review found wrong — 日本 and "ün�
 /// Each file is reported once.
 Bad_File :: struct {
   /// The path, from the repo root.
-  path: string,
+  path: str,
   // Why it is wrong.
-  reason: string,
+  reason: str,
   /// Lines found wrong, by author.
   lines: map[int],
 }"#;
@@ -276,7 +276,7 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
 
 finder :: claude.agent[list[Bad_File]](timeout=5m)
 
-relay :: proc(a: claude.Agent[list[Bad_File]], ask: string) -> result[list[Bad_File], claude.Error] {{
+relay :: proc(a: claude.Agent[list[Bad_File]], ask: str) -> result[list[Bad_File], claude.Error] {{
   return a(ask)
 }}
 

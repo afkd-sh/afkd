@@ -29,15 +29,15 @@ name = "Card"
 
   [[handle.field]]
   name = "title"
-  type = "string"
+  type = "str"
 
   [[handle.field]]
   name = "url"
-  type = "string"
+  type = "str"
 
   [[handle.field]]
   name = "labels"
-  type = "list[string]"
+  type = "list[str]"
 
 [[kind]]
 name = "card"
@@ -47,43 +47,43 @@ claims = true
 
   [[kind.setting]]
   name = "board"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "base_url"
-  type = "string"
+  type = "str"
 
   [[kind.setting]]
   name = "api_key"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "token"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "pick_from"
-  type = "list[string]"
+  type = "list[str]"
   required = true
 
   [[kind.setting]]
   name = "require_member"
-  type = "string"
+  type = "str"
 
   [[kind.setting]]
   name = "require_label"
-  type = "string"
+  type = "str"
 
   [[kind.setting]]
   name = "without_label"
-  type = "list[string]"
+  type = "list[str]"
 
   [[kind.setting]]
   name = "discuss_with"
-  type = "list[string]"
+  type = "list[str]"
 
   [[kind.setting]]
   name = "min_age"
@@ -193,7 +193,7 @@ name = "move_to"
 
   [[action.param]]
   name = "list"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
@@ -213,7 +213,7 @@ name = "add_label"
 
   [[action.param]]
   name = "label"
-  type = "string"
+  type = "str"
   required = true
 
 [[action]]
@@ -226,7 +226,7 @@ name = "remove_label"
 
   [[action.param]]
   name = "label"
-  type = "string"
+  type = "str"
   required = true
 
 [[action]]
@@ -239,7 +239,7 @@ name = "add_member"
 
   [[action.param]]
   name = "member"
-  type = "string"
+  type = "str"
   default = "me"
 
 [[action]]
@@ -252,7 +252,7 @@ name = "remove_member"
 
   [[action.param]]
   name = "member"
-  type = "string"
+  type = "str"
   default = "me"
 
 [[action]]
@@ -265,7 +265,7 @@ name = "comment"
 
   [[action.param]]
   name = "text"
-  type = "string"
+  type = "str"
   required = true
 
 [[action]]
@@ -278,12 +278,12 @@ name = "attach"
 
   [[action.param]]
   name = "path"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
   name = "name"
-  type = "string"
+  type = "str"
   required = true
 
 [[action]]
@@ -296,12 +296,12 @@ name = "fetch_attachment"
 
   [[action.param]]
   name = "name"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
   name = "to"
-  type = "string"
+  type = "str"
   required = true
 "#;
 

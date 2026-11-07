@@ -1,5 +1,5 @@
 
-pick :: proc(n: int, name: string) {
+pick :: proc(n: int, name: str) {
   if n > 1 {
     $ echo many
   }
@@ -20,7 +20,7 @@ pick :: proc(n: int, name: string) {
   if n == 2 {
     $ echo two
   }
-  elif name { // error: a condition is a bool, found string // hint: compare it: name != "" // error: `elif` is not a keyword // hint: write `} else if … {` on the closing brace's line
+  elif name { // error: a condition is a bool, found str // hint: compare it: name != "" // error: `elif` is not a keyword // hint: write `} else if … {` on the closing brace's line
     $ echo "名前 #{name}"
   }
 }

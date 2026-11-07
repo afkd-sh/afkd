@@ -9,7 +9,7 @@ ship_it :: proc() {
 }
 
 Target :: schema {
-  host:    string,
+  host:    str,
   on_done: proc(),
 }
 

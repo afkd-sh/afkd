@@ -12,7 +12,7 @@ hooks :: service(manual) {
     $ make deploy #{KEYS["Blog"]}
   }
 }
-Repo :: struct { path: string }
+Repo :: struct { path: str }
 FIRST :: Repo{ path: KEYS["myKey"] }
 
 b :: claude.agent(

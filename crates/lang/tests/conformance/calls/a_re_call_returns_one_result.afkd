@@ -5,10 +5,10 @@
 // it; `??` reads its value.
 import "std:re"
 
-first :: proc(text: string) -> string {
+first :: proc(text: str) -> str {
   m: bool = re.match("^fix", text) // error: expected bool, found result[bool, re.Error] // note: local m is declared here (daemon.afkd:9)
-  ids, err := re.find_all("PROJ-\\d+", text) // error: re.find_all("PROJ-\\d+", text) gives one result[list[string], re.Error], not 2 values // hint: match it: match re.find_all("PROJ-\\d+", text) { Ok(ids) => …; Err(err) => … }
-  // error-next: cannot interpolate a result[string, re.Error] // hint: match it first, then interpolate the value
+  ids, err := re.find_all("PROJ-\\d+", text) // error: re.find_all("PROJ-\\d+", text) gives one result[list[str], re.Error], not 2 values // hint: match it: match re.find_all("PROJ-\\d+", text) { Ok(ids) => …; Err(err) => … }
+  // error-next: cannot interpolate a result[str, re.Error] // hint: match it first, then interpolate the value
   $ echo #{re.replace("\\s+", text, " ")}
   t := re.replace("\\s+", text, " ") ?? text
   if re.match("日本", text) == nil { return "" } // error: result[bool, re.Error] values cannot be compared // hint: read a result with match or ??

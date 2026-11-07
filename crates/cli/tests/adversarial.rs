@@ -430,7 +430,7 @@ fn expansion() -> Vec<Adversary> {
     let (map, map_at) = wrapping(10_000, "", |c| format!("{{ \"日本 ✓\": {c} }}"), "1", 1);
     let (repo, repo_at) = wrapping(
         10_000,
-        "Repo :: struct { next: Repo?, name: string }\n",
+        "Repo :: struct { next: Repo?, name: str }\n",
         |c| format!("Repo{{ next: {c}, name: \"リポ\" }}"),
         "Repo{ next: nil, name: \"\" }",
         2,
@@ -520,7 +520,7 @@ fn expansion() -> Vec<Adversary> {
             let _ = writeln!(
                 text,
                 "w{i} :: service(fswatch) {{\n  paths \"src\"\n  ignore S0\n  work_dir \"/srv/w\"\n  \
-                 on_run proc(run: afkd.Run, changes: list[string]) {{\n    $ echo hi\n  }}\n}}"
+                 on_run proc(run: afkd.Run, changes: list[str]) {{\n    $ echo hi\n  }}\n}}"
             );
         }
         let spent: usize = (1..16).map(|j| 2 * ((1 << j) + 1)).sum();

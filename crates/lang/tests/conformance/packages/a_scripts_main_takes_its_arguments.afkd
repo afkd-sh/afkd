@@ -7,7 +7,7 @@ GREETING :: "hello"
 Mode :: enum { quick, full }
 
 Job :: struct {
-  name: string,
+  name: str,
   mode: Mode,
 }
 
@@ -19,7 +19,7 @@ greet :: proc(job: Job) {
   $ echo #{GREETING} #{job.name}
 }
 
-main :: proc(words: list[string]) {
+main :: proc(words: list[str]) {
   for w in words {
     greet(Job { name: w, mode: .quick })
   }

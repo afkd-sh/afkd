@@ -6,7 +6,7 @@
 // leading dot.
 import "afkd"; import "service:daily"; import "@test/kanban"; import "agent:claude"
 
-gate :: proc(level: string) { }
+gate :: proc(level: str) { }
 
 builder :: claude.agent(
   effort=.hihg, // error: claude.Effort has no member "hihg" // hint: did you mean .high?

@@ -1,6 +1,6 @@
 import "std:strconv" as conv
 
-first :: proc(lines: list[string]) -> (int, conv.Error?) {
+first :: proc(lines: list[str]) -> (int, conv.Error?) {
   last: conv.Error? = nil
   for line in lines {
     match conv.parse_int(line) {

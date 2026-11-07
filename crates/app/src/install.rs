@@ -1172,14 +1172,14 @@ name = "linear"
 main = true
 
   [[kind.setting]]
-  type = "string"
+  type = "str"
   name = "api_key"
   required = true
 
   [[kind.setting]]
   name = "team"
   required = true
-  type = "string"
+  type = "str"
 
   [[kind.setting]]
   name = "every"
@@ -1187,7 +1187,7 @@ main = true
 
   [[kind.setting]]
   name = "label"
-  type = "list[string]"
+  type = "list[str]"
 
   [[kind.slot]]
   name = "on_run"
@@ -1199,7 +1199,7 @@ role = "worker"
 
   [[kind.setting]]
   name = "model"
-  type = "string"
+  type = "str"
 "#,
             build_line = match build {
                 Some(line) => format!("build = \"{line}\"\n"),
@@ -1327,16 +1327,17 @@ role = "worker"
 
     #[test]
     fn every_install_refusal_clears_the_stage() {
-        // Each path by which an install refuses a manifest names the problem, clears
-        // its staging tree and places nothing. TOML that does not parse; a protocol this
-        // build does not speak, proto 1 (the untyped `[[trigger]]` list with its nested
-        // `[[trigger.block]]` vocabulary) and a newer one alike, both integers named; a
-        // typed table the manifest reader refuses (its other refusals are `manifest_v2`'s
-        // rows); an `exec` that climbs out of the plugin's directory, which discovery
-        // tolerates because it never runs anything, but install *places* the tree and the
-        // daemon would then run a file the plugin does not own; a name that becomes a path
-        // escape under the plugins root; and a manifest still declaring `build`, whose line
-        // must never run here (its `touch` would leave the marker).
+        // Each path by which an install refuses a manifest names the problem as a manifest
+        // refusal, clears its staging tree and places nothing. TOML that does not parse; a
+        // protocol this build does not speak, proto 1 (the untyped `[[trigger]]` list with its
+        // nested `[[trigger.block]]` vocabulary) and a newer one alike, both integers named;
+        // typed tables the manifest reader refuses, a `[[value]]` and a setting typed `string`
+        // (its other refusals are `manifest_v2`'s rows); an `exec` that climbs out of the
+        // plugin's directory, which discovery tolerates because it never runs anything, but
+        // install *places* the tree and the daemon would then run a file the plugin does not
+        // own; a name that becomes a path escape under the plugins root; and a manifest still
+        // declaring `build`, whose line must never run here (its `touch` would leave the
+        // marker).
         let proto_1 = "# afkd-linear, before manifest v2.\n\
                        name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
                        source = \"https://github.com/example/afkd-linear\"\n\
@@ -1373,6 +1374,17 @@ role = "worker"
                     .into(),
             ),
             (
+                "a setting typed string",
+                linear().replacen(
+                    "  name = \"team\"\n  required = true\n  type = \"str\"",
+                    "  name = \"team\"\n  required = true\n  type = \"string\"",
+                    1,
+                ),
+                "declares setting `team` on kind `linear` with type `string`; `string` is `str` \
+                 now: write `str`"
+                    .into(),
+            ),
+            (
                 "a path-escaping name",
                 linear().replacen("name = \"linear\"", "name = \"../escape\"", 1),
                 "cannot be a plugin's path under the plugins root".into(),
@@ -1406,6 +1418,10 @@ role = "worker"
             let (stage, out) = prepare_fixture(root.path(), &fixture);
             let fault = out.expect_err(&format!("{label} must be refused"));
             assert!(fault.to_string().contains(&needle), "{label}: {fault}");
+            assert!(
+                matches!(&fault, PluginVerbError::Manifest { problem, .. } if problem.contains(&needle)),
+                "{label}: a manifest refusal, got {fault:?}"
+            );
             assert!(!cleared(stage).exists(), "{label}: staging is cleared");
             assert!(!plugins_root.exists(), "{label}: nothing is placed");
         }
@@ -1682,7 +1698,7 @@ quiet :: service(manual) {
     /// `[[value]]` tables for each of `names`, of whatever type.
     fn values(names: &[&str]) -> String {
         names.iter().fold(String::new(), |mut out, name| {
-            let _ = writeln!(out, "\n[[value]]\nname = \"{name}\"\ntype = \"string\"");
+            let _ = writeln!(out, "\n[[value]]\nname = \"{name}\"\ntype = \"str\"");
             out
         })
     }
@@ -1840,9 +1856,7 @@ quiet :: service(manual) {
             assert!(m.contains(board), "the fixture declares `board`");
             m.replacen(
                 board,
-                &format!(
-                    "  [[kind.setting]]\n  name = \"swimlane\"\n  type = \"string\"\n\n{board}"
-                ),
+                &format!("  [[kind.setting]]\n  name = \"swimlane\"\n  type = \"str\"\n\n{board}"),
                 1,
             )
         });
@@ -1879,7 +1893,7 @@ quiet :: service(manual) {
             (
                 "type changed",
                 &|m| {
-                    let board = "  name = \"board\"\n  type = \"string\"\n";
+                    let board = "  name = \"board\"\n  type = \"str\"\n";
                     assert!(m.contains(board), "the fixture declares `board` a string");
                     m.replacen(board, "  name = \"board\"\n  type = \"int\"\n", 1)
                 },

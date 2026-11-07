@@ -2078,17 +2078,17 @@ main = true
 
   [[kind.setting]]
   name = "api_key"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "team"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "label"
-  type = "list[string]"
+  type = "list[str]"
 
   [[kind.setting]]
   name = "every"
@@ -5173,7 +5173,7 @@ main = true
         for (fields, needles) in [
             (
                 serde_json::json!({"title": 42}),
-                &["field `title` is 42", "its manifest declares it string"][..],
+                &["field `title` is 42", "its manifest declares it str"][..],
             ),
             (
                 serde_json::json!({"url": ["https://kanban.example/c/7", "日本 ✓"]}),

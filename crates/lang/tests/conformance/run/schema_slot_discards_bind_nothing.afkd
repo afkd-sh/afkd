@@ -12,17 +12,17 @@ site :: service(manual) {
 }
 
 Pairs :: schema {
-  pair: proc(a: int, b: string),
+  pair: proc(a: int, b: str),
 }
 
 one :: Pairs {
-  pair proc(_: int, b: string) {
+  pair proc(_: int, b: str) {
     $ echo #{b}
   }
 }
 
 two :: Pairs {
-  pair proc(_: int, _: string) {
+  pair proc(_: int, _: str) {
     $ echo none
   }
 }

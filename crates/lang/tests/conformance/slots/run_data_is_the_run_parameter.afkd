@@ -4,7 +4,7 @@
 // commands' environment carries `$AFKD_SCRATCH_DIR` and the instance variables.
 import "afkd"; import "std:fs"; import "service:manual"
 
-note :: proc(run: afkd.Run, text: string) {
+note :: proc(run: afkd.Run, text: str) {
   err := fs.write_file("#{run.scratch_dir}/note-#{run.id}.md", text)
   if err != nil { fail(err.message) }
 }

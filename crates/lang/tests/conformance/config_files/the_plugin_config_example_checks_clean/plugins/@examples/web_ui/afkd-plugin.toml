@@ -17,12 +17,12 @@ values = ["light", "dark"]
 
 [[config.setting]]
 name = "token"
-type = "string"
+type = "str"
 required = true
 
 [[config.setting]]
 name = "origins"
-type = "list[string]"
+type = "list[str]"
 
 [[config.setting]]
 name = "panels"

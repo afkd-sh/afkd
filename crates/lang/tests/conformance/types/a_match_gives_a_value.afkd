@@ -7,14 +7,14 @@ import "std:io"
 
 Level :: enum { low, medium, high }
 
-lane_of :: proc(name: string) -> result[int, string] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return Ok(1)
   }
   Err("no lane named #{name} — 日本")
 }
 
-route :: proc(name: string, level: Level) -> string {
+route :: proc(name: str, level: Level) -> str {
   lane := match lane_of(name) { Ok(v) => v; Err(_) => 0 }
   word := match level {
     .low => "calm"
@@ -23,7 +23,7 @@ route :: proc(name: string, level: Level) -> string {
       "watch"
     }
     _ => {
-      loud :: proc(s: string) -> string {
+      loud :: proc(s: str) -> str {
         "#{s}!"
       }
       loud("page — 呼び出し")

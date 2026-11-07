@@ -1,5 +1,5 @@
 
-copy :: proc(src: string, dest: string) {
+copy :: proc(src: str, dest: str) {
   $ cp #{src} #{dest}
 }
 

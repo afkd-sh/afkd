@@ -4,7 +4,7 @@ import "std:env"
 
 NONE :: { } // error: cannot infer the value type of an empty map // hint: write it where its type is known, such as an argument or an assignment to a typed local
 
-collect :: proc(xs: list[string], ~seen: map[int] = { }, ~extra := [ ]) { // error: cannot infer the item type of an empty list // hint: write `extra: T = default`
+collect :: proc(xs: list[str], ~seen: map[int] = { }, ~extra := [ ]) { // error: cannot infer the item type of an empty list // hint: write `extra: T = default`
   x := [ ] // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
   xs = [ ]
   xs += [ ]

@@ -8,8 +8,8 @@ reviewer :: claude.agent( // error: unknown agent kind "claude.agent" // hint: t
   tools=[ "Read" ],
 )
 
-ask :: proc(a: claude_agent.Agent) -> result[string, claude_agent.Error] {
-  reply: result[string, claude_agent.Error] = a(claude.PROMPT)
+ask :: proc(a: claude_agent.Agent) -> result[str, claude_agent.Error] {
+  reply: result[str, claude_agent.Error] = a(claude.PROMPT)
   reply
 }
 

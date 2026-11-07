@@ -193,7 +193,7 @@ fn every_shipped_example_passes_the_real_validate_binary() {
 /// spelled once.
 fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     let on_run = match kind {
-        "fswatch" => "on_run proc(run: afkd.Run, changes: list[string])",
+        "fswatch" => "on_run proc(run: afkd.Run, changes: list[str])",
         "linear" => "on_run proc(run: afkd.Run, issue: linear.Issue)",
         "webhook" => "on_run proc(run: afkd.Run, request: webhook.Request)",
         _ => "on_run proc(run: afkd.Run)",
@@ -233,7 +233,7 @@ fn validate_never_reads_top_afkd() {
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert!(
-        stderr.contains("error: password takes a string or nil, not none"),
+        stderr.contains("error: password takes a str or nil, not none"),
         "{stderr}"
     );
 }

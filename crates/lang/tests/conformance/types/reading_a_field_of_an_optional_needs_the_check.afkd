@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.7
 import "std:fs"
-go :: proc(p: string) {
+go :: proc(p: str) {
   n, problem := check(p)
   // error-next: cannot read .reason of a Problem?, which may be nil // hint: problem may be nil: check it first with if problem != nil { … problem.reason … }, or give a fallback: (problem ?? …).reason
   $ echo #{n} #{problem.reason}
@@ -9,9 +9,9 @@ go :: proc(p: string) {
   problem.reason = "日本" // error: cannot read .reason of a Problem?, which may be nil // hint: check it first: if problem != nil { … problem.reason … }
 }
 
-Problem :: struct { reason: string, hint: string? }
+Problem :: struct { reason: str, hint: str? }
 
-check :: proc(path: string) -> (int, Problem?) {
+check :: proc(path: str) -> (int, Problem?) {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "日本 missing", hint: nil }
   }

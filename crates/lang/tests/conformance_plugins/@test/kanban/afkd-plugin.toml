@@ -13,11 +13,11 @@ name = "Card"
 
   [[handle.field]]
   name = "title"
-  type = "string"
+  type = "str"
 
   [[handle.field]]
   name = "url"
-  type = "string"
+  type = "str"
 
 [[handle]]
 name = "Pull_Request"
@@ -28,7 +28,7 @@ name = "Pull_Request"
 
   [[handle.field]]
   name = "labels"
-  type = "map[string]"
+  type = "map[str]"
 
 [[kind]]
 name = "card"
@@ -38,22 +38,22 @@ claims = true
 
   [[kind.setting]]
   name = "board"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "api_key"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "token"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
   name = "pick_from"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.setting]]
@@ -139,7 +139,7 @@ claims = true
 
   [[kind.setting]]
   name = "repo"
-  type = "string"
+  type = "str"
   required = true
 
   [[kind.slot]]
@@ -188,7 +188,7 @@ name = "add_label"
 
   [[action.param]]
   name = "label"
-  type = "string"
+  type = "str"
   required = true
 
 [[action]]
@@ -201,7 +201,7 @@ name = "add_member"
 
   [[action.param]]
   name = "member"
-  type = "string"
+  type = "str"
   default = "me"
 
 [[action]]
@@ -214,7 +214,7 @@ name = "move_to"
 
   [[action.param]]
   name = "list"
-  type = "string"
+  type = "str"
   required = true
 
   [[action.param]]
@@ -234,5 +234,5 @@ name = "comment"
 
   [[action.param]]
   name = "text"
-  type = "string"
+  type = "str"
   required = true

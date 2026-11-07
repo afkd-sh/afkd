@@ -10,7 +10,7 @@ coder :: codex.agent(
   tools=[ "Bash" ], // error: codex.agent has no parameter "tools" // note: tools is a parameter of claude.agent // hint: remove it, or call claude.agent(…)
   modle="gpt-5.1-codex", // error: codex.agent has no parameter "modle" // hint: did you mean "model"?
   effort=.max, // error: codex.Effort has no member "max" // hint: its members are .minimal, .low, .medium, .high and .xhigh
-  timeout="4h", // error: expected duration, found string // note: parameter timeout of codex.agent takes a duration // hint: write 4h without quotes
+  timeout="4h", // error: expected duration, found str // note: parameter timeout of codex.agent takes a duration // hint: write 4h without quotes
 )
 
 zero :: claude.agent(
@@ -31,17 +31,17 @@ main_worker :: kanban.agent( // error: plugin kanban marks no main agent kind //
   timeout=10m,
 )
 
-use_fast :: proc(a: kanban.Fast_Agent) -> string {
+use_fast :: proc(a: kanban.Fast_Agent) -> str {
   r := a("go")
   r ?? ""
 }
 
 use_slow :: proc(a: kanban.Fast_Agent) {
-  a("go") // warning: the result[string, kanban.Error] that a(…) returns is never used // hint: match it, as in match a(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = a(…)
+  a("go") // warning: the result[str, kanban.Error] that a(…) returns is never used // hint: match it, as in match a(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = a(…)
 }
 
 ask :: proc() {
-  sessioned("summarise the card") // warning: the result[string, claude.Error] that sessioned(…) returns is never used // hint: match it, as in match sessioned(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sessioned(…)
+  sessioned("summarise the card") // warning: the result[str, claude.Error] that sessioned(…) returns is never used // hint: match it, as in match sessioned(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sessioned(…)
 }
 
 note :: proc(run: afkd.Run) {

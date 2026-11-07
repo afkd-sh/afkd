@@ -5,7 +5,7 @@
 // optional one in a local narrows on its own nil check.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-Bad_File :: struct { path: string, reason: string, lines: map[int] }
+Bad_File :: struct { path: str, reason: str, lines: map[int] }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 worst :: codex.agent[Bad_File](model="gpt-5.1-codex")
@@ -15,7 +15,7 @@ count :: proc(files: list[Bad_File]) -> int {
   len(files)
 }
 
-first_path :: proc() -> string {
+first_path :: proc() -> str {
   files := finder("find all invalid files in the dir") ?? []
   if len(files) == 0 { return "" }
   files[0].path

@@ -4,7 +4,7 @@
 // other than a quote or a line break fails the run at its statement; it is no load error.
 import "afkd"; import "service:manual"; import "std:csv"
 
-count :: proc(text: string, sep: string) -> int {
+count :: proc(text: str, sep: str) -> int {
   len(csv.decode_rows(text, sep=sep) ?? [ ])
 }
 

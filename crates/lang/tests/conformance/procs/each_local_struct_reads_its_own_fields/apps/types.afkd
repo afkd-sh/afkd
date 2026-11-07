@@ -6,6 +6,6 @@ first :: proc() -> int {
 }
 
 second :: proc() {
-  Pair :: struct { b: string }
+  Pair :: struct { b: str }
   x: Pair = Pair{ a: 1 } // error: Pair is missing field "b" // hint: add b: … to the literal; struct fields have no defaults // error: Pair has no field "a" // hint: its fields are b
 }

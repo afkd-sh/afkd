@@ -146,17 +146,17 @@ pub fn check<'p>(
 enum MainFault {
     /// A parameter is an `afkd.Run`, which a script's `main` is never passed.
     TakesRun(&'static str),
-    /// Any other signature than `()` or `(list[string])`.
+    /// Any other signature than `()` or `(list[str])`.
     Other(&'static str),
 }
 
 /// A script's `main` that takes no arguments, as a hint writes it.
 const MAIN_NO_ARGS: &str = "main :: proc()";
 /// A script's `main` that takes its arguments, as a hint writes it.
-const MAIN_WITH_ARGS: &str = "main :: proc(args: list[string])";
+const MAIN_WITH_ARGS: &str = "main :: proc(args: list[str])";
 
 /// What is wrong with `sig` as a script's `main` (§3.7), or `None` when it is one of the
-/// two signatures: `()` or `(list[string])`, the parameter positional and required,
+/// two signatures: `()` or `(list[str])`, the parameter positional and required,
 /// returning nothing. A parameter type already reported fits, and is not a run.
 fn script_main_fault(sig: &Signature) -> Option<MainFault> {
     let is_run = |param: &SigParam| matches!(param.ty, ParamTy::Is(Type::Run));
@@ -1055,7 +1055,7 @@ impl<'a> Checker<'a> {
 
     /// The entry file's rules as a script (§3.7): it declares no queue and no `daemon`
     /// block, each service it declares is skipped with a warning, and its `main` takes `()` or
-    /// `(list[string])`, and no run. In a daemon config, `main` is a proc nobody calls.
+    /// `(list[str])`, and no run. In a daemon config, `main` is a proc nobody calls.
     fn script_rules(&mut self) {
         let Some((entry, main)) = self.entry_main() else {
             return;
@@ -1101,7 +1101,7 @@ impl<'a> Checker<'a> {
             }
             Some(MainFault::Other(form)) => Diagnostic::error(
                 main.name.span,
-                "a script's main takes () or (args: list[string])",
+                "a script's main takes () or (args: list[str])",
             )
             .hint(format!("write {form}")),
         };
@@ -3007,7 +3007,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let needs = match op {
-            ast::AssignOp::Add => "an int, float, duration, string or list",
+            ast::AssignOp::Add => "an int, float, duration, str or list",
             _ => "an int, float or duration",
         };
         self.push(
@@ -5274,7 +5274,7 @@ impl<'a> Checker<'a> {
                     return Type::Unknown;
                 }
                 // A variable is read with `env.get(name)` (§14.6). The read it meant is a
-                // `string?`, so nothing after it is reported again.
+                // `str?`, so nothing after it is reported again.
                 Some(Target::Std("env")) => {
                     self.unpathed(sc, |this, sc| {
                         this.expect(sc, index, &Type::String, VALUE, Why::Plain)
@@ -6473,7 +6473,7 @@ impl<'a> Checker<'a> {
                     let (fits, wanted) = match param.ty {
                         ParamTy::Sized => (
                             matches!(ty, Type::List(_) | Type::Map(_)) || ty.is_string() || unknown,
-                            "a list, map or string",
+                            "a list, map or str",
                         ),
                         ParamTy::AnyList => {
                             item = Some(match &ty {
@@ -6519,7 +6519,7 @@ impl<'a> Checker<'a> {
                         }
                         ParamTy::Sliceable => (
                             matches!(ty, Type::List(_)) || ty.is_string() || unknown,
-                            "a list or string",
+                            "a list or str",
                         ),
                         _ => (matches!(ty, Type::Map(_)) || unknown, "a map"),
                     };
@@ -7048,7 +7048,7 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
-    /// `sh`'s command (§14.1): a string, or a `list[string]` whose literal is typed item by
+    /// `sh`'s command (§14.1): a string, or a `list[str]` whose literal is typed item by
     /// item.
     fn command(
         &mut self,
@@ -7069,7 +7069,7 @@ impl<'a> Checker<'a> {
         }
         let mut diag = Diagnostic::error(
             cmd.span,
-            format!("expected a string or a list[string], found {ty}"),
+            format!("expected a str or a list[str], found {ty}"),
         );
         if ty.is_optional() {
             diag = diag.hint(self.nil_use_hint(sc, cmd));

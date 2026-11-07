@@ -13,7 +13,7 @@ ship :: proc() {
 }
 
 Target :: schema {
-  host:    string,
+  host:    str,
   retries := 3,
   mode    := Mode.fast,
   stamp   := time.now(), // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
@@ -21,7 +21,7 @@ Target :: schema {
 
 staging :: Target {
   host    "staging.example.com"
-  retries "five" // error: expected int, found string // note: setting "retries" takes an int
+  retries "five" // error: expected int, found str // note: setting "retries" takes an int
   mode    slow // error: mode has no value "slow" // hint: write one of its words, such as mode fast // note: mode takes fast or safe
 }
 
@@ -36,5 +36,5 @@ canary :: Target {
 }
 
 check :: proc(t: Target) -> bool {
-  t.retries == "x" // error: cannot compare int with string // hint: compare values of one type
+  t.retries == "x" // error: cannot compare int with str // hint: compare values of one type
 }

@@ -56,7 +56,7 @@ hooked :: Hook {
 unhooked :: Hook {
 }
 
-Plain :: schema { host: string, port: int }
+Plain :: schema { host: str, port: int }
 
 mirror :: Plain { // error: missing required setting "port" for instance of Plain
   host proc() { // error: "host" is not a code slot: only a slot takes a proc

@@ -10,11 +10,11 @@ Kept :: struct {
   last: codex.Reply, // error: unknown type "codex.Reply" // hint: the agent:codex types are codex.Agent, codex.Session, codex.Error, codex.Effort
 }
 
-said :: proc(r: claude.Reply) -> string { // error: unknown type "claude.Reply" // hint: the agent:claude types are claude.Agent, claude.Session, claude.Error, claude.Effort
+said :: proc(r: claude.Reply) -> str { // error: unknown type "claude.Reply" // hint: the agent:claude types are claude.Agent, claude.Session, claude.Error, claude.Effort
   "said — 日本"
 }
 
 // error-next: plugin scribe has no handle type "Deep_Reply" // hint: its worker kinds' types are scribe.Deep_Agent, scribe.Agent or scribe.Reply
-thought :: proc(r: scribe.Deep_Reply) -> string {
+thought :: proc(r: scribe.Deep_Reply) -> str {
   "thought"
 }

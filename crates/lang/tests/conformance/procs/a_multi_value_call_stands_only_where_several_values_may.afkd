@@ -3,17 +3,17 @@
 import "agent:claude"
 critic :: claude.agent()
 
-Pair :: struct { head: string }
+Pair :: struct { head: str }
 
-take :: proc(s: string) -> string {
+take :: proc(s: str) -> str {
   s
 }
 
-shout :: proc(s: string) -> string {
+shout :: proc(s: str) -> str {
   split(s) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
 }
 
-go :: proc(x: string) {
+go :: proc(x: str) {
   y := take(split(x)) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   m := split(x) + "!" // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   // error-next: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
@@ -28,6 +28,6 @@ go :: proc(x: string) {
   $ echo #{y} #{m} #{r ?? ""} #{xs[0]} #{p.head} #{z}
 }
 
-split :: proc(s: string) -> (string, string) {
+split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }

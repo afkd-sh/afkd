@@ -38,7 +38,7 @@ gated_release :: service(interval) {
       // without the opt-out marker reaches the release script.
       if sh("cargo test", timeout=30m).error == nil && !fs.is_file(".skip-release") {
         // `??` falls back only on nil, so the `fail` runs only when the variable is
-        // unset, and `channel` is a plain `string`, never a `string?`.
+        // unset, and `channel` is a plain `str`, never a `str?`.
         channel := env.get("RELEASE_CHANNEL") ?? fail(
           "RELEASE_CHANNEL is unset; set it to stable or beta",
         )

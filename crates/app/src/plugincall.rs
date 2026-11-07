@@ -407,13 +407,13 @@ mod tests {
     use super::*;
 
     /// The manifest fixture's `@acme/kanban`, its `exec` the script each test writes, with
-    /// one more action beside `move_to`: `note`, a string then a named-only `list[string]`
+    /// one more action beside `move_to`: `note`, a string then a named-only `list[str]`
     /// defaulted to empty.
     fn manifest() -> String {
         format!(
             "{}\n[[action]]\nname = \"note\"\n\n  [[action.param]]\n  name = \"text\"\n  \
-             type = \"string\"\n  required = true\n\n  [[action.param]]\n  name = \"labels\"\n  \
-             type = \"list[string]\"\n  named_only = true\n  default = []\n",
+             type = \"str\"\n  required = true\n\n  [[action.param]]\n  name = \"labels\"\n  \
+             type = \"list[str]\"\n  named_only = true\n  default = []\n",
             crate::manifest_v2::kanban_fixture("@acme/kanban")
                 .replace("exec = \"afkd-kanban\"", "exec = \"bot\"")
         )
@@ -547,7 +547,7 @@ mod tests {
             })
         );
 
-        // A `list[string]` named-only param, given and defaulted.
+        // A `list[str]` named-only param, given and defaulted.
         for (args, labels) in [
             (
                 vec![
@@ -1235,7 +1235,7 @@ mod tests {
         let manifest = "name = \"@acme/locks\"\nversion = \"0.1.0\"\nproto = 2\n\
                         shape = \"provider\"\nsource = \"https://example.com/afkd-locks\"\n\
                         exec = \"bot\"\n\n[[withable]]\nname = \"hold\"\n\n  \
-                        [[withable.param]]\n  name = \"name\"\n  type = \"string\"\n  \
+                        [[withable.param]]\n  name = \"name\"\n  type = \"str\"\n  \
                         required = true\n";
         let providers = registry_of(tmp.path(), "@acme/locks", manifest, &scoped(&seen, OK, OK));
         assert!(

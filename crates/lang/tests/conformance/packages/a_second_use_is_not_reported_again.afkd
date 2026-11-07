@@ -2,7 +2,7 @@
 // spec: 3.4, 3.5
 // Two `fs` reads, two schedule kinds, each its own package, and two `afkd` types: one
 // error per package, each at its first use, in the order the file uses them.
-check :: proc(run: afkd.Run, path: string) -> bool { // error: afkd is not imported in this file // hint: add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+check :: proc(run: afkd.Run, path: str) -> bool { // error: afkd is not imported in this file // hint: add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   fs.exists("#{run.scratch_dir}/#{path}") && fs.is_file(path) // error: fs is not imported in this file // hint: add import "std:fs" at the top of the file // note: a name from a std collection needs its import in each file that uses it
 }
 

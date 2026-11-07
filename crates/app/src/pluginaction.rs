@@ -240,7 +240,7 @@ pub(crate) fn from_json(json: &serde_json::Value, ty: &ValueType) -> Option<Valu
     })
 }
 
-/// How a fault names type `ty`: `string`, `list[int]`, `one of top, bottom`.
+/// How a fault names type `ty`: `str`, `list[int]`, `one of top, bottom`.
 pub(crate) fn spelled(ty: &ValueType) -> String {
     let words = |words: &[String]| format!("one of {}", words.join(", "));
     match ty {
@@ -407,7 +407,7 @@ mod tests {
             ),
             (
                 vec![(None, card_42()), (None, Value::Int(3))],
-                "@acme/kanban.move_to: parameter list takes string, and was given 3".into(),
+                "@acme/kanban.move_to: parameter list takes str, and was given 3".into(),
             ),
             (
                 vec![(None, text("kanban:42")), (None, text("Review"))],

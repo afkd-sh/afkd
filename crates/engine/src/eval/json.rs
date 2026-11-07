@@ -1207,8 +1207,8 @@ mod tests {
     }
 
     /// `Report :: struct { level: Level, files: list[Bad_File], tree: Tree?, counts:
-    /// map[int] }`, with `Bad_File :: struct { path: string, score: float, ok: bool, lines:
-    /// map[int] }` and the recursive `Tree :: struct { name: string, kids: list[Tree] }`.
+    /// map[int] }`, with `Bad_File :: struct { path: str, score: float, ok: bool, lines:
+    /// map[int] }` and the recursive `Tree :: struct { name: str, kids: list[Tree] }`.
     fn report() -> ReplyShape {
         let field = |name: &str, shape| ShapeField {
             name: name.to_owned(),
@@ -1326,7 +1326,7 @@ mod tests {
         }
         // An optional reply that is `null` is a nil value.
         let maybe = ReplyShape {
-            shown: "string?".into(),
+            shown: "str?".into(),
             root: Shape::Optional(Box::new(Shape::String)),
             structs: Vec::new(),
             enums: Vec::new(),
@@ -1898,9 +1898,9 @@ mod tests {
         }
     }
 
-    /// `Build :: enum { queued, running(int), failed(string, int), done(Ran) }` with
-    /// `Ran :: struct { sha: string, took: int }`, `Lane :: enum { fast(int) }` and
-    /// `Gate :: enum { open, shut, held(string), failed(string, int) }`.
+    /// `Build :: enum { queued, running(int), failed(str, int), done(Ran) }` with
+    /// `Ran :: struct { sha: str, took: int }`, `Lane :: enum { fast(int) }` and
+    /// `Gate :: enum { open, shut, held(str), failed(str, int) }`.
     fn builds() -> ReplyShape {
         let member = |name: &str, values| ShapeMember {
             name: name.to_owned(),

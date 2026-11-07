@@ -6,8 +6,8 @@ import "std:json"
 
 ROW :: "{ \"KIA|Ceed\": { \"名前\": \"Ceed — 日本 ✓\" }, \"seats\": 5 }"
 
-read :: proc(text: string) -> (string, int, float, bool, list[string], list[int]) {
-  key: string? = nil
+read :: proc(text: str) -> (str, int, float, bool, list[str], list[int]) {
+  key: str? = nil
   match json.string(text, "items[0].key") {
     Ok(found) => key = found
     Err(err) => fail("#{err.path}: #{err.message}")
@@ -15,7 +15,7 @@ read :: proc(text: string) -> (string, int, float, bool, list[string], list[int]
   seats := json.int(text, "items[0].seats") ?? nil
   price := json.float(text, "items[0].price") ?? nil
   electric := json.bool(text, "items[0].electric") ?? nil
-  ids: list[string] = [ ]
+  ids: list[str] = [ ]
   match json.strings(text, "items[].id") {
     Ok(found) => ids = found
     Err(_) => return "", 0, 0.0, false, [ ], [ ]

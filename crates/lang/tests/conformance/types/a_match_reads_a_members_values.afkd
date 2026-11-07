@@ -5,19 +5,19 @@
 // binds nothing, and two arms may each bind one name.
 import "std:io"; import "std:str"
 
-Repo :: struct { path: string, branch: string }
+Repo :: struct { path: str, branch: str }
 
 Level :: enum { low, high }
 
 Event :: enum {
   ping,
-  pushed(Repo, list[string]),
-  failed(string, int),
-  paged(Level, string),
+  pushed(Repo, list[str]),
+  failed(str, int),
+  paged(Level, str),
   waited(duration),
 }
 
-describe :: proc(event: Event) -> string {
+describe :: proc(event: Event) -> str {
   match event {
     .ping => "ping"
     .pushed(repo, shas) => "#{repo.path}@#{repo.branch}: #{len(shas)} — #{str.join(shas, ", ")}"

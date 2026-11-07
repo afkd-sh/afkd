@@ -3,7 +3,7 @@
 import "std:strconv"
 import "agent:claude"
 
-budget :: proc(input: string, judge: claude.Agent) -> (int, float) {
+budget :: proc(input: str, judge: claude.Agent) -> (int, float) {
   ratio := strconv.parse_float(judge("a ratio from 0 to 1?") ?? "") ?? 0.5
 
   n := strconv.parse_int(input) ?? 0                 // 0 when it does not parse

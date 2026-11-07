@@ -5,9 +5,9 @@ bad :: proc(r: fs.Error?) -> afkd.Scope? { // error: afkd.Scope cannot be a para
   nil
 }
 
-Problem :: struct { reason: string, hint: string? }
+Problem :: struct { reason: str, hint: str? }
 
-check :: proc(path: string) -> (int, Problem?) {
+check :: proc(path: str) -> (int, Problem?) {
   if !fs.is_file(path) {
     return 0, Problem{ reason: "日本 missing", hint: nil }
   }

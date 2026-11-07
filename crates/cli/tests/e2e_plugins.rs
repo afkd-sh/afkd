@@ -326,7 +326,7 @@ main = true
 
   [[kind.setting]]
   name = "model"
-  type = "string"
+  type = "str"
 
   [[kind.setting]]
   name = "max_words"
@@ -343,7 +343,7 @@ main = true
 
   [[kind.reply]]
   name = "verdict"
-  type = "string"
+  type = "str"
 
   [[kind.reply]]
   name = "score"
@@ -351,7 +351,7 @@ main = true
 
   [[kind.reply]]
   name = "tags"
-  type = "list[string]"
+  type = "list[str]"
 "#;
 
 #[test]

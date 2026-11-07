@@ -2,6 +2,6 @@
 OTHER :: { a: { b: "/srv/日本" } }
 BASE :: OTHER.a.b // error: a map key is read with brackets // hint: write OTHER["a"]["b"]
 
-go :: proc(d: string = OTHER.a.b) { // error: a map key is read with brackets // hint: write OTHER["a"]["b"]
+go :: proc(d: str = OTHER.a.b) { // error: a map key is read with brackets // hint: write OTHER["a"]["b"]
   $ echo #{d}
 }
