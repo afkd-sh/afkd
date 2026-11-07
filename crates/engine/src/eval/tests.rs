@@ -2813,6 +2813,83 @@ build :: proc(r: afkd.Run) {
 }
 
 #[test]
+fn a_sandboxed_command_reaches_the_dirs_a_setting_computes_at_load() {
+    // lang-v2 §5.3: the sandbox's `read_write` and the service's `work_dir` call procs at
+    // load, on this machine, `build-01`; the service's commands run in the dir they gave,
+    // the `$` line confined by a policy that binds both computed dirs and the run's
+    // scratch dir.
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        r##"import "afkd"; import "service:manual"
+import "std:env"
+import "std:os"
+
+HOME :: env.get("HOME") ?? "/root"
+
+/// The repo and its cache, where this machine keeps them.
+repo_dirs :: proc() -> List[str] {
+  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  if os.hostname() == "build-01" {
+    root = "/srv/app — 日本"
+  }
+  [ root, "#{root}/.cache" ]
+}
+
+/// The repo itself.
+app_dir :: proc() -> str {
+  repo_dirs()[0]
+}
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write repo_dirs()
+  read_only  "/usr/", "/etc/ssl/"
+}
+
+site :: service(manual) {
+  work_dir app_dir()
+  sandbox  repo_jail
+  on_run proc(run: afkd.Run) {
+    $ touch .cache/stamp
+    sh("pwd")
+  }
+}
+"##,
+    )]);
+    let site = h.service("site");
+    assert_eq!(site.root, PathBuf::from("/srv/app — 日本"));
+    let body = Harness::slot(site.on_trigger.as_ref()).confined(site.sandbox.as_deref());
+    let mut ctx = h.ctx();
+    ctx.working_dir.clone_from(&site.root);
+    ctx.scratch_dir = "/scratch/rün 1 ✓".into();
+    assert_eq!(h.run_body(&h.commands, &body, &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["touch .cache/stamp"]);
+    let dirs: Vec<PathBuf> = h
+        .commands
+        .shells()
+        .into_iter()
+        .map(|call| call.working_dir)
+        .collect();
+    assert_eq!(dirs, [PathBuf::from("/srv/app — 日本")]);
+    let jail = h.policy("repo_jail");
+    assert_eq!(h.commands.sandbox_stacks(), [vec![jail.clone()]]);
+    let binds: Vec<String> = jail
+        .policy()
+        .list("read_write")
+        .iter()
+        .map(|raw| afkd_lang::bind_run_context(raw, &ctx.run_context_map()).unwrap())
+        .collect();
+    assert_eq!(
+        binds,
+        [
+            "/srv/app — 日本",
+            "/srv/app — 日本/.cache",
+            "/scratch/rün 1 ✓"
+        ]
+    );
+}
+
+#[test]
 fn changes_reach_an_fswatch_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",

@@ -177,6 +177,9 @@ pub struct Resolved<'p> {
     pub(crate) reads: ReadBudget,
     /// What each type argument's value is read as (§3.7), by file and the value's span.
     pub(crate) type_args: HashMap<(FileId, Span), TypeArg>,
+    /// The value each call a setting or a parameter's default makes at load gave (§5.3,
+    /// §6.2), by file and the call's span.
+    pub(crate) load_calls: HashMap<(FileId, Span), Value>,
     /// What each name the prelude shares, `int` or `float`, names where a `.` follows it
     /// (§3.4), by file and the name's start: its std namespace, or nothing.
     namespace_roots: HashMap<(FileId, usize), Option<&'static str>>,
@@ -499,6 +502,18 @@ enum In {
     Bare,
 }
 
+/// Whose settings body the code walk is in, for the calls its values make at load (§5.3).
+#[derive(Clone, Copy)]
+enum BodyOf<'p> {
+    /// A queue's, a sandbox's or a service's: a call runs at load, and one whose proc reads
+    /// the definition back is a cycle.
+    Def(&'p ast::Decl),
+    /// The `daemon` block's: a call runs at load.
+    Daemon,
+    /// A schema instance's, whose values the constant evaluator reads (§5.5).
+    Instance,
+}
+
 /// Where the code walk is: the file, its package, the scope stack and what it is in.
 struct Walk<'p> {
     file: FileId,
@@ -584,6 +599,9 @@ pub(crate) struct Resolver<'p, 'o> {
     hidden: Vec<Hidden<'p>>,
     /// What each type argument's value is read as, by file and the value's span.
     type_args: HashMap<(FileId, Span), TypeArg>,
+    /// The value each call a setting or a parameter's default makes at load gave, by file
+    /// and the call's span.
+    pub(crate) load_calls: HashMap<(FileId, Span), Value>,
     /// What each name the prelude shares names before a `.`, by file and the name's start.
     namespace_roots: HashMap<(FileId, usize), Option<&'static str>>,
     /// Each import of a gone path, by file: its span and path.
@@ -619,6 +637,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             captured: HashSet::new(),
             hidden: Vec::new(),
             type_args: HashMap::new(),
+            load_calls: HashMap::new(),
             namespace_roots: HashMap::new(),
             gone_imports: Vec::new(),
             gone_uses: HashMap::new(),
@@ -1523,7 +1542,8 @@ impl<'p> Resolver<'p, '_> {
                     match item {
                         Item::Decl(decl) => self.walk_decl(&mut walk, decl),
                         Item::Daemon(daemon) => {
-                            self.walk_body(&mut walk, &daemon.body, None, In::Slot);
+                            let of = BodyOf::Daemon;
+                            self.walk_body(&mut walk, &daemon.body, None, In::Slot, of);
                         }
                     }
                 }
@@ -1554,7 +1574,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 w.at = at;
                 if let Some(body) = &def.body {
-                    self.walk_body(w, body, Some(def.kind), In::Slot);
+                    self.walk_body(w, body, Some(def.kind), In::Slot, BodyOf::Def(decl));
                 }
             }
             DeclValue::Proc(proc) => {
@@ -1565,6 +1585,8 @@ impl<'p> Resolver<'p, '_> {
                     }
                     if let Some(default) = &param.default {
                         self.walk_expr(w, default, VALUE);
+                        // Every name in the default is resolved, so its calls run now.
+                        self.load_calls_in(w.file, None, default);
                     }
                 }
                 for ty in &proc.rets {
@@ -1584,7 +1606,7 @@ impl<'p> Resolver<'p, '_> {
             // A schema's slots are called from code, as procs are (§5.11).
             DeclValue::Instance(decl) => {
                 self.check_type_name(w.file, &decl.schema, TypeUse::Instance);
-                self.walk_body(w, &decl.body, None, In::Proc);
+                self.walk_body(w, &decl.body, None, In::Proc, BodyOf::Instance);
             }
         }
     }
@@ -1927,8 +1949,21 @@ impl<'p> Resolver<'p, '_> {
 
     /// A definition's, an instance's or the `daemon` block's settings, `def` being the
     /// definition's kind, its code slots walked in `slot_at`: a service's own slots, or
-    /// an instance's, which are called as procs are (§5.11).
-    fn walk_body(&mut self, w: &mut Walk<'p>, body: &'p Body, def: Option<DefKind>, slot_at: In) {
+    /// an instance's, which are called as procs are (§5.11). The calls a definition's or the
+    /// `daemon` block's values make run at load (§5.3).
+    fn walk_body(
+        &mut self,
+        w: &mut Walk<'p>,
+        body: &'p Body,
+        def: Option<DefKind>,
+        slot_at: In,
+        of: BodyOf<'p>,
+    ) {
+        let owner = match of {
+            BodyOf::Def(decl) => Some(decl),
+            BodyOf::Daemon | BodyOf::Instance => None,
+        };
+        let at_load = !matches!(of, BodyOf::Instance);
         for setting in &body.settings {
             // A sandbox path list, whose items, a lone one included, may name the run's
             // scratch dir.
@@ -1986,7 +2021,18 @@ impl<'p> Resolver<'p, '_> {
                     w.frames.pop();
                     w.at = In::Load;
                 }
-                SettingValue::Body(body) => self.walk_body(w, body, None, slot_at),
+                SettingValue::Body(body) => self.walk_body(w, body, None, slot_at, of),
+            }
+            // Every name in the value is resolved, so its calls run now.
+            if at_load {
+                match &setting.value {
+                    SettingValue::Expr(value) => self.load_calls_in(w.file, owner, value),
+                    SettingValue::Jitter { lo, hi, .. } => {
+                        self.load_calls_in(w.file, owner, lo);
+                        self.load_calls_in(w.file, owner, hi);
+                    }
+                    SettingValue::Block(_) | SettingValue::Slot(_) | SettingValue::Body(_) => {}
+                }
             }
         }
     }
@@ -3162,6 +3208,7 @@ impl<'p> Resolver<'p, '_> {
             },
             reads: memo.reads(),
             type_args: self.type_args,
+            load_calls: self.load_calls,
             namespace_roots: self.namespace_roots,
         }
     }

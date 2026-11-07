@@ -1,10 +1,11 @@
 //! The IR builder: [`build`] walks a program the resolver and the checker found no error
 //! in, in the checker's order, and gives it back as an owned
 //! [`ir::Program`](super::Program). Each setting is shaped by the schema the checker
-//! checked it against and evaluated at load, a literal key path off a constant folded;
-//! code is built with the checker's name resolution and never evaluated. Local definitions
-//! are hoisted under the hidden identity `<owner>::<name>`. A fault the checker should
-//! have caught is an error, never a panic.
+//! checked it against and evaluated at load, a literal key path off a constant folded and
+//! a call of a proc read off what the resolver ran (§5.3); code is built with the checker's
+//! name resolution and never evaluated. Local definitions are hoisted under the hidden
+//! identity `<owner>::<name>`. A fault the checker should have caught is an error, never a
+//! panic.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -977,6 +978,10 @@ impl<'a> Builder<'a> {
                 let built = self.call(cx, callee, args);
                 self.settle(file, expr.span, built)?
             }
+            // A call the resolver ran at load gave this.
+            ExprKind::Call { .. } if self.resolved.load_calls.contains_key(&(file, expr.span)) => {
+                self.resolved.load_calls[&(file, expr.span)].clone()
+            }
             ExprKind::Call { callee, args }
                 if self.member_calls.contains_key(&(file, callee.span)) =>
             {
@@ -1583,6 +1588,12 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Field { .. } => self.chain(cx, expr, pos.nil_ok),
             ExprKind::Index { base, index } => self.index(cx, base, index, pos.nil_ok),
+            // A setting's call the resolver ran at load; code's calls are never among them.
+            ExprKind::Call { .. }
+                if self.resolved.load_calls.contains_key(&(cx.file, expr.span)) =>
+            {
+                Expr::Value(self.resolved.load_calls[&(cx.file, expr.span)].clone())
+            }
             ExprKind::Call { callee, args } => match (expr.fail_call(), built_result(expr)) {
                 (Some(reason), _) => {
                     Expr::Fail(reason.map(|reason| Box::new(self.expr(cx, reason, VALUE))))

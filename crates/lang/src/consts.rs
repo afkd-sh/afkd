@@ -480,7 +480,7 @@ pub(crate) struct Memo<'p> {
     charge: Charge,
     /// What every read of the load has copied (§4.1).
     reads: ReadBudget,
-    /// The steps the procs the load's constants call have run in all (§5.2).
+    /// The steps the procs the load calls have run in all (§5.2).
     steps: usize,
     /// How deep the procs running at load nest their calls, statements and expressions.
     nesting: usize,
@@ -518,25 +518,30 @@ impl<'p> Memo<'p> {
     }
 }
 
-/// Where an expression is evaluated: its file, whether it is a local constant's value,
-/// and whether it may call.
+/// Where an expression is evaluated: its file, whether the code walk reports its names,
+/// whether it may call, and whether it is a setting's.
 #[derive(Clone, Copy)]
 struct Cx {
     file: FileId,
-    /// A local constant's (§4.4), whose unknown names the code walk reports.
+    /// A local constant's (§4.4), or a setting's, whose unknown names the code walk
+    /// reports.
     local: bool,
-    /// A top-level constant's own value, which may call a proc, `len`, `contains` and
-    /// `has_key` (§5.2).
+    /// A constant's own value, top-level or local, or a setting's or a parameter default's
+    /// call, which may call a proc, `len`, `contains` and `has_key` (§5.2).
     calls: bool,
+    /// A setting's or a parameter default's call's argument (§5.3, §6.2): what is not
+    /// known at load in it is the checker's or the IR builder's to report, as it is in the
+    /// rest of the setting or the default.
+    setting: bool,
 }
 
-/// What a top-level constant's value holds, where it is refused something.
+/// What a constant's value holds, top-level or local, where it is refused something.
 const CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), operators, \
-     interpolation, lists, maps and struct literals, and calls of procs and of len, contains \
-     and has_key";
+     interpolation, lists, maps and struct literals, and calls of top-level procs and of len, \
+     contains and has_key";
 
-/// What every other load-time value holds, which calls nothing but `env.get(…)`: a local
-/// constant's, a field default's and a constant agent's argument.
+/// What every other load-time value holds, which calls nothing but `env.get(…)`: a field
+/// default's, an instance's field and a constant agent's argument.
 const LOCAL_CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), \
      operators, interpolation, lists, maps and struct literals";
 
@@ -744,6 +749,7 @@ impl<'p> Resolver<'p, '_> {
             })
             .map(|dep| (dep, Vec::new()))
             .collect();
+        // What a local constant's call reads is top-level, done before the walk forces it.
         if let Node::Const(..) = node {
             deps.extend(self.call_deps(file, expr));
         }
@@ -762,6 +768,7 @@ impl<'p> Resolver<'p, '_> {
                     file,
                     local: false,
                     calls: false,
+                    setting: false,
                 };
                 match &decl.value {
                     DeclValue::Const(expr) => {
@@ -795,6 +802,7 @@ impl<'p> Resolver<'p, '_> {
                     file,
                     local: false,
                     calls: false,
+                    setting: false,
                 };
                 self.at_top(|this| {
                     let value = this.eval(cx, expr);
@@ -814,7 +822,8 @@ impl<'p> Resolver<'p, '_> {
                 let cx = Cx {
                     file,
                     local: true,
-                    calls: false,
+                    calls: true,
+                    setting: false,
                 };
                 let outer = self.scope.replace(scope);
                 let value = self.eval(cx, expr);
@@ -1176,7 +1185,7 @@ impl<'p> Resolver<'p, '_> {
                     let values = values.into_iter().collect::<Option<Vec<_>>>()?;
                     Some(Value::Member { name, values })
                 }
-                None if cx.calls => self.load_call(cx, span, callee, args),
+                None if cx.calls => self.load_call(cx, span, callee, args, None),
                 None => self.not_load_time(cx, span, "a call"),
             },
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
@@ -1458,6 +1467,7 @@ impl<'p> Resolver<'p, '_> {
             file,
             local,
             calls: false,
+            setting: false,
         };
         match &expr.kind {
             ExprKind::Call { callee, args } if self.is_env_get(cx, callee) => {
@@ -1522,6 +1532,9 @@ impl<'p> Resolver<'p, '_> {
 
     /// Reports `what`, at `span`, as not known at load.
     fn not_load_time(&mut self, cx: Cx, span: Span, what: &str) -> Option<Value> {
+        if cx.setting {
+            return None;
+        }
         self.push(
             cx.file,
             Diagnostic::error(

@@ -1,0 +1,55 @@
+// case: fail
+// spec: 6.2, 4.4, 5.2, 6.3
+// A parameter's default and a local constant call at load under a constant's rules: a proc
+// that reaches sh is one error at the call, a fail at load fails the load there, a default
+// that calls its own proc back is recursion, and what the proc gives is checked against the
+// parameter's type. A default still calls no other function, and a local constant no local
+// proc.
+import "afkd"; import "service:manual"
+import "std:env"
+
+probe :: proc() -> str {
+  r := sh("uname -n")
+  r.stdout
+}
+
+/// The work root, which the environment must name.
+work_root :: proc() -> str {
+  env.get("WORK_ROOT_日本") ?? fail("WORK_ROOT_日本 is unset on this host ✓")
+}
+
+/// How many stages there are.
+stage_count :: proc() -> int {
+  3
+}
+
+stamped :: proc(at := probe()) -> str { // error: probe() cannot run at load: it reaches sh at daemon.afkd:12 // hint: a proc called at load computes from its arguments, constants and env.get; run sh in a slot
+  at
+}
+
+again :: proc(k := back()) -> int { // error: recursive call: again -> back -> again // hint: a proc cannot call itself, directly or through other procs
+  k
+}
+
+back :: proc() -> int {
+  again()
+}
+
+dated :: proc(~stamp := sh("date")) { // error: a default is a load-time value: literals and constants // hint: use a literal or a constant; compute anything else in the body
+}
+
+titled :: proc(title: str = stage_count()) -> str { // error: expected str, found int // note: parameter title is declared here (daemon.afkd:41) // hint: interpolate it: "#{stage_count()}"
+  title
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    ROOT :: work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a proc called at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+    cols :: proc() -> int {
+      80
+    }
+    WIDTH :: cols() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+    $ echo #{ROOT} #{WIDTH} #{stamped()} #{again()} #{titled()}
+    dated()
+  }
+}

@@ -1,10 +1,11 @@
-//! Calls at load (lang-v2 §5.2): what a top-level constant's value calls, run as the
-//! constant is evaluated, before the checker and the IR exist. The prelude's `len`,
-//! `contains` and `has_key` give the value the engine's evaluator would. A top-level proc
-//! runs over its syntax tree once a static scan of its body, and of every proc it calls,
-//! finds that it only computes. It may fail, and it is bounded by the load's steps, by how
-//! deep it nests, and by a value's bounds. What the checker or the resolver reports stops
-//! it without a message, so nothing is reported twice.
+//! Calls at load (lang-v2 §5.2): what a constant's value calls, run as the constant is
+//! evaluated, and what a setting or a parameter's default calls (§5.3, §6.2), run as it is
+//! walked, before the checker and the IR exist. The prelude's `len`, `contains` and
+//! `has_key` give the value the engine's evaluator would. A top-level proc runs over its
+//! syntax tree once a static scan of its body, and of every proc it calls, finds that it only
+//! computes. It may fail, and it is bounded by the load's steps, by how deep it nests, and by
+//! a value's bounds. What the checker or the resolver reports stops it without a message, so
+//! nothing is reported twice.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -24,10 +25,11 @@ use super::{
     value_too_large, Bound, Cx, Entries, Node, OpFault, ProcRef, Size, State, Value,
 };
 
-/// The prelude functions a top-level constant calls at load (§3.3).
+/// The prelude functions a constant, a setting or a parameter's default calls at load
+/// (§3.3).
 const BUILTINS: [&str; 3] = ["len", "contains", "has_key"];
 
-/// The most steps the procs a load's constants call run in all (§5.2).
+/// The most steps the procs a load calls run in all (§5.2).
 const MAX_LOAD_STEPS: usize = 1_000_000;
 
 /// The bytes of text one step pays for, where a value read, bound, assigned, passed or
@@ -74,6 +76,8 @@ struct Found {
     what: String,
     /// The name of the local definition it is, which the hint says to move.
     local: Option<String>,
+    /// The top-level definition it is a read of, by its file and where its name starts.
+    def: Option<(FileId, usize)>,
     file: FileId,
     span: Span,
 }
@@ -135,7 +139,8 @@ type Flow<T> = Result<T, Stop>;
 struct Frame<'p> {
     file: FileId,
     scopes: Vec<HashMap<&'p str, Local>>,
-    /// It evaluates a parameter's default, where nothing is called but `env.get` (§8.1).
+    /// It evaluates a parameter's default, where nothing is called but `env.get`, procs,
+    /// `len`, `contains` and `has_key` (§6.2).
     default: bool,
 }
 
@@ -191,9 +196,15 @@ struct Scan<'r, 'p, 'o> {
 
 impl<'p> Scan<'_, 'p, '_> {
     fn found(&mut self, what: impl Into<String>, span: Span) {
+        self.found_def(what, None, span);
+    }
+
+    /// [`found`](Self::found), a read of the top-level definition at `def`, if one.
+    fn found_def(&mut self, what: impl Into<String>, def: Option<(FileId, usize)>, span: Span) {
         let found = Found {
             what: what.into(),
             local: None,
+            def,
             file: self.file,
             span,
         };
@@ -248,6 +259,7 @@ impl<'p> Scan<'_, 'p, '_> {
                 self.events.push(Event::Found(Rc::new(Found {
                     what: format!("the local definition {name}"),
                     local: Some(name),
+                    def: None,
                     file: self.file,
                     span: decl.name.span,
                 })));
@@ -351,7 +363,9 @@ impl<'p> Scan<'_, 'p, '_> {
         };
         if let DeclValue::Def(def) = &decl.value {
             let shown = self.resolver.text(self.file, span);
-            self.found(format!("{} \"{shown}\"", def.kind.as_str()), span);
+            let at = self.resolver.top_file(pkg, decl);
+            let at = at.map(|file| (file, decl.name.span.start));
+            self.found_def(format!("{} \"{shown}\"", def.kind.as_str()), at, span);
         } else if let Some(node) = self.resolver.const_node(self.file, pkg, decl) {
             self.reads.push(node);
         }
@@ -359,15 +373,82 @@ impl<'p> Scan<'_, 'p, '_> {
 }
 
 impl<'p> Resolver<'p, '_> {
-    /// `callee(args)`, called at `span` in a top-level constant's value: a prelude function
-    /// that loads, over its arguments evaluated as the constant's value is, or a top-level
-    /// proc, run at load. Any other call is reported as not known at load.
+    /// Runs each call `expr`, a setting's value or a parameter's default written in `file`,
+    /// makes at load (§5.3, §6.2), and records what it gives by the call's span: a top-level
+    /// proc's, `len`'s, `contains`'s or `has_key`'s. `owner` is the definition the setting is
+    /// of, which a proc it calls cannot read back. Any other call is the IR builder's, and
+    /// its arguments are searched for calls in turn; code is not, as it never runs at load.
+    pub(crate) fn load_calls_in(
+        &mut self,
+        file: FileId,
+        owner: Option<&'p ast::Decl>,
+        expr: &'p Expr,
+    ) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => match self.callee(file, &|_| false, callee) {
+                Callee::Proc(_) => self.record_load_call(file, owner, expr.span, callee, args),
+                Callee::Builtin(name) if BUILTINS.contains(&name) => {
+                    self.record_load_call(file, owner, expr.span, callee, args);
+                }
+                _ => {
+                    for arg in args {
+                        self.load_calls_in(file, owner, &arg.value);
+                    }
+                }
+            },
+            ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Shell(_) => {}
+            _ => {
+                for sub in expr.subexprs() {
+                    self.load_calls_in(file, owner, sub);
+                }
+            }
+        }
+    }
+
+    /// Runs `callee(args)`, a call at `span` of `file` that a setting of `owner` or a
+    /// parameter's default makes, as a constant's call runs, and records its value. Its
+    /// arguments' reads count against one value's bound and the load's, as a constant's do
+    /// (§4.1).
+    fn record_load_call(
+        &mut self,
+        file: FileId,
+        owner: Option<&'p ast::Decl>,
+        span: Span,
+        callee: &'p Expr,
+        args: &'p [Arg],
+    ) {
+        // The walk reported every name in the call already.
+        let cx = Cx {
+            file,
+            local: true,
+            calls: true,
+            setting: true,
+        };
+        let outer = std::mem::take(&mut self.memo.charge);
+        let value = self.load_call(cx, span, callee, args, owner);
+        let charge = std::mem::replace(&mut self.memo.charge, outer);
+        let over = match (charge.copied.over(), charge.crossed) {
+            (Some(over), _) => Some((over, Bound::Value)),
+            (None, crossed) => crossed.map(|over| (over, Bound::Reads)),
+        };
+        if let Some((over, bound)) = over {
+            self.push(file, value_too_large(span, over, bound));
+        } else if let Some(value) = value {
+            self.load_calls.insert((file, span), value);
+        }
+    }
+
+    /// `callee(args)`, called at `span` in a top-level constant's value, or in a setting of
+    /// `reader`: a prelude function that loads, over its arguments evaluated as the
+    /// constant's value is, or a top-level proc, run at load. A proc that reads `reader`
+    /// back is a cycle. Any other call is reported as not known at load.
     pub(super) fn load_call(
         &mut self,
         cx: Cx,
         span: Span,
         callee: &'p Expr,
         args: &'p [Arg],
+        reader: Option<&'p ast::Decl>,
     ) -> Option<Value> {
         let found = self.callee(cx.file, &|_| false, callee);
         match found {
@@ -391,7 +472,14 @@ impl<'p> Resolver<'p, '_> {
             return None;
         }
         let call = self.text(cx.file, callee.span);
-        if let Some(found) = self.reach(proc) {
+        // A top-level proc reads none of the local definitions in scope at the call.
+        if let Some(found) = self.at_top(|this| this.reach(proc)) {
+            let cycle =
+                reader.and_then(|reader| self.read_back(cx.file, span, reader, proc, &found));
+            if let Some(cycle) = cycle {
+                self.push(cx.file, cycle);
+                return None;
+            }
             let source = self.program.source(found.file);
             let at = format!(
                 "{}:{}",
@@ -408,7 +496,7 @@ impl<'p> Resolver<'p, '_> {
             .zip(values)
             .map(|(arg, value)| (arg.name.as_ref().map(|name| name.name.as_str()), value))
             .collect();
-        let stop = match self.run_proc(proc, passed) {
+        let stop = match self.at_top(|this| this.run_proc(proc, passed)) {
             Ok(mut values) if values.len() == 1 => return values.pop(),
             // A proc that gives no value, or several, is the checker's.
             Ok(_) | Err(Stop::Stuck | Stop::Return(_) | Stop::Break) => return None,
@@ -424,6 +512,30 @@ impl<'p> Resolver<'p, '_> {
         };
         self.push(cx.file, diagnostic);
         None
+    }
+
+    /// The cycle error at `span` when `found`, what `proc` reaches, is a read of `reader`, the
+    /// definition declared in `file` whose setting calls `proc`. Its chain names `reader`,
+    /// each proc the read goes through, and `reader` again.
+    fn read_back(
+        &self,
+        file: FileId,
+        span: Span,
+        reader: &'p ast::Decl,
+        proc: ProcAt<'p>,
+        found: &Found,
+    ) -> Option<Diagnostic> {
+        let DeclValue::Def(def) = &reader.value else {
+            return None;
+        };
+        if found.def != Some((file, reader.name.span.start)) {
+            return None;
+        }
+        let name = identity(self.file_pkg[&file], &reader.name.name);
+        let mut chain = vec![name.as_str()];
+        chain.extend(self.reach_chain(proc));
+        chain.push(&name);
+        Some(definition_cycle(span, def.kind.as_str(), &chain))
     }
 
     /// What `callee`, written in `file`, is as a proc running at load takes it, a name
@@ -1351,9 +1463,14 @@ impl<'p> Resolver<'p, '_> {
         args: &'p [Arg],
     ) -> Flow<Vec<Value>> {
         let found = self.callee(frame.file, &|name| frame.get(name).is_some(), callee);
-        // A parameter's default calls nothing but `env.get` (§8.1), which the checker
-        // reports.
-        if frame.default && !matches!(found, Callee::Builtin("env.get") | Callee::Member(_)) {
+        // A parameter's default calls nothing but `env.get`, procs, `len`, `contains` and
+        // `has_key` (§6.2), which the checker reports.
+        let at_load = match found {
+            Callee::Builtin(name) => name == "env.get" || BUILTINS.contains(&name),
+            Callee::Member(_) | Callee::Proc(_) => true,
+            Callee::Reaches(_) | Callee::Open => false,
+        };
+        if frame.default && !at_load {
             return Err(Stop::Stuck);
         }
         let value = match found {
@@ -1561,6 +1678,13 @@ fn reaches_at_load(span: Span, call: &str, found: &Found, at: &str, chain: &[&st
     .hint(hint)
 }
 
+/// "sandbox cycle: …" at `span`, a call in a setting of a definition of kind `kind` whose
+/// proc reads the definition back, through the definitions and procs `chain`.
+fn definition_cycle(span: Span, kind: &str, chain: &[&str]) -> Diagnostic {
+    Diagnostic::error(span, format!("{kind} cycle: {}", chain.join(" -> ")))
+        .hint(format!("a {kind} cannot depend on itself"))
+}
+
 /// "`call`() failed at load: …" at `span`, a call of a proc that failed with `reason`.
 fn failed_at_load(span: Span, call: &str, reason: &str) -> Diagnostic {
     Diagnostic::error(span, format!("{call}() failed at load: {reason}")).hint(
@@ -1577,8 +1701,8 @@ fn past_the_steps(span: Span, call: &str) -> Diagnostic {
         format!("{call}() ran past the load's {MAX_LOAD_STEPS} steps"),
     )
     .hint(format!(
-        "the procs a load's constants call run at most {MAX_LOAD_STEPS} steps in all; compute \
-         less at load, or call it in a slot"
+        "the procs a load calls run at most {MAX_LOAD_STEPS} steps in all; compute less at \
+         load, or call it in a slot"
     ))
 }
 

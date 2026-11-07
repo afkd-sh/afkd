@@ -2192,21 +2192,21 @@ constant = identifier '::' expr
 
 A constant names a value that is known at load.
 
-- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Four kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); `len`, `contains` and `has_key` (§3.3); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc, `len`, `contains` and `has_key` are called only in a top-level constant's own value.
+- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Four kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); `len`, `contains` and `has_key` (§3.3); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc, `len`, `contains` and `has_key` are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `str?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `str`.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
 - **No cycles.** A constant that depends on itself, directly, through other constants or through a proc it calls, is an error that names the chain, each proc on it too. A proc's reads count whatever branch would run.
 - **Immutable, all of it.** `REPO = …`, `SITES["blog"] = …` and `CHECKS += [ … ]` are errors (§4.4). Copy a constant into a local to change the copy.
 - **Faults are load errors.** A division by zero, an overflow, an index out of range and a missing key of a literal key path (§3.6) fail the load where code would fail the run.
 
-**Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type.
+**Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
 - **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, and the calls `env.get(…)`, `os.platform()`, `os.hostname()`, `len`, `contains` and `has_key`. `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
 - **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and the other prelude functions, every other std function, `time.now()` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
-- **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load's constants call run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep.
-- **Only a top-level constant calls.** A setting, a parameter's default, a local definition (§5.6), a field default and an agent's argument call no proc.
+- **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep.
+- **Where a call runs.** A top-level or local constant, a setting of a queue, a sandbox, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load.
 
 The limits on a constant's value:
 
@@ -2216,7 +2216,7 @@ The limits on a constant's value:
 | Values | 100,000 per constant | each scalar, `nil` and proc counts one, and each list, map, struct and instance one beside what it holds, so `[ 1, 2 ]` is 3 |
 | Text | 4 MiB per constant | the UTF-8 bytes of every string the value owns, its map keys and its struct and field names included |
 | Reads | 400,000 values and 16 MiB of text per load | every read of a constant counts the constant whole, before it is copied: a constant's value reading another, and each read in code or in a setting |
-| Steps | 1,000,000 per load | each statement, expression and loop step of the procs constants call at load is a step, and each value they read, bind, assign, pass or return a step more for each value it holds and for each 64 bytes of its text |
+| Steps | 1,000,000 per load | each statement, expression and loop step of the procs a load calls is a step, and each value they read, bind, assign, pass or return a step more for each value it holds and for each 64 bytes of its text |
 
 Each constant a value reads counts whole, however little of it the value keeps: `[ BIG[0], BIG[0] ]` counts `BIG` twice. A constant past a bound has no value, so a chain of constants that each read the next is one error where it crosses the bound, and every read after the load's bound fails without another message.
 
@@ -2268,11 +2268,11 @@ repo_jail :: sandbox {
 
 **Errors**
 
-- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, an agent call's too, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key`. In a local definition, a field default or an agent's argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`.
+- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, an agent call's too, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key`. In a field default, an instance's field or an agent's argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`.
 - `constant cycle: ROOT -> HOME -> ROOT`, at the first constant of the chain. Hint: `a constant cannot depend on itself`. A proc a read goes through is named between the constants: `constant cycle: ROOTS -> repo_dirs -> ROOTS`.
 - `repo_dirs() cannot run at load: it reaches sh at daemon.afkd:12, through repo_dirs -> probe`, at the call, for what a proc reaches that does not only compute. The chain is left out when the called proc holds it itself. Hint: `a proc called at load computes from its arguments, constants and env.get; run sh in a slot`, naming what it reaches, or, for a local definition, `a proc called at load declares no local definitions: move WIDTH to the top level`.
 - `repo_dirs() failed at load: REPO_DIR is unset`, at the call, with the message of the `fail(…)` it reached, `failed` for a bare `fail()`, or the fault's own, such as `index 5 is out of range for a list of 3 items`. Hint: `a proc called at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot`.
-- `repo_dirs() ran past the load's 1000000 steps`, at the call that crosses the bound; every call after it fails without another message. Hint: `the procs a load's constants call run at most 1000000 steps in all; compute less at load, or call it in a slot`.
+- `repo_dirs() ran past the load's 1000000 steps`, at the call that crosses the bound; every call after it fails without another message. Hint: `the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot`.
 - `repo_dirs() nests deeper than 256 at load`. Hint: `a proc called at load, with the procs it calls, nests calls, statements and expressions at most 256 deep`.
 - `unknown name "run"`, for run data in a constant or a setting. Hint: `settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR`.
 - `cannot assign to constant "<name>"` (§4.4).
@@ -2296,7 +2296,7 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
-- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, an interpolated string, a list or map literal, or the name of a definition where the key takes one, such as `sandbox repo_jail`.
+- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, an interpolated string, a list or map literal, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc, `len`, `contains` or `has_key`, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
 - **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `network off`, `keep_runs on_fail`, `priority high`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
 - **Lists without brackets.** A key typed as a `List` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`.
   - One item is a list of one: `match "**/*.md"`.
@@ -2337,6 +2337,31 @@ docs :: service(fswatch) {
 }
 ```
 
+A setting that calls a proc, so the sandbox binds the dirs this machine keeps the repo in:
+
+<!-- validate: decl -->
+```afkd
+import "std:env"
+import "std:os"
+
+HOME :: env.get("HOME") ?? "/root"
+
+/// The repo and its cache, where this machine keeps them.
+repo_dirs :: proc() -> List[str] {
+  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  if os.hostname() == "build-01" {
+    root = "/srv/app"
+  }
+  [ root, "#{root}/.cache" ]
+}
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write repo_dirs()
+  read_only  "/usr/", "/etc/ssl/"
+}
+```
+
 **Errors**
 
 - `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near.
@@ -2358,6 +2383,7 @@ docs :: service(fswatch) {
 - `` setting `<key>` has no value ``. Hint: ``write `<key> value` or `<key> { ... }` ``.
 - `a jitter range is written lo~hi, not lo to hi` (§1.7).
 - The slot errors are §10.3's.
+- `sandbox cycle: repo_jail -> repo_dirs -> repo_jail`, at the call, for a setting whose proc reads back the definition the setting is of, naming each proc the read goes through; `service cycle: …` and `queue cycle: …` for the others. Hint: `a sandbox cannot depend on itself`. A call's other errors are §5.2's, each at the call: what the proc reaches that does not only compute, a `fail(…)` or fault it runs into, the load's steps, and how deep it nests.
 
 ### 5.4 Schemas
 
@@ -2514,7 +2540,7 @@ deploy :: service(manual) {
 A constant, struct, enum, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level, an agent with the call that makes it, `critic :: claude.agent(…)`. It belongs to that block. An agent made with `:=` instead is a local, whose arguments are read when its code runs (§7.1).
 
 - **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
-- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
+- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc, `len`, `contains` or `has_key`, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
 - **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
 - **No shadowing.** A local definition whose name is already in scope is an error, as for a local (§4.3): a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports. So is a local declared later in the block with its name, and so are two of one name in a block.
 - **Local procs capture nothing.** A local proc sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4).
@@ -2626,7 +2652,7 @@ log :: proc(text: str) {
 - **Positional.** Parameters are passed by position, and a call may pass a defaulted one by position too.
 - **Defaults last.** Among the positional parameters, those with a default come after those without.
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `pause=1s`, never by position. The `~` is written in the declaration only. Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
-- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4) or a schema instance (§5.5), never a call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load.
+- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), or a call of a top-level proc, `len`, `contains` or `has_key`, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body: the proc may assign it, and only its own copy changes (§2.12).
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
@@ -2636,7 +2662,12 @@ log :: proc(text: str) {
 ```afkd
 Target :: enum { staging, production }
 
-retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
+/// The wait between tries: longer on the shared build host.
+default_pause :: proc() -> duration {
+  if os.hostname() == "build-01" { 30s } else { 5s }
+}
+
+retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
   for _ in 0..<tries {
     if sh(cmd, timeout=20m).error == nil { return true }
     time.sleep(pause)
@@ -2656,7 +2687,7 @@ nightly :: proc() {
 }
 ```
 
-`retry("cargo test")` makes 3 tries with 5 seconds between them, `retry("cargo test", 5)` makes 5, and `pause` is passed by name only.
+`retry("cargo test")` makes 3 tries with 5 seconds between them, 30 on `build-01`, `retry("cargo test", 5)` makes 5, and `pause` is passed by name only.
 
 **Errors**
 
@@ -2674,9 +2705,9 @@ nightly :: proc() {
 
 - `name(args)` calls a proc of the same package, `pkg.name(args)` one of another package. Arguments bind as §3.7 says.
 - A call is an expression wherever its value fits: `if !retry("cargo test") { … }`. A proc that returns nothing is called as a statement only, and a proc that returns several values only on the right of a destructuring (§3.7).
-- **No recursion.** A proc never calls itself, directly or through other procs: the call graph is acyclic, which keeps every run bounded. The graph has an edge for each named call, for each slot that names a proc (§10.3), for each call through a schema instance's slot (§5.5), and for each call through a proc value to every proc of its type used as a value (§6.4).
+- **No recursion.** A proc never calls itself, directly or through other procs: the call graph is acyclic, which keeps every run bounded. The graph has an edge for each named call, a parameter default's included, for each slot that names a proc (§10.3), for each call through a schema instance's slot (§5.5), and for each call through a proc value to every proc of its type used as a value (§6.4).
 - **Failure.** A proc whose body fails fails its caller, and the run: the caller cannot catch it (§4.13). A failed value it returns, such as an `afkd.Process_Result`, is the caller's to read.
-- **At load.** A top-level constant may call a proc, which then runs at load, on the machine that loads the config (§5.2). It and every proc it calls only compute: no command, no std function but `env.get`, `os.platform` and `os.hostname`, no agent, and no local definition in its body.
+- **At load.** A constant, a setting or a parameter's default may call a proc, which then runs at load, on the machine that loads the config (§5.2). It and every proc it calls only compute: no command, no std function but `env.get`, `os.platform` and `os.hostname`, no agent, and no local definition in its body.
 
 <!-- validate: decl -->
 ```afkd
@@ -6347,7 +6378,7 @@ Every diagnostic the language's checks raise is in one file, the diagnostics cat
 
 | Evaluated | What |
 | --- | --- |
-| at load, and again at each reload | constants, settings, parameter defaults, the values of local definitions, the `daemon` block, plugin config files, the procs a top-level constant calls (§5.2), and every `env.get(…)` among them and `os.platform()` and `os.hostname()` in those procs |
+| at load, and again at each reload | constants, settings, parameter defaults, the values of local definitions, the `daemon` block, plugin config files, the procs a constant, a setting or a parameter's default calls (§5.2), and every `env.get(…)` among them and `os.platform()` and `os.hostname()` in those procs |
 | when a slot runs | the slot's code and the procs it calls, every `env.get(…)`, `sh`, `fs`, `git` and `afkd` call in them, and the arguments of each call that makes a local agent (§7.1) |
 | never at run time | names, types, imports and signatures: all fixed at load |
 

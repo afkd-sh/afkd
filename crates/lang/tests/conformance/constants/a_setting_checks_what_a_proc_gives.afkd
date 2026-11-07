@@ -1,0 +1,86 @@
+// case: fail
+// spec: 4.3, 10.1, 12.1
+// What a proc a setting calls gives is checked as the setting's type and rules check any
+// value: a relative path, a capacity out of range and a value of the wrong type are each
+// one error at the call, and a work_dir the sandbox does not bind warns with the dir the
+// proc worked out. An argument that is no value at load is one error, the checker's.
+import "afkd"; import "service:manual"
+import "std:env"
+
+/// A path relative to wherever the daemon starts.
+relative :: proc() -> str {
+  "src/日本"
+}
+
+/// The dirs a jail binds, one of them relative.
+mixed_dirs :: proc() -> List[str] {
+  [ "/srv/app", "cache/✓" ]
+}
+
+/// One lane per host in a fleet too large for a queue.
+fleet :: proc() -> int {
+  99
+}
+
+/// The port the site listens on, which is no path.
+port :: proc() -> int {
+  8080
+}
+
+/// The repo, off the dirs the jail binds.
+elsewhere :: proc(root: str) -> str {
+  "#{root}/../outside — 日本"
+}
+
+ROOT :: env.get("HOME") ?? "/root"
+
+jail :: sandbox {
+  read_write mixed_dirs() // error: read_write takes an absolute path, not "cache/✓"
+}
+
+bound :: sandbox {
+  read_write "#{ROOT}/src"
+}
+
+lanes :: queue { capacity fleet() } // error: capacity must be 0 to 32, not 99
+
+loose :: service(manual) {
+  work_dir relative() // error: work_dir takes an absolute path, not "src/日本"
+  on_run proc(run: afkd.Run) {
+    $ echo "日本 ✓"
+  }
+}
+
+typed :: service(manual) {
+  work_dir port() // error: expected str, found int
+  on_run proc(run: afkd.Run) {
+    $ echo "日本 ✓"
+  }
+}
+
+outside :: service(manual) {
+  work_dir elsewhere("/opt") // warning: work_dir "/opt/../outside — 日本" is not under a path the sandbox binds
+  sandbox  bound
+  on_run proc(run: afkd.Run) {
+    $ echo "日本 ✓"
+  }
+}
+
+/// A dir picked off a value.
+pick :: proc(from: str) -> str {
+  "/srv/#{from}"
+}
+
+packaged :: service(manual) {
+  work_dir pick(env) // error: std namespace env is not a value // hint: name one of its members, as in env.<name>
+  on_run proc(run: afkd.Run) {
+    $ echo "日本 ✓"
+  }
+}
+
+named :: service(manual) {
+  work_dir pick(bound) // error: expected str, found afkd.Sandbox
+  on_run proc(run: afkd.Run) {
+    $ echo "日本 ✓"
+  }
+}

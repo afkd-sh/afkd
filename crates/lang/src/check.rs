@@ -399,7 +399,8 @@ enum Site {
     /// A constant's value: what the constant evaluator reports there is not reported
     /// again.
     LoadTime,
-    /// A parameter's default, which only literals and constants may make (§8.1).
+    /// A parameter's default, which only literals, constants and calls at load may make
+    /// (§6.2).
     Default,
 }
 
@@ -471,8 +472,8 @@ struct Scope<'a> {
     file: FileId,
     frames: Frames<'a, Local<'a>>,
     site: Site,
-    /// Whether the walk is in a top-level constant's own value, which may call a proc,
-    /// `len`, `contains` and `has_key` at load (§5.2).
+    /// Whether the walk is in a top-level or local constant's own value, which may call a
+    /// proc, `len`, `contains` and `has_key` at load (§5.2).
     load_calls: bool,
     code: Code<'a>,
     /// How many `parallel` branches the walk is inside.
@@ -1458,7 +1459,7 @@ impl<'a> Checker<'a> {
         let mut ty = match &decl.value {
             DeclValue::Const(value) => {
                 let mut sc = self.site_scope(decl, Site::LoadTime);
-                sc.load_calls = self.resolved.local(sc.file, decl).is_none();
+                sc.load_calls = true;
                 self.expr(&mut sc, value, None, VALUE)
             }
             _ => Type::Unknown,
@@ -1937,6 +1938,11 @@ impl<'a> Checker<'a> {
         };
         self.sig_building.insert(key(decl));
         let mut sc = self.site_scope(decl, Site::Default);
+        // What a default calls at load is a call of the proc's, for recursion (§6.3).
+        sc.code = Code::Proc {
+            decl,
+            rets: Vec::new(),
+        };
         let params = proc
             .params
             .iter()
@@ -5436,8 +5442,9 @@ impl<'a> Checker<'a> {
             // `env.get(…)` reads when it is evaluated, which in a constant or a default
             // is at load (§14.6).
             Site::LoadTime | Site::Default if self.is_env_get(sc, callee) => {}
-            // A top-level constant calls these at load, typed as in code.
+            // A constant and a parameter's default call these at load, typed as in code.
             Site::LoadTime if sc.load_calls && self.load_callee(sc, callee) => {}
+            Site::Default if self.load_callee(sc, callee) => {}
             // Not known at load, which the evaluator reports; its arguments are not
             // looked at.
             Site::LoadTime => return vec![Type::Unknown],
@@ -5617,9 +5624,9 @@ impl<'a> Checker<'a> {
             .is_some_and(|f| f.ns == Some("env") && f.name == "get")
     }
 
-    /// Whether `callee` runs at load where a top-level constant calls it (§5.2): a
-    /// top-level proc, by its name or through its package, or the prelude's `len`,
-    /// `contains` or `has_key`.
+    /// Whether `callee` runs at load where a constant or a parameter's default calls it
+    /// (§5.2): a top-level proc, by its name or through its package, or the prelude's
+    /// `len`, `contains` or `has_key`.
     fn load_callee(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
         let (root, members) = flatten(callee);
         let ExprKind::Name(name) = &root.kind else {

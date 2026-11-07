@@ -1345,7 +1345,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/local_not_known_at_load",
             "a constant must be known at load",
-            "go :: proc() {\n  WIDTH :: len(\"日本 ✓\")\n  $ echo #{WIDTH}\n}\n",
+            "go :: proc() {\n  cols :: proc() -> int {\n    len(\"日本 ✓\")\n  }\n  WIDTH :: cols()\n  $ echo #{WIDTH}\n}\n",
         ),
         main_case(
             "consts/index_out_of_range",
@@ -1418,6 +1418,11 @@ fn cases() -> Vec<Case> {
             "spin :: proc() -> int {\n  n := 0\n  for _ in 0..<2000000 {\n    n += 1\n  }\n  n\n}\n\nN :: spin()\n",
         ),
         main_case("consts/load_nesting", "nests deeper than 256 at load", &proc_chain),
+        main_case(
+            "consts/definition_cycle",
+            "sandbox cycle",
+            "repo_dirs :: proc() -> List[str] {\n  jail := repo_jail\n  [ \"/srv/リポ\" ]\n}\n\nrepo_jail :: sandbox {\n  read_write repo_dirs()\n}\n",
+        ),
         // --- Types --------------------------------------------------------------------
         main_case(
             "check/mismatch_interpolate",
@@ -2970,7 +2975,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 393;
+const SITES: usize = 394;
 
 #[test]
 fn the_catalogue_covers_every_site() {

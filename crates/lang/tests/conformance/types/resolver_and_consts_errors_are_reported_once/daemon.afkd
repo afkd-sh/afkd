@@ -10,8 +10,8 @@ retry :: proc(cmd: str, tries := 3) -> bool { tries > 0 }
 some_proc :: proc() { }
 develop :: service(manual) { on_run proc(run: afkd.Run) { some_proc() } }
 
-X :: sh("true") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
-Y :: [ develop ] // error: a constant must be known at load: service "develop" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+X :: sh("true") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+Y :: [ develop ] // error: a constant must be known at load: service "develop" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
 Z :: some_proc
 // A proc a constant calls takes its arguments as code does, which the checker reports: the
 // call does not run, and the evaluator adds nothing.

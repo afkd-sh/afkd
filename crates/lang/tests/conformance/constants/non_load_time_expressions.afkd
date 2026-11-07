@@ -5,13 +5,13 @@ import "@test/kanban"
 
 builder :: claude.agent()
 gate :: proc() { }
-CALL  :: sort([ 1 ]) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
-SEND  :: builder("x") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+CALL  :: sort([ 1 ]) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+SEND  :: builder("x") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
 SELF  :: self // error: self is valid only in a service's own slots // hint: name the service instead
-DEF   :: builder // error: a constant must be known at load: agent "builder" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+DEF   :: builder // error: a constant must be known at load: agent "builder" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
 PROC  :: gate
-FN    :: sh // error: a constant must be known at load: prelude function "sh" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
-FS    :: fs.read_file // error: a constant must be known at load: fs.read_file is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+FN    :: sh // error: a constant must be known at load: prelude function "sh" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+FS    :: fs.read_file // error: a constant must be known at load: fs.read_file is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
 VALUE :: kanban.me // error: plugin kanban has no value "me": plugins expose no values // hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
-LIST  :: [ "a", builder ] // error: a constant must be known at load: agent "builder" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
-GET   :: env.get // error: a constant must be known at load: env.get is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+LIST  :: [ "a", builder ] // error: a constant must be known at load: agent "builder" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+GET   :: env.get // error: a constant must be known at load: env.get is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key

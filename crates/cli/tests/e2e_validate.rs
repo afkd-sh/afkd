@@ -12,7 +12,9 @@
 //! the settings; an empty list or map by the setting that takes a collection of its kind, or
 //! by a list of the settings when none does. A proc a constant calls runs at load on the
 //! validating host, one that reaches `sh` is one error naming it and where, and a constant
-//! that reaches itself through procs is one cycle error naming them.
+//! that reaches itself through procs is one cycle error naming them. A proc a setting calls
+//! runs there too, `doctor` reporting its failure as `validate` does, and a `work_dir` it
+//! gives is judged against the sandbox's binds.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -952,4 +954,63 @@ fn a_constant_runs_a_proc_on_the_loading_host() {
         "{stderr}"
     );
     assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+}
+
+#[test]
+fn a_setting_runs_a_proc_on_the_loading_host() {
+    // lang-v2 §5.3: a setting calls a proc as a constant does, at load on the machine that
+    // loads the config. Its `fail` carries `os.hostname()`, the validating host's own name,
+    // into one error, and `doctor`, whose front half is `validate`'s, reports it byte for
+    // byte. A config that loads is judged on what the proc gave: its work_dir, named after
+    // this host, is not under the sandbox's binds, which warns once with the dir.
+    let host = std::process::Command::new("uname")
+        .arg("-n")
+        .output()
+        .expect("run uname -n");
+    let host = String::from_utf8_lossy(&host.stdout).trim().to_owned();
+    let dir = dir_with_config(&main(&format!(
+        "import \"std:os\"\n\n/// Where this machine keeps the site.\n\
+         site_dir :: proc() -> str {{\n  \
+         fail(\"no work dir on #{{os.hostname()}} — 日本 ✓\")\n}}\n\n{}",
+        service(
+            "site",
+            "manual",
+            "  work_dir site_dir()",
+            "    $ echo \"日本 ✓\"\n"
+        ),
+    )));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let failed = format!("error: site_dir() failed at load: no work dir on {host} — 日本 ✓");
+    assert_eq!(stderr.matches(&failed).count(), 1, "{failed}:\n{stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    let doctor = run_subcommand(dir.path(), "doctor");
+    assert_eq!(doctor.status.code(), Some(1), "{doctor:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&doctor.stdout),
+        stdout,
+        "doctor's card stdout must equal validate's"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&doctor.stderr),
+        stderr,
+        "doctor's card stderr must equal validate's"
+    );
+
+    let dir = dir_with_config(&main(&format!(
+        "import \"std:os\"\n\n/// Where this machine keeps the site.\n\
+         site_dir :: proc() -> str {{\n  \"/srv/#{{os.hostname()}}\"\n}}\n\n\
+         jail :: sandbox {{\n  read_write \"/srv/日本 ✓\"\n}}\n\n{}",
+        service(
+            "site",
+            "manual",
+            "  work_dir site_dir()\n  sandbox  jail",
+            "    $ echo \"日本 ✓\"\n"
+        ),
+    )));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let warned = format!("warning: work_dir \"/srv/{host}\" is not under a path the sandbox binds");
+    assert_eq!(stderr.matches(&warned).count(), 1, "{warned}:\n{stderr}");
+    assert_warns_once(&stdout, &stderr);
 }

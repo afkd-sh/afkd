@@ -314,6 +314,101 @@ repo_jail :: sandbox {
 }
 
 #[test]
+fn a_setting_binds_what_a_proc_gives_on_each_load() {
+    // lang-v2 §5.3: a setting calls a proc as a constant does, and it runs again on each
+    // load, on the machine that loads the config. Two loads of one tree on two hosts bind
+    // two answers: the sandbox's dirs, the service's work_dir and the queue's capacity.
+    let src = r##"import "afkd"; import "service:manual"
+import "std:env"
+import "std:os"
+
+HOME  :: env.get("HOME") ?? "/root"
+LANES :: [ "build", "test" ]
+
+/// The repo and its cache, where this machine keeps them.
+repo_dirs :: proc() -> List[str] {
+  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  if os.hostname() == "build-01" {
+    root = "/srv/app"
+  }
+  [ root, "#{root}/.cache" ]
+}
+
+/// The repo itself.
+app_dir :: proc() -> str {
+  repo_dirs()[0]
+}
+
+/// One lane per stage, and one more on the build host.
+lanes_here :: proc(names: List[str]) -> int {
+  if os.hostname() == "build-01" {
+    return len(names) + 1
+  }
+  len(names)
+}
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write repo_dirs()
+  read_only  "/usr/", "/etc/ssl/"
+}
+
+stages :: queue { capacity lanes_here(LANES) }
+
+site :: service(manual) {
+  work_dir app_dir()
+  sandbox  repo_jail
+  queue    stages
+  on_run proc(run: afkd.Run) {
+    $ touch .cache/stamp
+  }
+}
+"##;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    fs::write(dir.path().join("daemon.afkd"), src).expect("write daemon.afkd");
+    let bound = |hostname: &str, vars: &[(&str, &str)]| {
+        let config = lower_on(dir.path(), &[], vars, hostname).unwrap_or_else(|e| panic!("{e}"));
+        let ([jail], [site], [stages]) = (
+            config.sandboxes.as_slice(),
+            config.services.as_slice(),
+            config.queues.as_slice(),
+        ) else {
+            panic!("one sandbox, service and queue: {config:?}");
+        };
+        (
+            jail.policy.list("read_write"),
+            site.root.clone(),
+            stages.capacity,
+        )
+    };
+    let repo = [("REPO_DIR", "/home/dev/日本 ✓/app")];
+    assert_eq!(
+        bound("build-01", &repo),
+        (
+            vec![
+                "/srv/app".to_owned(),
+                "/srv/app/.cache".to_owned(),
+                "@{run:scratch_dir}".to_owned()
+            ],
+            "/srv/app".into(),
+            3
+        )
+    );
+    assert_eq!(
+        bound("laptop", &repo),
+        (
+            vec![
+                "/home/dev/日本 ✓/app".to_owned(),
+                "/home/dev/日本 ✓/app/.cache".to_owned(),
+                "@{run:scratch_dir}".to_owned()
+            ],
+            "/home/dev/日本 ✓/app".into(),
+            2
+        )
+    );
+}
+
+#[test]
 fn the_before_after_program_lowers() {
     let after = v2(BEFORE_AFTER_V2, &[]);
 

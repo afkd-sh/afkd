@@ -1,0 +1,67 @@
+// case: check
+// spec: 4.3, 10.1, 12.1
+// A setting calls a proc at load as a constant does: the dirs a sandbox binds, a service's
+// work_dir under them, a queue's capacity and an interval's gap are worked out on this
+// machine before the settings are read, and checked as any value is.
+import "afkd"; import "service:interval"; import "service:manual"
+import "std:env"
+import "std:os"
+
+HOME  :: env.get("HOME") ?? "/root"
+LANES :: [ "build", "test", "ship" ]
+
+/// The repo and its cache, where this machine keeps them.
+repo_dirs :: proc() -> List[str] {
+  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  if os.hostname() == "build-01" {
+    root = "/srv/app"
+  }
+  [ root, "#{root}/.cache" ]
+}
+
+/// The repo itself.
+app_dir :: proc() -> str {
+  repo_dirs()[0]
+}
+
+/// The gap between polls: `elsewhere` off the build host.
+poll_gap :: proc(elsewhere: duration) -> duration {
+  if os.hostname() == "build-01" {
+    return 1m
+  }
+  elsewhere
+}
+
+/// The tools a jail reads, by platform.
+tool_dirs :: proc(extra: str) -> List[str] {
+  [ "/usr/", "/etc/ssl/", extra ]
+}
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write repo_dirs()
+  read_only  tool_dirs("/opt/日本 ✓/")
+}
+
+stages :: queue { capacity len(LANES) }
+
+site :: service(manual) {
+  work_dir app_dir()
+  sandbox  repo_jail
+  queue    stages
+  on_run proc(run: afkd.Run) {
+    $ echo "日本 ✓"
+  }
+}
+
+poll :: service(interval) {
+  every poll_gap(5m)
+  on_run proc(run: afkd.Run) {
+    cage :: sandbox {
+      read_only tool_dirs("#{HOME}/.config")
+    }
+    with sandbox(cage) {
+      $ ls
+    }
+  }
+}

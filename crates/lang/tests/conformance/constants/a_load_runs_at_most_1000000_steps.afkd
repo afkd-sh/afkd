@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.2
-// The procs a load's constants call run at most 1,000,000 steps in all: the call that runs
+// The procs a load calls run at most 1,000,000 steps in all: the call that runs
 // past them is one error, and every call after it fails without a second.
 spin :: proc(n: int) -> int {
   total := 0
@@ -11,5 +11,5 @@ spin :: proc(n: int) -> int {
 }
 
 SMALL :: spin(10)
-LARGE :: spin(2000000) // error: spin() ran past the load's 1000000 steps // hint: the procs a load's constants call run at most 1000000 steps in all; compute less at load, or call it in a slot
+LARGE :: spin(2000000) // error: spin() ran past the load's 1000000 steps // hint: the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot
 AFTER :: spin(1)

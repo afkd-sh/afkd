@@ -1097,12 +1097,12 @@ ROOT :: "#{HOME}/リポ"
 daemon.afkd:1:10: error: a constant must be known at load: a call is not
 STAMP :: sh("date")
          ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of procs and of len, contains and has_key
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
 == consts/local_not_known_at_load ==
-daemon.afkd:2:12: error: a constant must be known at load: a call is not
-  WIDTH :: len("日本 ✓")
-           ^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+daemon.afkd:5:12: error: a constant must be known at load: a call is not
+  WIDTH :: cols()
+           ^^^^^^
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
 == consts/index_out_of_range ==
 daemon.afkd:2:7: error: index 5 is out of range for a list of 3 items
 AT :: PORTS[5]
@@ -1168,12 +1168,17 @@ DIR :: repo_dir()
 daemon.afkd:9:6: error: spin() ran past the load's 1000000 steps
 N :: spin()
      ^^^^^^
-  hint: the procs a load's constants call run at most 1000000 steps in all; compute less at load, or call it in a slot
+  hint: the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot
 == consts/load_nesting ==
 daemon.afkd:1:6: error: p0() nests deeper than 256 at load
 X :: p0()
      ^^^^
   hint: a proc called at load, with the procs it calls, nests calls, statements and expressions at most 256 deep
+== consts/definition_cycle ==
+daemon.afkd:7:14: error: sandbox cycle: repo_jail -> repo_dirs -> repo_jail
+  read_write repo_dirs()
+             ^^^^^^^^^^^
+  hint: a sandbox cannot depend on itself
 == check/mismatch_interpolate ==
 daemon.afkd:6:9: error: expected str, found int
   greet(n)

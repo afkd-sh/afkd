@@ -1097,6 +1097,59 @@ site :: service(manual) {
 }
 
 #[test]
+fn a_default_and_a_local_constant_hold_what_a_proc_gave() {
+    // A default and a local constant that call a proc hold what it gave at load, on this
+    // machine and in this environment, where code reads them.
+    let program = ir_of(
+        r##"import "std:env"; import "std:os"
+
+/// This machine, and the repo it keeps.
+host_repo :: proc() -> str {
+  "#{os.hostname()}:#{env.get("REPO_DIR") ?? "/srv/app"}"
+}
+
+greet :: proc(name := host_repo(), ~tries := len([ 1, 2 ])) -> str {
+  "#{name} x#{tries}"
+}
+
+tag :: proc() -> str {
+  LABEL :: host_repo()
+  note :: proc(by := host_repo()) -> str {
+    by
+  }
+  "#{LABEL} #{note()}"
+}
+"##,
+        &[("REPO_DIR", "/srv/日本 ✓")],
+    );
+    let code = |identity: &str| {
+        let found = program.procs.iter().find(|p| p.origin.identity == identity);
+        &found.unwrap_or_else(|| panic!("no proc {identity}")).code
+    };
+    let gave = text("build-01:/srv/日本 ✓");
+    let defaults = |identity: &str| -> Vec<Option<Value>> {
+        let params = code(identity).params.iter();
+        params.map(|param| param.default.clone()).collect()
+    };
+    assert_eq!(defaults("greet"), [Some(gave.clone()), Some(Value::Int(2))]);
+    assert_eq!(defaults("tag::note"), [Some(gave.clone())]);
+    let [tail] = code("tag").body.stmts.as_slice() else {
+        panic!("tag is one statement: {:?}", code("tag").body);
+    };
+    assert_eq!(
+        tail.kind,
+        StmtKind::Return(vec![Expr::Str(vec![
+            Part::Interp(Expr::Value(gave)),
+            Part::Text(" ".into()),
+            Part::Interp(Expr::Call {
+                callee: Callee::Proc("tag::note".into()),
+                args: vec![],
+            }),
+        ])])
+    );
+}
+
+#[test]
 fn a_setting_reads_a_constant_key_with_brackets() {
     // A settings line reads a constant's key with brackets (§4.3), in an interpolation
     // too.

@@ -1822,16 +1822,21 @@ impl<'a> Checker<'a> {
     }
 
     /// `expr`'s value, when known at load: literals, negated literals, interpolated
-    /// strings, constants, `pkg.NAME`, `env.get(…)`, `nil` when it is unset, and a `??`
-    /// whose left side is known.
+    /// strings, constants, `pkg.NAME`, `env.get(…)`, `nil` when it is unset, a call a
+    /// setting makes at load (§5.3), and a `??` whose left side is known.
     pub(super) fn load_value(&self, sc: &Scope<'a>, expr: &Expr) -> Option<Value> {
         consts::load_time_value(expr, &|expr| self.load_leaf(sc, expr))
     }
 
-    /// The value of `expr` that is not built from literals: `env.get(…)`, a constant, or
-    /// `pkg.NAME`.
+    /// The value of `expr` that is not built from literals: `env.get(…)`, a constant,
+    /// `pkg.NAME`, or what a call the resolver ran at load gave.
     fn load_leaf(&self, sc: &Scope<'a>, expr: &Expr) -> Option<Value> {
         Some(match &expr.kind {
+            ExprKind::Call { .. }
+                if self.resolved.load_calls.contains_key(&(sc.file, expr.span)) =>
+            {
+                self.resolved.load_calls[&(sc.file, expr.span)].clone()
+            }
             ExprKind::Call { callee, args } if self.is_env_get(sc, callee) => {
                 let [arg] = args.as_slice() else {
                     return None;
