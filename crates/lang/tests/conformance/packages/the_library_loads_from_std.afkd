@@ -67,7 +67,7 @@ main :: proc() {
     time:    nil,
     whole:   nil,
     real:    nil,
-  flag:    nil,
+    flag:    nil,
     json:    nil,
     hash:    nil,
     re:      nil,

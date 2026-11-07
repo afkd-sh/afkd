@@ -67,7 +67,7 @@ main :: proc() {
     clock: nil,
     whole: nil,
     real:  nil,
-  flag:  nil,
+    flag:  nil,
     js:    nil,
     hash:  nil,
     regex: nil,
