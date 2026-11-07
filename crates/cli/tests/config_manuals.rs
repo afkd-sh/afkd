@@ -3769,6 +3769,185 @@ fn no_page_calls_the_language_a_config_language() {
     );
 }
 
+/// The lines that write `string` in a type's shape on purpose, as `(repo-relative path,
+/// fragment of the line)`. A fragment, not a line number: the reference and lang-v2 change
+/// in nearly every issue, and a text key still pins one line.
+const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
+    // The retired word, named by the error that refuses it and by the rule that frees it.
+    (
+        "docs/language/reference.md",
+        "where a type is written. Hint: `write str` (§2.2)",
+    ),
+    (
+        "docs/language/reference.md",
+        "nor is `string`, which is free",
+    ),
+    ("docs/language/reference.md", "as in `proc(name: string)`"),
+    ("docs/lang-v2.md", "and `string` is a plain name"),
+    (
+        "docs/lang-v2.md",
+        "`string` where a type is written is an error",
+    ),
+    ("docs/lang-v2.md", "keep `string`; take both"),
+    // A manifest's refused types, and the message that refuses them.
+    (
+        "docs/language/reference.md",
+        "A `string` type, `list[string]` and `map[string]` included",
+    ),
+    (
+        "docs/language/reference.md",
+        "with type `string`; `string` is `str` now",
+    ),
+    (
+        "docs/lang-v2.md",
+        "a field `string`, `list[string]` or `map[string]` is refused",
+    ),
+    ("docs/plugins.md", "A field typed `string`,"),
+    (
+        "docs/plugins.md",
+        "`list[string]` or `map[string]` is refused",
+    ),
+    (
+        "docs/plugins.md",
+        "with type `string`; `string` is `str` now",
+    ),
+    // The highlighter theme's role for a string literal, not the type.
+    ("web/README.md", "`identity`, `string`, `literal`"),
+    // The 0.2.0 release entry, which records what that grammar shipped.
+    (
+        "tools/vscode-afkd/CHANGELOG.md",
+        "`int`, `float`, `bool`, `string`, `duration`",
+    ),
+];
+
+/// A dated review whose proposals quote the spelling of their day, kept as the historical
+/// records under [`SWEEP_EXEMPT`] are.
+const STRING_TYPE_EXEMPT: &str = "docs/language-design-review.md";
+
+/// The shapes that write `string` as a type, each as the text that must stand before and
+/// after the word.
+const STRING_TYPE_SHAPES: &[(&str, &str, &str)] = &[
+    ("`string`", "`", "`"),
+    ("[string", "[", ""),
+    ("string?", "", "?"),
+    (": string", ": ", ""),
+    ("-> string", "-> ", ""),
+];
+
+/// Every [`STRING_TYPE_SHAPES`] hit in `doc`, as `(1-based line, shape)`, fences included,
+/// since no test validates an output fence. The word counts only whole: `strings` and the
+/// member `json.string` are not the type.
+fn string_type_sites(doc: &str) -> Vec<(usize, &'static str)> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut hits = Vec::new();
+    for (idx, line) in doc.lines().enumerate() {
+        for (at, word) in line.match_indices("string") {
+            let (before, after) = (&line[..at], &line[at + word.len()..]);
+            if before.ends_with(|c: char| ident(c) || c == '.') || after.starts_with(ident) {
+                continue;
+            }
+            hits.extend(
+                STRING_TYPE_SHAPES
+                    .iter()
+                    .filter(|(_, pre, post)| before.ends_with(pre) && after.starts_with(post))
+                    .map(|(shape, _, _)| (idx + 1, *shape)),
+            );
+        }
+    }
+    hits
+}
+
+/// Every swept doc as `(relative path, text)`: each `*.md` of the sweepable tree, and
+/// `llms.txt`.
+fn swept_docs() -> Vec<(String, String)> {
+    let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
+    sweepable_tree(&root)
+        .into_iter()
+        .filter_map(|path| {
+            let rel = path
+                .strip_prefix(&root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            // `SWEEP_EXEMPT` names only `web/node_modules/`; a gate or probe run can leave
+            // another, whose package READMEs write TypeScript's `: string`.
+            let kept = (path.extension().is_some_and(|ext| ext == "md") || rel == "llms.txt")
+                && rel != STRING_TYPE_EXEMPT
+                && !rel.split('/').any(|seg| seg == "node_modules");
+            if !kept {
+                return None;
+            }
+            let text = std::fs::read_to_string(&path).ok()?;
+            Some((rel, text))
+        })
+        .collect()
+}
+
+#[test]
+fn no_doc_writes_string_as_a_type() {
+    // The text type is `str` (lang-v2 22.68), and `string` where a type is written is a load
+    // error. A page that still writes `list[string]` or `` `string` `` teaches a reader, or a
+    // model handed `llms.txt`, a config afkd refuses. English "a string" and JSON's
+    // `"type": "string"` are not in these shapes.
+    let docs = swept_docs();
+    let mut offenders = Vec::new();
+    let mut used = BTreeSet::new();
+    for (path, text) in &docs {
+        let lines: Vec<&str> = text.lines().collect();
+        for (line, shape) in string_type_sites(text) {
+            let allowed = STRING_TYPE_ALLOWED
+                .iter()
+                .position(|(at, fragment)| at == path && lines[line - 1].contains(fragment));
+            match allowed {
+                Some(entry) => {
+                    used.insert(entry);
+                }
+                None => offenders.push(format!("{path}:{line}: {shape}")),
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "a doc still writes string as a type; the text type is str (lang-v2 22.68):\n  {}",
+        offenders.join("\n  ")
+    );
+    for (entry, (path, fragment)) in STRING_TYPE_ALLOWED.iter().enumerate() {
+        assert!(
+            used.contains(&entry),
+            "allow-list entry {path} {fragment:?} matches no line"
+        );
+    }
+    assert!(
+        docs.iter().any(|(path, _)| path == "llms.txt")
+            && docs.iter().any(|(path, _)| path == "docs/lang-v2.md"),
+        "the sweep must reach llms.txt and the docs"
+    );
+
+    // Non-vacuity: each shape is found, wide text before it included, and the English word,
+    // its plural, the json members and JSON Schema's type are left alone.
+    let sample = "name: string\n\
+                  日本 `string` and list[string]\n\
+                  proc(dir: string) -> string?\n\
+                  result[string, fs.Error]\n\
+                  json.string(t, p) and json.strings(t)\n\
+                  see [strings and interpolation](#x)\n\
+                  a string, two strings, `strings`\n\
+                  {\"type\": \"string\"}\n\
+                  substring: stringly\n";
+    assert_eq!(
+        string_type_sites(sample),
+        [
+            (1, ": string"),
+            (2, "`string`"),
+            (2, "[string"),
+            (3, ": string"),
+            (3, "string?"),
+            (3, "-> string"),
+            (4, "[string"),
+        ]
+    );
+}
+
 #[test]
 fn no_secrets_and_no_stray_home_paths() {
     // Every credential value in a snippet is the placeholder. Still

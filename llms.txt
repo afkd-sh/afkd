@@ -305,10 +305,10 @@ path, for an agent in a checkout, and by its web address, for one with network:
 [ARGS...]`, or executing the file through its `#!/usr/bin/env afkd` line, runs `main` once in
 the foreground, in the current directory, with no daemon. It is loaded alone, so it imports std
 packages and installed plugins but no package, and declares no queue or `daemon` block. A
-service in it is skipped, with a warning naming it; loaded by the daemon or `afkd validate`, the
-same file is a daemon config whose `main` is never called, and `afkd --install FILE` hands it to
-the daemon. `main` takes `()` or `(args: list[string])`, never the run, and a `main` that takes
-nothing refuses arguments. Each run gets a fresh scratch dir under the temp dir,
+service in it is skipped, with a warning naming it; loaded by the daemon or `afkd validate`,
+the same file is a daemon config whose `main` is never called, and `afkd --install FILE` hands
+it to the daemon. `main` takes `()` or `(args: list[str])`, never the run, and a `main` that
+takes nothing refuses arguments. Each run gets a fresh scratch dir under the temp dir,
 `$AFKD_SCRATCH_DIR` to its commands and agents, removed on success and kept, its path printed,
 on failure. The exit code is 0 when `main` returns, 1 when the run fails or the file does not
 load, and 130 on Ctrl-C, after the running command is stopped and every `with` scope has torn
@@ -353,15 +353,15 @@ enum's member, `.high`, and a list as a list, `tools=[ "Bash", "Read" ]`.
 | Argument          | Kinds         | Value                                     | Default      |
 |-------------------|---------------|-------------------------------------------|--------------|
 | `timeout`         | all           | `duration`                                | `1h`         |
-| `skills`          | all           | `list[string]` (Skills, below)            | `[ ]`        |
+| `skills`          | all           | `list[str]` (Skills, below)               | `[ ]`        |
 | `session`         | all           | `.fresh`, `.per_claim`, `.shared`         | `.fresh`     |
 | `model`           | claude, codex | `str`, forwarded verbatim                 | the vendor's |
 | `effort`          | claude        | `.low` to `.max` (a `claude.Effort`)      | the vendor's |
 | `effort`          | codex         | `.minimal` to `.xhigh` (a `codex.Effort`) | the vendor's |
 | `permission_mode` | claude        | one of six modes (below)                  | none         |
-| `tools`           | claude        | `list[string]`: the tool universe         | none         |
-| `allow`           | claude        | `list[string]`: rules enabling a tool     | none         |
-| `deny`            | claude        | `list[string]`: rules blocking one; wins  | none         |
+| `tools`           | claude        | `list[str]`: the tool universe            | none         |
+| `allow`           | claude        | `list[str]`: rules enabling a tool        | none         |
+| `deny`            | claude        | `list[str]`: rules blocking one; wins     | none         |
 
 `claude.Effort` is `.low`, `.medium`, `.high`, `.xhigh` or `.max`, and `codex.Effort`
 `.minimal`, `.low`, `.medium`, `.high` or `.xhigh`: enums a local, a field or a parameter can
@@ -386,13 +386,13 @@ line after its closing backtick, and `fs.read_file("p.md")` reads a prompt file 
 time, as a result read with `??` or `match`. `reviewer <- prompt` is a load error,
 `` unexpected `<-` ``, whose hint writes the call. A call may pass `timeout`, `model` and
 `effort` for itself: `reviewer(prompt, model="opus")`. It returns a result of its kind,
-`result[string, claude.Error]` or `result[string, codex.Error]`, through a `claude.Agent`
+`result[str, claude.Error]` or `result[str, codex.Error]`, through a `claude.Agent`
 parameter as much as straight to the definition, and never fails the run by itself
 (reference §4.13): `match reviewer(p) { Ok(said) => …; Err(e) => fail(e.message) }`,
 `reviewer(p) ?? ""`, or `_ =` to drop it. `Ok` holds the final message, and `Err` a
 `claude.Error` whose `message` says why, such as `timed out after 20m`, or `no reply`.
 A plugin worker kind returns `result[acme.Reply, acme.Error]`, the reply holding `value`
-and the fields its manifest declares, or `result[string, acme.Error]` when it declares
+and the fields its manifest declares, or `result[str, acme.Error]` when it declares
 none. A result has no fields: `reviewer(p).value` is a load error whose hint writes the
 `??` or the `match`, and there is no `claude.Reply`. Passing a codex agent where a
 `claude.Agent` is wanted is a load error naming both kinds.
@@ -428,7 +428,7 @@ the CLI has pruned is not an error, that call just starts cold.
 
 The setting governs every call to the agent. Code that picks which calls share a conversation
 makes one as a value: `chat := claude.session(coder)`, or
-`claude.session(coder, key=nil)` (`~key: string? = nil`, named-only), starts a conversation
+`claude.session(coder, key=nil)` (`~key: str? = nil`, named-only), starts a conversation
 that lives as long as the run, and `claude.session(coder, key=card.key)` resumes the one kept
 under that key for this service and agent, across runs, the key space of the setting.
 `chat(prompt)` is a call like `coder(prompt)`, same result and failure rules, that
@@ -534,8 +534,8 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
 | Key          | Value                            | Default                         |
 |--------------|----------------------------------|---------------------------------|
 | `network`    | `off`, `loopback` or `host`      | `off`                           |
-| `read_only`  | `list[string]` of absolute paths | nothing bound read-only         |
-| `read_write` | `list[string]` of absolute paths | nothing bound read-write        |
+| `read_only`  | `list[str]` of absolute paths    | nothing bound read-only         |
+| `read_write` | `list[str]` of absolute paths    | nothing bound read-write        |
 | `memory`     | a size string, such as `"8G"`    | half of afkd's limit, or of RAM |
 | `swap`       | a size string, such as `"1G"`    | half of afkd's swap, or of swap |
 
@@ -754,7 +754,7 @@ the trigger's first, a blank line, the service's, then the slots.
 | `sandbox`      | a sandbox's name                  | unconfined               |
 | `queue`        | a lane's name                     | no lane                  |
 | `priority`     | `low`, `normal` or `high`         | `normal`                 |
-| `env`          | `map[string]`                     | empty                    |
+| `env`          | `map[str]`                        | empty                    |
 | `autostart`    | `bool`                            | `true`                   |
 | `keep_runs`    | `always` or `on_fail`             | `on_fail`                |
 | `stop_on_fail` | `bool`                            | `false`                  |
@@ -829,7 +829,7 @@ each is passed:
 |----------------------|-----------------------|-------------------------------------------|
 | every kind           | `on_start`, `on_stop` | none                                      |
 | the clocks, `manual` | `on_run`              | `run: afkd.Run`                           |
-| `fswatch`            | `on_run`              | `run: afkd.Run, changes: list[string]`    |
+| `fswatch`            | `on_run`              | `run: afkd.Run, changes: list[str]`       |
 | `webhook`            | `on_run`              | `run: afkd.Run, request: webhook.Request` |
 | a tracker            | `on_run`              | `run: afkd.Run`, then its handle          |
 | a tracker            | its post-run hooks    | those, then `outcome: afkd.Outcome`       |
@@ -926,23 +926,23 @@ overlap.
 |------------|------------|--------------------------------------------|--------------------|
 | `interval` | `every`    | `duration` or a jitter range               | **required**       |
 | `interval` | `catch_up` | `bool`                                     | `false`            |
-| `hourly`   | `at`       | `list[string]` of `":MM"`                  | **required**       |
-| `hourly`   | `between`  | `list[string]` of two `"HH:MM"`, half-open | all day            |
+| `hourly`   | `at`       | `list[str]` of `":MM"`                     | **required**       |
+| `hourly`   | `between`  | `list[str]` of two `"HH:MM"`, half-open    | all day            |
 | `hourly`   | `day`      | `list` of `mon` … `sun`                    | every day          |
 | `hourly`   | `timezone` | `str`, an IANA zone                        | system local       |
 | `hourly`   | `catch_up` | `bool`                                     | `false`            |
-| `daily`    | `at`       | `list[string]` of `"HH:MM"`                | **required**       |
+| `daily`    | `at`       | `list[str]` of `"HH:MM"`                   | **required**       |
 | `daily`    | `day`      | `list` of `mon` … `sun`                    | every day          |
 | `daily`    | `timezone` | `str`, an IANA zone                        | system local       |
 | `daily`    | `catch_up` | `bool`                                     | `false`            |
 | `monthly`  | `day`      | `list` of day tokens                       | **required**       |
-| `monthly`  | `at`       | `list[string]` of `"HH:MM"`                | **required**       |
+| `monthly`  | `at`       | `list[str]` of `"HH:MM"`                   | **required**       |
 | `monthly`  | `timezone` | `str`, an IANA zone                        | system local       |
 | `monthly`  | `catch_up` | `bool`                                     | `false`            |
-| `fswatch`  | `paths`    | `list[string]`                             | **required**       |
+| `fswatch`  | `paths`    | `list[str]`                                | **required**       |
 | `fswatch`  | `events`   | `list` of `create`, `modify`, `delete`     | all three          |
-| `fswatch`  | `match`    | `list[string]` of globs                    | everything         |
-| `fswatch`  | `ignore`   | `list[string]` of globs                    | nothing            |
+| `fswatch`  | `match`    | `list[str]` of globs                       | everything         |
+| `fswatch`  | `ignore`   | `list[str]` of globs                       | nothing            |
 | `fswatch`  | `debounce` | `duration`, no jitter                      | `500ms`            |
 | `webhook`  | `secret`   | `str`, embedded in the URL                 | **required**       |
 | `webhook`  | `listen`   | `str`, `host:port`                         | `"127.0.0.1:8787"` |
@@ -984,7 +984,7 @@ Depth is the glob's job (`*.md` is top level, `**/*.md` any depth); there is no
 `recursive` key. An entry may name a single
 file, which afkd watches through its directory so an atomic save keeps working. A path
 that cannot be watched when the service starts **crashes** it with the reason, rather
-than leaving it idle. `on_run proc(run: afkd.Run, changes: list[string])` gets every path that
+than leaving it idle. `on_run proc(run: afkd.Run, changes: list[str])` gets every path that
 passed the filters, relative to `work_dir` when under it, each once, sorted; a run asked
 for by hand gets `[ ]`.
 
@@ -1332,7 +1332,7 @@ its own block, not part of `overview`: both are live on a lane row, but
 key — which is how the stock `h`/`l` mean "narrow/widen the lane" on a lane row and
 "fold/unfold the group" everywhere else.
 
-Inside a scope, each action takes a `list[string]` of **alternative** chords, and `[ ]`
+Inside a scope, each action takes a `list[str]` of **alternative** chords, and `[ ]`
 unbinds it. An action the scope does not have is an error. A chord is one key press: a
 named key (`up`, `down`, `left`, `right`, `enter`, `space`, `esc`, `tab`, `pageup`,
 `pagedown`, `backspace`) or one printable ASCII character, case-sensitive (`"G"` and

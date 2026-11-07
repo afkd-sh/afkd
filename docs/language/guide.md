@@ -634,7 +634,7 @@ match fixer("Make cargo test pass, then stop — テストを直して") {
 
 - **A call never fails the run by itself.** A failed or timed-out call is an `Err`: `match` it, as above, or drop it on purpose with `_ =`.
 - **The agent works where the run is.** It starts in the current directory, the service's `work_dir`, with the same environment as the run's commands.
-- **The prompt is the first argument**, a `string`. A call may pass `timeout`, `model` and `effort` for itself: `fixer(prompt, model="opus")`. The next call uses the agent's own again.
+- **The prompt is the first argument**, a `str`. A call may pass `timeout`, `model` and `effort` for itself: `fixer(prompt, model="opus")`. The next call uses the agent's own again.
 
 A longer prompt is a backtick string inside the parentheses. It spans lines, its indentation up to the closing backtick is stripped, and `#{…}` interpolates. The closing backtick stands alone on its line, so the `)` goes on the next:
 
@@ -658,7 +658,7 @@ Full rules: [calling an agent](reference.md#73-calling-an-agent), [strings](refe
 
 ### 4.3 Reading the reply
 
-`Ok` binds the agent's final message, a `string`. `Err` binds a `claude.Error`, whose `message` says why the agent did not finish. What the agent has spent this run is read off it, `cost`, `turns` and `duration`:
+`Ok` binds the agent's final message, a `str`. `Err` binds a `claude.Error`, whose `message` says why the agent did not finish. What the agent has spent this run is read off it, `cost`, `turns` and `duration`:
 
 <!-- validate: steps -->
 ```afkd
@@ -914,7 +914,7 @@ nightly :: service(daily) {
 }
 ```
 
-- `-> (int, string)` declares two return values, and `return failed, first` gives both, in order. A proc that returns several values ends on `return`, its last line too.
+- `-> (int, str)` declares two return values, and `return failed, first` gives both, in order. A proc that returns several values ends on `return`, its last line too.
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
 
@@ -944,9 +944,9 @@ route :: service(manual) {
 }
 ```
 
-- `Ok` and `Err` take the result's other type from where they stand: `Ok(lane)` here is a `result[int, string]` because the proc returns one.
+- `Ok` and `Err` take the result's other type from where they stand: `Ok(lane)` here is a `result[int, str]` because the proc returns one.
 - `match` runs the arm of the case the result holds, with its value, or its error, under the arm's name. Each case needs an arm, or a last `_ =>` arm takes the rest; a case left out is a load error.
-- `match` takes an enum value too, one arm per member, as `.low => …`. A member that carries values, declared `failed(string, int)` and built `.failed("red", 101)`, is matched with a place for each value: `.failed(why, _) => fail(why)`.
+- `match` takes an enum value too, one arm per member, as `.low => …`. A member that carries values, declared `failed(str, int)` and built `.failed("red", 101)`, is matched with a place for each value: `.failed(why, _) => fail(why)`.
 - A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, and an arm that ends in `fail(…)` or `return` fits beside any.
 - `??` gives the `Ok` value, or the fallback on `Err`.
 
@@ -1130,7 +1130,7 @@ Full rules: [structs](reference.md#25-structs), [value semantics](reference.md#2
 
 ### 6.3 Optional fields
 
-Only the tests come with advice for the fixer. A field that may hold nothing has an optional type, such as `string?`, and holds `nil` when it is empty:
+Only the tests come with advice for the fixer. A field that may hold nothing has an optional type, such as `str?`, and holds `nil` when it is empty:
 
 <!-- validate: decl -->
 ```afkd
@@ -1158,7 +1158,7 @@ advice :: proc(check: Check) -> str {
 ```
 
 - A literal still sets the field, `hint: nil`.
-- A `string?` is not a `string`. Interpolating it, or passing it where a `string` goes, is a load error until it is checked. After `if hint == nil { return … }`, and inside `if hint != nil { … }`, `hint` is a plain `string`.
+- A `str?` is not a `str`. Interpolating it, or passing it where a `str` goes, is a load error until it is checked. After `if hint == nil { return … }`, and inside `if hint != nil { … }`, `hint` is a plain `str`.
 - Only a local or a parameter is narrowed by the check, not a field, so `advice` copies `check.hint` into a local first.
 - `??` gives a fallback instead: `check.hint ?? ""` is the hint, or an empty string when there is none.
 
@@ -2053,7 +2053,7 @@ match git.is_merged("HEAD", into="origin/master") {
 ```
 
 - `fs.make_dir` and `fs.write_file` return an `fs.Error?`. Test it against `nil`, and once it is not `nil`, read its `message` and `path`.
-- `fs.read_file` returns a `result[string, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `Ok(text)` names the text, `Err(err)` the error. `strconv.parse_int` works the same way.
+- `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `Ok(text)` names the text, `Err(err)` the error. `strconv.parse_int` works the same way.
 - To go on after an error, assign a fallback in the `Err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
 **Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `std:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afkd:
@@ -2100,7 +2100,7 @@ with env.vars({ GH_TOKEN: token }) {
 - On a call that returns a result, `??` gives the `Ok` value, or the fallback on an `Err`: `fs.read_file("NOTES.md") ?? ""`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
 
 ```text
-daemon.afkd:9:17: error: fs.read_file("NOTES.md") gives one result[string, fs.Error], not 2 values
+daemon.afkd:9:17: error: fs.read_file("NOTES.md") gives one result[str, fs.Error], not 2 values
     notes, err := fs.read_file("NOTES.md")
                   ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it: match fs.read_file("NOTES.md") { Ok(notes) => …; Err(err) => … }
@@ -2828,7 +2828,7 @@ deployTarget :: struct {
 ^^^^^^^^^^^^
   hint: rename it to "Deploy_Target"
 daemon.afkd:10:1: error: proc "fetchCard" is not lower_snake
-fetchCard :: proc(target: deployTarget) -> string {
+fetchCard :: proc(target: deployTarget) -> str {
 ^^^^^^^^^
   hint: rename it to "fetch_card"
 ✗ /home/you/.config/afkd/daemon.afkd: invalid — 3 errors, 0 warnings
@@ -2959,7 +2959,7 @@ Full rules: [declarations](reference.md#51-declarations), [packages](reference.m
 Three types hold several values under names. Pick by what the names are:
 
 - **A struct** when the names are fixed, and known when you write the code. Each field has its own type, and a misspelt field is a load error. `Check` and `Site` are structs. A list of structs, such as `CHECKS`, holds records.
-- **A `map`** when the names are data. Its keys are strings, its values share one type, as in `map[string]`, and reading a key gives a `T?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `keys` lists its keys in that order and `values` its values. `contains` asks the same of a `list` of plain values, and `sort`, `reverse`, `unique` and `slice` give a new list from one; `slice` cuts a string too.
+- **A `map`** when the names are data. Its keys are strings, its values share one type, as in `map[str]`, and reading a key gives a `T?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `keys` lists its keys in that order and `values` its values. `contains` asks the same of a `list` of plain values, and `sort`, `reverse`, `unique` and `slice` give a new list from one; `slice` cuts a string too.
 - **A schema** when the config itself should declare records as settings bodies, each a named instance that afkd checks at load, and each with code of its own in slots:
 
 <!-- validate: decl -->
@@ -3217,7 +3217,7 @@ main :: proc(args: list[str]) {
 }
 ```
 
-- `main` takes nothing, `main :: proc()`, or its arguments, `main :: proc(args: list[string])`. It never takes the run.
+- `main` takes nothing, `main :: proc()`, or its arguments, `main :: proc(args: list[str])`. It never takes the run.
 - `args` is every word after the file's path, as typed, flags included. A script whose `main` takes nothing refuses any: `afkd hello.afkd x` exits 1 before its first line, with `afkd: hello.afkd takes no arguments, given 1`.
 - `$AFKD_SCRATCH_DIR` is a fresh directory for this run, as in a service, which every command and agent sees. It is removed when `main` returns, and kept when the script fails.
 - The file may declare services too. Run by hand, it still runs as a script: each service is skipped, with a warning naming it. Loaded by the daemon, by `afkd validate` or by `afkd reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.

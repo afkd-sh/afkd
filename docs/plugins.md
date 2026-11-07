@@ -439,6 +439,11 @@ type's name: the manifest's own spelling of what a config writes `afkd.Run` and
 `afkd.Outcome`. A `default` must be a value of its type, and a key with one is never
 `required`.
 
+The text type is `str` ([lang-v2 §22.68](lang-v2.md)). A field typed `string`,
+`list[string]` or `map[string]` is refused by `afkd install` and `afkd update`, and an
+installed one is a load fault at its manifest:
+``declares setting `team` on kind `issue` with type `string`; `string` is `str` now: write `str` ``.
+
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
 `~`: the caller writes `at=.top`. A positional parameter is `required` or has a `default`,
 the required ones come first, and every named-only one comes after them; a named-only one

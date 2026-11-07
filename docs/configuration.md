@@ -85,15 +85,15 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 | Argument          | Kinds          | Type                                                  | Default                 |
 |-------------------|----------------|-------------------------------------------------------|-------------------------|
 | `timeout`         | all            | `duration`                                            | `1h`                    |
-| `skills`          | all            | `list[string]`, resolved as [Skills](#skills) says    | `[ ]`                   |
+| `skills`          | all            | `list[str]`, resolved as [Skills](#skills) says       | `[ ]`                   |
 | `session`         | all            | `.fresh`, `.per_claim` or `.shared` ([Sessions](#sessions)) | `.fresh`         |
 | `model`           | claude, codex  | `str`, forwarded verbatim                             | the vendor's            |
 | `effort`          | claude         | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh`, `.max` | the vendor's    |
 | `effort`          | codex          | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high`, `.xhigh` | the vendor's |
 | `permission_mode` | claude         | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual`, `.plan` | none emitted |
-| `tools`           | claude         | `list[string]`: the tool universe the agent loads     | none emitted            |
-| `allow`           | claude         | `list[string]`: permission rules that enable a tool   | none emitted            |
-| `deny`            | claude         | `list[string]`: permission rules that block a tool    | none emitted            |
+| `tools`           | claude         | `list[str]`: the tool universe the agent loads        | none emitted            |
+| `allow`           | claude         | `list[str]`: permission rules that enable a tool      | none emitted            |
+| `deny`            | claude         | `list[str]`: permission rules that block a tool       | none emitted            |
 
 Every setting is passed by name. A word is written as an enum's member, `effort=.high`,
 and a list as a list. An argument not valid for the agent's kind is an error with a
@@ -190,10 +190,10 @@ if reply == "yes" {
 }
 ```
 
-A call returns a result of its agent's kind: `result[string, claude.Error]` from a claude
-agent, `result[string, codex.Error]` from a codex one, and from a plugin worker kind
+A call returns a result of its agent's kind: `result[str, claude.Error]` from a claude
+agent, `result[str, codex.Error]` from a codex one, and from a plugin worker kind
 `result[<leaf>.Reply, <leaf>.Error]`, its reply holding `value` and the fields its manifest
-declares, or `result[string, <leaf>.Error]` when it declares none. `Ok` holds the reply, and
+declares, or `result[str, <leaf>.Error]` when it declares none. `Ok` holds the reply, and
 `Err` an error whose `message` says why, such as `timed out after 20m`, or `no reply`.
 
 What the agent has spent this run is read off the agent, and off a session:
@@ -290,7 +290,7 @@ review :: proc(chat: claude.Session) {
 `claude.session(agent, key=key)` resumes the conversation kept under `key` for this
 service and agent, or starts it: the same key space as the setting, so a key of `shared`
 is the conversation `session=.shared` keeps, and an empty key fails the run. Its signature is
-`claude.session(agent: claude.Agent[T], ~key: string? = nil) -> claude.Session[T]`, the key
+`claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]`, the key
 named-only: without a key, or with `nil`, the conversation is the run's own. A call on a session, `chat(prompt)`, is a call to its agent — same
 result type, timeout and failure rules — that continues the conversation, whatever the
 agent's setting, and `chat.cost`, `chat.turns` and `chat.duration` sum its calls. A `claude.Session` (or `codex.Session`) is a handle: copies are one
@@ -309,8 +309,8 @@ Bubblewrap (`bwrap`) on Linux.
 | Key          | Type                                   | Default                      |
 |--------------|----------------------------------------|------------------------------|
 | `network`    | `off`, `loopback` or `host`            | `off`                        |
-| `read_only`  | `list[string]` of absolute paths       | nothing bound read-only      |
-| `read_write` | `list[string]` of absolute paths       | nothing bound read-write     |
+| `read_only`  | `list[str]` of absolute paths          | nothing bound read-only      |
+| `read_write` | `list[str]` of absolute paths          | nothing bound read-write     |
 | `memory`     | a size string, such as `"8G"`          | half of afkd's own memory limit, or of the machine's RAM |
 | `swap`       | a size string, such as `"1G"`          | half of afkd's own swap limit, or of the machine's swap  |
 
@@ -680,7 +680,7 @@ plugin's, may declare one:
 | `sandbox`      | a sandbox's name                       | unconfined               | wraps every slot, hooks included ([Sandboxes](#sandboxes)) |
 | `queue`        | a lane's name                          | no lane                  | [Queues](#queues) |
 | `priority`     | `low`, `normal` or `high`              | `normal`                 | requires `queue` |
-| `env`          | `map[string]`                          | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
+| `env`          | `map[str]`                             | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
 | `autostart`    | `bool`                                 | `true`                   | `false` keeps the service stopped at boot |
 | `keep_runs`    | `always` or `on_fail`                  | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
 | `stop_on_fail` | `bool`                                 | `false`                  | stop the service after its first faulted run |
@@ -841,7 +841,7 @@ its hooks) and what each is passed.
 |--------------------------------------------------|-------------------------|-----------------------------------------------------|
 | every kind                                       | `on_start`, `on_stop`   | none                                                |
 | the clock kinds and `manual`                     | `on_run`                | `run: afkd.Run`                                     |
-| `fswatch`                                        | `on_run`                | `run: afkd.Run, changes: list[string]`              |
+| `fswatch`                                        | `on_run`                | `run: afkd.Run, changes: list[str]`                 |
 | `webhook`                                        | `on_run`                | `run: afkd.Run, request: webhook.Request`      |
 | a tracker plugin                                 | `on_run`                | `run: afkd.Run, card: trello.Card` (the plugin's handle) |
 | a tracker plugin                                 | `on_done`, `on_park`, `on_fail` | the same, then `outcome: afkd.Outcome`      |
@@ -853,7 +853,7 @@ its hooks) and what each is passed.
   kind's order, each with exactly the kind's type — `on_run proc(run: afkd.Run, card: trello.Card)`.
   Names are free, and a parameter the slot does not read is simply unused. A missing type,
   a missing or extra parameter, or another type is an error whose hint writes the signature
-  to copy: `write on_run proc(run: afkd.Run, changes: list[string])`.
+  to copy: `write on_run proc(run: afkd.Run, changes: list[str])`.
 - Every run slot is passed the run first, an `afkd.Run`: `run.id` is the run's directory
   name under `runs/<identity>/` — what `afkd runs` lists — and `run.scratch_dir` its
   scratch directory. There is no ambient run: code that needs run data takes it from this
@@ -985,8 +985,8 @@ Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 
 | Key        | Type                                             | Default      |
 |------------|--------------------------------------------------|--------------|
-| `at`       | `list[string]` of `":MM"`                        | required     |
-| `between`  | `list[string]` of exactly two `"HH:MM"`, half-open | all day    |
+| `at`       | `list[str]` of `":MM"`                           | required     |
+| `between`  | `list[str]` of exactly two `"HH:MM"`, half-open    | all day    |
 | `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
 | `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
@@ -1011,7 +1011,7 @@ Runs at wall-clock times, on chosen weekdays.
 
 | Key        | Type                                             | Default      |
 |------------|--------------------------------------------------|--------------|
-| `at`       | `list[string]` of `"HH:MM"`, 24-hour             | required     |
+| `at`       | `list[str]` of `"HH:MM"`, 24-hour                | required     |
 | `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
 | `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
@@ -1043,7 +1043,7 @@ Runs at wall-clock times on chosen days of the month.
 | Key        | Type                                  | Default      |
 |------------|---------------------------------------|--------------|
 | `day`      | `list` of day tokens                  | required     |
-| `at`       | `list[string]` of `"HH:MM"`           | required     |
+| `at`       | `list[str]` of `"HH:MM"`              | required     |
 | `timezone` | `str`, an IANA zone name              | system local |
 | `catch_up` | `bool`                                | `false`      |
 
@@ -1086,10 +1086,10 @@ Runs when files change under one or more paths.
 
 | Key        | Type                                       | Default                 |
 |------------|--------------------------------------------|-------------------------|
-| `paths`    | `list[string]`                             | required                |
+| `paths`    | `list[str]`                                | required                |
 | `events`   | `list` of `create`, `modify`, `delete`     | all three               |
-| `match`    | `list[string]` of globs                    | everything, any depth   |
-| `ignore`   | `list[string]` of globs                    | nothing                 |
+| `match`    | `list[str]` of globs                       | everything, any depth   |
+| `ignore`   | `list[str]` of globs                       | nothing                 |
 | `debounce` | `duration` (no jitter)                     | `500ms`                 |
 
 A burst of changes is collapsed into **one run** once the tree has been quiet for
@@ -1105,7 +1105,7 @@ the service starts, not at load, and a path that cannot be watched then **crashe
 service with the reason on its own card rather than leaving it idle forever; fix it and
 restart it with `r`.
 
-`on_run proc(run: afkd.Run, changes: list[string])` is passed the path of every event that passed `events`, `match` and
+`on_run proc(run: afkd.Run, changes: list[str])` is passed the path of every event that passed `events`, `match` and
 `ignore` in the window that started the run — relative to `work_dir` when under it, else
 absolute, each once, sorted. A run asked for by hand gets an empty list.
 
@@ -1639,7 +1639,7 @@ The full table, with the chords each action ships with:
 | `confirm` | `accept` | `[ "y" ]` | confirm the action |
 | `confirm` | `cancel` | `[ "n", "esc" ]` | dismiss the modal |
 
-Each action takes a `list[string]` of **alternative** chords, and any one of them runs it:
+Each action takes a `list[str]` of **alternative** chords, and any one of them runs it:
 
 - A chord is one key press: a printable ASCII character, which is case-sensitive (`"G"` and
   `"g"` are different keys), or a named key from the closed set `up`, `down`, `left`,

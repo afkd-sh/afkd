@@ -346,7 +346,7 @@ Full rules: [constants](../lang-v2.md#41-constants), [locals](../lang-v2.md#72-d
 
 ### Inference and annotation
 
-Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: result[string, claude.Error] = coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: string`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[string] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
+Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: result[str, claude.Error] = coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
 ```afkd
 import "afkd"
@@ -423,7 +423,7 @@ Every expression has a type, known at load. Six are built in:
 | --- | --- | --- |
 | `int` | whole numbers | `3`, `-1`, `1_000` |
 | `bool` | truth values | `true`, `false` |
-| `string` | text | `"..."`, or a backtick string |
+| `str`    | text | `"..."`, or a backtick string |
 | `duration` | lengths of time | `500ms`, `30s`, `4h` |
 | `list[T]` | ordered items of one type | `[ "a", "b" ]` |
 | `map[T]` | string keys to values of one type | `{ blog: "/srv/blog" }` |
@@ -488,7 +488,7 @@ release :: service(manual) {
 
 afkd's and plugins' own sets are written the same way in code, `at=.top`, and in the call that makes an agent, `effort=.high`, and as bare words in a setting: `keep_runs on_fail`.
 
-A member may carry values, each member its own: `failed(string, int)` declares their types in order, `.failed("clippy is red", 101)` builds one, and a `match` reads them by position, `.failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
+A member may carry values, each member its own: `failed(str, int)` declares their types in order, `.failed("clippy is red", 101)` builds one, and a `match` reads them by position, `.failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
 
 Full rules: [enums](../lang-v2.md#52-enums).
 
@@ -533,7 +533,7 @@ Full rules: [structs](../lang-v2.md#58-structs).
 
 ### Schemas
 
-A schema is a settings type you declare yourself, with `Name :: schema { ... }`, and fill in at the top level with a settings body, as you fill in an agent or a service. A field may have a default, may be optional, `string?`, or may be a code slot, typed `proc()`. Each filled-in schema is an instance, a value of the schema's type: a proc takes it as a parameter, `.` reads its fields, and its slots are called like procs.
+A schema is a settings type you declare yourself, with `Name :: schema { ... }`, and fill in at the top level with a settings body, as you fill in an agent or a service. A field may have a default, may be optional, `str?`, or may be a code slot, typed `proc()`. Each filled-in schema is an instance, a value of the schema's type: a proc takes it as a parameter, `.` reads its fields, and its slots are called like procs.
 
 ```afkd
 import "afkd"
@@ -579,7 +579,7 @@ Full rules: [schemas](../lang-v2.md#511-schemas).
 
 ### Nil and optional types
 
-`nil` means "nothing here", and only a type that says so can hold it: `string?` is a string or `nil`, `Problem?` a `Problem` or `nil`. A plain `string` is never `nil`, so it needs no check. A `T?` is checked before it is used as a `T`: inside `if x != nil { ... }`, and after `if x == nil { return }`, `x` is a `T`. `??` gives the value to use when the left side is `nil`. `nil` only ever means absence, never a failure: a call that can fail reports it as an error value, below.
+`nil` means "nothing here", and only a type that says so can hold it: `str?` is a string or `nil`, `Problem?` a `Problem` or `nil`. A plain `str` is never `nil`, so it needs no check. A `T?` is checked before it is used as a `T`: inside `if x != nil { ... }`, and after `if x == nil { return }`, `x` is a `T`. `??` gives the value to use when the left side is `nil`. `nil` only ever means absence, never a failure: a call that can fail reports it as an error value, below.
 
 Reading a map key gives a `T?`, since the key may be missing, and so does `env.get("NAME")`, since the variable may be unset. A constant read with written keys, `PORTS["web"]`, is checked at load instead and is a plain value. A map is read with brackets, whatever the key. An empty variable is a value: `""`.
 
@@ -915,7 +915,7 @@ Full rules: [signature](../lang-v2.md#81-signature).
 
 ### Named arguments
 
-A `~` before a parameter makes it named-only, so the caller writes `via="slack"`. A named-only parameter may be required, like `~via: string`, or have a default, like `~retries := 2`. The standard library works the same way: `sh("./smoke-test", timeout=10m)`.
+A `~` before a parameter makes it named-only, so the caller writes `via="slack"`. A named-only parameter may be required, like `~via: str`, or have a default, like `~retries := 2`. The standard library works the same way: `sh("./smoke-test", timeout=10m)`.
 
 ```afkd
 import "afkd"
@@ -1010,7 +1010,7 @@ Full rules: [`??`](../lang-v2.md#64-), [nil](../lang-v2.md#57-nil).
 
 ### Results
 
-A proc whose work can fail returns a `result[T, E]`: `Ok(value)` when it worked and `Err(error)` when it did not, where `E` is any type, a `string` here. The caller reads it with `match`, one arm for each case, or with `??`, which gives the `Ok` value or a fallback. A result has no fields and never compares, so those two are how it is read.
+A proc whose work can fail returns a `result[T, E]`: `Ok(value)` when it worked and `Err(error)` when it did not, where `E` is any type, a `str` here. The caller reads it with `match`, one arm for each case, or with `??`, which gives the `Ok` value or a fallback. A result has no fields and never compares, so those two are how it is read.
 
 ```afkd
 import "afkd"
@@ -1042,7 +1042,7 @@ Full rules: [results](../lang-v2.md#54-results-and-errors), [`match`](../lang-v2
 
 ### Procs as values
 
-A proc's name is also a value, of a type written like its signature: `proc(dir: string) -> bool`. Pass one to another proc, keep it in a struct field or a list, and call it as you call any proc. Only the parameter types count, so `lint` fits wherever a `proc(dir: string) -> bool` goes, whatever the names. An optional `proc(name: string)?` is `nil` until you pass one, and is checked before it is called.
+A proc's name is also a value, of a type written like its signature: `proc(dir: str) -> bool`. Pass one to another proc, keep it in a struct field or a list, and call it as you call any proc. Only the parameter types count, so `lint` fits wherever a `proc(dir: str) -> bool` goes, whatever the names. An optional `proc(name: str)?` is `nil` until you pass one, and is checked before it is called.
 
 ```afkd
 import "afkd"
@@ -1101,7 +1101,7 @@ A run that fails stops where it failed, and the run tree marks it failed.
 
 ### `fail`
 
-`fail(reason)` ends the run with that reason, any `string` expression, and `fail()` uses the reason `failed`. It is a prelude call that never returns: like `return`, it ends a path through a proc that returns a value, and the rest of a block after `if x == nil { fail(…) }` sees `x` as set. Its type is `never`: it never gives a value, so it also stands where one is expected, and `m[k] ?? fail("…")` is a plain value, with the `fail` run only when the key is missing. A failure inside a proc fails the caller's run too, and the caller cannot catch it.
+`fail(reason)` ends the run with that reason, any `str` expression, and `fail()` uses the reason `failed`. It is a prelude call that never returns: like `return`, it ends a path through a proc that returns a value, and the rest of a block after `if x == nil { fail(…) }` sees `x` as set. Its type is `never`: it never gives a value, so it also stands where one is expected, and `m[k] ?? fail("…")` is a plain value, with the `fail` run only when the key is missing. A failure inside a proc fails the caller's run too, and the caller cannot catch it.
 
 ```afkd
 import "afkd"
@@ -1382,7 +1382,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 ### Calling an agent
 
-`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[string, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `Err`, so read it with `match coder(prompt) { Ok(said) => …; Err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
+`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `Err`, so read it with `match coder(prompt) { Ok(said) => …; Err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
 
 ```afkd
 import "afkd"
@@ -1927,7 +1927,7 @@ Full rules: [slots and payloads](../lang-v2.md#126-slots-and-payloads), [run dat
 
 ### Payloads
 
-The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Every parameter is written, in the kind's order, with the kind's type, like a proc's: `on_run proc(run: afkd.Run, changes: list[string])`. Names are free, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is a load error whose hint writes the signature to copy.
+The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Every parameter is written, in the kind's order, with the kind's type, like a proc's: `on_run proc(run: afkd.Run, changes: list[str])`. Names are free, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is a load error whose hint writes the signature to copy.
 
 ```afkd
 import "afkd"
