@@ -24,5 +24,5 @@ fine :: proc(diff: str) {
     $ echo #{text}
   }
   helper(diff)
-  critic("review #{diff}, at most #{MAX_TRIES} times") // warning: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = critic(…)
+  critic("review #{diff}, at most #{MAX_TRIES} times") // warning: the Result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = critic(…)
 }

@@ -56,27 +56,27 @@ fn a_call_argument_that_is_only_a_type_parses_as_one() {
     // Tokens that read as a type up to the argument's end, and not as a whole expression,
     // are a type (§3.7), positional or named; the checker says where one may stand.
     assert_expr(
-        "json.decode(t, list[Row?])",
-        "json.decode(t, <type list[Row?]>)",
+        "json.decode(t, List[Row?])",
+        "json.decode(t, <type List[Row?]>)",
     );
     assert_expr("json.decode(t, Row?)", "json.decode(t, <type Row?>)");
     assert_expr("json.decode(t, (Row)?)", "json.decode(t, <type Row?>)");
     assert_expr(
-        "json.decode(t, map[list[shared.Repo?]]?)",
-        "json.decode(t, <type map[list[shared.Repo?]]?>)",
+        "json.decode(t, Map[List[shared.Repo?]]?)",
+        "json.decode(t, <type Map[List[shared.Repo?]]?>)",
     );
     assert_expr(
         "f(claude.Agent[Row]?, 1)",
         "f(<type claude.Agent[Row]?>, 1)",
     );
     assert_expr(
-        "json.decode(t, T=list[Row?])",
-        "json.decode(t, T=<type list[Row?]>)",
+        "json.decode(t, T=List[Row?])",
+        "json.decode(t, T=<type List[Row?]>)",
     );
-    assert_expr("len(list[int]?)", "len(<type list[int]?>)");
+    assert_expr("len(List[int]?)", "len(<type List[int]?>)");
     // An expression that also spells a type stays an expression, as today: the resolver
     // reads what it names.
-    assert_expr("json.decode(t, list[Row])", "json.decode(t, list[Row])");
+    assert_expr("json.decode(t, List[Row])", "json.decode(t, List[Row])");
     assert_expr("json.decode(t, Row)", "json.decode(t, Row)");
     assert_expr("f(claude.Agent[Row], 1)", "f(claude.Agent[Row], 1)");
     assert_expr("json.decode(t, shared.Repo)", "json.decode(t, shared.Repo)");
@@ -122,8 +122,8 @@ ship   :: sandbox(jail)
 retry  :: proc(cmd: str, tries := 3, ~pause: duration = 5s, ~into: str) -> bool {
   return true
 }
-names  :: proc() -> list[str] { return [ ] }
-pick   :: proc(a: claude.Agent, b: claude.Agent, m: map[list[int]]) -> claude.Agent { return b }
+names  :: proc() -> List[str] { return [ ] }
+pick   :: proc(a: claude.Agent, b: claude.Agent, m: Map[List[int]]) -> claude.Agent { return b }
 Target :: enum { staging, production }
 Verdict :: enum {
   ok,   // shipped
@@ -155,9 +155,9 @@ board :: service(kanban.pr)
 ship :: sandbox(jail)
 retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s, ~into: str) -> bool
   return true
-names :: proc() -> list[str]
+names :: proc() -> List[str]
   return []
-pick :: proc(a: claude.Agent, b: claude.Agent, m: map[list[int]]) -> claude.Agent
+pick :: proc(a: claude.Agent, b: claude.Agent, m: Map[List[int]]) -> claude.Agent
   return b
 Target :: enum { staging, production }
 Verdict :: enum { ok, no }
@@ -308,7 +308,7 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
   timeout (1m)
   env ({ A: "b" })
 }
-t :: proc(run: afkd.Run, request: webhook.Request) -> list[kanban.Card] { fail() }
+t :: proc(run: afkd.Run, request: webhook.Request) -> List[kanban.Card] { fail() }
 "##;
     assert_tree(
         src,
@@ -322,7 +322,7 @@ t :: proc(run: afkd.Run, request: webhook.Request) -> list[kanban.Card] { fail()
     $ echo #{run.id}
   timeout (1m)
   env ({A: "b"})
-t :: proc(run: afkd.Run, request: webhook.Request) -> list[kanban.Card]
+t :: proc(run: afkd.Run, request: webhook.Request) -> List[kanban.Card]
   fail()
 "##,
     );
@@ -495,14 +495,14 @@ p :: proc(run: afkd.Run) {
 #[test]
 fn several_return_values_and_destructurings() {
     assert_tree(
-        r#"split :: proc(s: str) -> (str, list[int]) {
+        r#"split :: proc(s: str) -> (str, List[int]) {
   head, _ := split(s)
   m.k, xs[i], _ = (split(s))
   _ = sh("cargo fmt --check")
   return "日本 x", [ 1, 2 ]
 }
 "#,
-        r#"split :: proc(s: str) -> (str, list[int])
+        r#"split :: proc(s: str) -> (str, List[int])
   head, _ := split(s)
   m.k, xs[i], _ = (split(s))
   _ = sh("cargo fmt --check")
@@ -531,21 +531,21 @@ fn several_return_values_and_destructurings() {
 #[test]
 fn optional_types_and_nil() {
     assert_tree(
-        r#"check :: proc(path: str?, repos: list[str?]?, by: map[Repo?], ~hint: str? = nil) -> (int, Problem?) {
+        r#"check :: proc(path: str?, repos: List[str?]?, by: Map[Repo?], ~hint: str? = nil) -> (int, Problem?) {
   if path != nil && by.x == nil {
     return 0, nil
   }
   return 1, Problem{ reason: path ?? "日本 missing", hint: nil }
 }
 "#,
-        r#"check :: proc(path: str?, repos: list[str?]?, by: map[Repo?], ~hint: str? = nil) -> (int, Problem?)
+        r#"check :: proc(path: str?, repos: List[str?]?, by: Map[Repo?], ~hint: str? = nil) -> (int, Problem?)
   if ((path != nil) && (by.x == nil))
     return 0, nil
   return 1, Problem{reason: (path ?? "日本 missing"), hint: nil}
 "#,
     );
     // The mark is part of the type's span, and one `?` wraps it once.
-    let src = "f :: proc(x: list[str]?) {\n}\n";
+    let src = "f :: proc(x: List[str]?) {\n}\n";
     let Item::Decl(decl) = &parse(src).file.items[0] else {
         panic!("a declaration")
     };
@@ -553,7 +553,7 @@ fn optional_types_and_nil() {
         panic!("a proc")
     };
     let ty = proc.params[0].ty.as_ref().unwrap();
-    assert_eq!(&src[ty.span.start..ty.span.end], "list[str]?");
+    assert_eq!(&src[ty.span.start..ty.span.end], "List[str]?");
     let TypeKind::Optional(inner) = &ty.kind else {
         panic!("an optional type")
     };
@@ -839,7 +839,7 @@ fn a_typed_local_names_its_type_and_its_braces_are_a_block() {
 home: str? = nil
 status: afkd.Process_Result = $ git status --short
 if ok { r: claude.Reply = a("go #{n}") }
-for x in xs { n: list[int] = [ len(x) ] }
+for x in xs { n: List[int] = [ len(x) ] }
 if r == Repo{ path: p } {
   use(r)
 }
@@ -855,7 +855,7 @@ status: afkd.Process_Result = $ git status --short
 if ok
   r: claude.Reply = a("go #{n}")
 for x in xs
-  n: list[int] = [len(x)]
+  n: List[int] = [len(x)]
 if (r == Repo{path: p})
   use(r)
 m := Repo{a: f(x, y=1), b: y}"#,
@@ -949,8 +949,8 @@ fn proc_types_and_their_optional_marks() {
     // it, `?` binds to the nearest type, and a type in parentheses is the type itself.
     let src = r"Steps :: struct {
   run:    proc(dir: str) -> bool,
-  hooks:  list[proc(name: str)],
-  by_key: map[proc() -> (int, str)],
+  hooks:  List[proc(name: str)],
+  by_key: Map[proc() -> (int, str)],
 }
 
 make :: proc() -> proc(x: int) -> bool {
@@ -963,7 +963,7 @@ p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> (bo
 ";
     assert_tree(
         src,
-        r"Steps :: struct { run: proc(dir: str) -> bool, hooks: list[proc(name: str)], by_key: map[proc() -> (int, str)] }
+        r"Steps :: struct { run: proc(dir: str) -> bool, hooks: List[proc(name: str)], by_key: Map[proc() -> (int, str)] }
 make :: proc() -> proc(x: int) -> bool
   return lint
 p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> bool?, e: int) -> (proc() -> bool)?
@@ -1010,12 +1010,12 @@ fn a_written_agent_type_takes_its_reply_type_in_brackets() {
     // The brackets after a named type hold its reply type (§5.1, §9.3), which takes a `?`
     // of its own, and a `?` after them makes the typed agent optional. A proc type returns
     // a typed agent.
-    let src = "p :: proc(a: claude.Agent[list[Bad_File]?], b: claude.Agent[list[Bad_File]]?, c: proc() -> codex.Session[int]) -> claude.Reply[Bad_File] {
+    let src = "p :: proc(a: claude.Agent[List[Bad_File]?], b: claude.Agent[List[Bad_File]]?, c: proc() -> codex.Session[int]) -> claude.Reply[Bad_File] {
 }
 ";
     assert_tree(
         src,
-        "p :: proc(a: claude.Agent[list[Bad_File]?], b: claude.Agent[list[Bad_File]]?, c: proc() -> codex.Session[int]) -> claude.Reply[Bad_File]\n",
+        "p :: proc(a: claude.Agent[List[Bad_File]?], b: claude.Agent[List[Bad_File]]?, c: proc() -> codex.Session[int]) -> claude.Reply[Bad_File]\n",
     );
     let parsed = parse(src);
     let Item::Decl(decl) = &parsed.file.items[0] else {
@@ -1035,15 +1035,15 @@ fn a_written_agent_type_takes_its_reply_type_in_brackets() {
     assert_eq!(&src[name.span.start..name.span.end], "claude.Agent");
     assert!(
         matches!(reply.kind, TypeKind::Optional(_)),
-        "claude.Agent[list[Bad_File]?] replies with a list[Bad_File]?"
+        "claude.Agent[List[Bad_File]?] replies with a List[Bad_File]?"
     );
     assert_eq!(
         &src[types[0].span.start..types[0].span.end],
-        "claude.Agent[list[Bad_File]?]"
+        "claude.Agent[List[Bad_File]?]"
     );
     assert!(
         matches!(&types[1].kind, TypeKind::Optional(inner) if matches!(inner.kind, TypeKind::Replying { .. })),
-        "claude.Agent[list[Bad_File]]? is an optional typed agent"
+        "claude.Agent[List[Bad_File]]? is an optional typed agent"
     );
     assert!(
         matches!(&types[2].kind, TypeKind::Proc(sig)
@@ -1094,10 +1094,10 @@ fn a_mark_after_several_return_types_is_eaten() {
     // Several values are not one optional type: the `?` is reported
     // (`conformance/syntax/several_return_values_optional.afkd`), every mark eaten, and
     // the list read unwrapped, so nothing after it cascades.
-    let src = "ship :: proc(pick: proc(repo: str) -> (int, str?)??) {\n}\n\nf :: proc() -> (int, list[str])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: schema {\n  on_done: proc() -> (int, str)?,\n}\n";
+    let src = "ship :: proc(pick: proc(repo: str) -> (int, str?)??) {\n}\n\nf :: proc() -> (int, List[str])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: schema {\n  on_done: proc() -> (int, str)?,\n}\n";
     assert_eq!(
         support::tree(src),
-        "ship :: proc(pick: proc(repo: str) -> (int, str?))\nf :: proc() -> (int, list[str])\n  return 1, [\"日本\"]\nTarget :: schema { on_done: proc() -> (int, str) }\n"
+        "ship :: proc(pick: proc(repo: str) -> (int, str?))\nf :: proc() -> (int, List[str])\n  return 1, [\"日本\"]\nTarget :: schema { on_done: proc() -> (int, str) }\n"
     );
 }
 

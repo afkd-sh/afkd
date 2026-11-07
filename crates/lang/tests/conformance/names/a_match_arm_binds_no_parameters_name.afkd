@@ -2,7 +2,7 @@
 // spec: 7.12, 7.2
 // The name an arm binds is a local of that arm, so it reuses no parameter's, local's or
 // package name; two arms may each bind the same name, and `_` binds nothing.
-lane_of :: proc(name: str) -> result[int, str] {
+lane_of :: proc(name: str) -> Result[int, str] {
   .err("no lane named #{name} — 日本")
 }
 

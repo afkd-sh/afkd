@@ -36,9 +36,9 @@ pub(crate) enum Val {
     /// A package's error (§5.4): what a fallible call other than a process returned
     /// when it failed; a call that worked gives `nil`.
     Error(Box<CallError>),
-    /// `.ok(value)`: a `result[T, E]` that worked (§5.4).
+    /// `.ok(value)`: a `Result[T, E]` that worked (§5.4).
     Ok(Box<Self>),
-    /// `.err(error)`: a `result[T, E]` that did not (§5.4).
+    /// `.err(error)`: a `Result[T, E]` that did not (§5.4).
     Err(Box<Self>),
     /// A tracker's claimed item (§13.8).
     Handle(Box<Handle>),
@@ -124,7 +124,7 @@ impl CallError {
     }
 }
 
-/// A std call's `result[T, E]` (§5.4): `.ok` of the value it gave, or `.err` of its package's
+/// A std call's `Result[T, E]` (§5.4): `.ok` of the value it gave, or `.err` of its package's
 /// error of why it failed.
 pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
     match result {

@@ -10,7 +10,7 @@ import "@test/kanban"
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: agent(claude) -> list[Bad_File] { // error: an agent is made by a call: claude.agent(…) // hint: write finder :: claude.agent[list[Bad_File]](model="sonnet", effort=.high, tools=[ "Read", "Grep" ], skills=[ "review — 日本" ])
+finder :: agent(claude) -> List[Bad_File] { // error: an agent is made by a call: claude.agent(…) // hint: write finder :: claude.agent[List[Bad_File]](model="sonnet", effort=.high, tools=[ "Read", "Grep" ], skills=[ "review — 日本" ])
   model   "sonnet"
   effort  high
   tools   "Read", "Grep"
@@ -22,7 +22,7 @@ fast :: agent(kanban.fast) { tier large } // error: an agent is made by a call: 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     critic :: agent(claude) { model "opus" } // error: an agent is made by a call: claude.agent(…) // hint: write critic :: claude.agent(model="opus")
-    files: list[Bad_File] = finder("find every invalid file") ?? []
+    files: List[Bad_File] = finder("find every invalid file") ?? []
     $ echo "#{len(files)} #{quick("q") ?? ""} #{fast("f") ?? ""} #{critic("c") ?? ""}"
   }
 }

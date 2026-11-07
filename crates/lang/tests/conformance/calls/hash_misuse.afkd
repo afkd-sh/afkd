@@ -11,9 +11,9 @@ fingerprint :: service(manual) {
     a := hash.sha256() // error: missing argument text of hash.sha256
     _ = hash.sha256_file() // error: missing argument path of hash.sha256_file
     b := hash.sha256(42) // error: expected str, found int // note: parameter text of hash.sha256 takes a str // hint: write "42"
-    c: str = hash.sha256_file("dist/site — 日本.tar") // error: expected str, found result[str, hash.Error] // note: local c is declared here (daemon.afkd:14)
+    c: str = hash.sha256_file("dist/site — 日本.tar") // error: expected str, found Result[str, hash.Error] // note: local c is declared here (daemon.afkd:14)
     d := hash.sha256_file("a") ?? ""
-    if hash.sha256_file("a") == nil { return } // error: result[str, hash.Error] values cannot be compared // hint: read a result with match or ??
+    if hash.sha256_file("a") == nil { return } // error: Result[str, hash.Error] values cannot be compared // hint: read a result with match or ??
     e := hash.sha265("a") // error: std namespace hash has no member "sha265" // hint: did you mean "sha256"?
     g := hash.sha256file("a") // error: std namespace hash has no member "sha256file" // hint: did you mean "sha256_file"?
     h := hash.md5("a") // error: std namespace hash has no member "md5" // hint: its members are sha256 and sha256_file

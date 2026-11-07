@@ -883,11 +883,11 @@ impl Evaluator<'_, '_> {
                     .into_iter()
                     .map(|item| match item {
                         Val::Str(item) => Ok(item),
-                        other => Err(frame.fault(expected("cmd", "a list[str]", &other))),
+                        other => Err(frame.fault(expected("cmd", "a List[str]", &other))),
                     })
                     .collect::<Result<_, _>>()?,
             ),
-            _ => return Err(frame.fault("sh takes its command as a str or a list[str]")),
+            _ => return Err(frame.fault("sh takes its command as a str or a List[str]")),
         };
         let timeout = match timeout {
             None => None,

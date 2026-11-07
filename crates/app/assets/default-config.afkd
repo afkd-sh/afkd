@@ -234,7 +234,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run proc(run: afkd.Run, changes: list[str]) {
+//   on_run proc(run: afkd.Run, changes: List[str]) {
 //     $ make docs
 //   }
 // }

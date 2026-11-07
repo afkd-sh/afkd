@@ -5,7 +5,7 @@ import "@test/kanban"
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     for c in changes {
       $ echo #{run.id} changed #{c} in #{run.scratch_dir}
     }

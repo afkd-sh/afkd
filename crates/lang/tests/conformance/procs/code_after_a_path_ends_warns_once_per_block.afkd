@@ -53,7 +53,7 @@ after_block :: proc() {
   $ echo never
 }
 
-in_a_loop :: proc(xs: list[str]) {
+in_a_loop :: proc(xs: List[str]) {
   for x in xs {
     break
     // warning-next: code after break never runs // note: break leaves the loop here (daemon.afkd:58)

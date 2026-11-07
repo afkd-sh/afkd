@@ -7,7 +7,7 @@ import "std:json"
 
 Row :: struct { name: str }
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   r := Row { name: args[0] }
   t, err := json.encode(r) // error: 2 names, but json.encode(r) gives 1 value // hint: give one name per value; _ drops one
   _ = json.encode(r, true) // error: indent is named-only // hint: pass it by name: indent=true

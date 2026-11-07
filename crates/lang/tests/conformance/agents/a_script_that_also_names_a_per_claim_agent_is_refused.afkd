@@ -24,7 +24,7 @@ pick :: proc(a: claude.Agent) -> claude.Agent {
   a
 }
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   t := claude.session(talker)
   _ = t("first, in the session")
   _ = talker("then plainly ✓")

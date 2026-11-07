@@ -26,11 +26,11 @@ pub enum Type {
     String,
     /// `duration`
     Duration,
-    /// `list[T]`
+    /// `List[T]`
     List(Box<Self>),
-    /// `map[T]`
+    /// `Map[T]`
     Map(Box<Self>),
-    /// `result[T, E]` (§5.4): a `T` that `.ok(…)` holds or an `E` that `.err(…)` holds.
+    /// `Result[T, E]` (§5.4): a `T` that `.ok(…)` holds or an `E` that `.err(…)` holds.
     Result(Box<Self>, Box<Self>),
     /// `T?`: a `T` or `nil` (§5.7). Never of an `Optional` or of `Unknown`; build one
     /// with [`Type::optional`].
@@ -575,7 +575,7 @@ impl EnumType {
     }
 }
 
-/// The §5.1 spelling: `list[str]`, `Target`, `claude.Agent`, `claude.Session`.
+/// The §5.1 spelling: `List[str]`, `Target`, `claude.Agent`, `claude.Session`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -585,11 +585,11 @@ impl fmt::Display for Type {
             Self::String => f.write_str("str"),
             Self::Duration => f.write_str("duration"),
             // An empty literal where no collection was expected.
-            Self::List(item) if **item == Self::Unknown => f.write_str("list"),
-            Self::Map(item) if **item == Self::Unknown => f.write_str("map"),
-            Self::List(item) => write!(f, "list[{item}]"),
-            Self::Map(item) => write!(f, "map[{item}]"),
-            Self::Result(value, error) => write!(f, "result[{value}, {error}]"),
+            Self::List(item) if **item == Self::Unknown => f.write_str("List"),
+            Self::Map(item) if **item == Self::Unknown => f.write_str("Map"),
+            Self::List(item) => write!(f, "List[{item}]"),
+            Self::Map(item) => write!(f, "Map[{item}]"),
+            Self::Result(value, error) => write!(f, "Result[{value}, {error}]"),
             // `?` binds to the nearest type, so a proc that returns something is
             // parenthesized: `(proc() -> bool)?`, as `afkd fmt` prints it.
             Self::Optional(inner) if inner.parenthesized() => write!(f, "({inner})?"),
@@ -627,7 +627,7 @@ impl fmt::Display for Type {
 }
 
 /// An agent, session or reply type `name` whose reply is of type `reply`: the name alone
-/// for text or any reply type, `claude.Agent[list[Bad_File]]` for another.
+/// for text or any reply type, `claude.Agent[List[Bad_File]]` for another.
 fn typed(f: &mut fmt::Formatter<'_>, name: &str, reply: &Type) -> fmt::Result {
     if shows_reply(reply) {
         write!(f, "{name}[{reply}]")
@@ -642,7 +642,7 @@ fn shows_reply(reply: &Type) -> bool {
     !matches!(reply, Type::String | Type::Unknown)
 }
 
-/// `ty` with its article: `an int`, `a claude.Agent`, `a list[str]`, `an Item`,
+/// `ty` with its article: `an int`, `a claude.Agent`, `a List[str]`, `an Item`,
 /// `an fs.Error` (said "ef-ess").
 pub(crate) fn with_article(ty: &Type) -> String {
     article(&ty.to_string())
@@ -913,11 +913,11 @@ pub(crate) enum ParamTy {
     ComparableList,
     /// A list or a string: `slice`'s.
     Sliceable,
-    /// `sh`'s command: a string or a `list[str]`.
+    /// `sh`'s command: a string or a `List[str]`.
     Command,
     /// An int or a float: `math.abs`'s.
     Number,
-    /// A `list[int]` or a `list[float]`: `math.min`'s, `math.max`'s and `math.sum`'s.
+    /// A `List[int]` or a `List[float]`: `math.min`'s, `math.max`'s and `math.sum`'s.
     Numbers,
     /// A type, written as the argument (§3.7): `json.decode`'s `T`.
     Type,
@@ -1091,11 +1091,11 @@ mod tests {
     fn types_print_as_written() {
         assert_eq!(
             Type::Map(Box::new(list(Type::String))).to_string(),
-            "map[list[str]]"
+            "Map[List[str]]"
         );
         let target = user_enum("shared", "Target", &["staging", "production"]);
         assert_eq!(target.to_string(), "Target");
-        assert_eq!(list(target.clone()).to_string(), "list[Target]");
+        assert_eq!(list(target.clone()).to_string(), "List[Target]");
         assert_eq!(with_article(&target), "a Target");
         let at = words(&["top", "bottom", "in_review"]);
         assert_eq!(at.to_string(), "enum { top, bottom, in_review }");
@@ -1130,11 +1130,11 @@ mod tests {
         // function's parameter takes it, shows none.
         let files = list(user_enum("main", "Level", &["low", "high"]));
         let typed = Type::Agent(CLAUDE, Box::new(files.clone()));
-        assert_eq!(typed.to_string(), "claude.Agent[list[Level]]");
-        assert_eq!(with_article(&typed), "a claude.Agent[list[Level]]");
+        assert_eq!(typed.to_string(), "claude.Agent[List[Level]]");
+        assert_eq!(with_article(&typed), "a claude.Agent[List[Level]]");
         assert_eq!(
             Type::optional(typed).to_string(),
-            "claude.Agent[list[Level]]?",
+            "claude.Agent[List[Level]]?",
             "the brackets close the reply type, so a ? after them needs no parentheses"
         );
         assert_eq!(
@@ -1143,7 +1143,7 @@ mod tests {
         );
         assert_eq!(
             Type::Session(CLAUDE, Box::new(files)).to_string(),
-            "claude.Session[list[Level]]"
+            "claude.Session[List[Level]]"
         );
         assert_eq!(
             Type::Agent(CODEX, Box::new(Type::Unknown)).to_string(),
@@ -1219,7 +1219,7 @@ mod tests {
     #[test]
     fn a_float_is_its_own_type_never_an_int() {
         assert_eq!(Type::Float.to_string(), "float");
-        assert_eq!(list(Type::Float).to_string(), "list[float]");
+        assert_eq!(list(Type::Float).to_string(), "List[float]");
         assert!(Type::Float.ordered() && Type::Float.interpolates() && Type::Float.comparable());
         assert!(!Type::Float.fits(&Type::Int) && !Type::Int.fits(&Type::Float));
         assert_eq!(Type::Int.join(&Type::Float), None);
@@ -1243,7 +1243,7 @@ mod tests {
         assert_eq!(repo("main").join(&repo("shared")), None);
         assert_eq!(repo("main").join(&Type::Unknown), Some(repo("main")));
         assert_eq!(repo("shared").to_string(), "Repo");
-        assert_eq!(Type::Map(Box::new(repo("main"))).to_string(), "map[Repo]");
+        assert_eq!(Type::Map(Box::new(repo("main"))).to_string(), "Map[Repo]");
         assert!(!repo("main").interpolates() && !repo("main").ordered());
     }
 
@@ -1272,7 +1272,7 @@ mod tests {
         assert_eq!(Type::Int.non_nil(), &Type::Int);
         assert_eq!(
             Type::Map(Box::new(maybe(list(repo.clone())))).to_string(),
-            "map[list[Repo]?]"
+            "Map[List[Repo]?]"
         );
         assert_eq!(with_article(&maybe(Type::Int)), "an int?");
         assert!(maybe(repo.clone()).comparable() && !maybe(Type::Run).comparable());
@@ -1299,12 +1299,12 @@ mod tests {
             Some(read.clone())
         );
         assert_eq!(read.join(&result(Type::Int, fs_error.clone())), None);
-        assert_eq!(read.to_string(), "result[str, fs.Error]");
+        assert_eq!(read.to_string(), "Result[str, fs.Error]");
         assert_eq!(
             Type::optional(result(list(Type::Int), Type::String)).to_string(),
-            "result[list[int], str]?"
+            "Result[List[int], str]?"
         );
-        assert_eq!(with_article(&read), "a result[str, fs.Error]");
+        assert_eq!(with_article(&read), "a Result[str, fs.Error]");
         assert!(!read.comparable() && !list(read.clone()).comparable());
         assert!(!read.interpolates() && !read.ordered());
     }
@@ -1523,14 +1523,14 @@ mod tests {
         for written in [
             "proc()",
             "proc(dir: str) -> bool",
-            "proc(a: int, names: list[str]) -> (int, str)",
+            "proc(a: int, names: List[str]) -> (int, str)",
             "proc() -> proc(x: int) -> bool",
             "proc()?",
             "proc() -> bool?",
             "(proc() -> bool)?",
             "proc() -> (proc() -> bool)?",
-            "list[(proc(dir: str) -> bool)?]",
-            "map[proc() -> (proc()?, duration)]",
+            "List[(proc(dir: str) -> bool)?]",
+            "Map[proc() -> (proc()?, duration)]",
         ] {
             let src = format!("p :: proc(t: {written}) {{ }}\n");
             assert_eq!(
@@ -1589,12 +1589,12 @@ mod tests {
         // write the same: the reply type in brackets takes a `?` of its own, and so does
         // the type the brackets close.
         for written in [
-            "claude.Agent[list[int]]",
+            "claude.Agent[List[int]]",
             "codex.Session[int?]",
-            "claude.Session[list[bool]]?",
-            "list[codex.Agent[map[int]]?]",
+            "claude.Session[List[bool]]?",
+            "List[codex.Agent[Map[int]]?]",
             "proc() -> claude.Agent[int]",
-            "map[claude.Session[list[map[bool?]]]]",
+            "Map[claude.Session[List[Map[bool?]]]]",
         ] {
             let (src, checked) = written_param(written);
             assert_eq!(
@@ -1610,7 +1610,7 @@ mod tests {
         // A plugin kind's agent and any other type have no reply type to write.
         assert_eq!(written_param("kanban.Fast_Agent[int]").1, Type::Unknown);
         assert_eq!(written_param("Repo[int]").1, Type::Unknown);
-        assert_eq!(written_param("list[Repo[int]]").1, list(Type::Unknown));
+        assert_eq!(written_param("List[Repo[int]]").1, list(Type::Unknown));
     }
 
     #[test]

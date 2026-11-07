@@ -32,15 +32,15 @@ Errors :: struct {
   http:    http.Error?,
 }
 
-stat_of :: proc(p: str) -> result[fs.Stat, fs.Error] {
+stat_of :: proc(p: str) -> Result[fs.Stat, fs.Error] {
   fs.stat(p)
 }
 
-status_of :: proc(url: str) -> result[http.Response, http.Error] {
+status_of :: proc(url: str) -> Result[http.Response, http.Error] {
   http.get(url)
 }
 
-when :: proc(text: str) -> result[time.Time, time.Error] {
+when :: proc(text: str) -> Result[time.Time, time.Error] {
   time.parse(text, "%Y-%m-%d")
 }
 

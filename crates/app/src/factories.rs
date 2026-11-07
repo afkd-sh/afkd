@@ -983,7 +983,7 @@ mod tests {
              source = \"https://github.com/example/afkd-webui\"\nexec = \"webui\"\n\
              \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\nrequired = true\n\
              \n[[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\n\
-             \n[[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n",
+             \n[[config.setting]]\nname = \"allow\"\ntype = \"List[str]\"\n",
         );
         plant(
             "notes",
@@ -1026,8 +1026,8 @@ mod tests {
              source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
              [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
              [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
-             [[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
-             [[config.setting]]\nname = \"limits\"\ntype = \"map[int]\"\n\
+             [[config.setting]]\nname = \"allow\"\ntype = \"List[str]\"\n\
+             [[config.setting]]\nname = \"limits\"\ntype = \"Map[int]\"\n\
              [[config.setting]]\nname = \"title\"\ntype = \"str\"\n\
              [[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
              values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\
@@ -1231,7 +1231,7 @@ mod tests {
                 &setting("api_key", "type = \"str\"\nrequired = true"),
                 &setting("token", "type = \"str\"\nrequired = true"),
                 &setting("every", "type = \"duration\""),
-                &setting("without_label", "type = \"list[str]\""),
+                &setting("without_label", "type = \"List[str]\""),
                 "[[kind.slot]]\nname = \"on_run\"\n\
                  param = [ { name = \"run\", type = \"afkd.Run\" } ]\n",
             ]

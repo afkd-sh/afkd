@@ -394,7 +394,7 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
     );
 
     // …and `on_done` ran after the clean run and called both actions: `archive` renamed
-    // the item it was passed, and `note` crossed its named `list[str]` as an array.
+    // the item it was passed, and `note` crossed its named `List[str]` as an array.
     assert!(
         queue.join("ENG-421.md.done").is_file(),
         "`on_done` never archived the item: {:?}",

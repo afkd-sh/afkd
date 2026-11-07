@@ -26,7 +26,7 @@ ship :: proc(target: Target) {
   $ ./deploy --target #{target} --label "出荷 — #{target}"
 }
 
-ship_all :: proc(targets: list[Target], ~locale: Locale = .ja_jp) {
+ship_all :: proc(targets: List[Target], ~locale: Locale = .ja_jp) {
   for target in targets {
     if .staging != target {
       ship(target)

@@ -265,7 +265,7 @@ import "std:os"
 HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
-repo_dirs :: proc() -> list[str] {
+repo_dirs :: proc() -> List[str] {
   root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
     root = "/srv/app"
@@ -1155,14 +1155,14 @@ fn a_scripts_main_lowers_as_a_run_slot() {
     assert_eq!(main.body.stmts.len(), 1);
     assert_eq!(no_args.workflows[0].name, "main");
 
-    let with_args = v2("main :: proc(words: list[str]) {\n}\n", &[]);
+    let with_args = v2("main :: proc(words: List[str]) {\n}\n", &[]);
     let main = code(with_args.main.as_ref());
     assert_eq!(main.slot_params, [Some("words".into())]);
     assert!(!main.passed_run);
 
     // A daemon config has no `main` slot, even beside a proc of another name.
     let config = v2(
-        "import \"afkd\"; import \"service:manual\"\n\nhelper :: proc(args: list[str]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper([\"a\"])\n  }\n}\n",
+        "import \"afkd\"; import \"service:manual\"\n\nhelper :: proc(args: List[str]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper([\"a\"])\n  }\n}\n",
         &[],
     );
     assert_eq!(config.main, None);

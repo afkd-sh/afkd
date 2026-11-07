@@ -27,19 +27,19 @@ fn a_struct_declaration_parses() {
     let src = r"Repo :: struct {
   path:   str,
   branch: str,
-  checks: list[str],
+  checks: List[str],
 }
 
 Stage :: enum { canary, stable }
 
-Job :: struct { repo: shared.Repo, tags: map[str], stage: Stage }
+Job :: struct { repo: shared.Repo, tags: Map[str], stage: Stage }
 ";
     assert_text(&parse_diagnostics(src), "");
     assert_text(
         &tree(src),
-        r"Repo :: struct { path: str, branch: str, checks: list[str] }
+        r"Repo :: struct { path: str, branch: str, checks: List[str] }
 Stage :: enum { canary, stable }
-Job :: struct { repo: shared.Repo, tags: map[str], stage: Stage }
+Job :: struct { repo: shared.Repo, tags: Map[str], stage: Stage }
 ",
     );
 }
@@ -53,7 +53,7 @@ Y :: shared.Remote{
   name: "日本",
   url:  "https://git.example/日本.git",
 }
-p :: proc(ok: bool, repo: Repo, repos: list[Repo]) {
+p :: proc(ok: bool, repo: Repo, repos: List[Repo]) {
   if ok {
     $ echo yes
   }
@@ -76,7 +76,7 @@ p :: proc(ok: bool, repo: Repo, repos: list[Repo]) {
         &tree(src),
         r#"X :: Repo{path: "/srv", branch: MASTER, checks: ["cargo test"]}
 Y :: shared.Remote{name: "日本", url: "https://git.example/日本.git"}
-p :: proc(ok: bool, repo: Repo, repos: list[Repo])
+p :: proc(ok: bool, repo: Repo, repos: List[Repo])
   if ok
     $ echo yes
   if (repo == Repo{path: "/srv", branch: "main", checks: []})

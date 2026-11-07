@@ -522,11 +522,11 @@ pub enum TypeKind {
     String,
     /// `duration`
     Duration,
-    /// `list[T]`
+    /// `List[T]`
     List(Box<Type>),
-    /// `map[T]`
+    /// `Map[T]`
     Map(Box<Type>),
-    /// `result[T, E]`: a `T` that worked or an `E` that did not (lang-v2 §5.4).
+    /// `Result[T, E]`: a `T` that worked or an `E` that did not (lang-v2 §5.4).
     Result(Box<Type>, Box<Type>),
     /// `T?`, a `T` or `nil` (lang-v2 §5.7).
     Optional(Box<Type>),
@@ -534,7 +534,7 @@ pub enum TypeKind {
     /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
     /// another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
-    /// `claude.Agent[list[Bad_File]]`: a named agent, session or reply type and the type
+    /// `claude.Agent[List[Bad_File]]`: a named agent, session or reply type and the type
     /// of its reply's value (lang-v2 §9.3). The checker judges whether the name has one.
     Replying {
         /// The named type.
@@ -1318,7 +1318,7 @@ pub enum ExprKind {
     /// or `return`; an `afkd.Process_Result`.
     Shell(StrLit),
     /// A type written as a call's argument where it is not also an expression (lang-v2
-    /// §3.7): `list[Row?]`.
+    /// §3.7): `List[Row?]`.
     Type(Box<Type>),
     /// `if … { } else { }` where a value stands (lang-v2 §7.4): the value of the branch
     /// that runs. Boxed, so no expression grows.

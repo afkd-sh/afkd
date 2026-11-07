@@ -37,7 +37,7 @@ name = "Card"
 
   [[handle.field]]
   name = "labels"
-  type = "list[str]"
+  type = "List[str]"
 
 [[kind]]
 name = "card"
@@ -66,7 +66,7 @@ claims = true
 
   [[kind.setting]]
   name = "pick_from"
-  type = "list[str]"
+  type = "List[str]"
   required = true
 
   [[kind.setting]]
@@ -79,11 +79,11 @@ claims = true
 
   [[kind.setting]]
   name = "without_label"
-  type = "list[str]"
+  type = "List[str]"
 
   [[kind.setting]]
   name = "discuss_with"
-  type = "list[str]"
+  type = "List[str]"
 
   [[kind.setting]]
   name = "min_age"

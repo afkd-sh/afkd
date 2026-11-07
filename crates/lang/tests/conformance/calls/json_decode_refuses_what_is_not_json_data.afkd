@@ -9,10 +9,10 @@ import "agent:claude"
 Row :: struct { name: str, when: duration }
 Repo :: schema { url: str }
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   t := args[0]
   _ = json.decode(t, duration) // error: json.decode reads JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-  _ = json.decode(t, list[Row]) // error: json.decode reads JSON data, and Row.when is a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = json.decode(t, List[Row]) // error: json.decode reads JSON data, and Row.when is a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
   _ = json.decode(t, Repo) // error: json.decode reads JSON data, not a Repo
   _ = json.decode(t, afkd.Run) // error: json.decode reads JSON data, not an afkd.Run
   _ = json.decode(t, claude.Agent?) // error: json.decode reads JSON data, not a claude.Agent?

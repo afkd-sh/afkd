@@ -12,5 +12,5 @@ branch :: proc(repo: Repo) -> str {
 Repo :: struct {
   path:   str,
   branch: str,
-  checks: list[str],
+  checks: List[str],
 }

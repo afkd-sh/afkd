@@ -14,7 +14,7 @@ go :: proc(p: str) {
   prompt := fs.read_file("#{NOTES}/prompt.md") ?? ""
   _ = builder(prompt)
   text := (fs.read_file(p)) ?? ""
-  read: result[str, fs.Error] = fs.read_file(p)
+  read: Result[str, fs.Error] = fs.read_file(p)
   read = fs.read_file("#{NOTES}/日本.md")
   _ = fs.read_file(p)
   match read {

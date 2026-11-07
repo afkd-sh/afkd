@@ -25,7 +25,7 @@ show :: proc(err: rt.Daemon_Error) {
   io.println("デーモン: #{err.message} (#{err.service})")
 }
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   reloaded := rt.reload()
   if reloaded != nil {
     show(reloaded)

@@ -265,7 +265,7 @@ render :: service(fswatch) {
 
   work_dir "/home/you/notes"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     for path in changes {
       $ pandoc #{path} -o site/#{path}.html
     }
@@ -383,7 +383,7 @@ render :: service(fswatch) {
 
   work_dir NOTES
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     for path in changes {
       $ pandoc #{path} -o site/#{path}.html
     }
@@ -677,7 +677,7 @@ An agent can say what type its answer has, in brackets after the call's name, as
 ```afkd
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](model="sonnet")
 
 audit :: proc(run: afkd.Run) {
   match finder("Find every invalid file in the dir — 無効なファイル.") {
@@ -691,17 +691,17 @@ audit :: proc(run: afkd.Run) {
 }
 ```
 
-A reply that is not JSON, or does not fit the type, is a failed call: an `.err` whose `message` says where it falls short, such as `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`.
+A reply that is not JSON, or does not fit the type, is a failed call: an `.err` whose `message` says where it falls short, such as `the reply does not fit List[Bad_File]: value[1].reason is missing, not a string`.
 
-A proc that takes such an agent writes its type the way messages print it, the reply's type in brackets: `claude.Agent[list[Bad_File]]`, as a list writes its item's. A plain `claude.Agent` is an agent that replies with text, so it does not take `finder`. Its session is written the same way, `claude.Session[list[Bad_File]]`, and a call's result `result[list[Bad_File], claude.Error]`:
+A proc that takes such an agent writes its type the way messages print it, the reply's type in brackets: `claude.Agent[List[Bad_File]]`, as a list writes its item's. A plain `claude.Agent` is an agent that replies with text, so it does not take `finder`. Its session is written the same way, `claude.Session[List[Bad_File]]`, and a call's result `Result[List[Bad_File], claude.Error]`:
 
 <!-- validate: decl -->
 ```afkd
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](model="sonnet")
 
-count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: str) -> int {
+count_bad :: proc(a: claude.Agent[List[Bad_File]], dir: str) -> int {
   files := a("Find every invalid file in #{dir} — 無効なファイル.") ?? [ ]
   len(files)
 }
@@ -885,7 +885,7 @@ Full rules: [parameters](reference.md#62-parameters), [`for`](reference.md#46-fo
 ```afkd
 COMMANDS :: [ "cargo clippy --workspace", "cargo test --workspace", "pnpm --dir web test" ]
 
-count_failures :: proc(cmds: list[str]) -> (int, str) {
+count_failures :: proc(cmds: List[str]) -> (int, str) {
   failed := 0
   first := ""
   for cmd in cmds {
@@ -918,13 +918,13 @@ nightly :: service(daily) {
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
 
-**A value or an error.** A proc whose work can fail returns a `result`, written `result[T, E]`: `.ok(value)` when it worked, `.err(error)` when it did not. The caller reads it with `match`, one arm for each case, or with `??`, which gives the value or a fallback:
+**A value or an error.** A proc whose work can fail returns a result, written `Result[T, E]`: `.ok(value)` when it worked, `.err(error)` when it did not. The caller reads it with `match`, one arm for each case, or with `??`, which gives the value or a fallback:
 
 <!-- validate: decl -->
 ```afkd
 LANES :: { ops: 1, web: 2 }
 
-lane_of :: proc(name: str) -> result[int, str] {
+lane_of :: proc(name: str) -> Result[int, str] {
   lane := LANES[name] ?? 0
   if lane == 0 {
     return .err("no lane named #{name}")
@@ -944,7 +944,7 @@ route :: service(manual) {
 }
 ```
 
-- `.ok` and `.err` take the result's other type from where they stand: `.ok(lane)` here is a `result[int, str]` because the proc returns one.
+- `.ok` and `.err` take the result's other type from where they stand: `.ok(lane)` here is a `Result[int, str]` because the proc returns one.
 - `match` runs the arm of the case the result holds, with its value, or its error, under the arm's name. Each case needs an arm, or a last `_ =>` arm takes the rest; a case left out is a load error.
 - `match` takes an enum value too, one arm per member, as `.low => …`. A member that carries values, declared `failed(str, int)` and built `.failed("red", 101)`, is matched with a place for each value: `.failed(why, _) => fail(why)`.
 - A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { .ok(n) => n; .err(_) => 0 }`. Every arm gives one type, and an arm that ends in `fail(…)` or `return` fits beside any.
@@ -1198,7 +1198,7 @@ count_failures :: proc() -> int {
 }
 ```
 
-- `CHECKS` is a `list[Check]`, and `for check in CHECKS` walks it in order.
+- `CHECKS` is a `List[Check]`, and `for check in CHECKS` walks it in order.
 - `afkd fmt` keeps a literal on one line while it fits, and writes one field per line when it does not, as for the tests.
 - A struct holds data only. A named object with defaults, optional settings or code of its own is a schema, which the reference covers.
 
@@ -2053,7 +2053,7 @@ match git.is_merged("HEAD", into="origin/master") {
 ```
 
 - `fs.make_dir` and `fs.write_file` return an `fs.Error?`. Test it against `nil`, and once it is not `nil`, read its `message` and `path`.
-- `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.ok(text)` names the text, `.err(err)` the error. `int.from_str` works the same way.
+- `fs.read_file` returns a `Result[str, fs.Error]`, and `git.is_merged` a `Result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.ok(text)` names the text, `.err(err)` the error. `int.from_str` works the same way.
 - To go on after an error, assign a fallback in the `.err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
 **Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `std:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afkd:
@@ -2062,7 +2062,7 @@ match git.is_merged("HEAD", into="origin/master") {
 ```afkd
 page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true&limit=50'
 if page.error != nil { fail("catalog: #{page.error.message}") }
-ids: list[str] = [ ]
+ids: List[str] = [ ]
 match json.strings(page.stdout, "items[].id") {
   .ok(found) => ids = found
   .err(err) => fail("catalog: #{err.message}")
@@ -2077,7 +2077,7 @@ for id in ids {
 
 - `"items[].id"` reads the `id` of every item of `items`, in order. A path that reaches nothing gives `.ok([ ])`, so an answer with no rows sends nothing.
 - The `.err` arm runs when the answer cannot be read as asked: text that is not JSON, or an item whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. The single getters, such as `json.string`, give `.ok(nil)` for a value that is not there.
-- To read each row whole rather than field by field, declare its struct and decode the answer into a list of it: `match json.decode(page.stdout, list[Row]) { … }`. The error's `path` says where the answer falls short of the type, as in `[1].id`.
+- To read each row whole rather than field by field, declare its struct and decode the answer into a list of it: `match json.decode(page.stdout, List[Row]) { … }`. The error's `path` says where the answer falls short of the type, as in `[1].id`.
 
 Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
 
@@ -2100,7 +2100,7 @@ with env.vars({ GH_TOKEN: token }) {
 - On a call that returns a result, `??` gives the `.ok` value, or the fallback on an `.err`: `fs.read_file("NOTES.md") ?? ""`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
 
 ```text
-daemon.afkd:9:17: error: fs.read_file("NOTES.md") gives one result[str, fs.Error], not 2 values
+daemon.afkd:9:17: error: fs.read_file("NOTES.md") gives one Result[str, fs.Error], not 2 values
     notes, err := fs.read_file("NOTES.md")
                   ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it: match fs.read_file("NOTES.md") { .ok(notes) => …; .err(err) => … }
@@ -2812,9 +2812,11 @@ Every name you declare is written in the case of what it names:
 
 | Case | For | Right | Wrong |
 | --- | --- | --- | --- |
-| `Ada_Case` | types: a `struct`, an `enum` or a `schema` | `Deploy_Target`, `Check` | `deployTarget`, `DeployTarget` |
+| `Ada_Case` | types: a `struct`, an `enum` or a `schema`, and the global `List`, `Map` and `Result` | `Deploy_Target`, `Check` | `deployTarget`, `DeployTarget` |
 | `UPPER_SNAKE` | constants | `SITES`, `GIT_WRITES` | `sites`, `GitWrites` |
 | `lower_snake` | everything else: procs, agents, sandboxes, queues, services, schema instances, parameters, locals, fields, enum members and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
+
+Only the primitive types, `int`, `float`, `bool`, `str` and `duration`, are written in small letters. A list, a map and a result are `List[T]`, `Map[T]` and `Result[T, E]`, and `list`, `map` or `result` where a type goes is a load error whose hint writes the capital, `write List`. As names the three stay free, and no struct, enum or schema may take `List`, `Map` or `Result`.
 
 A name out of case is an error, and its hint writes the name in case:
 
@@ -2879,7 +2881,7 @@ Check :: struct {
 
 Report :: struct {
   title: str,
-  lines: list[str],
+  lines: List[str],
 }
 
 run_check :: proc(check: Check) -> bool {
@@ -2959,7 +2961,7 @@ Full rules: [declarations](reference.md#51-declarations), [packages](reference.m
 Three types hold several values under names. Pick by what the names are:
 
 - **A struct** when the names are fixed, and known when you write the code. Each field has its own type, and a misspelt field is a load error. `Check` and `Site` are structs. A list of structs, such as `CHECKS`, holds records.
-- **A `map`** when the names are data. Its keys are strings, its values share one type, as in `map[str]`, and reading a key gives a `T?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `keys` lists its keys in that order and `values` its values. `contains` asks the same of a `list` of plain values, and `sort`, `reverse`, `unique` and `slice` give a new list from one; `slice` cuts a string too.
+- **A `Map`** when the names are data. Its keys are strings, its values share one type, as in `Map[str]`, and reading a key gives a `T?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `keys` lists its keys in that order and `values` its values. `contains` asks the same of a `List` of plain values, and `sort`, `reverse`, `unique` and `slice` give a new list from one; `slice` cuts a string too.
 - **A schema** when the config itself should declare records as settings bodies, each a named instance that afkd checks at load, and each with code of its own in slots:
 
 <!-- validate: decl -->
@@ -3108,8 +3110,8 @@ check_site :: proc(site: Site) -> bool {
   r.error == nil
 }
 
-find_down_sites :: proc() -> map[str] {
-  down: map[str] = { }
+find_down_sites :: proc() -> Map[str] {
+  down: Map[str] = { }
   for site in SITES {
     if contains(MUTED, site.name) {
       $ echo #{site.name} is muted
@@ -3124,7 +3126,7 @@ find_down_sites :: proc() -> map[str] {
   down
 }
 
-recheck_down_sites :: proc(down: map[str]) -> map[str] {
+recheck_down_sites :: proc(down: Map[str]) -> Map[str] {
   still := down
   for site in SITES {
     if has_key(still, site.name) && check_site(site) {
@@ -3134,7 +3136,7 @@ recheck_down_sites :: proc(down: map[str]) -> map[str] {
   still
 }
 
-write_report :: proc(down: map[str], run: afkd.Run) -> str {
+write_report :: proc(down: Map[str], run: afkd.Run) -> str {
   report := "#{len(down)} site(s) down:\n"
   for name, team in down {
     report += "- #{name}: page #{team}\n"
@@ -3206,7 +3208,7 @@ import "@afkd/trello"
 
 reviewer :: claude.agent(model="opus")
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
@@ -3217,7 +3219,7 @@ main :: proc(args: list[str]) {
 }
 ```
 
-- `main` takes nothing, `main :: proc()`, or its arguments, `main :: proc(args: list[str])`. It never takes the run.
+- `main` takes nothing, `main :: proc()`, or its arguments, `main :: proc(args: List[str])`. It never takes the run.
 - `args` is every word after the file's path, as typed, flags included. A script whose `main` takes nothing refuses any: `afkd hello.afkd x` exits 1 before its first line, with `afkd: hello.afkd takes no arguments, given 1`.
 - `$AFKD_SCRATCH_DIR` is a fresh directory for this run, as in a service, which every command and agent sees. It is removed when `main` returns, and kept when the script fails.
 - The file may declare services too. Run by hand, it still runs as a script: each service is skipped, with a warning naming it. Loaded by the daemon, by `afkd validate` or by `afkd reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.
@@ -3262,7 +3264,7 @@ This script stops a service on two machines, then reloads the daemon on this one
 import "afkd"
 import "std:io"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   for host in args {
     stopped := afkd.stop("lunchbox.develop", daemon=afkd.connect(host), timeout=30m)
     if stopped != nil { fail("#{host}: #{stopped.message}") }
@@ -3296,7 +3298,7 @@ main :: proc() {
 ```afkd
 import "std:io"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   io.println("reviewing #{len(args)} branches")
   for branch in args {
     io.println("- #{branch}")
@@ -3340,7 +3342,7 @@ update :: service(manual) {
   }
 }
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   pull()
 }
 ```

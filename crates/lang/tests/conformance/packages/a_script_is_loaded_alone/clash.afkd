@@ -1,6 +1,6 @@
 import "afkd"; import "service:manual"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
 }
 
 hello :: service(manual) {

@@ -183,7 +183,7 @@ name = "note"
 
   [[action.param]]
   name = "labels"
-  type = "list[str]"
+  type = "List[str]"
   named_only = true
   default = []
 ```
@@ -218,9 +218,9 @@ main = true
 A config that imports this plugin declares `reviewer :: echoer.agent()` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
 a parameter that takes such an agent, and `echoer.Reply`, the reply a call to one returns
-in its `.ok`, as `result[echoer.Reply, echoer.Error]`, whose `words` field the
+in its `.ok`, as `Result[echoer.Reply, echoer.Error]`, whose `words` field the
 `[[kind.reply]]` table above adds to `value`. A kind that declares no reply fields has no
-reply type: a call to it returns `result[str, echoer.Error]`. Each worker kind has its own
+reply type: a call to it returns `Result[str, echoer.Error]`. Each worker kind has its own
 types: a second, non-main kind `deep` would be made by `echoer.deep_agent(…)`, with
 `echoer.Deep_Agent`, and `echoer.Deep_Reply` if it declared reply fields. A proc that takes
 an `echoer.Agent` takes no claude or other kind's agent, and reads its `duration`, the time
@@ -429,8 +429,8 @@ A `type` is one of:
 | `int`, `float`, `bool`, `str` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
 | `enum` | one of `values`, written bare in a setting, `discuss_with anyone`, and `.anyone` as an action's argument |
-| `list[T]` | `[ a, b ]` of `T`, a scalar or `enum` |
-| `map[T]` | `{ key: v }` of `T`, a scalar |
+| `List[T]` | `[ a, b ]` of `T`, a scalar or `enum` |
+| `Map[T]` | `{ key: v }` of `T`, a scalar |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 
 A reply field's and a handle field's `type` takes the same grammar without
@@ -440,9 +440,13 @@ type's name: the manifest's own spelling of what a config writes `afkd.Run` and
 `required`.
 
 The text type is `str` ([lang-v2 §22.68](lang-v2.md)). A field typed `string`,
-`list[string]` or `map[string]` is refused by `afkd install` and `afkd update`, and an
+`List[string]` or `Map[string]` is refused by `afkd install` and `afkd update`, and an
 installed one is a load fault at its manifest:
 ``declares setting `team` on kind `issue` with type `string`; `string` is `str` now: write `str` ``.
+A list and a map are `List` and `Map` ([lang-v2 §22.71](lang-v2.md)), and a field typed
+with `list` or `map` is refused and faults the same way, with the fix that writes the type
+anew:
+``declares setting `labels` on kind `issue` with type `list[str]`; `list` is `List` now: write `List[str]` ``.
 
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
 `~`: the caller writes `at=.top`. A positional parameter is `required` or has a `default`,
@@ -901,7 +905,7 @@ message. That is honest scope, not an oversight.
 
 `settings` are the agent's own keys, typed as an [action's arguments](#the-call-request)
 are: a string or an `enum` word is a string, an `int` a number, a `bool` a boolean, a
-`duration` whole milliseconds, a `list` an array and a `map` an object. A key the agent
+`duration` whole milliseconds, a `List` an array and a `Map` an object. A key the agent
 leaves out arrives as your manifest's `default`, and one with no default is absent. afkd's
 own agent keys — `timeout`, `skills`, `session` — are afkd's, and never cross.
 
@@ -1058,8 +1062,8 @@ answers it.
 - **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
   positionals in declaration order, named ones by name, an absent parameter its default or
   left out. A string or an enum value (`at=.top`) is a JSON string, the member's name, an
-  `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `list` an array and a
-  `map` an object — so `labels`, written `labels=[ "triaged" ]`, is an array.
+  `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `List` an array and a
+  `Map` an object — so `labels`, written `labels=[ "triaged" ]`, is an array.
 - **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
   the unit your `poll` returned. The request has no `key` of its own, so act on the handle
   in `args` — a hook may pass another item than the one its run claimed.

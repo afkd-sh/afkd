@@ -8,18 +8,18 @@ import "std:int"
 import "std:io"
 import "std:json"
 
-lane_of :: proc(name: str) -> result[int, str] {
+lane_of :: proc(name: str) -> Result[int, str] {
   if name == "ops" {
     return .ok(1)
   }
   .err("no lane named #{name} — 日本")
 }
 
-hint_of :: proc(name: str) -> result[str?, str] {
+hint_of :: proc(name: str) -> Result[str?, str] {
   .ok(nil)
 }
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   lane := lane_of("ウェブ") ?? 0
   io.println("lane #{lane + 1}")
   sure := lane_of("ops") ?? fail("no ops lane")

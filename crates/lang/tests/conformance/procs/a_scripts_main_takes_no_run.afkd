@@ -4,6 +4,6 @@
 // $AFKD_SCRATCH_DIR, which every command and agent of the script sees.
 import "afkd"
 
-main :: proc(run: afkd.Run, args: list[str]) { // error: a script's main takes no run // note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line // hint: write main :: proc(args: list[str])
+main :: proc(run: afkd.Run, args: List[str]) { // error: a script's main takes no run // note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line // hint: write main :: proc(args: List[str])
   $ echo "#{run.id} — 日本 ✓" > "#{run.scratch_dir}/review.md"
 }

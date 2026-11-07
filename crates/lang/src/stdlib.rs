@@ -22,7 +22,7 @@ enum StdTy {
     Duration,
     /// `time.Time`
     Time,
-    /// `map[str]`
+    /// `Map[str]`
     Env,
     Sandbox,
     Queue,
@@ -44,13 +44,13 @@ enum StdTy {
     OptInt,
     /// `float?`
     OptFloat,
-    /// `list[str]`
+    /// `List[str]`
     StrList,
-    /// `list[int]`
+    /// `List[int]`
     IntList,
-    /// `list[list[str]]`
+    /// `List[List[str]]`
     StrListList,
-    /// `list[map[str]]`
+    /// `List[Map[str]]`
     StrMapList,
     /// `http.Response`
     HttpResponse,
@@ -79,18 +79,18 @@ enum StdTy {
     ComparableList,
     /// A list or a string.
     Sliceable,
-    /// The type of the call's list or string: `list[T]` for a list, `str` for a string.
+    /// The type of the call's list or string: `List[T]` for a list, `str` for a string.
     Same,
     /// A list of the value type of the call's map.
     Values,
     /// `never`: `fail`'s, which never returns.
     Never,
-    /// `sh`'s command: a string or a `list[str]`.
+    /// `sh`'s command: a string or a `List[str]`.
     Command,
     /// An int or a float. As a return, the int or float the call's `Number` argument is,
     /// or the item type of its `Numbers` argument.
     Number,
-    /// A `list[int]` or a `list[float]`.
+    /// A `List[int]` or a `List[float]`.
     Numbers,
     /// A type written as the argument (§3.7): `json.decode`'s `T`.
     TypeArg,
@@ -213,8 +213,8 @@ pub(crate) struct StdFn {
     ret: Option<StdTy>,
     /// What it does, in one line, as the reference's §14 words it.
     description: &'static str,
-    /// The error it returns in a `result[T, E]` when it fails (§5.4, §7.9): `fs.Error` for
-    /// `fs.read_file`'s `result[str, fs.Error]`.
+    /// The error it returns in a `Result[T, E]` when it fails (§5.4, §7.9): `fs.Error` for
+    /// `fs.read_file`'s `Result[str, fs.Error]`.
     pub(crate) error: Option<StdError>,
     /// Whether it is also a value of a proc type (§8.1, §14.9): `int.to_str`.
     pub(crate) value: bool,
@@ -413,7 +413,7 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("env", StdTy::Env, "{ }"),
         ],
         Some(StdTy::ProcessResult),
-        "runs a command, `cmd` a `str` or a `list[str]`",
+        "runs a command, `cmd` a `str` or a `List[str]`",
     ),
     fun(
         None,
@@ -1247,21 +1247,21 @@ static FUNCTIONS: &[StdFn] = &[
         "min",
         &[pos("xs", StdTy::Numbers)],
         Some(StdTy::Number),
-        "the least item of a `list[int]` or a `list[float]`, the first of equals",
+        "the least item of a `List[int]` or a `List[float]`, the first of equals",
     ),
     fun(
         Some("math"),
         "max",
         &[pos("xs", StdTy::Numbers)],
         Some(StdTy::Number),
-        "the greatest item of a `list[int]` or a `list[float]`, the first of equals",
+        "the greatest item of a `List[int]` or a `List[float]`, the first of equals",
     ),
     fun(
         Some("math"),
         "sum",
         &[pos("xs", StdTy::Numbers)],
         Some(StdTy::Number),
-        "the items of a `list[int]` or a `list[float]` added from left to right; `0` or `0.0` \
+        "the items of a `List[int]` or a `List[float]` added from left to right; `0` or `0.0` \
          when it is empty",
     ),
     // §14.16
@@ -1563,7 +1563,7 @@ pub fn os_platform() -> &'static str {
 mod tests {
     use super::*;
 
-    /// `result[value, <ns>.Error]`: what a std call of package `ns` that can fail returns.
+    /// `Result[value, <ns>.Error]`: what a std call of package `ns` that can fail returns.
     fn result(value: Type, ns: &'static str) -> Type {
         Type::Result(Box::new(value), Box::new(Type::Error(ErrorOf::Std(ns))))
     }

@@ -5,7 +5,7 @@
 // by each call made with it. A daemon does not interpolate, and its password is named-only.
 import "afkd"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   _ = afkd.connect("") // error: "" is not a host[:port] // note: it is empty // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
   _ = afkd.connect(" ") // error: " " is not a host[:port] // note: a host name holds only ASCII letters, digits, hyphens and dots // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
   _ = afkd.connect("orion:") // error: "orion:" is not a host[:port] // note: it has no port after the colon // hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"

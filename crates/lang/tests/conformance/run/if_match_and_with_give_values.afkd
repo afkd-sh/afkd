@@ -7,7 +7,7 @@
 // scope is torn down, so the file its temporary directory held is gone right after.
 import "afkd"; import "std:fs"; import "std:path"; import "service:manual"
 
-lane_of :: proc(name: str) -> result[int, str] {
+lane_of :: proc(name: str) -> Result[int, str] {
   if name == "ops" {
     return .ok(7)
   }

@@ -3,7 +3,7 @@
 // The statement after a match each of whose arms ends is code that never runs; a match
 // with an arm that goes on does not end the path, so as a proc's last statement it is the
 // value the proc returns, and each arm gives one.
-lane_of :: proc(name: str) -> result[int, str] {
+lane_of :: proc(name: str) -> Result[int, str] {
   .err("no lane named #{name} — 日本")
 }
 

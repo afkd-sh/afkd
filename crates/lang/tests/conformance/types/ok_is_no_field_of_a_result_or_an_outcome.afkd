@@ -35,12 +35,12 @@ fetched_too :: proc() -> bool {
 
 asked :: proc(fast: kanban.Fast_Agent) {
   w := writer("summarise the diff ✓")
-  if w.ok { return } // error: result[str, claude.Error] has no field "ok" // hint: read the error with match: match w { .ok(v) => …; .err(e) => … }
+  if w.ok { return } // error: Result[str, claude.Error] has no field "ok" // hint: read the error with match: match w { .ok(v) => …; .err(e) => … }
   c := reviewer("review it")
-  if c.ok { return } // error: result[str, codex.Error] has no field "ok" // hint: read the error with match: match c { .ok(v) => …; .err(e) => … }
+  if c.ok { return } // error: Result[str, codex.Error] has no field "ok" // hint: read the error with match: match c { .ok(v) => …; .err(e) => … }
   k := fast("triage — トリアージ")
-  if k.ok { return } // error: result[str, kanban.Error] has no field "ok" // hint: read the error with match: match k { .ok(v) => …; .err(e) => … }
-  if writer("again").ok { return } // error: result[str, claude.Error] has no field "ok" // hint: read the error with match: match writer("again") { .ok(v) => …; .err(e) => … }
+  if k.ok { return } // error: Result[str, kanban.Error] has no field "ok" // hint: read the error with match: match k { .ok(v) => …; .err(e) => … }
+  if writer("again").ok { return } // error: Result[str, claude.Error] has no field "ok" // hint: read the error with match: match writer("again") { .ok(v) => …; .err(e) => … }
   match k {
     .ok(_) => { }
     .err(e) => fail(e.message)

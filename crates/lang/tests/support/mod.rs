@@ -40,7 +40,7 @@ rebuild_docs :: service(fswatch) {
   match    [ "**/*.md" ]
   ignore   [ "**/node_modules/**", "*.tmp" ]
   debounce 500ms
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     $ make docs
   }
 }
@@ -56,7 +56,7 @@ rebuild_docs :: service(fswatch) {
   ignore   "**/node_modules/**",
            "*.tmp"
   debounce 500ms
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     $ make docs
   }
 }
@@ -73,7 +73,7 @@ rebuild_docs :: service(fswatch) {
   ignore   "**/node_modules/**", "*.tmp"
   debounce 500ms
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     $ make docs
   }
 }
@@ -517,10 +517,10 @@ fn ty(ty: &Type) -> String {
         TypeKind::Bool => "bool".into(),
         TypeKind::String => "str".into(),
         TypeKind::Duration => "duration".into(),
-        TypeKind::List(item) => format!("list[{}]", self::ty(item)),
-        TypeKind::Map(item) => format!("map[{}]", self::ty(item)),
+        TypeKind::List(item) => format!("List[{}]", self::ty(item)),
+        TypeKind::Map(item) => format!("Map[{}]", self::ty(item)),
         TypeKind::Result(value, error) => {
-            format!("result[{}, {}]", self::ty(value), self::ty(error))
+            format!("Result[{}, {}]", self::ty(value), self::ty(error))
         }
         // As `afkd fmt` prints it: `?` binds to the nearest type.
         TypeKind::Optional(item) => match &item.kind {
@@ -1181,7 +1181,7 @@ pub(crate) fn assert_check(
 /// (§12.6, §16.3, §16.4):
 /// - `@test/kanban`, a tracker whose main trigger kind `card` claims a `kanban.Card`
 ///   (`title` and `url` beyond `id` and `key`), with a claiming `pr` kind whose item is
-///   a `kanban.Pull_Request` (`number`, and `labels`, a `map[str]`), a worker kind `fast`, and
+///   a `kanban.Pull_Request` (`number`, and `labels`, a `Map[str]`), a worker kind `fast`, and
 ///   the skill `@test/kanban/kanban`. Each run slot takes the run and the item, and each post-run
 ///   hook the outcome too, written out as a manifest would. Its actions each take a
 ///   `kanban.Card` first: `add_label(card, label)`, `add_member(card, member)` with
@@ -1191,7 +1191,7 @@ pub(crate) fn assert_check(
 /// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
 /// - `@test/scribe`, a provider of workers only: its main kind `scribe` (a `model`
 ///   string), made by `scribe.agent(…)`, whose reply declares `verdict`, `score` (an int)
-///   and `tags` (a `list[str]`), and `deep` (a `tier`, `small` or `large`), made by
+///   and `tags` (a `List[str]`), and `deep` (a `tier`, `small` or `large`), made by
 ///   `scribe.deep_agent(…)`, whose reply declares none;
 /// - `@acme/kanban`, a provider that declares nothing, whose leaf clashes with
 ///   `@test/kanban`'s;

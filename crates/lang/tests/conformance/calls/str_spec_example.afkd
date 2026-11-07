@@ -2,7 +2,7 @@
 // spec: 14.19, 3.7
 import "std:str"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   for line in str.lines(sh("git branch --list --no-color").stdout) {
     branch := str.trim(str.replace(line, "*", ""))
     stale := str.contains(str.lower(branch), "wip") || str.ends_with(branch, "-old")

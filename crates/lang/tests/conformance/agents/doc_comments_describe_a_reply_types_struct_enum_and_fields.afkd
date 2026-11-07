@@ -33,8 +33,8 @@ Owner :: struct { name: str }
 /// The prompt the auditor is sent.
 ASK :: "audit the dir"
 
-auditor :: claude.agent[list[Finding]](model="sonnet")
-counter :: codex.agent[map[Finding]]()
+auditor :: claude.agent[List[Finding]](model="sonnet")
+counter :: codex.agent[Map[Finding]]()
 
 /// Reads the findings a file holds.
 read :: proc(text: str) -> int {
@@ -47,7 +47,7 @@ read :: proc(text: str) -> int {
   }
   /// How bad a row is.
   Level :: enum { minor, major }
-  len(json.decode(text, list[Row]) ?? [ ])
+  len(json.decode(text, List[Row]) ?? [ ])
 }
 
 site :: service(manual) {

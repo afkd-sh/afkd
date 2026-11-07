@@ -17,7 +17,7 @@ cards :: service(kanban) {
 
 watch :: service(fswatch) {
   paths [ "src" ]
-  on_run proc(run: afkd.Run, changes: list[int]) { } // error: parameter "changes" of on_run is list[str] under service(fswatch), not list[int] // hint: write on_run proc(run: afkd.Run, changes: list[str])
+  on_run proc(run: afkd.Run, changes: List[int]) { } // error: parameter "changes" of on_run is List[str] under service(fswatch), not List[int] // hint: write on_run proc(run: afkd.Run, changes: List[str])
 }
 
 hook :: service(webhook) {

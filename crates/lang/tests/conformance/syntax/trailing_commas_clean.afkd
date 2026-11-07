@@ -17,9 +17,9 @@ p :: proc(
   )
 }
 q :: proc() {
-  e: list[int] = [
+  e: List[int] = [
   ]
-  m: map[int] = {
+  m: Map[int] = {
   }
-  z: list[int] = [ ]
+  z: List[int] = [ ]
 }

@@ -3,7 +3,7 @@
 // §7.6: a `fail(…)` inside an expression ends no path, and narrows nothing but the
 // local it gives a value to.
 
-first :: proc(m: map[str]) -> int {
+first :: proc(m: Map[str]) -> int {
   y: int = fail()
 } // error: proc "first" can reach its end without returning int // hint: end the body on its value, or every path with return or fail(…)
 

@@ -41,7 +41,7 @@ by_hand :: service(manual) {
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本 ノート" ]
-  on_run proc(_, changes: list[str]) { // error: parameter "_" of on_run under service(fswatch) has no type // hint: write on_run proc(run: afkd.Run, changes: list[str])
+  on_run proc(_, changes: List[str]) { // error: parameter "_" of on_run under service(fswatch) has no type // hint: write on_run proc(run: afkd.Run, changes: List[str])
     for c in changes {
       $ echo changed #{c}
     }

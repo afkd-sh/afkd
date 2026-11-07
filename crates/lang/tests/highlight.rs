@@ -244,7 +244,7 @@ fn only_binding_and_the_shell_mark_are_the_operator() {
 fn proc_paints_as_structure_in_every_type_position() {
     // A proc type goes wherever a type goes (§5.1): `proc` is structure in each, as it
     // is in a declaration, and the arrow binds as it does there.
-    let src = "Check :: struct { run: proc(dir: str) -> bool }\n\nretry :: proc(step: proc(d: str) -> bool, hooks: list[(proc() -> bool)?]) -> proc() {\n  f: proc(x: int) = noop // 日本\n}\n";
+    let src = "Check :: struct { run: proc(dir: str) -> bool }\n\nretry :: proc(step: proc(d: str) -> bool, hooks: List[(proc() -> bool)?]) -> proc() {\n  f: proc(x: int) = noop // 日本\n}\n";
     for nth in 0..6 {
         assert_eq!(role_of(src, "proc", nth), Role::Structure, "proc #{nth}");
     }
@@ -331,7 +331,7 @@ fn int_and_float_are_packages_before_a_dot() {
 #[test]
 fn json_is_a_namespace_only_before_a_dot() {
     // Like `time`, `json` paints as the std package only when a `.` follows it.
-    let src = "ids :: proc(json: str) -> list[str] {\n  ids := json.strings(json, \"items[].id\") ?? [ ]\n  return ids // 日本 ✓\n}\n";
+    let src = "ids :: proc(json: str) -> List[str] {\n  ids := json.strings(json, \"items[].id\") ?? [ ]\n  return ids // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "json", 0), Role::Plain);
     assert_eq!(role_of(src, "json", 1), Role::Identity);
     assert_eq!(role_of(src, "strings", 0), Role::Plain);
@@ -430,14 +430,14 @@ fn re_is_a_namespace_only_before_a_dot() {
 fn match_is_a_keyword_only_where_a_statement_starts() {
     // `match` before the value it matches starts a statement; before a string, `:=` or
     // after a dot it is a name, as fswatch's setting, a local and `re.match` are.
-    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      .ok(lane) => $ echo #{lane}\n      .err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return .err(name)\n}\n";
+    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: List[str]) {\n    match lane_of(changes[0]) {\n      .ok(lane) => $ echo #{lane}\n      .err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> Result[int, str] {\n  return .err(name)\n}\n";
     assert_eq!(role_of(src, "match", 0), Role::Plain);
     assert_eq!(role_of(src, "match", 1), Role::Structure);
     assert_eq!(role_of(src, "=>", 0), Role::Structure);
     assert_eq!(role_of(src, "ok", 0), Role::Literal);
     assert_eq!(role_of(src, "err", 0), Role::Literal);
     assert_eq!(role_of(src, "match", 2), Role::Plain);
-    assert_eq!(role_of(src, "result", 0), Role::Identity);
+    assert_eq!(role_of(src, "Result", 0), Role::Identity);
     assert_eq!(role_of(src, "err", 1), Role::Literal);
     assert_tiles(src);
     let local = "go :: proc() {\n  match := 1\n  result := match\n}\n";
@@ -449,7 +449,7 @@ fn match_is_a_keyword_only_where_a_statement_starts() {
 #[test]
 fn math_is_a_namespace_only_before_a_dot() {
     // Like `os`, `math` paints as the std package only when a `.` follows it.
-    let src = "total :: proc(math: list[int]) -> int {\n  sum := math.sum(math)\n  return sum // math 日本 ✓\n}\n";
+    let src = "total :: proc(math: List[int]) -> int {\n  sum := math.sum(math)\n  return sum // math 日本 ✓\n}\n";
     assert_eq!(role_of(src, "math", 0), Role::Plain);
     assert_eq!(role_of(src, "math", 1), Role::Identity);
     assert_eq!(role_of(src, "sum", 1), Role::Plain);
@@ -573,7 +573,7 @@ fn primitive_types_are_names_and_int_float_calls_stay_the_prelude() {
     // A primitive type is a name wherever it is written; `int` and `float` before a `(` are
     // the prelude's conversions, and a package's own proc after a `.` keeps the ink.
     use Role::*;
-    let src = "prompt :: proc(name: str) -> str {\n  return name\n}\n\nratio :: proc(n: int, total: float, ok: bool, wait: duration) -> list[str]? {\n  seen: map[bool] = {}\n  a := int(x) + float (y) + json.int(x) + json.int\n  b := json.string(x) + json.bool(x) // ünï\n  list := 1\n  return nil\n}\n";
+    let src = "prompt :: proc(name: str) -> str {\n  return name\n}\n\nratio :: proc(n: int, total: float, ok: bool, wait: duration) -> List[str]? {\n  seen: Map[bool] = {}\n  a := int(x) + float (y) + json.int(x) + json.int\n  b := json.string(x) + json.bool(x) // ünï\n  list := 1\n  return nil\n}\n";
     assert_roles(
         src,
         &[
@@ -583,9 +583,9 @@ fn primitive_types_are_names_and_int_float_calls_stay_the_prelude() {
             ("float", 0, Identity),
             ("bool", 0, Identity),
             ("duration", 0, Identity),
-            ("list", 0, Identity),
+            ("List", 0, Identity),
             ("str", 2, Identity),
-            ("map", 0, Identity),
+            ("Map", 0, Identity),
             ("bool", 1, Identity),
             ("int", 1, Identity),
             ("float", 1, Identity),
@@ -593,9 +593,31 @@ fn primitive_types_are_names_and_int_float_calls_stay_the_prelude() {
             ("int", 3, Plain),
             ("string", 0, Plain),
             ("bool", 2, Plain),
-            ("list", 1, Plain),
+            ("list", 0, Plain),
         ],
     );
+}
+
+#[test]
+fn global_types_are_type_names_and_a_local_named_list_is_a_name() {
+    // `List`, `Map` and `Result` paint as every type name does; a local named `list`, `map`
+    // or `result` is a plain name, before a `[` too.
+    use Role::*;
+    let src = "lanes :: proc(names: List[str], owners: Map[int]) -> Result[int, str] {\n  list := [ \"日本\", \"Zoë\" ]\n  map := { a: 1 }\n  result := list[0]\n  return .ok(map[\"a\"] + len(result))\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("List", 0, Identity),
+            ("Map", 0, Identity),
+            ("Result", 0, Identity),
+            ("list", 0, Plain),
+            ("map", 0, Plain),
+            ("result", 0, Plain),
+            ("list", 1, Plain),
+            ("map", 1, Plain),
+        ],
+    );
+    assert_tiles(src);
 }
 
 #[test]

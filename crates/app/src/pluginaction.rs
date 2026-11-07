@@ -240,14 +240,14 @@ pub(crate) fn from_json(json: &serde_json::Value, ty: &ValueType) -> Option<Valu
     })
 }
 
-/// How a fault names type `ty`: `str`, `list[int]`, `one of top, bottom`.
+/// How a fault names type `ty`: `str`, `List[int]`, `one of top, bottom`.
 pub(crate) fn spelled(ty: &ValueType) -> String {
     let words = |words: &[String]| format!("one of {}", words.join(", "));
     match ty {
         ValueType::Enum(values) => words(values),
         ValueType::Or(base, values) => format!("{} or {}", spelled(base), words(values)),
-        ValueType::List(item) => format!("list[{}]", spelled(item)),
-        ValueType::Map(item, _) => format!("map[{}]", spelled(item)),
+        ValueType::List(item) => format!("List[{}]", spelled(item)),
+        ValueType::Map(item, _) => format!("Map[{}]", spelled(item)),
         other => other
             .ty()
             .map_or_else(|| "a value no plugin takes".to_owned(), |ty| ty.to_string()),

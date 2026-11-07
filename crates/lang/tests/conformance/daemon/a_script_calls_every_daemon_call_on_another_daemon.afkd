@@ -6,7 +6,7 @@ import "afkd"
 import "std:env"
 import "std:io"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   orion := afkd.connect("orion")
   lab := afkd.connect(args[0], password=env.get("LAB_PW") ?? "s3cret-秘密")
   stopped := afkd.stop("lunchbox.develop", daemon=orion, timeout=2h)

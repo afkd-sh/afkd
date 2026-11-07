@@ -1,6 +1,6 @@
 import "std:str"
 
-shout :: proc(words: list[str]) -> str {
+shout :: proc(words: List[str]) -> str {
   x := str // error: std namespace str is not a value // hint: name one of its members, as in str.<name>
   str.upper(str.join(words, " · "))
 }

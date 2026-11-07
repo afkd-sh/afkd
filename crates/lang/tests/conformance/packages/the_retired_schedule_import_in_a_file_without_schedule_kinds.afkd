@@ -8,7 +8,7 @@ import "core:schedule" // error: "core:schedule" was split so that each schedule
 notes :: service(fswatch) {
   paths [ "/srv/ノート" ]
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     $ echo #{len(changes)}
   }
 }

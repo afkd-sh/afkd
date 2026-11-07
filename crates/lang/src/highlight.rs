@@ -88,9 +88,8 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
             Paint::Word(name) => {
                 let after_dot = paint.src[..token.span.start].ends_with('.');
                 let next = |kind: TokenKind| paint.next_on_line(tokens, index, &kind);
-                let touching = |kind: TokenKind| Painter::touching_next(tokens, index, &kind);
                 let rest = &paint.src[token.span.end..];
-                paint.span(token.span, word_role(name, after_dot, rest, next, touching));
+                paint.span(token.span, word_role(name, after_dot, rest, next));
             }
             Paint::Ink => {}
         }
@@ -204,16 +203,9 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
 }
 
 /// The role of word `name`, painted by its spelling and by what stands beside it: whether
-/// a `.` is the byte before it (`after_dot`), the source after it (`rest`), whether `next`
-/// says a `.`, `(` or `[` follows it on its line, and whether `touching` says one follows
-/// it with nothing between.
-fn word_role(
-    name: &str,
-    after_dot: bool,
-    rest: &str,
-    next: impl Fn(TokenKind) -> bool,
-    touching: impl Fn(TokenKind) -> bool,
-) -> Role {
+/// a `.` is the byte before it (`after_dot`), the source after it (`rest`), and whether
+/// `next` says a `.`, `(` or `[` follows it on its line.
+fn word_role(name: &str, after_dot: bool, rest: &str, next: impl Fn(TokenKind) -> bool) -> Role {
     match name {
         "match" if !after_dot && starts_match(rest) => Role::Structure,
         "afkd" | "time" | "int" | "float" | "json" | "io" | "os" | "hash" | "re" | "math"
@@ -226,7 +218,6 @@ fn word_role(
         // after a `.`, a package's own.
         "int" | "float" if after_dot && !next(TokenKind::LParen) => Role::Plain,
         "bool" | "str" | "duration" if !after_dot => Role::Identity,
-        "list" | "map" | "result" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
         "fs" | "git" | "env" | "int" | "float" | "sh" | "len" | "delete_key" | "has_key"
         | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values" | "fail" => {
             Role::Identity
@@ -612,15 +603,6 @@ impl<'a> Painter<'a> {
             return false;
         };
         next.kind == *kind && self.blank(token.span.end, next.span.start)
-    }
-
-    /// Whether the token after `tokens[index]` is `kind` and starts where it ends: the
-    /// grammar's `(?=\[)` lookahead.
-    fn touching_next(tokens: &[Token], index: usize, kind: &TokenKind) -> bool {
-        let (Some(token), Some(next)) = (tokens.get(index), tokens.get(index + 1)) else {
-            return false;
-        };
-        next.kind == *kind && token.span.end == next.span.start
     }
 
     /// Whether `start..end` holds nothing but spaces and tabs.

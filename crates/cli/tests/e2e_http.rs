@@ -76,7 +76,7 @@ caller :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     if sh("test -f done.marker").error != nil {{
-      lines: list[str] = [ ]
+      lines: List[str] = [ ]
       with sandbox(off_box) {{
         lines += [ ping() ]
       }}

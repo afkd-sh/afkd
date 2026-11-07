@@ -100,6 +100,13 @@ fn is_primitive(word: &str) -> bool {
         .any(|(primitive, _)| *primitive == word)
 }
 
+/// Whether a word before brackets in a type position names an item type (§5.1), `List` or
+/// `Map`, or a retired spelling of one, which is read as it.
+fn is_item_type(word: &str) -> bool {
+    let word = parser::retired_type(word).unwrap_or(word);
+    ITEM_TYPES.iter().any(|(item, _)| *item == word)
+}
+
 /// What an instance's header names, for a hint where it names something else (§5.11).
 const SCHEMA_HINT: &str =
     "an instance fills in a schema, declared with Name :: schema { field: type, … }";
@@ -178,8 +185,8 @@ pub struct Resolved<'p> {
 /// What a type argument (§3.7), `json.decode`'s `T`, is read as.
 #[derive(Debug)]
 pub(crate) enum TypeArg {
-    /// A type: written as one, `list[Row?]`, or an expression that spells one and names
-    /// nothing but types, `list[Row]`.
+    /// A type: written as one, `List[Row?]`, or an expression that spells one and names
+    /// nothing but types, `List[Row]`.
     Type(ast::Type),
     /// A value, which the checker reports where a type goes.
     Value,
@@ -644,6 +651,32 @@ impl<'p, 'o> Resolver<'p, 'o> {
         );
     }
 
+    /// Reports `decl` when it declares a struct, enum or schema under a global type's name,
+    /// `List :: struct { … }` (§5.1), which every written type reads as the global one.
+    /// Returns whether it did.
+    fn global_type_declared(&mut self, file: FileId, decl: &ast::Decl) -> bool {
+        let ident = &decl.name;
+        let name = ident.name.as_str();
+        let global =
+            name == parser::RESULT_TYPE || ITEM_TYPES.iter().any(|(item, _)| *item == name);
+        let declares_type = matches!(
+            decl.value,
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_)
+        );
+        if !(global && declares_type) {
+            return false;
+        }
+        self.push(
+            file,
+            Diagnostic::error(
+                ident.span,
+                format!("\"{name}\" is a global type and cannot be declared"),
+            )
+            .hint("pick another name"),
+        );
+        true
+    }
+
     /// Records `fix`, a std name used at `span` of `file` without its import or in an old
     /// spelling, for [`finish`](Self::finish) to report once, at its first use.
     pub(crate) fn std_fix(&mut self, file: FileId, span: Span, fix: StdFix) {
@@ -1045,6 +1078,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
         }
         if is_reserved_word(name) {
             self.reserved(file, ident.span, name);
+            return;
+        }
+        if self.global_type_declared(file, decl) {
             return;
         }
         // Package main's `main` proc is its file's own, but meets any other `main` the
@@ -1801,7 +1837,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 return;
             }
-            // A primitive, `list` or `map`: a type that is not a struct.
+            // A primitive, `List` or `Map`: a type that is not a struct.
             (_, [word], _)
                 if used == TypeUse::Literal
                     && (is_primitive(word) || ITEM_TYPES.iter().any(|(item, _)| item == word)) =>
@@ -1821,10 +1857,10 @@ impl<'p> Resolver<'p, '_> {
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
                     None if used == TypeUse::Instance => SCHEMA_HINT.to_owned(),
-                    None => "the types are int, float, bool, str, duration, list[T], map[T], an \
-                             enum or struct of this package or an imported one, and qualified \
-                             types: a std package's types such as claude.Agent and fs.Error, and a \
-                             plugin's handle types such as kanban.Card"
+                    None => "the types are int, float, bool, str, duration, List[T], Map[T], \
+                             Result[T, E], an enum or struct of this package or an imported one, \
+                             and qualified types: a std package's types such as claude.Agent and \
+                             fs.Error, and a plugin's handle types such as kanban.Card"
                         .to_owned(),
                 }
             }
@@ -2035,6 +2071,9 @@ impl<'p> Resolver<'p, '_> {
         }
         if is_reserved_word(name) {
             self.reserved(file, ident.span, name);
+            return;
+        }
+        if self.global_type_declared(file, decl) {
             return;
         }
         let LocalScope { names, folded, .. } = &self.scopes[scope];
@@ -2499,7 +2538,7 @@ impl<'p> Resolver<'p, '_> {
             return;
         };
         if let Some(ty) = parser::expr_type(reply) {
-            self.retired_str(w.file, reply);
+            self.retired_types(w.file, reply);
             self.walk_type(w.file, &ty, TypeUse::Signature);
             self.type_args
                 .insert((w.file, reply.span), TypeArg::Type(ty));
@@ -2539,7 +2578,7 @@ impl<'p> Resolver<'p, '_> {
         match kind {
             Some(ArgKind::Type) => {
                 let ty = parser::expr_type(value).expect("an expression read as a type spells one");
-                self.retired_str(w.file, value);
+                self.retired_types(w.file, value);
                 self.walk_type(w.file, &ty, TypeUse::Argument);
                 self.type_args
                     .insert((w.file, value.span), TypeArg::Type(ty));
@@ -2552,29 +2591,38 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Reports each bare [`parser::RETIRED_STR`] in `expr`, an expression read as a type,
-    /// which [`parser::expr_type`] reads as `str`: `json.decode(text, list[str])`. A
-    /// type the parser read as one reported its own already.
-    fn retired_str(&mut self, file: FileId, expr: &Expr) {
+    /// Reports each retired type word in `expr`, an expression read as a type, which
+    /// [`parser::expr_type`] reads as its new word: a bare [`parser::RETIRED_STR`], read as
+    /// `str` in `json.decode(text, List[string])`, and a retired item type before its
+    /// brackets, read as `List` in `json.decode(text, list[str])`. A type the parser read as
+    /// one reported its own already.
+    fn retired_types(&mut self, file: FileId, expr: &Expr) {
         match &expr.kind {
             ExprKind::Name(word) if word == parser::RETIRED_STR => {
                 self.push(file, parser::string_is_str(expr.span));
             }
-            ExprKind::Index { index, .. } => self.retired_str(file, index),
-            ExprKind::Paren(inner) => self.retired_str(file, inner),
+            ExprKind::Index { base, index } => {
+                if let ExprKind::Name(word) = &base.kind {
+                    if let Some(new) = parser::retired_type(word) {
+                        self.push(file, parser::retired_type_word(base.span, word, new));
+                    }
+                }
+                self.retired_types(file, index);
+            }
+            ExprKind::Paren(inner) => self.retired_types(file, inner),
             _ => {}
         }
     }
 
     /// Walks `value`, passed for a type parameter and read as a value, but for what the
-    /// checker's one error says already: the `list` or `map` of a `list[n]`, and a
+    /// checker's one error says already: the `List` or `Map` of a `List[n]`, and a
     /// package's, plugin's or namespace's bare name.
     fn walk_value_arg(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
         match &value.kind {
             ExprKind::Paren(inner) => self.walk_value_arg(w, inner),
             ExprKind::Index { base, index }
                 if matches!(&base.kind, ExprKind::Name(word)
-                    if w.local(word).is_none() && ITEM_TYPES.iter().any(|(item, _)| item == word)) =>
+                    if w.local(word).is_none() && is_item_type(word)) =>
             {
                 self.walk_value_arg(w, index);
             }
@@ -2603,10 +2651,7 @@ impl<'p> Resolver<'p, '_> {
                 _ => Some(ArgKind::Value),
             },
             ExprKind::Index { base, index } => match &base.kind {
-                ExprKind::Name(word)
-                    if w.local(word).is_none()
-                        && ITEM_TYPES.iter().any(|(item, _)| item == word) =>
-                {
+                ExprKind::Name(word) if w.local(word).is_none() && is_item_type(word) => {
                     self.arg_kind(w, index)
                 }
                 _ => Some(ArgKind::Value),

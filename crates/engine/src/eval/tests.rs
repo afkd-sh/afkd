@@ -2819,7 +2819,7 @@ fn changes_reach_an_fswatch_slot() {
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     for c in changes {
       $ echo changed #{c}
     }
@@ -2860,7 +2860,7 @@ fn a_scripts_arguments_reach_its_main() {
     // §3.7: a script's `main` runs as a slot whose payload is its arguments, verbatim: an
     // empty one, a flag and CJK with spaces among them, under the name `main` gives them.
     let h = Harness::case(
-        "main :: proc(words: list[str]) {\n  $ echo #{len(words)}\n  for w in words {\n    $ echo #{w}\n  }\n}\n",
+        "main :: proc(words: List[str]) {\n  $ echo #{len(words)}\n  for w in words {\n    $ echo #{w}\n  }\n}\n",
     );
     assert_eq!(
         run_script(&h, &["", "--log-format=json", "日本 語 ✓"]),
@@ -3248,7 +3248,7 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
 
 /// A typed agent (§9.3): a struct of each JSON type there is, a map keyed by wide text,
 /// an optional field, and a list of the struct as the reply.
-const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: map[int], note: str? }\n\nfinder :: claude.agent[list[Bad_File]](\n  timeout=20m,\n)\n";
+const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: Map[int], note: str? }\n\nfinder :: claude.agent[List[Bad_File]](\n  timeout=20m,\n)\n";
 
 #[test]
 fn a_typed_reply_reads_as_the_agents_type() {
@@ -3275,7 +3275,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
         .reply
         .as_ref()
         .expect("the task carries the reply's shape");
-    assert_eq!(shape.shown, "list[Bad_File]");
+    assert_eq!(shape.shown, "List[Bad_File]");
     assert_eq!(h.closed("finder").0, NodeStatus::Ok);
 }
 
@@ -3283,7 +3283,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
 fn a_local_typed_agent_replies_with_its_type() {
     // A typed agent declared inside the slot is hoisted with its reply's shape.
     let h = Harness::new(
-        "counter :: codex.agent[map[int]](\n  timeout=5m,\n)\nr := counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "counter :: codex.agent[Map[int]](\n  timeout=5m,\n)\nr := counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
         "",
     );
     h.worker.push(finished(
@@ -3299,7 +3299,7 @@ fn a_local_typed_agent_replies_with_its_type() {
         .reply
         .as_ref()
         .expect("the hoisted agent keeps its shape");
-    assert_eq!(shape.shown, "map[int]");
+    assert_eq!(shape.shown, "Map[int]");
 }
 
 /// A reply that is not JSON, does not fit the type, that the agent gave up fitting or
@@ -3320,12 +3320,12 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
     let head = "Here are the invalid files: src/日本.rs\n\n";
     let long = format!("  \n{head}{}日本 is stale too.\n ", "a".repeat(160));
     let long_message = format!(
-        r#"the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs\n\n{}日…""#,
+        r#"the agent answered in text instead of List[Bad_File]: "Here are the invalid files: src/日本.rs\n\n{}日…""#,
         "a".repeat(160)
     );
     let whole = format!("{head}{}\t ", "a".repeat(161));
     let whole_message = format!(
-        r#"the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs\n\n{}""#,
+        r#"the agent answered in text instead of List[Bad_File]: "Here are the invalid files: src/日本.rs\n\n{}""#,
         "a".repeat(161)
     );
     let rows: [(RunOutcome, &str); 9] = [
@@ -3345,7 +3345,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
                 r#"{"value":[{"path":"a","level":"low","lines":{}},{"path":7,"level":"low","lines":{}}]}"#,
                 Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
             ),
-            "the reply does not fit list[Bad_File]: value[1].path is a number, not a string",
+            "the reply does not fit List[Bad_File]: value[1].path is a number, not a string",
         ),
         (
             finished(
@@ -3354,7 +3354,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
                 r#"{"value":[{"path":"a","level":"low","lines":{"日本":1.5}}]}"#,
                 Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
             ),
-            "the reply does not fit list[Bad_File]: value[0].lines[\"日本\"] is 1.5, not an int",
+            "the reply does not fit List[Bad_File]: value[0].lines[\"日本\"] is 1.5, not an int",
         ),
         (
             finished(
@@ -3363,11 +3363,11 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
                 r#"[{"path":"a","level":"low","lines":{}}]"#,
                 Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
             ),
-            "the reply does not fit list[Bad_File]: the document is an array, not an object",
+            "the reply does not fit List[Bad_File]: the document is an array, not an object",
         ),
         (
             unfit(None),
-            "the agent gave up fitting its reply to list[Bad_File]",
+            "the agent gave up fitting its reply to List[Bad_File]",
         ),
         // What the agent answered in text instead stays on one line, escaped as JSON
         // writes a string.
@@ -3375,13 +3375,13 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
             unfit(Some(
                 "Here are the invalid files: src/ünï.rs\n\nBoth \"look\" stale.",
             )),
-            r#"the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/ünï.rs\n\nBoth \"look\" stale.""#,
+            r#"the agent answered in text instead of List[Bad_File]: "Here are the invalid files: src/ünï.rs\n\nBoth \"look\" stale.""#,
         ),
         (unfit(Some(&long)), &long_message),
         (unfit(Some(&whole)), &whole_message),
         (
             unfit(Some("  \n")),
-            "the agent answered with empty text instead of list[Bad_File]",
+            "the agent answered with empty text instead of List[Bad_File]",
         ),
     ];
     for (outcome, message) in rows {
@@ -3475,13 +3475,13 @@ fn a_failed_send_reaches_err_with_its_message() {
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'the reply does not fit list[Bad_File]: value[0].level is \"urgent\", not one of \"low\", \"high\"'"]
+        ["echo 'the reply does not fit List[Bad_File]: value[0].level is \"urgent\", not one of \"low\", \"high\"'"]
     );
 }
 
 /// Typed agents (§9.3) whose replies are enums with members that carry values (§5.2): a
 /// list, a string, several values, and a struct.
-const VERDICTS: &str = "\nVerdict :: enum { approve, change(list[str]), reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { queued, running(int), failed(str, int), done(Ran) }\n\nreviewer :: claude.agent[Verdict](\n  timeout=20m,\n)\n\nbuilder :: codex.agent[Build](\n  timeout=20m,\n)\n";
+const VERDICTS: &str = "\nVerdict :: enum { approve, change(List[str]), reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { queued, running(int), failed(str, int), done(Ran) }\n\nreviewer :: claude.agent[Verdict](\n  timeout=20m,\n)\n\nbuilder :: codex.agent[Build](\n  timeout=20m,\n)\n";
 
 #[test]
 fn a_typed_reply_decodes_into_the_member_it_names() {
@@ -4368,7 +4368,7 @@ fn the_std_imports_example_runs() {
 #[test]
 fn fs_read_file_gives_ok_or_err() {
     let h = Harness::new(
-        "text := \"no notes\"\nreason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  .ok(read) => text = read\n  .err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\na: result[str, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  .ok(read) => $ printf %s #{read}\n  .err(y) => $ printf %s #{y.path} #{y.message}\n}",
+        "text := \"no notes\"\nreason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  .ok(read) => text = read\n  .err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\na: Result[str, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  .ok(read) => $ printf %s #{read}\n  .err(y) => $ printf %s #{y.path} #{y.message}\n}",
         "",
     );
     h.fs.put("/work/notes ünï.md", "line one\nünï 日本 it's\n");
@@ -6803,13 +6803,13 @@ $ echo #{show_replaced("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] $1:")} #{show_rep
 
 #[test]
 fn math_gives_numbers_of_its_arguments_type() {
-    // Each function's value as the run shows it: a sum of an empty `list[float]` is `0.0`
-    // and of an empty `list[int]` is `0`, the zero the builder lowered beside it, since the
+    // Each function's value as the run shows it: a sum of an empty `List[float]` is `0.0`
+    // and of an empty `List[int]` is `0`, the zero the builder lowered beside it, since the
     // list itself carries no item type. No call is a node of its own.
     let h = Harness::new(
         r"oere := [ 1250, 87, 3, 4999 ]
-none: list[int] = []
-nothing: list[float] = []
+none: List[int] = []
+nothing: List[float] = []
 $ echo #{math.sum(oere)} #{math.min(oere)} #{math.max(oere)} #{math.sum(none)} #{math.sum(nothing)}
 $ echo #{math.round(float(math.sum(oere)) / 100.0, places=1)} #{math.round(-2.5)} #{math.floor(-2.7)} #{math.ceil(-0.5)}
 $ echo #{math.abs(-3)} #{math.abs(-2.5)} #{math.pow(2.0, 10.0)} #{math.sum([ 0.1, 0.2 ])} — 日本 ✓",
@@ -6836,11 +6836,11 @@ fn math_faults_fail_the_run() {
     // message named for the function.
     for (body, message) in [
         (
-            "costs: list[int] = []\nlow := math.min(costs)",
+            "costs: List[int] = []\nlow := math.min(costs)",
             "math.min: the list is empty",
         ),
         (
-            "costs: list[float] = []\nlow := math.max(costs)",
+            "costs: List[float] = []\nlow := math.max(costs)",
             "math.max: the list is empty",
         ),
         (
@@ -7458,10 +7458,10 @@ fn the_json_decode_example_sends_each_high_row() {
 
 const SHOW_DECODED: &str = r##"
 Level :: enum { low, high }
-Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[int] }
+Seat_Row :: struct { name: str, level: Level, seats: int?, tags: Map[int] }
 
 show_rows :: proc(text: str) -> str {
-  match json.decode(text, list[Seat_Row]) {
+  match json.decode(text, List[Seat_Row]) {
     .ok(rows) => {
       out := "#{len(rows)}:"
       for row in rows {
@@ -7544,7 +7544,7 @@ fn the_json_encode_example_posts_the_row() {
 
 const SHOW_ENCODED: &str = r"
 Level :: enum { low, high }
-Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[int], price: float }
+Seat_Row :: struct { name: str, level: Level, seats: int?, tags: Map[int], price: float }
 ";
 
 #[test]
@@ -7553,15 +7553,15 @@ fn json_encode_writes_text_and_round_trips() {
     // back from it (§14.10). The text's rules are `json.rs`'s tables; here is the call as
     // the language makes it, over a value only a process hands a run.
     let h = Harness::new(
-        r#"rows: list[Seat_Row] = [ ]
-match json.decode(sh("cat rows.json").stdout, list[Seat_Row]) {
+        r#"rows: List[Seat_Row] = [ ]
+match json.decode(sh("cat rows.json").stdout, List[Seat_Row]) {
   .ok(decoded) => rows = decoded
   .err(err) => fail(err.message)
 }
 row := rows[0]
 $ echo #{json.encode(row)}
 $ echo #{json.encode(row, indent=true)}
-back := json.decode(json.encode(rows), list[Seat_Row]) ?? [ ]
+back := json.decode(json.encode(rows), List[Seat_Row]) ?? [ ]
 $ echo #{back == rows} #{json.encode([1.5, 690.0])}"#,
         SHOW_ENCODED,
     );

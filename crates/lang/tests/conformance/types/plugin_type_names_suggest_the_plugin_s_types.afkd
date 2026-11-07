@@ -6,6 +6,6 @@ import "@test/scribe"; import "@test/kanban"
 
 typo :: proc(a: scribe.Agnt) { } // error: plugin scribe has no handle type "Agnt" // hint: did you mean "scribe.Agent"?
 trigger_only :: proc(r: kanban.Reply) { } // error: plugin kanban has no handle type "Reply" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
-fast :: proc(a: kanban.Fast_Agent) -> result[str, kanban.Error] {
+fast :: proc(a: kanban.Fast_Agent) -> Result[str, kanban.Error] {
   a("go")
 }

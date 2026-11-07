@@ -12,7 +12,7 @@ Build :: enum {
   queued,
   running(int),
   failed(str, int),
-  changes(list[str]),
+  changes(List[str]),
   done(Ran),
 }
 

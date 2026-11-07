@@ -2,7 +2,7 @@
 // spec: 14.18, 3.7
 import "std:path"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   report := path.join([ path.home() ?? "/tmp", "reports", "rapport — 日本.md" ])
   if path.ext(report) != ".md" { fail("#{path.base(report)} is not markdown") }
   $ mkdir -p #{path.dir(report)}

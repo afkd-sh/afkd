@@ -10,7 +10,7 @@ packer :: service(manual) {
     a := fs.copy("rapport — 日本.md") // error: missing argument to of fs.copy
     b := fs.symlink("releases/v2") // error: missing argument link of fs.symlink
     c := fs.glob(3) ?? [ ] // error: expected str, found int // note: parameter pattern of fs.glob takes a str // hint: write "3"
-    d: list[str] = fs.list_dir("docs") // error: expected list[str], found result[list[str], fs.Error] // note: local d is declared here (daemon.afkd:13)
+    d: List[str] = fs.list_dir("docs") // error: expected List[str], found Result[List[str], fs.Error] // note: local d is declared here (daemon.afkd:13)
     e := fs.glob("docs/**/*.md") ?? [ "README.md" ]
     f := fs.globb("*.md") ?? fail() // error: std namespace fs has no member "globb" // hint: did you mean "glob"?
     g := fs.unzip("site.zip") // error: std namespace fs has no member "unzip" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock

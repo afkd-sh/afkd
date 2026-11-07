@@ -8,26 +8,26 @@ import "afkd"; import "service:manual"; import "std:io"
 
 Lookup :: struct {
   name: str,
-  lane: result[int, str],
+  lane: Result[int, str],
 }
 
 Verdict :: enum { ok, no }
 
-lane_of :: proc(name: str) -> result[int, str] {
+lane_of :: proc(name: str) -> Result[int, str] {
   if name == "ops" {
     return .ok(1)
   }
   .err("no lane named #{name} — 日本")
 }
 
-report :: proc(r: result[int, str]) -> str {
+report :: proc(r: Result[int, str]) -> str {
   match r {
     .ok(lane) => "lane #{lane}"
     .err(e) => "✗ #{e}"
   }
 }
 
-worked :: proc(r: result[int, str]) -> str {
+worked :: proc(r: Result[int, str]) -> str {
   match r {
     .ok(_) => "worked"
     _ => "did not"
@@ -37,7 +37,7 @@ worked :: proc(r: result[int, str]) -> str {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     lookup := Lookup{ name: "web", lane: .err("not yet — 未定") }
-    lanes: list[result[int, str]] = [ lane_of("ops"), lane_of("ウェブ"), .ok(2), lookup.lane ]
+    lanes: List[Result[int, str]] = [ lane_of("ops"), lane_of("ウェブ"), .ok(2), lookup.lane ]
     for r in lanes {
       io.println("#{report(r)}, #{worked(r)}")
     }

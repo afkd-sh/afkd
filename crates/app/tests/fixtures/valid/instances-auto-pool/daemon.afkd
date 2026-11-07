@@ -22,7 +22,7 @@ docs_intake :: service(fswatch) {
   // `AFKD_INSTANCE` is injected on every copy (0 on copy 0); `AFKD_INSTANCE_COUNT` is
   // deliberately absent under `auto` — the pool resizes, so a `hash % COUNT` shard could
   // land on a copy that is not alive.
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     $ ./scripts/handle-doc.sh --worker $AFKD_INSTANCE
   }
 }

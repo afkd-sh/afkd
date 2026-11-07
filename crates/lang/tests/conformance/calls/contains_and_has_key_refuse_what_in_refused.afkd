@@ -7,12 +7,12 @@ Target :: enum { staging, production }
 
 TARGETS :: [ Target.staging ]
 
-go :: proc(name: str, xs: list[str], m: map[int], maybe: list[str]?) {
+go :: proc(name: str, xs: List[str], m: Map[int], maybe: List[str]?) {
   a := contains([ "a", "日本" ], 3) // error: cannot compare int with str // hint: the second argument of contains is one item of the list
   b := contains("abc", name) // error: expected a list, found str // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
-  c := has_key(xs, "a") // error: expected a map, found list[str]
+  c := has_key(xs, "a") // error: expected a map, found List[str]
   d := has_key(m, 3) // error: expected str, found int // hint: write "3"
   e := contains(TARGETS, .stagng) // error: Target has no member "stagng" // hint: did you mean .staging?
-  f := contains(maybe, name) // error: expected a list, found list[str]? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
+  f := contains(maybe, name) // error: expected a list, found List[str]? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
   g := contains([ sh("true") ], sh("false")) // error: afkd.Process_Result values cannot be compared // hint: compare their fields one by one
 }

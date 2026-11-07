@@ -50,6 +50,12 @@
 //! whose parses are `int.from_str` and `float.from_str` (§14.9), but for the cases that pin
 //! its errors ([`GONE_PACKAGE_CASES`]) and the manual's lines that quote them
 //! ([`GONE_PACKAGE_LINES`]).
+//!
+//! So are the small-letter container types: no manual page, no `.afkd` file and no plugin
+//! manifest writes `list[`, `map[` or `result[`, which `List[T]`, `Map[T]` and
+//! `Result[T, E]` replaced (§2.1), but for the lines of the one case that pins their errors
+//! ([`CONTAINER_WORD_CASE`]) and the lines that write one but no type
+//! ([`CONTAINER_WORD_ALLOWED`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -176,6 +182,36 @@ const GONE_PACKAGE_LINES: &[(&str, &str)] = &[
         "- `strconv.parse_int is int.from_str now`",
     ),
     ("docs/lang-v2.md", "- `std:strconv` is gone (22.70)."),
+];
+
+/// The retired container type words, each matched case and all before its `[`, where a
+/// word starts and not after a `.`: a list, a map and a result are `List[T]`, `Map[T]` and
+/// `Result[T, E]` (§2.1).
+const CONTAINER_WORDS: &[&str] = &["list[", "map[", "result["];
+
+/// The one `.afkd` file that writes a [`CONTAINER_WORDS`] word as a type: the case that pins
+/// their errors. In it a line may write one only where its marker expects that word's error.
+const CONTAINER_WORD_CASE: &str =
+    "crates/lang/tests/conformance/types/list_map_and_result_are_capitalised_now.afkd";
+
+/// The case that indexes locals named `list` and `map`, which stay free names.
+const LOCAL_NAME_CASE: &str =
+    "crates/lang/tests/conformance/types/a_local_may_be_named_list_map_or_result.afkd";
+
+/// The lines that write a [`CONTAINER_WORDS`] word but no type, as `(path, fragment)`: a
+/// local indexed, and the manual's quotes of the manifest refusal. Each is allowed in its
+/// own file only, and must still be there.
+const CONTAINER_WORD_ALLOWED: &[(&str, &str)] = &[
+    (LOCAL_NAME_CASE, "list[0]"),
+    (LOCAL_NAME_CASE, "map[\"a\"]"),
+    (
+        "docs/language/reference.md",
+        "with type `list[str]`; `list` is `List` now",
+    ),
+    (
+        "docs/plugins.md",
+        "with type `list[str]`; `list` is `List` now",
+    ),
 ];
 
 /// The kind of text a tracked file holds, for the files the gate reads.
@@ -992,8 +1028,8 @@ fn ok_and_err_are_found_whole_before_a_paren() {
         [(3, "Build one with `Ok(3)`.".to_owned())]
     );
     let case = "// `Ok` and `Err` before a `(` are retired.\n\
-                a: result[int, str] = Ok(3) // error: Ok is .ok now // hint: write .ok(3)\n\
-                b: result[int, str] = Err(1) // error: Ok is .ok now\n\
+                a: Result[int, str] = Ok(3) // error: Ok is .ok now // hint: write .ok(3)\n\
+                b: Result[int, str] = Err(1) // error: Ok is .ok now\n\
                 c := Ok(2)\n";
     let (found, pinned) = result_word_lines(RESULT_WORD_CASE, Surface::Afkd, case);
     assert_eq!(pinned, 1);
@@ -1133,6 +1169,216 @@ fn strconv_is_found_whole_on_a_page_and_in_a_config() {
     assert_eq!(
         gone_package_lines(SPEC, Surface::Page, spec),
         [(3, "No strconv here.".to_owned())]
+    );
+}
+
+/// The [`CONTAINER_WORDS`] `line` writes, each once, in their order. A word starts at the
+/// line's start, after a byte that is neither a word's nor a `.`, or after a `\n` or `\t`
+/// escape, so a type inside an escaped string is found too.
+fn container_words(line: &str) -> Vec<&'static str> {
+    let bytes = line.as_bytes();
+    CONTAINER_WORDS
+        .iter()
+        .filter(|word| {
+            line.match_indices(**word)
+                .any(|(at, _)| match at.checked_sub(1).map(|i| bytes[i]) {
+                    None => true,
+                    Some(b'n' | b't') if at >= 2 && bytes[at - 2] == b'\\' => true,
+                    Some(byte) => !is_word_byte(byte) && byte != b'.',
+                })
+        })
+        .copied()
+        .collect()
+}
+
+/// What [`container_word_lines`] reads in one file.
+#[derive(Debug, Default)]
+struct ContainerWords {
+    /// The lines that write a [`CONTAINER_WORDS`] word as a type, as `(line, trimmed text)`.
+    found: Vec<(usize, String)>,
+    /// How many of [`CONTAINER_WORD_CASE`]'s lines write one where their markers expect it.
+    pinned: usize,
+    /// The [`CONTAINER_WORD_ALLOWED`] entries that let a line pass.
+    allowed: BTreeSet<(&'static str, &'static str)>,
+}
+
+/// The [`CONTAINER_WORDS`] the file at `path` writes on `lines`, its numbered lines: a page's
+/// as [`page_lines`] reads them, an `.afkd` file's or a manifest's whole.
+fn container_word_lines(path: &str, lines: Vec<(usize, String)>) -> ContainerWords {
+    let mut read = ContainerWords::default();
+    for (number, line) in lines {
+        // The case's marker quotes the error, so only the code before it is read there.
+        let (code, marker) = match line.find("// error") {
+            Some(at) if path == CONTAINER_WORD_CASE => line.split_at(at),
+            _ => (line.as_str(), ""),
+        };
+        let words = container_words(code);
+        if words.is_empty() {
+            continue;
+        }
+        let expected = words.iter().all(|word| {
+            let word = word.trim_end_matches('[');
+            let mut new = word.to_owned();
+            new[..1].make_ascii_uppercase();
+            marker.contains(&format!("error: {word} is {new} now"))
+        });
+        let allowed = CONTAINER_WORD_ALLOWED
+            .iter()
+            .find(|(at, fragment)| *at == path && line.contains(fragment));
+        if path == CONTAINER_WORD_CASE && expected {
+            read.pinned += 1;
+        } else if let Some(entry) = allowed {
+            read.allowed.insert(*entry);
+        } else {
+            read.found.push((number, line.trim().to_owned()));
+        }
+    }
+    read
+}
+
+#[test]
+fn no_manual_page_afkd_file_or_manifest_writes_a_lowercase_container_type() {
+    let root = Path::new(REPO_ROOT);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run `git ls-files` in {}: {e}", root.display()));
+    assert!(
+        output.status.success(),
+        "`git ls-files` failed in {}",
+        root.display()
+    );
+    let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
+    let (mut pages, mut configs, mut manifests) = (Vec::new(), 0, 0);
+    let (mut pinned, mut allowed, mut found) = (None, BTreeSet::new(), Vec::new());
+    for path in listing.split('\0').filter(|p| !p.is_empty()) {
+        let surface = surface(path);
+        let manifest = path.rsplit('/').next() == Some("afkd-plugin.toml");
+        if !matches!(surface, Some(Surface::Page | Surface::Afkd)) && !manifest {
+            continue;
+        }
+        let text = match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        let lines = if surface == Some(Surface::Page) {
+            pages.push(path);
+            page_lines(path, &text)
+        } else {
+            if manifest {
+                manifests += 1;
+            } else {
+                configs += 1;
+            }
+            text.lines()
+                .enumerate()
+                .map(|(index, line)| (index + 1, line.to_owned()))
+                .collect()
+        };
+        let read = container_word_lines(path, lines);
+        if path == CONTAINER_WORD_CASE {
+            pinned = Some(read.pinned);
+        }
+        allowed.extend(read.allowed);
+        found.extend(
+            read.found
+                .into_iter()
+                .map(|(line, text)| format!("{path}:{line}: {text}")),
+        );
+    }
+    for page in PAGES {
+        assert!(
+            pages.contains(page),
+            "{page} was not read — is it still tracked?"
+        );
+    }
+    assert!(
+        configs > 1000,
+        "only {configs} .afkd files read — the walk is not reaching the tree"
+    );
+    assert!(
+        manifests >= 9,
+        "only {manifests} afkd-plugin.toml files read — the walk is not reaching them"
+    );
+    // Two fields, a typed agent, a parameter, a return and json.decode's type.
+    assert!(
+        pinned.is_some_and(|n| n >= 6),
+        "{CONTAINER_WORD_CASE} was not read with its six marked lines: {pinned:?}"
+    );
+    for (path, fragment) in CONTAINER_WORD_ALLOWED {
+        assert!(
+            allowed.contains(&(*path, *fragment)),
+            "allowed line {path} {fragment:?} matches no line"
+        );
+    }
+    assert!(
+        found.is_empty(),
+        "a list, a map and a result are List[T], Map[T] and Result[T, E] (§2.1), and \
+         list, map and result are no types:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn container_words_are_types_and_only_the_listed_quotes_pass() {
+    for hit in [
+        "x: list[str]",
+        "-> result[int, str]",
+        r#""a\nmap[int]""#,
+        "labels: list[…]",
+        r#"type = "list[enum]""#,
+    ] {
+        assert!(!container_words(hit).is_empty(), "{hit:?} is not found");
+    }
+    for miss in [
+        "List[str]",
+        "fs.list_dir(p)",
+        "`list`",
+        "a list",
+        "x.map[k]",
+        "mylist[0]",
+        "Result[int, str]",
+    ] {
+        assert!(container_words(miss).is_empty(), "{miss:?} is found");
+    }
+    let numbered = |text: &str| -> Vec<(usize, String)> {
+        text.lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.to_owned()))
+            .collect()
+    };
+    let case = "// `list` before a `[` is retired.\n\
+                a: list[str] = [ ] // error: list is List now // hint: write List\n\
+                b: List[map[int]] = [ ] // error: list is List now\n\
+                c: list[str] = [ \"日本\" ]\n";
+    let read = container_word_lines(CONTAINER_WORD_CASE, numbered(case));
+    assert_eq!(read.pinned, 1);
+    assert_eq!(
+        read.found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+        [3, 4]
+    );
+    // The same lines in any other file are found, markers and all.
+    assert_eq!(
+        container_word_lines("x/y.afkd", numbered(case)).found.len(),
+        3
+    );
+    let quote = "``declares setting `labels` on kind `issue` with type `list[str]`; `list` is \
+                 `List` now: write `List[str]` ``.";
+    let page = format!("# Manifests\n\n{quote}\nA type is `list[str]` no more.\n");
+    let read = container_word_lines("docs/plugins.md", page_lines("docs/plugins.md", &page));
+    assert_eq!(
+        read.found,
+        [(4, "A type is `list[str]` no more.".to_owned())]
+    );
+    assert_eq!(read.allowed.len(), 1);
+    let read = container_word_lines("docs/guide.md", page_lines("docs/guide.md", &page));
+    assert_eq!(
+        read.found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+        [3, 4]
     );
 }
 

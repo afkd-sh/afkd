@@ -3,7 +3,7 @@
 
 
 MIXED  :: [ "Bash(git push *)", 3, true ] // error: list items share one type: expected str, found int // hint: write "3" // error: list items share one type: expected str, found bool // hint: write "true"
-NESTED :: [ [ 1, 2 ], [ "a" ] ] // error: list items share one type: expected list[int], found list[str] // hint: every item has the first item's type, list[int]
+NESTED :: [ [ 1, 2 ], [ "a" ] ] // error: list items share one type: expected List[int], found List[str] // hint: every item has the first item's type, List[int]
 ROOTS  :: { blog: "/srv/blog", api: 8789 } // error: map values share one type: expected str, found int // hint: write "8789"
 GROWN  :: [ [ ], [ 1 ] ]
 

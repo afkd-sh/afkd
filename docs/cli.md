@@ -136,7 +136,7 @@ import "@afkd/trello"
 
 reviewer :: claude.agent(model="opus")
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {

@@ -724,7 +724,7 @@ main = true
 
   [[kind.setting]]
   name = "label"
-  type = "list[str]"
+  type = "List[str]"
 
   [[kind.setting]]
   name = "every"
@@ -778,7 +778,7 @@ exec = "webui"
 
   [[config.setting]]
   name = "allow"
-  type = "list[str]"
+  type = "List[str]"
 "#
         .trim_start()
         .to_owned()
@@ -1134,6 +1134,21 @@ exec = "webui"
                         .into(),
                 ),
             ),
+            // A list is `List`: a handle field typed `list[…]` refuses the whole plugin too.
+            (
+                "a handle field typed list",
+                "@local/kanban",
+                crate::manifest_v2::kanban_fixture("@local/kanban").replacen(
+                    "{ name = \"title\", type = \"str\" }",
+                    "{ name = \"titles\", type = \"list[str]\" }",
+                    1,
+                ),
+                Says::Exactly(
+                    "declares field `titles` on handle `Card` with type `list[str]`; `list` is \
+                     `List` now: write `List[str]`"
+                        .into(),
+                ),
+            ),
             // A conf pack ships config fragments and nothing else (ADR-0082 §8): an `exec`
             // is a protocol it does not speak.
             (
@@ -1283,7 +1298,7 @@ settings = ["port"]
             "name = \"@examples/web_ui\"\nversion = \"0.2.0\"\nproto = 2\n\
              shape = \"companion\"\nsource = \"/src/web_ui\"\nexec = \"web_ui\"\n\
              [[config.setting]]\nname = \"port\"\ntype = \"int\"\nrequired = true\n\
-             [[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
+             [[config.setting]]\nname = \"allow\"\ntype = \"List[str]\"\n\
              [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"1m\"\n\
              [[config.setting]]\nname = \"title\"\ntype = \"str\"\ndefault = \"監視 — afkd\"\n",
         );

@@ -5,7 +5,7 @@ import "afkd"; import "service:manual"; import "agent:claude"
 
 coder :: claude.agent(model="opus")
 
-work :: proc(a: claude.Agent, tasks: list[str]) {
+work :: proc(a: claude.Agent, tasks: List[str]) {
   for task in tasks {
     _ = a(task)
     if a.cost > 5.0 { fail("over budget: #{a.cost}") }

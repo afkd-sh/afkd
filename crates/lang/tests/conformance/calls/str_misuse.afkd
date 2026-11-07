@@ -17,11 +17,11 @@ tidy :: service(manual) {
     h := str.ends_with("notes.md") // error: missing argument suffix of str.ends_with
     i := str.lower() // error: missing argument s of str.lower
     j := str.upper() // error: missing argument s of str.upper
-    k := str.join("a, 日本", ", ") // error: expected list[str], found str // note: parameter xs of str.join takes a list[str] // hint: write [ "a, 日本" ]
+    k := str.join("a, 日本", ", ") // error: expected List[str], found str // note: parameter xs of str.join takes a List[str] // hint: write [ "a, 日本" ]
     l := str.join([ "日本", 7 ], ",") // error: expected str, found int // hint: write "7"
     m := str.split(42, ",") // error: expected str, found int // note: parameter s of str.split takes a str // hint: write "42"
     n := str.trim("  ü ", " ") // error: str.trim takes 1 positional argument // hint: remove the extra argument
-    o: int = str.lines("a\nb") // error: expected int, found list[str] // note: local o is declared here (daemon.afkd:24)
+    o: int = str.lines("a\nb") // error: expected int, found List[str] // note: local o is declared here (daemon.afkd:24)
     p := str.uper("straße") // error: std namespace str has no member "uper" // hint: did you mean "upper"?
     q := str.format("x") // error: std namespace str has no member "format" // hint: its members are split, join, lines, trim, replace, contains, starts_with, ends_with, lower and upper
     r := str.trim // error: str.trim is a function // hint: call it: str.trim(…)

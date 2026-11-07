@@ -7,9 +7,9 @@ import "std:json"
 
 API :: "https://api.acme.example"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   auth := { authorization: "Bearer #{env.get("ACME_TOKEN") ?? ""}", accept: "application/json" }
-  titles: list[str] = [ ]
+  titles: List[str] = [ ]
   match http.get("#{API}/v1/tickets?state=open", headers=auth) {
     .ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }

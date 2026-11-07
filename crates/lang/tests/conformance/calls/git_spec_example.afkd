@@ -4,7 +4,7 @@ import "std:fs"
 import "std:git"
 import "std:io"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   on := ""
   match git.current_branch() {
     .ok(branch) => on = branch ?? fail("HEAD is detached: check out a branch first")

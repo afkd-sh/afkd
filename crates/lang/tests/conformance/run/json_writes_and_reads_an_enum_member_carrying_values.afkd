@@ -7,11 +7,11 @@
 import "afkd"; import "service:manual"; import "std:io"; import "std:json"
 
 Ran :: struct { sha: str, took: int }
-Build :: enum { queued, running(int), failed(str, int), done(Ran), changes(list[str]) }
+Build :: enum { queued, running(int), failed(str, int), done(Ran), changes(List[str]) }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    builds: list[Build] = [
+    builds: List[Build] = [
       .queued,
       .running(2),
       Build.failed("clippy is \"red\" — 日本", 101),

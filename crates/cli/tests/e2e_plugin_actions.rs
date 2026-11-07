@@ -25,7 +25,7 @@ mod common;
 
 /// `@test/kanban`'s proto 2 manifest: the handle type `Card`, a claiming main trigger kind
 /// `card` whose `on_run` is passed one, one action, `note`, taking a string, a positional
-/// string `by` defaulted to [`BY_DEFAULT`], and a named-only `list[str]` defaulted to
+/// string `by` defaulted to [`BY_DEFAULT`], and a named-only `List[str]` defaulted to
 /// empty, and a `[config]` for its own settings file: a required `token`, a list of
 /// `boards`, and a `refresh` and `retries` that default.
 const MANIFEST: &str = r#"name = "@test/kanban"
@@ -69,7 +69,7 @@ name = "note"
 
   [[action.param]]
   name = "labels"
-  type = "list[str]"
+  type = "List[str]"
   named_only = true
   default = []
 
@@ -82,7 +82,7 @@ required = true
 
 [[config.setting]]
 name = "boards"
-type = "list[str]"
+type = "List[str]"
 
 [[config.setting]]
 name = "refresh"

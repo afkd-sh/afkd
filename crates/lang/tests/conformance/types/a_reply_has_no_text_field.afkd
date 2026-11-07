@@ -8,11 +8,11 @@ import "@test/scribe"
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](model="sonnet")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 writer :: scribe.agent(model="scribe-2")
 
-keep :: proc(files: list[Bad_File]) -> int {
+keep :: proc(files: List[Bad_File]) -> int {
   len(files)
 }
 
@@ -21,13 +21,13 @@ site :: service(manual) {
     r := finder("find them")
     s := reviewer("review it")
     w := writer("draft it") ?? fail("no draft")
-    // error-next: result[list[Bad_File], claude.Error] has no field "text" // hint: read the error with match: match r { .ok(v) => …; .err(e) => … }
+    // error-next: Result[List[Bad_File], claude.Error] has no field "text" // hint: read the error with match: match r { .ok(v) => …; .err(e) => … }
     $ echo "#{r.text}"
-    // error-next: result[str, codex.Error] has no field "text" // hint: read the error with match: match s { .ok(v) => …; .err(e) => … }
+    // error-next: Result[str, codex.Error] has no field "text" // hint: read the error with match: match s { .ok(v) => …; .err(e) => … }
     $ echo "#{s.text}"
     // error-next: scribe.Reply has no field "text" // hint: its fields are value, score, tags and verdict
     $ echo "#{w.text}"
-    n := keep(r) // error: expected list[Bad_File], found result[list[Bad_File], claude.Error]
+    n := keep(r) // error: expected List[Bad_File], found Result[List[Bad_File], claude.Error]
     $ echo "#{n}"
   }
 }

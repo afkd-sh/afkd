@@ -10,9 +10,9 @@ site :: service(manual) {
     home: str? = nil
     dir := home ?? "/srv/ホーム"
     status: afkd.Process_Result = $ git status --short
-    if status.error == nil { reply: result[str, claude.Error] = builder("summarise #{dir}") }
+    if status.error == nil { reply: Result[str, claude.Error] = builder("summarise #{dir}") }
     count: int = 1
     count := 2 // error: "count" is already declared in this block // note: the first is here (daemon.afkd:14) // hint: use `=` to reassign
-    wrong: result[str, claude.Error] = "not a reply" // error: expected result[str, claude.Error], found str // note: local wrong is declared here (daemon.afkd:16)
+    wrong: Result[str, claude.Error] = "not a reply" // error: expected Result[str, claude.Error], found str // note: local wrong is declared here (daemon.afkd:16)
   }
 }

@@ -15,6 +15,7 @@
     { "include": "#kind-argument" },
     { "include": "#namespace" },
     { "include": "#primitive-type" },
+    { "include": "#global-type" },
     { "include": "#prelude" },
     { "include": "#definition-kind" },
     { "include": "#keyword-control" },
@@ -257,12 +258,17 @@
     },
 
     "primitive-type": {
-      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink; list, map and result only right before [. So an indexed local named list, or a map key spelled str, paints as a type, and str before a . is the std:str package. int and float before ( are the prelude's conversions, and before a . the std:int and std:float packages.",
+      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink. So a map key spelled str paints as a type, and str before a . is the std:str package. int and float before ( are the prelude's conversions, and before a . the std:int and std:float packages.",
       "patterns": [
         { "match": "(?<!\\.)\\b(int|float)\\b(?!\\s*[(.])", "name": "support.type.primitive.afkd" },
-        { "match": "(?<!\\.)\\b(bool|str|duration)\\b(?!\\s*\\.)", "name": "support.type.primitive.afkd" },
-        { "match": "(?<!\\.)\\b(list|map|result)(?=\\[)", "name": "support.type.primitive.afkd" }
+        { "match": "(?<!\\.)\\b(bool|str|duration)\\b(?!\\s*\\.)", "name": "support.type.primitive.afkd" }
       ]
+    },
+
+    "global-type": {
+      "comment": "The global types that take other types in brackets, List, Map and Result, painted as every Ada_Case type name is. A local named list, map or result keeps the ink.",
+      "match": "(?<!\\.)\\b(List|Map|Result)\\b",
+      "name": "entity.name.type.afkd"
     },
 
     "prelude": {

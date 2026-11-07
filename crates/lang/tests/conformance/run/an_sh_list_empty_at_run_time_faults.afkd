@@ -10,6 +10,6 @@ site :: service(manual) {
   }
 }
 
-go :: proc(argv: list[str]) {
+go :: proc(argv: List[str]) {
   _ = sh(argv)
 }

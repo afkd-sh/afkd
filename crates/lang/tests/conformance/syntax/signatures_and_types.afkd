@@ -6,4 +6,4 @@ p :: proc(a, b: int) { } // error: parameter `a` needs a type or a default // hi
 // interpolates or spells no name is left out.
 q :: proc() -> "a" | "#{b}" { } // error: a type is not a set of strings // hint: declare an enum and name it here: `Q :: enum { a }`
 ship :: proc(deployTarget: "staging" | "Production — 本番" | "qa-1" | "STAGING") { } // error: parameter "deployTarget" is not lower_snake // error: a type is not a set of strings // hint: `Deploy_Target :: enum { staging, production, qa_1 }`
-X :: struct { tags: list["日本" | "—"] } // error: a type is not a set of strings // hint: `Tags :: enum { … }`
+X :: struct { tags: List["日本" | "—"] } // error: a type is not a set of strings // hint: `Tags :: enum { … }`

@@ -113,9 +113,9 @@ struct Builder<'a> {
     value_calls: &'a HashSet<(FileId, Span)>,
     /// The callee of each call of an agent or a session, by file and span.
     agent_calls: &'a HashSet<(FileId, Span)>,
-    /// The callee of each `math.sum` over a `list[float]`, by file and span.
+    /// The callee of each `math.sum` over a `List[float]`, by file and span.
     float_sums: &'a HashSet<(FileId, Span)>,
-    /// Each `??` whose left side is a `result[T, E]`, by file and span.
+    /// Each `??` whose left side is a `Result[T, E]`, by file and span.
     result_fallbacks: &'a HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,

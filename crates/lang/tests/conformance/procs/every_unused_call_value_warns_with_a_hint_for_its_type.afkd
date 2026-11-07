@@ -17,17 +17,17 @@ notify :: proc(msg: str) {
 checked :: proc() -> afkd.Process_Result { return sh("make lint — 日本") }
 wrapped :: proc(path: str) -> fs.Error? { fs.make_dir(path) }
 
-checks :: proc(xs: list[str], path: str, card: kanban.Card, web: afkd.Service, m: map[int]) {
+checks :: proc(xs: List[str], path: str, card: kanban.Card, web: afkd.Service, m: Map[int]) {
   len(xs) // warning: the int that len returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = len(…)
   n := 1
   n + 1 // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
   fs.is_file(path) // warning: the bool that fs.is_file returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = fs.is_file(…)
   is_ready() // warning: the bool that is_ready returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = is_ready(…)
-  (git.is_merged("HEAD", into="origin/master")) // warning: the result[bool, git.Error] that git.is_merged returns is never used // hint: match it, as in match git.is_merged(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)
+  (git.is_merged("HEAD", into="origin/master")) // warning: the Result[bool, git.Error] that git.is_merged returns is never used // hint: match it, as in match git.is_merged(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)
   "literal" // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
   sh("cargo test") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
   git.fetch("origin", "master") // warning: the afkd.Process_Result that git.fetch returns is never used // hint: check it, as in r := git.fetch(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = git.fetch(…)
-  // warning-next: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = critic(…)
+  // warning-next: the Result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = critic(…)
   critic(`
     Review the tree. 日本語でも可。
     `

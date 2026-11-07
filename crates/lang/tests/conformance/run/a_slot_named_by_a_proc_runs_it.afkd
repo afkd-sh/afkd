@@ -21,7 +21,7 @@ build :: proc(r: afkd.Run) {
 
 Target :: schema {
   host: str,
-  pick: proc(xs: list[str]) -> str,
+  pick: proc(xs: List[str]) -> str,
 }
 
 staging :: Target {
@@ -29,6 +29,6 @@ staging :: Target {
   pick first
 }
 
-first :: proc(hosts: list[str]) -> str {
+first :: proc(hosts: List[str]) -> str {
   hosts[0]
 }

@@ -8,12 +8,12 @@ Target :: schema {
   retries: int = 3,
   notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[str]) -> str,
+  pick:    proc(xs: List[str]) -> str,
 }
 
 staging :: Target {
   host "staging.example.com"
-  pick proc(xs: list[str]) {
+  pick proc(xs: List[str]) {
     return xs[0]
   }
 }

@@ -11,7 +11,7 @@ Level :: enum { low, high }
 
 Event :: enum {
   ping,
-  pushed(Repo, list[str]),
+  pushed(Repo, List[str]),
   failed(str, int),
   paged(Level, str),
   waited(duration),

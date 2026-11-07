@@ -1,0 +1,40 @@
+// case: fail
+// spec: 5.1, 5.4
+// `list`, `map` and `result` are no types: written where a type goes, as a parameter, a
+// field, an item, a return, a typed agent's reply or json.decode's type, each is the one
+// error at its word, and the file is checked on as if it said `List`, `Map` or `Result`.
+// As names they stay free, for a local as for anything else.
+import "afkd"; import "service:manual"; import "agent:claude"; import "std:json"
+
+Card :: struct {
+  labels: list[str], // error: list is List now // hint: write List
+  owners: List[map[int]], // error: map is Map now // hint: write Map
+}
+
+sorter :: claude.agent[result[int, str]](model="sonnet") // error: result is Result now // hint: write Result // error: a reply is JSON data, not a Result[int, str] // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+
+count :: proc(names: list[str]) -> int { // error: list is List now // hint: write List
+  len(names)
+}
+
+lane_of :: proc(name: str) -> result[int, str] { // error: result is Result now // hint: write Result
+  .err("no lane named #{name} — 日本")
+}
+
+first :: proc(names: list) -> str { // error: list is List now // hint: write List // error: expected `[` and the item type, as in `List[str]`
+  ""
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    raw := "[\"夜間\", \"Zoë 🦀\"]"
+    all := json.decode(raw, list[str]) ?? [ ] // error: list is List now // hint: write List
+    list := all
+    map := { "夜間": count(list) }
+    result := lane_of(all[0])
+    match result {
+      .ok(n) => $ echo "#{n} #{len(keys(map))}"
+      .err(e) => $ echo "#{e}"
+    }
+  }
+}

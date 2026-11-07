@@ -4,7 +4,7 @@
 // its nil check, and a list side what `+` takes (§6.2).
 import "std:env"
 
-mixed :: proc(count: int, n: int, ok: bool, xs: list[str]) {
+mixed :: proc(count: int, n: int, ok: bool, xs: List[str]) {
   a := "n=" + 3 // error: cannot apply + to str and int // hint: write "n=3"
   b := "n=" + count // error: cannot apply + to str and int // hint: write "n=#{count}"
   c := count + "x" // error: cannot apply + to int and str // hint: write "#{count}x"
@@ -17,7 +17,7 @@ mixed :: proc(count: int, n: int, ok: bool, xs: list[str]) {
   u := t + "x" // error: cannot apply + to str? and str // hint: t may be nil: check it first with if t != nil { … }, or give a fallback: t ?? …
   v := "a" - "b" // error: cannot apply - to str and str // hint: - takes two ints, two floats or two durations
   w := "a" * 2 // error: cannot apply * to str and int // hint: * takes two ints or two floats
-  y := [ "a" ] + "b" // error: cannot apply + to list[str] and str // hint: + takes two ints, two floats, two durations, two strings or two lists
-  z := xs + "b" // error: cannot apply + to list[str] and str // hint: + takes two ints, two floats, two durations, two strings or two lists
+  y := [ "a" ] + "b" // error: cannot apply + to List[str] and str // hint: + takes two ints, two floats, two durations, two strings or two lists
+  z := xs + "b" // error: cannot apply + to List[str] and str // hint: + takes two ints, two floats, two durations, two strings or two lists
   $ echo #{a} #{b} #{c} #{d} #{s} #{u} #{v} #{w} #{y} #{z}
 }

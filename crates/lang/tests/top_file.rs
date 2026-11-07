@@ -92,7 +92,7 @@ password run.id
 top.afkd:7:30: error: expected str, found int
   output { focus_next [ "w", 1 ] }
                              ^
-  note: setting "focus_next" takes a list[str]
+  note: setting "focus_next" takes a List[str]
   hint: write "1"
 top.afkd:9:1: error: setting "keys" is set twice
 keys { }

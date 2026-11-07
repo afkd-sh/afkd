@@ -33,7 +33,7 @@ worker :: service(fswatch) {
   events   [ create, modify ]
   debounce 50ms
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     if sh("test ! -f done.marker").error == nil {
       $ echo ran > result.txt
       $ touch done.marker

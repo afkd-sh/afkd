@@ -1379,10 +1379,10 @@ fn no_color_suppresses_colour_on_a_tty_stdout() {
 
 /// A script whose type error carries a note and a hint.
 const TYPE_ERROR_SCRIPT: &str =
-    "import \"std:io\"\n\nmain :: proc(args: list[str]) {\n  f := 1\n  io.println(f)\n}\n";
+    "import \"std:io\"\n\nmain :: proc(args: List[str]) {\n  f := 1\n  io.println(f)\n}\n";
 
 /// A script beside a service, which it skips with a warning; it prints on stdout only.
-const SKIPPING_SCRIPT: &str = "import \"afkd\"; import \"std:io\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nmain :: proc(args: list[str]) {\n  io.println(\"日本 ✓\")\n}\n";
+const SKIPPING_SCRIPT: &str = "import \"afkd\"; import \"std:io\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nmain :: proc(args: List[str]) {\n  io.println(\"日本 ✓\")\n}\n";
 
 /// A file `afkd fmt` refuses: a dangling operator, then an unterminated string with a hint.
 const SYNTAX_ERRORS: &str = "x :: 1 +\ny :: \"媒体 open\n";
@@ -1703,7 +1703,7 @@ fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
     };
     let fswatch = "import \"afkd\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) \
                    {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: \
-                   afkd.Run, changes: list[str]) {\n    $ true\n  }\n}\n"
+                   afkd.Run, changes: List[str]) {\n    $ true\n  }\n}\n"
         .to_owned();
     for (config, code, line, want, lowered) in [
         (

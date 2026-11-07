@@ -6,13 +6,13 @@ MASTER :: "master"
 Repo :: struct {
   path:   str,
   branch: str,
-  checks: list[str],
+  checks: List[str],
 }
 
 Fleet :: struct {
   primary: Repo,
-  mirrors: list[Repo],
-  by_host: map[Repo],
+  mirrors: List[Repo],
+  by_host: Map[Repo],
   remote:  shared.Remote,
   stage:   Stage,
 }
@@ -45,7 +45,7 @@ primary :: proc(f: Fleet) -> Repo {
   f.primary
 }
 
-remotes :: proc() -> list[shared.Remote] {
+remotes :: proc() -> List[shared.Remote] {
   [ PROD_FLEET.remote, shared.Remote{ name: "backup", url: "ssh://backup/afkd" } ]
 }
 

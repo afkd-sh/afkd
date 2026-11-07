@@ -14,7 +14,7 @@ critic :: claude.agent(model="opus")
 rev :: codex.agent(model="gpt-5.1-codex")
 writer :: scribe.agent(model="scribe-2")
 
-spent :: proc(finder: claude.Agent[list[Bad_File]]) -> float {
+spent :: proc(finder: claude.Agent[List[Bad_File]]) -> float {
   _ = finder("find every invalid file in the dir — 日本 ✓")
   finder.cost
 }
@@ -42,7 +42,7 @@ site :: service(manual) {
     $ echo "pair: #{pair.turns} turns over #{pair.duration}"
 
     local := claude.agent(timeout=5m)
-    finder := claude.agent[list[Bad_File]](timeout=5m)
+    finder := claude.agent[List[Bad_File]](timeout=5m)
     _ = local("one line")
     $ echo "local: #{local.turns} turns, finder: $#{spent(finder)}"
 

@@ -5,7 +5,7 @@
 // literal and a settings line write it, and it is read after a `.`, where no name is
 // looked up.
 
-Row :: struct { keys: list[str], len: int, service: str }
+Row :: struct { keys: List[str], len: int, service: str }
 
 Limits :: schema { len: int, queue: str }
 

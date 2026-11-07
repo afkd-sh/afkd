@@ -7,5 +7,5 @@ heavy :: queue { capacity 1 } // error: a script cannot declare a queue
 daemon { // error: a script cannot declare a daemon block
 }
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
 }

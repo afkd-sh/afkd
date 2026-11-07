@@ -1206,9 +1206,9 @@ mod tests {
         }
     }
 
-    /// `Report :: struct { level: Level, files: list[Bad_File], tree: Tree?, counts:
-    /// map[int] }`, with `Bad_File :: struct { path: str, score: float, ok: bool, lines:
-    /// map[int] }` and the recursive `Tree :: struct { name: str, kids: list[Tree] }`.
+    /// `Report :: struct { level: Level, files: List[Bad_File], tree: Tree?, counts:
+    /// Map[int] }`, with `Bad_File :: struct { path: str, score: float, ok: bool, lines:
+    /// Map[int] }` and the recursive `Tree :: struct { name: str, kids: List[Tree] }`.
     fn report() -> ReplyShape {
         let field = |name: &str, shape| ShapeField {
             name: name.to_owned(),

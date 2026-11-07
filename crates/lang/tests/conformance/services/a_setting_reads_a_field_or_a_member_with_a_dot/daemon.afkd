@@ -6,7 +6,7 @@
 import "afkd"; import "service:manual"
 import "shared"
 
-Checkout :: struct { path: str, labels: map[str] }
+Checkout :: struct { path: str, labels: Map[str] }
 
 REPO :: Checkout{ path: "/srv/日本 repo", labels: { "bug 🐞": "triage" } }
 

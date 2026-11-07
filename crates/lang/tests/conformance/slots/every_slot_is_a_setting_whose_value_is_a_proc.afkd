@@ -50,12 +50,12 @@ cards :: service(kanban) {
 
 Target :: schema {
   host: str,
-  pick: proc(xs: list[str]) -> str,
+  pick: proc(xs: List[str]) -> str,
 }
 
 staging :: Target {
   host "例え.example.com"
-  pick proc(xs: list[str]) {
+  pick proc(xs: List[str]) {
     return xs[0]
   }
 }

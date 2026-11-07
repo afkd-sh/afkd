@@ -42,7 +42,7 @@ watcher :: service(fswatch) {
   paths    [ "~/src", "src", "/srv/afkd/docs" ] // error: a path in paths cannot start with ~ // hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
   debounce 1s~2s // error: debounce takes no jitter range // hint: write one duration
   events   [ create, modfy ] // error: events has no value "modfy" // hint: did you mean "modify"? // note: events takes create, modify or delete
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     $ make
   }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- The global types are written `List[…]`, `Map[…]` and `Result[…]`, and paint as every
+  `Ada_Case` type name does, `entity.name.type.afkd`. `list`, `map` and `result` are no type
+  words any more: before `[` too, each paints as any name.
+
 ## 0.6.0
 
 - `Ok` and `Err` are no words of the language any more: a result's members are `.ok(…)` and

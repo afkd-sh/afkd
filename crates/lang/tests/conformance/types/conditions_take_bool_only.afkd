@@ -4,15 +4,15 @@ import "agent:claude"
 
 critic :: claude.agent(model="opus")
 
-check :: proc(name: str, xs: list[str]) {
+check :: proc(name: str, xs: List[str]) {
   if sh("cargo test") { return } // error: a condition is a bool, found afkd.Process_Result // hint: test whether it failed: sh("cargo test").error != nil
   reply := critic(`
     Is this diff safe to ship? Answer yes or no.
     `
   )
-  if reply { return } // error: a condition is a bool, found result[str, claude.Error] // hint: read it with match, or give a fallback: reply ?? …
+  if reply { return } // error: a condition is a bool, found Result[str, claude.Error] // hint: read it with match, or give a fallback: reply ?? …
   if name { return } // error: a condition is a bool, found str // hint: compare it: name != ""
   if len(xs) { return } // error: a condition is a bool, found int // hint: compare it: len(xs) > 0
-  if !name && xs || true { return } // error: a condition is a bool, found str // hint: compare it: name != "" // error: a condition is a bool, found list[str] // hint: test its length: len(xs) > 0
+  if !name && xs || true { return } // error: a condition is a bool, found str // hint: compare it: name != "" // error: a condition is a bool, found List[str] // hint: test its length: len(xs) > 0
   if sh("cargo test").error == nil && (reply ?? "") == "yes" && !(len(xs) > 0) { return }
 }

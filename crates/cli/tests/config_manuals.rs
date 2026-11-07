@@ -554,9 +554,13 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
         // lang-v2 §5.1: the primitive type words, which a type position reads bare.
         (
             "lang-v2 §5.1: primitive types".to_owned(),
-            words(&[
-                "int", "float", "bool", "str", "duration", "list", "map", "result",
-            ]),
+            words(&["int", "float", "bool", "str", "duration"]),
+        ),
+        // lang-v2 §5.1: the global types that take other types in brackets, `Ada_Case` as
+        // every type but the primitives is.
+        (
+            "lang-v2 §5.1: global types".to_owned(),
+            words(&["List", "Map", "Result"]),
         ),
     ]);
     rows
@@ -3790,7 +3794,7 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
     // A manifest's refused types, and the message that refuses them.
     (
         "docs/language/reference.md",
-        "A `string` type, `list[string]` and `map[string]` included",
+        "A `string` type, `List[string]` and `Map[string]` included",
     ),
     (
         "docs/language/reference.md",
@@ -3798,12 +3802,12 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "docs/lang-v2.md",
-        "a field `string`, `list[string]` or `map[string]` is refused",
+        "a field `string`, `List[string]` or `Map[string]` is refused",
     ),
     ("docs/plugins.md", "A field typed `string`,"),
     (
         "docs/plugins.md",
-        "`list[string]` or `map[string]` is refused",
+        "`List[string]` or `Map[string]` is refused",
     ),
     (
         "docs/plugins.md",
@@ -3884,7 +3888,7 @@ fn swept_docs() -> Vec<(String, String)> {
 #[test]
 fn no_doc_writes_string_as_a_type() {
     // The text type is `str` (lang-v2 22.68), and `string` where a type is written is a load
-    // error. A page that still writes `list[string]` or `` `string` `` teaches a reader, or a
+    // error. A page that still writes `List[string]` or `` `string` `` teaches a reader, or a
     // model handed `llms.txt`, a config afkd refuses. English "a string" and JSON's
     // `"type": "string"` are not in these shapes.
     let docs = swept_docs();
@@ -3924,9 +3928,9 @@ fn no_doc_writes_string_as_a_type() {
     // Non-vacuity: each shape is found, wide text before it included, and the English word,
     // its plural, the json members and JSON Schema's type are left alone.
     let sample = "name: string\n\
-                  日本 `string` and list[string]\n\
+                  日本 `string` and List[string]\n\
                   proc(dir: string) -> string?\n\
-                  result[string, fs.Error]\n\
+                  Result[string, fs.Error]\n\
                   json.string(t, p) and json.strings(t)\n\
                   see [strings and interpolation](#x)\n\
                   a string, two strings, `strings`\n\

@@ -46,14 +46,23 @@ pub const RETIRED_STR: &str = "string";
 /// How an item type builds its type around the type in its brackets.
 pub type BuildItemType = fn(Box<Type>) -> TypeKind;
 
-/// The types that take an item type in brackets (§5.1), `list[str]`, and what each
+/// The types that take an item type in brackets (§5.1), `List[str]`, and what each
 /// builds around it.
 pub const ITEM_TYPES: [(&str, BuildItemType); 2] =
-    [("list", TypeKind::List), ("map", TypeKind::Map)];
+    [("List", TypeKind::List), ("Map", TypeKind::Map)];
 
 /// The type that takes a value type and an error type in brackets (§5.4),
-/// `result[str, fs.Error]`.
-pub const RESULT_TYPE: &str = "result";
+/// `Result[str, fs.Error]`.
+pub const RESULT_TYPE: &str = "Result";
+
+/// The item types' retired spellings (§5.1), each with the word it is now: written as a
+/// type, each is an error, and the type is read as the new word's. Anywhere else each is
+/// an ordinary name, free for a local or a field.
+pub const RETIRED_ITEM_TYPES: [(&str, &str); 2] = [("list", "List"), ("map", "Map")];
+
+/// The result type's retired spelling (§5.4), read as [`RESULT_TYPE`] where a type is
+/// written, as the item types' are.
+pub const RETIRED_RESULT: &str = "result";
 
 /// The word that starts a match statement (§7.12): reserved, but lexed as a name, so it
 /// still keys a setting and names a member after a dot.
@@ -105,13 +114,13 @@ pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
         span,
         format!("the brackets after {shown} hold its reply type"),
     )
-    .hint(format!("write a type, as in {shown}[list[Bad_File]](…)"))
+    .hint(format!("write a type, as in {shown}[List[Bad_File]](…)"))
 }
 
 /// The type expression `expr` spells, when it spells one (§3.7): a type argument's own
 /// type; a name, `Row` or `str`, and [`RETIRED_STR`] read as `str`; a qualified name,
-/// `shared.Repo`; `list[…]` or `map[…]` of one; or one in parentheses. Each part takes its
-/// expression's span.
+/// `shared.Repo`; `List[…]` or `Map[…]` of one, with a retired `list` or `map` read as
+/// its new word; or one in parentheses. Each part takes its expression's span.
 pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
     let kind = match &expr.kind {
         ExprKind::Type(ty) => return Some((**ty).clone()),
@@ -146,7 +155,8 @@ pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
             let ExprKind::Name(word) = &base.kind else {
                 return None;
             };
-            let (_, build) = ITEM_TYPES.iter().find(|(name, _)| name == word)?;
+            let word = retired_type(word).unwrap_or(word);
+            let (_, build) = ITEM_TYPES.iter().find(|(name, _)| *name == word)?;
             build(Box::new(expr_type(index)?))
         }
         ExprKind::Paren(inner) => expr_type(inner)?.kind,
@@ -161,6 +171,24 @@ pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
 /// "string is str now" at `span`, a written type's retired word for the text type (§5.1).
 pub(crate) fn string_is_str(span: Span) -> Diagnostic {
     Diagnostic::error(span, "string is str now").hint("write str")
+}
+
+/// The word a retired container word is now, `List` for `list`, when `word` is one of
+/// [`RETIRED_ITEM_TYPES`] or [`RETIRED_RESULT`].
+pub(crate) fn retired_type(word: &str) -> Option<&'static str> {
+    if word == RETIRED_RESULT {
+        return Some(RESULT_TYPE);
+    }
+    RETIRED_ITEM_TYPES
+        .iter()
+        .find(|(old, _)| *old == word)
+        .map(|(_, new)| *new)
+}
+
+/// "list is List now" at `span`, a written type's retired word `old` for the global type
+/// `new` (§5.1).
+pub(crate) fn retired_type_word(span: Span, old: &str, new: &str) -> Diagnostic {
+    Diagnostic::error(span, format!("{old} is {new} now")).hint(format!("write {new}"))
 }
 
 /// "nesting deeper than [`MAX_DEPTH`]" at `span`; the lexer reports a `#{…}` nested
@@ -1749,8 +1777,13 @@ impl<'s> Parser<'s> {
                 inner.kind
             }
             TokenKind::Ident(word) => {
-                let word = word.clone();
+                let mut word = word.clone();
                 let span = self.bump();
+                // Read a retired container word as its new one, so nothing cascades.
+                if let Some(new) = retired_type(&word) {
+                    self.diags.push(retired_type_word(span, &word, new));
+                    new.clone_into(&mut word);
+                }
                 let primitive = PRIMITIVE_TYPES.iter().find(|(name, _)| *name == word);
                 let item_type = ITEM_TYPES.iter().find(|(name, _)| *name == word);
                 match (primitive, item_type) {
@@ -1769,10 +1802,10 @@ impl<'s> Parser<'s> {
                     }
                     (None, None) if word == RESULT_TYPE => {
                         let what = "`[` and the value and error types, as in \
-                                    `result[str, fs.Error]`";
+                                    `Result[str, fs.Error]`";
                         self.expect(&TokenKind::LBracket, what)?;
                         let value = Box::new(self.ty(owner)?);
-                        let what = "`,` and the error type, as in `result[str, fs.Error]`";
+                        let what = "`,` and the error type, as in `Result[str, fs.Error]`";
                         self.expect(&TokenKind::Comma, what)?;
                         let error = Box::new(self.ty(owner)?);
                         self.expect(&TokenKind::RBracket, "`]`")?;
@@ -1805,7 +1838,7 @@ impl<'s> Parser<'s> {
     }
 
     /// The type `name`, with the reply type in brackets after it if there is one:
-    /// `claude.Agent[list[Bad_File]]` (§9.3). A reply type after `->` is reported and read
+    /// `claude.Agent[List[Bad_File]]` (§9.3). A reply type after `->` is reported and read
     /// as the brackets would be, so nothing cascades. The checker judges whether the name
     /// has a reply.
     fn named_type(&mut self, owner: Option<&str>, name: QName) -> PResult<TypeKind> {
@@ -3556,7 +3589,7 @@ impl<'s> Parser<'s> {
     }
 
     /// An argument's value: an expression, or a type where its tokens read as a type up
-    /// to the argument's end and not as a whole expression (§3.7), `list[Row?]`. Either way the
+    /// to the argument's end and not as a whole expression (§3.7), `List[Row?]`. Either way the
     /// tokens are read once more at most, so nested calls parse in linear time. A value
     /// that fails to parse is skipped and an `Error` stands in, as
     /// [`item_expr`](Self::item_expr) reads it.

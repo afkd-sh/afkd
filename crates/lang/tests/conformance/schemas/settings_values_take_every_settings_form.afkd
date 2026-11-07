@@ -16,12 +16,12 @@ Hook :: schema {
 Target :: schema {
   host:    str,
   stage:   Stage = .canary,
-  regions: list[str] = [ "eu" ],
-  stages:  list[Stage],
+  regions: List[str] = [ "eu" ],
+  stages:  List[Stage],
   backup:  Hook?,
   notify:  str?,
   repo:    Repo,
-  labels:  map[str] = { team: "ops" },
+  labels:  Map[str] = { team: "ops" },
   home:    str = env.get("HOME") ?? "/home/afkd",
 }
 

@@ -28,7 +28,7 @@ name = "Pull_Request"
 
   [[handle.field]]
   name = "labels"
-  type = "map[str]"
+  type = "Map[str]"
 
 [[kind]]
 name = "card"

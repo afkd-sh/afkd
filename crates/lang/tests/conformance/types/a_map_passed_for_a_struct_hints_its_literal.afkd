@@ -13,6 +13,6 @@ raise :: proc(p: Problem) {
 }
 
 go :: proc() {
-  take({ n: 1 }) // error: expected Item, found map[int] // note: parameter i of take is declared here (daemon.afkd:7) // hint: build an Item with Item{ … }
-  raise({ n: 1 }) // error: expected Problem, found map[int] // note: parameter p of raise is declared here (daemon.afkd:11) // hint: build a Problem with Problem{ … }
+  take({ n: 1 }) // error: expected Item, found Map[int] // note: parameter i of take is declared here (daemon.afkd:7) // hint: build an Item with Item{ … }
+  raise({ n: 1 }) // error: expected Problem, found Map[int] // note: parameter p of raise is declared here (daemon.afkd:11) // hint: build a Problem with Problem{ … }
 }

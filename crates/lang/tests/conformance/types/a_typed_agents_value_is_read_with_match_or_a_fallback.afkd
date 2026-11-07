@@ -5,13 +5,13 @@
 // optional one in a local narrows on its own nil check.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-Bad_File :: struct { path: str, reason: str, lines: map[int] }
+Bad_File :: struct { path: str, reason: str, lines: Map[int] }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](model="sonnet")
 worst :: codex.agent[Bad_File](model="gpt-5.1-codex")
 maybe :: claude.agent[Bad_File?](model="sonnet")
 
-count :: proc(files: list[Bad_File]) -> int {
+count :: proc(files: List[Bad_File]) -> int {
   len(files)
 }
 

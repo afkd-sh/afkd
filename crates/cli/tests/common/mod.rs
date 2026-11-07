@@ -1321,7 +1321,7 @@ claims = true
 
   [[kind.setting]]
   name = "label"
-  type = "list[str]"
+  type = "List[str]"
 
   [[kind.slot]]
   name = "on_run"
@@ -1359,7 +1359,7 @@ name = "comment"
 
   [[action.param]]
   name = "label"
-  type = "list[str]"
+  type = "List[str]"
   named_only = true
 
 [[action]]

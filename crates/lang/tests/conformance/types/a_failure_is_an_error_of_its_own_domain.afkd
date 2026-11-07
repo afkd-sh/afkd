@@ -15,9 +15,9 @@ Ran :: struct { result: afkd.Process_Result }
 
 typed :: proc(fast: kanban.Fast_Agent, outcome: afkd.Outcome) {
   r := sh("cargo test — 日本")
-  reply: result[str, claude.Error] = writer("summarise ✓")
-  codex_reply: result[str, codex.Error] = reviewer("review")
-  k: result[str, kanban.Error] = fast("triage")
+  reply: Result[str, claude.Error] = writer("summarise ✓")
+  codex_reply: Result[str, codex.Error] = reviewer("review")
+  k: Result[str, kanban.Error] = fast("triage")
   e: afkd.Process_Error? = r.error
   o: afkd.Error? = outcome.error
   w: claude.Error? = r.error // error: expected claude.Error?, found afkd.Process_Error? // note: local w is declared here (daemon.afkd:23)
@@ -93,7 +93,7 @@ codex_fields :: proc() {
   }
 }
 
-not_narrowed :: proc(ran: Ran, rs: list[afkd.Process_Result]) {
+not_narrowed :: proc(ran: Ran, rs: List[afkd.Process_Result]) {
   if ran.result.error != nil {
     // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: copy it into a local and check that: x := ran.result.error, then if x != nil { … }
     $ echo #{ran.result.error.message}

@@ -8,19 +8,19 @@ import "afkd"; import "service:manual"; import "agent:claude"; import "agent:cod
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](model="sonnet")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
-notes :: proc(card: str) -> claude.Session[list[Bad_File]] {
+notes :: proc(card: str) -> claude.Session[List[Bad_File]] {
   claude.session(finder, key="#{card}/files")
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    fresh: claude.Session[list[Bad_File]] = claude.session(finder)
+    fresh: claude.Session[List[Bad_File]] = claude.session(finder)
     kept := notes("card — カード ✓")
     review: codex.Session = codex.session(reviewer, key="review")
-    found: list[Bad_File] = fresh("find every invalid file") ?? []
+    found: List[Bad_File] = fresh("find every invalid file") ?? []
     again := kept("and again") ?? []
     $ echo "#{len(found)} #{len(again)} #{review("go") ?? ""} #{fresh == kept}"
   }

@@ -5,7 +5,7 @@
 // package's error (§5.4).
 import "std:git"
 
-ship :: proc(branch: str, notes: list[str]) -> str {
+ship :: proc(branch: str, notes: List[str]) -> str {
   sha := ""
   match git.rev_parse("origin/#{branch}^{commit}") {
     .ok(found) => sha = found
@@ -18,7 +18,7 @@ ship :: proc(branch: str, notes: list[str]) -> str {
   }
   if on == nil { fail("HEAD is detached at #{sha}") }
   clean := git.is_clean() ?? false
-  changed: result[list[str], git.Error] = git.changed_files("origin/main")
+  changed: Result[List[str], git.Error] = git.changed_files("origin/main")
   _ = git.changed_files("v1.0", to="feat/日本 it's")
   files := git.changed_files("HEAD~1", to="HEAD") ?? [ ]
   match changed {

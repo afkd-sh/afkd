@@ -145,7 +145,7 @@ pub enum ValueType {
     /// A `map` of the type, keyed as the rule says.
     Map(Box<Self>, MapKeys),
     /// `nil`, a value that may be `nil`, or a value the first type takes: a user
-    /// schema's `list[T]?`, `map[T]?` or enum `E?` field (§5.11), of the declared type.
+    /// schema's `List[T]?`, `Map[T]?` or enum `E?` field (§5.11), of the declared type.
     Optional(Box<Self>, Type),
     /// A sandbox's name.
     Sandbox,
@@ -1061,7 +1061,7 @@ fn list_value<'a, C: SettingsCx<'a>>(
     optional: bool,
 ) {
     // A list of bare words holds nothing else, so a lone value is an item; a lone `nil`
-    // is the list's value, not an item's, as for any `list[T?]`.
+    // is the list's value, not an item's, as for any `List[T?]`.
     let words = match item {
         ValueType::Enum(_) => true,
         ValueType::Optional(words, _) => matches!(**words, ValueType::Enum(_)) && !is_nil(expr),
@@ -2261,7 +2261,7 @@ mod tests {
         for kind in ["interval", "daily", "hourly", "monthly", "manual"] {
             assert_eq!(on_run(kind), "(run: afkd.Run)", "{kind}");
         }
-        assert_eq!(on_run("fswatch"), "(run: afkd.Run, changes: list[str])");
+        assert_eq!(on_run("fswatch"), "(run: afkd.Run, changes: List[str])");
         assert_eq!(
             on_run("webhook"),
             "(run: afkd.Run, request: webhook.Request)"

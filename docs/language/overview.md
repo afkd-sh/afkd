@@ -346,7 +346,7 @@ Full rules: [constants](../lang-v2.md#41-constants), [locals](../lang-v2.md#72-d
 
 ### Inference and annotation
 
-Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: result[str, claude.Error] = coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
+Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: Result[str, claude.Error] = coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: List[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
 ```afkd
 import "afkd"
@@ -385,7 +385,7 @@ Every value is copied when it is assigned and when it is passed, so nothing is s
 import "afkd"
 import "service:manual"
 
-note :: proc(steps: list[str]) {
+note :: proc(steps: List[str]) {
   steps += [ "bench" ]
   $ echo #{len(steps)} steps in the copy
 }
@@ -425,8 +425,8 @@ Every expression has a type, known at load. Six are built in:
 | `bool` | truth values | `true`, `false` |
 | `str`    | text | `"..."`, or a backtick string |
 | `duration` | lengths of time | `500ms`, `30s`, `4h` |
-| `list[T]` | ordered items of one type | `[ "a", "b" ]` |
-| `map[T]` | string keys to values of one type | `{ blog: "/srv/blog" }` |
+| `List[T]` | ordered items of one type | `[ "a", "b" ]` |
+| `Map[T]` | string keys to values of one type | `{ blog: "/srv/blog" }` |
 
 ```afkd
 import "afkd"
@@ -439,8 +439,8 @@ announce :: proc(
   attempt: int,
   took: duration,
   passed: bool,
-  tags: list[str],
-  owners: map[str],
+  tags: List[str],
+  owners: Map[str],
 ) {
   $ echo #{title} #{attempt} #{took} #{passed} #{len(tags)} #{owners["blog"] ?? "nobody"}
 }
@@ -451,6 +451,8 @@ release :: service(manual) {
   }
 }
 ```
+
+Only the primitives, `int`, `float`, `bool`, `str` and `duration`, are written in small letters. `List`, `Map` and `Result`, the types that take other types in brackets, are `Ada_Case`, as every type a config declares is.
 
 Full rules: [types](../lang-v2.md#51-types).
 
@@ -503,7 +505,7 @@ import "service:daily"
 Repo :: struct {
   path: str,
   branch: str,
-  checks: list[str],
+  checks: List[str],
 }
 
 APP :: Repo{ path: "/srv/app", branch: "main", checks: [ "cargo test" ] }
@@ -659,7 +661,7 @@ What the runtime itself hands you has a type in `import "afkd"`, a webhook's req
 | `afkd.Sandbox` | none | a sandbox's name |
 | `afkd.Queue` | none | a queue's name |
 
-What a call returns is a type of its own: `sh` returns an `afkd.Process_Result`, a call that can fail and gives a value returns a `result[T, E]`, `.ok` of the value or `.err` of its package's error, and every other call that can fail returns its package's error, `nil` when it worked:
+What a call returns is a type of its own: `sh` returns an `afkd.Process_Result`, a call that can fail and gives a value returns a `Result[T, E]`, `.ok` of the value or `.err` of its package's error, and every other call that can fail returns its package's error, `nil` when it worked:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -949,7 +951,7 @@ import "service:manual"
 
 CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 
-count_failures :: proc(checks: list[str]) -> int {
+count_failures :: proc(checks: List[str]) -> int {
   failed := 0
   for check in checks {
     if sh(check, timeout=20m).error != nil {
@@ -991,7 +993,7 @@ import "service:manual"
 
 OWNERS :: { blog: "ada", shop: "grace" }
 
-owner_of :: proc(owners: map[str], site: str) -> str {
+owner_of :: proc(owners: Map[str], site: str) -> str {
   owners[site] ?? "ops"
 }
 
@@ -1011,7 +1013,7 @@ Full rules: [`??`](../lang-v2.md#64-), [nil](../lang-v2.md#57-nil).
 
 ### Results
 
-A proc whose work can fail returns a `result[T, E]`: `.ok(value)` when it worked and `.err(error)` when it did not, where `E` is any type, a `str` here. The caller reads it with `match`, one arm for each case, or with `??`, which gives the `.ok` value or a fallback. A result has no fields and never compares, so those two are how it is read.
+A proc whose work can fail returns a `Result[T, E]`: `.ok(value)` when it worked and `.err(error)` when it did not, where `E` is any type, a `str` here. The caller reads it with `match`, one arm for each case, or with `??`, which gives the `.ok` value or a fallback. A result has no fields and never compares, so those two are how it is read.
 
 ```afkd
 import "afkd"
@@ -1019,7 +1021,7 @@ import "service:manual"
 
 PORTS :: { blog: 8789, shop: 8790 }
 
-port_of :: proc(site: str) -> result[int, str] {
+port_of :: proc(site: str) -> Result[int, str] {
   port := PORTS[site] ?? 0
   if port == 0 {
     return .err("no port for #{site}")
@@ -1133,7 +1135,7 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a process result, a `result[T, E]` or an error: `sh` and `git.fetch` return a process result; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions their error, `nil` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a process result's `.error` is not `nil` and its `.message` says why, a `result[T, E]` is an `.err`, read with `match` or given a fallback with `??`, and an error is not `nil`. To stop the run on one, check it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a process result, a `Result[T, E]` or an error: `sh` and `git.fetch` return a process result; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls return a `Result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions their error, `nil` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a process result's `.error` is not `nil` and its `.message` says why, a `Result[T, E]` is an `.err`, read with `match` or given a fallback with `??`, and an error is not `nil`. To stop the run on one, check it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
 A call whose value is never used, standing alone as a statement, is a load warning whose hint writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
@@ -1383,7 +1385,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 ### Calling an agent
 
-`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `.err`, so read it with `match coder(prompt) { .ok(said) => …; .err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
+`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `Result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `.err`, so read it with `match coder(prompt) { .ok(said) => …; .err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
 
 ```afkd
 import "afkd"
@@ -1460,7 +1462,7 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"failed": {"0": "red", "1": 101}}` into `.failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `.ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `.err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"failed": {"0": "red", "1": 101}}` into `.failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `.ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `.err` whose `message` says where, as in `the reply does not fit List[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afkd
 import "afkd"
@@ -1481,13 +1483,13 @@ Finding :: struct {
   why: str,
 }
 
-auditor :: claude.agent[list[Finding]](timeout=15m, model="sonnet")
+auditor :: claude.agent[List[Finding]](timeout=15m, model="sonnet")
 
 audit :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run) {
-    findings: list[Finding] = [ ]
+    findings: List[Finding] = [ ]
     match auditor("List every unchecked unwrap in src/, one finding each.") {
       .ok(found) => findings = found
       .err(e) => fail("the auditor did not answer: #{e.message}")
@@ -1928,7 +1930,7 @@ Full rules: [slots and payloads](../lang-v2.md#126-slots-and-payloads), [run dat
 
 ### Payloads
 
-The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Every parameter is written, in the kind's order, with the kind's type, like a proc's: `on_run proc(run: afkd.Run, changes: list[str])`. Names are free, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is a load error whose hint writes the signature to copy.
+The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Every parameter is written, in the kind's order, with the kind's type, like a proc's: `on_run proc(run: afkd.Run, changes: List[str])`. Names are free, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is a load error whose hint writes the signature to copy.
 
 ```afkd
 import "afkd"
@@ -1955,7 +1957,7 @@ docs_watch :: service(fswatch) {
 
   work_dir "/srv/app"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     $ ./build-docs --out #{run.scratch_dir}/site
   }
 }
@@ -2082,7 +2084,7 @@ render :: service(fswatch) {
 
   work_dir "/srv/app"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     if len(changes) == 0 {
       $ ./render --all
       return
@@ -2344,7 +2346,7 @@ build_api :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     $ cargo build --release -p api
   }
 }
@@ -2355,7 +2357,7 @@ build_web :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     $ pnpm --dir web build
   }
 }
@@ -2541,7 +2543,7 @@ config_watch :: service(fswatch) {
   match    "**/*.afkd"
   debounce 2s
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run: afkd.Run, changes: List[str]) {
     check := sh("afkd validate", timeout=1m)
     if check.error != nil {
       fail("#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}")

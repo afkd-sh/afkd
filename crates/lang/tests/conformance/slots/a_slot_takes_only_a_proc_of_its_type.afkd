@@ -19,7 +19,7 @@ notify :: proc(run: afkd.Run, ~via: str = "mail ✉") {
   $ echo "#{run.id} via #{via}"
 }
 
-first_len :: proc(hosts: list[str]) -> int {
+first_len :: proc(hosts: List[str]) -> int {
   len(hosts)
 }
 
@@ -46,10 +46,10 @@ cards :: service(kanban) {
 
 Target :: schema {
   host: str,
-  pick: proc(xs: list[str]) -> str,
+  pick: proc(xs: List[str]) -> str,
 }
 
 staging :: Target {
   host "staging.example.com"
-  pick first_len // error: pick is proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int // note: first_len is declared here (daemon.afkd:22) // hint: write pick proc(xs: list[str])
+  pick first_len // error: pick is proc(xs: List[str]) -> str, found proc(hosts: List[str]) -> int // note: first_len is declared here (daemon.afkd:22) // hint: write pick proc(xs: List[str])
 }

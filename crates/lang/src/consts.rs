@@ -1347,7 +1347,7 @@ impl<'p> Resolver<'p, '_> {
     /// body takes it (§4.3): a bare word of an enum field is that member, a bare word
     /// that names nothing is the settings check's to report, a lone value of a list field
     /// is the list of it, a value that already is a list is that list, a map field's
-    /// entry values are each as its item takes them, and `nil` for a `list[T]?` field is
+    /// entry values are each as its item takes them, and `nil` for a `List[T]?` field is
     /// `nil`.
     fn eval_field(&mut self, cx: Cx, expr: &'p Expr, shape: &Shape<'p>) -> Option<Value> {
         let (shape, optional) = match shape {

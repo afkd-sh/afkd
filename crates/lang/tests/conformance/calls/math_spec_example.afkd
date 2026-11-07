@@ -2,7 +2,7 @@
 // spec: 14.15, 3.7
 import "std:math"
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   oere := [ 1250, 87, 3, 4999 ]
   total := math.sum(oere)
   kronor := math.round(float(total) / 100.0, places=2)

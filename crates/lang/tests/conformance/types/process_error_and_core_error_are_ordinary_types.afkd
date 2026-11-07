@@ -19,7 +19,7 @@ why :: proc(e: afkd.Process_Error) -> str {
   "#{e.message} (exit #{e.code})"
 }
 
-first :: proc(errors: list[afkd.Process_Error?]) -> afkd.Process_Error? {
+first :: proc(errors: List[afkd.Process_Error?]) -> afkd.Process_Error? {
   for e in errors {
     if e != nil { return e }
   }

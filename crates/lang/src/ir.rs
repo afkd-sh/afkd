@@ -596,8 +596,8 @@ pub enum Expr {
     Ok(Box<Self>),
     /// `.err(error)` (§5.4): a result that did not.
     Err(Box<Self>),
-    /// `result ?? fallback` on a `result[T, E]` (§5.4): the `.ok` value, or the fallback on
-    /// `.err`. A `??` on any other left side, a `result[T, E]?` among them, is a
+    /// `result ?? fallback` on a `Result[T, E]` (§5.4): the `.ok` value, or the fallback on
+    /// `.err`. A `??` on any other left side, a `Result[T, E]?` among them, is a
     /// [`Binary`](Self::Binary) `??`, which takes the fallback on `nil` alone.
     UnwrapOr {
         /// The result.

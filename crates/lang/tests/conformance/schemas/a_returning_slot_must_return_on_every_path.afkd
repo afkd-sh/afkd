@@ -9,12 +9,12 @@ Target :: schema {
   retries: int = 3,
   notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[str]) -> str,
+  pick:    proc(xs: List[str]) -> str,
 }
 
 staging :: Target {
   host "staging.example.com"
-  pick proc(xs: list[str]) {
+  pick proc(xs: List[str]) {
     if len(xs) > 0 {
       return xs[0]
     }
@@ -26,7 +26,7 @@ staging :: Target {
 
 production :: Target {
   host "example.com"
-  pick proc(xs: list[str]) {
+  pick proc(xs: List[str]) {
     return 1 // error: expected str, found int // note: pick returns str (daemon.afkd:29) // hint: write "1"
   }
 }

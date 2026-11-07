@@ -28,7 +28,7 @@ grade :: proc(text: str) {
   _ = notes("note: #{text}")
 }
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   check :: proc(path: str) {
     _ = checker("check «#{path}» for 日本語 typos")
   }

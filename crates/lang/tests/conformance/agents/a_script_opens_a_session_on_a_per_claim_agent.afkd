@@ -10,7 +10,7 @@ coder :: claude.agent(
   session=.per_claim,
 )
 
-main :: proc(args: list[str]) {
+main :: proc(args: List[str]) {
   s := claude.session(coder)
   a := s("hi")
   io.println(a ?? "")

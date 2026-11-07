@@ -5,7 +5,7 @@
 ship :: proc(pick: proc(repo: str) -> (int, str?)??) { // error: several return values are not optional together // hint: write `(proc(repo: str) -> (int, str?))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil
 }
 
-f :: proc() -> (int, list[str])? { // error: several return values are not optional together // hint: write `-> (int?, list[str]?)` for values that may be nil
+f :: proc() -> (int, List[str])? { // error: several return values are not optional together // hint: write `-> (int?, List[str]?)` for values that may be nil
   return 1, [ "日本" ]
 }
 

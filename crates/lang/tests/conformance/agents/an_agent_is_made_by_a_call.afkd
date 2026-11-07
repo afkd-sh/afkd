@@ -9,13 +9,13 @@ import "afkd"; import "service:manual"; import "agent:claude"; import "agent:cod
 
 Level :: enum { low, high }
 Bad_File :: struct { path: str, reason: str, level: Level }
-Report :: struct { files: list[Bad_File], note: str? }
+Report :: struct { files: List[Bad_File], note: str? }
 
 GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
 THOROUGH :: claude.Effort.high
 
 plain :: claude.agent()
-finder :: claude.agent[list[Bad_File]](
+finder :: claude.agent[List[Bad_File]](
   model="sonnet",
   timeout=20m,
   effort=THOROUGH,
@@ -27,14 +27,14 @@ finder :: claude.agent[list[Bad_File]](
 )
 text :: claude.agent[str](model="opus — 日本")
 maybe :: claude.agent[Report?](effort=.xhigh)
-deep :: codex.agent[map[list[Bad_File?]]](model="gpt-5.1-codex", effort=.minimal)
+deep :: codex.agent[Map[List[Bad_File?]]](model="gpt-5.1-codex", effort=.minimal)
 counter :: codex.agent[int](timeout=90s)
 
-count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = .high) -> int {
+count :: proc(a: claude.Agent[List[Bad_File]], effort: claude.Effort = .high) -> int {
   len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
-audit :: proc(card: str) -> claude.Session[list[Bad_File]] {
+audit :: proc(card: str) -> claude.Session[List[Bad_File]] {
   claude.session(finder, key="#{card}/files")
 }
 

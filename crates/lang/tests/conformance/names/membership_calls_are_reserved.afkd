@@ -3,6 +3,6 @@
 // `has_key` and `contains` are prelude functions (§6.7), so no declaration,
 // parameter or local takes either name.
 has_key :: 1 // error: "has_key" is a reserved word and cannot be a name // hint: pick another name
-check :: proc(contains: list[str]) { // error: "contains" is a reserved word and cannot be a name // hint: pick another name
+check :: proc(contains: List[str]) { // error: "contains" is a reserved word and cannot be a name // hint: pick another name
   has_key := "鍵 ✓" // error: "has_key" is a reserved word and cannot be a name // hint: pick another name
 }

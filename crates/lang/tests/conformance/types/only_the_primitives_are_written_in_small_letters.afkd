@@ -1,0 +1,78 @@
+// case: check
+// spec: 5.1, 5.4, 5.11, 9.3, 14.10
+// `List`, `Map` and `Result` are written in capitals, as every type but the primitives is,
+// and they take every place a type goes: a parameter, a return, a struct's and a schema's
+// field, a typed local, an optional, nested in one another, a typed agent's reply as its
+// declaration and as a parameter, and json.decode's type.
+import "afkd"; import "service:manual"; import "agent:claude"; import "std:fs"
+import "std:json"; import "std:io"
+
+Bad_File :: struct { path: str, reason: str }
+
+Repo :: struct {
+  path: str,
+  checks: List[str],
+  owners: Map[int],
+  lanes: Map[List[int]]?,
+}
+
+Target :: schema {
+  labels: List[str],
+  weights: Map[int]? = nil,
+}
+
+nightly :: Target {
+  labels [ "夜間", "Zoë 🦀" ]
+}
+
+finder :: claude.agent[List[Bad_File]](model="sonnet")
+
+lane_of :: proc(name: str) -> Result[int, str] {
+  if name == "ops" {
+    return .ok(1)
+  }
+  .err("no lane named #{name} — 日本")
+}
+
+owners_of :: proc(repo: Repo) -> List[str] {
+  sort(keys(repo.owners))
+}
+
+listing :: proc(path: str) -> Result[List[str], fs.Error] {
+  .ok([ "📁 #{path}" ])
+}
+
+deepest :: proc(rows: List[Map[List[int]]], extra: List[str]?, seen: Map[int]?) -> int {
+  total := len(extra ?? [ ]) + len(seen ?? { })
+  for row in rows {
+    for _, items in row {
+      total = total + len(items)
+    }
+  }
+  total
+}
+
+count :: proc(a: claude.Agent[List[Bad_File]]) -> int {
+  match a("find the files the café diff — 差分 ✓ — breaks") {
+    .ok(files) => len(files)
+    .err(_) => 0
+  }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    repo := Repo{ path: "/srv/日本", checks: [ "lint" ], owners: { "Zoë": 1 }, lanes: nil }
+    names: List[str] = owners_of(repo)
+    lane: Result[int, str] = lane_of(names[0])
+    raw := "[{\"path\": \"a.rs\", \"reason\": \"🦀\"}]"
+    rows := json.decode(raw, List[Bad_File]) ?? [ ]
+    match lane {
+      .ok(n) => io.println("lane #{n}, #{len(rows)} rows, #{count(finder)} files")
+      .err(e) => io.println("✗ #{e}")
+    }
+    match listing(repo.path) {
+      .ok(found) => io.println("#{len(found)} found, #{deepest([ ], nil, nil)} deep")
+      .err(e) => io.println(e.message)
+    }
+  }
+}

@@ -195,7 +195,7 @@ fn every_shipped_example_passes_the_real_validate_binary() {
 /// spelled once.
 fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     let on_run = match kind {
-        "fswatch" => "on_run proc(run: afkd.Run, changes: list[str])",
+        "fswatch" => "on_run proc(run: afkd.Run, changes: List[str])",
         "linear" => "on_run proc(run: afkd.Run, issue: linear.Issue)",
         "webhook" => "on_run proc(run: afkd.Run, request: webhook.Request)",
         _ => "on_run proc(run: afkd.Run)",
@@ -828,7 +828,7 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
         ("error: reviewer takes 1 positional argument", 1),
         (
             "hint: its named-only parameters are timeout, model and effort, and none takes a \
-             list[int]",
+             List[int]",
             1,
         ),
     ] {
@@ -867,17 +867,17 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
         ("hint: pass it by name: skills=[ ]", 1),
         ("error: ping takes 0 positional arguments", 2),
         (
-            "hint: its named-only parameter is at, which does not take a list",
+            "hint: its named-only parameter is at, which does not take a List",
             1,
         ),
         (
-            "hint: its named-only parameter is at, which does not take a map",
+            "hint: its named-only parameter is at, which does not take a Map",
             1,
         ),
         ("error: reviewer takes 1 positional argument", 1),
         (
             "hint: its named-only parameters are timeout, model and effort, and none takes a \
-             list",
+             List",
             1,
         ),
     ] {

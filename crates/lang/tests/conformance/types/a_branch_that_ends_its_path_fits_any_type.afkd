@@ -5,7 +5,7 @@
 // that leaves the proc from inside a value, and a `break` that leaves the loop.
 import "std:io"
 
-lane_of :: proc(name: str) -> result[int, str] {
+lane_of :: proc(name: str) -> Result[int, str] {
   if name == "ops" {
     return .ok(1)
   }
@@ -20,7 +20,7 @@ lane :: proc(name: str) -> int {
   n
 }
 
-first :: proc(names: list[str]) -> str {
+first :: proc(names: List[str]) -> str {
   for name in names {
     word := if name == "" { break } else if name == "ops" { return name } else { name }
     io.println("skipping #{word}")

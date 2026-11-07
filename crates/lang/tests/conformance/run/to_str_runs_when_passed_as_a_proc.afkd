@@ -9,14 +9,14 @@ Label :: struct {
   show: proc(x: float) -> str,
 }
 
-apply :: proc(xs: list[int], f: proc(n: int) -> str) -> list[str] {
-  out: list[str] = []
+apply :: proc(xs: List[int], f: proc(n: int) -> str) -> List[str] {
+  out: List[str] = []
   for x in xs { out = out + [f(x)] }
   out
 }
 
-apply_float :: proc(xs: list[float], f: proc(x: float) -> str) -> list[str] {
-  out: list[str] = []
+apply_float :: proc(xs: List[float], f: proc(x: float) -> str) -> List[str] {
+  out: List[str] = []
   for x in xs { out = out + [f(x)] }
   out
 }

@@ -10,7 +10,7 @@ MASTER :: "master"
 Repo :: struct {
   path:   str,
   branch: str,
-  checks: list[str],
+  checks: List[str],
 }
 
 AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test" ] }

@@ -15,7 +15,7 @@ use crate::float::Float;
 use crate::lexer::{duration_ms, is_identifier, Keyword};
 use crate::naming::Case;
 use crate::package::PluginShape;
-use crate::parser::RETIRED_STR;
+use crate::parser::{RETIRED_ITEM_TYPES, RETIRED_STR};
 use crate::resolve::is_reserved_word;
 use crate::schema::{
     self, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType, PluginSchema,
@@ -140,7 +140,7 @@ pub struct Manifest {
 }
 
 /// The `type` spellings, for the fault naming them.
-const TYPES: &str = "int, float, bool, str, duration, enum, list[T] or map[T]";
+const TYPES: &str = "int, float, bool, str, duration, enum, List[T] or Map[T]";
 
 /// Reads the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
 /// header declares `shape`, or returns the one-line problem that refuses it.
@@ -874,7 +874,7 @@ fn typed(decl: &SettingDecl, handles: &str) -> Result<Key, String> {
 }
 
 /// The [`ValueType`] `ty` spells, with the enum words `values`. `enum` is allowed where
-/// `enums` is, as a type or a `list[…]`'s item. `handles` ends the list of what a type may
+/// `enums` is, as a type or a `List[…]`'s item. `handles` ends the list of what a type may
 /// be, where a handle type is one too: [`Handles::listed`].
 fn value_type(
     ty: &str,
@@ -886,14 +886,30 @@ fn value_type(
         Some((outer, inner)) => (outer, Some(inner)),
         None => (ty, None),
     };
-    // Report the text type's retired word as its rename, ahead of what else is wrong.
-    if outer == RETIRED_STR || inner == Some(RETIRED_STR) {
-        let fixed = match inner {
-            Some(RETIRED_STR) => format!("{outer}[str]"),
-            _ => "str".to_owned(),
-        };
+    // Report a retired word as its rename, ahead of what else is wrong: the text type's, or
+    // an item type's before one word in brackets. The fix writes every retired word anew.
+    let item = |word: &str| {
+        RETIRED_ITEM_TYPES
+            .iter()
+            .find(|(old, _)| *old == word)
+            .map(|(_, new)| *new)
+    };
+    let text = |word| if word == RETIRED_STR { "str" } else { word };
+    let renamed = match inner {
+        _ if outer == RETIRED_STR => Some((RETIRED_STR, "str", "str".to_owned())),
+        Some(inner) if !inner.contains('[') => {
+            let fixed = format!("{}[{}]", item(outer).unwrap_or(outer), text(inner));
+            match item(outer) {
+                Some(new) => Some((outer, new, fixed)),
+                None if inner == RETIRED_STR => Some((RETIRED_STR, "str", fixed)),
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some((old, new, fixed)) = renamed {
         return Err(format!(
-            "type `{ty}`; `{RETIRED_STR}` is `str` now: write `{fixed}`"
+            "type `{ty}`; `{old}` is `{new}` now: write `{fixed}`"
         ));
     }
     let scalar = |word: &str| -> Option<ValueType> {
@@ -916,7 +932,7 @@ fn value_type(
             TYPES.replace(", enum", "")
         };
         if !handles.is_empty() {
-            takes = takes.replace(" or map[T]", ", map[T]") + handles;
+            takes = takes.replace(" or Map[T]", ", Map[T]") + handles;
         }
         format!("type `{ty}`; a type is {takes}")
     };
@@ -939,15 +955,15 @@ fn value_type(
         }
         Ok(ValueType::Enum(words.to_vec()))
     };
-    let is_enum = outer == "enum" || (outer == "list" && inner == Some("enum"));
+    let is_enum = outer == "enum" || (outer == "List" && inner == Some("enum"));
     if values.is_some() && !(enums && is_enum) {
         return Err(format!("`values`, but its type `{ty}` is not an enum"));
     }
     match (outer, inner) {
         ("enum", None) if enums => enum_of(values),
-        ("list", Some("enum")) if enums => Ok(ValueType::list(enum_of(values)?)),
-        ("list", Some(item)) => scalar(item).map(ValueType::list).ok_or_else(unknown),
-        ("map", Some(item)) => scalar(item)
+        ("List", Some("enum")) if enums => Ok(ValueType::list(enum_of(values)?)),
+        ("List", Some(item)) => scalar(item).map(ValueType::list).ok_or_else(unknown),
+        ("Map", Some(item)) => scalar(item)
             .map(|item| ValueType::Map(Box::new(item), MapKeys::Any))
             .ok_or_else(unknown),
         (word, None) => scalar(word).ok_or_else(unknown),

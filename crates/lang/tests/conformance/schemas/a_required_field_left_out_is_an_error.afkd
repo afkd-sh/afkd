@@ -9,10 +9,10 @@ Target :: schema {
   retries: int = 3,
   notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: list[str]) -> str,
+  pick:    proc(xs: List[str]) -> str,
 }
 
-staging :: Target { // error: missing required setting "host" for instance of Target // hint: add host "…" // error: missing required setting "pick" for instance of Target // hint: add pick proc(xs: list[str]) { … }
+staging :: Target { // error: missing required setting "host" for instance of Target // hint: add host "…" // error: missing required setting "pick" for instance of Target // hint: add pick proc(xs: List[str]) { … }
   retries 5
   notify  "ops — 運用"
 }

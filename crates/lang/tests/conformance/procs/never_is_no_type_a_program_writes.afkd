@@ -3,12 +3,12 @@
 // `never` is fail's alone: no proc declares it, no local is typed with it, and it is
 // not reserved.
 
-p :: proc() -> never { // error: unknown type "never" // hint: the types are int, float, bool, str, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
+p :: proc() -> never { // error: unknown type "never" // hint: the types are int, float, bool, str, duration, List[T], Map[T], Result[T, E], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
   fail()
 }
 
 go :: proc() {
-  x: never = fail() // error: unknown type "never" // hint: the types are int, float, bool, str, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
+  x: never = fail() // error: unknown type "never" // hint: the types are int, float, bool, str, duration, List[T], Map[T], Result[T, E], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
   never := 1
   $ echo #{never}
 }

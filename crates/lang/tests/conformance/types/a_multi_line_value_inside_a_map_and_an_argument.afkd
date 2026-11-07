@@ -4,7 +4,7 @@
 // blocks' line breaks as statement ends, as it does on a line of its own.
 import "std:io"
 
-summary :: proc(name: str, urgent: bool) -> map[str] {
+summary :: proc(name: str, urgent: bool) -> Map[str] {
   io.println(
     if urgent {
       tag := "!"

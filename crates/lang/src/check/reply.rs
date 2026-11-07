@@ -186,12 +186,12 @@ impl<'a> Checker<'a> {
                     Diagnostic::error(
                         arg.value.span,
                         format!(
-                            "{shown}'s second argument is a type, as in {shown}(text, list[Row])"
+                            "{shown}'s second argument is a type, as in {shown}(text, List[Row])"
                         ),
                     )
                     .hint(
-                        "write a type, as a parameter's is written: str, Row, list[Row], \
-                         map[int] or Row?",
+                        "write a type, as a parameter's is written: str, Row, List[Row], \
+                         Map[int] or Row?",
                     ),
                 );
             }

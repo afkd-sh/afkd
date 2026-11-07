@@ -14,5 +14,5 @@ remote :: proc() -> shared.Remote {
 Repo :: struct {
   path:   str,
   branch: str,
-  checks: list[str],
+  checks: List[str],
 }

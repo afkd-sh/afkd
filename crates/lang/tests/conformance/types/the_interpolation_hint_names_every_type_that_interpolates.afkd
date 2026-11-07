@@ -3,6 +3,6 @@
 // A value that does not interpolate gets a hint that names every type that does.
 go :: proc() {
   xs := [ 1, 2 ]
-  s := "日本 #{xs}" // error: cannot interpolate a list[int] // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
+  s := "日本 #{xs}" // error: cannot interpolate a List[int] // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
   $ echo #{s}
 }
