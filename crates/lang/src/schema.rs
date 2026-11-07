@@ -3,15 +3,15 @@
 //! [`Schema`] lists a body's [`Key`]s; the compiled-in schemas transcribe the spec's
 //! tables, and a plugin's come from its manifest through [`Schemas`]. `check_body` holds
 //! every rule that does not depend on where a body lives, so a rule has one wording in a
-//! definition, the `daemon` block, `top.afkd` and a plugin config alike; what needs the
-//! rest of the program is the checker's.
+//! definition, the `daemon` block and a plugin config alike; what needs the rest of the
+//! program is the checker's.
 
 use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
 use crate::check::{env_field, is_nil, mismatch_hint, strip_parens, NEVER_NIL_HINT};
 use crate::consts::{load_time_value, Entries, Value};
-use crate::diag::{Diagnostic, Severity, Span};
+use crate::diag::{Diagnostic, Span};
 use crate::ir;
 use crate::model::{MAX_INSTANCES, MAX_QUEUE_CAPACITY};
 use crate::package::SettingsFile;
@@ -151,19 +151,14 @@ pub enum ValueType {
     Sandbox,
     /// A queue's name.
     Queue,
-    /// Nested settings bodies whose leaves are of the type: `top.afkd`'s `keys`.
-    Tree(Box<Self>),
     /// A code slot: `(params) { statements }`, with its parameters and when it runs.
     Slot(SlotSig),
     /// A value of a user schema's field (§5.11), of its written type: a constant, a
     /// literal, `env.get(…)`, an instance by name, a struct literal, `nil` for a `T?`.
     Typed(Type),
-    /// A non-empty `str`; `open` when a literally written `nil` binds unauthenticated
-    /// (the daemon's, §17.1), else left out to have none (`top.afkd`'s, §17.2).
-    Password {
-        /// Whether `nil` is a value.
-        open: bool,
-    },
+    /// A non-empty `str`, or a literally written `nil` that binds unauthenticated (the
+    /// daemon's, §17.1).
+    Password,
     /// A user schema's field whose written type did not read (§18.1), which is already
     /// reported: it takes whatever it is set to, walked for its own consistency only,
     /// and is never missing.
@@ -198,7 +193,7 @@ impl ValueType {
             Self::Float => Type::Float,
             Self::Bool => Type::Bool,
             // What a password is written as; the daemon's `nil` is checked apart.
-            Self::Str(_) | Self::Password { .. } => Type::String,
+            Self::Str(_) | Self::Password => Type::String,
             Self::Duration => Type::Duration,
             Self::Or(base, _) => return base.ty(),
             Self::List(item) => Type::List(Box::new(item.ty().unwrap_or(Type::Unknown))),
@@ -207,7 +202,7 @@ impl ValueType {
             Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
             Self::Unread => Type::Unknown,
-            Self::Enum(_) | Self::Tree(_) | Self::Slot(_) => return None,
+            Self::Enum(_) | Self::Slot(_) => return None,
         })
     }
 }
@@ -721,23 +716,7 @@ pub fn daemon() -> Schema {
     Schema::new(vec![
         Key::new("runs_dir", ValueType::Str(StrRule::Absolute)),
         Key::new("listen", ValueType::string()),
-        Key::new("password", ValueType::Password { open: true }),
-    ])
-}
-
-/// The client file `top.afkd` (§17.2). `keys` is checked for shape only: its scopes,
-/// actions and chords are the keymap's.
-#[must_use]
-pub fn top() -> Schema {
-    Schema::new(vec![
-        Key::new("endpoint", ValueType::string()),
-        Key::new("password", ValueType::Password { open: false }),
-        Key::new("color", ValueType::words(&["ansi", "truecolor", "auto"]))
-            .default(str_value("ansi")),
-        Key::new(
-            "keys",
-            ValueType::Tree(Box::new(ValueType::list(ValueType::string()))),
-        ),
+        Key::new("password", ValueType::Password),
     ])
 }
 
@@ -780,7 +759,7 @@ pub(crate) trait SettingsCx<'a> {
 
 /// Where a body is, for the messages [`check_body`] writes.
 pub(crate) struct BodySite {
-    /// How a message names the body: `service(daily)`, `sandbox`, `daemon`, `top.afkd`.
+    /// How a message names the body: `service(daily)`, `sandbox`, `daemon`.
     pub(crate) what: String,
     /// Where a missing required key is reported.
     pub(crate) span: Span,
@@ -911,16 +890,7 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
             );
             cx.untyped(value);
         }
-        (ValueType::Tree(leaf), SettingValue::Body(body)) => tree(cx, key, body, leaf),
-        (ValueType::Tree(_) | ValueType::Map(..), SettingValue::Block(block))
-            if block.stmts.is_empty() => {}
-        (ValueType::Tree(_), value) => {
-            cx.push(
-                Diagnostic::error(value.span(), format!("{name} takes a settings body"))
-                    .hint(format!("write {name} {{ key value … }}")),
-            );
-            cx.untyped(value);
-        }
+        (ValueType::Map(..), SettingValue::Block(block)) if block.stmts.is_empty() => {}
         (ty, SettingValue::Block(_) | SettingValue::Body(_)) => {
             let value = &setting.value;
             cx.push(
@@ -1045,7 +1015,7 @@ fn check_value<'a, C: SettingsCx<'a>>(
             }
             _ => check_value(cx, key, expr, inner, write),
         },
-        ValueType::Password { open } => password(cx, key, expr, *open),
+        ValueType::Password => password(cx, key, expr),
         _ => scalar(cx, key, expr, ty, &[]),
     }
 }
@@ -1158,29 +1128,25 @@ fn scalar<'a, C: SettingsCx<'a>>(
     }
 }
 
-const LEAVE_OUT: &str = "leave password out to be prompted for it";
 const NIL_NOTE: &str = "only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint";
 /// The word each key takes for "nothing", where a written `none` is pointed: an absent
 /// value is spelled `nil` (§5.7), so no setting takes `none`.
 const NONE_WORDS: [(&str, &str); 2] = [("session", "fresh"), ("network", "off")];
 
-/// A `password`'s value (§17.1, §17.2): a non-empty string, or, where `open`, `nil`
-/// written as the value. A bare `none` is the old spelling of that `nil`. A `str?`
-/// types where `open`, so its value, not its type, says whether it is `nil`.
-fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, open: bool) {
+/// A `password`'s value (§17.1): a non-empty string, or `nil` written as the value. A bare
+/// `none` is the old spelling of that `nil`. A `str?` types, so its value, not its type,
+/// says whether it is `nil`.
+fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
     if let ExprKind::Name(word) = &expr.kind {
         if !cx.resolves(word, expr.span) {
-            match (word.as_str(), open) {
-                ("none", true) => cx.push(
+            if word == "none" {
+                cx.push(
                     Diagnostic::error(expr.span, "password takes a str or nil, not none")
                         .note("password nil binds the TCP endpoint unauthenticated, and a quoted \"none\" is a literal password")
                         .hint("write nil"),
-                ),
-                ("none", false) => cx.push(
-                    Diagnostic::error(expr.span, "password takes a str, not none")
-                        .hint(LEAVE_OUT),
-                ),
-                _ => unknown_word(cx, word, expr.span, &ValueType::string()),
+                );
+            } else {
+                unknown_word(cx, word, expr.span, &ValueType::string());
             }
             return;
         }
@@ -1189,27 +1155,18 @@ fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, open: 
         }
     }
     if is_nil(expr) {
-        if !open {
-            cx.push(Diagnostic::error(expr.span, "password takes a str, not nil").hint(LEAVE_OUT));
-        }
         return;
     }
-    if open {
-        if let Some(nil) = written_nil(expr) {
-            cx.push(
-                Diagnostic::error(nil.span, "a computed password cannot be nil")
-                    .note(NIL_NOTE)
-                    .hint("fall back to a non-empty password, or write password nil to bind unauthenticated"),
-            );
-            operands(cx, expr);
-            return;
-        }
+    if let Some(nil) = written_nil(expr) {
+        cx.push(
+            Diagnostic::error(nil.span, "a computed password cannot be nil")
+                .note(NIL_NOTE)
+                .hint("fall back to a non-empty password, or write password nil to bind unauthenticated"),
+        );
+        operands(cx, expr);
+        return;
     }
-    let typed = if open {
-        Type::optional(Type::String)
-    } else {
-        Type::String
-    };
+    let typed = Type::optional(Type::String);
     let found = cx.ty(expr, Some(&typed));
     if !found.fits(&typed) {
         cx.mismatch(expr, key, &Type::String, &found);
@@ -1237,13 +1194,10 @@ fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, open: 
                 Some(var) => format!("password is empty: {var} is set but empty"),
                 None => "password is empty".to_owned(),
             };
-            let diag = Diagnostic::error(expr.span, message);
-            cx.push(if open {
-                diag.hint("set a non-empty password, or password nil to bind unauthenticated")
-            } else {
-                diag.note("the daemon refuses an empty password, so it could never log in")
-                    .hint(LEAVE_OUT)
-            });
+            cx.push(
+                Diagnostic::error(expr.span, message)
+                    .hint("set a non-empty password, or password nil to bind unauthenticated"),
+            );
         }
         _ => {}
     }
@@ -1481,32 +1435,6 @@ fn unknown_word<'a, C: SettingsCx<'a>>(cx: &mut C, word: &str, span: Span, ty: &
     cx.push(diag);
 }
 
-/// A `top.afkd` `keys` body: nested bodies whose leaves take `leaf`, each checked
-/// under its own name.
-fn tree<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, body: &'a Body, leaf: &ValueType) {
-    for setting in &body.settings {
-        match &setting.value {
-            SettingValue::Body(inner) => tree(cx, key, inner, leaf),
-            SettingValue::Block(block) if block.stmts.is_empty() => {}
-            SettingValue::Expr(expr) => {
-                let named = Key {
-                    name: setting.key.name.clone(),
-                    ty: leaf.clone(),
-                    ..key.clone()
-                };
-                check_value(cx, &named, expr, leaf, &named.name);
-            }
-            value => {
-                let name = &setting.key.name;
-                cx.push(
-                    Diagnostic::error(value.span(), format!("{name} takes a list of chords"))
-                        .hint(format!("write {name} \"ctrl-x\"")),
-                );
-            }
-        }
-    }
-}
-
 /// Whether `expr` is a plain string literal of one of `words`, a bare word quoted, which
 /// it reports.
 fn quoted_word<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &Expr, words: &[String]) -> bool {
@@ -1559,13 +1487,13 @@ fn example(ty: &ValueType) -> String {
         ValueType::Bool => "true".into(),
         ValueType::Str(StrRule::Absolute) => "\"/…\"".into(),
         ValueType::Str(StrRule::Size { .. }) => "\"8G\"".into(),
-        ValueType::Str(_) | ValueType::Password { .. } => "\"…\"".into(),
+        ValueType::Str(_) | ValueType::Password => "\"…\"".into(),
         ValueType::Duration => "5m".into(),
         ValueType::Enum(words) | ValueType::Or(_, words) => {
             words.first().cloned().unwrap_or_else(|| "…".into())
         }
         ValueType::List(item) | ValueType::Optional(item, _) => example(item),
-        ValueType::Map(..) | ValueType::Tree(_) => "{ … }".into(),
+        ValueType::Map(..) => "{ … }".into(),
         ValueType::Sandbox => "<sandbox>".into(),
         ValueType::Queue => "<queue>".into(),
         ValueType::Slot(sig) => format!("{} {{ … }}", sig.value()),
@@ -1615,80 +1543,6 @@ fn is_env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Checks `top.afkd` (§17.2) against its schema, reading `env.get(…)` from `env`.
-pub fn check_top(file: &SettingsFile, env: &dyn Fn(&str) -> Option<String>) -> Vec<Diagnostic> {
-    let site = BodySite {
-        what: "top.afkd".into(),
-        span: Span::default(),
-    };
-    check_file(file, &top(), &site, env)
-}
-
-/// A `top.afkd` read by [`top_settings`]: its settings evaluated, and the fault that set
-/// its `color` aside, if one did.
-#[derive(Debug, Clone)]
-pub struct TopRead {
-    /// Every setting as written, in source order, `color` left out when it is faulty.
-    pub settings: ir::Settings,
-    /// The first error inside a `color` setting; the file is read without `color`.
-    pub color_fault: Option<Diagnostic>,
-}
-
-/// Reads `top.afkd` (§17.2) as the client's settings, reading `env.get(…)` from `env`.
-///
-/// A bad `color` falls back on its own: when every error lies inside a `color` setting,
-/// the rest of the file is still read and the first such error comes back as
-/// [`TopRead::color_fault`].
-///
-/// # Errors
-///
-/// Any other error, and any parse error, is `Err` with every diagnostic of the file, the colour
-/// faults included, so the client falls back to its defaults for the whole file.
-pub fn top_settings(
-    file: &SettingsFile,
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Result<TopRead, Vec<Diagnostic>> {
-    let is_error = |d: &Diagnostic| d.severity == Severity::Error;
-    if file.diagnostics.iter().any(is_error) {
-        return Err(file.diagnostics.clone());
-    }
-    let diags = check_top(file, env);
-    let colors: Vec<Span> = file
-        .body
-        .settings
-        .iter()
-        .filter(|s| s.key.name == "color")
-        .map(|s| s.span)
-        .collect();
-    let in_color = |d: &Diagnostic| {
-        colors
-            .iter()
-            .any(|s| s.start <= d.span.start && d.span.end <= s.end)
-    };
-    let mut errors = diags.iter().filter(|d| is_error(d));
-    if errors.clone().any(|d| !in_color(d)) {
-        return Err(diags);
-    }
-    let color_fault = errors.next().cloned();
-    let cx = FileCx {
-        file,
-        env,
-        diags: Vec::new(),
-    };
-    let body = file
-        .body
-        .settings
-        .iter()
-        .filter(|s| color_fault.is_none() || s.key.name != "color");
-    match cx.settings(body, Keys::Schema(&top())) {
-        Ok(settings) => Ok(TopRead {
-            settings,
-            color_fault,
-        }),
-        Err(diagnostic) => Err(vec![diagnostic]),
-    }
-}
-
 /// Reads settings-only `file`, which checked clean against `schema`, as what it sets: a
 /// bare word as a word, every other value evaluated, `env.get(…)` read from `env` (§16.4).
 pub(crate) fn file_settings(
@@ -1705,7 +1559,7 @@ pub(crate) fn file_settings(
 }
 
 /// Checks settings-only `file` against `schema`: its values are literals and `env.get(…)`
-/// only (§16.4, §17.2).
+/// only (§16.4).
 pub(crate) fn check_file(
     file: &SettingsFile,
     schema: &Schema,
@@ -1916,8 +1770,6 @@ impl FileCx<'_> {
 enum Keys<'k> {
     /// What their schema says.
     Schema(&'k Schema),
-    /// A `keys` tree's leaf type, every one of them.
-    Tree(&'k ValueType),
     /// Nothing known: the body of a key that takes none.
     Untyped,
 }
@@ -1935,18 +1787,12 @@ impl FileCx<'_> {
             .map(|setting| {
                 let ty = match keys {
                     Keys::Schema(schema) => schema.key(&setting.key.name).map(|key| &key.ty),
-                    Keys::Tree(leaf) => Some(leaf),
                     Keys::Untyped => None,
                 };
                 let value = match &setting.value {
                     SettingValue::Expr(expr) => self.value(ty, expr)?,
                     SettingValue::Body(body) => {
-                        let inner = match (keys, ty) {
-                            (Keys::Tree(_), _) => keys,
-                            (_, Some(ValueType::Tree(leaf))) => Keys::Tree(leaf),
-                            _ => Keys::Untyped,
-                        };
-                        ir::SettingValue::Tree(self.settings(body.settings.iter(), inner)?)
+                        ir::SettingValue::Tree(self.settings(body.settings.iter(), Keys::Untyped)?)
                     }
                     SettingValue::Block(_) => ir::SettingValue::Tree(ir::Settings::default()),
                     SettingValue::Jitter { span, .. } => {
@@ -2108,7 +1954,6 @@ mod tests {
             ("service".to_owned(), service_reserved()),
             ("claims".to_owned(), claim_common()),
             ("daemon".to_owned(), daemon()),
-            ("top".to_owned(), top()),
         ];
         for kind in AGENT_KINDS {
             out.push((kind.to_owned(), agent(kind).unwrap()));

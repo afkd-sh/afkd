@@ -93,13 +93,11 @@ pub enum Lint {
     SkippedService,
     /// A claude agent's `model` the claude worker does not know.
     UnknownModel,
-    /// A `keys` binding in `top.afkd` that takes a key from another action.
-    KeySteal,
 }
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 16] = [
         Self::LineLength,
         Self::UnusedValue,
         Self::NeverRuns,
@@ -116,7 +114,6 @@ impl Lint {
         Self::UnreadFile,
         Self::SkippedService,
         Self::UnknownModel,
-        Self::KeySteal,
     ];
 
     /// The rule's kebab-case name, which leads every finding it makes.
@@ -139,7 +136,6 @@ impl Lint {
             Self::UnreadFile => "unread-file",
             Self::SkippedService => "skipped-service",
             Self::UnknownModel => "unknown-model",
-            Self::KeySteal => "key-steal",
         }
     }
 }

@@ -432,8 +432,10 @@ pub(crate) fn render_text(hints: &[Hint]) -> String {
 mod tests {
     use std::time::Instant;
 
+    use afkd_lang::Scope;
+
     use super::*;
-    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
+    use crate::keys::testkit::{assert_no_literal_key_survives, stock, total_rebind};
     use crate::keys::Keys;
     use crate::model::{Badge, CardModel, DashboardModel, Pane, UiIntent, ViewMode};
 
@@ -791,21 +793,37 @@ mod tests {
 
     #[test]
     fn a_rebind_moves_the_cell_on_every_surface_that_names_it() {
-        // A `keys { }` block moves every cell that names the action — on each surface that
+        // A rebind moves every cell that names the action — on each surface that
         // names it, composed cells and prose included — and leaves no stale default behind: a
         // multi-spelling cell teaches every bound alternative, a pair whose halves differ in
         // modifier keeps both spellings, and the scroll cell's ` or ` tail names the
         // alternatives only while both halves have one.
-        // (`keys { }` source, surface → the stock cell, the rebound one).
-        let stop = "overview { service_stop [ \"d\" ] }";
-        let filter = "overview { filter [ \"w\" ]; filter_clear [ \"z\" ] }";
-        let view = "overview { view [ \"F\" ] }";
-        let lanes = "queues { narrow [ \",\" ]; widen [ \".\" ] }";
-        let back = "info { back [ \"b\", \"backspace\" ] }";
-        let tree = "output { back [ \"w\", \"esc\" ]; tree { toggle [ \"v\" ] } }";
-        let log =
-            "output { log { half_up [ \"v\" ]; up [ \"e\", \"up\" ]; down [ \"n\", \"down\" ] } }";
-        let alias_free = "output { log { up [ \"e\" ]; down [ \"n\" ] } }";
+        // (rebound rows, surface → the stock cell, the rebound one).
+        type Rows = &'static [(Scope, &'static str, &'static [&'static str])];
+        let stop: Rows = &[(Scope::Overview, "service_stop", &["d"])];
+        let filter: Rows = &[
+            (Scope::Overview, "filter", &["w"]),
+            (Scope::Overview, "filter_clear", &["z"]),
+        ];
+        let view: Rows = &[(Scope::Overview, "view", &["F"])];
+        let lanes: Rows = &[
+            (Scope::Queues, "narrow", &[","]),
+            (Scope::Queues, "widen", &["."]),
+        ];
+        let back: Rows = &[(Scope::Info, "back", &["b", "backspace"])];
+        let tree: Rows = &[
+            (Scope::Output, "back", &["w", "esc"]),
+            (Scope::OutputTree, "toggle", &["v"]),
+        ];
+        let log: Rows = &[
+            (Scope::OutputLog, "half_up", &["v"]),
+            (Scope::OutputLog, "up", &["e", "up"]),
+            (Scope::OutputLog, "down", &["n", "down"]),
+        ];
+        let alias_free: Rows = &[
+            (Scope::OutputLog, "up", &["e"]),
+            (Scope::OutputLog, "down", &["n"]),
+        ];
         let (run_tree, log_nav) = ("run Tree, following=false", "log nav, following=true");
         let cases = [
             (stop, "service Idle", "x stop", "d stop"),
@@ -819,7 +837,7 @@ mod tests {
             (view, "help, grouped", "v Flat view", "F Flat view"),
             (view, "help, flat", "v Grouped view", "F Grouped view"),
             (
-                "overview { filter_busy [ \"Y\" ] }",
+                &[(Scope::Overview, "filter_busy", &["Y"])],
                 "no selection",
                 "b busy ○",
                 "Y busy ○",
@@ -853,7 +871,7 @@ mod tests {
             render_text(&hints)
         };
         for (source, surface, before, after) in cases {
-            let keymap = keymap_of(&format!("keys {{ {source} }}"));
+            let keymap = afkd_lang::Keymap::rebound(source);
             let (stock_text, moved) = (
                 rendered(stock(), surface),
                 rendered(Keys::from(&keymap), surface),
@@ -864,11 +882,11 @@ mod tests {
             );
             assert!(
                 moved.contains(after),
-                "{source} on {surface}: {after:?} in {moved}"
+                "{source:?} on {surface}: {after:?} in {moved}"
             );
             assert!(
                 !moved.contains(before),
-                "{source} on {surface}: a stale {before:?} in {moved}"
+                "{source:?} on {surface}: a stale {before:?} in {moved}"
             );
         }
     }

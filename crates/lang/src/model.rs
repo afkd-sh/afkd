@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use afkd_lang_derive::StripSpans;
 
-use crate::keymap::Keymap;
 use crate::settings::SettingsTree;
 
 /// A fully loaded and validated configuration, its definitions in source order.
@@ -40,14 +39,6 @@ pub struct Config {
     /// The host-side `bind { … }` block, where the afkd server listens. Opaque here: the
     /// address parsing and binding are the wiring layer's.
     pub bind: Option<BindSetting>,
-    /// The client-side `top { … }` block, the server `afkd top` connects to; opaque as
-    /// [`bind`](Config::bind) is.
-    pub top: Option<TopSetting>,
-    /// The TUI keymap: the default with every `keys { … }` block merged onto it, so no
-    /// consumer needs the defaulting rule.
-    // Kept, not a span: a rebound key is semantic identity a reload must notice.
-    #[strip_spans(keep)]
-    pub keymap: Keymap,
 }
 
 /// A top-level `bind { … }` block: the server's listen settings, opaque, and the block's
@@ -62,17 +53,6 @@ pub struct BindSetting {
     #[strip_spans(keep)]
     pub password_none: bool,
     /// Source line of the `bind` keyword, for the duplicate diagnostic.
-    #[strip_spans(span)]
-    pub line: usize,
-}
-
-/// A top-level `top { … }` block: the client's endpoint settings, opaque, and the
-/// block's source line.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
-pub struct TopSetting {
-    /// The block body, opaque to the core and read by the wiring layer.
-    pub settings: SettingsTree,
-    /// Source line of the `top` keyword, for the duplicate diagnostic.
     #[strip_spans(span)]
     pub line: usize,
 }

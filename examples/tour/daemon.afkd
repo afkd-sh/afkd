@@ -3,8 +3,8 @@
 //
 // This is the entry file, so its directory is package `main`. The agents live in their
 // own package, the `agents/` directory beside this file, loaded with one `import`; its
-// definitions are then `agents.<name>`. The client's settings (`afkd top`'s endpoint
-// and keymap) live in `top.afkd`, which the daemon never reads.
+// definitions are then `agents.<name>`. `afkd top` takes no settings: its keys are built
+// in, and `afkd @host top` names a daemon on another machine.
 
 import "afkd"
 import "service:daily"

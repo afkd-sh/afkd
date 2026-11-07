@@ -32,8 +32,8 @@ mod common;
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.
 const BUDGET: Duration = Duration::from_secs(10);
 
-/// The endpoint password every gated fixture shares. A real one, so the client's stored
-/// `top.afkd` password is on the path — the credential half of the query is not skipped.
+/// The endpoint password every gated fixture shares. A real one, so the client's prompt is on
+/// the path — the credential half of the query is not skipped.
 const PASSWORD: &str = "s3cret";
 
 /// Where the `lunchbox` package's file lives, relative to the config directory. The package is
@@ -160,6 +160,22 @@ fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
+/// [`afkd`] from a client home, answering a gated daemon's password prompt with [`PASSWORD`]
+/// on stdin. The prompt is the one line a remote verb adds to its stderr, so it is checked
+/// and stripped here, leaving the stderr a local run of the same verb prints.
+fn afkd_piped(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = run_with_stdin(dir, args, format!("{PASSWORD}\n").as_bytes());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr
+        .strip_prefix("Password: \n")
+        .unwrap_or_else(|| panic!("the remote verb prompts once, first; stderr=\n{stderr}"));
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr.to_owned(),
+    )
+}
+
 /// Reaps the daemon on a first interrupt, asserts it drained cleanly, and returns its stderr,
 /// the headless log.
 fn drain(daemon: Daemon) -> String {
@@ -178,19 +194,21 @@ fn drain(daemon: Daemon) -> String {
 
 /// The whole feature in one comparison, run twice against **one** daemon: `afkd validate` in the
 /// daemon's own home and `afkd @127.0.0.1:<port> validate` from a **second** home print
-/// byte-identical stdout *and* stderr, and exit on the same code — once over the config as
+/// byte-identical stdout *and* stderr, behind the remote run's one password prompt, and exit
+/// on the same code — once over the config as
 /// seeded (both clean, 0) and once after the imported fragment is broken on disk (both invalid,
 /// 1).
 ///
-/// The client home carries only a `top.afkd` password: it holds no copy of the daemon's config
-/// and never reads one, so nothing it prints can have come off a local file. Comparing two
+/// The client home holds no copy of the daemon's config, and the client reads none: it answers
+/// the daemon's challenge with the password piped on its stdin, so nothing it prints can have
+/// come off a local file. Comparing two
 /// **real process outputs** rather than either against a literal is what makes the assertion
 /// about parity rather than about the wording.
 #[test]
 fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
     let port = free_loopback_port();
     let (dir, daemon) = daemon_with(&daemon_config(port));
-    let client = client_home(Some(PASSWORD));
+    let client = client_home();
     let target = format!("@127.0.0.1:{port}");
 
     for (arm, clean) in [("as-seeded", true), ("import-broken", false)] {
@@ -204,8 +222,9 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
         // The local run: the daemon's own home, the daemon's own config — the same file, so
         // every row is answering the same question.
         let (local_code, local_out, local_err) = afkd(dir.path(), &["validate"]);
-        // …and the remote one, from a home that knows only the endpoint's password.
-        let (remote_code, remote_out, remote_err) = afkd(client.path(), &[&target, "validate"]);
+        // …and the remote one, from a home that holds nothing of the daemon's.
+        let (remote_code, remote_out, remote_err) =
+            afkd_piped(client.path(), &[&target, "validate"]);
 
         assert_eq!(
             remote_err, local_err,
@@ -283,11 +302,11 @@ fn a_remote_validate_checks_a_config_nested_to_the_bound() {
         ")".repeat(depth)
     );
     let (dir, daemon) = daemon_with(&deep);
-    let client = client_home(Some(PASSWORD));
+    let client = client_home();
     let target = format!("@127.0.0.1:{port}");
 
     let (local_code, local_out, local_err) = afkd(dir.path(), &["validate"]);
-    let (remote_code, remote_out, remote_err) = afkd(client.path(), &[&target, "validate"]);
+    let (remote_code, remote_out, remote_err) = afkd_piped(client.path(), &[&target, "validate"]);
     assert_eq!(
         (remote_code, &remote_out, &remote_err),
         (local_code, &local_out, &local_err),
@@ -319,9 +338,9 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
     let (dir, daemon) = daemon_with(&daemon_config(port));
     write_sibling(dir.path(), FRAGMENT, BROKEN_FRAGMENT);
 
-    // The client's home: a clean config of its own ([`NEUTRAL`]), plus the endpoint's
-    // password. It binds nothing — only the daemon does.
-    let client = client_home(Some(PASSWORD));
+    // The client's home: a clean config of its own ([`NEUTRAL`]). It binds nothing — only the
+    // daemon does.
+    let client = client_home();
 
     let (local_code, local_out, local_err) = afkd(client.path(), &["validate"]);
     assert_eq!(
@@ -331,7 +350,7 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
     );
 
     let (remote_code, remote_out, remote_err) =
-        afkd(client.path(), &[&format!("@127.0.0.1:{port}"), "validate"]);
+        afkd_piped(client.path(), &[&format!("@127.0.0.1:{port}"), "validate"]);
     assert_eq!(
         remote_code,
         Some(1),
@@ -375,14 +394,14 @@ fn a_short_webhook_secret_reads_valid_with_no_warning_served_and_local() {
     );
     let dir = dir_with_config(&config);
     let daemon = spawn_and_wait(dir.path());
-    let client = client_home(Some(PASSWORD));
+    let client = client_home();
     let target = format!("@127.0.0.1:{port}");
     let message = "webhook secret is shorter than 32 characters";
 
     for args in [&["validate"][..], &["validate", "--log-format=json"]] {
         let mut remote = vec![target.as_str()];
         remote.extend(args);
-        let served = afkd(client.path(), &remote);
+        let served = afkd_piped(client.path(), &remote);
         let local = afkd(dir.path(), args);
         assert_eq!(served, local, "{args:?}: the served card is the local one");
         let (code, stdout, stderr) = served;

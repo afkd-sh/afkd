@@ -2570,9 +2570,8 @@ Full rules: [`afkd`: reload, quit and queue capacity](../lang-v2.md#144-afkd-rel
 ### Another daemon
 
 Every daemon call takes it last, as `daemon`, and sends what the CLI sends over TCP. The password is
-the one the call writes, or the `password` of `top.afkd` on the machine the call runs on. A daemon
-that is down or refuses the password is the call's error, naming the endpoint, and a call never
-prompts.
+the one the call writes, and a call that writes none dials with none. A daemon that is down or
+refuses the password is the call's error, naming the endpoint, and a call never prompts.
 
 ```afkd
 import "afkd"
@@ -2581,7 +2580,7 @@ import "std:env"
 
 release :: service(manual) {
   on_run proc(run: afkd.Run) {
-    orion := afkd.connect("orion")
+    orion := afkd.connect("orion", ~password=env.get("ORION_PASSWORD"))
     lab := afkd.connect("lab.internal:9000", ~password=env.get("LAB_PASSWORD"))
     for host in [ orion, lab ] {
       err := afkd.stop("lunchbox.develop", ~daemon=host, ~timeout=30m)

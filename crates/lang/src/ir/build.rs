@@ -823,12 +823,6 @@ impl<'a> Builder<'a> {
                     body,
                 })
             }
-            (ValueType::Tree(leaf), ast::SettingValue::Body(body)) => {
-                SettingValue::Tree(self.tree(cx, body, leaf))
-            }
-            (ValueType::Tree(_), ast::SettingValue::Block(block)) if block.stmts.is_empty() => {
-                SettingValue::Tree(Settings::default())
-            }
             (ValueType::Map(..), ast::SettingValue::Block(block)) if block.stmts.is_empty() => {
                 SettingValue::Value(Value::Map(Entries::new()))
             }
@@ -841,30 +835,6 @@ impl<'a> Builder<'a> {
                 SettingValue::Value(poisoned())
             }
         }
-    }
-
-    /// A `top.afkd` `keys` body: nested bodies whose leaves take `leaf`.
-    fn tree(&mut self, cx: &mut Cx<'_>, body: &ast::Body, leaf: &ValueType) -> Settings {
-        let mut entries = Vec::new();
-        for setting in &body.settings {
-            let value = match &setting.value {
-                ast::SettingValue::Body(inner) => SettingValue::Tree(self.tree(cx, inner, leaf)),
-                ast::SettingValue::Block(block) if block.stmts.is_empty() => {
-                    SettingValue::Tree(Settings::default())
-                }
-                ast::SettingValue::Expr(expr) => self.typed(cx, leaf, expr),
-                value => {
-                    self.not_known(cx.file, value.span());
-                    SettingValue::Value(poisoned())
-                }
-            };
-            entries.push(Setting {
-                key: setting.key.name.clone(),
-                value,
-                line: self.line(cx.file, setting.key.span),
-            });
-        }
-        Settings { entries }
     }
 
     /// `expr`, a setting's value or an item of one, as a key of type `ty` takes it: a

@@ -299,14 +299,12 @@ fn an_unimported_directory_is_never_read() {
         ("runs/afkd.develop/260928-145612/copy.afkd", BROKEN),
         ("plugins/@local/notes/agents.afkd", BROKEN),
         ("旧 copy é/x.afkd", BROKEN),
-        // Nor is a hidden or non-`.afkd` file in the root, or the client's `top.afkd`.
+        // Nor is a hidden or non-`.afkd` file in the root.
         (".scratch.afkd", BROKEN),
         (".git/config.afkd", BROKEN),
         ("notes.txt", BROKEN),
         ("stale.conf", BROKEN),
-        ("top.afkd", "endpoint \"orion:8788\"\ncolor    truecolor\n"),
-        // A `top.afkd` in a package directory is one more file of it.
-        ("shared/top.afkd", "discuss :: queue\n"),
+        ("shared/review.afkd", "discuss :: queue\n"),
     ]);
     #[cfg(unix)]
     {
@@ -327,7 +325,7 @@ fn an_unimported_directory_is_never_read() {
     assert_eq!(files(&program, &program.packages["main"]), ["daemon.afkd"]);
     assert_eq!(
         files(&program, &program.packages["shared"]),
-        ["shared/queues.afkd", "shared/top.afkd"]
+        ["shared/queues.afkd", "shared/review.afkd"]
     );
     // Only the files of loaded packages were read.
     let read: Vec<&str> = program
@@ -337,7 +335,7 @@ fn an_unimported_directory_is_never_read() {
         .collect();
     assert_eq!(
         read,
-        ["daemon.afkd", "shared/queues.afkd", "shared/top.afkd"]
+        ["daemon.afkd", "shared/queues.afkd", "shared/review.afkd"]
     );
 }
 
@@ -550,7 +548,7 @@ fn leftover_conf_settings_files_are_not_read() {
             "top.conf",
             "// 監視 dashboard, left from before v2 took .afkd\nendpoint \"orion:8788\"\ncolor    truecolor\n",
         ),
-        // Only the root's is the client file; this one is in a directory nothing imports.
+        // A directory nothing imports.
         ("sub/top.conf", BROKEN),
         (
             "plugins/@examples/web_ui.afkd",
@@ -635,7 +633,6 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
         ),
         ("helpers.afkd", "LIMIT :: 3\n"),
         (".draft.afkd", BROKEN),
-        ("top.afkd", BROKEN),
         ("top.conf", "color truecolor\n"),
         (
             "tools/tools.afkd",

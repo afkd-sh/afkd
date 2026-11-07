@@ -366,7 +366,7 @@ pub(crate) mod testkit {
 
     use super::{act, Keys};
     use crate::legend::Hint;
-    use afkd_lang::Keymap;
+    use afkd_lang::{Keymap, Scope};
 
     /// The characters [`total_rebind`] draws its unique bindings from: `a-z` minus `o`/`r`,
     /// plus `A-Z`, plus the ten digits (60 for 51 actions — headroom on purpose, so the next
@@ -376,22 +376,9 @@ pub(crate) mod testkit {
     /// both counts: neither the ` or ` sweep nor the composition characters spell one, and no
     /// digit can reach a [`Hint::Key`] cell except through a bound chord — the whole glyph
     /// vocabulary ([`super::named_glyph`], `Ctrl+<letter>`, a printable char) is digit-free.
-    /// A digit is a chord exactly as a letter is (`service_start [ "0" ]` loads), which is
-    /// what the `{action} [ "{key}" ]` line [`total_rebind_source`] emits requires.
+    /// A digit is a chord exactly as a letter is, which [`total_rebind`]'s one-char rows
+    /// require.
     pub(crate) const POOL: &str = "abcdefghijklmnpqstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-
-    /// Builds a lowered keymap from a client file holding `src` — the seam the rebind tests
-    /// drive display (and, in `shell`, dispatch) through. `src` is written as a `top.afkd`
-    /// and read through [`afkd_lang::load_top`], exactly as `afkd top` reads one (lang-v2
-    /// §17.2). A file with no `keys { }` block yields [`Keymap::default`].
-    pub(crate) fn keymap_of(src: &str) -> Keymap {
-        let dir = tempfile::TempDir::new().expect("tempdir for a top.afkd");
-        let path = dir.path().join("top.afkd");
-        std::fs::write(&path, src).expect("write top.afkd");
-        afkd_lang::load_top(&path, &|_| None)
-            .unwrap_or_else(|findings| panic!("`{src}` should load: {findings:?}"))
-            .keymap
-    }
 
     /// The stock keymap as a `'static` [`Keys`] — what a surface test renders against when
     /// it asserts the stock glyphs.
@@ -403,55 +390,27 @@ pub(crate) mod testkit {
     /// A keymap in which **every** action the render surfaces name is rebound to a unique
     /// single char from [`POOL`], so no default glyph survives anywhere. The parity guard
     /// below then reads any leftover default key character as a hardcoded literal.
-    pub(crate) fn total_rebind() -> Keymap {
-        keymap_of(&total_rebind_source())
-    }
-
-    /// The `keys { … }` source [`total_rebind`] loads: every [`act::ALL`] row bound to its
-    /// own pool char, grouped into the client file's scope blocks.
     ///
-    /// The skeleton below is **fixed**, so a new [`Scope`] needs a block *and* a `body(…)`
-    /// argument here: without them its actions land in `per_scope` and are silently dropped,
-    /// and the parity guards then fail on a surviving *default* glyph rather than on the
-    /// omission. Growing [`act::ALL`] past [`POOL`]'s length is the other silent trap — it
-    /// `panic!`s at the `pool.next()` below rather than failing an assertion.
-    fn total_rebind_source() -> String {
+    /// Growing [`act::ALL`] past [`POOL`]'s length `panic!`s at the `pool.next()` below
+    /// rather than failing an assertion.
+    pub(crate) fn total_rebind() -> Keymap {
         let mut pool = POOL.chars();
-        let mut per_scope: Vec<(afkd_lang::Scope, Vec<String>)> = Vec::new();
-        for &(scope, action) in act::ALL {
-            let key = pool
-                .next()
-                .unwrap_or_else(|| panic!("the {} action pool is exhausted", act::ALL.len()));
-            match per_scope.iter_mut().find(|(s, _)| *s == scope) {
-                Some((_, lines)) => lines.push(format!("{action} [ \"{key}\" ]")),
-                None => per_scope.push((scope, vec![format!("{action} [ \"{key}\" ]")])),
-            }
-        }
-        let body = |scope| -> String {
-            per_scope
-                .iter()
-                .find(|(s, _)| *s == scope)
-                .map(|(_, lines)| lines.join("\n"))
-                .unwrap_or_default()
-        };
-        format!(
-            "keys {{\n\
-             global {{\n{}\n}}\n\
-             overview {{\n{}\n}}\n\
-             queues {{\n{}\n}}\n\
-             output {{\n{}\ntree {{\n{}\n}}\nlog {{\n{}\n}}\n}}\n\
-             info {{\n{}\n}}\n\
-             confirm {{\n{}\n}}\n\
-             }}\n",
-            body(afkd_lang::Scope::Global),
-            body(afkd_lang::Scope::Overview),
-            body(afkd_lang::Scope::Queues),
-            body(afkd_lang::Scope::Output),
-            body(afkd_lang::Scope::OutputTree),
-            body(afkd_lang::Scope::OutputLog),
-            body(afkd_lang::Scope::Info),
-            body(afkd_lang::Scope::Confirm),
-        )
+        let keys: Vec<String> = act::ALL
+            .iter()
+            .map(|_| {
+                let key = pool
+                    .next()
+                    .unwrap_or_else(|| panic!("the {} action pool is exhausted", act::ALL.len()));
+                key.to_string()
+            })
+            .collect();
+        let chords: Vec<[&str; 1]> = keys.iter().map(|key| [key.as_str()]).collect();
+        let rows: Vec<(Scope, &str, &[&str])> = act::ALL
+            .iter()
+            .zip(&chords)
+            .map(|(&(scope, action), chord)| (scope, action, &chord[..]))
+            .collect();
+        Keymap::rebound(&rows)
     }
 
     /// The footer/help ↔ keymap parity guard: rendered against [`total_rebind`], no glyph
@@ -496,7 +455,7 @@ pub(crate) mod testkit {
 
 #[cfg(test)]
 mod tests {
-    use super::testkit::{keymap_of, stock, total_rebind, POOL};
+    use super::testkit::{stock, total_rebind, POOL};
     use super::*;
 
     /// Every glyph in the chord vocabulary: named keys Title-cased, arrows as arrows,
@@ -580,7 +539,7 @@ mod tests {
         );
         // The `Ctrl+` elision is *shared-prefix* only: a pair whose halves differ in modifier
         // keeps both spellings, so a rebind can never read as the wrong chord.
-        let rebound = keymap_of("keys { output { log { half_up [ \"u\" ] } } }");
+        let rebound = Keymap::rebound(&[(Scope::OutputLog, "half_up", &["u"])]);
         assert_eq!(
             Keys::from(&rebound)
                 .pair(act::LOG_HALF_UP, act::LOG_HALF_DOWN)
@@ -590,11 +549,11 @@ mod tests {
     }
 
     /// An unbound action renders no hint at all (decision #4) — never a blank key cell, so
-    /// a footer cannot advertise an unpressable key. `keys { global { quit } }` lowers to
-    /// an empty chord list, which is reachable from a real config.
+    /// a footer cannot advertise an unpressable key. The stock keymap binds every action, so
+    /// a test keymap unbinds `quit` to reach the rule.
     #[test]
     fn an_unbound_action_renders_no_hint() {
-        let keymap = keymap_of("keys { global { quit [ ] } }");
+        let keymap = Keymap::rebound(&[(Scope::Global, "quit", &[])]);
         let keys = Keys::from(&keymap);
         assert_eq!(keys.primary(act::QUIT), None);
         assert_eq!(keys.all(act::QUIT), None);

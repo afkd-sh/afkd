@@ -55,7 +55,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
 14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [trigger packages](#1420-trigger-packages), [agent packages](#1421-agent-packages)
-15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
+15. [Daemon configuration](#15-daemon-configuration): [the `daemon` block](#151-the-daemon-block)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
 18. [Scripts](#18-scripts): [what a script is](#181-what-a-script-is), [`main`](#182-main), [the run](#183-the-run), [daemon calls](#184-daemon-calls)
@@ -71,7 +71,7 @@ A config is a tree of `.afkd` files rooted at one entry file, `daemon.afkd`. How
 - Brackets, blocks, bodies, operator chains and `#{…}` interpolations nest at most 256 deep. A constant's value nests at most 256 deep too, and its other limits are §5.2's.
 - No file names its package: the directory it sits in does. A `package` line is an error wherever it stands, and the rest of the file is read as if the line were gone.
 - A `#!` line is allowed as the very first line of a file, and is ignored, so `#!/usr/bin/env afkd` works.
-- A plugin's config file and the client file `top.afkd` are written in the same language, but hold settings only: no imports and no declarations (§13.9, §15.2).
+- A plugin's config file is written in the same language, but holds settings only: no imports and no declarations (§13.9).
 
 ```afkd
 #!/usr/bin/env afkd
@@ -1500,7 +1500,7 @@ daemon.afkd:9:5: warning: unused-value: the Result[str, claude.Error] that revie
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
-✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 17 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 16 rules over 1 file
 ```
 
 **Errors**
@@ -4173,7 +4173,6 @@ A config is a tree of packages rooted at one entry file. Every name in it resolv
 ```text
 ~/.config/afkd/
   daemon.afkd                package main: the entry file and its directory
-  top.afkd                   the client file, not a file of main (§15.2)
   shared/lanes.afkd          package shared
   clients/acme/deploy.afkd   package acme
   plugins/@acme/kanban/      an installed plugin, never a package directory (chapter 13)
@@ -4194,7 +4193,7 @@ The directory-name errors are §1.5's and §1.6's.
 - `afkd`, `afkd validate` and `afkd doctor` load the entry file the command line names. Without one they load `daemon.afkd` in afkd's config directory: `$AFKD_HOME`, else `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`.
 - An entry file run by hand that declares a `main` proc is a script: it is loaded alone and run once (chapter 18). Loaded by the daemon, one that also declares a service is a daemon config, and its `main` a proc nobody calls.
 - The entry file's name ends in `.afkd`. One that does not, a v1 `afkd.conf` among them, is refused before it is read, and afkd never reads an `afkd.conf` in place of `daemon.afkd`.
-- The entry file's directory is the **config root**. It is package `main`, whatever the directory is called, and every other `.afkd` file directly in it is a file of main too, except `top.afkd`, the client file (§15.2).
+- The entry file's directory is the **config root**. It is package `main`, whatever the directory is called, and every other `.afkd` file directly in it is a file of main too.
 - `main` cannot be imported, and no other directory is package main.
 - Only package main holds the `daemon { … }` block (§15.1). Anything else it declares, any package may declare.
 - A first run that finds no config at the default path seeds a commented `daemon.afkd` there. It never overwrites one, and seeds nothing while an `afkd.conf` sits in the config directory, so that home fails to load naming `daemon.afkd`.
@@ -4265,7 +4264,7 @@ The services are `nightly` and `acme.deploy`, whatever name `daemon.afkd` import
 
 - **Only what is imported.** afkd reads the config root's own files and the directories that imports reach, and nothing else. It never walks the tree, so a directory nothing imports, broken files and all, never affects a load.
 - **Package files.** In a directory it reads, only the files ending in `.afkd` are package files, and anything whose name starts with `.` is skipped. Symlinks are followed, to a file or to a directory. A file is at most 4 MiB, and one past that is refused before more of it is read (§1.1).
-- **Not packages.** `plugins/` holds installed plugins and is never a package directory (chapter 13). In the config root, `top.afkd` is the client's (§15.2).
+- **Not packages.** `plugins/` holds installed plugins and is never a package directory (chapter 13).
 - **One name, one package.** Identities are `pkg.name` (§12.7), so no two loaded packages share a name: importing `a/tools` and `b/tools` is an error at the later import, naming both directories. A conf pack's package joins the same rule (§13.10).
 - **Depth first.** Imports are followed depth first, each package's files in name order and each file's imports in source order. The package loaded first keeps its name, so the same import takes the blame on every load.
 - **Nothing is fatal.** A file or directory that cannot be read is an error at its start, and the load goes on, so one `afkd validate` reports every problem in the tree.
@@ -4364,7 +4363,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "std:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "agent:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, a proc named `fs` beside `import "std:fs" as std_fs`, or a parameter named `afkd` in a file that does not import `afkd`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
 - **Built in.** The keywords and the prelude (§14.2) need no import. A value of an `afkd` type that arrives without the import, such as a slot's `run` or `sh`'s result, is usable: only writing the type's name, `afkd.Run`, needs `import "afkd"`.
-- **Settings files.** `top.afkd` and a plugin's config file take no imports, and read `env.get(…)` without one (§13.9, §15.2).
+- **Settings files.** A plugin's config file takes no imports, and reads `env.get(…)` without one (§13.9).
 - **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "std:fs"`, and `claude.agent(…)` without `import "agent:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "std:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
 - **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: the bare `Process_Result` is `afkd.Process_Result`.
 - **`core` is `afkd`.** `import "core"` and `import "core:daemon"`, with or without `as`, are each an error at the whole import whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other old spellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is a retired spelling whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type.
@@ -4688,7 +4687,7 @@ log_lines 500
 
 **Errors**
 
-- `a settings file has no imports`. Hint: `` `top.afkd` and plugin config files hold settings only ``.
+- `a settings file has no imports`. Hint: `a plugin's config file holds settings only`.
 - `a settings file declares nothing`. Hint: `` write `key value` ``.
 - `a settings file holds no code`. Hint: `` code lives in the config tree's services; this file takes `key value` settings ``.
 - `a settings file value is a literal or env.get(…)`. Hint: `write the value itself, or env.get("NAME") ?? … to read it from the environment`.
@@ -5096,7 +5095,7 @@ changelog :: service(manual) {
 - **It reads the daemon's own environment only.** It never sees a service's `env` setting or an `env.vars` overlay: those are for child processes, which read them as `$NAME` (§17.4).
 - A value that is not Unicode text fails the run when code reads it. At load it reads as unset.
 - **`with env.vars(vars)`** overlays `vars` for the commands and agents of its block, an inner overlay winning over an outer one. Leaving the block removes it.
-- `top.afkd` and a plugin's config file read `env.get(…)` without an import (§12.5).
+- A plugin's config file reads `env.get(…)` without an import (§12.5).
 
 ```afkd
 import "afkd"
@@ -5144,11 +5143,7 @@ sync :: service(interval) {
 - **`wait`** is the automatic choice when it is `nil`, written or left out: wait on another service, and never on the running service, named as `self`, by its identity or by its family's base name. `~wait=true` and `~wait=false` say so outright, and `~wait=true` on the running service is an error.
 - **`timeout`** bounds a wait and nothing else, 10 minutes unless written. The action is sent first, and only the waiting is bounded: when the bound runs out, the call returns an `afkd.Daemon_Error` whose `message` is `timed out after 10m`, in the timeout's own spelling, and the action still goes ahead. A call that does not wait takes no `timeout`. There is no unbounded wait: a long drain writes its bound, `afkd.stop("develop", ~timeout=2h)`.
 - **Actions on the running service are deferred.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)`, and the same through the service's identity, return `nil` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `afkd.start(self)` is an error: the service is running.
-- **Each returns** `nil` when it completed or was deferred, and an `afkd.Daemon_Error` whose
-  `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start
-  work: `the daemon is shutting down`. A call that reaches a daemon over its endpoint also returns
-  one when the daemon is unreachable, refuses the password or asks for one the call has none for,
-  has no service by the name, or does not answer.
+- **Each returns** `nil` when it completed or was deferred, and an `afkd.Daemon_Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`. A call that reaches a daemon over its endpoint also returns one when the daemon is unreachable, refuses the password or asks for one the call has none for, has no service by the name, or does not answer. Its `message` starts with the call and names the endpoint: `afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, ~password=…)`.
 - A wait returns early when the calling service is stopped or the daemon drains (§17.6).
 
 <!-- validate: steps -->
@@ -5161,7 +5156,7 @@ for i in 0..<2 {
   ran := afkd.run("develop.#{i}")
   if ran != nil { fail("develop.#{i}: #{ran.message}") }
 }
-orion := afkd.connect("orion")
+orion := afkd.connect("orion", ~password=env.get("ORION_PASSWORD"))
 drained := afkd.stop("lunchbox.develop", ~daemon=orion, ~timeout=2h)
 if drained != nil { fail("stop on orion: #{drained.message}") }
 ```
@@ -5198,7 +5193,7 @@ if drained != nil { fail("stop on orion: #{drained.message}") }
 - **`afkd.set_capacity`** with a capacity known at load outside 0 to 32 is a load error. One computed at run time is the call's error, `capacity must be 0 to 32, not 40`. A capacity set this way lasts until a restart or a reload.
 - In a script, every call with no `daemon` asks the local daemon (§18.4).
 - **`afkd.connect`** names a daemon as the CLI's `@host[:port]` target does: a host name or an IP address, the port 8788 unless written, and an IPv6 address in brackets when it carries a port, as in `[2001:db8::1]:9000`. It dials nothing and never fails: each call made with it dials, so a host that is down, a refused password or an endpoint that is not a `host[:port]` is that call's error. An endpoint written as a literal that is not one is a load error.
-- **`password`** is the one the daemon's `daemon { password }` gates its endpoint with. `nil` is the `password` that `top.afkd` holds in the config directory of the machine the call runs on (§15.2), read when the call runs, as `afkd @host stop` reads it, in a script and in a service's code alike. With no password there, a gated daemon's call returns an error that names `top.afkd`'s `password`, and never prompts.
+- **`password`** is the one the daemon's `daemon { password }` gates its endpoint with. It is the only password the call dials with: `nil`, written or left out, dials with none, in a script and in a service's code alike. A gated daemon's call with no password returns an error that says to write one, and never prompts.
 
 The example narrows a lane for one step and then puts back the capacity it found, which may be one the dashboard set, where `afkd.reset_capacity` would restore the declared one.
 
@@ -6201,9 +6196,9 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package claude has no value "<name>"`, with a hint naming what it declares, or `did you mean "claude.session"?`.
 - Fails the run: `claude.session: the key is empty`.
 
-## 15. Daemon and client configuration
+## 15. Daemon configuration
 
-Settings are split by who reads them: the daemon's own in the `daemon` block of package main, and the dashboard client's in `top.afkd`.
+The daemon's settings are in the `daemon` block of package main.
 
 ### 15.1 The `daemon` block
 
@@ -6248,56 +6243,6 @@ daemon {
 - `unknown setting "<key>" for daemon`. Hint: `did you mean "listen"?`, or `its settings are runs_dir, listen or password`.
 - Warning: `password nil binds the TCP endpoint unauthenticated`, with the note `anyone who reaches the listen address controls afkd`. Hint: `restrict listen to a trusted address, or set a password`.
 
-### 15.2 The client file `top.afkd`
-
-`top.afkd` sits in the config directory of the machine `afkd top` runs on. It holds settings only, and it is not a file of package main (§12.2).
-
-| Key | Type | Default | Notes |
-| --- | --- | --- | --- |
-| `endpoint` | `str`, `host[:port]` | the local socket | the daemon `afkd top` attaches to; a host name is resolved, and the port defaults to `8788` |
-| `password` | a non-empty `str` | asked for | what `afkd top`, the CLI's `@host` verbs and a daemon call with no `password` log in with |
-| `color` | `ansi`, `truecolor` or `auto` | `ansi` | the dashboard's colour depth |
-| `keys` | the keymap patch | the stock keymap | the dashboard's keys, as [Keybindings](../configuration.md#keybindings-the-keys-block) gives them |
-
-- **The client reads it.** Neither a daemon's load nor `afkd validate` reads `top.afkd`, so a fault in it never stops a daemon or fails a validate. `afkd top` checks it as it reads it, and prints each fault on stderr before the dashboard starts, as one line: `afkd top: /home/you/.config/afkd/top.afkd:1:7: error: color has no value "blue"`.
-- **A daemon call reads its `password`.** A call made with a `daemon` whose `password` is `nil` (§14.7), from a script or from a service's code on a running daemon, reads `password` from the `top.afkd` of the machine it runs on when the call runs, and nothing else. A file with a fault holds no password for it.
-- **A fault drops the file.** A fault anywhere but in `color` drops the whole file, and `afkd top` runs on its defaults. A bad `color` alone is set aside, and the rest of the file is read.
-- **Settings only.** As a plugin's config file (§13.9), it takes no imports, no declarations and no code, and a value is a literal or `env.get(…)`, read without an import.
-- **`endpoint`** points `afkd top` at a remote daemon. `afkd @host top` on the command line wins over it.
-- **`password`** is a non-empty string. Left out, `afkd top` asks for it when the daemon wants one; `nil`, `none` and an empty password are errors.
-- **`keys`** is a patch on the stock keymap, written once: each scope a body of its own, each action a list of chords, and `[ ]` unbinding one. Its scopes, actions and chord spellings are the keymap's, which `afkd top` checks.
-- **A moved key is a lint finding.** A binding that takes a chord another action holds moves it, and the last binding wins. `afkd lint` reads the `top.afkd` beside the entry file for this alone and reports each move as `key-steal`; `afkd top` prints nothing about it.
-
-<!-- validate: top -->
-```afkd
-// ~/.config/afkd/top.afkd
-endpoint "orion:8788"
-password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
-color    truecolor
-
-keys {
-  global { quit "ctrl-q" }
-  overview {
-    filter        "s"
-    service_start "ctrl-s"
-    show_info     [ ]
-  }
-}
-```
-
-**Errors**
-
-- `password takes a str, not nil`, and `password takes a str, not none`. Hint: `leave password out to be prompted for it`.
-- `password is empty`, with the note `the daemon refuses an empty password, so it could never log in`. Hint: `leave password out to be prompted for it`.
-- `keys takes a settings body`. Hint: `write keys { key value … }`.
-- `quit takes a list of chords`, for a key of `keys` given another value. Hint: `write quit "ctrl-x"`.
-- `a settings file value is a literal or env.get(…)` and the other settings-file errors (§13.9).
-- `color has no value "<word>"` (§5.3).
-
-**Warnings**
-
-- `` key `<key>` moves from `<action>` to `<action>` in `<scope>` — the last binding wins ``, at the winning binding's chord. Hint: `drop one binding, or rebind one action`. `afkd lint` reports it, as `key-steal`.
-
 ## 16. Load-time validation
 
 Everything this reference lists as an error is checked before anything runs. A config with one error does not load.
@@ -6309,7 +6254,6 @@ Everything this reference lists as an error is checked before anything runs. A c
 - **The daemon** checks the config when it starts, and refuses to start on an error.
 - **A reload**, from `afkd reload`, `afkd.reload()` or a `SIGHUP`, checks the new config first. One that fails leaves the running config in place, and the reload says so: `Reload failed · <why> · previous config still active`. One that passes applies between runs: a service it adds starts stopped, and a service whose definition changed keeps running the old one until it is restarted.
 - **`afkd doctor [PATH]`** runs the same checks, prints no warning either, then probes the host: the programs the config needs, the sandbox backend, and every skill name in each place it may be found.
-- **`afkd top`** checks `top.afkd` as it reads it, and nothing else does: a daemon call that reads its `password` takes none from a file with a fault (§15.2).
 - **`afkd fmt`** formats any file that parses, whether or not it loads, and reports a syntax error in the shape below.
 
 ### 16.2 The diagnostic shape
@@ -6331,7 +6275,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 - **The verdict** follows the findings: `✓ <path>: valid`, or `✗ <path>: invalid — <n> errors`.
 - **`--log-format json`** writes one JSON object per finding instead, uncapped, with the fields `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `hints`, `notes` and `source`.
 
-Two warnings are not the language's own but `afkd lint`'s, read off what the load built: a `claude` agent's unrecognised `model` (§7.2), at its value, and a `keys` binding in `top.afkd` that takes a key another action holds (§15.2):
+One warning is not the language's own but `afkd lint`'s, read off what the load built: a `claude` agent's unrecognised `model` (§7.2), at its value:
 
 ```text
 daemon.afkd:6:31: warning: unknown-model: unrecognized model `sonet` in agent `writer` — forwarded to the worker as written
@@ -6359,7 +6303,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Services | kinds and their imports; `on_run`; slot signatures; `instances`, `icon` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
 | Habits | words and spellings of other languages | §1.6, §3.3 |
-| Daemon and plugins | the `daemon` block and its password; plugin config files; `top.afkd`, which only `afkd top` checks | §13.9, §15 |
+| Daemon and plugins | the `daemon` block and its password; plugin config files | §13.9, §15 |
 
 ### 16.4 Warnings
 
@@ -6382,7 +6326,6 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `short-webhook-secret` | `webhook secret is shorter than 32 characters` | §11.7 |
 | `unread-file` | `<plugin> is a conf pack, which reads no config file, so this file is ignored`, and the same for a plugin that is not installed and a plugin with no config schema | §13.9 |
 | `password-nil` | `password nil binds the TCP endpoint unauthenticated` | §15.1 |
-| `key-steal` | `` key `<key>` moves from `<action>` to `<action>` in `<scope>` — the last binding wins `` | §15.2 |
 | `skipped-service` | `<name> is a service and is skipped when the file runs as a script` | §18 |
 
 ### 16.5 The catalogue
@@ -6623,14 +6566,15 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 - Every `afkd` call with no `daemon` asks the local daemon, over the control socket the CLI's verbs use, and sends what `afkd stop`, `afkd queue` and `afkd reload` send.
 - **A script names a service or a lane by a string**, as a daemon config does (§14.6, §14.7): `afkd.stop("lunchbox.develop")`, `afkd.set_capacity("ops.heavy", 1)`. No load checks the name, since the daemon a script reaches has its own config: the daemon judges it when the call runs. Code outside a script's services cannot name one as a value (§18.1).
-- **A call with a `daemon` asks that daemon**, on this machine or another, over TCP as `afkd @host stop` does, with the password the call wrote or the one `top.afkd` holds (§14.7, §15.2). So a script steers a daemon on another machine as it steers its own:
+- **A call with a `daemon` asks that daemon**, on this machine or another, over TCP as `afkd @host stop` does, with the password the call wrote and no other (§14.7). So a script steers a daemon on another machine as it steers its own:
 
 ```afkd
 import "afkd"
+import "std:env"
 import "std:io"
 
 main :: proc() {
-  orion := afkd.connect("orion")
+  orion := afkd.connect("orion", ~password=env.get("ORION_PASSWORD"))
 
   stopped := afkd.stop("lunchbox.develop", ~daemon=orion, ~timeout=2h)
   if stopped != nil {
@@ -6653,6 +6597,7 @@ main :: proc() {
   - `afkd.<call>: the daemon at <socket> refused it: the daemon is shutting down`, for a daemon that is quitting.
 - A call with a `daemon` returns the same errors, naming its `host:port` where these name the socket, and these of its own:
   - ``afkd.<call>: no afkd daemon reachable at orion:8788 - does the daemon's config set `daemon { listen }`?``, for a host that is down or a port nobody listens on, after at most 5 seconds;
+  - `afkd.<call>: the daemon at orion:8788 requires a password - write one in afkd.connect(…, ~password=…)`, for a gated daemon and a call with no password, which never prompts;
   - `afkd.<call>: the daemon at orion:8788 refused the connection: authentication failed`, for a wrong password;
   - `afkd.<call>: "orion:http" is not a host[:port]: the port must be 1 to 65535`, for a computed endpoint that is not one.
 - As everywhere, no `afkd` call fails the run by itself: the script decides (§4.13).

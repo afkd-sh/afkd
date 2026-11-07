@@ -6,9 +6,8 @@
 //! quit are `afkd reload`'s and a SIGTERM's round trips. So the waits and the verdict edges
 //! are the CLI's; what is this module's is how a verdict becomes the call's value: `nil`, or
 //! the `message` of its `afkd.Daemon_Error`. A call has no terminal, so it never prompts: a
-//! daemon that asks for a password the call has none for is its error, naming `top.afkd`.
+//! daemon that asks for a password the call did not write is its error.
 
-use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -18,13 +17,12 @@ use afkd_engine::sync::StopToken;
 use afkd_lang::{LifecycleAction, MAX_QUEUE_CAPACITY};
 
 use crate::client;
-use crate::configload::{self, ClientRead};
 use crate::control::{self, ControlVerb, Deadline, Member, Sent, Verdicts};
 use crate::proto::{Command, Frame, LaneState, Meta};
 use crate::queueclient::{self, ANSWER_WAIT};
 use crate::reloadclient;
+use crate::socket_path;
 use crate::top::{attach, write_frame, AttachError, AttachFault, Attached, Target};
-use crate::{default_config_path, socket_path};
 
 /// How long a daemon has to announce the drain a quit asked for: the request is raised at
 /// once, so this bounds only its liveness.
@@ -62,16 +60,10 @@ pub(crate) fn serve(
         DaemonTarget::Local => socket_path()
             .map(Target::Uds)
             .map_err(|err| err.to_string()),
-        DaemonTarget::Remote { addr, password } => {
-            // Read when the call runs, so an edit to `top.afkd` reaches the next call.
-            let client = default_config_path()
-                .ok()
-                .map(|entry| configload::client(&entry));
-            Ok(Target::Tcp {
-                addr: addr.to_owned(),
-                password: dial_password(password, client.as_ref()),
-            })
-        }
+        DaemonTarget::Remote { addr, password } => Ok(Target::Tcp {
+            addr: addr.to_owned(),
+            password: password.map(str::to_owned),
+        }),
     };
     endpoint
         .and_then(|endpoint| match request {
@@ -92,36 +84,20 @@ pub(crate) fn serve(
         .map_err(|message| format!("{}: {message}", request.call_name()))
 }
 
-/// The password a call to another daemon dials with: the one it wrote, else the `password`
-/// of `top.afkd`, read as `client`, as `afkd @host` dials with it. A `top.afkd` that does not
-/// load holds none.
-fn dial_password(written: Option<&str>, client: Option<&ClientRead>) -> Option<String> {
-    written.map(str::to_owned).or_else(|| {
-        let top = client?.config.as_ref()?.top.as_ref()?;
-        top.settings.opt_scalar("password").map(str::to_owned)
-    })
-}
-
 /// Attaches to `endpoint`, or says why not.
 fn dial(endpoint: &Target) -> Result<Attached, String> {
-    attach(endpoint).map_err(|err| {
-        let top_file = default_config_path()
-            .ok()
-            .map(|entry| configload::top_file(&entry));
-        attach_failure(err, &endpoint.label(), top_file.as_deref())
-    })
+    attach(endpoint).map_err(|err| attach_failure(err, &endpoint.label()))
 }
 
-/// Why a call could not attach to the daemon at `endpoint`, `top_file` the client file a
-/// password comes from: a challenge names its `password`, which a call never prompts for.
-fn attach_failure(err: AttachError, endpoint: &str, top_file: Option<&Path>) -> String {
+/// Why a call could not attach to the daemon at `endpoint`: a challenge names the call's
+/// `password`, the only one it dials with, since a call never prompts.
+fn attach_failure(err: AttachError, endpoint: &str) -> String {
     match err.fault {
         // The message names the endpoint and how to bring a daemon up.
         AttachFault::Unreachable => err.message,
-        AttachFault::Challenged => {
-            let file = top_file.map_or_else(|| "top.afkd".to_owned(), |f| f.display().to_string());
-            format!("the daemon at {endpoint} requires a password - set `password` in {file}")
-        }
+        AttachFault::Challenged => format!(
+            "the daemon at {endpoint} requires a password - write one in afkd.connect(…, ~password=…)"
+        ),
         AttachFault::Rejected(why) => {
             format!("the daemon at {endpoint} refused the connection: {why}")
         }
@@ -514,65 +490,26 @@ mod tests {
     }
 
     #[test]
-    fn a_written_password_wins_and_nil_reads_top_afkds_now() {
-        // A home whose `top.afkd` holds a wide password, one that holds none, and one whose
-        // `top.afkd` does not load: only the first gives a password to a call that wrote none.
-        let stored = "s3cret 秘密";
-        let home = |top: Option<&str>| {
-            let dir = tempfile::tempdir().unwrap();
-            if let Some(top) = top {
-                std::fs::write(dir.path().join("top.afkd"), top).unwrap();
-            }
-            let client = configload::client(&dir.path().join("daemon.afkd"));
-            (dir, client)
-        };
-        let (_set, set) = home(Some(&format!("password \"{stored}\"\n")));
-        let (_bare, bare) = home(None);
-        let (_broken, broken) = home(Some("password\n"));
-        assert_eq!(dial_password(None, Some(&set)).as_deref(), Some(stored));
-        assert_eq!(
-            dial_password(Some("ワード"), Some(&set)).as_deref(),
-            Some("ワード")
-        );
-        assert_eq!(dial_password(Some(""), Some(&set)).as_deref(), Some(""));
-        for client in [Some(&bare), Some(&broken), None] {
-            assert_eq!(dial_password(None, client), None);
-            assert_eq!(dial_password(Some("w"), client).as_deref(), Some("w"));
-        }
-    }
-
-    #[test]
     fn a_failed_attach_names_the_endpoint_and_never_prompts() {
         let fault = |fault: AttachFault, message: &str| AttachError {
             message: message.to_owned(),
             retryable: false,
             fault,
         };
-        let top = Path::new("/home/ユーザー/.config/afkd/top.afkd");
         let unreachable =
             "no afkd daemon reachable at orion:8788 - does the daemon's config set `daemon { listen }`?";
-        for (what, err, top, want) in [
+        for (what, err, want) in [
             (
                 "unreachable",
                 fault(AttachFault::Unreachable, unreachable),
-                Some(top),
                 unreachable.to_owned(),
             ),
             (
                 "challenged",
                 fault(AttachFault::Challenged, "the daemon requires a password"),
-                Some(top),
                 format!(
-                    "the daemon at {ENDPOINT} requires a password - set `password` in {}",
-                    top.display()
-                ),
-            ),
-            (
-                "challenged with no home",
-                fault(AttachFault::Challenged, "the daemon requires a password"),
-                None,
-                format!(
-                    "the daemon at {ENDPOINT} requires a password - set `password` in top.afkd"
+                    "the daemon at {ENDPOINT} requires a password - write one in \
+                     afkd.connect(…, ~password=…)"
                 ),
             ),
             (
@@ -581,20 +518,18 @@ mod tests {
                     AttachFault::Rejected("bad password".to_owned()),
                     "daemon refused connection: bad password",
                 ),
-                Some(top),
                 format!("the daemon at {ENDPOINT} refused the connection: bad password"),
             ),
             (
                 "other",
                 fault(AttachFault::Other, "daemon did not send an attach snapshot"),
-                Some(top),
                 format!(
                     "cannot attach to the daemon at {ENDPOINT}: daemon did not send an attach \
                      snapshot"
                 ),
             ),
         ] {
-            assert_eq!(attach_failure(err, ENDPOINT, top), want, "{what}");
+            assert_eq!(attach_failure(err, ENDPOINT), want, "{what}");
         }
     }
 

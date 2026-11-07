@@ -364,11 +364,11 @@ fn free_loopback_port() -> u16 {
 }
 
 /// The two-home TCP pattern: a daemon behind a password-gated `listen` endpoint, and a client
-/// run from a **second** home whose `top.afkd` carries only `password` — so the password
-/// can only have come from config, and the client's own state directory holds no daemon at
-/// all. The verb succeeds over TCP and never prompts.
+/// run from a **second** home whose state directory holds no daemon at all, answering the
+/// daemon's challenge with the password piped on its stdin. The verb prompts exactly once and
+/// succeeds over TCP.
 #[test]
-fn control_over_a_gated_tcp_endpoint_uses_the_stored_password() {
+fn control_over_a_gated_tcp_endpoint_reads_a_piped_password() {
     let port = free_loopback_port();
     let (dir, daemon) = daemon_with(&gated_block(port), DEVELOP);
     assert!(
@@ -377,14 +377,23 @@ fn control_over_a_gated_tcp_endpoint_uses_the_stored_password() {
         log(dir.path())
     );
 
-    let client = client_home(Some("s3cret"));
+    let client = client_home();
     let target = format!("@127.0.0.1:{port}");
-    let (code, out, err) = control(client.path(), &[&target, "stop", SVC]);
-    assert_eq!(code, Some(0), "the gated stop succeeds; stderr=\n{err}");
+    let piped = run_with_stdin(client.path(), &[&target, "stop", SVC], b"s3cret\n");
+    let (out, err) = (
+        String::from_utf8_lossy(&piped.stdout).trim_end().to_owned(),
+        String::from_utf8_lossy(&piped.stderr),
+    );
+    assert_eq!(
+        piped.status.code(),
+        Some(0),
+        "the gated stop succeeds; stderr=\n{err}"
+    );
     assert_eq!(out, format!("{SVC}: stopped"));
-    assert!(
-        !out.contains("Password") && !err.contains("Password"),
-        "a stored password must never prompt; stdout=\n{out}\nstderr=\n{err}"
+    assert_eq!(
+        err.matches("Password:").count(),
+        1,
+        "the challenge prompts exactly once; stderr=\n{err}"
     );
     // The remote daemon really did it — read off its own transcript, not the client's word.
     assert!(
@@ -396,9 +405,9 @@ fn control_over_a_gated_tcp_endpoint_uses_the_stored_password() {
     drain(daemon);
 }
 
-/// The same endpoint from a home with **no** stored password and no stdin. The daemon
-/// challenges, the prompt reads EOF (an empty answer), and the verb exits 1 naming the
-/// endpoint and the config key to set — rather than redialling with an empty password and
+/// The same endpoint with no stdin to answer from. The daemon challenges, the prompt reads EOF
+/// (an empty answer), and the verb exits 1 naming the endpoint and how to give a password —
+/// rather than redialling with an empty password and
 /// reporting the daemon's generic reject, and rather than hanging on a terminal that is not
 /// there. The bounded reap is what proves it never hangs.
 #[test]
@@ -411,8 +420,8 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
         log(dir.path())
     );
 
-    // A client home with no `top.afkd` password at all, and stdin on /dev/null.
-    let client = client_home(None);
+    // A client home, and stdin on /dev/null.
+    let client = client_home();
     let endpoint = format!("127.0.0.1:{port}");
     let mut cmd = std::process::Command::new(bin_path());
     clear_layout_env(&mut cmd)
@@ -433,9 +442,10 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
         "a gated endpoint with no password fails; stderr=\n{err}"
     );
     assert!(
-        // The key hint is production text, still spelled the v1 way.
-        err.contains(&endpoint) && err.contains("top { password }"),
-        "the refusal names the endpoint and the key to set; stderr=\n{err}"
+        err.contains(&format!(
+            "{endpoint} requires a password - type it at the prompt or pipe it on stdin"
+        )),
+        "the refusal names the endpoint and how to give a password; stderr=\n{err}"
     );
     // The daemon was never handed the command — the challenge came first.
     assert!(
@@ -483,11 +493,12 @@ fn logged_a_stop(dir: &std::path::Path) -> bool {
 }
 
 /// A script in one home stops a service on a password-gated daemon of another home, the
-/// two-home TCP pattern of [`control_over_a_gated_tcp_endpoint_uses_the_stored_password`]:
-/// the script writes no password, so the one it sent can only be its home's `top.afkd`'s. The
-/// remote daemon's own log records the stop, and the CLI then finds the service stopped there.
+/// two-home TCP pattern of [`control_over_a_gated_tcp_endpoint_reads_a_piped_password`]: the
+/// script writes the password in its `afkd.connect`, the only one a call dials with, and its
+/// stdin is closed, so nothing could have been prompted for. The remote daemon's own log records
+/// the stop, and the CLI then finds the service stopped there.
 #[test]
-fn a_script_stops_a_service_on_a_gated_daemon_with_the_stored_password() {
+fn a_script_stops_a_service_on_a_gated_daemon_with_the_password_it_writes() {
     let port = free_loopback_port();
     let (dir, daemon) = daemon_with(&gated_block(port), DEVELOP);
     assert!(
@@ -496,9 +507,9 @@ fn a_script_stops_a_service_on_a_gated_daemon_with_the_stored_password() {
         log(dir.path())
     );
 
-    let client = client_home(Some("s3cret"));
+    let client = client_home();
     let src = remote_script(&format!(
-        "  orion := afkd.connect(\"127.0.0.1:{port}\")\n  say(afkd.stop(\"{SVC}\", ~daemon=orion, ~timeout=10s))\n"
+        "  orion := afkd.connect(\"127.0.0.1:{port}\", ~password=\"s3cret\")\n  say(afkd.stop(\"{SVC}\", ~daemon=orion, ~timeout=10s))\n"
     ));
     let out = run_script(client.path(), &src);
     let (stdout, stderr) = (
@@ -509,22 +520,29 @@ fn a_script_stops_a_service_on_a_gated_daemon_with_the_stored_password() {
     assert_eq!(stdout, "nil\n", "stderr=\n{stderr}");
     assert!(
         !stdout.contains("Password") && !stderr.contains("Password"),
-        "a stored password never prompts; stderr=\n{stderr}"
+        "a written password never prompts; stderr=\n{stderr}"
     );
     assert!(logged_a_stop(dir.path()), "log=\n{}", log(dir.path()));
     let target = format!("@127.0.0.1:{port}");
-    let (code, out, err) = control(client.path(), &[&target, "stop", SVC]);
-    assert_eq!(code, Some(0), "stderr=\n{err}");
-    assert_eq!(out, format!("{SVC}: already stopped"));
+    let piped = run_with_stdin(client.path(), &[&target, "stop", SVC], b"s3cret\n");
+    assert_eq!(
+        piped.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&piped.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&piped.stdout).trim_end(),
+        format!("{SVC}: already stopped")
+    );
 
     drain(daemon);
 }
 
-/// The same call from a service's code, on the daemon of the first home: that daemon reads
-/// the password from its own home's `top.afkd` when the call runs, and the remote daemon's
-/// log records the stop.
+/// The same call from a service's code, on the daemon of the first home: the service writes
+/// the password in its `afkd.connect`, and the remote daemon's log records the stop.
 #[test]
-fn a_service_stops_a_service_on_another_daemon_with_the_stored_password() {
+fn a_service_stops_a_service_on_another_daemon_with_the_password_it_writes() {
     let port = free_loopback_port();
     let (remote, remote_daemon) = daemon_with(&gated_block(port), DEVELOP);
     assert!(
@@ -536,12 +554,11 @@ fn a_service_stops_a_service_on_another_daemon_with_the_stored_password() {
     let home = tempfile::TempDir::new().expect("tempdir");
     let result = home.path().join("result.txt");
     let caller = format!(
-        "import \"afkd\"; import \"service:manual\"\nimport \"std:fs\"\n\ncaller :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    orion := afkd.connect(\"127.0.0.1:{port}\")\n    r := afkd.stop(\"{SVC}\", ~daemon=orion, ~timeout=10s)\n    said := \"nil\"\n    if r != nil {{\n      said = \"[#{{r.service}}] #{{r.message}}\"\n    }}\n    _ = fs.write_file(\"{}\", said)\n  }}\n}}\n",
+        "import \"afkd\"; import \"service:manual\"\nimport \"std:fs\"\n\ncaller :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    orion := afkd.connect(\"127.0.0.1:{port}\", ~password=\"s3cret\")\n    r := afkd.stop(\"{SVC}\", ~daemon=orion, ~timeout=10s)\n    said := \"nil\"\n    if r != nil {{\n      said = \"[#{{r.service}}] #{{r.message}}\"\n    }}\n    _ = fs.write_file(\"{}\", said)\n  }}\n}}\n",
         result.display()
     );
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
     std::fs::write(daemon_afkd(home.path()), caller).expect("write the config");
-    write_sibling(home.path(), "top.afkd", "password \"s3cret\"\n");
     let local_daemon = spawn_headless(home.path(), &[]);
     assert!(
         wait_for(&socket_path(home.path()), BUDGET),
@@ -565,9 +582,9 @@ fn a_service_stops_a_service_on_another_daemon_with_the_stored_password() {
     drain(remote_daemon);
 }
 
-/// From a home with no `top.afkd`, a call to the gated daemon is an `afkd.Daemon_Error`
-/// naming the endpoint and the file to set its `password` in, never a prompt and never a
-/// hang: the bounded reap proves it. A wrong password is the daemon's refusal, and a port
+/// A call that writes no password to the gated daemon is an `afkd.Daemon_Error` naming the
+/// endpoint and how to write one, never a prompt and never a hang: the bounded reap proves
+/// it. A wrong password is the daemon's refusal, and a port
 /// nobody listens on names the endpoint too. The daemon is never handed a command.
 #[test]
 fn a_daemon_call_with_no_password_names_the_endpoint_and_never_prompts() {
@@ -579,7 +596,7 @@ fn a_daemon_call_with_no_password_names_the_endpoint_and_never_prompts() {
         log(dir.path())
     );
 
-    let client = client_home(None);
+    let client = client_home();
     let free = free_loopback_port();
     let src = remote_script(&format!(
         "  orion := afkd.connect(\"127.0.0.1:{port}\")\n  say(afkd.stop(\"{SVC}\", ~daemon=orion))\n  say(afkd.reload(~daemon=orion))\n  say(afkd.stop(\"{SVC}\", ~daemon=afkd.connect(\"127.0.0.1:{port}\", ~password=\"wrong 秘密\")))\n  say(afkd.set_capacity(\"heavy\", 1, ~daemon=afkd.connect(\"127.0.0.1:{free}\")))\n"
@@ -591,11 +608,9 @@ fn a_daemon_call_with_no_password_names_the_endpoint_and_never_prompts() {
         String::from_utf8_lossy(&out.stderr),
     );
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
-    let top = config_dir(client.path()).join("top.afkd");
     let endpoint = format!("127.0.0.1:{port}");
     let challenged = format!(
-        "the daemon at {endpoint} requires a password - set `password` in {}",
-        top.display()
+        "the daemon at {endpoint} requires a password - write one in afkd.connect(…, ~password=…)"
     );
     assert_eq!(
         stdout.lines().collect::<Vec<_>>(),
@@ -640,9 +655,11 @@ fn a_daemon_call_with_no_password_names_the_endpoint_and_never_prompts() {
 /// wire — so the two `(code, stdout, stderr)` triples are compared to **each other** rather
 /// than to two hand-written strings, and only then is the shared text pinned.
 ///
-/// The remote half runs from a *second* home carrying only a `top.afkd` password, the two-home
-/// TCP pattern above: the client's own state directory holds no daemon at all, so a `reload`
-/// that quietly fell back to the local socket would have nothing to reach. Both invocations
+/// The remote half runs from a *second* home with the password piped on its stdin, the
+/// two-home TCP pattern above: the client's own state directory holds no daemon at all, so a
+/// `reload` that quietly fell back to the local socket would have nothing to reach. The remote
+/// stderr is the local one behind the prompt's one `Password: ` line, so that line is checked
+/// and stripped before the two are compared. Both invocations
 /// reload the **unchanged** config, the no-change case: nothing is wrong, so it is
 /// exit 0 and the line is still `Config reloaded · no changes`.
 ///
@@ -658,10 +675,19 @@ fn reload_reads_the_same_either_side_of_the_wire() {
         log(dir.path())
     );
 
-    let client = client_home(Some("s3cret"));
+    let client = client_home();
     let target = format!("@127.0.0.1:{port}");
     let local = control(dir.path(), &["reload"]);
-    let remote = control(client.path(), &[&target, "reload"]);
+    let piped = run_with_stdin(client.path(), &[&target, "reload"], b"s3cret\n");
+    let remote_err = String::from_utf8_lossy(&piped.stderr);
+    let remote_err = remote_err
+        .strip_prefix("Password: \n")
+        .unwrap_or_else(|| panic!("the remote reload prompts first; stderr=\n{remote_err}"));
+    let remote = (
+        piped.status.code(),
+        String::from_utf8_lossy(&piped.stdout).trim_end().to_owned(),
+        remote_err.trim_end().to_owned(),
+    );
 
     assert_eq!(
         local, remote,
@@ -680,7 +706,7 @@ fn reload_reads_the_same_either_side_of_the_wire() {
     assert_eq!(local.2, "", "a successful reload says nothing on stderr");
     assert!(
         !local.1.contains("Password") && !local.2.contains("Password"),
-        "a stored password must never prompt; {local:?}"
+        "the local socket never prompts; {local:?}"
     );
     // Two reloads reached the daemon, one per client — read off its transcript, which
     // records the control it was handed before it acted on it.

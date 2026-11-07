@@ -25,14 +25,13 @@
 //!    fence is the statements of one slot. That frame also brings the
 //!    [`frame_definitions`] the fragment references — an agent it sends to, a sandbox, a
 //!    lane or a service it names — so a reference fragment resolves at load without
-//!    growing definitions it is not about. A complete fence gets none. Three shapes are
+//!    growing definitions it is not about. A complete fence gets none. Two shapes are
 //!    whole files rather than fragments: `file PATH` fences form one package tree, entry
-//!    file first, each fence's package the directory of its PATH ([`validation_units`]); a
-//!    `companion` fence is a plugin's config file; and a `top` fence is the client's `top.afkd`,
-//!    which `afkd validate` never reads, so it is read here the way `afkd top` reads it. An unknown
-//!    directive, an orphaned one, a `file` fence outside a tree, a path a tree cannot hold, and an
-//!    unbalanced `each` alternative are all hard failures rather than silent skips, and so is an
-//!    `afkd` fence whose info string is neither `afkd` nor `afkd fragment`. Blocks fenced as
+//!    file first, each fence's package the directory of its PATH ([`validation_units`]); and a
+//!    `companion` fence is a plugin's config file. An unknown directive, an orphaned one, a
+//!    `file` fence outside a tree, a path a tree cannot hold, and an unbalanced `each`
+//!    alternative are all hard failures rather than silent skips, and so is an `afkd` fence
+//!    whose info string is neither `afkd` nor `afkd fragment`. Blocks fenced as
 //!    ```` ```text ```` are grammar sketches, shell transcripts and wire samples, and
 //!    ```` ```afkd fragment ```` ones are code that cannot stand alone; neither is
 //!    validated. The *real binary* is the oracle rather than an in-process load, because
@@ -76,8 +75,7 @@
 //! The inventory is read **live** off the v2 schemas in `afkd_lang::schema`, so a key a
 //! schema gains reddens here until both manuals name it. What the schemas do not hold is
 //! listed by hand, each row naming its source: the language pages' §2.5 reserved words, each
-//! held to `afkd_lang::is_reserved_word` so a stale row reddens, and primitive type words;
-//! and the manuals' keymap scopes and actions, which `keymap.rs` keeps private.
+//! held to `afkd_lang::is_reserved_word` so a stale row reddens, and primitive type words.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -202,17 +200,16 @@ const CLI_PAGES: &[(&str, &str)] = &[
 ];
 
 /// The only `~`-anchored paths the manual may name — one per family it has to reach
-/// (ADR-0075 as corrected). The entry file, the client file, the plugins root and the
-/// user skills tier are **config**-family files, hand-edited beside each other; the codex
-/// session map, the daemon log and the due record are afkd-rewritten **state**.
+/// (ADR-0075 as corrected). The entry file, the plugins root and the user skills tier are
+/// **config**-family files, hand-edited beside each other; the codex session map, the daemon
+/// log and the due record are afkd-rewritten **state**.
 const ALLOWED_HOME_PATHS: &[&str] = &[
     // Config family: the directory itself (the layout table and a tree listing name it),
-    // the entry file, the client file, the plugins root a companion's config file sits in,
-    // and the user skills tier.
+    // the entry file, the plugins root a companion's config file sits in, and the user skills
+    // tier.
     "~/.config/afkd",
     "~/.config/afkd/",
     "~/.config/afkd/daemon.afkd",
-    "~/.config/afkd/top.afkd",
     "~/.config/afkd/plugins/",
     "~/.config/afkd/skills",
     // State family: the directory — the run corpus's parent too, since the data family is
@@ -309,7 +306,7 @@ const MIN_CONF_SNIPPETS: usize = 15;
 /// on an empty set. Every fence is checked with [`seed_v2_plugins`]' plugins installed.
 const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
-    ("docs/configuration.md", CONFIGURATION_MD, 30),
+    ("docs/configuration.md", CONFIGURATION_MD, 27),
     // The front door keeps exactly two: the config example a stranger reads first, and the
     // `welcome` service the first run seeds. The worked examples belong to
     // `docs/configuration.md` and `examples/gallery/`, which is where the README sends a
@@ -376,7 +373,7 @@ fn words(words: &[&str]) -> BTreeSet<String> {
 }
 
 /// Every key and kind of afkd's own features, grouped by where it is read from: the
-/// settings of its definitions, its trigger and agent kinds, and the client's keymap.
+/// settings of its definitions, and its trigger and agent kinds.
 /// **Every** manual in [`MANUALS`] must name every one of them in a backtick span.
 ///
 /// Most rows are read live off the v2 schemas, so the inventory moves with them. Rows are a
@@ -411,7 +408,6 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
             names(&schema::claim_common()),
         ),
         ("schema::daemon()".to_owned(), names(&schema::daemon())),
-        ("schema::top()".to_owned(), names(&schema::top())),
         (
             "schema::TRIGGER_KINDS".to_owned(),
             words(&schema::TRIGGER_KINDS),
@@ -419,69 +415,6 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
         (
             "schema::AGENT_KINDS".to_owned(),
             words(&schema::AGENT_KINDS),
-        ),
-        // `crates/lang/src/keymap.rs` — the scope block names a `keys { … }` body resolves
-        // (`scope_from_dsl`) plus the two `output` sub-blocks (`sub_scope_from_dsl`). An
-        // unrecognized one is a load error, so these are an allowlist exactly like a
-        // schema's keys are. `keymap.rs` keeps them private, and lang-v2 §17.2 leaves them
-        // unchanged.
-        (
-            "keymap.rs: keys-block scopes".to_owned(),
-            words(&[
-                "global", "overview", "queues", "output", "tree", "log", "info", "confirm",
-            ]),
-        ),
-        // `crates/lang/src/keymap.rs` `DEFAULT_KEYS` — the legal action names, deduped
-        // across scopes. The chord *values* (`esc`, `g`, `ctrl-u`) are not keys and live in
-        // `NON_KEY_TOKENS`.
-        (
-            "keymap.rs: DEFAULT_KEYS action names".to_owned(),
-            words(&[
-                "quit",
-                "reload",
-                "help",
-                "service_start",
-                "service_stop",
-                "service_run",
-                "service_restart",
-                "service_peek",
-                "show_output",
-                "show_info",
-                "group_collapse",
-                "group_expand",
-                "group_collapse_all",
-                "group_expand_all",
-                "view",
-                "up",
-                "down",
-                "first",
-                "last",
-                "filter",
-                "filter_clear",
-                "filter_busy",
-                "queue_widen",
-                "queue_narrow",
-                "narrow",
-                "widen",
-                "focus_next",
-                "scope",
-                "back",
-                "toggle",
-                "collapse",
-                "expand",
-                "follow",
-                "follow_frontier",
-                "expand_all",
-                "collapse_all",
-                "half_up",
-                "half_down",
-                "page_up",
-                "page_down",
-                "top",
-                "bottom",
-                "accept",
-                "cancel",
-            ]),
         ),
     ]);
     rows
@@ -580,9 +513,7 @@ fn language_words() -> BTreeSet<String> {
                 into.extend(words.iter().cloned());
                 walk(base, into);
             }
-            ValueType::List(item) | ValueType::Map(item, _) | ValueType::Tree(item) => {
-                walk(item, into);
-            }
+            ValueType::List(item) | ValueType::Map(item, _) => walk(item, into),
             _ => {}
         }
     }
@@ -592,7 +523,6 @@ fn language_words() -> BTreeSet<String> {
         schema::service_reserved(),
         schema::claim_common(),
         schema::daemon(),
-        schema::top(),
     ];
     schemas.extend(
         schema::AGENT_KINDS
@@ -660,12 +590,12 @@ const NON_KEY_TOKENS: &[&str] = &[
     // The binary itself, `afkd`, which the prose names bare; it names nothing in the
     // language since the runtime's types moved to `import "afkd"` (§3.4).
     "afkd",
-    // `password`'s refused bare word (lang-v2 §17.1, §17.2), which the manuals name where they
+    // `password`'s refused bare word (lang-v2 §17.1), which the manuals name where they
     // list the password errors; no schema takes it as a word.
     "none",
     // The ordinal half of a `monthly` day token and its class word (lang-v2 §13.4); the
-    // composed tokens (`first_mon`, `last_weekday`) are schema words, and `first` and
-    // `last` are keymap actions.
+    // composed tokens (`first_mon`, `last_weekday`) are schema words, and so is `last`.
+    "first",
     "second",
     "third",
     "fourth",
@@ -674,7 +604,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     // Stock chord letters that are also duration units.
     "s",
     "h",
-    // Named keys a `keys` chord may use (`crates/lang/src/keymap.rs`
+    // Named keys the dashboard's key tables name (`crates/lang/src/keymap.rs`
     // `NamedKey::from_token`); `up`/`down` are also action names, so the inventory carries
     // them. A `ctrl-u` spelling never reaches the token scan: `is_lower_ident` rejects a `-`.
     "enter",
@@ -772,7 +702,6 @@ fn denial_unit(shape: Shape) -> Unit {
             ),
         ]),
         Shape::Companion => Unit::Fence(fence("port 8080\nfrobnicate 3\n", None)),
-        Shape::Top => Unit::Fence(fence("color truecolor\nfrobnicate 3\n", None)),
     }
 }
 
@@ -950,7 +879,7 @@ fn parse_directive(page: &str, at: usize, line: &str) -> Result<Directive, Strin
         })?,
         _ => return Err(malformed("more words than `<shape> [each]`")),
     };
-    if each && matches!(shape, Shape::Companion | Shape::Top) {
+    if each && shape == Shape::Companion {
         return Err(format!(
             "{page}:{at}: a `{}` fence is one whole file, so `each` would split it into \
              fragments — drop `each`",
@@ -1111,24 +1040,6 @@ fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
     (out.status.code() == Some(0), combined)
 }
 
-/// Reads `text` as a `top.afkd` with `afkd_lang::load_top` — what `afkd top` reads, since
-/// `afkd validate` never reads the client file — answering every `env.get(name)` with the
-/// placeholder. A `color` that would be set aside is a failure too: a manual's fence must
-/// not need the fallback.
-fn read_top(text: &str) -> Result<(), String> {
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    let path = dir.path().join("top.afkd");
-    std::fs::write(&path, text).expect("write top.afkd");
-    match afkd_lang::load_top(&path, &|_| Some(PLACEHOLDER.to_owned())) {
-        Ok(top) => top.color_fault.map_or(Ok(()), Err),
-        Err(findings) => Err(findings
-            .iter()
-            .map(|finding| finding.error.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")),
-    }
-}
-
 /// Checks one fence of `shape` as its shape says: `Ok`, or the failure message naming `at`.
 fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
     let (text, verdict) = match shape {
@@ -1142,7 +1053,6 @@ fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
             let (ok, output) = validate_files(&[(ENTRY_FILE, ""), (&path, block)]);
             (block.to_owned(), ok.then_some(()).ok_or(output))
         }
-        Shape::Top => (block.to_owned(), read_top(block)),
         Shape::File => unreachable!("a `file` fence is checked with its tree"),
     };
     verdict.map_err(|output| snippet_failure(at, shape, block, &text, &output))
@@ -1862,9 +1772,8 @@ fn every_conf_snippet_and_lesson_checks_clean_in_process() {
 }
 
 /// Every `.afkd` package file the repo ships or tests with: under `examples/`, each
-/// crate's `tests/fixtures/` and the app's `assets/`, sorted. A settings-only file, the
-/// client's `top.afkd` or anything under a `plugins/` directory, takes no imports and is
-/// left out.
+/// crate's `tests/fixtures/` and the app's `assets/`, sorted. A settings-only file, anything
+/// under a `plugins/` directory, takes no imports and is left out.
 fn repo_package_files() -> Vec<PathBuf> {
     fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1876,9 +1785,7 @@ fn repo_package_files() -> Vec<PathBuf> {
                 if path.file_name().is_some_and(|name| name != "plugins") {
                     walk(&path, into);
                 }
-            } else if path.extension().is_some_and(|ext| ext == "afkd")
-                && path.file_name().is_some_and(|name| name != "top.afkd")
-            {
+            } else if path.extension().is_some_and(|ext| ext == "afkd") {
                 into.push(path);
             }
         }
@@ -2913,7 +2820,6 @@ fn the_fence_scanner_refuses_every_malformed_page() {
             "<!-- validate: file a.afkd b.afkd -->",
             "more words than `file PATH`",
         ),
-        ("<!-- validate: top each -->", "one whole file"),
         ("<!-- validate: companion each -->", "one whole file"),
         ("<!-- validate: file ../x.afkd -->", "climbs out"),
         ("<!-- validate: file /etc/afkd/x.afkd -->", "absolute"),
@@ -3005,7 +2911,6 @@ fn the_fence_scanner_refuses_every_malformed_page() {
             "<!-- validate: companion -->",
             (Shape::Companion, false, None),
         ),
-        ("<!-- validate: top -->", (Shape::Top, false, None)),
         (
             "<!-- validate: file selfdev/pipeline.afkd -->",
             (Shape::File, false, Some("selfdev/pipeline.afkd")),
@@ -3047,7 +2952,6 @@ fn an_afkd_fence_is_extracted_like_a_conf_fence() {
         "<!-- validate: steps -->",
         "<!-- validate: each -->",
         "<!-- validate: companion -->",
-        "<!-- validate: top -->",
         "<!-- validate: file selfdev/pipeline.afkd -->",
     ] {
         pages.push(page_with_directive(directive));

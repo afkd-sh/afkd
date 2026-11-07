@@ -211,7 +211,7 @@ fn a_label_outside_the_block_loses_its_location_and_one_inside_moves() {
 
 #[test]
 fn a_complete_or_whole_file_block_is_its_own_frame() {
-    for shape in [Shape::Complete, Shape::File, Shape::Companion, Shape::Top] {
+    for shape in [Shape::Complete, Shape::File, Shape::Companion] {
         assert_eq!(Frame::new(shape, "port 8080\n").text, "port 8080\n");
         assert_eq!(Frame::new(shape, "port 8080").text, "port 8080\n");
     }
@@ -315,22 +315,6 @@ fn a_companion_block_reads_as_the_companion_s_config_file() {
 }
 
 #[test]
-fn a_top_block_reads_as_top_afkd() {
-    let found = block(Shape::Top, "color truecolor\nfrobnicate 3\n");
-    let errors = errors_of(&found);
-    assert_eq!(errors.len(), 1, "{}", rendered(&found));
-    assert_eq!(errors[0].file.path(), fence::TOP_FILE);
-    // Every `env.get(…)` reads the placeholder, so a password from the environment is fine.
-    let clean = block(
-        Shape::Top,
-        "endpoint \"orion:8788\"\npassword env.get(\"TOP_PASSWORD\") ?? \"\"\n",
-    );
-    assert!(errors_of(&clean).is_empty(), "{}", rendered(&clean));
-    // A `color` `afkd top` would set aside is still an error: a doc must not need that.
-    assert!(!errors_of(&block(Shape::Top, "color sepia\n")).is_empty());
-}
-
-#[test]
 fn a_hundred_thousand_errors_in_one_file_build_in_linear_time() {
     let plugins = plugins();
     let text: String = (0..100_000).fold(String::new(), |mut out, i| {
@@ -393,7 +377,7 @@ fn every_finding_of_one_file_shares_its_one_source() {
 
     for (shape, source) in [
         (Shape::Complete, "A :: 1_\nB :: 1_\n"),
-        (Shape::Top, "frobnicate 3\nwibble 4\n"),
+        (Shape::Companion, "frobnicate 3\nwibble 4\n"),
     ] {
         let found = block(shape, source);
         assert!(found.len() >= 2, "{}", rendered(&found));
@@ -560,7 +544,7 @@ fn a_malformed_check_request_is_answered_with_its_error() {
         ),
         (
             r#"{"shape":"frame","source":""}"#.to_owned(),
-            "unknown shape `frame`; known: complete, decl, steps, file, companion, top",
+            "unknown shape `frame`; known: complete, decl, steps, file, companion",
         ),
         (
             r#"{"shape":"decl","files":[],"source":""}"#.to_owned(),
@@ -701,26 +685,16 @@ fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
 
 #[test]
 fn a_settings_block_goes_through_the_settings_printer() {
-    let top = "endpoint \"orion:8788\" // the box ✓\ncolor truecolor // 24-bit\nkeys {\n  global { quit [\"Q\"] }\n}\n";
-    assert_eq!(
-        format_block(Shape::Top, top).unwrap(),
-        "endpoint \"orion:8788\" // the box ✓\ncolor    truecolor    // 24-bit\nkeys {\n  global { quit \"Q\" }\n}\n"
-    );
     let companion = "port   8080 // the dashboard\nbind \"127.0.0.1\" // loopback ✓\n";
     assert_eq!(
         format_block(Shape::Companion, companion).unwrap(),
         "port 8080        // the dashboard\nbind \"127.0.0.1\" // loopback ✓\n"
     );
-    for shape in [Shape::Top, Shape::Companion] {
-        let package_only = "coder :: claude.agent(~timeout=1h)\n";
-        assert!(
-            matches!(
-                format_block(shape, package_only),
-                Err(FormatError::Syntax(_))
-            ),
-            "{shape:?}"
-        );
-    }
+    let package_only = "coder :: claude.agent(~timeout=1h)\n";
+    assert!(matches!(
+        format_block(Shape::Companion, package_only),
+        Err(FormatError::Syntax(_))
+    ));
 }
 
 #[test]

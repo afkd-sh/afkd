@@ -33,8 +33,8 @@ pub(crate) enum Route {
     Validate {
         /// The config path, local arm only; `None` is the default `daemon.afkd`.
         path: Option<String>,
-        /// The target with its sigil stripped. A configured `top { endpoint }` does not fill
-        /// it: reporting on another machine's config when a local file was named would lie.
+        /// The target with its sigil stripped, given only on the command line: reporting on
+        /// another machine's config when a local file was named would lie.
         target: Option<String>,
         /// Whether `--log-format=json` was given: one JSON object per diagnostic.
         json: bool,
@@ -43,8 +43,8 @@ pub(crate) enum Route {
     Doctor {
         /// The config path, local arm only; `None` is the default `daemon.afkd`.
         path: Option<String>,
-        /// The target with its sigil stripped; a configured `top { endpoint }` does not fill
-        /// it, as for [`Validate`](Route::Validate).
+        /// The target with its sigil stripped, given only on the command line, as for
+        /// [`Validate`](Route::Validate).
         target: Option<String>,
         /// Whether `--log-format=json` was given.
         json: bool,

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::{format, format_settings, Diagnostic, FormatError, Label, LabelKind, Severity};
-use support::{config_dir, settings_files, settings_tree, tree, typecheck, v2_files};
+use support::{config_dir, tree, typecheck, v2_files};
 
 mod support;
 
@@ -75,28 +75,6 @@ fn every_v2_file_prints_to_a_fixed_point_and_reparses_equal() {
         assert_eq!(format(&out).as_ref(), Ok(&out), "{name} is a fixed point");
         assert_eq!(tree(&out), tree(&src), "{name} reparses to its tree");
     }
-
-    let mut settings = Vec::new();
-    settings_files(&root, &mut settings);
-    let found: Vec<String> = settings.iter().map(|path| name(path)).collect();
-    assert!(
-        found.iter().any(|f| f == "examples/tour/top.afkd"),
-        "{found:?}"
-    );
-    for (path, name) in settings.iter().zip(&found) {
-        let src = fs::read_to_string(path).unwrap();
-        let out = format_settings(&src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        assert_eq!(
-            format_settings(&out).as_ref(),
-            Ok(&out),
-            "{name} is a fixed point"
-        );
-        assert_eq!(
-            settings_tree(&out),
-            settings_tree(&src),
-            "{name} reparses to its tree"
-        );
-    }
 }
 
 /// The repo keeps itself formatted: every v2 file is already what `afkd fmt` would write, so a
@@ -104,26 +82,16 @@ fn every_v2_file_prints_to_a_fixed_point_and_reparses_equal() {
 #[test]
 fn every_v2_file_in_the_repo_is_formatted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let (mut packages, mut settings) = (Vec::new(), Vec::new());
+    let mut packages = Vec::new();
     v2_files(&root, &mut packages);
-    settings_files(&root, &mut settings);
-    assert!(
-        packages.len() > 50 && !settings.is_empty(),
-        "the walk found the repo's files"
-    );
+    assert!(packages.len() > 50, "the walk found the repo's files");
     let unformatted: Vec<String> = packages
         .iter()
-        .map(|path| (path, false))
-        .chain(settings.iter().map(|path| (path, true)))
-        .filter(|(path, settings)| {
+        .filter(|path| {
             let src = fs::read_to_string(path).unwrap();
-            let out = match settings {
-                true => format_settings(&src),
-                false => format(&src),
-            };
-            out.as_ref() != Ok(&src)
+            format(&src).as_ref() != Ok(&src)
         })
-        .map(|(path, _)| {
+        .map(|path| {
             let rel = path.strip_prefix(&root).unwrap();
             rel.to_string_lossy().into_owned()
         })
@@ -3059,32 +3027,32 @@ go :: proc() {
 
 #[test]
 fn settings_files_format() {
-    let before = r#"// top.afkd - where `afkd top` connects, and its keymap.
+    let before = r#"// web_ui.afkd - the dashboard's port, and its panels.
 
 
-endpoint "orion:8788"   // a remote daemon
-color truecolor
-keys {
-  // Global: live in every view.
-  global {
-    quit [ "q", "ctrl-c" ]      // quit afkd top
-    reload [ "ctrl-r" ]   // reload the config in place
+port 8080   // the dashboard
+theme dark
+panels {
+  // Board: the cards in flight.
+  board {
+    origins [ "https://ウェブ.example", "https://b.example" ]      // who may embed it
+    limit [ 50 ]   // cards shown
   }
-  info { back [ "i", "esc" ] }    // return to the overview
+  logs { tail [ "200", "wrap" ] }    // the log panel
   modal { "accept": [ "y" ] }
 }
 "#;
-    let after = r#"// top.afkd - where `afkd top` connects, and its keymap.
+    let after = r#"// web_ui.afkd - the dashboard's port, and its panels.
 
-endpoint "orion:8788" // a remote daemon
-color    truecolor
-keys {
-  // Global: live in every view.
-  global {
-    quit   "q", "ctrl-c" // quit afkd top
-    reload "ctrl-r"      // reload the config in place
+port  8080 // the dashboard
+theme dark
+panels {
+  // Board: the cards in flight.
+  board {
+    origins "https://ウェブ.example", "https://b.example" // who may embed it
+    limit   50                                            // cards shown
   }
-  info { back "i", "esc" } // return to the overview
+  logs { tail "200", "wrap" } // the log panel
   modal { accept: [ "y" ] }
 }
 "#;

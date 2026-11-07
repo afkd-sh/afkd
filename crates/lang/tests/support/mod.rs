@@ -650,8 +650,8 @@ fn string(lit: &StrLit) -> String {
     out
 }
 
-/// Every settings file under `dir`: a `top.afkd` client file, and the plugin config
-/// files under a `plugins/` directory, which [`v2_files`] skips; not under
+/// Every settings file under `dir`: the plugin config files under a `plugins/` directory,
+/// which [`v2_files`] skips; not under
 /// `conformance/`, whose cases' `plugins/` hold conf packs as written on purpose, build
 /// output, dependencies or a hidden directory.
 pub(crate) fn settings_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -671,7 +671,7 @@ pub(crate) fn settings_files(dir: &Path, out: &mut Vec<PathBuf>) {
                 if !(name.starts_with('.') || SKIPPED.contains(&&*name)) {
                     walk(&path, in_plugins || name == "plugins", out);
                 }
-            } else if name.ends_with(".afkd") && (in_plugins || name == "top.afkd") {
+            } else if in_plugins && name.ends_with(".afkd") {
                 out.push(path);
             }
         }
@@ -679,10 +679,9 @@ pub(crate) fn settings_files(dir: &Path, out: &mut Vec<PathBuf>) {
     walk(dir, false, out);
 }
 
-/// Every `.afkd` package file under `dir`: not a `top.afkd` client file, and not under
-/// `plugins/`, where plugin config files live, `conformance/`, whose cases are the
-/// language's inputs and fail or are laid out as written on purpose, build output,
-/// dependencies or a hidden directory.
+/// Every `.afkd` package file under `dir`: not under `plugins/`, where plugin config files
+/// live, `conformance/`, whose cases are the language's inputs and fail or are laid out as
+/// written on purpose, build output, dependencies or a hidden directory.
 pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
     const SKIPPED: [&str; 5] = ["target", "node_modules", "dist", "plugins", "conformance"];
     let mut entries: Vec<_> = fs::read_dir(dir)
@@ -699,7 +698,7 @@ pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if !(name.starts_with('.') || SKIPPED.contains(&&*name)) {
                 v2_files(&path, out);
             }
-        } else if name.ends_with(".afkd") && name != "top.afkd" {
+        } else if name.ends_with(".afkd") {
             out.push(path);
         }
     }

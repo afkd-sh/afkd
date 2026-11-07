@@ -7,12 +7,11 @@
 //! is survivable. Only no-daemon-at-startup and an incompatible daemon on re-attach exit 1.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread;
@@ -26,9 +25,9 @@ use afkd_engine::trace::{
     TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode,
 };
 use afkd_engine::wallclock::WallClock;
-use afkd_lang::{Config, TopSetting};
+use afkd_lang::Keymap;
 use afkd_system::{SystemLogClock, SystemWallClock};
-use afkd_tui::palette::{self, Palette};
+use afkd_tui::palette;
 use afkd_tui::{
     Ack, Badge, CardModel, ConfirmVerb, Control, DashboardModel, HostLoad, KeyContext, LogLine,
     Notice, PendingConfirm, Refusal, ServiceEvent, ServiceSpec, Shell, Verb, ViewState,
@@ -40,7 +39,7 @@ use crate::proto::{
     self, Command, Event, Frame, Handshake, LaneState, LogStream, Meta, NodeKind, NodeStatus,
     OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, PROTO_VERSION,
 };
-use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
+use crate::{socket_path, DefaultConfigPathError, Outcome};
 
 /// Where `afkd top` attaches, resolved once so a reconnect targets the same endpoint.
 pub(crate) enum Target {
@@ -80,71 +79,11 @@ impl Target {
     }
 }
 
-/// The endpoint and stored password `afkd top` resolves before connecting.
-#[derive(PartialEq, Eq)]
-pub(crate) struct TargetSpec {
-    /// The resolved TCP address, or `None` for the local UDS.
-    pub(crate) addr: Option<String>,
-    /// The stored `top { password }`, used only for a TCP address.
-    pub(crate) stored_password: Option<String>,
-}
-
-// Leaves out the stored password.
-impl std::fmt::Debug for TargetSpec {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TargetSpec")
-            .field("addr", &self.addr)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Resolves the endpoint and stored password: the `<host[:port]>` arg wins over
-/// `top { endpoint }`, the password is `top { password }` whatever the source. Normalized
-/// through [`with_default_port`] here, so the dial and every message name the same
-/// `host:port`. Shared with [`crate::control::run_control`] so the verbs cannot drift.
-pub(crate) fn resolve_target(arg: Option<String>, config: Option<&Config>) -> TargetSpec {
-    let top = config.and_then(|c| c.top.as_ref());
-    let configured_endpoint = top.and_then(|t| t.settings.opt_scalar("endpoint").map(String::from));
-    let stored_password = top.and_then(|t| t.settings.opt_scalar("password").map(String::from));
-    TargetSpec {
-        addr: arg
-            .or(configured_endpoint)
-            .map(|addr| with_default_port(&addr).into_owned()),
-        stored_password,
-    }
-}
-
-/// Resolves the client's palette from its own `top { color }`, `auto` decided against the
-/// given `COLORTERM`. Client-local, so a TCP session takes the operator machine's colours.
-/// Fail-open, unlike [`crate::host::parse_tcp_endpoint`]: a bad value returns
-/// [`Palette::Ansi`] with a message, since a colour is not worth refusing to start over.
-pub(crate) fn parse_palette(
-    top: Option<&TopSetting>,
-    colorterm: Option<&OsStr>,
-    config_path: &Path,
-) -> (Palette, Option<String>) {
-    let Some(top) = top.filter(|t| t.settings.has("color")) else {
-        return (Palette::Ansi, None);
-    };
-    let settings = &top.settings;
-    let stamp = |key: &str, problem: String| {
-        crate::setting_stamp(config_path, settings, top.line, key, &problem)
-    };
-    // `scalar` already words the valueless and block-valued cases distinctly.
-    let word = match settings.scalar("color") {
-        Ok(word) => word,
-        Err(err) => return (Palette::Ansi, Some(stamp("color", err.problem))),
-    };
-    match palette::from_setting(word, colorterm) {
-        Some(depth) => (depth, None),
-        None => (
-            Palette::Ansi,
-            Some(stamp(
-                "color",
-                format!("`{word}` is not a color depth (expected `ansi`, `truecolor`, or `auto`)"),
-            )),
-        ),
-    }
+/// Resolves the `<host[:port]>` arg to the TCP address `afkd top` dials, or `None` for the
+/// local UDS. Normalized through [`with_default_port`] here, so the dial and every message name
+/// the same `host:port`. Shared with [`crate::client::remote`] so the verbs cannot drift.
+pub(crate) fn resolve_target(arg: Option<String>) -> Option<String> {
+    arg.map(|addr| with_default_port(&addr).into_owned())
 }
 
 /// The idle redraw / key-poll tick.
@@ -430,30 +369,16 @@ pub(crate) fn prompt_password() -> io::Result<String> {
 ///
 /// # Errors
 ///
-/// Returns [`DefaultConfigPathError`] when no endpoint is given or configured and the state
-/// directory that holds the local socket cannot be named.
+/// Returns [`DefaultConfigPathError`] when no endpoint is given and the state directory that
+/// holds the local socket cannot be named.
 pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
     // coverage: effectful (live socket, raw-mode TTY); e2e covers it in crates/cli/tests.
-    //
-    // The client defaults are best-effort: a load failure means no configured endpoint,
-    // not a fatal, and what `top.afkd` could not give is said on plain stderr here.
-    let client = default_config_path()
-        .ok()
-        .map(|path| crate::configload::client(&path));
-    for notice in client.iter().flat_map(|client| &client.notices) {
-        eprintln!("afkd top: {notice}");
-    }
-    let (config, client_path) = match client {
-        Some(client) => (client.config, Some(client.path)),
-        None => (None, None),
-    };
-    let spec = resolve_target(endpoint, config.as_ref());
-    let mut target = match spec.addr {
-        // Dial first, with the stored password if any: only the daemon knows whether the
-        // endpoint is gated, so prompting up front would extract a secret it never wants.
+    let mut target = match resolve_target(endpoint) {
+        // Dial first, with no password: only the daemon knows whether the endpoint is gated,
+        // so prompting up front would extract a secret it never wants.
         Some(addr) => Target::Tcp {
             addr,
-            password: spec.stored_password,
+            password: None,
         },
         None => Target::Uds(socket_path()?),
     };
@@ -487,23 +412,9 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
 
     // The shell is RAII-restored on every return and panic; a no-TTY `afkd top` refuses.
     let mut model = attached_model(&first, &target);
-    // A bad `top { color }` is reported on plain stderr ahead of the alternate screen and
-    // the session runs on 16 colours.
-    let colorterm = std::env::var_os("COLORTERM");
-    let (palette, palette_fault) = client_path
-        .as_deref()
-        .map_or((Palette::Ansi, None), |path| {
-            parse_palette(
-                config.as_ref().and_then(|c| c.top.as_ref()),
-                colorterm.as_deref(),
-                path,
-            )
-        });
-    if let Some(message) = palette_fault {
-        eprintln!("afkd top: {message}");
-    }
-    // Both config readers above took `&Config`, so moving it here is clean.
-    let keymap = config.map(|c| c.keymap).unwrap_or_default();
+    // The best depth the terminal advertises; `NO_COLOR` still outranks it in the shell.
+    let palette = palette::detect(std::env::var_os("COLORTERM").as_deref());
+    let keymap = Keymap::default();
     let Ok(mut shell) = Shell::enter(Arc::new(SystemLogClock::new()), keymap, palette) else {
         eprintln!("afkd top requires a terminal");
         return Ok(Outcome::Failure);
@@ -1922,6 +1833,8 @@ fn read_frame<T: serde::de::DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::endpoint::DEFAULT_TOP_PORT;
     use crate::proto::ReloadOutcome;
@@ -3779,7 +3692,7 @@ mod tests {
             model.up_since >= before.checked_sub(UPTIME).unwrap()
                 && model.up_since <= after.checked_sub(UPTIME).unwrap()
         );
-        let keymap = afkd_lang::Keymap::default();
+        let keymap = Keymap::default();
         let view = afkd_tui::list_view(
             &model,
             since + Duration::from_secs(5),
@@ -3978,7 +3891,7 @@ mod tests {
     /// order — everything up to the first category seam, keys only (a poisoned card's `✕`
     /// recovery line rides there too, but it is a `Note`, not a cell).
     fn footer_action_cells(model: &DashboardModel) -> Vec<(String, String, bool)> {
-        let keymap = afkd_lang::Keymap::default();
+        let keymap = Keymap::default();
         afkd_tui::list_view(model, model.started, afkd_tui::Keys::from(&keymap))
             .footer
             .into_iter()
@@ -5400,226 +5313,30 @@ mod tests {
 
     // --- Endpoint / password resolution + the TCP wire path (ADR-0060 §6/§7) --------
 
-    /// A `Config` carrying a `top { endpoint … password … }` block, for the resolution
-    /// tests. Either scalar may be omitted (`None`).
-    fn config_with_top(endpoint: Option<&str>, password: Option<&str>) -> Config {
-        use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue, TopSetting};
-        let mut entries = Vec::new();
-        if let Some(endpoint) = endpoint {
-            entries.push(SettingsEntry {
-                key: "endpoint".into(),
-                line: 2,
-                value: Some(SettingsValue::Scalar(endpoint.into())),
-                block: None,
-            });
-        }
-        if let Some(password) = password {
-            entries.push(SettingsEntry {
-                key: "password".into(),
-                line: 3,
-                value: Some(SettingsValue::Scalar(password.into())),
-                block: None,
-            });
-        }
-        Config {
-            top: Some(TopSetting {
-                settings: SettingsTree::from_entries(entries),
-                line: 1,
-            }),
-            ..Config::default()
-        }
-    }
-
     #[test]
-    fn resolve_target_precedence() {
-        // The `<ip:port>` arg wins over `top { endpoint }`; the stored password comes from
-        // `top { password }` regardless of the address source; no address ⇒ UDS. The table
-        // over `with_default_port` is `endpoint.rs`'s; what is proven here is that
-        // `resolve_target` routes through it.
+    fn resolve_target_normalizes_the_arg() {
+        // No arg ⇒ UDS. The table over `with_default_port` is `endpoint.rs`'s; what is proven
+        // here is that `resolve_target` routes through it.
         let port = DEFAULT_TOP_PORT;
-        let rows = vec![
-            (
-                Some("arg-host:2"),
-                Some((Some("cfg-host:1"), Some("s3cret"))),
-                Some("arg-host:2".into()),
-                Some("s3cret"),
-            ),
-            (
-                None,
-                Some((Some("cfg-host:1"), Some("s3cret"))),
-                Some("cfg-host:1".into()),
-                Some("s3cret"),
-            ),
-            (
-                Some("arg-host:2"),
-                Some((None, Some("s3cret"))),
-                Some("arg-host:2".into()),
-                Some("s3cret"),
-            ),
-            (None, None, None, None),
-            // An endpoint and no stored password: the client will prompt.
-            (
-                None,
-                Some((Some("cfg-host:1"), None)),
-                Some("cfg-host:1".into()),
-                None,
-            ),
-            (
-                Some("198.51.100.39"),
-                None,
-                Some(format!("198.51.100.39:{port}")),
-                None,
-            ),
+        let rows = [
+            (None, None),
+            (Some("arg-host:2"), Some("arg-host:2".to_owned())),
+            (Some("198.51.100.39"), Some(format!("198.51.100.39:{port}"))),
             (
                 Some("198.51.100.39:9000"),
-                None,
                 Some("198.51.100.39:9000".into()),
-                None,
             ),
-            (Some("::1"), None, Some(format!("[::1]:{port}")), None),
-            (Some("orion"), None, Some(format!("orion:{port}")), None),
-            (
-                None,
-                Some((Some("198.51.100.39"), Some("s3cret"))),
-                Some(format!("198.51.100.39:{port}")),
-                Some("s3cret"),
-            ),
-            (
-                None,
-                Some((Some("orion"), Some("s3cret"))),
-                Some(format!("orion:{port}")),
-                Some("s3cret"),
-            ),
-            (
-                Some("::1"),
-                Some((Some("198.51.100.39"), Some("s3cret"))),
-                Some(format!("[::1]:{port}")),
-                Some("s3cret"),
-            ),
+            (Some("::1"), Some(format!("[::1]:{port}"))),
+            (Some("orion"), Some(format!("orion:{port}"))),
         ];
-        for (arg, top, addr, stored_password) in rows {
-            let config = top.map(|(endpoint, password)| config_with_top(endpoint, password));
-            assert_eq!(
-                resolve_target(arg.map(str::to_owned), config.as_ref()),
-                TargetSpec {
-                    addr,
-                    stored_password: stored_password.map(str::to_owned),
-                },
-                "arg {arg:?}, top {top:?}"
-            );
+        for (arg, addr) in rows {
+            assert_eq!(resolve_target(arg.map(str::to_owned)), addr, "arg {arg:?}");
         }
     }
 
-    /// A `top { }` block carrying `entries` as `(key, value, line)` scalars — the shape
-    /// [`parse_palette`] reads. The block's own keyword sits on line 1, so a key given
-    /// line 0 (the "no line recorded" case) exercises the stamp's fallback.
-    fn top_block(entries: &[(&str, &str, usize)]) -> TopSetting {
-        use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
-        let entries = entries
-            .iter()
-            .map(|(key, value, line)| SettingsEntry {
-                key: (*key).to_owned(),
-                line: *line,
-                value: Some(SettingsValue::Scalar((*value).to_owned())),
-                block: None,
-            })
-            .collect();
-        TopSetting {
-            settings: SettingsTree::from_entries(entries),
-            line: 1,
-        }
-    }
-
-    /// The config path every stamp assertion below is written against.
-    const CONF: &str = "/tmp/afkd.conf";
-
-    #[test]
-    fn parse_palette_per_color_setting() {
-        // No block at all, an empty block, and a `top { }` that configures the endpoint but
-        // says nothing about colour: all three are the default 16-colour render, silently.
-        let empty = top_block(&[]);
-        let endpoint_only = top_block(&[("endpoint", "198.51.100.39", 2)]);
-        for top in [None, Some(&empty), Some(&endpoint_only)] {
-            assert_eq!(
-                parse_palette(top, Some(OsStr::new("truecolor")), Path::new(CONF)),
-                (Palette::Ansi, None),
-                "{top:?}"
-            );
-        }
-
-        // The two explicit depths ignore `COLORTERM`; `auto` is the only word that reads it.
-        for (word, colorterm, want) in [
-            ("ansi", None, Palette::Ansi),
-            ("ansi", Some("truecolor"), Palette::Ansi),
-            ("truecolor", None, Palette::Rgb),
-            ("truecolor", Some("256color"), Palette::Rgb),
-            ("auto", Some("truecolor"), Palette::Rgb),
-            ("auto", Some("24bit"), Palette::Rgb),
-            ("auto", Some("xterm-256color"), Palette::Ansi),
-            ("auto", Some(""), Palette::Ansi),
-            ("auto", None, Palette::Ansi),
-        ] {
-            let top = top_block(&[("color", word, 4)]);
-            assert_eq!(
-                parse_palette(Some(&top), colorterm.map(OsStr::new), Path::new(CONF)),
-                (want, None),
-                "`color {word}` with COLORTERM={colorterm:?}"
-            );
-        }
-
-        // A misspelling is one stamped line at the key's own line, quoting the word and
-        // naming the three legal ones — and a fall back to the default render, not a refusal to
-        // start: `top`'s config read is best-effort.
-        let top = top_block(&[("endpoint", "198.51.100.39", 2), ("color", "truecolour", 4)]);
-        let (depth, message) = parse_palette(Some(&top), None, Path::new(CONF));
-        assert_eq!(depth, Palette::Ansi);
-        let message = message.expect("a bad value is reported");
-        assert!(message.starts_with("/tmp/afkd.conf:4: "), "{message}");
-        for needle in ["`truecolour`", "`ansi`", "`truecolor`", "`auto`"] {
-            assert!(message.contains(needle), "{needle}: {message}");
-        }
-        assert_eq!(message.lines().count(), 1, "exactly one line: {message}");
-        // The near-misses the exact-match grammar refuses on purpose (afkd's own value
-        // words are never case-folded).
-        for word in ["Truecolor", "rgb"] {
-            let top = top_block(&[("color", word, 4)]);
-            let (depth, message) =
-                parse_palette(Some(&top), Some(OsStr::new("truecolor")), Path::new(CONF));
-            assert_eq!(depth, Palette::Ansi, "`color {word}` is not a depth");
-            assert!(message.is_some_and(|m| m.contains(&format!("`{word}`"))));
-        }
-
-        // A bare `color` is a *different* fault from a misspelling, and keeps the words
-        // `SettingsTree::scalar` already uses for it.
-        let valueless = TopSetting {
-            settings: afkd_lang::SettingsTree::from_entries(vec![afkd_lang::SettingsEntry {
-                key: "color".into(),
-                line: 7,
-                value: None,
-                block: None,
-            }]),
-            line: 1,
-        };
-        assert_eq!(
-            parse_palette(Some(&valueless), None, Path::new(CONF)),
-            (
-                Palette::Ansi,
-                Some("/tmp/afkd.conf:7: setting `color` expects a single value".into())
-            )
-        );
-
-        // A key with no recorded line stamps the `top` keyword itself, so it always names
-        // somewhere real (the `bind` rule).
-        let lineless = top_block(&[("color", "truecolour", 0)]);
-        let (_, message) = parse_palette(Some(&lineless), None, Path::new(CONF));
-        assert!(message.is_some_and(|m| m.starts_with("/tmp/afkd.conf:1: ")));
-    }
-
-    /// The resolved address for a CLI arg, with no config in play.
+    /// The resolved address for a CLI arg.
     fn resolved(arg: &str) -> String {
-        resolve_target(Some(arg.into()), None)
-            .addr
-            .expect("an arg is a TCP address")
+        resolve_target(Some(arg.into())).expect("an arg is a TCP address")
     }
 
     #[test]

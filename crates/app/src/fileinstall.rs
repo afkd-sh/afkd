@@ -24,8 +24,8 @@ use crate::{
 /// The extension every config file ends in (lang-v2 §2.1).
 const AFKD_EXT: &str = "afkd";
 
-/// The config folder's own files, which an installed file may not replace.
-const RESERVED: [&str; 2] = ["daemon.afkd", "top.afkd"];
+/// The config folder's own file, which an installed file may not replace.
+const RESERVED: &str = "daemon.afkd";
 
 /// A file `afkd --install` put in place, as data: the CLI owns the wording.
 #[derive(Debug)]
@@ -132,12 +132,9 @@ fn install_file_into(
     {
         return Err(not_afkd());
     }
-    if let Some(reserved) = RESERVED
-        .iter()
-        .find(|reserved| name == OsStr::new(reserved))
-    {
+    if name == OsStr::new(RESERVED) {
         return Err(InstallFileError::Reserved {
-            name: reserved.to_string(),
+            name: RESERVED.to_owned(),
         });
     }
     if !entry.is_file() {
@@ -389,20 +386,14 @@ mod tests {
         let (config, entry, outside, _file) = setup(&[("daemon.afkd", DAEMON)], "x.afkd", UPDATE);
         let at = |name: &str| outside.path().join(name);
         fs::write(at("daemon.afkd"), DAEMON).unwrap();
-        fs::write(at("top.afkd"), "").unwrap();
         fs::write(at("notes.txt"), UPDATE).unwrap();
         fs::create_dir(at("dir.afkd")).unwrap();
         let before = listing(config.path());
-        let cases: [(PathBuf, &Path, &str); 6] = [
+        let cases: [(PathBuf, &Path, &str); 5] = [
             (
                 at("daemon.afkd"),
                 &entry,
                 "daemon.afkd is the daemon config's own file",
-            ),
-            (
-                at("top.afkd"),
-                &entry,
-                "top.afkd is the daemon config's own file",
             ),
             (at("notes.txt"), &entry, "notes.txt is not a .afkd file"),
             (at("dir.afkd"), &entry, "dir.afkd is not a .afkd file"),

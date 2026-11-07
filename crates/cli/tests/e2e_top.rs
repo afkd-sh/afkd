@@ -3,13 +3,14 @@
 //!
 //! The suite's rule: a case lives here only when its behaviour exists **between two real
 //! processes** — the daemon and client agreeing on a socket under real env, the binary's
-//! `top.afkd` wiring, real signals, a real FIFO or process-group kill, or real disk under
-//! the daemon. Whatever a fixture-fed model, a `TestBackend` or an in-process host can show
-//! is pinned in `crates/app` (`top.rs`, `host.rs`, `backfill.rs`) and `crates/tui` instead.
-//! The dashboard is seeded and driven **entirely over the wire**: the client attaches to the
-//! daemon's control socket, seeds its model from the attach snapshot, folds the event
-//! stream, and sends the operator-subset controls back. The client is a pure observer — the
-//! client detaching (`q`) must never wind the daemon down.
+//! terminal wiring (its colour depth, its password prompt), real signals, a real FIFO or
+//! process-group kill, or real disk under the daemon. Whatever a fixture-fed model, a
+//! `TestBackend` or an in-process host can show is pinned in `crates/app` (`top.rs`,
+//! `host.rs`, `backfill.rs`) and `crates/tui` instead. The dashboard is seeded and driven
+//! **entirely over the wire**: the client attaches to the daemon's control socket, seeds its
+//! model from the attach snapshot, folds the event stream, and sends the operator-subset
+//! controls back. The client is a pure observer — the client detaching (`q`) must never wind
+//! the daemon down.
 //!
 //! ## The two-process harness
 //!
@@ -488,125 +489,39 @@ svc :: service(interval) {
     detach_and_drain(tui, daemon);
 }
 
-/// End-to-end: a `keys { }` rebind in the client's own `top.afkd`
-/// **actually drives dispatch**. The file binds `overview.service_stop` to `[ "d" ]` (moving it
-/// off the stock `x`); the client reads that block into its `Keymap` at boot
-/// ([`Shell::enter`]) and `translate_key` resolves the pressed key through it. So pressing
-/// `d` — a key that does *nothing* under the default keymap — stops the service over the
-/// wire, and the row settles `Stopped`. This is the whole chain observed on a real
-/// PTY client: config → lowered keymap → `chord_of` → `action_for(overview, d)` →
-/// `StopSelected` → wire `Stop`. (The stock-key-is-dead and unbound-inert halves are unit-proven
-/// in `shell.rs`; a negative "x did nothing" wait is inherently racy, so this observes the
-/// positive rebind.) The daemon never reads `top.afkd` (lang-v2 §17.2), so only the client's
-/// load can make `d` stop anything.
-#[test]
-fn top_dispatches_through_a_rebound_keymap_from_config() {
-    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
-    write_sibling(
-        dir.path(),
-        "top.afkd",
-        "keys {\n  overview { service_stop [ \"d\" ] }\n}\n",
-    );
+/// A service whose forced run holds `▶ Busy` for a catchable window: a `service(manual)` with
+/// a slow `on_run` (`sleep 4`).
+const SLOW_MANUAL: &str = "import \"afkd\"; import \"service:manual\"\nsvc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n";
 
+/// A daemon running [`SLOW_MANUAL`], and an `afkd top` attached to it under `env` whose `t` has
+/// forced the run, so the `svc` row reads `▶ Busy`; with the `(row, column)` of the badge's `▶`
+/// glyph. The cell is located by **column position** on the row that carries the badge (never
+/// a byte index: the `▶` is multi-byte, and a wide glyph left of it would slew one), so its
+/// hue is the real SGR the client emitted, not a `TestBackend` value. The client's selection
+/// bar is found before any key is sent, at whatever depth it paints.
+fn busy_client(env: &[(&str, &str)]) -> (tempfile::TempDir, Daemon, CapturedTui, (u16, usize)) {
+    let dir = dir_with_tree("", &[("grp", SLOW_MANUAL)]);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_wait_for_board(dir.path());
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
-        "the client never rendered the svc row as Idle; last screen:\n{}",
-        tui.screen()
-    );
-
-    // `d` is the rebound stop key — inert under the default keymap, but the client loaded the
-    // `keys {}` block, so it sends a wire `Stop` and the row settles `Stopped`.
-    tui.send(b"d");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Stopped")),
-        "the svc row never settled Stopped after the rebound `d`; last screen:\n{}",
-        tui.screen()
-    );
-
-    tui.send(b"q");
-    let client = tui.wait_exit(BUDGET);
-    assert_eq!(
-        client.status.code(),
-        Some(0),
-        "the client detaches with exit 0"
-    );
-
-    signal_child(&daemon, libc::SIGINT);
-    let out = wait_or_kill(daemon, BUDGET);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "the daemon drains cleanly (exit 0); stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// The palette depth switch end-to-end (ADR-0060 §7): `color truecolor` in the
-/// **client's own** `top.afkd` makes a live `afkd top` paint the `▶ Busy` state cell in
-/// the night look's accent blue `#7aa2f7` instead of the terminal-defined ANSI cyan, and
-/// mark the running row with the one-cell `◆` text mark in that blue instead of the 🔷 emoji.
-///
-/// A catchable Busy window: a `service(manual)` with a slow `on_run` (`sleep 4`), forced to run
-/// with `t`.
-/// The hue is read off the **vt100 grid** at the badge glyph's own column (never a byte index —
-/// the `▶` is multi-byte), so this is the real SGR the client emitted, not a `TestBackend`
-/// value. The absence sweep on the other side is what makes it a *move*: no cell on the frame
-/// carries ANSI cyan, so the accent is out of the 16-colour palette rather than a second
-/// spelling of it.
-///
-/// The same run proves two more halves of the switch at no extra cost. The **daemon** never
-/// reads `top.afkd` (lang-v2 §17.2), so it drains cleanly at exit 0 whatever depth the client
-/// paints at. And the client's selection bar is found by
-/// `selection_bar_rows` before any key is sent, which at this depth is the 24-bit `#232a45`
-/// bar: the helper really is palette-independent, not quietly pinned to `Indexed(24)`.
-#[test]
-fn top_paints_busy_in_the_brand_blue_under_truecolor() {
-    /// The TUI's accent at 24-bit depth: the night look's `#7aa2f7`.
-    const ACCENT: vt100::Color = vt100::Color::Rgb(0x7a, 0xa2, 0xf7);
-    /// ANSI cyan (SGR 36), the accent at the 16-colour depth, which must appear nowhere here.
-    const ANSI_CYAN: vt100::Color = vt100::Color::Idx(6);
-
-    let dir = dir_with_tree(
-        "",
-        &[(
-            "grp",
-            "import \"afkd\"; import \"service:manual\"\nsvc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n",
-        )],
-    );
-    write_sibling(dir.path(), "top.afkd", "color truecolor\n");
-
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
-
-    // `NO_COLOR` is set empty rather than left to the ambient environment: the convention
-    // counts a *non-empty* value as "suppress", so this pins the precedence's top rung open
-    // without depending on how the suite was launched.
-    let tui = spawn_captured_with_env(dir.path(), &["top"], &[("NO_COLOR", "")]);
+    let tui = spawn_captured_with_env(dir.path(), &["top"], env);
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Service")),
-        "the board never painted its column header on attach; last screen:\n{}",
+        "the board never painted its column header on attach under {env:?}; last screen:\n{}",
         tui.screen()
     );
     tui.wait_for_selection(BUDGET, |rows| !rows.is_empty())
         .unwrap_or_else(|rows| {
             panic!(
-                "no row carried the 24-bit selection bar on attach (bar rows {rows:?}); last \
-                 screen:\n{}",
+                "no row carried the selection bar on attach under {env:?} (bar rows {rows:?}); \
+                 last screen:\n{}",
                 tui.screen()
             )
         });
 
-    // Force a run of the parked service: the `sleep 4` holds it `▶ Busy` for a catchable window.
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s
@@ -615,10 +530,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
         "the svc row never rendered its `▶ Busy` badge after the forced run; last screen:\n{}",
         tui.screen()
     );
-
-    // The badge glyph's cell, located by **column position** on the row that carries the
-    // badge, so a wide glyph left of it cannot slew a byte index.
-    let (row, col) = (0..40u16)
+    let badge = (0..40u16)
         .find_map(|r| {
             let cells = tui.row_cells(r);
             let text: String = cells
@@ -635,84 +547,26 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
                 tui.screen()
             )
         });
-    let cells = tui.row_cells(row);
-    assert_eq!(
-        cells[col].1,
-        ACCENT,
-        "the `▶ Busy` state cell paints the accent blue under `color truecolor`; \
-         last screen:\n{}",
-        tui.screen()
-    );
-    // The label rides the same hue as its glyph — the accent is the whole `State` cell, not
-    // one decorated character.
-    assert_eq!(
-        cells[col + 2].0,
-        "B",
-        "the badge label follows its glyph one space later"
-    );
-    assert_eq!(
-        cells[col + 2].1,
-        ACCENT,
-        "the badge label carries the accent too"
-    );
-    // The row leads with its executing mark, the one-cell text diamond in the same blue,
-    // and draws no emoji diamond.
-    let (mark, mark_fg) = cells
-        .iter()
-        .find(|(c, _)| !c.trim().is_empty())
-        .expect("the busy row draws its cells");
-    assert_eq!(
-        (mark.as_str(), *mark_fg),
-        ("◆", ACCENT),
-        "the busy row's first cell is the executing `◆` in the accent; last screen:\n{}",
-        tui.screen()
-    );
-    assert!(
-        !cells.iter().any(|(c, _)| c.contains('🔷')),
-        "the busy row draws no 🔷 under `color truecolor`; last screen:\n{}",
-        tui.screen()
-    );
+    (dir, daemon, tui, badge)
+}
 
-    // The move, not an addition: the 16-colour cyan is gone from the whole frame.
-    for r in 0..40u16 {
-        for (x, (cell, fg)) in tui.row_cells(r).into_iter().enumerate() {
-            assert_ne!(
-                fg, ANSI_CYAN,
-                "cell ({x},{r}) {cell:?} still paints the ANSI cyan the accent moved off"
-            );
-        }
-    }
-
-    tui.send(b"q");
-    let client = tui.wait_exit(BUDGET);
-    assert_eq!(
-        client.status.code(),
-        Some(0),
-        "the client detaches with exit 0"
-    );
-    assert!(
-        client.stderr.is_empty(),
-        "a well-formed `color` value prints nothing on stderr: {}",
-        String::from_utf8_lossy(&client.stderr)
-    );
-
-    // The daemon never read the client's file.
-    signal_child(&daemon, libc::SIGINT);
-    let out = wait_or_kill(daemon, BUDGET);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "the daemon ignores the client's `color` and drains cleanly (exit 0); \
-         stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+/// Every foreground colour on `tui`'s frame, with the cell's text and position.
+fn frame_colours(tui: &CapturedTui) -> Vec<((usize, u16), String, vt100::Color)> {
+    (0..40u16)
+        .flat_map(|r| {
+            tui.row_cells(r)
+                .into_iter()
+                .enumerate()
+                .map(move |(x, (cell, fg))| ((x, r), cell, fg))
+        })
+        .collect()
 }
 
 /// The host-load chips at 24-bit, between the real client and daemon: the client reads its
-/// terminal off its own environment, so under kitty's `TERM` every lane sits between the
-/// two Powerline caps in the chip colour, the cpu bars in their blue, and under a plain
-/// `TERM` the same strip draws square ends instead, never a glyph that terminal may lack. The
-/// shape is asserted, never the values: the readings are this host's.
+/// depth and its terminal off its own environment, so under kitty's `TERM` every lane sits
+/// between the two Powerline caps in the chip colour, the cpu bars in their blue, and under a
+/// plain `TERM` the same strip draws square ends instead, never a glyph that terminal may lack.
+/// The shape is asserted, never the values: the readings are this host's.
 #[test]
 fn top_draws_the_load_graphs_on_chips_under_truecolor() {
     /// The chip colour, `#1f2335`, which a round cap is drawn in.
@@ -723,7 +577,6 @@ fn top_draws_the_load_graphs_on_chips_under_truecolor() {
     const RIGHT: &str = "\u{E0B4}";
 
     let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
-    write_sibling(dir.path(), "top.afkd", "color truecolor\n");
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -737,6 +590,7 @@ fn top_draws_the_load_graphs_on_chips_under_truecolor() {
             &["top"],
             &[
                 ("TERM", term),
+                ("COLORTERM", "truecolor"),
                 ("TERM_PROGRAM", ""),
                 ("WT_SESSION", ""),
                 ("NO_COLOR", ""),
@@ -806,95 +660,132 @@ fn top_draws_the_load_graphs_on_chips_under_truecolor() {
     );
 }
 
-/// The fallback half of the switch, end-to-end: a **bad** `color` value is a stamped
-/// `<file>:<line>:<col>: error: …` line on plain stderr — emitted *before* the alternate screen
-/// swallows it — and the session runs on at the default 16-colour depth rather than refusing to
-/// start over a colour. `top`'s config read is best-effort by design, and this is what that means
-/// in practice.
+/// The palette depth end-to-end (ADR-0060 §7): a terminal whose `COLORTERM` advertises 24-bit
+/// colour, as `truecolor` or `24bit`, makes a live `afkd top` paint the `▶ Busy` state cell in
+/// the night look's accent blue `#7aa2f7` instead of the terminal-defined ANSI cyan, and mark
+/// the running row with the one-cell `◆` text mark in that blue instead of the 🔷 emoji. No
+/// file asks for it: the client reads its depth off the terminal alone.
+///
+/// The absence sweep is what makes it a *move*: no cell on the frame carries ANSI cyan, so the
+/// accent is out of the 16-colour palette rather than a second spelling of it. And the
+/// client's selection bar is found by `selection_bar_rows` before any key is sent, which at
+/// this depth is the 24-bit `#232a45` bar: the helper really is palette-independent, not
+/// quietly pinned to `Indexed(24)`.
 #[test]
-fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
-    let dir = dir_with_tree(
-        "",
-        &[(
-            "grp",
-            "import \"afkd\"; import \"service:manual\"\nsvc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n",
-        )],
-    );
-    write_sibling(dir.path(), "top.afkd", "color truecolour\n");
+fn top_paints_busy_in_the_brand_blue_under_truecolor() {
+    /// The TUI's accent at 24-bit depth: the night look's `#7aa2f7`.
+    const ACCENT: vt100::Color = vt100::Color::Rgb(0x7a, 0xa2, 0xf7);
+    /// ANSI cyan (SGR 36), the accent at the 16-colour depth, which must appear nowhere here.
+    const ANSI_CYAN: vt100::Color = vt100::Color::Idx(6);
 
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
+    for colorterm in ["truecolor", "24bit"] {
+        // `NO_COLOR` is set empty rather than left to the ambient environment: the convention
+        // counts a *non-empty* value as "suppress", so this pins the precedence's top rung
+        // open without depending on how the suite was launched.
+        let env = [("COLORTERM", colorterm), ("NO_COLOR", "")];
+        let (_dir, daemon, tui, (row, col)) = busy_client(&env);
+        let cells = tui.row_cells(row);
+        assert_eq!(
+            cells[col].1,
+            ACCENT,
+            "the `▶ Busy` state cell paints the accent blue under COLORTERM={colorterm}; \
+             last screen:\n{}",
+            tui.screen()
+        );
+        // The label rides the same hue as its glyph — the accent is the whole `State` cell,
+        // not one decorated character.
+        assert_eq!(
+            cells[col + 2].0,
+            "B",
+            "the badge label follows its glyph one space later"
+        );
+        assert_eq!(
+            cells[col + 2].1,
+            ACCENT,
+            "the badge label carries the accent too"
+        );
+        // The row leads with its executing mark, the one-cell text diamond in the same blue,
+        // and draws no emoji diamond.
+        let (mark, mark_fg) = cells
+            .iter()
+            .find(|(c, _)| !c.trim().is_empty())
+            .expect("the busy row draws its cells");
+        assert_eq!(
+            (mark.as_str(), *mark_fg),
+            ("◆", ACCENT),
+            "the busy row's first cell is the executing `◆` in the accent under \
+             COLORTERM={colorterm}; last screen:\n{}",
+            tui.screen()
+        );
+        assert!(
+            !cells.iter().any(|(c, _)| c.contains('🔷')),
+            "the busy row draws no 🔷 under COLORTERM={colorterm}; last screen:\n{}",
+            tui.screen()
+        );
 
-    let tui = spawn_captured_with_env(dir.path(), &["top"], &[("NO_COLOR", "")]);
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Service")),
-        "the board never painted despite the bad colour value; last screen:\n{}",
-        tui.screen()
-    );
+        // The move, not an addition: the 16-colour cyan is gone from the whole frame.
+        for ((x, r), cell, fg) in frame_colours(&tui) {
+            assert_ne!(
+                fg, ANSI_CYAN,
+                "cell ({x},{r}) {cell:?} still paints the ANSI cyan the accent moved off \
+                 under COLORTERM={colorterm}"
+            );
+        }
 
-    // The session is alive and painting at the fallback depth: the busy accent is the ANSI
-    // cyan, exactly as it was before the key existed.
-    tui.send(b"t");
-    assert!(
-        tui.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("svc") && l.contains("▶ Busy"))),
-        "the svc row never went busy on the fallback depth; last screen:\n{}",
-        tui.screen()
-    );
-    let busy = (0..40u16)
-        .find_map(|r| {
-            let cells = tui.row_cells(r);
-            let text: String = cells
-                .iter()
-                .map(|(c, _)| if c.is_empty() { " " } else { c.as_str() })
-                .collect();
-            (text.contains("svc") && text.contains("▶ Busy"))
-                .then(|| cells.iter().position(|(c, _)| c == "▶").map(|c| cells[c].1))
-                .flatten()
-        })
-        .expect("the busy svc row renders its badge glyph");
+        tui.send(b"q");
+        let client = tui.wait_exit(BUDGET);
+        assert_eq!(
+            client.status.code(),
+            Some(0),
+            "the client detaches with exit 0"
+        );
+        assert!(
+            client.stderr.is_empty(),
+            "picking the depth prints nothing on stderr: {}",
+            String::from_utf8_lossy(&client.stderr)
+        );
+        signal_child(&daemon, libc::SIGINT);
+        let out = wait_or_kill(daemon, BUDGET);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "the daemon drains cleanly (exit 0); stderr=\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// The other two depths, end-to-end: with no `COLORTERM` the busy accent is the 16-colour ANSI
+/// cyan, and under a non-empty `NO_COLOR` a terminal that advertises 24-bit colour still gets
+/// no hue on the busy cell and no 24-bit colour anywhere on the frame, since `NO_COLOR`
+/// outranks the depth.
+#[test]
+fn top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color() {
+    // The spawner removes any ambient `COLORTERM`, so this is a terminal that advertises none.
+    let (_dir, daemon, tui, (row, col)) = busy_client(&[("NO_COLOR", "")]);
     assert_eq!(
-        busy,
+        tui.row_cells(row)[col].1,
         vt100::Color::Idx(6),
-        "a rejected value falls back to the 16-colour accent, not to no colour at all"
+        "without a 24-bit terminal the `▶ Busy` cell is the ANSI cyan; last screen:\n{}",
+        tui.screen()
     );
+    detach_and_drain(tui, daemon);
 
-    tui.send(b"q");
-    let client = tui.wait_exit(BUDGET);
-    assert_eq!(client.status.code(), Some(0), "the session still exits 0");
-
-    // Exactly one stamped §18.1 headline, naming the file, the `color` line and column and the
-    // offending word — on stderr, which never entered the alternate screen.
-    let stderr = String::from_utf8_lossy(&client.stderr);
-    let faults: Vec<&str> = stderr
-        .lines()
-        .filter(|l| l.contains("error: color has no value"))
-        .collect();
+    let (_dir, daemon, tui, (row, col)) =
+        busy_client(&[("COLORTERM", "truecolor"), ("NO_COLOR", "1")]);
     assert_eq!(
-        faults.len(),
-        1,
-        "exactly one colour fault is reported; stderr=\n{stderr}"
+        tui.row_cells(row)[col].1,
+        vt100::Color::Default,
+        "under NO_COLOR the `▶ Busy` cell carries no hue; last screen:\n{}",
+        tui.screen()
     );
-    let fault = faults[0];
-    assert!(
-        fault.contains("top.afkd:1:7:"),
-        "the fault is stamped with the client file and the `color` value's position: {fault}"
-    );
-    assert!(
-        fault.contains("\"truecolour\""),
-        "the fault quotes the bad word: {fault}"
-    );
-
-    signal_child(&daemon, libc::SIGINT);
-    assert_eq!(
-        wait_or_kill(daemon, BUDGET).status.code(),
-        Some(0),
-        "the daemon is untouched by the client's bad colour value"
-    );
+    for ((x, r), cell, fg) in frame_colours(&tui) {
+        assert!(
+            !matches!(fg, vt100::Color::Rgb(..)),
+            "cell ({x},{r}) {cell:?} paints the 24-bit {fg:?} under NO_COLOR"
+        );
+    }
+    detach_and_drain(tui, daemon);
 }
 
 /// A **claim-bearing** poller's whole pre-run window on a real screen.
@@ -1293,15 +1184,28 @@ fn tcp_daemon_block(port: u16) -> String {
     format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n")
 }
 
-/// A client home holding **only** a `top.afkd` with `password "s3cret"` — no services, no runs.
-/// Two properties the TCP test below rests on: the password comes from config rather than the
-/// no-echo TTY prompt (a `Challenge` would otherwise park the client), and the client's own
-/// `<state dir>/runs` and `TMPDIR` are **empty**, so any run-tree node it renders can only have
+/// An `afkd @127.0.0.1:<port> top` from an **empty** client home — no config, no services, no
+/// runs — that answers the gated daemon's password prompt with `s3cret`. The answer is typed
+/// into the PTY right after the spawn: canonical-mode input queues on the terminal until the
+/// no-echo prompt reads it, which it does only once the daemon has challenged. The client's own
+/// `<state dir>/runs` and `TMPDIR` are empty, so any run-tree node it renders can only have
 /// come from the daemon over the wire.
-fn tcp_client_home() -> tempfile::TempDir {
+fn tcp_client(port: u16) -> (tempfile::TempDir, CapturedTui) {
     let home = tempfile::TempDir::new().expect("tempdir");
-    write_sibling(home.path(), "top.afkd", "password \"s3cret\"\n");
-    home
+    let tui = spawn_captured(home.path(), &[&format!("@127.0.0.1:{port}"), "top"]);
+    tui.send(b"s3cret\r");
+    (home, tui)
+}
+
+/// Asserts that `client` asked for the password exactly once on its stderr, so every redial
+/// after the first carried the answer it was given.
+fn prompted_once(client: &std::process::Output) {
+    let stderr = String::from_utf8_lossy(&client.stderr);
+    assert_eq!(
+        stderr.matches("Password:").count(),
+        1,
+        "the client prompts once and reuses the answer; stderr=\n{stderr}"
+    );
 }
 
 /// A **TCP** client gets its run tree from the daemon, on attach and again on reconnect. The
@@ -1325,8 +1229,7 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
         "the first daemon never bound its TCP endpoint"
     );
 
-    let client_home = tcp_client_home();
-    let remote = spawn_captured(client_home.path(), &[&format!("@127.0.0.1:{port}"), "top"]);
+    let (_client_home, remote) = tcp_client(port);
     assert!(
         remote.wait_until(BUDGET, |s| s.contains("Service")),
         "the remote client never attached over TCP; last screen:\n{}",
@@ -1343,8 +1246,7 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
 
     // A second client attaching mid-run is served the run's nodes off the daemon's live base:
     // its own home and `TMPDIR` hold nothing.
-    let mid_home = tcp_client_home();
-    let mid = spawn_captured(mid_home.path(), &[&format!("@127.0.0.1:{port}"), "top"]);
+    let (_mid_home, mid) = tcp_client(port);
     assert!(
         mid.wait_until(BUDGET, |s| s.contains("busy")),
         "the mid-run client never attached over TCP; last screen:\n{}",
@@ -1360,11 +1262,13 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
         mid.screen()
     );
     mid.send(b"q");
+    let mid = mid.wait_exit(BUDGET);
     assert_eq!(
-        mid.wait_exit(BUDGET).status.code(),
+        mid.status.code(),
         Some(0),
         "the mid-run client detaches with exit 0"
     );
+    prompted_once(&mid);
 
     // Release the wedge first, so the run drains and the first daemon can exit cleanly (a
     // wedged `cat` would park the graceful drain). The run then fails, so it is kept on the
@@ -1438,7 +1342,21 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
          as bare leaves; screen:\n{screen}",
     );
 
-    detach_and_drain(remote, daemon2);
+    // The reconnect redialled with the password typed at the first prompt, never asking again.
+    remote.send(b"q");
+    let remote = remote.wait_exit(BUDGET);
+    assert_eq!(
+        remote.status.code(),
+        Some(0),
+        "the remote client detaches with exit 0"
+    );
+    prompted_once(&remote);
+    signal_child(&daemon2, libc::SIGINT);
+    assert_eq!(
+        wait_or_kill(daemon2, BUDGET).status.code(),
+        Some(0),
+        "the second daemon drains cleanly (exit 0)"
+    );
 }
 
 /// No duplication across the backfill→live seam: after the cold busy
@@ -1518,66 +1436,16 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
     detach_and_drain(cold, daemon);
 }
 
-/// The client machine of a remote daemon (lang-v2 §17.2): a home holding **only** a `top.afkd`,
-/// no `daemon.afkd` beside it. Plain `afkd top` — no `@` target — must read the file and dial
-/// its `endpoint`, not the local socket a home without a config would fall back to. Port 1 is
-/// always refused, so the dial fails deterministically and the exit-1 pointer names the
-/// endpoint the file gave.
-#[test]
-fn top_reads_top_afkd_without_a_daemon_afkd() {
-    let home = tempfile::TempDir::new().expect("tempdir");
-    write_sibling(
-        home.path(),
-        "top.afkd",
-        "// the laptop — the daemon runs on orion (ünïcode in a comment)\n\
-         endpoint \"127.0.0.1:1\"\n\
-         password \"s3cret ✓\"\n\
-         color    truecolor\n",
-    );
-    assert!(
-        !config_dir(home.path()).join("daemon.afkd").exists(),
-        "the home holds no daemon.afkd"
-    );
-
-    let mut cmd = std::process::Command::new(bin_path());
-    let out = clear_layout_env(&mut cmd)
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .arg("top")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("run afkd top");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "a refused dial exits 1; stderr=\n{stderr}"
-    );
-    assert!(
-        stderr.contains("no afkd daemon reachable at 127.0.0.1:1")
-            && stderr.contains("`daemon { listen }`"),
-        "`afkd top` dials the endpoint top.afkd names; stderr=\n{stderr}"
-    );
-    assert!(
-        !stderr.contains("sock"),
-        "the local socket is never dialled; stderr=\n{stderr}"
-    );
-    assert!(
-        !stderr.contains("error:"),
-        "the whole file reads clean, so no setting was set aside; stderr=\n{stderr}"
-    );
-}
-
 /// The dial-first client never prompts up front (ADR-0060 §6 amendment). A deterministic
-/// refused port (`127.0.0.1:1`), with **no** `password` stored in a `top.afkd` and on a
-/// **PTY** — the two conditions under which an eager prompt would run. A client that
+/// refused port (`127.0.0.1:1`), with **no** password given and on a **PTY** — the two
+/// conditions under which an eager prompt would run. A client that
 /// prompted first would `eprint!("Password: ")` and block on a stdin that never answers
 /// (the harness would SIGKILL and panic); this one dials first, the connect to
 /// `127.0.0.1:1` is refused, and it exits 1 having asked for nothing — proof that no
 /// secret is asked for before the daemon has said whether it wants one. No free
 /// port, no daemon, no flake.
 #[test]
-fn top_tcp_without_a_stored_password_never_prompts() {
+fn top_tcp_to_a_refused_port_never_prompts() {
     let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     // stdin and stdout on the PTY slave (so a prompt *could* render and a read *could*

@@ -2,15 +2,15 @@
 //! 24-bit), [`Hue`] the role a coloured cell plays at both coloured depths, and [`Night`] a
 //! role only the 24-bit night look paints. The shell picks a role and this module spells it,
 //! so the crate names a `Color::` literal in this one file. The `Rgb` arm assumes a dark
-//! ground, which is why it is opt-in: a light theme can remap a named ANSI colour but not an
-//! RGB triple.
+//! ground, which is why it is picked only when the terminal advertises 24-bit colour: a light
+//! theme can remap a named ANSI colour but not an RGB triple.
 
 use std::ffi::{OsStr, OsString};
 
 use ratatui::{buffer::Buffer, style::Color};
 
-/// The palette depth the shell paints from. There is no `Auto` variant: `auto` is resolved
-/// against the environment once, in [`from_setting`], so nothing below reads it.
+/// The palette depth the shell paints from. There is no `Auto` variant: the terminal's depth
+/// is read from the environment once, in [`detect`], so nothing below reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Palette {
     /// No colour at all: the `NO_COLOR` render, where `BOLD`/`DIM` carry every signal.
@@ -18,7 +18,7 @@ pub enum Palette {
     /// The 16-colour ANSI palette, the default.
     #[default]
     Ansi,
-    /// The 24-bit palette, asked for by `top { color truecolor }`: the night look.
+    /// The 24-bit palette, picked when the terminal advertises 24-bit colour: the night look.
     Rgb,
 }
 
@@ -205,7 +205,7 @@ pub(crate) fn draws_round_caps(var: impl Fn(&str) -> Option<OsString>) -> bool {
 }
 
 /// Whether `COLORTERM`, trimmed and case-folded, is `truecolor` or `24bit`. Tolerant because
-/// the environment's spelling is not afkd's, unlike the exact setting word.
+/// the environment's spelling is not afkd's.
 fn truecolor_advertised(var: Option<&OsStr>) -> bool {
     var.is_some_and(|v| {
         let v = v.to_string_lossy();
@@ -214,20 +214,15 @@ fn truecolor_advertised(var: Option<&OsStr>) -> bool {
     })
 }
 
-/// The palette a `top { color <word> }` asks for, `auto` resolved against `colorterm`.
-/// `None` for an unrecognised word; the caller faults it and falls back to
-/// [`Palette::Ansi`].
+/// The best palette the terminal supports, read off `colorterm`: [`Palette::Rgb`] when it
+/// advertises 24-bit colour, else [`Palette::Ansi`]. `NO_COLOR` is the shell's to apply on
+/// top, since it outranks any depth.
 #[must_use]
-pub fn from_setting(word: &str, colorterm: Option<&OsStr>) -> Option<Palette> {
-    match word {
-        "ansi" => Some(Palette::Ansi),
-        "truecolor" => Some(Palette::Rgb),
-        "auto" => Some(if truecolor_advertised(colorterm) {
-            Palette::Rgb
-        } else {
-            Palette::Ansi
-        }),
-        _ => None,
+pub fn detect(colorterm: Option<&OsStr>) -> Palette {
+    if truecolor_advertised(colorterm) {
+        Palette::Rgb
+    } else {
+        Palette::Ansi
     }
 }
 
@@ -409,45 +404,32 @@ mod tests {
         );
     }
 
-    /// `auto` reads `COLORTERM`, tolerating case and surrounding whitespace; the two
-    /// explicit words ignore it; and the setting word itself is afkd's own grammar, matched
-    /// exactly, so a misspelling is a stamped fault rather than a silent guess. A config that
-    /// never names the key gets the 16-colour render it painted before.
+    /// `COLORTERM` is read tolerating case and surrounding whitespace, and anything but the
+    /// two 24-bit words, an unset variable included, gets the 16-colour render.
     #[test]
-    fn from_setting_reads_the_three_words_against_colorterm() {
+    fn detect_reads_colorterm() {
         use Palette::{Ansi, Rgb};
-        // (setting, COLORTERM → depth, or `None` for a fault).
-        type Case = (&'static str, Option<&'static [u8]>, Option<Palette>);
-        let cases: [Case; 22] = [
-            ("auto", Some(b"truecolor"), Some(Rgb)),
-            ("auto", Some(b"24bit"), Some(Rgb)),
-            ("auto", Some(b"TrueColor"), Some(Rgb)),
-            ("auto", Some(b"  truecolor  "), Some(Rgb)),
-            ("auto", Some(b"24BIT"), Some(Rgb)),
-            ("auto", Some(b""), Some(Ansi)),
-            ("auto", Some(b"256color"), Some(Ansi)),
-            ("auto", Some(b"truecolour"), Some(Ansi)),
-            ("auto", Some(b"24"), Some(Ansi)),
-            ("auto", None, Some(Ansi)),
+        let cases: [(Option<&[u8]>, Palette); 13] = [
+            (Some(b"truecolor"), Rgb),
+            (Some(b"24bit"), Rgb),
+            (Some(b"TrueColor"), Rgb),
+            (Some(b"  truecolor  "), Rgb),
+            (Some(b" TrueColor "), Rgb),
+            (Some(b"24BIT"), Rgb),
+            (None, Ansi),
+            (Some(b""), Ansi),
+            (Some(b"256"), Ansi),
+            (Some(b"xterm-256color"), Ansi),
+            (Some(b"truecolour"), Ansi),
+            (Some(b"24"), Ansi),
             // A non-UTF-8 value is lossily read and simply does not match.
-            ("auto", Some(b"true\xffcolor"), Some(Ansi)),
-            ("ansi", Some(b"truecolor"), Some(Ansi)),
-            ("ansi", None, Some(Ansi)),
-            ("truecolor", Some(b""), Some(Rgb)),
-            ("truecolor", None, Some(Rgb)),
-            ("", Some(b"truecolor"), None),
-            ("Truecolor", Some(b"truecolor"), None),
-            (" truecolor", Some(b"truecolor"), None),
-            ("truecolour", Some(b"truecolor"), None),
-            ("ANSI", Some(b"truecolor"), None),
-            ("Auto", Some(b"truecolor"), None),
-            ("rgb", Some(b"truecolor"), None),
+            (Some(b"true\xffcolor"), Ansi),
         ];
-        for (word, var, want) in cases {
+        for (var, want) in cases {
             assert_eq!(
-                from_setting(word, var.map(OsStr::from_bytes)),
+                detect(var.map(OsStr::from_bytes)),
                 want,
-                "{word:?} with COLORTERM={var:?}"
+                "COLORTERM={var:?}"
             );
         }
         assert_eq!(Palette::default(), Ansi);

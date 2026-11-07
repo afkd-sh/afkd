@@ -1,9 +1,9 @@
 //! Lowering a checked v2 program onto the runtime model (lang-v2 §20.2): [`lower`] turns
 //! the [`ir::Program`] a clean [`build`](crate::build()) returns into the [`Config`] the
-//! engine runs, and [`lower_top`] lowers the client's `top.afkd`. Declarative settings
-//! map onto the providers' settings trees key for key, in v1's spelling, so a provider
-//! reads a lowered tree as it reads a parsed one; code is carried whole as [`ir::Code`].
-//! Only what was written goes into a settings tree; its provider owns the defaults.
+//! engine runs. Declarative settings map onto the providers' settings trees key for key, in
+//! v1's spelling, so a provider reads a lowered tree as it reads a parsed one; code is carried
+//! whole as [`ir::Code`]. Only what was written goes into a settings tree; its provider owns
+//! the defaults.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -12,17 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ir::{self, Kind};
-use crate::keymap::{lower_keymap, Keymap};
 use crate::model::{
     instance_name, Agent, BindSetting, Config, EnvBinding, PluginConfig, PoolSpec, Queue,
-    QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook,
-    Workflow, DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
+    QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Trigger, TriggerHook, Workflow,
+    DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
 };
 use crate::package::MAIN;
-use crate::report::Finding;
 use crate::schema::AGENT_KINDS;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
-use crate::warning::ConfigWarning;
 use crate::Value;
 
 /// A checked v2 program that the model cannot hold, and where.
@@ -166,7 +163,6 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
             .collect(),
         runs_dir,
         bind,
-        ..Config::default()
     };
     if lowering.errors.is_empty() {
         Ok(config)
@@ -316,73 +312,6 @@ fn lower_plugin_config(config: &ir::PluginConfig) -> PluginConfig {
             .iter()
             .map(|setting| (setting.key.clone(), setting.value.clone()))
             .collect(),
-    }
-}
-
-/// What [`lower_top`] refused: a value the model cannot hold, or a `keys` binding the
-/// keymap refuses (an unknown scope, action or chord, a collision), in the keymap's own
-/// words.
-#[derive(Debug, Default)]
-#[cfg_attr(
-    target_family = "wasm",
-    expect(
-        dead_code,
-        reason = "`lower_top` and its faults are the loader's alone, which the wasm build lacks"
-    )
-)]
-pub(crate) struct TopFaults {
-    pub(crate) lower: Vec<LowerError>,
-    pub(crate) keys: Vec<Finding>,
-}
-
-/// Lowers `top.afkd`'s settings (§17.2), read from `file`, onto the client's model:
-/// `endpoint`, `password` and `color` as the client [`TopSetting`] (`None` when none is
-/// written), `keys` merged onto the default [`Keymap`] by the one keymap lowering, and each key
-/// a `keys` binding took from another action, which only `afkd lint` reports.
-#[cfg_attr(
-    target_family = "wasm",
-    expect(
-        dead_code,
-        reason = "called by the loader alone, which the wasm build compiles out"
-    )
-)]
-pub(crate) fn lower_top(
-    settings: &ir::Settings,
-    file: &Path,
-) -> Result<(Option<TopSetting>, Keymap, Vec<ConfigWarning>), TopFaults> {
-    let mut lowering = Lowering::default();
-    let verbatim = |word: &str| word.to_owned();
-    let (keys, client): (Vec<_>, Vec<_>) = settings
-        .entries
-        .iter()
-        .cloned()
-        .partition(|setting| setting.key == "keys");
-    let top = client.first().map(|first| TopSetting {
-        line: first.line,
-        settings: lowering.tree(
-            file,
-            &ir::Settings {
-                entries: client.clone(),
-            },
-            &verbatim,
-            &verbatim,
-        ),
-    });
-    // The check refuses a second `keys`, so there is at most one.
-    let keys = keys.iter().find_map(|setting| match &setting.value {
-        ir::SettingValue::Tree(tree) => Some(lowering.tree(file, tree, &verbatim, &verbatim)),
-        _ => None,
-    });
-    let mut faults = TopFaults {
-        lower: lowering.errors,
-        keys: Vec::new(),
-    };
-    let mut steals = Vec::new();
-    let keymap = lower_keymap(keys.as_ref(), file, &mut faults.keys, &mut steals);
-    if faults.lower.is_empty() && faults.keys.is_empty() {
-        Ok((top, keymap, steals))
-    } else {
-        Err(faults)
     }
 }
 

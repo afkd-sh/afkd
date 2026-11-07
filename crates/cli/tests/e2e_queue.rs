@@ -239,7 +239,7 @@ fn a_bad_capacity_refuses_before_anything_dials() {
 
 // --- a password-gated endpoint ------------------------------------------------------------
 
-/// The gated endpoint from a home with **no** stored password, answered on **stdin**. The
+/// The gated endpoint from a client home, answered on **stdin**. The
 /// daemon challenges, `prompt_password` falls back to an echoing read off a pipe, and the
 /// redial carries the answer — so the challenge → prompt → redial path is driven with a real
 /// password, not merely refused.
@@ -261,8 +261,8 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
         log(dir.path())
     );
 
-    // A client home with no `top.afkd` password at all.
-    let client = client_home(None);
+    // A client home, which runs no daemon of its own.
+    let client = client_home();
     let endpoint = format!("127.0.0.1:{port}");
     let mut cmd = std::process::Command::new(bin_path());
     clear_layout_env(&mut cmd)
@@ -522,7 +522,7 @@ fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
         waiting(&row),
         "`afkd runs` does not read the run as waiting: {row:?}"
     );
-    let client = client_home(None);
+    let client = client_home();
     let remote = blocker_outcome(client.path(), Some(&endpoint), waiting);
     assert!(
         waiting(&remote),

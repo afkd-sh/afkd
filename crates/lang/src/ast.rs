@@ -654,7 +654,7 @@ pub enum SettingValue {
     Block(Block),
     /// A code slot: `on_run proc(run: afkd.Run, card: kanban.Card) { … }` (lang-v2 §12.6).
     Slot(Slot),
-    /// A nested settings body: `keys { global { quit "ctrl-q" } }`.
+    /// A nested settings body: `panels { board { limit 50 } }`.
     Body(Body),
 }
 

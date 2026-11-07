@@ -11,6 +11,11 @@ description = "The afkd language, a hybrid scripting language (docs/lang-v2.md):
 [lints]
 workspace = true
 
+[features]
+# Compiles `Keymap::rebound` into a non-test build so a downstream crate can build a rebound
+# keymap from its own `[dev-dependencies]`. Never a default.
+testutil = []
+
 [dependencies]
 afkd-lang-derive.workspace = true
 # `std:re`'s patterns (lang-v2 §14.14), compiled natively and only parsed in the wasm build.

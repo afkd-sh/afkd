@@ -79,7 +79,7 @@ pub fn droppable_returns(src: &str) -> Vec<Span> {
     canon::apply(&mut file)
 }
 
-/// A settings file's canonical text: `top.afkd` or a plugin config file.
+/// A settings file's canonical text: a plugin config file.
 ///
 /// # Errors
 ///

@@ -1,13 +1,11 @@
 //! The one place the app loads a config: the entry file through [`afkd_lang::load_v2`], for
-//! daemon start, reload, `validate`, `doctor` and the client verbs. The client half
-//! ([`client`]) reads only the settings-only `top.afkd` beside the entry file, never the
-//! daemon's package tree.
+//! daemon start, reload, `validate` and `doctor`.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use afkd_engine::host::Host as _;
-use afkd_lang::{Config, ConfigError, Finding, LoadOutcome, TopConf};
+use afkd_lang::{Config, ConfigError, Finding, LoadOutcome};
 use afkd_system::host::SystemHost;
 
 use crate::factories::ProviderRegistry;
@@ -40,61 +38,8 @@ fn strict_as(
     }
 }
 
-/// What a client verb reads for its defaults: the `top` settings and the keymap.
-#[derive(Debug)]
-pub(crate) struct ClientRead {
-    /// The client settings, or `None` when the file does not load (the defaults apply).
-    pub(crate) config: Option<Config>,
-    /// The file the settings came from, present or not, which every message about them names.
-    pub(crate) path: PathBuf,
-    /// The lines `afkd top` prints before the dashboard about a file it could not fully read.
-    pub(crate) notices: Vec<String>,
-}
-
-/// The client settings for the daemon config at `path`, from `top.afkd` beside it: absent
-/// is the defaults, a bad `color` alone is set aside, and any other fault drops the file. The
-/// entry file need not exist: a remote daemon's client machine holds only `top.afkd`.
-pub(crate) fn client(path: &Path) -> ClientRead {
-    client_in(path, &process_env)
-}
-
-/// [`client`], reading `env.get(name)` from `env`.
-fn client_in(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> ClientRead {
-    let top_file = top_file(path);
-    match afkd_lang::load_top(&top_file, env) {
-        Ok(read) => ClientRead {
-            config: Some(Config {
-                top: read.top,
-                keymap: read.keymap,
-                ..Config::default()
-            }),
-            path: top_file,
-            notices: read.color_fault.into_iter().collect(),
-        },
-        Err(findings) => ClientRead {
-            config: None,
-            path: top_file,
-            notices: findings.iter().map(headline).collect(),
-        },
-    }
-}
-
-/// `top.afkd` beside the daemon config's entry file `path`, as `afkd lint` reads it: `None`
-/// when it holds a fault, which is `afkd top`'s to report. An absent file is the defaults.
-pub(crate) fn top(path: &Path) -> Option<TopConf> {
-    afkd_lang::load_top(&top_file(path), &process_env).ok()
-}
-
-/// The client file beside the entry file.
-const TOP_FILE: &str = "top.afkd";
-
-/// The client file `top.afkd` beside the daemon config's entry file `path`.
-pub(crate) fn top_file(path: &Path) -> PathBuf {
-    path.with_file_name(TOP_FILE)
-}
-
-/// One line naming `finding`: a language fault's headline, or `file:line: message` for a
-/// refused `keys` binding.
+/// One line naming `finding`: a language fault's headline, or `file:line: message` for any
+/// other fault.
 pub(crate) fn headline(finding: &Finding) -> String {
     match &finding.error {
         ConfigError::Lang { .. } => finding.error.to_string(),
@@ -162,29 +107,16 @@ impl afkd_lang::Schemas for LangSchemas {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::ffi::OsStr;
-
-    use afkd_lang::{KeyChord, KeyToken, Keymap, Scope};
-    use afkd_tui::palette::Palette;
+    use std::path::PathBuf;
 
     use super::*;
     use crate::host::{parse_tcp_endpoint, AuthPolicy};
     use crate::plugins::Plugins;
     use crate::testconfig::write_tree;
-    use crate::top::{parse_palette, resolve_target};
 
     /// The e2e's v2 tree: `main` importing `tools`.
     fn fixture_entry() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afkd")
-    }
-
-    fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let vars: BTreeMap<String, String> = vars
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        move |name| vars.get(name).cloned()
     }
 
     const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"afkd\"\nimport \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
@@ -308,56 +240,6 @@ mod tests {
         let endpoint = parse_tcp_endpoint(bind, &entry).expect("the endpoint parses");
         assert!(matches!(endpoint.auth, AuthPolicy::Open));
         assert!(config.runs_dir.is_none());
-    }
-
-    fn quit_on(keymap: &Keymap, c: char) -> bool {
-        let chord = KeyChord {
-            ctrl: true,
-            key: KeyToken::Char(c),
-        };
-        keymap.action_for(Scope::Global, chord) == Some("quit")
-    }
-
-    #[test]
-    fn a_v2_client_reads_top_afkd() {
-        let (_dir, entry) = write_tree(&[
-            ("daemon.afkd", V2_MAIN),
-            (
-                "top.afkd",
-                "endpoint \"münchen.example:9000\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\ncolor    truecolor\n\nkeys {\n  global   { quit [ \"ctrl-q\" ] }\n  overview { show_info [ ] }\n}\n",
-            ),
-        ]);
-        let client = client_in(&entry, &env_of(&[("AFKD_PASSWORD", "s3cret 日本")]));
-        assert!(client.notices.is_empty(), "{:?}", client.notices);
-        assert_eq!(client.path, entry.with_file_name("top.afkd"));
-        let config = client.config.expect("top.afkd reads");
-        let spec = resolve_target(None, Some(&config));
-        assert_eq!(spec.addr.as_deref(), Some("münchen.example:9000"));
-        assert_eq!(spec.stored_password.as_deref(), Some("s3cret 日本"));
-        assert_eq!(
-            parse_palette(
-                config.top.as_ref(),
-                Some(OsStr::new("truecolor")),
-                &client.path
-            ),
-            (Palette::Rgb, None)
-        );
-        assert!(quit_on(&config.keymap, 'q'), "the rebind took");
-        assert!(
-            config
-                .keymap
-                .chords(Scope::Overview, "show_info")
-                .is_empty(),
-            "`[ ]` unbinds"
-        );
-
-        // No `top.afkd`: the defaults, and nothing to say.
-        let (_dir, bare) = write_tree(&[("daemon.afkd", V2_MAIN)]);
-        let client = client_in(&bare, &env_of(&[]));
-        assert_eq!(client.notices, [] as [String; 0]);
-        let config = client.config.expect("the defaults");
-        assert_eq!(resolve_target(None, Some(&config)).addr, None);
-        assert_eq!(config.keymap, Keymap::default());
     }
 
     /// A config tree with the `@acme/kanban` provider and the `@examples/web_ui` companion
@@ -623,34 +505,5 @@ develop :: service(kanban) {
             ["@{run:scratch_dir}"],
             "the run's scratch dir, which the sandbox never listed"
         );
-    }
-
-    #[test]
-    fn a_top_afkd_error_outside_color_drops_the_file() {
-        for (case, top_file, notices) in [
-            ("a bad endpoint", "endpoint 5\ncolor truecolor\n", 1),
-            (
-                "a keys collision",
-                "color truecolor\nkeys {\n  global { quit [ \"ctrl-x\" ]; reload [ \"ctrl-x\" ] }\n}\n",
-                1,
-            ),
-            ("a parse error", "endpoint \"h:1\"\nkeys {\n", 1),
-            (
-                "two faults",
-                "endpoint 5\npassword env.get(\"NOPE\")\ncolor truecolor\n",
-                2,
-            ),
-        ] {
-            let (_dir, entry) = write_tree(&[("daemon.afkd", V2_MAIN), ("top.afkd", top_file)]);
-            let client = client_in(&entry, &env_of(&[]));
-            assert!(client.config.is_none(), "{case}: the defaults apply");
-            assert_eq!(client.notices.len(), notices, "{case}: {:?}", client.notices);
-            let shown = entry.with_file_name("top.afkd").display().to_string();
-            assert!(
-                client.notices.iter().all(|n| n.starts_with(&shown)),
-                "{case}: each names top.afkd: {:?}",
-                client.notices
-            );
-        }
     }
 }

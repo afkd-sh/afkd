@@ -214,7 +214,7 @@ fn a_remotely_listed_pair_is_a_trace_argument() {
 
     // A second home: no daemon, no corpus of its own — so every cell below can only have
     // crossed the wire.
-    let client = client_home(None);
+    let client = client_home();
     let endpoint = format!("127.0.0.1:{port}");
     let (code, out, err) = afkd(client.path(), &[&format!("@{endpoint}"), "runs", SVC]);
     assert_eq!(code, Some(0), "a reachable daemon exits 0; stderr=\n{err}");

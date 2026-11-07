@@ -102,21 +102,22 @@ only the lowercase spelling: `ctrl-U` is a load error), `Enter` / `Space` / `Esc
 `g/G` and `H/L` the deliberate semantic-capital exceptions. Define the glyphs once;
 reference them from every surface.
 
-Every displayed key glyph is **sourced from the effective keymap** through
-`keys.rs` (`Keys::primary`/`all`/`pair`, keyed by an `act::` action const), so a
-`keys { }` rebind moves the footer and help overlay with dispatch; the
-chord→glyph map there is the canonical vocabulary above. Only *composition*
-(the `/` joiner, the ` or ` tail, the two-space movement gap) and the labels stay
-literal — and that includes a key named inside prose (`/ filter:`, `(esc)`), which
-is a key like any other. Prose that names an **operation** instead is not a key and
-does not track a rebind: the 🕸️ legend note deliberately reads "restart to adopt",
-naming what the operator must do to a live service rather than which key does it —
-don't "fix" it back into a keystroke. An **unbound** action renders **no hint at all**:
-there is no glyph to print, and a footer never advertises an unpressable key. A key that
-*is* bound but whose gate is closed for the current selection is a different case — it is
-rendered **dim, never dropped** (§5, §7, ADR-0026 as amended), because the glyph exists and
-only this instant's state withholds it. A
-confirm dialog's accept hint is labeled with the **bare verb** — see §8.
+Every displayed key glyph is **sourced from the effective keymap** through `keys.rs`
+(`Keys::primary`/`all`/`pair`, keyed by an `act::` action const), so a rebound
+keymap, such as the TUI tests build, moves the footer and help overlay with
+dispatch; the chord→glyph map there is the canonical vocabulary above. Only
+*composition* (the `/` joiner, the ` or ` tail, the two-space movement gap) and the
+labels stay literal — and that includes a key named inside prose (`/ filter:`,
+`(esc)`), which is a key like any other. Prose that names an **operation** instead
+is not a key and does not track the keymap: the 🕸️ legend note deliberately reads
+"restart to adopt", naming what the operator must do to a live service rather than
+which key does it — don't "fix" it back into a keystroke. An **unbound** action
+renders **no hint at all**: there is no glyph to print, and a footer never
+advertises an unpressable key. A key that *is* bound but whose gate is closed for
+the current selection is a different case — it is rendered **dim, never dropped**
+(§5, §7, ADR-0026 as amended), because the glyph exists and only this instant's
+state withholds it. A confirm dialog's accept hint is labeled with the **bare verb**
+— see §8.
 
 *Enforced by* `legend::assert_canonical_key_glyphs` — forbids the lowercase
 forms (`ctrl-`/`enter`/`esc`/`pgup`/`pgdn`) and any `[`/`]` bracket in a
@@ -295,12 +296,11 @@ same best-effort single-width caveat `Badge::glyph` documents for `●`/`▶`.
 
 Every hue above is a **role**, not a colour: ten of them, spelled once in
 `tui::palette` and named nowhere else in the shell. A role has two spellings,
-and which one paints is the client's own `top { color … }` key — `ansi` (the
-default) or `truecolor`, with `auto` deciding off `COLORTERM`. Seven more roles
-(`palette::Night`) exist only at 24-bit: nothing paints them at 16 colours or
-under `NO_COLOR`, where their cells keep the look they have there. The contrast
-figures are measured on a dark `#0d1117` ground, which the 24-bit arm assumes
-and which is why it is opt-in.
+and which one paints is picked from the terminal: `truecolor` when `COLORTERM`
+says `truecolor` or `24bit`, else `ansi`. Seven more roles (`palette::Night`)
+exist only at 24-bit: nothing paints them at 16 colours or under `NO_COLOR`,
+where their cells keep the look they have there. The contrast figures are
+measured on a dark `#0d1117` ground, which the 24-bit arm assumes.
 
 | Role | `ansi` | `truecolor` | Contrast | Where |
 |---|---|---|---|---|
@@ -702,7 +702,7 @@ over >1 member, one shared body). They read as one designed system:
   (§5) and **not** the helper itself: a whole-frame `set_style` cannot pick a leg
   per cell, so its faint fg would land on the selection bar (the one place
   `recede_style` refuses it) and would flatten the status hues the operator reads
-  *while* answering a confirm. Ungated by `color` — `DIM` is an attribute, not a
+  *while* answering a confirm. Ungated by the colour depth — `DIM` is an attribute, not a
   colour, and `NO_COLOR` is where the popup has fewest other cues.
 - **Indent.** A **listed item** — a confirm target, and the `… and N more` tail
   standing for the ones past the cap — carries `DIALOG_ITEM_INDENT` (`shell.rs`),
@@ -741,7 +741,7 @@ site that re-pads either end fails), `dialog_list_items_share_one_indent`,
 Sentence-case sibling of the Title-case label guard),
 `confirm_accept_labels_are_the_bare_verb`,
 `a_popup_recedes_the_backdrop_and_stays_bright_itself` (all three popups × both
-`color` legs, differential at the buffer: the backdrop gains `DIM` and *nothing
+colour depths, differential at the buffer: the backdrop gains `DIM` and *nothing
 else*, the popup renders cell-for-cell as it does on a bare frame),
 and `dismissing_a_popup_restores_the_backdrop_next_paint`.
 

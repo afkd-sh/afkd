@@ -12,17 +12,16 @@ holds the packages it imports; any entry file can be passed positionally to the 
 invocation, `validate`, or `doctor`. Every file ends in `.afkd`. How packages and imports
 work is the reference's [chapter 12](language/reference.md#12-packages-and-imports).
 
-afkd keeps its files in two XDG base directories (ADR-0075): the **config**
-directory (`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `daemon.afkd`, the
-packages it imports, the client file `top.afkd`, your `skills/` and the installed
-`plugins/`; the **state** directory (`$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd`)
-holds the run lock, the control socket, `status.json`, `claims.json`, `due.json`,
-`codex-sessions.json`, the daemon log and the run corpus in `runs/` — a transcript
-history, which is what the XDG spec files under state. The `daemon` block's `runs_dir`
-puts the corpus somewhere else on its own. Setting `$AFKD_HOME` to an absolute path
-collapses both into that one directory, used verbatim — it names afkd's own directory,
-not a `$HOME` stand-in — and wins over both `$XDG_*` and `$HOME`. A relative or blank
-value of any of them counts as unset.
+afkd keeps its files in two XDG base directories (ADR-0075): the **config** directory
+(`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `daemon.afkd`, the packages it
+imports, your `skills/` and the installed `plugins/`; the **state** directory
+(`$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd`) holds the run lock, the control socket,
+`status.json`, `claims.json`, `due.json`, `codex-sessions.json`, the daemon log and the run
+corpus in `runs/` — a transcript history, which is what the XDG spec files under state. The
+`daemon` block's `runs_dir` puts the corpus somewhere else on its own. Setting `$AFKD_HOME`
+to an absolute path collapses both into that one directory, used verbatim — it names afkd's
+own directory, not a `$HOME` stand-in — and wins over both `$XDG_*` and `$HOME`. A relative
+or blank value of any of them counts as unset.
 
 An entry file may begin with a `#!/usr/bin/env afkd` line, which the language ignores on
 a file's very first line. A bare path is a run, so with the executable bit set
@@ -602,9 +601,8 @@ lane stays reachable when its services are hidden, and a board with no lane draw
 
 Put the cursor on a lane row and press `l` to widen it by one, `h` to narrow it (the arrow
 keys work too); from a **service** row on the lane, `+` and `-` do the same. All four are
-bounded by 32 above and 0 below, which pauses the lane, and rebindable — the lane row's under
-`keys { queues { … } }`, the service row's under `keys { overview { … } }`. A press at a
-bound changes nothing and flashes the number the lane already has.
+bounded by 32 above and 0 below, which pauses the lane. A press at a bound changes nothing
+and flashes the number the lane already has.
 
 The change takes effect at once — widening admits a waiting run immediately, and narrowing
 never stops a running one — and lives **only in the daemon's memory**: nothing is written to
@@ -1559,135 +1557,9 @@ the config against *this* host is its job, naming each place it looked. So a ski
 
 ---
 
-## Keybindings: the `keys` block
+## Daemon
 
-The client file `top.afkd`'s `keys` block rebinds the `afkd top` dashboard's keys. It is a
-**patch** on the stock defaults: it lists only what it changes, and an action it does not
-mention keeps its stock chords. So a real `keys` block is usually a few lines:
-
-<!-- validate: top -->
-```conf
-keys {
-  global { quit "Q" } // a stray `q` cannot quit
-  overview { service_stop "d" } // stop is `d`, not `x`
-}
-```
-
-Bindings are grouped by **scope** — the view a key is live in — and naming a scope afkd does
-not know is an error:
-
-| Scope          | Live in                                                       |
-|----------------|---------------------------------------------------------------|
-| `global`       | every view                                                    |
-| `overview`     | the service list                                              |
-| `queues`       | the service list's lane rows, while the cursor is on one      |
-| `output`       | the run view's frame, whichever pane is shown                 |
-| `output.tree`  | the run view's tree pane, while it is shown                   |
-| `output.log`   | the run view's log pane, while it is shown                    |
-| `info`         | the service info view                                         |
-| `confirm`      | the yes/no modal                                              |
-
-`output.tree` and `output.log` are written as `tree { … }` and `log { … }` blocks inside
-`output { … }`; no other scope has sub-blocks. `queues` is a scope of its own: a lane row
-lives in the service list, so both scopes are live at once, but `queues` is consulted
-**first** and `overview` only on a miss, so a `queues` binding **shadows** the `overview` one
-on the same key — which is how the stock `h` narrows a lane on a lane row and folds a group
-everywhere else.
-
-Each scope binds a closed set of actions, and an action outside its scope's set is an error.
-The full table, with the chords each action ships with:
-
-| Scope | Action | Stock chords | Does |
-|-------|--------|--------------|------|
-| `global` | `quit` | `[ "q", "ctrl-c" ]` | detach from the daemon and quit `afkd top` |
-| `global` | `reload` | `[ "ctrl-r" ]` | reload the config in place |
-| `global` | `help` | `[ "?" ]` | toggle the help overlay |
-| `overview` | `service_start` | `[ "s" ]` | start the stopped service at the cursor |
-| `overview` | `service_stop` | `[ "x" ]` | stop it (a second stop force-stops a wedged one) |
-| `overview` | `service_run` | `[ "t" ]` | run it now |
-| `overview` | `service_restart` | `[ "r" ]` | stop it, then start it |
-| `overview` | `service_peek` | `[ "enter", "space" ]` | on a group, fold it; on a service, peek its recent activity |
-| `overview` | `show_output` | `[ "o" ]` | open the run view on the log |
-| `overview` | `show_info` | `[ "i" ]` | open the service info view |
-| `overview` | `group_collapse` | `[ "h", "left" ]` | collapse the group at the cursor |
-| `overview` | `group_expand` | `[ "l", "right" ]` | expand it |
-| `overview` | `group_collapse_all` | `[ "H" ]` | collapse every group |
-| `overview` | `group_expand_all` | `[ "L" ]` | expand every group |
-| `overview` | `view` | `[ "v" ]` | switch between the grouped tree and the flat list |
-| `overview` | `up` / `down` | `[ "k", "up" ]` / `[ "j", "down" ]` | move the cursor |
-| `overview` | `first` / `last` | `[ "g" ]` / `[ "G" ]` | jump to the first / last row |
-| `overview` | `filter` | `[ "/" ]` | start filtering the list |
-| `overview` | `filter_clear` | `[ "esc" ]` | clear the filter |
-| `overview` | `filter_busy` | `[ "b" ]` | show only the services that are busy or crashed |
-| `overview` | `queue_widen` | `[ "+" ]` | let the selected service's lane admit one more run at once |
-| `overview` | `queue_narrow` | `[ "-" ]` | let it admit one fewer |
-| `queues` | `narrow` | `[ "h", "left" ]` | let the lane at the cursor admit one fewer run at once |
-| `queues` | `widen` | `[ "l", "right" ]` | let it admit one more |
-| `output` | `focus_next` | `[ "tab" ]` | switch the run view between the log and the tree |
-| `output` | `scope` | `[ "s" ]` | scope the log to the tree cursor's node and show it |
-| `output` | `back` | `[ "o", "esc" ]` | return to the overview |
-| `output.tree` | `up` / `down` | `[ "k", "up" ]` / `[ "j", "down" ]` | move the tree cursor |
-| `output.tree` | `toggle` | `[ "enter", "space" ]` | fold or unfold the node |
-| `output.tree` | `collapse` / `expand` | `[ "h", "left" ]` / `[ "l", "right" ]` | fold it or step to its parent / unfold it or step to its child |
-| `output.tree` | `first` | `[ "g" ]` | jump to the first node |
-| `output.tree` | `follow` | `[ "f" ]` | toggle follow mode |
-| `output.tree` | `follow_frontier` | `[ "G" ]` | jump to the frontier and follow |
-| `output.tree` | `expand_all` / `collapse_all` | `[ "L" ]` / `[ "H" ]` | unfold / fold the whole tree |
-| `output.log` | `up` / `down` | `[ "k", "up" ]` / `[ "j", "down" ]` | scroll a line |
-| `output.log` | `half_up` / `half_down` | `[ "ctrl-u" ]` / `[ "ctrl-d" ]` | scroll half a page |
-| `output.log` | `page_up` / `page_down` | `[ "pageup" ]` / `[ "pagedown" ]` | scroll a page |
-| `output.log` | `top` | `[ "g" ]` | jump to the top |
-| `output.log` | `bottom` | `[ "G" ]` | jump to the bottom and follow |
-| `output.log` | `follow` | `[ "f" ]` | toggle follow mode |
-| `info` | `back` | `[ "i", "esc" ]` | return to the overview |
-| `confirm` | `accept` | `[ "y" ]` | confirm the action |
-| `confirm` | `cancel` | `[ "n", "esc" ]` | dismiss the modal |
-
-Each action takes a `List[str]` of **alternative** chords, and any one of them runs it:
-
-- A chord is one key press: a printable ASCII character, which is case-sensitive (`"G"` and
-  `"g"` are different keys), or a named key from the closed set `up`, `down`, `left`,
-  `right`, `enter`, `space`, `esc`, `tab`, `pageup`, `pagedown` and `backspace`.
-- `ctrl-` is the only modifier prefix (`"ctrl-u"`), and its key is written lowercase:
-  `"ctrl-U"` is an error, because a terminal sends Ctrl+Shift+U as the very byte it sends for
-  Ctrl+U. There is no `shift-`: `"H"` and `"L"` are plain uppercase characters.
-- One key or one chord per string: a sequence like `"g g"` is an error.
-- `[ ]` unbinds an action; the footer and the `?` overlay then show it unbound rather than
-  inventing a glyph.
-
-Two actions bound to one key in one context is an error. The grain is the dispatch context,
-so an `output` frame key collides with both `tree` and `log`, while `tree` and `log` never
-collide with each other — which is why the stock chords can bind `k` under both. Taking a
-chord the stock keymap gave another action is legal, and `afkd lint` reports it as
-`key-steal`: that is the ordinary shape of a rebind.
-
-<!-- validate: top -->
-```conf
-keys {
-  global { quit "ctrl-q" }
-  overview {
-    filter        "s"      // take `s` from service_start: a key-steal
-    service_start "ctrl-s"
-    service_run   "F", "t" // two alternatives; either runs the service
-    show_info     [ ]      // unbound: `i` now opens nothing
-  }
-  output {
-    focus_next "w"
-    tree { follow_frontier "ctrl-g" }
-    log {
-      half_up   "ctrl-b"
-      half_down "ctrl-f"
-    }
-  }
-}
-```
-
----
-
-## Daemon and client
-
-Settings are split by who reads them: the daemon's in the `daemon` block of `package main`,
-the dashboard client's in `top.afkd`. See [ADR-0060](adr/0060-client-server-split-and-afkd-top.md)
+The daemon's settings are in the `daemon` block of `package main`. See [ADR-0060](adr/0060-client-server-split-and-afkd-top.md)
 for the transport itself.
 
 ```conf
@@ -1726,74 +1598,16 @@ daemon {
 - The daemon binds its endpoint **once, at startup**. A reload notices a changed `listen` or
   `password` and says so, but only restarting afkd binds the new address.
 
-The client reads `top.afkd` from the config directory of the machine it runs on; it holds
-settings only, it is not a file of `main`, and `afkd validate` never reads it. A script's
-call reads it alike:
-
-<!-- validate: top -->
-```conf
-// ~/.config/afkd/top.afkd
-endpoint "orion:8788"
-password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
-color    truecolor
-```
-
-| Key        | Type                                  | Default                           |
-|------------|---------------------------------------|-----------------------------------|
-| `endpoint` | `str`, `host[:port]`                  | the local socket                  |
-| `password` | a non-empty `str`                     | prompted for                      |
-| `color`    | `ansi`, `truecolor` or `auto`         | `ansi`                            |
-| `keys`     | the keymap patch                      | the stock keymap ([Keybindings](#keybindings-the-keys-block)) |
-
-`endpoint` and `password` point `afkd top` at a remote daemon; `afkd @198.51.100.39 top` does
-the same from the command line and wins over a configured `endpoint`. A client address may be
-a DNS name, and its port defaults too: `afkd @orion top` dials `orion:8788`. A local
-`afkd top` attaches over the per-home socket and needs neither key. `keys` may appear once.
-Leave `password` out to be prompted for it: `password nil`, `password none` and an empty
-password are errors. `afkd top` prints each fault in `top.afkd` as one
-`…/top.afkd:<line>:<col>: error: …` line on stderr, prefixed `afkd top: `, before the
-dashboard starts; a fault anywhere but `color` drops the file, and `afkd top` runs on its
-defaults.
-
-### The dashboard's colour depth
-
-By default `afkd top` paints from the 16-colour ANSI palette, so every hue it shows is one
-your terminal theme defines. `color truecolor` switches it to the night look, a 24-bit
-palette that spells afkd's own colours instead — its own text and gray tones on every cell,
-the `▶ Busy` accent in `#7aa2f7`, one-cell text marks (`◇`, `◆`, `▫`) where the emoji
-diamonds stood, a `─` rule under the load strip and another above the footer:
-
-<!-- validate: top -->
-```conf
-endpoint "198.51.100.39"
-color    truecolor
-```
-
-Three values. `ansi` is the default. `truecolor` is the 24-bit palette. `auto` picks
-`truecolor` when `COLORTERM` says `truecolor` or `24bit`, and `ansi` otherwise. The night
-look moves more than hues: the row marks and the `≡` queue lead are one cell where the
-emoji are two, so the names sit one cell further left, the column headers lose their bold,
-the header spells `0 down` when nothing is down, the rules take the blank row under the
-load strip and one row above the footer, and each load graph sits on a chip in a colour of
-its own, with round ends where the terminal draws the Powerline caps (kitty, ghostty,
-WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all. The 16-colour render keeps its glyphs, weights and layout exactly.
-The 24-bit palette is tuned for a **dark** background, which is why it is opt-in: a light
-theme remaps a named ANSI colour to something legible, but it cannot remap an RGB triple.
-
-The switch is **client-local**: `afkd top` reads it on the machine you are sitting at, so a
-session attached over TCP takes its colours from there. Precedence runs `NO_COLOR` →
-`color` → `ansi`: a present, non-empty `NO_COLOR` still means no colour at all. A value that is
-not one of the three is **not** fatal: `afkd top` prints one `top.afkd:<line>: …` line on
-stderr, before the dashboard takes the screen, and runs on at `ansi`.
+`afkd top` reads no file of its own: it attaches over the local socket, or to the daemon an
+`@host[:port]` target names, and asks for the password when that daemon wants one. Its keys
+and colours are in [The afkd top dashboard](cli.md#the-afkd-top-dashboard).
 
 ---
 
 ## Validation
 
 `afkd validate`, the daemon at startup and every reload check everything below before
-anything runs; a reload that fails leaves the running config in place. The `top.afkd` entry
-in the daemon and plugins row is the exception: `afkd top` checks it, `afkd validate` never
-does. `afkd doctor` adds the host probes on top: every executable a definition needs (the
+anything runs; a reload that fails leaves the running config in place. `afkd doctor` adds the host probes on top: every executable a definition needs (the
 agent runtime, a skill's tools) must resolve on `PATH` and run, and every sandbox must be
 enforceable by the platform backend. Neither checks that a `work_dir` exists or that a
 prompt file is there — that surfaces at run time.
@@ -1826,7 +1640,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `~detached=true` and a `timeout`, `afkd.start(self)`, `~wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
-| daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a `nil`, `none` or empty password in `top.afkd` (`afkd top`'s check, not `afkd validate`'s), a missing required plugin config key, an uninstalled or unimported plugin |
+| daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a missing required plugin config key, an uninstalled or unimported plugin |
 
 `afkd validate` reports errors only. What loads and runs but may be a mistake is an
 `afkd lint` finding, `file:line:col: warning: <rule>: message`, and the
@@ -1836,8 +1650,7 @@ capacity 1, a `monthly` day above 28 or a `fifth_<weekday>`, an unresolved skill
 claude model, `password nil`, a sandboxed service whose `work_dir` is not bound, a sandbox that
 lists the scratch dir, a config file for a plugin that is not installed or takes no config, an
 `sh` command a std function covers, code after `return`, `break` or `fail(…)` that never runs,
-a call whose value is never used, an `as` that renames nothing, a service a script skips, and a
-`top.afkd` key-steal.
+a call whose value is never used, an `as` that renames nothing, and a service a script skips.
 
 ---
 

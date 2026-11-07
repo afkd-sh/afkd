@@ -188,7 +188,7 @@ fn a_remote_status_reports_the_daemons_own_document() {
 
     // A second home: no config beyond a placeholder service, no daemon, no status.json — so
     // every figure below can only have crossed the wire.
-    let client = client_home(None);
+    let client = client_home();
     let endpoint = format!("127.0.0.1:{port}");
     let (code, out, err) = afkd(client.path(), &[&format!("@{endpoint}"), "status"]);
     assert_eq!(code, Some(0), "a reachable daemon exits 0; stderr=\n{err}");

@@ -1,8 +1,8 @@
 //! `afkd @host validate`: would the config on that host's disk still load, asked of the
-//! daemon that would apply it, without applying anything. Remote only on an explicit target:
-//! letting a configured `top { endpoint }` redirect it would make `afkd validate ./my.conf`
-//! report on another machine's config. A document this build cannot decode is no verdict,
-//! since an empty card would render `✓ : valid` about a config nobody read.
+//! daemon that would apply it, without applying anything. Remote only on an explicit target,
+//! so `afkd validate ./my.conf` never reports on another machine's config. A document this
+//! build cannot decode is no verdict, since an empty card would render `✓ : valid` about a
+//! config nobody read.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -26,9 +26,8 @@ pub enum ValidateAnswer {
     Unanswered(String),
 }
 
-/// Asks the daemon at `host` whether its own config still loads. The target is required, so a
-/// configured endpoint can never redirect it. Needs a live daemon, so
-/// `e2e_remote_validate.rs` covers this body.
+/// Asks the daemon at `host` whether its own config still loads. The target is required.
+/// Needs a live daemon, so `e2e_remote_validate.rs` covers this body.
 #[must_use]
 pub fn query_validate(host: String) -> ValidateAnswer {
     // `None` is unreachable with an explicit target; kept truthful rather than `expect`-ed.

@@ -264,9 +264,8 @@ pub struct ParsedSettings {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Parses a settings-only file's text: `top.afkd` (§17.2) or a plugin config file
-/// (§16.4), which hold `key value` settings and no `package` line, import, declaration
-/// or code.
+/// Parses a settings-only file's text, a plugin config file (§16.4), which holds `key value`
+/// settings and no `package` line, import, declaration or code.
 #[must_use]
 pub fn parse_settings(src: &str) -> ParsedSettings {
     let (mut body, diagnostics, rest) = run(src, |parser| {
@@ -945,7 +944,7 @@ impl<'s> Parser<'s> {
     /// A settings-only file: `key value` lines to the end, each other top-level form
     /// reported and skipped.
     fn settings_file(&mut self) -> Body {
-        const SETTINGS_ONLY: &str = "`top.afkd` and plugin config files hold settings only";
+        const SETTINGS_ONLY: &str = "a plugin's config file holds settings only";
         let mut settings = Vec::new();
         loop {
             let span = self.peek().span;

@@ -1,31 +1,16 @@
-//! The process-wide TUI keymap a top-level `keys { … }` block lowers onto. [`DEFAULT_KEYS`]
-//! is the whole vocabulary: the stock keymap, the legal `(scope, action)` set and the
-//! scope shape. A `keys` block patches the default, last definition winning per action.
-//!
-//! A collision is judged per dispatch context, the bindings live at one instant: an
-//! `output` frame action folds into both panes, which never share a context. Contexts
-//! stack by precedence, so a chord in a nearer context shadows the same chord further out
-//! rather than colliding with it.
+//! The process-wide TUI keymap. [`DEFAULT_KEYS`] is the whole vocabulary: the stock keymap,
+//! the legal `(scope, action)` set and the scope shape. `afkd top`'s keys are built in, so
+//! every keymap the dashboard runs is the [`Default`]; the `testutil` feature adds a rebound
+//! one, which a test uses to prove a surface reads its keys from the keymap.
 
-#![cfg_attr(
-    target_family = "wasm",
-    expect(
-        dead_code,
-        reason = "the lowering half is reached only from the loader, which the wasm build lacks"
-    )
-)]
-
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
-
-use crate::error::ConfigError;
-use crate::report::Finding;
-use crate::settings::{SettingsTree, SettingsValue};
-use crate::warning::ConfigWarning;
+use std::collections::BTreeMap;
+#[cfg(any(test, feature = "testutil"))]
+use std::collections::HashMap;
 
 /// A dispatch context a key binding applies in, the collision grain: two bindings collide
 /// iff one key maps to two actions in one context. The `output` frame has no context of
 /// its own; its actions fold into both panes.
+#[cfg(any(test, feature = "testutil"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Ctx {
     Global,
@@ -61,21 +46,8 @@ pub enum Scope {
     Confirm,
 }
 
+#[cfg(any(test, feature = "testutil"))]
 impl Scope {
-    /// The dotted DSL name of this scope, for diagnostics (`output.tree`, `global`).
-    fn dsl_name(self) -> &'static str {
-        match self {
-            Self::Global => "global",
-            Self::Overview => "overview",
-            Self::Queues => "queues",
-            Self::Output => "output",
-            Self::OutputTree => "output.tree",
-            Self::OutputLog => "output.log",
-            Self::Info => "info",
-            Self::Confirm => "confirm",
-        }
-    }
-
     /// The dispatch contexts a binding in this scope is live in.
     fn contexts(self) -> &'static [Ctx] {
         match self {
@@ -119,23 +91,6 @@ pub enum NamedKey {
 }
 
 impl NamedKey {
-    /// The bare DSL word for this key.
-    fn token(self) -> &'static str {
-        match self {
-            Self::Up => "up",
-            Self::Down => "down",
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::Enter => "enter",
-            Self::Space => "space",
-            Self::Esc => "esc",
-            Self::Tab => "tab",
-            Self::PageUp => "pageup",
-            Self::PageDown => "pagedown",
-            Self::Backspace => "backspace",
-        }
-    }
-
     /// Parses a bare word into a named key, or `None` when the word is not one.
     fn from_token(s: &str) -> Option<Self> {
         Some(match s {
@@ -173,22 +128,7 @@ pub struct KeyChord {
     pub key: KeyToken,
 }
 
-impl KeyChord {
-    /// The DSL spelling of this chord (`ctrl-c`, `enter`, `q`), for diagnostics.
-    fn render(self) -> String {
-        let key = match self.key {
-            KeyToken::Named(n) => n.token().to_owned(),
-            KeyToken::Char(c) => c.to_string(),
-        };
-        if self.ctrl {
-            format!("ctrl-{key}")
-        } else {
-            key
-        }
-    }
-}
-
-/// Why [`parse_chord`] rejected an atom, which the caller maps to a [`ConfigError`].
+/// Why [`parse_chord`] rejected an atom.
 enum ChordError {
     /// A quoted atom containing a space (`"g g"`), a sequence.
     Sequence,
@@ -336,8 +276,8 @@ impl Keymap {
             .map_or(&[], |(_, chords)| chords.as_slice())
     }
 
-    /// The action `chord` fires in `scope`, or `None`; a merged keymap holds no collision, so
-    /// at most one action owns it.
+    /// The action `chord` fires in `scope`, or `None`; a keymap holds no collision, so at most
+    /// one action owns it.
     #[must_use]
     pub fn action_for(&self, scope: Scope, chord: KeyChord) -> Option<&'static str> {
         self.bindings
@@ -347,310 +287,45 @@ impl Keymap {
     }
 }
 
-/// The atoms a binding entry carries: a scalar is one atom, a list many, a bare key none.
-fn entry_atoms(value: Option<&SettingsValue>) -> Vec<String> {
-    match value {
-        Some(SettingsValue::Scalar(s)) => vec![s.clone()],
-        Some(SettingsValue::List(items)) => items.clone(),
-        None => Vec::new(),
-    }
-}
-
-/// The top-level scope a DSL block name denotes, or `None` when unrecognized.
-fn scope_from_dsl(name: &str) -> Option<Scope> {
-    Some(match name {
-        "global" => Scope::Global,
-        "overview" => Scope::Overview,
-        "queues" => Scope::Queues,
-        "output" => Scope::Output,
-        "info" => Scope::Info,
-        "confirm" => Scope::Confirm,
-        _ => return None,
-    })
-}
-
-/// The sub-scope a name denotes inside `parent`, or `None` when `parent` has no
-/// such sub-block (only `output` has `tree`/`log`).
-fn sub_scope_from_dsl(parent: Scope, name: &str) -> Option<Scope> {
-    match (parent, name) {
-        (Scope::Output, "tree") => Some(Scope::OutputTree),
-        (Scope::Output, "log") => Some(Scope::OutputLog),
-        _ => None,
-    }
-}
-
-/// Resolves `name` against the legal-action allowlist for `scope`, returning the
-/// table's `&'static str` on a hit (so action identity is always a table string).
-fn resolve_action(scope: Scope, name: &str) -> Option<&'static str> {
-    DEFAULT_KEYS
-        .iter()
-        .find(|(s, a, _)| *s == scope && *a == name)
-        .map(|(_, a, _)| *a)
-}
-
-/// One resolved binding update from a `keys` block: an action in a scope gets a new
-/// chord list, located at the action line for diagnostics.
-struct Update {
-    scope: Scope,
-    action: &'static str,
-    chords: Vec<KeyChord>,
-    line: usize,
-}
-
-/// Lowers the `keys { … }` block, written in `file`, onto the default keymap: rejects
-/// within-block collisions, then merges each update, warning on a steal. The keymap is
-/// meaningful only when no error was raised.
-pub(crate) fn lower_keymap(
-    keys: Option<&SettingsTree>,
-    file: &Path,
-    errors: &mut Vec<Finding>,
-    warnings: &mut Vec<ConfigWarning>,
-) -> Keymap {
-    let mut merger = Merger::seeded();
-    if let Some(keys) = keys {
-        let updates = walk_block(keys, file, errors);
-        check_within_block(&updates, file, errors);
-        for update in updates {
-            merger.merge(&update, file, warnings);
+#[cfg(any(test, feature = "testutil"))]
+impl Keymap {
+    /// The default keymap with each row's `(scope, action)` bound to its chords alone, an
+    /// empty list unbinding it: a test's keymap, never the dashboard's.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a row names an action its scope does not have, when a chord does not
+    /// parse, and when a chord ends up bound to two actions live in one context, so at most
+    /// one action owns a chord, as [`action_for`](Self::action_for) reads it.
+    #[must_use]
+    pub fn rebound(rows: &[(Scope, &str, &[&str])]) -> Self {
+        let mut keymap = Self::default();
+        for &(scope, action, atoms) in rows {
+            let (_, action, _) = DEFAULT_KEYS
+                .iter()
+                .find(|(s, a, _)| *s == scope && *a == action)
+                .unwrap_or_else(|| panic!("{scope:?} has no action `{action}`"));
+            let chords = atoms
+                .iter()
+                .map(|atom| parse_chord(atom).unwrap_or_else(|_| panic!("`{atom}` is not a chord")))
+                .collect();
+            keymap.bindings.insert((scope, action), chords);
         }
-    }
-    merger.keymap
-}
-
-/// Walks a `keys { … }` block into a flat list of binding updates, pushing a
-/// [`ConfigError::KeyUnknownScope`] for each unrecognized top-level block name.
-fn walk_block(tree: &SettingsTree, file: &Path, errors: &mut Vec<Finding>) -> Vec<Update> {
-    let mut updates = Vec::new();
-    for entry in tree.entries() {
-        match scope_from_dsl(&entry.key) {
-            Some(scope) => {
-                if let Some(block) = &entry.block {
-                    walk_scope(scope, block, file, errors, &mut updates);
-                }
-            }
-            None => push(
-                errors,
-                file,
-                ConfigError::KeyUnknownScope {
-                    scope: entry.key.clone(),
-                    line: entry.line,
-                },
-            ),
-        }
-    }
-    updates
-}
-
-/// Walks one scope's body: a known sub-scope name with a block recurses; anything else is
-/// an action line.
-fn walk_scope(
-    scope: Scope,
-    block: &SettingsTree,
-    file: &Path,
-    errors: &mut Vec<Finding>,
-    updates: &mut Vec<Update>,
-) {
-    for entry in block.entries() {
-        if let Some(sub) = sub_scope_from_dsl(scope, &entry.key) {
-            if let Some(sub_block) = &entry.block {
-                walk_scope(sub, sub_block, file, errors, updates);
-                continue;
-            }
-        }
-        let Some(action) = resolve_action(scope, &entry.key) else {
-            push(
-                errors,
-                file,
-                ConfigError::KeyUnknownAction {
-                    scope: scope.dsl_name().to_owned(),
-                    action: entry.key.clone(),
-                    line: entry.line,
-                },
-            );
-            continue;
-        };
-        let mut chords = Vec::new();
-        let mut ok = true;
-        for atom in entry_atoms(entry.value.as_ref()) {
-            match parse_chord(&atom) {
-                Ok(chord) => chords.push(chord),
-                Err(ChordError::Sequence) => {
-                    ok = false;
-                    push(
-                        errors,
-                        file,
-                        ConfigError::KeySequenceUnsupported {
-                            atom,
-                            line: entry.line,
-                        },
-                    );
-                }
-                Err(ChordError::CtrlUppercase) => {
-                    ok = false;
-                    push(
-                        errors,
-                        file,
-                        ConfigError::KeyCtrlUppercase {
-                            chord: atom,
-                            line: entry.line,
-                        },
-                    );
-                }
-                Err(ChordError::Unknown) => {
-                    ok = false;
-                    push(
-                        errors,
-                        file,
-                        ConfigError::KeyUnknownToken {
-                            token: atom,
-                            line: entry.line,
-                        },
-                    );
-                }
-            }
-        }
-        if ok {
-            updates.push(Update {
-                scope,
-                action,
-                chords,
-                line: entry.line,
-            });
-        }
-    }
-}
-
-/// Rejects a chord bound to two different actions in one context within one block,
-/// reported once even when an `output` frame chord spans both panes.
-fn check_within_block(updates: &[Update], file: &Path, errors: &mut Vec<Finding>) {
-    let mut per_ctx: HashMap<Ctx, HashMap<KeyChord, &'static str>> = HashMap::new();
-    let mut reported: HashSet<KeyChord> = HashSet::new();
-    for update in updates {
-        for chord in dedup_chords(&update.chords) {
-            for &ctx in update.scope.contexts() {
-                let seen = per_ctx.entry(ctx).or_default();
-                match seen.get(&chord) {
-                    Some(&first) if first != update.action => {
-                        if reported.insert(chord) {
-                            push(
-                                errors,
-                                file,
-                                ConfigError::KeyCollision {
-                                    key: chord.render(),
-                                    first: first.to_owned(),
-                                    second: update.action.to_owned(),
-                                    scope: update.scope.dsl_name().to_owned(),
-                                    line: update.line,
-                                },
-                            );
-                        }
-                    }
-                    Some(_) => {}
-                    None => {
-                        seen.insert(chord, update.action);
+        let mut owners: HashMap<(Ctx, KeyChord), (Scope, &str)> = HashMap::new();
+        for (&owner, chords) in &keymap.bindings {
+            for &chord in chords {
+                for &ctx in owner.0.contexts() {
+                    if let Some(other) = owners.insert((ctx, chord), owner) {
+                        assert!(
+                            other == owner,
+                            "{chord:?} is bound to both {other:?} and {owner:?} in {ctx:?}"
+                        );
                     }
                 }
             }
         }
+        keymap
     }
-}
-
-/// The merge's working state: the keymap plus a per-context `chord → owner` view kept in
-/// lockstep, so a steal is seen as each chord is assigned.
-struct Merger {
-    keymap: Keymap,
-    ctx: HashMap<Ctx, HashMap<KeyChord, (Scope, &'static str)>>,
-}
-
-impl Merger {
-    /// Seeds the merger from the stock default.
-    fn seeded() -> Self {
-        let keymap = Keymap::default();
-        let mut ctx: HashMap<Ctx, HashMap<KeyChord, (Scope, &'static str)>> = HashMap::new();
-        for (&(scope, action), chords) in &keymap.bindings {
-            for chord in chords {
-                for &c in scope.contexts() {
-                    ctx.entry(c).or_default().insert(*chord, (scope, action));
-                }
-            }
-        }
-        Self { keymap, ctx }
-    }
-
-    /// Merges one update, last writer wins, warning for each chord taken from a different
-    /// action. Rebinding the same action steals nothing.
-    fn merge(&mut self, update: &Update, file: &Path, warnings: &mut Vec<ConfigWarning>) {
-        let owner = (update.scope, update.action);
-        let ctxs = update.scope.contexts();
-        let new_chords = dedup_chords(&update.chords);
-
-        // A same-action rebind must not steal from itself.
-        if let Some(prior) = self.keymap.bindings.get(&owner).cloned() {
-            for &c in ctxs {
-                if let Some(map) = self.ctx.get_mut(&c) {
-                    for chord in &prior {
-                        if map.get(chord) == Some(&owner) {
-                            map.remove(chord);
-                        }
-                    }
-                }
-            }
-        }
-
-        for chord in &new_chords {
-            for &c in ctxs {
-                let loser = self.ctx.get(&c).and_then(|m| m.get(chord)).copied();
-                if let Some(loser) = loser {
-                    if loser != owner {
-                        let steal = ConfigWarning::KeySteal {
-                            key: chord.render(),
-                            loser: loser.1.to_owned(),
-                            winner: update.action.to_owned(),
-                            scope: update.scope.dsl_name().to_owned(),
-                            line: update.line,
-                            file: file.to_path_buf(),
-                        };
-                        if !warnings.contains(&steal) {
-                            warnings.push(steal);
-                        }
-                        // The loser loses the chord in the map and in every context.
-                        if let Some(chords) = self.keymap.bindings.get_mut(&loser) {
-                            chords.retain(|k| k != chord);
-                        }
-                        for &lc in loser.0.contexts() {
-                            if let Some(map) = self.ctx.get_mut(&lc) {
-                                if map.get(chord) == Some(&loser) {
-                                    map.remove(chord);
-                                }
-                            }
-                        }
-                    }
-                }
-                self.ctx.entry(c).or_default().insert(*chord, owner);
-            }
-        }
-
-        self.keymap.bindings.insert(owner, new_chords);
-    }
-}
-
-/// The chords of an update in order, with duplicates dropped (a single action listing
-/// the same chord twice is not a collision with itself).
-fn dedup_chords(chords: &[KeyChord]) -> Vec<KeyChord> {
-    let mut seen = HashSet::new();
-    chords
-        .iter()
-        .filter(|c| seen.insert(**c))
-        .copied()
-        .collect()
-}
-
-/// Pushes a semantic fault located at `file`.
-fn push(errors: &mut Vec<Finding>, file: &Path, error: ConfigError) {
-    errors.push(Finding {
-        file: file.to_path_buf(),
-        error,
-    });
 }
 
 #[cfg(test)]
@@ -672,8 +347,7 @@ mod tests {
             assert_eq!(
                 keymap.chords(scope, action),
                 expected.as_slice(),
-                "{}.{action}",
-                scope.dsl_name()
+                "{scope:?}.{action}"
             );
         }
         // Spot-check a chord, a multi-alternative, and a named key.
@@ -702,8 +376,7 @@ mod tests {
                 assert_eq!(
                     keymap.action_for(scope, chord(atom)),
                     Some(action),
-                    "{}.{action} chord `{atom}`",
-                    scope.dsl_name()
+                    "{scope:?}.{action} chord `{atom}`"
                 );
             }
         }
@@ -815,114 +488,53 @@ mod tests {
         );
     }
 
-    /// A chord renders back to its DSL spelling (for the collision/steal messages).
+    /// A rebound keymap moves only the actions its rows name: the rebound action answers its
+    /// new chord and not its old one, an empty row unbinds, and every other action keeps
+    /// its stock chords.
     #[test]
-    fn chord_renders_its_dsl_spelling() {
-        assert_eq!(chord("q").render(), "q");
-        assert_eq!(chord("ctrl-c").render(), "ctrl-c");
-        assert_eq!(chord("enter").render(), "enter");
-        assert_eq!(chord("?").render(), "?");
+    fn rebound_moves_only_the_named_actions() {
+        let keymap = Keymap::rebound(&[
+            (Scope::Overview, "view", &["F"]),
+            (Scope::Global, "help", &[]),
+        ]);
+        assert_eq!(keymap.action_for(Scope::Overview, chord("F")), Some("view"));
+        assert_eq!(keymap.action_for(Scope::Overview, chord("v")), None);
+        assert_eq!(keymap.chords(Scope::Global, "help"), &[] as &[KeyChord]);
+        let stock = Keymap::default();
+        for &(scope, action, _) in DEFAULT_KEYS {
+            if (scope, action) != (Scope::Overview, "view")
+                && (scope, action) != (Scope::Global, "help")
+            {
+                assert_eq!(
+                    keymap.chords(scope, action),
+                    stock.chords(scope, action),
+                    "{scope:?}.{action}"
+                );
+            }
+        }
     }
 
-    /// Every [`NamedKey`] — kept exhaustive by the `match` in the test below, which a
-    /// new variant fails to compile until its author adds an arm **and** a row here.
-    const ALL_NAMED_KEYS: [NamedKey; 11] = [
-        NamedKey::Up,
-        NamedKey::Down,
-        NamedKey::Left,
-        NamedKey::Right,
-        NamedKey::Enter,
-        NamedKey::Space,
-        NamedKey::Esc,
-        NamedKey::Tab,
-        NamedKey::PageUp,
-        NamedKey::PageDown,
-        NamedKey::Backspace,
-    ];
-
-    /// Every [`Scope`] — same forcing shape as [`ALL_NAMED_KEYS`].
-    const ALL_SCOPES: [Scope; 8] = [
-        Scope::Global,
-        Scope::Overview,
-        Scope::Queues,
-        Scope::Output,
-        Scope::OutputTree,
-        Scope::OutputLog,
-        Scope::Info,
-        Scope::Confirm,
-    ];
-
-    /// The whole vocabulary round-trips its DSL spelling, not the three keys the
-    /// neighbouring tests sample. For **every** named key the rendered chord parses
-    /// back to itself (bare and under `ctrl-`), and for **every** scope the dotted
-    /// `dsl_name` a diagnostic prints is the name that resolves back to that scope —
-    /// so an operator can paste a collision message's scope straight into a
-    /// `keys { … }` block.
+    /// A rebind onto a chord another action keeps in the same context is refused, and so is
+    /// an `output` frame chord that lands on a pane action: the frame is live in both panes.
     #[test]
-    fn every_named_key_and_scope_round_trips_its_dsl_spelling() {
-        let mut tokens = HashSet::new();
-        for key in ALL_NAMED_KEYS {
-            // The forcing function: a new `NamedKey` variant fails to compile here
-            // until it is also added to `ALL_NAMED_KEYS`.
-            match key {
-                NamedKey::Up
-                | NamedKey::Down
-                | NamedKey::Left
-                | NamedKey::Right
-                | NamedKey::Enter
-                | NamedKey::Space
-                | NamedKey::Esc
-                | NamedKey::Tab
-                | NamedKey::PageUp
-                | NamedKey::PageDown
-                | NamedKey::Backspace => {}
-            }
-            let token = key.token();
+    fn rebound_refuses_a_chord_two_actions_own() {
+        for rows in [
+            &[(Scope::Overview, "view", &["s"][..])][..],
+            &[(Scope::Output, "scope", &["f"][..])][..],
+        ] {
+            let refused = std::panic::catch_unwind(|| Keymap::rebound(rows));
             assert!(
-                tokens.insert(token),
-                "`{token}` is the token of two named keys"
+                refused.is_err(),
+                "{rows:?} binds a chord twice in one context"
             );
-            assert_eq!(
-                NamedKey::from_token(token),
-                Some(key),
-                "from_token({token})"
-            );
-            for ctrl in [false, true] {
-                let chord = KeyChord {
-                    ctrl,
-                    key: KeyToken::Named(key),
-                };
-                assert_eq!(parse_chord(&chord.render()).ok(), Some(chord), "{token}");
-            }
         }
-
-        let mut names = HashSet::new();
-        for scope in ALL_SCOPES {
-            match scope {
-                Scope::Global
-                | Scope::Overview
-                | Scope::Queues
-                | Scope::Output
-                | Scope::OutputTree
-                | Scope::OutputLog
-                | Scope::Info
-                | Scope::Confirm => {}
-            }
-            let name = scope.dsl_name();
-            assert!(names.insert(name), "`{name}` is the name of two scopes");
-            // `output.tree` resolves head-then-tail, exactly as `walk_block` does.
-            let (head, sub) = match name.split_once('.') {
-                Some((head, sub)) => (head, Some(sub)),
-                None => (name, None),
-            };
-            let parent = scope_from_dsl(head)
-                .unwrap_or_else(|| panic!("`{head}` is not a resolvable scope name"));
-            let resolved = match sub {
-                Some(sub) => sub_scope_from_dsl(parent, sub)
-                    .unwrap_or_else(|| panic!("`{sub}` is not a sub-scope of `{head}`")),
-                None => parent,
-            };
-            assert_eq!(resolved, scope, "`{name}` resolved to the wrong scope");
-        }
+        // A chord one context shadows in another is no collision: the queue rows' `h`
+        // stays beside the overview's.
+        let keymap = Keymap::rebound(&[(Scope::Queues, "narrow", &["h"])]);
+        assert_eq!(keymap.action_for(Scope::Queues, chord("h")), Some("narrow"));
+        assert_eq!(
+            keymap.action_for(Scope::Overview, chord("h")),
+            Some("group_collapse")
+        );
     }
 }

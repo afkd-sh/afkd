@@ -1,8 +1,8 @@
 //! The configuration error type. Each variant carries the structured data a fault is
 //! about, and its `#[error]` is the one canonical line; presentation layers style it but
 //! never re-phrase it. A language fault arrives as [`ConfigError::Lang`], already
-//! rendered; the rest are the entry file's own faults and the ones the wiring layer and
-//! the keymap raise. A carried `suggestion` becomes the "did you mean …?" fix.
+//! rendered; the rest are the entry file's own faults and the ones the wiring layer
+//! raises. A carried `suggestion` becomes the "did you mean …?" fix.
 
 use std::path::PathBuf;
 
@@ -65,79 +65,6 @@ pub enum ConfigError {
         problem: String,
     },
 
-    /// A `keys { … }` block named a scope no keymap scope declares. Raised by
-    /// [`crate::keymap`].
-    #[error("unknown keys scope `{scope}` (line {line})")]
-    KeyUnknownScope {
-        /// The unrecognized scope block name.
-        scope: String,
-        /// Line of the scope block.
-        line: usize,
-    },
-
-    /// A `keys` scope bound an action it does not define, such as
-    /// `overview { service_strt s }`. Raised by [`crate::keymap`].
-    #[error("unknown keys action `{action}` in scope `{scope}` (line {line})")]
-    KeyUnknownAction {
-        /// The scope the unknown action was written in.
-        scope: String,
-        /// The unrecognized action name.
-        action: String,
-        /// Line of the action binding.
-        line: usize,
-    },
-
-    /// A `keys` binding value was not a key token: a named key, one printable char, or a
-    /// `ctrl-<key>` chord. Raised by [`crate::keymap`].
-    #[error("unknown key token `{token}` (line {line})")]
-    KeyUnknownToken {
-        /// The unrecognized key token, verbatim.
-        token: String,
-        /// Line of the binding the token appears on.
-        line: usize,
-    },
-
-    /// A `keys` binding value was a sequence, a quoted atom with a space like `"g g"`, which
-    /// is not supported. Raised by [`crate::keymap`].
-    #[error("key sequences are not yet supported: `{atom}` (line {line})")]
-    KeySequenceUnsupported {
-        /// The space-containing atom that spelled a sequence.
-        atom: String,
-        /// Line of the binding the atom appears on.
-        line: usize,
-    },
-
-    /// A `keys` binding spelled a `ctrl-` chord uppercase (`ctrl-U`). No terminal sends
-    /// Ctrl+Shift+u apart from Ctrl+u, so no keystroke can match it; refused rather than
-    /// normalized, since binding a different chord would hide the mistake. Raised by
-    /// [`crate::keymap`].
-    #[error("ctrl chord `{chord}` must spell its key lowercase (line {line})")]
-    KeyCtrlUppercase {
-        /// The offending atom, verbatim (`ctrl-U`).
-        chord: String,
-        /// Line of the binding the chord appears on.
-        line: usize,
-    },
-
-    /// One key was bound to two actions in one `keys` block and scope: an author
-    /// contradiction, unlike a cross-block steal, which only warns. Raised by
-    /// [`crate::keymap`].
-    #[error(
-        "key `{key}` is bound to both `{first}` and `{second}` in scope `{scope}` (line {line})"
-    )]
-    KeyCollision {
-        /// The key bound twice, as written (`ctrl-c`).
-        key: String,
-        /// The first action the key was bound to.
-        first: String,
-        /// The second (colliding) action.
-        second: String,
-        /// The scope the collision is in (`output.tree`).
-        scope: String,
-        /// Line of the second binding.
-        line: usize,
-    },
-
     /// A fault the language pipeline reports (lang-v2 §18), carried already rendered because
     /// the source text it renders against is gone once the load returns. `Display` is its
     /// §18.1 headline.
@@ -176,12 +103,6 @@ impl ConfigError {
             | Self::PluginManifest { .. } => None,
             Self::UnknownKind { line, .. }
             | Self::InvalidSetting { line, .. }
-            | Self::KeyUnknownScope { line, .. }
-            | Self::KeyUnknownAction { line, .. }
-            | Self::KeyUnknownToken { line, .. }
-            | Self::KeySequenceUnsupported { line, .. }
-            | Self::KeyCtrlUppercase { line, .. }
-            | Self::KeyCollision { line, .. }
             | Self::Lang { line, .. } => Some(*line),
         }
     }
@@ -205,24 +126,6 @@ impl ConfigError {
             Self::InvalidSetting {
                 kind, key, problem, ..
             } => format!("Invalid {kind} setting `{key}`: {problem}"),
-            Self::KeyUnknownScope { scope, .. } => format!("Unknown keys scope `{scope}`"),
-            Self::KeyUnknownAction { scope, action, .. } => {
-                format!("Unknown keys action `{action}` in `{scope}`")
-            }
-            Self::KeyUnknownToken { token, .. } => format!("Unknown key token `{token}`"),
-            Self::KeySequenceUnsupported { atom, .. } => {
-                format!("Key sequence `{atom}` is not yet supported")
-            }
-            Self::KeyCtrlUppercase { chord, .. } => {
-                format!("Ctrl chord `{chord}` must spell its key lowercase")
-            }
-            Self::KeyCollision {
-                key,
-                first,
-                second,
-                scope,
-                ..
-            } => format!("Key `{key}` is bound to both `{first}` and `{second}` in `{scope}`"),
             Self::Lang { message, .. } => message.clone(),
         }
     }
@@ -246,23 +149,6 @@ impl ConfigError {
             // The provider's own suggestion is already folded into `problem`, and a
             // language error's hints ride inside the rendered block.
             Self::InvalidSetting { .. } | Self::Lang { .. } => String::new(),
-            Self::KeyUnknownScope { .. } => {
-                "Valid scopes: global, overview, output, info, confirm".to_owned()
-            }
-            Self::KeyUnknownAction { .. } => {
-                "See examples/tour/top.afkd for the actions each scope binds".to_owned()
-            }
-            Self::KeyUnknownToken { .. } => {
-                "Use a named key (up/enter/…), a printable char, or ctrl-<key>".to_owned()
-            }
-            Self::KeySequenceUnsupported { .. } => {
-                "Bind a single key or one ctrl-<key> chord".to_owned()
-            }
-            Self::KeyCtrlUppercase { chord, .. } => format!(
-                "Write `{}` — the terminal cannot distinguish Ctrl+Shift",
-                chord.to_ascii_lowercase()
-            ),
-            Self::KeyCollision { .. } => "Rebind one of the two actions".to_owned(),
         }
     }
 }
@@ -310,30 +196,6 @@ mod tests {
         assert!(error.is_fatal());
     }
 
-    /// The unpressable ctrl chord. All four surfaces are pinned because the fix note is
-    /// the whole point of the fault: it has to hand the author the lowercase spelling,
-    /// derived from the atom rather than restated.
-    #[test]
-    fn a_ctrl_uppercase_chord_is_pinned() {
-        let ctrl_upper = ConfigError::KeyCtrlUppercase {
-            chord: "ctrl-Q".into(),
-            line: 12,
-        };
-        assert_eq!(
-            ctrl_upper.to_string(),
-            "ctrl chord `ctrl-Q` must spell its key lowercase (line 12)"
-        );
-        assert_eq!(
-            ctrl_upper.card_message(),
-            "Ctrl chord `ctrl-Q` must spell its key lowercase"
-        );
-        assert_eq!(
-            ctrl_upper.fix_note(),
-            "Write `ctrl-q` — the terminal cannot distinguish Ctrl+Shift"
-        );
-        assert_eq!(ctrl_upper.line(), Some(12));
-    }
-
     // --- the whole catalogue, walked -------------------------------------------
 
     /// The variant name of a fault, as the specimen-coverage check's identity.
@@ -349,18 +211,12 @@ mod tests {
             ConfigError::PluginManifest { .. } => "PluginManifest",
             ConfigError::UnknownKind { .. } => "UnknownKind",
             ConfigError::InvalidSetting { .. } => "InvalidSetting",
-            ConfigError::KeyUnknownScope { .. } => "KeyUnknownScope",
-            ConfigError::KeyUnknownAction { .. } => "KeyUnknownAction",
-            ConfigError::KeyUnknownToken { .. } => "KeyUnknownToken",
-            ConfigError::KeySequenceUnsupported { .. } => "KeySequenceUnsupported",
-            ConfigError::KeyCtrlUppercase { .. } => "KeyCtrlUppercase",
-            ConfigError::KeyCollision { .. } => "KeyCollision",
             ConfigError::Lang { .. } => "Lang",
         }
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 12;
+    const VARIANT_COUNT: usize = 6;
 
     /// The three **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -402,34 +258,6 @@ mod tests {
                 key: "every".into(),
                 line: 27,
                 problem: "`1 hour` is not a duration; did you mean `1h`?".into(),
-            },
-            ConfigError::KeyUnknownScope {
-                scope: "overvew".into(),
-                line: 59,
-            },
-            ConfigError::KeyUnknownAction {
-                scope: "overview".into(),
-                action: "service_frie".into(),
-                line: 60,
-            },
-            ConfigError::KeyUnknownToken {
-                token: "媒体".into(),
-                line: 61,
-            },
-            ConfigError::KeySequenceUnsupported {
-                atom: "g g".into(),
-                line: 62,
-            },
-            ConfigError::KeyCtrlUppercase {
-                chord: "ctrl-Q".into(),
-                line: 63,
-            },
-            ConfigError::KeyCollision {
-                key: "ctrl-r".into(),
-                first: "reload".into(),
-                second: "service_restart".into(),
-                scope: "global".into(),
-                line: 64,
             },
             ConfigError::Lang {
                 line: 3,

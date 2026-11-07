@@ -1,7 +1,7 @@
 //! End-to-end `afkd validate` tests: every shipped example passes the real binary, the
-//! package-tree listing names every file checked, `validate` stays static (no `top.afkd`
-//! read, no run artifacts), and `none` is no setting's word while `password nil` stays valid,
-//! and `daily` and `hourly` take `day`, with `days` an unknown setting, and a service kind
+//! package-tree listing names every file checked, `validate` stays static (no run
+//! artifacts), and `none` is no setting's word while `password nil` stays valid, and `daily`
+//! and `hourly` take `day`, with `days` an unknown setting, and a service kind
 //! imported from `core` is one error whose hint is its `service` import. An empty webhook
 //! `secret` is one error, the checker's, with no warning beside it. An `effort` or a
 //! `permission_mode` the claude CLI refuses is still an error. A trigger's bad time, minute,
@@ -94,7 +94,7 @@ fn every_shipped_example_passes_the_real_validate_binary() {
     // asserts the trigger kinds through the in-process `load`; this is the binary-oracle
     // layer, and it owns the files: every `daemon.afkd` validates clean by its own
     // absolute path, with no warning (so no stray file), and every other `.afkd` is one of
-    // those loads' files, or a `top.afkd` beside an entry, which only `afkd top` reads.
+    // those loads' files.
     let root = std::fs::canonicalize(EXAMPLES).expect("examples/ resolves");
     let mut files = Vec::new();
     example_files(&root, &root, &mut files);
@@ -156,16 +156,6 @@ fn every_shipped_example_passes_the_real_validate_binary() {
             relative(entry),
         );
         read.extend(checked_files(entry, &stdout));
-        let top = entry.with_file_name("top.afkd");
-        if top.exists() {
-            afkd_lang::load_top(&top, &|_| None).unwrap_or_else(|findings| {
-                panic!(
-                    "examples/{} does not read clean: {findings:?}",
-                    relative(&top)
-                )
-            });
-            read.insert(top);
-        }
     }
 
     let unread: Vec<String> = files
@@ -195,38 +185,6 @@ fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
 /// A `daemon.afkd` holding `rest`, with the std imports `rest` uses on its first line.
 fn main(rest: &str) -> String {
     format!("{}\n\n{rest}", std_imports(rest))
-}
-
-#[test]
-fn validate_never_reads_top_afkd() {
-    // lang-v2 §17.2, §18.2: only `afkd top` reads and checks the client file, so a root
-    // `top.afkd` full of faults — `password none`, an unknown setting, a bad `color` —
-    // leaves `afkd validate` passing and silent about it. The control moves the same
-    // `password none` into the `daemon` block, where validate does check it.
-    let notes = service("notes", "manual", "", "    $ echo \"夜間メモ — notes ✓\"\n");
-    let dir = dir_with_config(&main(&notes));
-    write_sibling(
-        dir.path(),
-        "top.afkd",
-        "// 夜間 — the laptop's client ✓\nendpoint \"orion:8788\"\npassword none\n\
-         colour   truecolor\ncolor    rainbow\n",
-    );
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-    assert!(
-        !stdout.contains("top.afkd") && !stderr.contains("top.afkd"),
-        "validate never reads top.afkd:\n{stdout}{stderr}"
-    );
-
-    let gated = format!("daemon {{\n  listen   \"0.0.0.0:8788\"\n  password none\n}}\n\n{notes}");
-    let dir = dir_with_config(&main(&gated));
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(
-        stderr.contains("error: password takes a str or nil, not none"),
-        "{stderr}"
-    );
 }
 
 #[test]

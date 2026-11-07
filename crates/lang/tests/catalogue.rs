@@ -15,8 +15,8 @@ use std::path::Path;
 
 use afkd_lang::package::{MAX_FILE_BYTES, MAX_IMPORT_DEPTH};
 use afkd_lang::{
-    check, check_top, load, parse_settings, resolve, CheckOptions, Diagnostic, InstalledPlugin,
-    LabelKind, LoadOptions, PluginShape, SettingsFile, Severity, SourceFile,
+    check, load, resolve, CheckOptions, Diagnostic, InstalledPlugin, LabelKind, LoadOptions,
+    PluginShape, Severity,
 };
 use support::{config_dir, env_of, rendered, with_env, TestSchemas};
 
@@ -40,8 +40,6 @@ struct Case {
     installed: Vec<(&'static str, PluginShape)>,
     /// Why its error carries no hint, when the message alone is the fix.
     bare: Option<&'static str>,
-    /// A `top.afkd` checked alone, in place of the tree.
-    top: Option<&'static str>,
     /// The entry file is run by hand, `afkd daemon.afkd` (§3.7).
     by_hand: bool,
 }
@@ -58,7 +56,6 @@ fn case(name: &'static str, expect: &'static str, files: &[(&str, &str)]) -> Cas
         raw: Vec::new(),
         installed: Vec::new(),
         bare: None,
-        top: None,
         by_hand: false,
     }
 }
@@ -68,12 +65,18 @@ fn main_case(name: &'static str, expect: &'static str, text: &str) -> Case {
     case(name, expect, &[(D, text)])
 }
 
-/// The case `name`, the client's `top.afkd` (§17.2) holding `text`.
-fn top_case(name: &'static str, expect: &'static str, text: &'static str) -> Case {
-    Case {
-        top: Some(text),
-        ..case(name, expect, &[])
-    }
+/// The case `name`, the companion `@examples/web_ui` installed and its config file holding
+/// `text`.
+fn config_case(name: &'static str, expect: &'static str, text: &str) -> Case {
+    case(
+        name,
+        expect,
+        &[
+            (D, "LABEL :: \"日本\"\n"),
+            ("plugins/@examples/web_ui.afkd", text),
+        ],
+    )
+    .installed(&[("@examples/web_ui", PluginShape::Companion)])
 }
 
 impl Case {
@@ -99,28 +102,9 @@ impl Case {
 
     /// Writes the tree, then loads, resolves and checks it: the plugins as installed,
     /// with [`TestSchemas`], and every diagnostic, the loader's, the resolver's then the
-    /// checker's, each rendered. A `top.afkd` case is parsed and checked alone.
+    /// checker's, each rendered.
     fn run(&self) -> Run {
         let env = env_of(&[]);
-        if let Some(text) = self.top {
-            let parsed = parse_settings(text);
-            let file = SettingsFile {
-                file: None,
-                source: SourceFile::new("top.afkd", text),
-                body: parsed.body,
-                diagnostics: parsed.diagnostics,
-            };
-            let diagnostics: Vec<Diagnostic> = file
-                .diagnostics
-                .iter()
-                .cloned()
-                .chain(check_top(&file, &env))
-                .collect();
-            return Run {
-                text: diagnostics.iter().map(|d| d.render(&file.source)).collect(),
-                diagnostics,
-            };
-        }
         let files: Vec<(&str, &str)> = self
             .files
             .iter()
@@ -2706,55 +2690,30 @@ fn cases() -> Vec<Case> {
             ],
         )
         .installed(&[("@examples/web_ui", Companion)]),
-        top_case(
-            "top/takes_a_settings_body",
-            "keys takes a settings body",
-            "keys \"ctrl-q\"\n",
-        ),
-        top_case(
-            "top/takes_a_list_of_chords",
-            "quit takes a list of chords",
-            "keys {\n  global {\n    quit 1s~2s\n  }\n}\n",
-        ),
-        top_case(
-            "top/cannot_interpolate",
+        config_case(
+            "settings/cannot_interpolate",
             "cannot interpolate a List[int]",
-            "endpoint \"#{[ 1 ]}:8788\"\n",
+            "token \"#{[ 1 ]}-ウェブ\"\n",
         ),
-        top_case(
-            "top/env_default",
+        config_case(
+            "settings/env_default",
             "expected str, found int",
-            "password env.get(\"AFKD_PASSWORD\") ?? 3\n",
+            "token env.get(\"WEB_UI_TOKEN\") ?? 3\n",
         ),
-        top_case(
-            "top/coalesce_never_nil",
+        config_case(
+            "settings/coalesce_never_nil",
             "the left side of ?? is never nil",
-            "password 5 ?? \"x\"\n",
+            "token 5 ?? \"x\"\n",
         ),
-        top_case(
-            "top/env_field",
-            "env.AFKD_PASSWORD is now env.get(\"AFKD_PASSWORD\")",
-            "password env.AFKD_PASSWORD ?? \"x\"\n",
+        config_case(
+            "settings/env_field",
+            "env.WEB_UI_TOKEN is now env.get(\"WEB_UI_TOKEN\")",
+            "token env.WEB_UI_TOKEN ?? \"x\"\n",
         ),
-        top_case(
-            "top/password_none",
-            "password takes a str, not none",
-            "endpoint \"orion:8788\"\npassword none\n",
-        ),
-        top_case(
-            "top/password_nil",
-            "password takes a str, not nil",
-            "endpoint \"orion:8788\"\npassword nil\n",
-        ),
-        top_case(
-            "top/password_empty",
-            "password is empty",
-            "endpoint \"orion:8788\"\npassword \"\"\n",
-        ),
-        top_case(
-            "top/not_a_literal",
+        config_case(
+            "settings/not_a_literal",
             "a settings file value is a literal or env.get(…)",
-            "endpoint \"orion:8788\"\npassword sh(\"pass show afkd\")\n",
+            "token sh(\"pass show web-ui\")\n",
         ),
         // --- Warnings -----------------------------------------------------------------
         main_case(
@@ -3000,7 +2959,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 398;
+const SITES: usize = 394;
 
 #[test]
 fn the_catalogue_covers_every_site() {

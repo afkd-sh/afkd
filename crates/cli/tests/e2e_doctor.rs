@@ -125,6 +125,30 @@ fn afkd(
     )
 }
 
+/// [`afkd`] from a client home, answering a gated daemon's password prompt with [`PASSWORD`]
+/// on stdin. The prompt leads the remote verb's stderr, so it is checked and stripped here.
+fn afkd_piped(
+    dir: &std::path::Path,
+    bin: &std::path::Path,
+    args: &[&str],
+) -> (Option<i32>, String, String) {
+    let out = run_with_stdin_with_env(
+        dir,
+        args,
+        &[("PATH", &bin.display().to_string())],
+        format!("{PASSWORD}\n").as_bytes(),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr
+        .strip_prefix("Password: \n")
+        .unwrap_or_else(|| panic!("the remote verb prompts once, first; stderr=\n{stderr}"));
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr.to_owned(),
+    )
+}
+
 /// Reaps the daemon on a first interrupt and asserts it drained cleanly.
 fn drain(daemon: Daemon) {
     signal_child(&daemon, libc::SIGINT);
@@ -166,8 +190,9 @@ fn empty_bin_dir() -> tempfile::TempDir {
 /// on the same code — once with the stub on `PATH` (both ready, 0) and once with an empty bin
 /// dir (both not ready, 3).
 ///
-/// The client home carries only a `top.afkd` password: it holds no copy of the daemon's config
-/// and never reads one, so nothing it prints can have come off a local file. Comparing two
+/// The client home holds no copy of the daemon's config, and the client reads none: it answers
+/// the daemon's challenge with the password piped on its stdin, so nothing it prints can have
+/// come off a local file. Comparing two
 /// **real process outputs** rather than either against a literal is what makes the assertion
 /// about parity rather than about the wording.
 #[test]
@@ -184,9 +209,9 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
         // The local pass: the daemon's own home, the daemon's own config, the daemon's own
         // PATH — the same host, so every row is answering the same question.
         let (local_code, local_out, local_err) = afkd(dir.path(), bin.path(), &["doctor"]);
-        // …and the remote one, from a home that knows only the endpoint's password.
-        let client = client_home(Some(PASSWORD));
-        let (remote_code, remote_out, remote_err) = afkd(
+        // …and the remote one, from a home that holds nothing of the daemon's.
+        let client = client_home();
+        let (remote_code, remote_out, remote_err) = afkd_piped(
             client.path(),
             bin.path(),
             &[&format!("@127.0.0.1:{port}"), "doctor"],
@@ -296,10 +321,10 @@ fn a_remote_doctor_of_a_config_nested_to_the_bound_matches_the_local_one() {
         ")".repeat(depth)
     );
     let (dir, daemon) = daemon_with(&main, bin.path());
-    let client = client_home(Some(PASSWORD));
+    let client = client_home();
 
     let (local_code, local_out, local_err) = afkd(dir.path(), bin.path(), &["doctor"]);
-    let (remote_code, remote_out, remote_err) = afkd(
+    let (remote_code, remote_out, remote_err) = afkd_piped(
         client.path(),
         bin.path(),
         &[&format!("@127.0.0.1:{port}"), "doctor"],
@@ -330,15 +355,10 @@ fn a_remote_doctor_probes_the_daemons_host_not_the_clients() {
     let port = free_loopback_port();
     let (_dir, daemon) = daemon_with(&daemon_config(port), stub.path());
 
-    // The client's home: the same package (so its local pass asks the same question) plus
-    // the endpoint's password in its `top.afkd`. It binds nothing — its `main` declares no
-    // endpoint, and only the daemon runs.
+    // The client's home: the same package, so its local pass asks the same question. It
+    // binds nothing — its `main` declares no endpoint, and only the daemon runs. The
+    // endpoint's password is piped on the remote run's stdin.
     let client = dir_with_tree("", &[("lunchbox", LUNCHBOX)]);
-    write_sibling(
-        client.path(),
-        "top.afkd",
-        &format!("password \"{PASSWORD}\"\n"),
-    );
 
     let (local_code, local_out, _) = afkd(client.path(), empty.path(), &["doctor"]);
     assert_eq!(
@@ -351,7 +371,7 @@ fn a_remote_doctor_probes_the_daemons_host_not_the_clients() {
         "the local pass names the absent binary; stdout=\n{local_out}"
     );
 
-    let (remote_code, remote_out, remote_err) = afkd(
+    let (remote_code, remote_out, remote_err) = afkd_piped(
         client.path(),
         empty.path(),
         &[&format!("@127.0.0.1:{port}"), "doctor"],

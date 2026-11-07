@@ -61,13 +61,13 @@ pub use lexer::{
     is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,
 };
 #[cfg(not(target_family = "wasm"))]
-pub use loader::{load_top, load_v2, TopConf, V2Options};
+pub use loader::{load_v2, V2Options};
 pub use lower::{agent_for_call, lower, lower_agent, v2_trigger_key, LowerError};
 pub use model::{
     instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
     EnvBinding, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,
-    RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE,
-    HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_CAPACITY,
+    RunsDirSetting, Sandbox, Service, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
+    MAX_INSTANCES, MAX_QUEUE_CAPACITY,
 };
 pub use namespace::{fold_name, name_segment};
 pub use naming::Case;
@@ -90,8 +90,8 @@ pub use resolve::{
     ResolveOptions, Resolved,
 };
 pub use schema::{
-    check_top, top_settings, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
-    PluginSchema, Schema, Schemas, TopRead, ValueType,
+    CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,
+    Schemas, ValueType,
 };
 pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
@@ -103,7 +103,6 @@ pub use triggers::{
     DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
     WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS,
 };
-pub use warning::ConfigWarning;
 
 pub mod ast;
 pub mod check;
@@ -168,8 +167,6 @@ mod size;
 mod testload;
 #[cfg_attr(not(test), deny(clippy::expect_used))]
 mod triggers;
-#[cfg_attr(not(test), deny(clippy::expect_used))]
-mod warning;
 
 /// Repo-wide proptest sample count, four times proptest's stock 256. `PROPTEST_CASES`
 /// still overrides it, so a run can dial it up without touching the source.

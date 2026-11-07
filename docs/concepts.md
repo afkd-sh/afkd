@@ -194,7 +194,7 @@ This split is why the dashboard can be closed and reopened without interrupting
 work, and why a run that started while nothing was watching is still there when you
 attach.
 
-→ [Daemon and client](configuration.md#daemon-and-client)
+→ [Daemon](configuration.md#daemon)
 
 ---
 

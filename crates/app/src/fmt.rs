@@ -1,6 +1,6 @@
 //! `afkd fmt`: rewrite `.afkd` files in the canonical style, or under `--check` only say
-//! which would change. The printer is chosen by path alone: a `top.afkd` or a plugin's config
-//! file is a settings file, everything else a package file. No fallback tries the other
+//! which would change. The printer is chosen by path alone: a plugin's config file is a
+//! settings file, everything else a package file. No fallback tries the other
 //! parser, since a package file whose typo parses as settings would hide its error.
 //!
 //! A walk skips dot-named entries, `plugins` directories and symlinked directories, in name
@@ -174,9 +174,6 @@ fn is_settings_file(path: &Path) -> bool {
             .and_then(|name| name.to_str())
     }
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    if name(Some(&path)) == Some("top.afkd") {
-        return true;
-    }
     let scope = path.parent();
     name(scope).is_some_and(|scope| scope.starts_with('@'))
         && name(scope.and_then(Path::parent)) == Some("plugins")
@@ -264,11 +261,11 @@ mod tests {
 
     #[test]
     fn a_settings_file_is_told_by_its_path_alone() {
-        assert!(is_settings_file(Path::new("/h/.config/afkd/top.afkd")));
-        assert!(is_settings_file(Path::new("x/top.afkd")));
         assert!(is_settings_file(Path::new(
             "/h/plugins/@examples/web_ui.afkd"
         )));
+        // A file beside the entry file is a file of package main, whatever its name.
+        assert!(!is_settings_file(Path::new("/h/.config/afkd/client.afkd")));
         // A conf pack's files sit one level deeper, and are packages.
         assert!(!is_settings_file(Path::new(
             "/h/plugins/@local/notes/z.afkd"

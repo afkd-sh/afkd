@@ -19,12 +19,12 @@ pub struct Daemon {
     written: String,
     /// The `host:port` it dials, or why it is not one.
     dialled: Result<String, String>,
-    /// The password written, `None` for the one `top.afkd` holds.
+    /// The password written, `None` to dial with none.
     password: Option<String>,
 }
 
 impl Daemon {
-    /// The daemon at `endpoint`, reached with `password`, or with `top.afkd`'s for `None`.
+    /// The daemon at `endpoint`, reached with `password`, or with none for `None`.
     #[must_use]
     pub fn new(endpoint: String, password: Option<String>) -> Self {
         Self {
@@ -129,7 +129,7 @@ pub enum DaemonTarget<'a> {
     Remote {
         /// The `host:port` to dial.
         addr: &'a str,
-        /// The password the call gave, `None` for the one `top.afkd` holds.
+        /// The password the call gave, `None` to dial with none.
         password: Option<&'a str>,
     },
 }

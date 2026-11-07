@@ -405,16 +405,11 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
 pub(crate) const NEUTRAL: &str =
     "import \"afkd\"; import \"service:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
-/// A **client** home: [`NEUTRAL`] as its `daemon.afkd`, plus a `top.afkd` holding
-/// `password "<pw>"` when one is given — the secret `afkd top`/`status`/`doctor` present to a
-/// gated daemon. The `daemon.afkd` beside it is what makes the client read its `top.afkd` at
-/// all, and it names nothing a remote reply could be confused with.
-pub(crate) fn client_home(password: Option<&str>) -> TempDir {
-    let dir = dir_with_config(NEUTRAL);
-    if let Some(pw) = password {
-        write_sibling(dir.path(), "top.afkd", &format!("password \"{pw}\"\n"));
-    }
-    dir
+/// A **client** home: [`NEUTRAL`] as its `daemon.afkd`, which names nothing a remote reply
+/// could be confused with. A client reads no file of its own, so a gated daemon's password is
+/// typed at its prompt, or piped on stdin with [`run_with_stdin`].
+pub(crate) fn client_home() -> TempDir {
+    dir_with_config(NEUTRAL)
 }
 
 /// The read/write **master** end of a pseudo-terminal whose slave is the spawned
@@ -594,9 +589,10 @@ impl CapturedTui {
     /// Selection is style-only (no cursor glyph), so it is invisible to
     /// [`screen`](Self::screen); this reads the vt100 cell attributes instead.
     /// A row counts as selected on **any** cue the TUI uses — the steel-blue `SELECTION_BG`
-    /// (`Color::Indexed(24)`) at the 16-colour depth, its 24-bit spelling `#232a45` under
-    /// `top { color truecolor }`, or `REVERSED` under `NO_COLOR` — so the assertion is
-    /// palette-independent, as a client that picks its own depth from config requires.
+    /// (`Color::Indexed(24)`) at the 16-colour depth, its 24-bit spelling `#232a45` on a
+    /// terminal that advertises 24-bit colour, or `REVERSED` under `NO_COLOR` — so the
+    /// assertion is palette-independent, as a client that picks its depth from its terminal
+    /// requires.
     /// `REVERSED` appears nowhere else in the TUI, so no cue can be confused with another
     /// surface.
     pub(crate) fn selection_bar_rows(&self) -> Vec<String> {
@@ -718,6 +714,9 @@ pub(crate) fn spawn_captured_sized(
     clear_layout_env(&mut cmd)
         .current_dir(dir)
         .envs(home_env(dir))
+        // The palette follows `COLORTERM`, so a test's colours never depend on how the suite
+        // was launched; a test that wants 24-bit sets it in `extra_env`.
+        .env_remove("COLORTERM")
         .envs(extra_env.iter().copied())
         .args(args)
         .stdin(Stdio::from(slave))
@@ -914,6 +913,38 @@ pub(crate) fn run_subcommand_args_with_env(
         .args(args)
         .output()
         .expect("run afkd subcommand")
+}
+
+/// Like [`run_subcommand_args`], but with `stdin` piped to the child and closed after it, so a
+/// client verb's password prompt reads its answer off the pipe. Reaped under a bounded wait,
+/// so a redial that parks fails loudly instead of hanging the suite.
+pub(crate) fn run_with_stdin(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
+    run_with_stdin_with_env(dir, args, &[], stdin)
+}
+
+/// [`run_with_stdin`], with each `(name, value)` in `extra_env` set on the child on top of the
+/// pinned `HOME`, as [`run_subcommand_args_with_env`] sets it.
+pub(crate) fn run_with_stdin_with_env(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    stdin: &[u8],
+) -> Output {
+    let mut cmd = Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(dir)
+        .envs(home_env(dir))
+        .envs(extra_env.iter().copied())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn afkd");
+    {
+        let mut pipe = child.stdin.take().expect("the child's stdin is piped");
+        pipe.write_all(stdin).expect("write the child's stdin");
+    }
+    wait_or_kill(Daemon::new(child), Duration::from_secs(30))
 }
 
 /// Sends `signum` to `child` — a best-effort `kill(2)`. Used to drive the **headless**

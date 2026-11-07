@@ -2016,7 +2016,7 @@ daemon.afkd:8:5: warning: unused-value: the afkd.Process_Result that sh returns 
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 17 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 16 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -3256,17 +3256,21 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
 - `afkd.stop("lunchbox.develop")`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
 - Each of these calls takes a daemon last, as `daemon`, to act on another machine's daemon the way
-  `afkd @orion stop` does. With none, the call returns an error naming `top.afkd` and never prompts.
+  `afkd @orion stop` does. A gated daemon's call with none returns an error that says to write one,
+  and never prompts.
 
-This script stops a service on two machines, then reloads the daemon on this one:
+This script stops a service on two machines, logging in with the password in `AFKD_PASSWORD`, then reloads the daemon on this one:
 
 ```afkd
 import "afkd"
+import "std:env"
 import "std:io"
 
 main :: proc(args: List[str]) {
+  password := env.get("AFKD_PASSWORD")
   for host in args {
-    stopped := afkd.stop("lunchbox.develop", ~daemon=afkd.connect(host), ~timeout=30m)
+    target := afkd.connect(host, ~password)
+    stopped := afkd.stop("lunchbox.develop", ~daemon=target, ~timeout=30m)
     if stopped != nil { fail("#{host}: #{stopped.message}") }
     io.println("stopped on #{host}")
   }

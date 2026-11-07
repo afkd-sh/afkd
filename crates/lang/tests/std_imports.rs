@@ -9,8 +9,7 @@ use std::fmt::Write as _;
 
 use afkd_lang::ir::{Callee, Expr, Kind, SettingValue, StmtKind};
 use afkd_lang::{
-    check_top, imports_a_service_kind_from_core, needs_std_import, parse_settings, resolve,
-    writes_core, SettingsFile, Severity, SourceFile,
+    imports_a_service_kind_from_core, needs_std_import, resolve, writes_core, Severity,
 };
 use support::{
     assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck, with_env,
@@ -1193,24 +1192,6 @@ daemon.afkd:6:16: error: expected a list, found str
                ^^^^^^^^^^^^^^^^
 "#,
     );
-}
-
-#[test]
-fn settings_files_read_env_without_an_import() {
-    // `top.afkd` takes no imports, so its `env.get(…)` raises no missing-import error.
-    let src = "endpoint \"orion:8788\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\n";
-    let source = SourceFile::new("top.afkd", src);
-    let parsed = parse_settings(source.text());
-    let file = SettingsFile {
-        file: None,
-        source,
-        body: parsed.body,
-        diagnostics: parsed.diagnostics,
-    };
-    let env = env_of(&[("AFKD_PASSWORD", "s3cret — 日本")]);
-    let found = check_top(&file, &env);
-    assert!(found.is_empty(), "{found:?}");
-    assert!(!found.iter().any(needs_std_import));
 }
 
 #[test]

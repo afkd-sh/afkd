@@ -2167,9 +2167,11 @@ impl ListView {
 
 #[cfg(test)]
 mod tests {
+    use afkd_lang::Scope;
+
     use super::*;
     use crate::event::ServiceEvent;
-    use crate::keys::testkit::{keymap_of, stock, total_rebind};
+    use crate::keys::testkit::{stock, total_rebind};
     use crate::model::testkit::queue_board;
     use crate::model::CardModel;
     use crate::notice::Notice;
@@ -3867,10 +3869,12 @@ mod tests {
             m.cards[4].badge = Badge::Crashed;
             m
         };
-        let rebound = keymap_of(
-            "keys { overview { view [ \"F\" ]; filter_busy [ \"Y\" ]; \
-             queue_widen [ \"W\" ]; queue_narrow [ \"N\" ] } }",
-        );
+        let rebound = afkd_lang::Keymap::rebound(&[
+            (Scope::Overview, "view", &["F"]),
+            (Scope::Overview, "filter_busy", &["Y"]),
+            (Scope::Overview, "queue_widen", &["W"]),
+            (Scope::Overview, "queue_narrow", &["N"]),
+        ]);
         for keymap in [afkd_lang::Keymap::default(), rebound] {
             let keys = Keys::from(&keymap);
             let glyph = |action| keys.primary(action).expect("bound");

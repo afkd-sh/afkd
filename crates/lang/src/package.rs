@@ -333,7 +333,7 @@ pub struct StdImport {
     pub package: Option<&'static StdPackage>,
 }
 
-/// A settings-only file (§16.4, §17.2), read and parsed.
+/// A settings-only file, a plugin's config file (§16.4), read and parsed.
 #[derive(Debug, Clone)]
 pub struct SettingsFile {
     /// The file as one of a [`Program`]'s sources, when [`load`] read it as a plugin
@@ -485,9 +485,6 @@ const EXT: &str = "afkd";
 
 /// The directory under the root that holds installed plugins, never a package (§3.4).
 const PLUGINS_DIR: &str = "plugins";
-
-/// The client's settings file at the root, which is `afkd top`'s, not main's (§17.2).
-const TOP_FILE: &str = "top.afkd";
 
 /// A node of the import graph.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -706,9 +703,9 @@ impl<'a> Loader<'a> {
         read
     }
 
-    /// Reads every other package file directly in the root into `main`, but the client's
-    /// `top.afkd`; `entry_name` is the entry file's name, read already. An `afkd/` package
-    /// directory beside them is reported, since its import would be the runtime's package.
+    /// Reads every other package file directly in the root into `main`; `entry_name` is the
+    /// entry file's name, read already. An `afkd/` package directory beside them is reported,
+    /// since its import would be the runtime's package.
     fn root_files(&mut self, entry_name: Option<&OsStr>) {
         let root = self.root.clone();
         let Some(entries) = self.list(&root) else {
@@ -722,7 +719,7 @@ impl<'a> Loader<'a> {
         }
         let paths = entries
             .into_iter()
-            .filter(|f| f.is_package_file() && f.name != TOP_FILE && Some(&*f.name) != entry_name)
+            .filter(|f| f.is_package_file() && Some(&*f.name) != entry_name)
             .map(|f| f.path)
             .collect();
         let files = self.read_package(paths);

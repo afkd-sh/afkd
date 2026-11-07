@@ -199,7 +199,7 @@ update: armed
   `afkd --install: the config does not validate with it, so it was not copied`, and the
   file is taken back out.
 - **Never overwrites.** A file of that name already in the folder is refused, and so are
-  `daemon.afkd`, `top.afkd` and anything not named `.afkd`. Nothing is copied.
+  `daemon.afkd` and anything not named `.afkd`. Nothing is copied.
 - **Reload and start.** A running daemon reloads, then each of the file's services is
   armed as `afkd start` arms it, so `afkd run update` works at once. A service written
   `autostart false` stays stopped, with a line saying `afkd start` arms it. With no daemon
@@ -254,14 +254,9 @@ transports — and the exit codes are the same `0` / `1`. A daemon that could no
 reached, or that refused the query, exits `1` with the reason on stderr and prints
 no verdict at all, so a script can never read "could not ask" as "invalid".
 
-Three things are deliberately asymmetric with the local check:
+Two things are deliberately asymmetric with the local check:
 
 - The `[PATH]` is the local check's alone.
-- **A configured `endpoint` in `top.afkd` does not redirect it.** Every other
-  daemon-facing verb takes that default; `validate` does not, because it is one of
-  the two commands that also have a local file to name, and silently reporting on
-  another machine's config when you named `./my.afkd` would make the command a
-  lie. Only an explicit `@host` goes remote.
 - **Nothing crosses but the card.** The daemon composes the findings and sends
   those, so its config file itself is never shipped anywhere.
 
@@ -317,14 +312,9 @@ the exit codes are the same `0` / `3`. A daemon that could not be reached, or
 that refused the pass, exits `1` with the reason on stderr and prints no report:
 "could not ask" and "not ready" are different answers.
 
-Four things are deliberately asymmetric with the local pass:
+Three things are deliberately asymmetric with the local pass:
 
 - The `[PATH]` is the local pass's alone.
-- **A configured `endpoint` in `top.afkd` does not redirect it.** Every other
-  daemon-facing verb takes that default; `doctor` does not, because it is one of
-  the two that also have a local file to name (`validate` is the other), and
-  silently aiming `afkd doctor ./my.afkd` at another machine would make the command
-  a lie. Only an explicit `@host` goes remote.
 - **The endpoint must be authenticated.** A readiness pass runs real programs, so
   a daemon whose `daemon` block opted out with `password nil` refuses it — while
   still answering `status`, `runs` and `queue` as before. Give the endpoint a real
@@ -349,9 +339,7 @@ same, so `afkd validate` passes it. `afkd lint` checks them. It runs everything
 that loads, every rule runs: `line-length` over every file `validate` checked, the
 main file and every package file it reaches, and the rest over what the load found
 in them. `skipped-service` reads the entry file as `afkd FILE` would run it by hand,
-`unknown-model` reads each agent of the loaded config, and `key-steal` reads the `top.afkd`
-beside the entry file, which no other rule reads and the verdict does not count. A `top.afkd`
-that does not load is `afkd top`'s to report, and `key-steal` finds nothing in it.
+and `unknown-model` reads each agent of the loaded config.
 
 | Rule | What it checks |
 |---|---|
@@ -371,7 +359,6 @@ that does not load is `afkd top`'s to report, and `key-steal` finds nothing in i
 | `unread-file` | Every plugin config file is read by an installed plugin with a config schema. |
 | `skipped-service` | A file with a `main` proc declares no service, which running it by hand skips. |
 | `unknown-model` | Every claude agent's `model` is one afkd's claude worker knows. |
-| `key-steal` | No `keys` binding in `top.afkd` takes a key another action holds. |
 
 A line is counted in characters, not bytes, and without its line ending, so a line
 of 100 `å` passes and a CRLF file counts as an LF one. Code, strings, prose blocks
@@ -381,17 +368,16 @@ Each finding is a warning in the same form `validate` prints an error: the file,
 line and the column, the line itself and a caret under what it is about, then any
 `note:` and `hint:` lines. For `line-length` the column is the first character past
 the limit. The rule's name leads the message. A finding outside the files `validate`
-checked, such as a plugin config file nothing reads or `top.afkd`, prints after them. A verdict
-follows:
+checked, such as a plugin config file nothing reads, prints after them. A verdict follows:
 
 ```text
 daemon.afkd:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 17 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 16 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afkd: no findings — 17
+A clean config prints `✓ /home/you/.config/afkd/daemon.afkd: no findings — 16
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not
@@ -403,7 +389,7 @@ tells you to run it on that host instead.
 ### `afkd status` — is a daemon running?
 
 A one-shot read of the per-home status snapshot and the run lock. It starts
-nothing, and reads the config only for the client defaults in `top.afkd`.
+nothing and reads no config.
 
 ```text
 afkd: running (pid 1019044, up 1s) · 0 tok · $0.00
@@ -445,11 +431,6 @@ Every relative age in it — the uptime, `this run`, `last ok … ago` — is co
 **answering daemon's** clock, so a client whose own clock is hours out still
 reads them right. Exit `0` when the daemon answered and `1` when it could not be
 reached: the same liveness gate, aimed at another host.
-
-A configured `endpoint` in `top.afkd` applies here exactly as it does to `afkd top`, so
-with one in your config a bare `afkd status` reports on that daemon rather than
-the local one — one rule for every command that talks to a daemon. An explicit
-`@host` wins over it.
 
 ### `afkd runs [SERVICE]` — what has this daemon run?
 
@@ -545,10 +526,10 @@ x stop     + widen      i info        v grouped                 ? help
 t run now  - narrow     Enter peek    b busy ○                  q quit
 ```
 
-With no target it attaches over the local control socket (or whatever `endpoint`
-`top.afkd` names). Name a daemon with an `@host[:port]` target and it attaches
-over TCP instead — the port defaults to `8788`, and that daemon must have been
-configured to listen with `listen` and `password` in its `daemon` block:
+With no target it attaches over the local control socket. Name a daemon with an
+`@host[:port]` target and it attaches over TCP instead — the port defaults to
+`8788`, and that daemon must have been configured to listen with `listen` and
+`password` in its `daemon` block:
 
 ```sh
 afkd @10.0.0.4:8787 top
@@ -556,14 +537,13 @@ afkd @10.0.0.4:8787 top
 
 The target is position-free: `afkd top @10.0.0.4:8787` is the same invocation.
 It takes an IPv4 or IPv6 address (bracket a v6 that carries a port,
-`@[::1]:9000`) or a DNS name, and it wins over a configured `endpoint`.
+`@[::1]:9000`) or a DNS name.
 `top` itself takes no positional, so a bare address after it is a usage error
 pointing at the target spelling.
 
-`q` detaches and leaves the daemon running. Every binding shown in the footer is
-rebindable through a [`keys` block](configuration.md#keybindings-the-keys-block).
-Exits `1` if no daemon is reachable. Every key, the icon ladder and the run view
-are in [The afkd top dashboard](#the-afkd-top-dashboard) below.
+`q` detaches and leaves the daemon running. Exits `1` if no daemon is reachable.
+Every key, the icon ladder and the run view are in
+[The afkd top dashboard](#the-afkd-top-dashboard) below.
 
 ### The control verbs — drive a daemon from a script
 
@@ -626,9 +606,16 @@ exits `1` naming the shutdown:
 afkd start: The daemon is shutting down
 ```
 
-It never prompts: a gated daemon and no password is the call's error, naming the
-endpoint and `top.afkd`. See [`afkd`:
-services](language/reference.md#146-afkd-services).
+Its password is the one the call writes, and none when it writes none. It never
+prompts: a gated daemon and no password is the call's error, naming the
+endpoint:
+
+```text
+afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, ~password=…)
+```
+
+See
+[`afkd`: services](language/reference.md#146-afkd-services).
 
 ### `afkd start SERVICE` — re-arm a stopped service
 
@@ -1160,7 +1147,7 @@ It finds, in this order:
    in, plus each configured service's `work_dir`, so this is surveyed before the history
    goes;
 2. **run history, logs and daemon state**: the run corpus (and each service's tree
-   under a [`runs_dir`](configuration.md#daemon-and-client), if the config sets one),
+   under a [`runs_dir`](configuration.md#daemon), if the config sets one),
    `daemon.log`, `status.json` and the other state files;
 3. **installed plugins** and the install verbs' staging scratch;
 4. a **systemd user unit** that runs afkd, with its `wants` links and drop-ins;
@@ -1296,10 +1283,9 @@ walk skips any entry whose name starts with a dot, any directory named `plugins`
 apply only to what the walk finds: a directory or file you name is always used, and a
 named file is formatted whatever its extension. Globs are your shell's.
 
-Which grammar a file is read in follows from its **path**: a `top.afkd`, or a plugin's
-config file at `plugins/@scope/name.afkd`, is a settings file, and every other file is a
-package file. So a package file that is itself named `top.afkd` cannot be formatted, and
-stdin is always read as a package file.
+Which grammar a file is read in follows from its **path**: a plugin's config file at
+`plugins/@scope/name.afkd` is a settings file, and every other file is a package file.
+Stdin is always read as a package file.
 
 A file is written only when its text changes, in place, so its permissions and any
 symlink to it survive. Each changed file's path is printed on stdout, one per line — the
@@ -1371,11 +1357,6 @@ pane is shown; the rest act on that pane:
 | `Ctrl-U` / `Ctrl-D` | Log: scroll half a page                    |
 | `PageUp` / `PageDown` | Log: scroll a page                       |
 
-Every one of these is rebindable — see the
-[`keys` block](configuration.md#keybindings-the-keys-block) in the config
-reference, and [`examples/tour/top.afkd`](../examples/tour/top.afkd) for the whole table
-at its stock defaults.
-
 Shift amplifies scope: `H` / `L` fold **every** group the way `h` / `l` fold the one
 under the cursor, mirroring how `g` / `G` jump to the first / last service.
 
@@ -1395,7 +1376,7 @@ executing-failed. A crash is terminal (never executing), so it only ever shows t
 the strip also answers "is anything switched off?" — trouble outranks off, though, so a
 stopped service that failed since it armed keeps 🔸 rather than hiding the alarm, and a
 draining one is still executing, so it keeps 🔷 until the drain ends. A custom `icon` is
-left as chosen — never recolored or resized. Under `top { color truecolor }` the strip draws
+left as chosen — never recolored or resized. On a 24-bit terminal the strip draws
 one-cell text marks instead, the same states by fill and hue: `◇` parked, `◆` executing,
 either one red while troubled, and a faint `▫` when stopped.
 
@@ -1449,6 +1430,21 @@ content is taller than the pane a 1-column `░` track / `█` thumb scrollbar r
 edge — proportional to what is on screen, tracking the scroll offset (and the frontier
 under follow), hidden when everything fits.
 
+`afkd top` picks its colours from the terminal it runs in, on the machine you sit at, so a
+session attached over TCP paints as a local one would. When `COLORTERM` says `truecolor` or
+`24bit` it paints the night look, a 24-bit palette in afkd's own colours: its own text and
+gray tones on every cell, the `▶ Busy` accent in `#7aa2f7`, one-cell text marks (`◇`, `◆`,
+`▫`) where the emoji diamonds stood, a `─` rule under the load strip and another above the
+footer. That palette is tuned for a **dark** background, as an RGB triple is not something a
+light theme can remap. Any other terminal gets the 16 ANSI colours, so every hue is one your
+theme defines. A present, non-empty `NO_COLOR` turns colour off. Those two share one layout.
+The night look moves more than hues: the row marks and the `≡` queue lead are one cell where
+the emoji are two, so the names sit one cell further left, the column headers lose their
+bold, the header spells `0 down` when nothing is down, the rules take the blank row under the
+load strip and one row above the footer, and each load graph sits on a chip in a colour of its
+own, with round ends where the terminal draws the Powerline caps (kitty, ghostty, WezTerm,
+Windows Terminal) and square ends elsewhere, eight columns in all.
+
 ---
 
 ## Options
@@ -1482,12 +1478,12 @@ afkd splits its files across two XDG base directories:
 
 | Family | Directory | Holds |
 |---|---|---|
-| **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `daemon.afkd` and its packages, `top.afkd`, your own `skills/`, and any installed `plugins/`, each plugin's settings beside it as `plugins/@scope/name.afkd` |
+| **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `daemon.afkd` and its packages, your own `skills/`, and any installed `plugins/`, each plugin's settings beside it as `plugins/@scope/name.afkd` |
 | **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, and the run corpus under `runs/<service>/<run>/` |
 
 The run corpus is transcript history, which is what the XDG spec files under
 state. To put it on another disk on its own, point
-[`runs_dir`](configuration.md#daemon-and-client) at one.
+[`runs_dir`](configuration.md#daemon) at one.
 
 Setting **`$AFKD_HOME`** to an absolute path collapses both families into that one
 directory, used verbatim — it names afkd's own directory, not a `$HOME` stand-in —

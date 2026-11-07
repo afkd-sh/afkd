@@ -2517,7 +2517,8 @@ fn translate_key(keymap: &Keymap, ctx: KeyContext, key: KeyEvent) -> Control {
     } else if ctx.info {
         translate_info_key(keymap, key)
     } else if ctx.typing {
-        // Filter typing is the one non-rebindable surface: every printable key is input.
+        // Filter typing is the one surface the keymap does not govern: every printable key is
+        // input.
         translate_filter_key(key)
     } else {
         translate_list_key(keymap, ctx.queue_row, key)
@@ -2708,7 +2709,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
-    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
+    use crate::keys::testkit::{assert_no_literal_key_survives, stock, total_rebind};
     use crate::palette::SELECTION_BG;
 
     fn key(c: char) -> KeyEvent {
@@ -2994,9 +2995,9 @@ mod tests {
 
     #[test]
     fn a_rebind_moves_the_action_and_kills_the_old_chord() {
-        // A `keys {}` rebind takes effect: the new chord drives the action, and the stock one
-        // does not where nothing else in the view claims it — while every untouched action
-        // keeps its stock chord. One row per `keys {}` block, each with the chords it must
+        // A rebind takes effect: the new chord drives the action, and the stock one does not
+        // where nothing else in the view claims it — while every untouched action keeps its
+        // stock chord. One row per rebound keymap, each with the chords it must
         // route, through the overview, the log and tree panes, the help overlay and the
         // confirm modal. `Esc` still closes help (its dismissal is not keymap-governed); the
         // modal stays a hard gate, so a `global` key (`q`) never leaks through it; unbinding a
@@ -3005,24 +3006,28 @@ mod tests {
         // group fold — which a lane row has no group to fold (`selected_group_target`).
         use KeyCode::{Enter, Esc, Tab};
         use UiIntent as U;
+        type Rows = &'static [(Scope, &'static str, &'static [&'static str])];
         let i = Control::Intent;
-        let rows = [
+        let rows: [(Rows, Vec<_>); 10] = [
             (
-                r#"keys { overview { view [ "F" ] } }"#,
+                &[(Scope::Overview, "view", &["F"])],
                 vec![
                     ("list", key('v'), Control::Continue),
                     ("list", key('F'), i(U::ViewToggle)),
                 ],
             ),
             (
-                r#"keys { overview { filter_busy [ "F" ] } }"#,
+                &[(Scope::Overview, "filter_busy", &["F"])],
                 vec![
                     ("list", key('b'), Control::Continue),
                     ("list", key('F'), i(U::FilterBusyToggle)),
                 ],
             ),
             (
-                r#"keys { overview { queue_widen [ "W" ]; queue_narrow [ "N" ] } }"#,
+                &[
+                    (Scope::Overview, "queue_widen", &["W"]),
+                    (Scope::Overview, "queue_narrow", &["N"]),
+                ],
                 vec![
                     ("list", key('+'), Control::Continue),
                     ("list", key('-'), Control::Continue),
@@ -3031,14 +3036,20 @@ mod tests {
                 ],
             ),
             (
-                "keys { overview { queue_widen [ ]; queue_narrow [ ] } }",
+                &[
+                    (Scope::Overview, "queue_widen", &[]),
+                    (Scope::Overview, "queue_narrow", &[]),
+                ],
                 vec![
                     ("list", key('+'), Control::Continue),
                     ("list", key('-'), Control::Continue),
                 ],
             ),
             (
-                r#"keys { overview { service_stop [ "d" ] }; output { log { half_up [ "u" ] } } }"#,
+                &[
+                    (Scope::Overview, "service_stop", &["d"]),
+                    (Scope::OutputLog, "half_up", &["u"]),
+                ],
                 vec![
                     ("list", key('d'), Control::StopSelected),
                     ("list", key('x'), Control::Continue),
@@ -3050,7 +3061,7 @@ mod tests {
                 ],
             ),
             (
-                r#"keys { global { help [ "ctrl-h" ] } }"#,
+                &[(Scope::Global, "help", &["ctrl-h"])],
                 vec![
                     ("list", ctrl('h'), i(U::HelpToggle)),
                     ("list", key('?'), Control::Continue),
@@ -3060,7 +3071,7 @@ mod tests {
                 ],
             ),
             (
-                r#"keys { confirm { accept [ "a" ] } }"#,
+                &[(Scope::Confirm, "accept", &["a"])],
                 vec![
                     ("confirm", key('a'), Control::ConfirmAccepted),
                     ("confirm", key('y'), Control::Continue),
@@ -3070,7 +3081,7 @@ mod tests {
                 ],
             ),
             (
-                r#"keys { output { tree { toggle [ "x" ] } } }"#,
+                &[(Scope::OutputTree, "toggle", &["x"])],
                 vec![
                     ("tree", key('x'), i(U::TreeToggleCollapse)),
                     ("tree", code(Enter), Control::Continue),
@@ -3079,14 +3090,17 @@ mod tests {
                 ],
             ),
             (
-                "keys { queues { narrow [ ] } }",
+                &[(Scope::Queues, "narrow", &[])],
                 vec![
                     ("lane", key('h'), i(U::GroupCollapse)),
                     ("lane", key('l'), Control::QueueWiden),
                 ],
             ),
             (
-                r#"keys { queues { narrow [ "," ]; widen [ "." ] } }"#,
+                &[
+                    (Scope::Queues, "narrow", &[","]),
+                    (Scope::Queues, "widen", &["."]),
+                ],
                 vec![
                     ("lane", key(','), Control::QueueNarrow),
                     ("lane", key('.'), Control::QueueWiden),
@@ -3095,12 +3109,12 @@ mod tests {
             ),
         ];
         for (src, chords) in rows {
-            let km = keymap_of(src);
+            let km = Keymap::rebound(src);
             for (surface, k, want) in chords {
                 assert_eq!(
                     translate_key(&km, ctx(surface), k),
                     want,
-                    "{k:?} in the {surface} under `{src}`"
+                    "{k:?} in the {surface} under {src:?}"
                 );
             }
         }
@@ -6926,7 +6940,10 @@ mod tests {
         // render, and asserted for both verbs — force (`y force`) and run (`y run`).
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
-        let keymap = keymap_of("keys { confirm { accept [ \"a\" ]; cancel [ \"v\" ] } }");
+        let keymap = Keymap::rebound(&[
+            (Scope::Confirm, "accept", &["a"]),
+            (Scope::Confirm, "cancel", &["v"]),
+        ]);
         let (w, h) = (78u16, 24u16);
         let modal = |verb: ConfirmVerb| {
             let mut m = DashboardModel::seed(
@@ -8346,9 +8363,9 @@ mod tests {
         use ratatui::backend::TestBackend;
         let (w, h) = (110u16, 32u16);
 
-        // The pure leg: `NO_COLOR` outranks the config, whatever the config asked for. This
-        // is the precedence `NO_COLOR` → `top { color }` → `ansi`, asserted at the one place
-        // that enforces it. The variable follows the no-color.org convention: unset or empty
+        // The pure leg: `NO_COLOR` outranks the depth, whatever the terminal advertised. This
+        // is the precedence `NO_COLOR` → `COLORTERM` → `ansi`, asserted at the one place that
+        // enforces it. The variable follows the no-color.org convention: unset or empty
         // leaves the requested palette, any non-empty value flattens it.
         let no_color = Some(OsStr::new("1"));
         for requested in [Palette::Plain, Palette::Ansi, Palette::Rgb] {
@@ -8397,7 +8414,7 @@ mod tests {
             assert_eq!(
                 (r.symbol(), r.fg, r.bg, r.modifier),
                 (a.symbol(), a.fg, a.bg, a.modifier),
-                "cell #{i}: `color truecolor` changed the NO_COLOR render"
+                "cell #{i}: the 24-bit palette changed the NO_COLOR render"
             );
         }
         // And that shared render is the plain one: no background anywhere, and the only foreground

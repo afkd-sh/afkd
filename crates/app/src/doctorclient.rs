@@ -1,8 +1,8 @@
 //! `afkd @host doctor`: the readiness pass a daemon runs on its own host against its own
 //! config, rendered by the same renderer as a local `doctor`. Remote only on an explicit
-//! target, as for `validate`: a configured endpoint must not make `afkd doctor ./my.conf`
-//! probe another machine. [`ReadinessReport`] lives in serde-free `afkd-system`, so it
-//! crosses through the [`WireFinding`] mirror here.
+//! target, as for `validate`, so `afkd doctor ./my.conf` never probes another machine.
+//! [`ReadinessReport`] lives in serde-free `afkd-system`, so it crosses through the
+//! [`WireFinding`] mirror here.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -30,8 +30,7 @@ pub enum DoctorAnswer {
 }
 
 /// Asks the daemon at `host` whether its host can still run its config. The target is
-/// required, so a configured endpoint can never redirect it. Needs a live daemon, so
-/// `e2e_doctor.rs` covers this body.
+/// required. Needs a live daemon, so `e2e_doctor.rs` covers this body.
 #[must_use]
 pub fn query_doctor(host: String) -> DoctorAnswer {
     // `None` is unreachable with an explicit target; kept truthful rather than `expect`-ed.

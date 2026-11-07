@@ -10,10 +10,6 @@ Three kinds of example live here:
   - [`tour/agents/agents.afkd`](tour/agents/agents.afkd) — package `agents`, its directory:
     named, pre-tuned agents of both worker kinds, with model, effort, permission and
     tool-permission settings.
-  - [`tour/top.afkd`](tour/top.afkd) — the client's own file: where `afkd top` connects,
-    and its keymap with every action written out at its stock binding, one per line. It is
-    a lookup table rather than a lesson: copy the two lines you want to change into your
-    own `top.afkd`.
 
 - **Gallery** — [`gallery/`](gallery/) holds small, single-concept lessons. Each one is a
   directory whose `daemon.afkd` is a whole config that demonstrates exactly one idea end to

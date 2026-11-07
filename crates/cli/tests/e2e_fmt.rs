@@ -53,15 +53,15 @@ build :: service(interval) {
 /// The line [`MESSY`]'s `env` map becomes, written out by hand.
 const JOINED_ENV: &str = "  env      { DEPLOY_ENV: \"staging\", LABEL: \"媒体 ✓ ingest\" }\n";
 
-/// A settings file (`top.afkd`, or a plugin's config file) the printer changes: its trailing
-/// comments are out of column. It is not a package — `password "…"` has no `::` — so it only
-/// formats when `fmt` picks the settings printer for it.
-const MESSY_SETTINGS: &str = r#"// 夜間 client settings ✓
-password "pa55 ✓ 媒体"
-keys {
-  global {
-    quit   [ "q", "ctrl-c" ]    // quit afkd top
-    help [ "?" ]  // toggle the help overlay
+/// A plugin's config file the printer changes: its trailing comments are out of column. It is
+/// not a package — `token "…"` has no `::` — so it only formats when `fmt` picks the settings
+/// printer for it.
+const MESSY_SETTINGS: &str = r#"// 夜間 web UI settings ✓
+token "pa55 ✓ 媒体"
+panels {
+  board {
+    origins   [ "https://ウェブ.example", "https://b.example" ]    // who may embed it
+    limit [ 50 ]  // cards shown
   }
 }
 "#;
@@ -69,6 +69,18 @@ keys {
 /// A file that does not parse: a list left open, with a wide-glyph line above the error so its
 /// caret line has to measure in cells.
 const BROKEN: &str = "// 媒体 ✓ 夜間ビルド\nTOOLS :: [ \"Bash\",\nA :: 1\n";
+
+/// [`MESSY_SETTINGS`] as `afkd fmt` must write it, checked to differ and to be a fixed point.
+fn canonical_settings() -> String {
+    let out = afkd_lang::format_settings(MESSY_SETTINGS).expect("MESSY_SETTINGS formats");
+    assert_ne!(out, MESSY_SETTINGS, "the fixture is out of style");
+    assert_eq!(
+        afkd_lang::format_settings(&out).as_deref(),
+        Ok(out.as_str()),
+        "a fixed point"
+    );
+    out
+}
 
 /// [`MESSY`] as `afkd fmt` must write it, checked to differ and to be a fixed point.
 fn canonical() -> String {
@@ -127,13 +139,12 @@ fn read(root: &Path, rel: &str) -> String {
     fs::read_to_string(root.join(rel)).expect("read fixture")
 }
 
-/// The directory the `--check` test walks: package files at two depths, a settings file, and
-/// everything the walk must leave alone — a `plugins/` tree, a dot directory, a dot file, a
+/// The directory the `--check` test walks: package files at two depths, and everything the walk
+/// must leave alone — a `plugins/` tree holding a settings file, a dot directory, a dot file, a
 /// file of another extension and a symlink to a directory already walked.
 fn messy_tree(root: &Path) {
     write(root, "d/a.afkd", MESSY);
     write(root, "d/sub/b.afkd", MESSY);
-    write(root, "d/top.afkd", MESSY_SETTINGS);
     write(root, "d/plugins/@s/n.afkd", MESSY_SETTINGS);
     write(root, "d/.hidden/c.afkd", MESSY);
     write(root, "d/.d.afkd", MESSY);
@@ -195,12 +206,33 @@ fn check_lists_what_would_change_exits_1_and_writes_nothing() {
     for args in [&["fmt", "--check", "d"][..], &["fmt", "d", "--check"]] {
         let (code, out, err) = afkd(root, args);
         assert_eq!(code, Some(1), "{args:?}; stderr=\n{err}");
-        assert_eq!(out, "d/a.afkd\nd/sub/b.afkd\nd/top.afkd\n", "{args:?}");
+        assert_eq!(out, "d/a.afkd\nd/sub/b.afkd\n", "{args:?}");
         assert_eq!(err, "", "{args:?}");
     }
     assert_eq!(read(root, "d/a.afkd"), MESSY);
     assert_eq!(read(root, "d/sub/b.afkd"), MESSY);
-    assert_eq!(read(root, "d/top.afkd"), MESSY_SETTINGS);
+    assert_eq!(read(root, "d/plugins/@s/n.afkd"), MESSY_SETTINGS);
+}
+
+#[test]
+fn fmt_formats_a_named_plugin_config_file_with_the_settings_printer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "plugins/@s/n.afkd", MESSY_SETTINGS);
+    let (code, out, err) = afkd(root, &["fmt", "plugins/@s/n.afkd"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "plugins/@s/n.afkd\n", "")
+    );
+    assert_eq!(read(root, "plugins/@s/n.afkd"), canonical_settings());
+
+    // The same text beside the entry file is a file of package main, whatever its name: the
+    // package printer refuses it, and the file stays as written.
+    write(root, "client.afkd", MESSY_SETTINGS);
+    let (code, out, err) = afkd(root, &["fmt", "client.afkd"]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "stderr=\n{err}");
+    assert!(err.starts_with("client.afkd:"), "{err}");
+    assert_eq!(read(root, "client.afkd"), MESSY_SETTINGS);
 }
 
 #[test]

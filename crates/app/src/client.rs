@@ -6,21 +6,18 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::default_config_path;
 use crate::host::ControlStream;
 use crate::proto::{Command, Frame};
 use crate::top::{
     attach, prompt_password, read_loop, resolve_target, write_frame, AttachFault, Attached, Target,
 };
 
-/// The TCP endpoint `target` resolves to, or `None` for the local daemon. The config is read
-/// best-effort for the `top { }` defaults.
+/// The TCP endpoint `target` resolves to, or `None` for the local daemon. It carries no
+/// password yet: [`dial`] asks for one if the daemon wants it.
 pub(crate) fn remote(target: Option<String>) -> Option<Target> {
-    let config = default_config_path().ok().and_then(crate::load_quiet);
-    let spec = resolve_target(target, config.as_ref());
-    spec.addr.map(|addr| Target::Tcp {
+    resolve_target(target).map(|addr| Target::Tcp {
         addr,
-        password: spec.stored_password,
+        password: None,
     })
 }
 
@@ -34,7 +31,7 @@ pub(crate) fn dial(target: &mut Target) -> Result<Attached, String> {
             let entered = prompt_password().unwrap_or_default();
             if entered.is_empty() {
                 return Err(format!(
-                    "{} requires a password - set it in the client's `top {{ password }}`",
+                    "{} requires a password - type it at the prompt or pipe it on stdin",
                     target.label()
                 ));
             }

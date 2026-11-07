@@ -241,7 +241,7 @@ pub enum SettingValue {
     Ref(DefRef),
     /// A code slot (§12.3).
     Code(Code),
-    /// Nested settings bodies (`top.afkd`'s `keys`).
+    /// A nested settings body of a plugin config file.
     Tree(Settings),
 }
 

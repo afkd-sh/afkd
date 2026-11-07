@@ -1,7 +1,7 @@
 // case: check
 // spec: 3.7, 14.3, 14.4
 // A script steers another machine's daemon as a service's code does: every daemon call takes
-// the daemon afkd.connect names, its password written or, as nil, read from top.afkd.
+// the daemon afkd.connect names, its password written or, as nil, none.
 import "afkd"
 import "std:env"
 import "std:io"

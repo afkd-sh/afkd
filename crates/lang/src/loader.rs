@@ -3,17 +3,15 @@
 //! carrying its §18.1 rendering, since the source text is gone once the load returns.
 //! Load, resolve and check report together; build and lowering run only over a clean
 //! program, so a construct the model cannot hold is reported only once nothing else is
-//! wrong. [`load_top`] reads the client's `top.afkd`.
+//! wrong.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::keymap::Keymap;
-use crate::lower::{lower, lower_top, LowerError};
-use crate::model::{Config, TopSetting};
+use crate::lower::{lower, LowerError};
+use crate::model::Config;
 use crate::report::{Finding, ImportEdge, LintFinding, LoadOutcome};
-use crate::warning::ConfigWarning;
 use crate::{
     CheckOptions, Diagnostic, FileDiagnostic, FileId, InstalledPlugin, LoadOptions, LoadedFile,
     Program, ResolveOptions, Schemas, Severity, SourceFile, Span,
@@ -177,68 +175,6 @@ pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
         }
     }
     outcome
-}
-
-/// The client settings `top.afkd` holds (§17.2), lowered onto the model's
-/// [`TopSetting`] and [`Keymap`].
-#[derive(Debug, Default)]
-pub struct TopConf {
-    /// `endpoint`, `password` and `color`, as the settings of a [`TopSetting`]; `None` when
-    /// the file writes none of them.
-    pub top: Option<TopSetting>,
-    /// The default keymap with the file's `keys` merged onto it.
-    pub keymap: Keymap,
-    /// The §18.1 headline of the fault that set a bad `color` aside, when one did: the
-    /// file is read without it, and the caller prints this one line.
-    pub color_fault: Option<String>,
-    /// Each key a `keys` binding took from another action, in the file's order: `afkd lint`'s
-    /// `key-steal` findings, which no other reader prints.
-    pub steals: Vec<ConfigWarning>,
-}
-
-/// Reads `top.afkd` at `path` (§17.2), reading `env.get(name)` from `env`. No file is the
-/// defaults. A bad `color` alone is set aside ([`TopConf::color_fault`]); any other fault
-/// is `Err` with every finding, so the caller falls back to the defaults for the whole
-/// file.
-///
-/// # Errors
-///
-/// Returns every [`Finding`] of the file when it holds a fault other than a bad `color`.
-pub fn load_top(
-    path: &Path,
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Result<TopConf, Vec<Finding>> {
-    let Some(file) = crate::load_settings(path, &path.display().to_string()) else {
-        return Ok(TopConf::default());
-    };
-    let read = crate::top_settings(&file, env).map_err(|diagnostics| {
-        diagnostics
-            .iter()
-            .map(|d| Finding {
-                file: path.to_path_buf(),
-                error: rendered_error(d, &file.source),
-            })
-            .collect::<Vec<_>>()
-    })?;
-    let (top, keymap, steals) = lower_top(&read.settings, path).map_err(|faults| {
-        faults
-            .lower
-            .iter()
-            .map(|e| Finding {
-                file: path.to_path_buf(),
-                error: rendered_error(&line_diagnostic(e, &file.source), &file.source),
-            })
-            .chain(faults.keys)
-            .collect::<Vec<_>>()
-    })?;
-    Ok(TopConf {
-        top,
-        keymap,
-        color_fault: read
-            .color_fault
-            .map(|d| crate::error::headline(&d.render(&file.source)).to_owned()),
-        steals,
-    })
 }
 
 /// `diagnostic`, about `source`, as a [`ConfigError::Lang`].

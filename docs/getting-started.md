@@ -125,8 +125,7 @@ counts tokens and dollars across every agent the daemon has run.
 
 `q` detaches; the daemon keeps running. The footer is the whole keyboard: `s`/`x`
 start and stop a service, `t` runs one now, `o` opens its run view (the log and
-the collapsible run tree), and `?` lists the rest. Every binding is rebindable
-through a [`keys` block](configuration.md#keybindings-the-keys-block).
+the collapsible run tree), and `?` lists the rest.
 
 The board does not have to be on this machine: a daemon configured to listen is
 named by an `@host[:port]` target, so `afkd @orion top` watches the one on

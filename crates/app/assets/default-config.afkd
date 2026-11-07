@@ -272,5 +272,5 @@ welcome :: service(interval) {
 //   password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"   // required with `listen`; nil binds unauthenticated
 // }
 //
-// The dashboard client, `afkd top`, reads its own file beside this one:
-// ~/.config/afkd/top.afkd holds `endpoint`, `password`, `color` and `keys`.
+// The dashboard client reads no file of its own: `afkd @host top` attaches to a daemon
+// that listens, and asks for its password.

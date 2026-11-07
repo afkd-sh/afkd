@@ -1,35 +1,33 @@
-//! Settings-only files (lang-v2 §16.4, §17.2): `top.afkd` and plugin config files parse
-//! as top-level `key value` settings, read here as the body `parse_settings` builds and
-//! the file `load_settings` finds. That a `package` line, an import, a declaration or code
-//! in one is an error is the conformance cases in `tests/conformance/config_files/`.
+//! Settings-only files (lang-v2 §16.4): a plugin config file parses as top-level `key value`
+//! settings, read here as the body `parse_settings` builds and the file `load_settings`
+//! finds. That a `package` line, an import, a declaration or code in one is an error is the
+//! conformance cases in `tests/conformance/config_files/`.
 
 use afkd_lang::ast::{ExprKind, SettingValue};
 use afkd_lang::{load_settings, parse_settings, Diagnostic, SourceFile};
 
-/// §17.2's example, verbatim.
-const TOP_CONF: &str = r#"// ~/.config/afkd/top.afkd
-endpoint "orion:8788"
-password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
-color    truecolor
+/// The path the fixtures are displayed as.
+const PATH: &str = "plugins/@examples/web_ui.afkd";
 
-keys {
-  global   { quit [ "ctrl-q" ] }
-  overview {
-    filter        [ "s" ]
-    service_start [ "ctrl-s" ]
-    show_info     [ ]
+/// A companion's config file, with a nested body, lists and `env.get`.
+const WEB_UI: &str = r#"// ~/.config/afkd/plugins/@examples/web_ui.afkd
+port  8080
+token env.get("WEB_UI_TOKEN") ?? "REPLACE_ME"
+theme dark
+
+panels {
+  board   { origins [ "https://ウェブ.example" ] }
+  history {
+    origins [ ]
+    limit   50
   }
-  output {
-    focus_next [ "w" ]
-    tree { follow_frontier [ "ctrl-g" ] }
-    log  { half_up [ "ctrl-b" ]; half_down [ "ctrl-f" ] }
-  }
+  logs { tail { lines 200 }; wrap true }
 }
 "#;
 
-/// Every diagnostic `parse_settings` raises for `src`, rendered against `top.afkd`.
+/// Every diagnostic `parse_settings` raises for `src`, rendered against [`PATH`].
 fn diagnostics(src: &str) -> String {
-    let file = SourceFile::new("top.afkd", src);
+    let file = SourceFile::new(PATH, src);
     parse_settings(src)
         .diagnostics
         .iter()
@@ -43,24 +41,28 @@ fn assert_diagnostics(src: &str, expected: &str) {
 }
 
 #[test]
-fn the_top_conf_example_parses_clean() {
-    assert_diagnostics(TOP_CONF, "");
-    let body = parse_settings(TOP_CONF).body;
+fn a_plugin_config_file_parses_clean() {
+    assert_diagnostics(WEB_UI, "");
+    let body = parse_settings(WEB_UI).body;
     let keys: Vec<&str> = body.settings.iter().map(|s| s.key.name.as_str()).collect();
-    assert_eq!(keys, ["endpoint", "password", "color", "keys"]);
-    assert_eq!(body.span.end, TOP_CONF.len());
+    assert_eq!(keys, ["port", "token", "theme", "panels"]);
+    assert_eq!(body.span.end, WEB_UI.len());
 
-    let SettingValue::Body(keys) = &body.settings[3].value else {
-        panic!("`keys` is a nested body: {:?}", body.settings[3].value);
+    let SettingValue::Body(panels) = &body.settings[3].value else {
+        panic!("`panels` is a nested body: {:?}", body.settings[3].value);
     };
-    let scopes: Vec<&str> = keys.settings.iter().map(|s| s.key.name.as_str()).collect();
-    assert_eq!(scopes, ["global", "overview", "output"]);
-    let SettingValue::Body(overview) = &keys.settings[1].value else {
-        panic!("`overview` is a nested body");
+    let names: Vec<&str> = panels
+        .settings
+        .iter()
+        .map(|s| s.key.name.as_str())
+        .collect();
+    assert_eq!(names, ["board", "history", "logs"]);
+    let SettingValue::Body(history) = &panels.settings[1].value else {
+        panic!("`history` is a nested body");
     };
-    // `show_info [ ]` unbinds the action: an empty list, not a block.
+    // `origins [ ]` is an empty list, not a block.
     assert!(matches!(
-        &overview.settings[2].value,
+        &history.settings[0].value,
         SettingValue::Expr(e) if matches!(&e.kind, ExprKind::List(items) if items.is_empty())
     ));
 }
@@ -68,17 +70,17 @@ fn the_top_conf_example_parses_clean() {
 #[test]
 fn load_settings_reads_a_file_or_finds_none() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("top.afkd");
-    assert!(load_settings(&path, "top.afkd").is_none());
+    let path = dir.path().join("web_ui.afkd");
+    assert!(load_settings(&path, PATH).is_none());
 
-    std::fs::write(&path, TOP_CONF).unwrap();
-    let file = load_settings(&path, "top.afkd").expect("the file is there");
-    assert_eq!(file.source.path(), "top.afkd");
+    std::fs::write(&path, WEB_UI).unwrap();
+    let file = load_settings(&path, PATH).expect("the file is there");
+    assert_eq!(file.source.path(), PATH);
     assert_eq!(file.diagnostics, Vec::<Diagnostic>::new());
     assert_eq!(file.body.settings.len(), 4);
 
-    std::fs::write(&path, b"color truecolor\n// caf\xe9\n").unwrap();
-    let file = load_settings(&path, "top.afkd").expect("the file is there");
+    std::fs::write(&path, b"theme dark\n// caf\xe9\n").unwrap();
+    let file = load_settings(&path, PATH).expect("the file is there");
     let rendered: Vec<String> = file
         .diagnostics
         .iter()
@@ -86,6 +88,8 @@ fn load_settings_reads_a_file_or_finds_none() {
         .collect();
     assert_eq!(
         rendered,
-        ["top.afkd:1:1: error: the file is not UTF-8 text\n\n^\n  hint: save it as UTF-8\n"]
+        [format!(
+            "{PATH}:1:1: error: the file is not UTF-8 text\n\n^\n  hint: save it as UTF-8\n"
+        )]
     );
 }

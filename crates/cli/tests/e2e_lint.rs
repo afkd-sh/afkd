@@ -6,8 +6,7 @@
 //! runs; a package file the entry imports is linted too; the `monthly` day, `instances auto`
 //! and webhook secret findings hold their words and their boundaries; and a claude agent's
 //! model is found unknown at its own file, hinted with no older generation, while the newest
-//! models pass. The `key-steal` row's finding is in the `top.afkd` beside the entry, which the
-//! verdict does not count among the files.
+//! models pass.
 //!
 //! `lint` is a non-interactive read-only mode, so each case is a straight spawn-and-capture
 //! (no PTY) over the default entry [`dir_with_config`] seeds. Every long line is built with
@@ -266,20 +265,6 @@ fn cases() -> Vec<Case> {
             ))),
             headline: "daemon.afkd:3:31: warning: unknown-model: unrecognized model \
                        `claude-sonnet-6` in agent `critic` — forwarded to the worker as written",
-        },
-        Case {
-            rule: "key-steal",
-            tree: vec![
-                ("daemon.afkd", NEUTRAL.to_owned()),
-                (
-                    "top.afkd",
-                    "// 夜間 — the keys a night shift types.\nkeys {\n  overview {\n    \
-                     service_start \"x\"\n  }\n}\n"
-                        .to_owned(),
-                ),
-            ],
-            headline: "top.afkd:4:19: warning: key-steal: key `x` moves from `service_stop` to \
-                       `service_start` in `overview` — the last binding wins",
         },
     ]
 }

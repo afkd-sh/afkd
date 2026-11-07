@@ -285,12 +285,6 @@ pub fn load_script(
     configload::strict_script(path.as_ref(), providers)
 }
 
-/// The client verbs' best-effort read of the client defaults (`top.afkd`), `None` when it
-/// does not load. Warnings are dropped: they belong to the config commands.
-pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
-    configload::client(path.as_ref()).config
-}
-
 /// Stamps `problem` with the `path:line` of `key` in a wiring-layer block (`bind`, `top`),
 /// falling back to the block's own line when the key is absent.
 pub(crate) fn setting_stamp(
@@ -2003,24 +1997,6 @@ mod tests {
             let kinds: Vec<String> = service_plan(&config).map(|d| d.trigger_kind).collect();
             assert_eq!(kinds, entry.kinds, "{} trigger kinds differ", entry.entry);
         }
-    }
-
-    #[test]
-    fn shipped_top_afkd_lowers_to_the_default_keymap() {
-        // The shipped `examples/tour/top.afkd` documents every action AT ITS DEFAULT,
-        // so reading it must yield a keymap equal to the stock default — proving the
-        // reference file carries no drift from the built-in table. A drifted binding
-        // (or a dropped/added action line) reds here. `afkd validate` never reads a
-        // `top.afkd`, so this is the file's only load.
-        let path = format!("{EXAMPLES_ROOT}/tour/top.afkd");
-        let top = afkd_lang::load_top(Path::new(&path), &|_| None)
-            .unwrap_or_else(|findings| panic!("top.afkd reads clean: {findings:?}"));
-        assert!(
-            top.top.is_none(),
-            "the tour's client settings stay commented out"
-        );
-        assert_eq!(top.color_fault, None);
-        assert_eq!(top.keymap, afkd_lang::Keymap::default());
     }
 
     #[test]

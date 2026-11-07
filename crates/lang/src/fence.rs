@@ -16,11 +16,9 @@ use crate::check::{check as check_program, CheckOptions};
 use crate::diag::{Diagnostic, Severity, SourceFile, Span};
 use crate::highlight::highlight;
 use crate::ir::{self, build};
-use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, SettingsFile, Tree};
-use crate::parser::parse_settings;
+use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, Tree};
 use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, ResolveOptions};
-use crate::schema::{check_top, top_settings};
 
 pub use scan::{define_before_use, frame_definitions, frame_imports, DefineBeforeUse};
 pub use stand_in::{doc_example, stand_ins, Plugins, StandIn};
@@ -32,13 +30,10 @@ mod stand_in;
 /// block is checked, and the `file` path that opens a package tree.
 pub const ENTRY_FILE: &str = "daemon.afkd";
 
-/// The client file a `top` block is (lang-v2 §17.2).
-pub const TOP_FILE: &str = "top.afkd";
-
 /// The companion whose config file a `companion` block is: the repo's example plugin.
 pub const COMPANION: &str = "@examples/web_ui";
 
-/// What a `top` block's `env.get(name)` reads, every name: a doc never needs a real secret.
+/// The value a doc writes for every credential: a doc never needs a real secret.
 pub const PLACEHOLDER: &str = "REPLACE_ME";
 
 /// What `env.get("HOME")` reads in a check; every other name is unset, as on a reader's machine.
@@ -81,8 +76,6 @@ pub enum Shape {
     File,
     /// A companion plugin's config file (lang-v2 §16.4).
     Companion,
-    /// The client file `top.afkd` (lang-v2 §17.2).
-    Top,
 }
 
 impl Shape {
@@ -93,7 +86,6 @@ impl Shape {
         Self::Steps,
         Self::File,
         Self::Companion,
-        Self::Top,
     ];
 
     /// Every shape a directive can name, in the order the doc table lists them. The
@@ -103,7 +95,6 @@ impl Shape {
         ("steps", Self::Steps),
         ("file", Self::File),
         ("companion", Self::Companion),
-        ("top", Self::Top),
     ];
 
     /// The shape a directive word names, or `None` for a word that is not one — which
@@ -171,7 +162,7 @@ impl Frame {
             (imports, defs) => format!("{imports}\n{defs}\n"),
         };
         let (before, after) = match shape {
-            Shape::Complete | Shape::File | Shape::Companion | Shape::Top => {
+            Shape::Complete | Shape::File | Shape::Companion => {
                 let mut text = block.to_owned();
                 if !text.ends_with('\n') {
                     text.push('\n');
@@ -265,7 +256,7 @@ impl Frame {
 pub fn format_block(shape: Shape, block: &str) -> Result<String, FormatError> {
     match shape {
         Shape::Complete | Shape::Decl | Shape::File => printer::format(block),
-        Shape::Companion | Shape::Top => printer::format_settings(block),
+        Shape::Companion => printer::format_settings(block),
         Shape::Steps => format_steps(block),
     }
 }
@@ -348,8 +339,7 @@ impl Found {
 
 /// Checks `input` against `plugins`, as `afkd validate` would with them installed (up to
 /// what this crate holds; see the module doc): every error and warning, in order of file
-/// and then position. `env.get("HOME")` reads [`DOC_HOME`], and a `top` block's every
-/// `env.get(name)` reads [`PLACEHOLDER`].
+/// and then position. `env.get("HOME")` reads [`DOC_HOME`].
 #[must_use]
 pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let (shape, source) = match input {
@@ -370,7 +360,6 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
             ]);
             (path, files, Frame::new(shape, source))
         }
-        Shape::Top => return check_top_block(source),
     };
     let (program, diagnostics, _) = run(&files, plugins, &doc_env);
     let block = Arc::new(SourceFile::new(path.as_str(), source));
@@ -492,41 +481,6 @@ fn run(
     }
     diagnostics.sort_by_key(|d| (d.file, d.diagnostic.span.start));
     (program, diagnostics, built)
-}
-
-/// Checks a `top` block as `afkd top` reads `top.afkd`, every `env.get(name)` reading the
-/// [`PLACEHOLDER`]: a `color` that would be set aside is an error too, as a doc's block
-/// must not need the fallback.
-fn check_top_block(source: &str) -> Vec<Found> {
-    let env = |_: &str| Some(PLACEHOLDER.to_owned());
-    let file = SourceFile::new(TOP_FILE, source);
-    let parsed = parse_settings(file.text());
-    let settings = SettingsFile {
-        file: None,
-        source: file,
-        body: parsed.body,
-        diagnostics: parsed.diagnostics,
-    };
-    let diagnostics = match top_settings(&settings, &env) {
-        Err(diagnostics) => diagnostics,
-        // Clean, or only its `color` faulty: what the check said, warnings included.
-        Ok(_) => settings
-            .diagnostics
-            .iter()
-            .cloned()
-            .chain(check_top(&settings, &env))
-            .collect(),
-    };
-    let file = Arc::new(settings.source);
-    let mut found: Vec<Found> = diagnostics
-        .into_iter()
-        .map(|diagnostic| Found {
-            file: Arc::clone(&file),
-            diagnostic,
-        })
-        .collect();
-    found.sort_by_key(|f| f.diagnostic.span.start);
-    found
 }
 
 /// The answer is `{"diagnostics": [ … ]}`, each one [`Found::to_json`], or `{"error":

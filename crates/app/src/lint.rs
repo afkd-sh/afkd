@@ -1,14 +1,14 @@
 //! `afkd lint`'s rules: what a config should keep that loads and runs all the same. A text rule
 //! runs over each file of the closure `validate` checked, a load rule takes the checker's
-//! findings, which the load hands to `afkd lint` alone, a config rule reads the loaded config, and
-//! a top rule reads `top.afkd` beside the entry file. `afkd lint` runs after a clean `validate`,
-//! and a new rule is one more [`Lint`] and one more entry in [`LINT_RULES`]. A finding is a §18.1
-//! warning, rendered as `validate` renders one, whose message leads with the rule's name.
+//! findings, which the load hands to `afkd lint` alone, and a config rule reads the loaded
+//! config. `afkd lint` runs after a clean `validate`, and a new rule is one more [`Lint`] and
+//! one more entry in [`LINT_RULES`]. A finding is a §18.1 warning, rendered as `validate`
+//! renders one, whose message leads with the rule's name.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use afkd_lang::{Config, ConfigWarning, Diagnostic, Lint, LintFinding, SourceFile, Span, TopConf};
+use afkd_lang::{Config, Diagnostic, Lint, LintFinding, SourceFile, Span};
 
 use crate::configload;
 use crate::factories::ProviderRegistry;
@@ -46,12 +46,9 @@ enum Check {
     Load,
     /// A check over the loaded config, whose findings the runner places in their files.
     Config(fn(&Config) -> Vec<ConfigFinding>),
-    /// A check over the `top.afkd` beside the entry file, whose findings the runner places in
-    /// it.
-    Top(fn(&TopConf) -> Vec<ConfigFinding>),
 }
 
-/// A config or top rule's finding: the line of `file` it is about, the text on that line the caret
+/// A config rule's finding: the line of `file` it is about, the text on that line the caret
 /// goes under, and its words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ConfigFinding {
@@ -137,11 +134,6 @@ pub const LINT_RULES: &[LintRule] = &[
         description: "Every claude agent's `model` is one afkd's claude worker knows.",
         check: Check::Config(unknown_model),
     },
-    LintRule {
-        lint: Lint::KeySteal,
-        description: "No `keys` binding in `top.afkd` takes a key another action holds.",
-        check: Check::Top(key_steal),
-    },
 ];
 
 /// A rule whose findings the load carries.
@@ -155,11 +147,10 @@ const fn load_rule(lint: Lint, description: &'static str) -> LintRule {
 
 /// Every finding in the config at `root`, which `report`, a clean `validate` of it, loaded: the
 /// text rules over each of its files, the load's own findings, the `skipped-service` findings
-/// of a load of `root` by hand, the one load that raises them, the config rules over the loaded
-/// config, and the top rules over the `top.afkd` beside `root` when it loads. They come back file
-/// by file in `report.files`' order, a file outside it last, then in rule order, then in each
-/// source's order. A file prints relative to `root`'s directory, as the load's own diagnostics
-/// print it.
+/// of a load of `root` by hand, the one load that raises them, and the config rules over the
+/// loaded config. They come back file by file in `report.files`' order, a file outside it last,
+/// then in rule order, then in each source's order. A file prints relative to `root`'s
+/// directory, as the load's own diagnostics print it.
 ///
 /// # Errors
 ///
@@ -205,15 +196,11 @@ pub fn lint_files(
             .filter(|finding| finding.lint == Lint::SkippedService),
     );
     let config = configload::strict(root, providers).map_err(|err| err.to_string())?;
-    // A `top.afkd` that does not load is `afkd top`'s to report, so its rules find nothing.
-    let top = configload::top(root);
     for rule in LINT_RULES {
-        let placed = match (rule.check, &top) {
-            (Check::Config(check), _) => check(&config),
-            (Check::Top(check), Some(top)) => check(top),
-            _ => continue,
+        let Check::Config(check) = rule.check else {
+            continue;
         };
-        for finding in placed {
+        for finding in check(&config) {
             findings.push(place(dir, rule.lint, finding)?);
         }
     }
@@ -295,26 +282,6 @@ fn unknown_model(config: &Config) -> Vec<ConfigFinding> {
                 hint: afkd_claude::suggest_model(model)
                     .map(|known| format!("did you mean `{known}`?")),
             })
-        })
-        .collect()
-}
-
-/// The `key-steal` rule: one finding per key a `keys` binding in `top.afkd` took from another
-/// action, at the winning binding with the caret on the key as written.
-fn key_steal(top: &TopConf) -> Vec<ConfigFinding> {
-    top.steals
-        .iter()
-        .map(|steal| {
-            let ConfigWarning::KeySteal {
-                key, line, file, ..
-            } = steal;
-            ConfigFinding {
-                file: file.clone(),
-                line: *line,
-                needle: format!("\"{key}\""),
-                message: steal.message(),
-                hint: Some(steal.hint()),
-            }
         })
         .collect()
 }
@@ -681,44 +648,6 @@ reviewer :: codex.agent(~model="gpt-5.1-codex")
     }
 
     #[test]
-    fn a_key_steal_lands_in_top_afkd_after_the_config_files() {
-        // `service_start` takes `x` from `service_stop`, and `service_peek` rebinds its own
-        // chords, which steals nothing. The steal prints after the entry file's own finding.
-        let long = format!("// 夜間 — {}", "x".repeat(93));
-        let top = "// The keymap a night operator types with.\nkeys {\n  overview {\n    \
-                   service_start \"x\"\n    service_peek  \"enter\", \"space\"\n  }\n}\n";
-        let (home, root) = write_tree(&[
-            ("daemon.afkd", format!("{long}\n")),
-            ("top.afkd", top.to_owned()),
-        ]);
-        let found = lint(&root);
-        let files: Vec<PathBuf> = found.iter().map(|f| f.file.clone()).collect();
-        assert_eq!(
-            files,
-            vec![
-                home.path().join("daemon.afkd"),
-                home.path().join("top.afkd")
-            ],
-            "{found:?}"
-        );
-        assert_eq!(
-            found[1].rendered,
-            format!(
-                "top.afkd:4:19: warning: key-steal: key `x` moves from `service_stop` to \
-                 `service_start` in `overview` — the last binding wins\n    service_start \"x\"\n\
-                 {}^^^\n  hint: drop one binding, or rebind one action\n",
-                " ".repeat(18)
-            ),
-        );
-
-        // A `top.afkd` that does not load is `afkd top`'s to report: the same steal beside an
-        // action the keymap does not know gives no finding and no error.
-        let broken = top.replace("service_peek ", "service_peeek");
-        let (_home, root) = write_tree(&[("daemon.afkd", "\n".to_owned()), ("top.afkd", broken)]);
-        assert_eq!(headlines(&lint(&root)), vec![]);
-    }
-
-    #[test]
     fn a_config_finding_off_its_needle_sits_under_the_lines_first_character() {
         let file = SourceFile::new("daemon.afkd", "a\n\t  ~model=MODEL\r\n");
         let at = |needle: &str| {
@@ -765,15 +694,15 @@ reviewer :: codex.agent(~model="gpt-5.1-codex")
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afkd", 0, 1),
-            "✓ /h/daemon.afkd: no findings — 17 rules over 1 file"
+            "✓ /h/daemon.afkd: no findings — 16 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afkd", 1, 3),
-            "✗ /h/daemon.afkd: 1 finding — 17 rules over 3 files"
+            "✗ /h/daemon.afkd: 1 finding — 16 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afkd", 2, 2),
-            "✗ daemon.afkd: 2 findings — 17 rules over 2 files"
+            "✗ daemon.afkd: 2 findings — 16 rules over 2 files"
         );
     }
 }
