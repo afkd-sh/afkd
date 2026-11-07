@@ -70,12 +70,12 @@ keeper :: service(interval) {
     if !fs.exists("done.marker") {
       out := ""
       match fs.list_dir("site — 日本") {
-        Ok(names) => {
+        .ok(names) => {
           for name in names {
             out = out + "list " + name + "\n"
           }
         }
-        Err(err) => out = out + "list failed: #{err.message}\n"
+        .err(err) => out = out + "list failed: #{err.message}\n"
       }
       for page in fs.glob("site — 日本/**/*.md") ?? [ ] {
         out = out + "glob " + page + "\n"
@@ -86,8 +86,8 @@ keeper :: service(interval) {
       _ = fs.append_file("deploy.log", "二 — \"two\"\n")
       _ = fs.symlink("site — 日本", "current")
       match fs.stat("current") {
-        Ok(stat) => out = out + "stat #{stat.is_link} #{stat.is_dir}\n"
-        Err(serr) => out = out + "stat failed: #{serr.message}\n"
+        .ok(stat) => out = out + "stat #{stat.is_link} #{stat.is_dir}\n"
+        .err(serr) => out = out + "stat failed: #{serr.message}\n"
       }
       outside := path.abs("from-temp.txt")
       with fs.temp_dir() {

@@ -11,23 +11,23 @@ main :: proc(args: list[str]) {
   auth := { authorization: "Bearer #{env.get("ACME_TOKEN") ?? ""}", accept: "application/json" }
   titles: list[str] = [ ]
   match http.get("#{API}/v1/tickets?state=open", headers=auth) {
-    Ok(found) => {
+    .ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
       titles = json.strings(found.body, "items[].title") ?? fail("acme sent no titles")
     }
-    Err(err) => fail("acme: #{err.message}")
+    .err(err) => fail("acme: #{err.message}")
   }
   for title in titles { io.print("· #{title}") }
   note := "{\"body\": \"#{len(titles)} öppna ärenden — 日本 ✓\"}"
   match http.post("#{API}/v1/tickets/1/comments", note, headers=auth) {
-    Ok(posted) => {
+    .ok(posted) => {
       if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
     }
-    Err(perr) => fail("acme: #{perr.message}")
+    .err(perr) => fail("acme: #{perr.message}")
   }
   comment := "#{API}/v1/comments/7"
   match http.request("delete", comment, headers=auth, timeout=10s) {
-    Ok(_) => io.print("deleted #{comment}")
-    Err(gone) => io.print("not deleted: #{gone.message}")
+    .ok(_) => io.print("deleted #{comment}")
+    .err(gone) => io.print("not deleted: #{gone.message}")
   }
 }

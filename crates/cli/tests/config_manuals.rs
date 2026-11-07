@@ -528,8 +528,6 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
                 "int",
                 "float",
                 "fail",
-                "Ok",
-                "Err",
             ],
         ),
     ] {
@@ -1478,7 +1476,7 @@ fn inline_code_tokens(line: &str) -> Vec<String> {
 }
 
 /// Every inline code span on `line` that is a whole identifier, any case: what a page
-/// names, the prelude's `Ok` and `Err` among them.
+/// names.
 fn inline_code_words(line: &str) -> Vec<String> {
     inline_code_spans(line)
         .into_iter()

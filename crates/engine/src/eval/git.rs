@@ -7,7 +7,7 @@
 //!
 //! - `git.fetch` hands back its `afkd.Process_Result`.
 //! - The reads, `is_merged`, `rev_parse`, `current_branch`, `is_clean` and `changed_files`,
-//!   return a result: `Ok` of their value, or `Err` of a `git.Error`.
+//!   return a result: `.ok` of their value, or `.err` of a `git.Error`.
 //! - The writes, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, hand
 //!   back `nil` or a `git.Error`. A rebase that stops is aborted, so the branch and the tree
 //!   are as the call found them; one already in progress is left as it is, and git's refusal
@@ -197,7 +197,7 @@ fn written(result: &CallResult) -> Val {
     error(result).map_or(Val::Nil, |error| Val::Error(Box::new(error)))
 }
 
-/// A read's result: `Ok` of what `value` makes of git's stdout, or `Err` of the `git.Error` of
+/// A read's result: `.ok` of what `value` makes of git's stdout, or `.err` of the `git.Error` of
 /// why git failed.
 fn read(result: &CallResult, value: impl FnOnce(&str) -> Val) -> Val {
     outcome(match error(result) {
@@ -206,8 +206,8 @@ fn read(result: &CallResult, value: impl FnOnce(&str) -> Val) -> Val {
     })
 }
 
-/// `git.is_merged`'s result from its `merge-base --is-ancestor`: `Ok(true)` or `Ok(false)` for
-/// exit 0 or 1, else `Err` of a `git.Error`.
+/// `git.is_merged`'s result from its `merge-base --is-ancestor`: `.ok(true)` or `.ok(false)` for
+/// exit 0 or 1, else `.err` of a `git.Error`.
 fn is_merged(result: &CallResult) -> Val {
     if result.code == 1 {
         return outcome(Ok(Val::Bool(false)));
@@ -215,14 +215,14 @@ fn is_merged(result: &CallResult) -> Val {
     read(result, |_| Val::Bool(true))
 }
 
-/// `git.rev_parse`'s result from its `rev-parse --verify`: `Ok` of the hash, else `Err` of a
+/// `git.rev_parse`'s result from its `rev-parse --verify`: `.ok` of the hash, else `.err` of a
 /// `git.Error`.
 fn rev_parse(result: &CallResult) -> Val {
     read(result, |out| Val::Str(out.trim().to_owned()))
 }
 
-/// `git.current_branch`'s result from its `symbolic-ref --quiet HEAD`: `Ok` of the branch, its
-/// `refs/heads/` dropped; `Ok(nil)` for exit 1, a detached head; else `Err` of a `git.Error`.
+/// `git.current_branch`'s result from its `symbolic-ref --quiet HEAD`: `.ok` of the branch, its
+/// `refs/heads/` dropped; `.ok(nil)` for exit 1, a detached head; else `.err` of a `git.Error`.
 /// A `HEAD` that points outside `refs/heads/` keeps its whole ref.
 fn current_branch(result: &CallResult) -> Val {
     if result.code == 1 {
@@ -235,14 +235,14 @@ fn current_branch(result: &CallResult) -> Val {
     })
 }
 
-/// `git.is_clean`'s result from its `status --porcelain`: `Ok` of whether it listed nothing,
-/// else `Err` of a `git.Error`.
+/// `git.is_clean`'s result from its `status --porcelain`: `.ok` of whether it listed nothing,
+/// else `.err` of a `git.Error`.
 fn is_clean(result: &CallResult) -> Val {
     read(result, |out| Val::Bool(out.is_empty()))
 }
 
-/// `git.changed_files`' result from its `diff --name-only`: `Ok` of each path git wrote a line
-/// of, unquoted, else `Err` of a `git.Error`.
+/// `git.changed_files`' result from its `diff --name-only`: `.ok` of each path git wrote a line
+/// of, unquoted, else `.err` of a `git.Error`.
 fn changed_files(result: &CallResult) -> Val {
     read(result, |out| {
         Val::List(out.lines().map(|line| Val::Str(unquoted(line))).collect())

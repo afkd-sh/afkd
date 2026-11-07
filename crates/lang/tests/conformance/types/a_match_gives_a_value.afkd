@@ -9,13 +9,13 @@ Level :: enum { low, medium, high }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return Ok(1)
+    return .ok(1)
   }
-  Err("no lane named #{name} — 日本")
+  .err("no lane named #{name} — 日本")
 }
 
 route :: proc(name: str, level: Level) -> str {
-  lane := match lane_of(name) { Ok(v) => v; Err(_) => 0 }
+  lane := match lane_of(name) { .ok(v) => v; .err(_) => 0 }
   word := match level {
     .low => "calm"
     .medium => {
@@ -30,8 +30,8 @@ route :: proc(name: str, level: Level) -> str {
     }
   }
   io.println(match lane_of(name) {
-    Ok(v) => "lane #{v}"
-    Err(e) => "✗ #{e}"
+    .ok(v) => "lane #{v}"
+    .err(e) => "✗ #{e}"
   })
   "#{word} on #{lane}"
 }

@@ -20,7 +20,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::lexer::is_identifier;
 use crate::package::FileId;
-use crate::parser::MAX_DEPTH;
+use crate::parser::{result_member, MAX_DEPTH};
 use crate::resolve::{
     flatten, identity, member_key, member_span, reads, self_outside, slot_identity, type_not_value,
     unknown_run, Resolver, Target,
@@ -1316,8 +1316,11 @@ impl<'p> Resolver<'p, '_> {
     /// (§5.2): `.member`, `Enum.member` or `pkg.Enum.member`. Whether the enum has it, and
     /// whether it carries values, is the checker's.
     fn member_call(&self, cx: Cx, callee: &Expr) -> Option<String> {
+        // `.ok(…)` and `.err(…)` build a result, which no constant holds.
         if let ExprKind::EnumValue(member) = &callee.kind {
-            return Some(member.name.clone());
+            return result_member(&member.name)
+                .is_none()
+                .then(|| member.name.clone());
         }
         let (root, members) = flatten(callee);
         let ExprKind::Name(name) = &root.kind else {

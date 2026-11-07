@@ -22,8 +22,8 @@ reindex_search :: service(manual) {
 
   on_run proc(run: afkd.Run) {
     match maintainer("Rebuild the search index from scratch and report the new document count.") {
-      Ok(_) => { }
-      Err(e) => fail("maintainer: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("maintainer: #{e.message}")
     }
   }
 }

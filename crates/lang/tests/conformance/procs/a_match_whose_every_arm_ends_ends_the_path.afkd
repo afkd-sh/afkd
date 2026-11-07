@@ -4,15 +4,15 @@
 // returns a value needs no `return` after it, and a loop's body nothing after it.
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return Ok(1)
+    return .ok(1)
   }
-  Err("no lane named #{name} — 日本")
+  .err("no lane named #{name} — 日本")
 }
 
 add :: proc(name: str) -> int {
   match lane_of(name) {
-    Ok(lane) => lane + 1
-    Err(e) => fail("lane: #{e}")
+    .ok(lane) => lane + 1
+    .err(e) => fail("lane: #{e}")
   }
 }
 
@@ -20,11 +20,11 @@ first_lane :: proc(names: list[str]) -> int {
   lane := 0
   for name in names {
     match lane_of(name) {
-      Ok(found) => {
+      .ok(found) => {
         lane = found
         break
       }
-      Err(_) => { }
+      .err(_) => { }
     }
   }
   lane

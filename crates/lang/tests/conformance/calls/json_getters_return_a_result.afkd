@@ -9,16 +9,16 @@ ROW :: "{ \"KIA|Ceed\": { \"名前\": \"Ceed — 日本 ✓\" }, \"seats\": 5 }"
 read :: proc(text: str) -> (str, int, float, bool, list[str], list[int]) {
   key: str? = nil
   match json.string(text, "items[0].key") {
-    Ok(found) => key = found
-    Err(err) => fail("#{err.path}: #{err.message}")
+    .ok(found) => key = found
+    .err(err) => fail("#{err.path}: #{err.message}")
   }
   seats := json.int(text, "items[0].seats") ?? nil
   price := json.float(text, "items[0].price") ?? nil
   electric := json.bool(text, "items[0].electric") ?? nil
   ids: list[str] = [ ]
   match json.strings(text, "items[].id") {
-    Ok(found) => ids = found
-    Err(_) => return "", 0, 0.0, false, [ ], [ ]
+    .ok(found) => ids = found
+    .err(_) => return "", 0, 0.0, false, [ ], [ ]
   }
   totals := json.ints(text, "pages[].total") ?? [ ]
   for id in ids {

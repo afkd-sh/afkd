@@ -3150,7 +3150,7 @@ fn finished(
 #[test]
 fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     let h = Harness::new(
-        "attempt := 2\nmatch builder(\"implement task.md\\ntry #{attempt} — it's ünï 日本\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo #{e.message}\n}",
+        "attempt := 2\nmatch builder(\"implement task.md\\ntry #{attempt} — it's ünï 日本\") {\n  .ok(_) => $ echo worked\n  .err(e) => $ echo #{e.message}\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -3253,7 +3253,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
     // The task carries the shape, the reply decodes whole, and `match` reads its value: an
     // absent or `null` optional is nil, a map key keeps its wide text.
     let h = Harness::new(
-        "match finder(\"find the invalid files\") {\n  Ok(files) => {\n    for bad in files {\n      $ echo #{bad.path} #{bad.level} #{bad.lines[\"日本\"] ?? -1} #{bad.note ?? \"none\"}\n    }\n    $ echo #{finder.turns} #{len(files)}\n  }\n  Err(e) => fail(e.message)\n}",
+        "match finder(\"find the invalid files\") {\n  .ok(files) => {\n    for bad in files {\n      $ echo #{bad.path} #{bad.level} #{bad.lines[\"日本\"] ?? -1} #{bad.note ?? \"none\"}\n    }\n    $ echo #{finder.turns} #{len(files)}\n  }\n  .err(e) => fail(e.message)\n}",
         FINDER,
     );
     let text = r#"{"value":[{"path":"src/ünï.rs","level":"high","lines":{"日本":7,"a":1},"note":null},{"path":"docs/a b.md","level":"low","lines":{},"note":"line one\nline two ✓"},{"path":"x","level":"low","lines":{"日本":-3}}]}"#;
@@ -3301,7 +3301,7 @@ fn a_local_typed_agent_replies_with_its_type() {
 }
 
 /// A reply that is not JSON, does not fit the type, that the agent gave up fitting or
-/// answered in text instead is a failed send (§9.3): its result is an `Err` whose message
+/// answered in text instead is a failed send (§9.3): its result is an `.err` whose message
 /// says where it falls short, it keeps the usage the agent spent, on the agent too, its node
 /// closes failed with that usage, its line is `[ERR]`, and the run goes on.
 #[test]
@@ -3384,7 +3384,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
     ];
     for (outcome, message) in rows {
         let h = Harness::new(
-            "match finder(\"find the invalid files\") {\n  Ok(_) => $ echo fits\n  Err(e) => $ echo #{e.message}\n}\n$ echo #{finder.turns} #{finder.cost}",
+            "match finder(\"find the invalid files\") {\n  .ok(_) => $ echo fits\n  .err(e) => $ echo #{e.message}\n}\n$ echo #{finder.turns} #{finder.cost}",
             FINDER,
         );
         h.worker.push(outcome);
@@ -3428,12 +3428,12 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
     }
 }
 
-/// A send that does not finish gives an `Err` whose message says why (§9.3), and so does a
+/// A send that does not finish gives an `.err` whose message says why (§9.3), and so does a
 /// reply that does not fit the agent's type.
 #[test]
 fn a_failed_send_reaches_err_with_its_message() {
     let h = Harness::new(
-        "for _ in 0..<7 {\n  match builder(\"go\") {\n    Ok(_) => $ echo worked\n    Err(e) => $ echo #{e.message}\n  }\n}",
+        "for _ in 0..<7 {\n  match builder(\"go\") {\n    .ok(_) => $ echo worked\n    .err(e) => $ echo #{e.message}\n  }\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -3465,7 +3465,7 @@ fn a_failed_send_reaches_err_with_its_message() {
     assert_eq!(h.worker.tasks().len(), 7);
 
     let h = Harness::new(
-        "match finder(\"find the invalid files — 日本\") {\n  Ok(files) => $ echo #{len(files)}\n  Err(e) => $ echo #{e.message}\n}",
+        "match finder(\"find the invalid files — 日本\") {\n  .ok(files) => $ echo #{len(files)}\n  .err(e) => $ echo #{e.message}\n}",
         FINDER,
     );
     let text = r#"{"value":[{"path":"src/ünï.rs","level":"urgent","lines":{}}]}"#;
@@ -3484,9 +3484,9 @@ const VERDICTS: &str = "\nVerdict :: enum { approve, change(list[str]), reject(s
 #[test]
 fn a_typed_reply_decodes_into_the_member_it_names() {
     // Each reply reaches the arm of the member it names, which reads the values it carries;
-    // one that names no member is an `Err` that says where it falls short.
+    // one that names no member is an `.err` that says where it falls short.
     let h = Harness::new(
-        "for _ in 0..<5 {\n  match reviewer(\"review the diff — 日本\") {\n    Ok(verdict) => {\n      match verdict {\n        .approve => $ echo approve\n        .change(items) => {\n          for item in items {\n            $ echo change #{item}\n          }\n        }\n        .reject(why) => $ echo reject #{why}\n      }\n    }\n    Err(e) => $ echo #{e.message}\n  }\n}",
+        "for _ in 0..<5 {\n  match reviewer(\"review the diff — 日本\") {\n    .ok(verdict) => {\n      match verdict {\n        .approve => $ echo approve\n        .change(items) => {\n          for item in items {\n            $ echo change #{item}\n          }\n        }\n        .reject(why) => $ echo reject #{why}\n      }\n    }\n    .err(e) => $ echo #{e.message}\n  }\n}",
         VERDICTS,
     );
     for text in [
@@ -3540,7 +3540,7 @@ fn a_typed_reply_decodes_into_the_member_it_names() {
 
 /// §7.9: a send never fails the run, whatever shape it takes. On its own it drops its
 /// result, a failed one too, though its node still records the failure; matched, the
-/// `Err` arm reads the error; read through `??`, the fallback is taken; and on a keyed
+/// `.err` arm reads the error; read through `??`, the fallback is taken; and on a keyed
 /// session, matched and then unused, both tasks still carry the session's key.
 #[test]
 fn a_failed_send_never_fails_the_run() {
@@ -3560,7 +3560,7 @@ fn a_failed_send_never_fails_the_run() {
             check: |h| assert_eq!(h.closed("builder").0, NodeStatus::Failed),
         },
         Row {
-            body: "r := builder(\"fix it\")\nmatch r {\n  Ok(_) => $ echo fixed\n  Err(e) => $ echo #{e.message}\n}",
+            body: "r := builder(\"fix it\")\nmatch r {\n  .ok(_) => $ echo fixed\n  .err(e) => $ echo #{e.message}\n}",
             rest: AGENTS,
             replies: &[|| RunOutcome::CutShort],
             seen: &["echo 'timed out after 20m'"],
@@ -3574,7 +3574,7 @@ fn a_failed_send_never_fails_the_run() {
             check: |_| {},
         },
         Row {
-            body: "chat := codex.session(reviewer, key=\"review ✓\")\nmatch chat(\"assigned\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo failed #{e.message}\n}\nchat(\"unused\")\n$ echo after",
+            body: "chat := codex.session(reviewer, key=\"review ✓\")\nmatch chat(\"assigned\") {\n  .ok(_) => $ echo worked\n  .err(e) => $ echo failed #{e.message}\n}\nchat(\"unused\")\n$ echo after",
             rest: CODERS,
             replies: &[|| RunOutcome::Unfinished, RunOutcome::no_reply],
             seen: &["echo failed 'stopped at its turn limit'", "echo after"],
@@ -3713,8 +3713,8 @@ site :: service(kanban) {
 
 review :: proc(chat: claude.Session) {
   match chat("list the risks in what you just wrote") {
-    Ok(_) => { }
-    Err(e) => fail(e.message)
+    .ok(_) => { }
+    .err(e) => fail(e.message)
   }
 }
 "#;
@@ -4014,7 +4014,7 @@ fn a_call_with_a_timeout_times_out_at_it() {
     // `coder` is given 20m; a call that sets 50ms times out at it, and the next call has
     // the agent's own deadline again.
     let h = Harness::new(
-        "r := coder(\"slow\", timeout=50ms)\nagain := coder(\"again\")\nmatch r {\n  Ok(_) => $ echo finished\n  Err(e) => $ echo #{e.message}\n}\nmatch again {\n  Ok(_) => $ echo finished\n  Err(e) => $ echo #{e.message}\n}",
+        "r := coder(\"slow\", timeout=50ms)\nagain := coder(\"again\")\nmatch r {\n  .ok(_) => $ echo finished\n  .err(e) => $ echo #{e.message}\n}\nmatch again {\n  .ok(_) => $ echo finished\n  .err(e) => $ echo #{e.message}\n}",
         TUNED,
     );
     h.worker.set_dwell(Duration::from_millis(300));
@@ -4261,14 +4261,14 @@ fn scorer_blanks() -> BTreeMap<String, Value> {
 
 /// A plugin kind's finished send gives its reply, which holds its value, the text, and the
 /// fields its manifest declares as the plugin reported them, a `turns` of its own among
-/// them, or at its type's zero. A send that did not finish reaches `Err` with its message
+/// them, or at its type's zero. A send that did not finish reaches `.err` with its message
 /// and no fields: no reply, a worker fault, the deadline.
 #[test]
 fn a_plugin_reply_holds_its_value_and_declared_fields() {
     let h = Harness::files(&[(
         "daemon.afkd",
         &scorer_program(
-            "match scorer(\"score it\") {\n  Ok(r) => $ echo #{r.value} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}\n  Err(e) => fail(e.message)\n}",
+            "match scorer(\"score it\") {\n  .ok(r) => $ echo #{r.value} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}\n  .err(e) => fail(e.message)\n}",
         ),
     )]);
     h.worker
@@ -4297,7 +4297,7 @@ fn a_plugin_reply_holds_its_value_and_declared_fields() {
     );
 
     let program = scorer_program(
-        "match scorer(\"score it\") {\n  Ok(r) => $ echo #{r.verdict}\n  Err(e) => $ echo #{e.message}\n}",
+        "match scorer(\"score it\") {\n  .ok(r) => $ echo #{r.verdict}\n  .err(e) => $ echo #{e.message}\n}",
     );
     let ends: [(Result<RunOutcome, WorkerError>, &str); 4] = [
         (Ok(RunOutcome::no_reply()), "no reply"),
@@ -4366,7 +4366,7 @@ fn the_std_imports_example_runs() {
 #[test]
 fn fs_read_file_gives_ok_or_err() {
     let h = Harness::new(
-        "text := \"no notes\"\nreason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  Ok(read) => text = read\n  Err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\na: result[str, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  Ok(read) => $ printf %s #{read}\n  Err(y) => $ printf %s #{y.path} #{y.message}\n}",
+        "text := \"no notes\"\nreason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  .ok(read) => text = read\n  .err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\na: result[str, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  .ok(read) => $ printf %s #{read}\n  .err(y) => $ printf %s #{y.path} #{y.message}\n}",
         "",
     );
     h.fs.put("/work/notes ünï.md", "line one\nünï 日本 it's\n");
@@ -4384,12 +4384,12 @@ fn fs_read_file_gives_ok_or_err() {
 
 #[test]
 fn hash_digests_text_and_files_or_hands_back_why() {
-    // A text's digest, a file's by its relative and its absolute path, and an `Err` of a
+    // A text's digest, a file's by its relative and its absolute path, and an `.err` of a
     // `hash.Error` worded as `fs.read_file`'s for a missing file, a directory and a file
     // that cannot be read, whose path is the one the call was given. Neither call is a
     // node of its own.
     let h = Harness::new(
-        "$ echo #{hash.sha256(\"日本 ✓\")}\nrel := hash.sha256_file(\"notes ünï.md\") ?? \"unread\"\nabs := hash.sha256_file(\"/srv/ノート/abc.txt\") ?? \"unread\"\n$ echo #{rel} #{abs}\nfor path in [\"gone ✓.md\", \"web\", \"/srv/ノート/locked.bin\"] {\n  match hash.sha256_file(path) {\n    Ok(digest) => $ echo #{digest}\n    Err(err) => $ echo #{err.message} #{err.path}\n  }\n}\n_ = hash.sha256_file(\"gone ✓.md\")",
+        "$ echo #{hash.sha256(\"日本 ✓\")}\nrel := hash.sha256_file(\"notes ünï.md\") ?? \"unread\"\nabs := hash.sha256_file(\"/srv/ノート/abc.txt\") ?? \"unread\"\n$ echo #{rel} #{abs}\nfor path in [\"gone ✓.md\", \"web\", \"/srv/ノート/locked.bin\"] {\n  match hash.sha256_file(path) {\n    .ok(digest) => $ echo #{digest}\n    .err(err) => $ echo #{err.message} #{err.path}\n  }\n}\n_ = hash.sha256_file(\"gone ✓.md\")",
         "",
     );
     h.fs.put("/work/notes ünï.md", "日本 ✓");
@@ -4663,33 +4663,33 @@ $ printf %s #{again}"##,
 /// What a listing, a glob or a stat reads, each as its own `$ echo` line: the value's items
 /// or fields, then `nil` or the error's `<path> — <message>`.
 const FS_READS: &str = r#"match fs.list_dir("docs") {
-  Ok(names) => {
+  .ok(names) => {
     for name in names {
       $ echo #{name}
     }
   }
-  Err(err) => $ echo #{err.message}
+  .err(err) => $ echo #{err.message}
 }
 for pattern in [ "docs/**/*.md", "*.md", "none/*", "a**", "" ] {
   match fs.glob(pattern) {
-    Ok(paths) => {
+    .ok(paths) => {
       for p in paths {
         $ echo #{p}
       }
     }
-    Err(bad) => $ echo #{bad.path} — #{bad.message}
+    .err(bad) => $ echo #{bad.path} — #{bad.message}
   }
 }
 for path in [ "gone", "top.md", "secret", "odd" ] {
   match fs.list_dir(path) {
-    Ok(names) => $ echo #{len(names)}
-    Err(why) => $ echo #{why.path} — #{why.message}
+    .ok(names) => $ echo #{len(names)}
+    .err(why) => $ echo #{why.path} — #{why.message}
   }
 }
 for path in [ "docs/rapport — 日本.md", "docs", "current", "gone ✓" ] {
   match fs.stat(path) {
-    Ok(stat) => $ echo #{stat.size} #{stat.modified} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
-    Err(serr) => $ echo #{serr.path} — #{serr.message}
+    .ok(stat) => $ echo #{stat.size} #{stat.modified} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
+    .err(serr) => $ echo #{serr.path} — #{serr.message}
   }
 }"#;
 
@@ -4721,7 +4721,7 @@ fn read_tree(h: &Harness) {
     h.fs.set_modified("/work/docs/rapport — 日本.md", 1_760_015_760);
 }
 
-/// `fs.list_dir`, `fs.glob` and `fs.stat` return `Ok` of their value, or `Err` of an `fs.Error`
+/// `fs.list_dir`, `fs.glob` and `fs.stat` return `.ok` of their value, or `.err` of an `fs.Error`
 /// whose `path` is the path as given and whose `message` is the bare reason, and none opens a
 /// node. A listing is every name sorted byte-wise, a hidden one too; a glob
 /// skips hidden names; a stat reads the entry itself, a link not followed, its `modified` a
@@ -5027,7 +5027,7 @@ const NOTES_TEXT: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail
 /// `git.fetch` runs its command line (each argument quoted, bounded at 10m, in the run's
 /// directory) as a `Cmd` node, reads `ok` and `code`, and alone a failure is dropped
 /// (§7.9). Each end of `git.is_merged`'s `merge-base --is-ancestor` is a result, never a
-/// fault: `Ok` of the answer for exit 0 or 1, else `Err` of a `git.Error` naming the exit and
+/// fault: `.ok` of the answer for exit 0 or 1, else `.err` of a `git.Error` naming the exit and
 /// git's stderr, or the end alone when there is no stderr.
 #[test]
 fn git_calls_run_their_command_line_and_read_its_end() {
@@ -5061,7 +5061,7 @@ fn git_calls_run_their_command_line_and_read_its_end() {
     assert_eq!(h.opened()[0].3, line);
 
     let h = Harness::new(
-        "m1 := git.is_merged(\"feat/ünï\", into=\"master\") ?? false\nm2 := git.is_merged(\"abc123\", into=\"master\") ?? true\n$ echo #{m1} #{m2}\nmatch git.is_merged(\"nope\", into=\"master\") {\n  Ok(m3) => $ echo #{m3}\n  Err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", into=\"main\") {\n  Ok(m4) => $ echo #{m4}\n  Err(e4) => $ printf %s #{e4.message}\n}\nm5 := git.is_merged(\"main\", into=\"feat/日本 it's\") ?? false\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
+        "m1 := git.is_merged(\"feat/ünï\", into=\"master\") ?? false\nm2 := git.is_merged(\"abc123\", into=\"master\") ?? true\n$ echo #{m1} #{m2}\nmatch git.is_merged(\"nope\", into=\"master\") {\n  .ok(m3) => $ echo #{m3}\n  .err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", into=\"main\") {\n  .ok(m4) => $ echo #{m4}\n  .err(e4) => $ printf %s #{e4.message}\n}\nm5 := git.is_merged(\"main\", into=\"feat/日本 it's\") ?? false\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());
@@ -5123,36 +5123,36 @@ fn git_said(end: ShellEnd, stdout: &str, stderr: &str) -> ShellOutcome {
 /// `--end-of-options`, bounded at 10m, in the run's directory) as `Cmd` nodes, and read
 /// their answers from git's stdout: the trimmed hash, the branch without `refs/heads/` and
 /// `nil` on a detached head, whether `status --porcelain` listed nothing, and each path,
-/// unquoted where git quoted it. A failure is an `Err` of a `git.Error` of the exit status and
+/// unquoted where git quoted it. A failure is an `.err` of a `git.Error` of the exit status and
 /// git's stderr (§14.5).
 #[test]
 fn git_reads_run_their_command_lines_and_read_their_answers() {
     let h = Harness::new(
         r#"sha := git.rev_parse("--hard") ?? "failed"
 match git.rev_parse("feat/日本 it's") {
-  Ok(other) => $ printf %s #{sha} #{other}
-  Err(e2) => $ printf %s #{sha} #{e2.message}
+  .ok(other) => $ printf %s #{sha} #{other}
+  .err(e2) => $ printf %s #{sha} #{e2.message}
 }
 b1 := git.current_branch() ?? "failed"
 b2 := git.current_branch() ?? "failed"
 b3 := git.current_branch() ?? "failed"
 match git.current_branch() {
-  Ok(b4) => $ printf %s #{b4 ?? "detached"}
-  Err(e4) => $ printf %s #{b1 ?? "none"} #{b2 ?? "none"} #{b3 ?? "detached"} #{e4.message}
+  .ok(b4) => $ printf %s #{b4 ?? "detached"}
+  .err(e4) => $ printf %s #{b1 ?? "none"} #{b2 ?? "none"} #{b3 ?? "detached"} #{e4.message}
 }
 c1 := git.is_clean() ?? false
 c2 := git.is_clean() ?? true
 match git.is_clean() {
-  Ok(c3) => $ printf %s #{c3}
-  Err(e6) => $ printf %s #{c1} #{c2} #{e6.message}
+  .ok(c3) => $ printf %s #{c3}
+  .err(e6) => $ printf %s #{c1} #{c2} #{e6.message}
 }
 f1 := git.changed_files("--hard") ?? [ ]
 for f in f1 {
   $ printf '<%s>' #{f}
 }
 match git.changed_files("main", to="feat/日本 it's") {
-  Ok(f2) => $ printf %s #{len(f2)}
-  Err(e7) => $ printf %s #{len(f1)} #{e7.message}
+  .ok(f2) => $ printf %s #{len(f2)}
+  .err(e7) => $ printf %s #{len(f1)} #{e7.message}
 }"#,
         "",
     );
@@ -6093,7 +6093,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 
 #[test]
 fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
-    const READ: &str = "match afkd.get_capacity(\"heavy\") {\n  Ok(n) => $ echo #{n}\n  Err(err) => $ echo [#{err.service}] #{err.message}\n}";
+    const READ: &str = "match afkd.get_capacity(\"heavy\") {\n  .ok(n) => $ echo #{n}\n  .err(err) => $ echo [#{err.service}] #{err.message}\n}";
     // Assert the call is a read: it opens no node and asks the daemon for nothing.
     #[track_caller]
     fn read_only(h: &Harness) {
@@ -6123,7 +6123,7 @@ fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
     assert_eq!(h.commands.seen(), ["echo '1'", "echo '3'"]);
     read_only(&h);
 
-    // A lane the run was not given is an `Err`, and the run goes on.
+    // A lane the run was not given is an `.err`, and the run goes on.
     let mut h = Harness::new(READ, HEAVY);
     h.queues.clear();
     assert_eq!(h.run_in_daemon(), Signal::Proceed);
@@ -6313,13 +6313,13 @@ $ echo #{d} #{time.to_unix(d)} #{time.format(d, "%F")}"#,
     assert_eq!(kinds, [NodeKind::Cmd; 3], "a time call opens no node");
 }
 
-/// A proc showing what `time.parse` gives: the time its `Ok` holds, or `Err:` and its error's
+/// A proc showing what `time.parse` gives: the time its `.ok` holds, or `Err:` and its error's
 /// `message`.
 const SHOW_PARSE: &str = r##"
 show_parse :: proc(text: str, layout: str) -> str {
   match time.parse(text, layout) {
-    Ok(t) => return "#{t}"
-    Err(err) => return "Err: #{err.message}"
+    .ok(t) => return "#{t}"
+    .err(err) => return "Err: #{err.message}"
   }
 }
 "##;
@@ -6634,27 +6634,27 @@ fn the_spec_example_stops_when_its_time_is_spent() {
     );
 }
 
-/// Procs showing what a parse gives: the number its `Ok` holds, or `Err:` and its error's
+/// Procs showing what a parse gives: the number its `.ok` holds, or `Err:` and its error's
 /// `message`.
 const SHOW_PARSES: &str = r##"
 show_int :: proc(text: str) -> str {
   match strconv.parse_int(text) {
-    Ok(n) => return "#{n}"
-    Err(err) => return "Err: #{err.message}"
+    .ok(n) => return "#{n}"
+    .err(err) => return "Err: #{err.message}"
   }
 }
 
 show_float :: proc(text: str) -> str {
   match strconv.parse_float(text) {
-    Ok(f) => return "#{f}"
-    Err(err) => return "Err: #{err.message}"
+    .ok(f) => return "#{f}"
+    .err(err) => return "Err: #{err.message}"
   }
 }
 "##;
 
 #[test]
 fn strconv_gives_a_result() {
-    // `Ok` of the number, or `Err` of an error whose message is the bare reason (§14.9); a
+    // `.ok` of the number, or `.err` of an error whose message is the bare reason (§14.9); a
     // dropped result, or one read with `??`, lets the run go on. The spellings each parse
     // takes are `stdlib.rs`'s tables; here is how the language reads the result.
     let h = Harness::new(
@@ -6676,38 +6676,38 @@ $ echo #{x}"#,
     );
 }
 
-/// Procs showing what an `re` call gives: the value its `Ok` holds, or `Err:` and its error's
+/// Procs showing what an `re` call gives: the value its `.ok` holds, or `Err:` and its error's
 /// `message`.
 const SHOW_RE: &str = r##"
 show_match :: proc(pattern: str, text: str) -> str {
   match re.match(pattern, text) {
-    Ok(matched) => return "#{matched}"
-    Err(err) => return "Err: #{err.message}"
+    .ok(matched) => return "#{matched}"
+    .err(err) => return "Err: #{err.message}"
   }
 }
 
 show_found :: proc(pattern: str, text: str) -> str {
   match re.find_all(pattern, text) {
-    Ok(found) => {
+    .ok(found) => {
       out := "#{len(found)}:"
       for f in found { out = out + " <" + f + ">" }
       return out
     }
-    Err(err) => return "Err: #{err.message}"
+    .err(err) => return "Err: #{err.message}"
   }
 }
 
 show_replaced :: proc(pattern: str, text: str, with_text: str) -> str {
   match re.replace(pattern, text, with_text) {
-    Ok(replaced) => return replaced
-    Err(err) => return "Err: #{err.message}"
+    .ok(replaced) => return replaced
+    .err(err) => return "Err: #{err.message}"
   }
 }
 "##;
 
 #[test]
 fn re_calls_give_a_result() {
-    // `Ok` of the value, or `Err` of an `re.Error` for a pattern built at run time, which the
+    // `.ok` of the value, or `.err` of an `re.Error` for a pattern built at run time, which the
     // checker cannot see (§14.14); the run goes on past it. Pattern syntax and the matching
     // rules are `re.rs`'s tables; here is how the language reads the result.
     let h = Harness::new(
@@ -6825,35 +6825,35 @@ fn math_faults_fail_the_run() {
     }
 }
 
-/// Procs showing what a csv decoder gives: the rows its `Ok` holds, or its error's `line` and
+/// Procs showing what a csv decoder gives: the rows its `.ok` holds, or its error's `line` and
 /// `column` as one int, and its `message`.
 const SHOW_CSV: &str = r##"
 show_maps :: proc(text: str, sep: str) -> str {
   match csv.decode(text, sep=sep) {
-    Ok(rows) => {
+    .ok(rows) => {
       out := "#{len(rows)}:"
       for row in rows { out = out + " <" + (row["vara"] ?? "?") + "=" + (row["öre"] ?? "?") + ">" }
       return out
     }
-    Err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
+    .err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
   }
 }
 
 show_rows :: proc(text: str, sep: str) -> str {
   match csv.decode_rows(text, sep=sep) {
-    Ok(rows) => {
+    .ok(rows) => {
       out := "#{len(rows)}:"
       for row in rows { out = out + " [" + row[0] + "|" + row[1] + "]" }
       return out
     }
-    Err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
+    .err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
   }
 }
 "##;
 
 #[test]
 fn csv_calls_give_a_result() {
-    // `Ok` of the rows, or `Err` of a `csv.Error` whose `line` and `column` are ints; the run
+    // `.ok` of the rows, or `.err` of a `csv.Error` whose `line` and `column` are ints; the run
     // goes on past it (§14.16). The reader's rules are `csv.rs`'s tables; here is how the
     // language reads the result, over text with a byte order mark and `\r\n` rows that only
     // a process can hand a run.
@@ -6937,7 +6937,7 @@ fn answer(status: u16, body: &str) -> HttpResponse {
 
 #[test]
 fn http_calls_send_their_request_and_give_a_result() {
-    // Each call gives `Ok` of its response, a 4xx as much as a 2xx, or `Err` of an
+    // Each call gives `.ok` of its response, a 4xx as much as a 2xx, or `.err` of an
     // `http.Error` when no answer came; the run goes on past either (§14.17).
     let h = Harness::new(
         r##"api := "https://api.example.com/v1"
@@ -6950,8 +6950,8 @@ _ = http.post(api, "hej — 日本", headers={ "Content-Type": "text/csv" })
 patched := http.request("patch", "#{api}/1", body="[1, 2]") ?? fail("no answer")
 $ echo #{patched.status}
 match http.request("DELETE", "#{api}/1") {
-  Ok(gone) => $ echo #{gone.status}
-  Err(gerr) => $ echo #{gerr.message}
+  .ok(gone) => $ echo #{gone.status}
+  .err(gerr) => $ echo #{gerr.message}
 }"##,
         "",
     )
@@ -7115,8 +7115,8 @@ fn an_http_call_is_sent_with_the_sandboxes_it_runs_in() {
         r#"with sandbox(lab) {
   with sandbox(offline) {
     match http.get("https://api.example.com") {
-      Ok(resp) => $ echo #{resp.status}
-      Err(err) => $ echo #{err.message}
+      .ok(resp) => $ echo #{resp.status}
+      .err(err) => $ echo #{err.message}
     }
   }
 }
@@ -7166,72 +7166,72 @@ fn a_negative_http_timeout_fails_the_run() {
     assert_eq!(h.http.seen()[0].0.timeout, Duration::ZERO);
 }
 
-/// Procs showing what a getter gives: the value its `Ok` holds, `nil`, or its error's `path`
+/// Procs showing what a getter gives: the value its `.ok` holds, `nil`, or its error's `path`
 /// and `message`.
 const SHOW_JSON: &str = r##"
 show_string :: proc(text: str, path: str) -> str {
   match json.string(text, path) {
-    Ok(v) => return v ?? "nil"
-    Err(err) => return "#{err.path} — #{err.message}"
+    .ok(v) => return v ?? "nil"
+    .err(err) => return "#{err.path} — #{err.message}"
   }
 }
 
 show_int :: proc(text: str, path: str) -> str {
   match json.int(text, path) {
-    Ok(v) => {
+    .ok(v) => {
       if v == nil { return "nil" }
       return "#{v}"
     }
-    Err(err) => return "#{err.path} — #{err.message}"
+    .err(err) => return "#{err.path} — #{err.message}"
   }
 }
 
 show_float :: proc(text: str, path: str) -> str {
   match json.float(text, path) {
-    Ok(v) => {
+    .ok(v) => {
       if v == nil { return "nil" }
       return "#{v}"
     }
-    Err(err) => return "#{err.path} — #{err.message}"
+    .err(err) => return "#{err.path} — #{err.message}"
   }
 }
 
 show_bool :: proc(text: str, path: str) -> str {
   match json.bool(text, path) {
-    Ok(v) => {
+    .ok(v) => {
       if v == nil { return "nil" }
       return "#{v}"
     }
-    Err(err) => return "#{err.path} — #{err.message}"
+    .err(err) => return "#{err.path} — #{err.message}"
   }
 }
 
 show_strings :: proc(text: str, path: str) -> str {
   match json.strings(text, path) {
-    Ok(vs) => {
+    .ok(vs) => {
       out := "#{len(vs)}:"
       for v in vs { out = out + " <" + v + ">" }
       return out
     }
-    Err(err) => return "#{err.path} — #{err.message}"
+    .err(err) => return "#{err.path} — #{err.message}"
   }
 }
 
 show_ints :: proc(text: str, path: str) -> str {
   match json.ints(text, path) {
-    Ok(vs) => {
+    .ok(vs) => {
       out := "#{len(vs)}:"
       for v in vs { out = out + " <#{v}>" }
       return out
     }
-    Err(err) => return "#{err.path} — #{err.message}"
+    .err(err) => return "#{err.path} — #{err.message}"
   }
 }
 "##;
 
 #[test]
 fn json_getters_give_a_result() {
-    // `Ok` of the value, `Ok(nil)` where the path reaches nothing, or `Err` of an error whose
+    // `.ok` of the value, `.ok(nil)` where the path reaches nothing, or `.err` of an error whose
     // `path` is the path as given (§14.10), for each getter. Path syntax, invalid JSON and the
     // type names are `json.rs`'s tables; here is how the language reads the result, a nested
     // `[][]` flattened.
@@ -7415,21 +7415,21 @@ Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[int] }
 
 show_rows :: proc(text: str) -> str {
   match json.decode(text, list[Seat_Row]) {
-    Ok(rows) => {
+    .ok(rows) => {
       out := "#{len(rows)}:"
       for row in rows {
         out = out + " [" + row.name + "|#{row.level}|#{row.seats ?? -1}|#{len(row.tags)}]"
       }
       return out
     }
-    Err(err) => return "<#{err.path}> #{err.message}"
+    .err(err) => return "<#{err.path}> #{err.message}"
   }
 }
 "##;
 
 #[test]
 fn json_decode_gives_a_result() {
-    // `Ok` of the value, or `Err` of a `json.Error` whose `path` says where the text falls
+    // `.ok` of the value, or `.err` of a `json.Error` whose `path` says where the text falls
     // short and whose `message` says why; the run goes on past it (§14.10). The walk's rules
     // are `json.rs`'s tables; here is how the language reads the result, over text only a
     // process hands a run.
@@ -7508,8 +7508,8 @@ fn json_encode_writes_text_and_round_trips() {
     let h = Harness::new(
         r#"rows: list[Seat_Row] = [ ]
 match json.decode(sh("cat rows.json").stdout, list[Seat_Row]) {
-  Ok(decoded) => rows = decoded
-  Err(err) => fail(err.message)
+  .ok(decoded) => rows = decoded
+  .err(err) => fail(err.message)
 }
 row := rows[0]
 $ echo #{json.encode(row)}

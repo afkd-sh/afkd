@@ -9,9 +9,9 @@ import "afkd"; import "std:fs"; import "std:path"; import "service:manual"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return Ok(7)
+    return .ok(7)
   }
-  Err("no lane named #{name}")
+  .err("no lane named #{name}")
 }
 
 sign :: proc(n: int) -> str {
@@ -29,8 +29,8 @@ site :: service(manual) {
     $ echo #{sign(-3)}, #{sign(0)}, #{sign(12)}
     for name in [ "ops", "ウェブ" ] {
       lane := match lane_of(name) {
-        Ok(v) => v * 2
-        Err(e) => {
+        .ok(v) => v * 2
+        .err(e) => {
           $ echo skipped: #{e}
           0
         }

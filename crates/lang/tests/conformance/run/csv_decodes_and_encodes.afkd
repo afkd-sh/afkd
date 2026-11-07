@@ -2,7 +2,7 @@
 // spec: 14.16
 // A price list with a byte order mark, `\r\n` rows and a quoted field holding the separator and
 // doubled quotes decodes by its header into maps, and row by row; written back with another
-// separator it decodes to the same rows. A text that is not CSV is an `Err` of an error whose
+// separator it decodes to the same rows. A text that is not CSV is an `.err` of an error whose
 // `line` and `column` are where the fault starts, and the run goes on.
 import "afkd"; import "service:manual"; import "std:csv"; import "std:fs"
 
@@ -25,8 +25,8 @@ prices :: service(manual) {
     back := csv.decode_rows(out) ?? [ ]
     $ echo #{back == rows}
     match csv.decode_rows("id,namn\n1,\"Åsa\n2,Bo\n") {
-      Ok(bad) => $ echo #{len(bad)}
-      Err(berr) => $ echo #{berr.line} #{berr.column} #{berr.message}
+      .ok(bad) => $ echo #{len(bad)}
+      .err(berr) => $ echo #{berr.line} #{berr.column} #{berr.message}
     }
   }
 }

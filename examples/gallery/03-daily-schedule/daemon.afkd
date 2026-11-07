@@ -26,8 +26,8 @@ standup_digest :: service(daily) {
   on_run proc(run: afkd.Run) {
     // A call returns a result; `match` reads it here, so a failed one fails the run.
     match reviewer("Summarize what changed since yesterday and flag anything urgent.") {
-      Ok(_) => { }
-      Err(e) => fail("reviewer: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("reviewer: #{e.message}")
     }
   }
 }

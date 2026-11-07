@@ -7,8 +7,8 @@ import "afkd"; import "service:manual"; import "std:hash"
 fingerprint :: service(manual) {
   on_run proc(run: afkd.Run) {
     match hash.sha256_file("dist/site — 日本.tar") {
-      Ok(digest) => $ echo #{digest}
-      Err(err) => {
+      .ok(digest) => $ echo #{digest}
+      .err(err) => {
         $ echo "#{err.message} — #{err.path} ✓"
         // error-next: hash.Error has no field "code" // hint: its fields are message and path
         $ echo #{err.code}

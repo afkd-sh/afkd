@@ -73,7 +73,7 @@ pub struct Checked {
     /// empty list sums to `0.0` there, not `0`.
     pub(crate) float_sums: HashSet<(FileId, Span)>,
     /// Each `??` whose left side is a `result[T, E]` (§5.4), by file and span: it gives the
-    /// `Ok` value or the right side on `Err`, where any other `??`, a `result[T, E]?`'s
+    /// `.ok` value or the right side on `.err`, where any other `??`, a `result[T, E]?`'s
     /// included, gives the right side on `nil` alone.
     pub(crate) result_fallbacks: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
@@ -2632,11 +2632,6 @@ impl<'a> Checker<'a> {
         let mut joined = Joined::arms();
         for arm in &stmt.arms {
             let pattern = &arm.pattern;
-            let bound = match (&cases, &pattern.kind) {
-                (Cases::Result(value, _), PatternKind::Ok(_)) => (**value).clone(),
-                (Cases::Result(_, error), PatternKind::Err(_)) => (**error).clone(),
-                _ => Type::Unknown,
-            };
             // The type each place of a member pattern binds, in order.
             let mut places = Vec::new();
             if any.is_some() {
@@ -2666,22 +2661,17 @@ impl<'a> Checker<'a> {
                 any = Some(pattern.span);
             }
             sc.frames.push(Vec::new());
-            match &pattern.kind {
-                PatternKind::Ok(Some(name)) | PatternKind::Err(Some(name)) => {
-                    Self::declare(sc, name, bound);
-                }
-                PatternKind::Member {
-                    places: Some(written),
-                    ..
-                } => {
-                    for (i, place) in written.iter().enumerate() {
-                        if let Some(name) = &place.name {
-                            let ty = places.get(i).cloned().unwrap_or(Type::Unknown);
-                            Self::declare(sc, name, ty);
-                        }
+            if let PatternKind::Member {
+                places: Some(written),
+                ..
+            } = &pattern.kind
+            {
+                for (i, place) in written.iter().enumerate() {
+                    if let Some(name) = &place.name {
+                        let ty = places.get(i).cloned().unwrap_or(Type::Unknown);
+                        Self::declare(sc, name, ty);
                     }
                 }
-                _ => {}
             }
             let broken = pattern.kind == PatternKind::Error;
             self.arm_value(sc, &mut joined, &arm.body, want, broken);
@@ -2704,14 +2694,12 @@ impl<'a> Checker<'a> {
         }
         let hint = match missing.as_slice() {
             [case] => {
-                let arm = match (case.as_str(), &cases) {
-                    (parser::OK, _) => "Ok(v)".to_owned(),
-                    (parser::ERR, _) => "Err(e)".to_owned(),
-                    (member, Cases::Enum(e)) => {
-                        let name = member.strip_prefix('.').unwrap_or(member);
-                        self.member_pattern(e, name)
-                    }
-                    (member, _) => member.to_owned(),
+                let member = case.strip_prefix('.').unwrap_or(case);
+                let arm = match (&cases, parser::result_member(member)) {
+                    (Cases::Result(..), Some(true)) => format!("{case}(v)"),
+                    (Cases::Result(..), _) => format!("{case}(e)"),
+                    (Cases::Enum(e), _) => self.member_pattern(e, member),
+                    (Cases::Open, _) => case.clone(),
                 };
                 format!("add an arm for it: {arm} => …, or _ => … for the rest")
             }
@@ -2727,7 +2715,7 @@ impl<'a> Checker<'a> {
         gives
     }
 
-    /// The cases a match on `value`, of type `ty`, takes: a result's `Ok` and `Err`, or an
+    /// The cases a match on `value`, of type `ty`, takes: a result's `.ok` and `.err`, or an
     /// enum's members. Any other type is reported, and its arms are not judged.
     fn match_cases(&mut self, sc: &Scope<'a>, value: &Expr, ty: &Type) -> Cases {
         match ty {
@@ -2758,7 +2746,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The case `pattern` takes of `cases`, the cases of a match on a `ty`, as a message
-    /// names it: `Ok`, `Err` or `.low`. A pattern of another type's cases, or an enum's
+    /// names it: `.ok`, `.err` or `.low`. A pattern of another type's cases, or an enum's
     /// member it lacks, is reported; `_`, and any pattern of a match not judged, takes
     /// none.
     fn pattern_case(
@@ -2768,53 +2756,37 @@ impl<'a> Checker<'a> {
         ty: &Type,
         pattern: &ast::Pattern,
     ) -> Option<String> {
-        let shown = match &pattern.kind {
-            PatternKind::Ok(_) => parser::OK.to_owned(),
-            PatternKind::Err(_) => parser::ERR.to_owned(),
-            PatternKind::Member { name, .. } => format!(".{}", name.name),
-            PatternKind::Any | PatternKind::Error => return None,
+        let PatternKind::Member { name: member, .. } = &pattern.kind else {
+            return None;
         };
-        match (cases, &pattern.kind) {
-            (Cases::Open, _) => None,
-            (Cases::Result(..), PatternKind::Ok(_) | PatternKind::Err(_)) => Some(shown),
-            (Cases::Enum(e), PatternKind::Member { name: member, .. }) => {
+        let shown = format!(".{}", member.name);
+        match cases {
+            Cases::Open => None,
+            // Its places are judged with the types they bind.
+            Cases::Result(..) if parser::result_member(&member.name).is_some() => Some(shown),
+            Cases::Result(..) => {
+                let shown = format!("{shown} is not a pattern of {}", a(ty));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(pattern.span, shown)
+                        .hint("its patterns are .ok(…), .err(…) and _"),
+                );
+                None
+            }
+            Cases::Enum(e) => {
                 if e.has(&member.name) {
                     return Some(shown);
                 }
                 self.push(sc.file, no_member_of(member.span, ty, e, &member.name, "."));
                 None
             }
-            (Cases::Result(..), _) => {
-                let shown = format!("{shown} is not a pattern of {}", a(ty));
-                self.push(
-                    sc.file,
-                    Diagnostic::error(pattern.span, shown)
-                        .hint("its patterns are Ok(…), Err(…) and _"),
-                );
-                None
-            }
-            (Cases::Enum(e), _) => {
-                let members: Vec<String> = e
-                    .members
-                    .iter()
-                    .map(|m| self.member_pattern(e, m))
-                    .collect();
-                let mut patterns: Vec<&str> = members.iter().map(String::as_str).collect();
-                patterns.push("_");
-                self.push(
-                    sc.file,
-                    Diagnostic::error(pattern.span, format!("{shown}(…) is not a pattern of {ty}"))
-                        .hint(format!("its patterns are {}", and_list(&patterns))),
-                );
-                None
-            }
         }
     }
 
-    /// `Ok(value)` or `Err(error)`, `call`, which builds the result type `expected` is
-    /// (§5.4): its argument is checked against that type's `T` or `E`. With no type
-    /// expected it says nothing of its other type, which is reported, with a hint that
-    /// types `local` when a `:=` declares it.
+    /// `.ok(value)` or `.err(error)`, `call`, which builds the result type `expected` is
+    /// (§5.4): its value is checked against that type's `T` or `E`. With no type expected it
+    /// says nothing of its other type, which is reported, with a hint that types `local` when
+    /// a `:=` declares it.
     fn result_call(
         &mut self,
         sc: &mut Scope<'a>,
@@ -2824,20 +2796,17 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         local: Option<&Ident>,
     ) -> Type {
-        let word = if ok { parser::OK } else { parser::ERR };
-        let [Arg {
-            name: None, value, ..
-        }] = args
-        else {
+        let word = if ok {
+            format!(".{}", parser::OK_MEMBER)
+        } else {
+            format!(".{}", parser::ERR_MEMBER)
+        };
+        let what = if ok { "value" } else { "error" };
+        let value = self.result_member_value(sc, call, &word, what, args);
+        let Some(value) = value else {
             for arg in args {
                 self.expr(sc, &arg.value, None, VALUE);
             }
-            let what = if ok { "value" } else { "error" };
-            self.push(
-                sc.file,
-                Diagnostic::error(call.span, format!("{word} takes one value"))
-                    .hint(format!("write {word}({what})")),
-            );
             return Type::Unknown;
         };
         match expected {
@@ -2852,7 +2821,7 @@ impl<'a> Checker<'a> {
                         sc.file,
                         Diagnostic::error(call.span, format!("expected {want}, found {word}(…)"))
                             .hint(
-                                "Ok(…) and Err(…) build a result, which only a result[T, E] \
+                                ".ok(…) and .err(…) build a result, which only a result[T, E] \
                                  place holds",
                             ),
                     );
@@ -2902,6 +2871,42 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
         }
+    }
+
+    /// The one value of `call`, `.ok(…)` or `.err(…)` as `word` writes it, which carries a
+    /// `what`: a value or an error. A name given to it is reported, and the value kept;
+    /// values that are not one are reported, and give none.
+    fn result_member_value(
+        &mut self,
+        sc: &Scope<'a>,
+        call: &Expr,
+        word: &str,
+        what: &str,
+        args: &'a [Arg],
+    ) -> Option<&'a Expr> {
+        if let Some(named) = args.iter().find_map(|arg| arg.name.as_ref()) {
+            let written: Vec<String> = args
+                .iter()
+                .map(|arg| snippet(self.text(sc.file, arg.value.span)))
+                .collect();
+            self.push(
+                sc.file,
+                Diagnostic::error(named.span, parser::NAMELESS_VALUES)
+                    .hint(format!("drop the names: {word}({})", written.join(", "))),
+            );
+        }
+        let [arg] = args else {
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    call.span,
+                    format!("{word} takes 1 value, found {}", args.len()),
+                )
+                .hint(format!("write {word}({what})")),
+            );
+            return None;
+        };
+        Some(&arg.value)
     }
 
     /// Declares local `name` of `ty`.
@@ -3140,7 +3145,7 @@ impl<'a> Checker<'a> {
                     format!("{shown} gives one {result}, not {n} values"),
                 )
                 .hint(format!(
-                    "match it: match {shown} {{ Ok({ok}) => {ok_body}; Err({err}) => {err_body} }}"
+                    "match it: match {shown} {{ .ok({ok}) => {ok_body}; .err({err}) => {err_body} }}"
                 )),
             );
         } else if types != [Type::Unknown] {
@@ -3934,7 +3939,7 @@ impl<'a> Checker<'a> {
 
     /// `.member` (§5.2), of the enum `expected` is. With no enum expected it is
     /// reported, with the enums the file sees that have the member; so is a member that
-    /// carries values, written without them.
+    /// carries values, written without them, a result's `.ok` and `.err` among them.
     fn enum_value(
         &mut self,
         sc: &Scope<'a>,
@@ -3946,6 +3951,15 @@ impl<'a> Checker<'a> {
         match expected {
             // Already reported, or open, or beside a `fail(…)`.
             Some(Type::Unknown | Type::Never) => Type::Unknown,
+            Some(ty @ Type::Result(value, error)) if parser::result_member(name).is_some() => {
+                let carried = if name == parser::OK_MEMBER {
+                    value
+                } else {
+                    error
+                };
+                self.result_member_alone(sc, expr.span, ty, name, carried);
+                ty.clone()
+            }
             Some(ty @ Type::Enum(e)) => {
                 if e.has(name) {
                     self.member_alone(sc, expr.span, ty, e, name, &format!(".{name}"));
@@ -4460,7 +4474,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `left ?? right` (§6.4): the left side is a `T?`, and the right side gives the `T`
-    /// when it is `nil`, or a `result[T, E]`, and the right side gives the `T` on `Err`.
+    /// when it is `nil`, or a `result[T, E]`, and the right side gives the `T` on `.err`.
     /// The result is a `T`, or a `T?` when the right side is one too, so `a ?? b ?? c`
     /// chains.
     fn coalesce(
@@ -4473,7 +4487,7 @@ impl<'a> Checker<'a> {
     ) -> Type {
         let l = self.expr(sc, lhs, None, VALUE);
         let base = match l {
-            // A result gives its `Ok` value, or the right side on `Err` (§5.4). The IR
+            // A result gives its `.ok` value, or the right side on `.err` (§5.4). The IR
             // builder, having no types, is told so by the span; a `result[T, E]?` is a `T?`.
             Type::Result(value, _) => {
                 self.result_fallbacks.insert((sc.file, expr.span));
@@ -4742,7 +4756,7 @@ impl<'a> Checker<'a> {
         field: &Ident,
     ) {
         let hint = if let Type::Error(_) = ty {
-            // An `E` is the failure itself: an `Err`'s, or one checked not nil.
+            // An `E` is the failure itself: an `.err`'s, or one checked not nil.
             let x = snippet(self.text(sc.file, base_span));
             format!("it is the error itself: read {x}.message")
         } else {
@@ -4772,7 +4786,7 @@ impl<'a> Checker<'a> {
     /// an agent call spent is read off the agent (§9.3).
     fn result_field(&mut self, sc: &Scope<'a>, base_span: Span, ty: &Type, field: &Ident) {
         let r = snippet(self.text(sc.file, base_span));
-        let arms = format!("match {r} {{ Ok(v) => …; Err(e) => … }}");
+        let arms = format!("match {r} {{ .ok(v) => …; .err(e) => … }}");
         let agent_call = matches!(
             ty,
             Type::Result(_, error) if matches!(
@@ -7883,7 +7897,7 @@ fn unused_hint(ty: &Type, form: &str) -> String {
             "…"
         };
         format!(
-            "match it, as in match {form} {{ Ok(v) => …; Err(e) => {on_err} }}, or drop it with _ = {form}"
+            "match it, as in match {form} {{ .ok(v) => …; .err(e) => {on_err} }}, or drop it with _ = {form}"
         )
     } else if *ty == Type::ProcessResult {
         format!(
@@ -7898,22 +7912,22 @@ fn unused_hint(ty: &Type, form: &str) -> String {
     }
 }
 
-/// What `Ok(…)` or `Err(…)`, `call`, builds (§5.4): `true` for `Ok`, and its arguments.
-/// Both words are reserved, so the bare names can only be the prelude's.
+/// What `.ok(…)` or `.err(…)`, `call`, builds (§5.4): `true` for `ok`, and its arguments.
+/// No enum's `ok` or `err` member carries values, so a build of one with values can only be
+/// a result's.
 pub(crate) fn built_result(call: &Expr) -> Option<(bool, &[Arg])> {
     let ExprKind::Call { callee, args } = &call.kind else {
         return None;
     };
     match &callee.kind {
-        ExprKind::Name(name) if name == parser::OK => Some((true, args)),
-        ExprKind::Name(name) if name == parser::ERR => Some((false, args)),
+        ExprKind::EnumValue(member) => parser::result_member(&member.name).map(|ok| (ok, &**args)),
         _ => None,
     }
 }
 
 /// The cases a `match` takes (§7.12).
 enum Cases {
-    /// A `result[T, E]`'s `Ok`, holding a `T`, and `Err`, holding an `E`.
+    /// A `result[T, E]`'s `.ok`, holding a `T`, and `.err`, holding an `E`.
     Result(Box<Type>, Box<Type>),
     /// An enum's members.
     Enum(Arc<EnumType>),
@@ -7923,10 +7937,12 @@ enum Cases {
 }
 
 impl Cases {
-    /// Every case, as a match's message names it: `Ok`, `Err`, `.low`.
+    /// Every case, as a match's message names it: `.ok`, `.err`, `.low`.
     fn all(&self) -> Vec<String> {
         match self {
-            Self::Result(..) => vec![parser::OK.to_owned(), parser::ERR.to_owned()],
+            Self::Result(..) => [parser::OK_MEMBER, parser::ERR_MEMBER]
+                .map(|member| format!(".{member}"))
+                .into(),
             Self::Enum(e) => e.members.iter().map(|m| format!(".{m}")).collect(),
             Self::Open => Vec::new(),
         }

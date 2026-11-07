@@ -17,14 +17,14 @@ catalog :: service(manual) {
     if page.error != nil { fail("catalog: #{page.error.message}") }
     rows: list[Row] = [ ]
     match json.decode(page.stdout, list[Row]) {
-      Ok(decoded) => rows = decoded
-      Err(err) => fail("catalog: #{err.path}: #{err.message}")
+      .ok(decoded) => rows = decoded
+      .err(err) => fail("catalog: #{err.path}: #{err.message}")
     }
     for row in rows {
       if row.level == .high {
         match researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
-          Ok(_) => { }
-          Err(e) => fail("researcher: #{e.message}")
+          .ok(_) => { }
+          .err(e) => fail("researcher: #{e.message}")
         }
       }
     }

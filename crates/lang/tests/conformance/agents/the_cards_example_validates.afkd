@@ -33,7 +33,7 @@ develop :: service(kanban) {
 
 review :: proc(chat: claude.Session) {
   match chat("list the risks in what you just wrote") {
-    Ok(_) => { }
-    Err(e) => fail(e.message)
+    .ok(_) => { }
+    .err(e) => fail(e.message)
   }
 }

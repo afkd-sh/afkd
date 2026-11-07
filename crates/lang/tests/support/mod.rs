@@ -455,8 +455,6 @@ fn dump_match(stmt: &MatchStmt, depth: usize, out: &mut String) {
 fn pattern(pattern: &Pattern) -> String {
     let bound = |name: &Option<Ident>| name.as_ref().map_or("_", |n| n.name.as_str()).to_owned();
     match &pattern.kind {
-        PatternKind::Ok(name) => format!("Ok({})", bound(name)),
-        PatternKind::Err(name) => format!("Err({})", bound(name)),
         PatternKind::Member { name, places: None } => format!(".{}", name.name),
         PatternKind::Member {
             name,

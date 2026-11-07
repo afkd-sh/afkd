@@ -535,8 +535,8 @@ stopwatch :: service(manual) {{
     stamp := {ns}.format(then, "%y%m%d_%H%M — 日本 ✓")
     read := {ns}.parse(stamp, "%y%m%d_%H%M — 日本 ✓")
     match read {{
-      Ok(t) => $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}}"
-      Err(err) => $ echo "#{{why(err)}}"
+      .ok(t) => $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}}"
+      .err(err) => $ echo "#{{why(err)}}"
     }}
   }}
 }}
@@ -812,8 +812,8 @@ fingerprint :: service(manual) {{
     key := {ns}.sha256(diff.stdout)
     archive := {ns}.sha256_file("dist/site — 日本.tar")
     match archive {{
-      Ok(digest) => $ echo #{{key}} #{{digest}}
-      Err(err) => fail("cannot hash #{{err.path}}: #{{err.message}}")
+      .ok(digest) => $ echo #{{key}} #{{digest}}
+      .err(err) => fail("cannot hash #{{err.path}}: #{{err.message}}")
     }}
   }}
 }}
@@ -1001,11 +1001,11 @@ pinger :: service(manual) {{
     sent := {ns}.post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
     gone := {ns}.request("delete", "https://api.example.com/v1/1", body="")
     match resp {{
-      Ok(got) => {{
+      .ok(got) => {{
         t: {ns}.Response = got
         $ echo #{{t.status}}
       }}
-      Err(err) => {{
+      .err(err) => {{
         e: {ns}.Error = err
         $ echo #{{e.message}}
       }}

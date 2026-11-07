@@ -29,9 +29,8 @@ use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::Type;
 
-/// The prelude words (§14.1): its functions, then `Ok` and `Err`, which build a result
-/// (§5.4).
-pub(crate) const PRELUDE: [&str; 18] = [
+/// The prelude words (§14.1), its functions.
+pub(crate) const PRELUDE: [&str; 16] = [
     "sh",
     "sandbox",
     "queue",
@@ -48,8 +47,6 @@ pub(crate) const PRELUDE: [&str; 18] = [
     "int",
     "float",
     "fail",
-    "Ok",
-    "Err",
 ];
 
 /// The boolean literals, which a did-you-mean for an unknown name offers (§2.6).
@@ -57,7 +54,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 38] = [
+const RESERVED: [&str; 36] = [
     "package",
     "import",
     "proc",
@@ -94,8 +91,6 @@ const RESERVED: [&str; 38] = [
     "int",
     "float",
     "fail",
-    "Ok",
-    "Err",
 ];
 
 /// Whether a bare word in a type position names a primitive type (§5.1).

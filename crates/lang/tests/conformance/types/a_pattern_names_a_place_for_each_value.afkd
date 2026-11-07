@@ -34,7 +34,7 @@ route :: proc(b: Build) {
     _ => $ echo rest
   }
   match b {
-    Ok(v) => $ echo #{v} // error: Ok(…) is not a pattern of Build // hint: its patterns are .queued, .running(_), .failed(_, _) and _
+    .ok(v) => $ echo #{v} // error: Build has no member "ok" // hint: its members are .queued, .running and .failed
     _ => $ echo rest
   }
 }

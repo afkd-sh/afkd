@@ -24,6 +24,7 @@ use crate::consts::{self, apply_binary, apply_unary, Entries, OpFault, ProcRef, 
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
+use crate::parser::{self, result_member};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     flatten, identity, member_key, slot_identity, Declared, LocalDef, Resolved, Target,
@@ -1457,8 +1458,18 @@ impl<'a> Builder<'a> {
     fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm, tail: Tail) -> MatchArm {
         let bound = |name: &Option<ast::Ident>| name.as_ref().map(|name| name.name.clone());
         let pattern = match &arm.pattern.kind {
-            ast::PatternKind::Ok(name) => Pattern::Ok(bound(name)),
-            ast::PatternKind::Err(name) => Pattern::Err(bound(name)),
+            // No enum's `ok` or `err` member carries values, so places make it a result's.
+            ast::PatternKind::Member {
+                name,
+                places: Some(places),
+            } if result_member(&name.name).is_some() => {
+                let bind = places.first().and_then(|place| bound(&place.name));
+                if name.name == parser::OK_MEMBER {
+                    Pattern::Ok(bind)
+                } else {
+                    Pattern::Err(bind)
+                }
+            }
             ast::PatternKind::Member { name, places } => Pattern::Member {
                 name: name.name.clone(),
                 binds: places

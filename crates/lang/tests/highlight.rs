@@ -418,15 +418,15 @@ fn re_is_a_namespace_only_before_a_dot() {
 fn match_is_a_keyword_only_where_a_statement_starts() {
     // `match` before the value it matches starts a statement; before a string, `:=` or
     // after a dot it is a name, as fswatch's setting, a local and `re.match` are.
-    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      Ok(lane) => $ echo #{lane}\n      Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return Err(name)\n}\n";
+    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      .ok(lane) => $ echo #{lane}\n      .err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return .err(name)\n}\n";
     assert_eq!(role_of(src, "match", 0), Role::Plain);
     assert_eq!(role_of(src, "match", 1), Role::Structure);
     assert_eq!(role_of(src, "=>", 0), Role::Structure);
-    assert_eq!(role_of(src, "Ok", 0), Role::Identity);
-    assert_eq!(role_of(src, "Err", 0), Role::Identity);
+    assert_eq!(role_of(src, "ok", 0), Role::Literal);
+    assert_eq!(role_of(src, "err", 0), Role::Literal);
     assert_eq!(role_of(src, "match", 2), Role::Plain);
     assert_eq!(role_of(src, "result", 0), Role::Identity);
-    assert_eq!(role_of(src, "Err", 1), Role::Identity);
+    assert_eq!(role_of(src, "err", 1), Role::Literal);
     assert_tiles(src);
     let local = "go :: proc() {\n  match := 1\n  result := match\n}\n";
     assert_eq!(role_of(local, "match", 0), Role::Plain);

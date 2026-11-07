@@ -9,12 +9,12 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     page := sh("printf '%s\\n' '{\"items\":[{\"id\":\"6ac7…\",\"key\":\"KIA|Ceed — 日本 ✓\",\"seats\":5},{\"id\":\"b2\",\"key\":null,\"seats\":7}],\"total\":690,\"ratio\":0.25,\"open\":true,\"a.b\":\"dotted\"}'")
     match json.strings(page.stdout, "items[].id") {
-      Ok(ids) => {
+      .ok(ids) => {
         for id in ids {
           $ echo #{id}
         }
       }
-      Err(err) => fail(err.message)
+      .err(err) => fail(err.message)
     }
     seats := json.ints(page.stdout, "items[].seats") ?? [ ]
     for n in seats {
@@ -30,12 +30,12 @@ site :: service(manual) {
     open := json.bool(page.stdout, "open") ?? nil
     $ echo #{total ?? 0} #{ratio ?? 0.0} #{open ?? false}
     match json.string(page.stdout, "items[0].seats") {
-      Ok(seat) => $ echo #{seat ?? "?"}
-      Err(bad) => $ echo #{bad.path} #{bad.message}
+      .ok(seat) => $ echo #{seat ?? "?"}
+      .err(bad) => $ echo #{bad.path} #{bad.message}
     }
     match json.strings(page.stdout, "items[].key") {
-      Ok(found) => $ echo #{len(found)}
-      Err(nulls) => $ echo #{nulls.message}
+      .ok(found) => $ echo #{len(found)}
+      .err(nulls) => $ echo #{nulls.message}
     }
   }
 }

@@ -41,6 +41,10 @@
 //! One retired mark is gated apart: no `.afkd` file writes the send arrow `<-`, which an
 //! agent's call replaced (§3.7), in its code, strings or comments, but for the lines of
 //! the one case that pins the arrow's error ([`ARROW_CASE`]).
+//!
+//! So are the retired result words: no manual page and no `.afkd` file writes `Ok(` or
+//! `Err(`, which a result's members `.ok(…)` and `.err(…)` replaced (§5.4), but for the
+//! lines of the one case that pins their errors ([`RESULT_WORD_CASE`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -132,6 +136,15 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
 /// expects that error.
 const ARROW_CASE: &str =
     "crates/lang/tests/conformance/agents/an_agent_is_not_sent_to_with_an_arrow.afkd";
+
+/// The retired result words, each matched case and all where a word starts: a result is
+/// built and matched with its members, `.ok(…)` and `.err(…)` (§5.4).
+const RESULT_WORDS: &[&str] = &["Ok(", "Err("];
+
+/// The one `.afkd` file that writes a [`RESULT_WORDS`] word: the case that pins their errors.
+/// In it a line may write one only where its marker expects that word's error.
+const RESULT_WORD_CASE: &str =
+    "crates/lang/tests/conformance/types/ok_and_err_are_dot_ok_and_dot_err_now.afkd";
 
 /// The kind of text a tracked file holds, for the files the gate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -811,6 +824,156 @@ fn an_arrow_is_found_in_code_and_comments_and_allowed_only_where_the_case_expect
     );
     // The same lines in any other file are found, markers and all.
     assert_eq!(arrows("x/y.afkd", case).0.len(), 5);
+}
+
+/// The [`RESULT_WORDS`] `line` writes, each once, in their order.
+fn result_words(line: &str) -> Vec<&'static str> {
+    RESULT_WORDS
+        .iter()
+        .filter(|word| {
+            line.match_indices(**word)
+                .any(|(at, _)| starts_word(line, at))
+        })
+        .copied()
+        .collect()
+}
+
+/// The lines of the file at `path`, a manual page or an `.afkd` file as `surface` says, that
+/// write a retired result word, as `(line, text)`, and how many of [`RESULT_WORD_CASE`]'s
+/// lines write them where their markers expect it. A page is read as [`page_lines`] reads it;
+/// an `.afkd` file whole, its comments and strings included.
+fn result_word_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, String)>, usize) {
+    let lines = match surface {
+        Surface::Page => page_lines(path, text),
+        Surface::Afkd | Surface::Rust => text
+            .lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.to_owned()))
+            .collect(),
+    };
+    let (mut found, mut pinned) = (Vec::new(), 0);
+    for (number, line) in lines {
+        // The case's marker quotes the error, so only the code before it is read there.
+        let (code, marker) = match line.find("// error") {
+            Some(at) if path == RESULT_WORD_CASE => line.split_at(at),
+            _ => (line.as_str(), ""),
+        };
+        let words = result_words(code);
+        if words.is_empty() {
+            continue;
+        }
+        let expected = words.iter().all(|word| {
+            let word = word.trim_end_matches('(');
+            marker.contains(&format!("error: {word} is .{} now", word.to_lowercase()))
+        });
+        if path == RESULT_WORD_CASE && expected {
+            pinned += 1;
+        } else {
+            found.push((number, line.clone()));
+        }
+    }
+    (found, pinned)
+}
+
+#[test]
+fn no_manual_page_or_afkd_file_writes_ok_or_err() {
+    let root = Path::new(REPO_ROOT);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run `git ls-files` in {}: {e}", root.display()));
+    assert!(
+        output.status.success(),
+        "`git ls-files` failed in {}",
+        root.display()
+    );
+    let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
+    let (mut pages, mut configs, mut pinned, mut found) = (Vec::new(), 0, None, Vec::new());
+    for path in listing.split('\0').filter(|p| !p.is_empty()) {
+        let surface = match surface(path) {
+            Some(surface @ (Surface::Page | Surface::Afkd)) => surface,
+            Some(Surface::Rust) | None => continue,
+        };
+        let text = match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        match surface {
+            Surface::Page => pages.push(path),
+            Surface::Afkd | Surface::Rust => configs += 1,
+        }
+        let (lines, words) = result_word_lines(path, surface, &text);
+        if path == RESULT_WORD_CASE {
+            pinned = Some(words);
+        }
+        found.extend(
+            lines
+                .into_iter()
+                .map(|(line, text)| format!("{path}:{line}: {text}")),
+        );
+    }
+    for page in PAGES {
+        assert!(
+            pages.contains(page),
+            "{page} was not read — is it still tracked?"
+        );
+    }
+    assert!(
+        configs > 1000,
+        "only {configs} .afkd files read — the walk is not reaching the tree"
+    );
+    // Two returns, three typed locals and five arms.
+    assert!(
+        pinned.is_some_and(|n| n >= 10),
+        "{RESULT_WORD_CASE} was not read with its ten marked lines: {pinned:?}"
+    );
+    assert!(
+        found.is_empty(),
+        "a result is built and matched with its members, .ok(…) and .err(…), not Ok and Err \
+         (§5.4):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn ok_and_err_are_found_whole_before_a_paren() {
+    for hit in ["return Ok(3)", "f(Err(e))", "x := Ok(1)", "  Err(_) => { }"] {
+        assert!(!result_words(hit).is_empty(), "{hit:?} is not found");
+    }
+    for miss in [
+        ".ok(3)",
+        "isOk(3)",
+        "MyErr(e)",
+        "`Ok` and `Err`",
+        "Ok alone",
+        "ok(3)",
+    ] {
+        assert!(result_words(miss).is_empty(), "{miss:?} is found");
+    }
+    let page = "# Results\n\nBuild one with `Ok(3)`.\n\n```afkd\nr := .err(\"x\")\n```\n";
+    assert_eq!(
+        result_word_lines("docs/concepts.md", Surface::Page, page).0,
+        [(3, "Build one with `Ok(3)`.".to_owned())]
+    );
+    let case = "// `Ok` and `Err` before a `(` are retired.\n\
+                a: result[int, str] = Ok(3) // error: Ok is .ok now // hint: write .ok(3)\n\
+                b: result[int, str] = Err(1) // error: Ok is .ok now\n\
+                c := Ok(2)\n";
+    let (found, pinned) = result_word_lines(RESULT_WORD_CASE, Surface::Afkd, case);
+    assert_eq!(pinned, 1);
+    assert_eq!(
+        found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+        [3, 4]
+    );
+    // The same lines in any other file are found, markers and all.
+    assert_eq!(
+        result_word_lines("x/y.afkd", Surface::Afkd, case).0.len(),
+        3
+    );
 }
 
 #[test]

@@ -20,7 +20,7 @@ go :: proc(b: Build, hook: Hook, step: Step, other: Other, counts: map[int]) {
   if hook == .none { // error: Hook values cannot be compared // hint: match them and compare what the arms read
     $ echo none
   }
-  if step != Step.ran(Ok(1)) { // error: Step values cannot be compared // hint: match them and compare what the arms read
+  if step != Step.ran(.ok(1)) { // error: Step values cannot be compared // hint: match them and compare what the arms read
     $ echo ran
   }
   if b == other { // error: cannot compare Build with Other // hint: compare values of one type

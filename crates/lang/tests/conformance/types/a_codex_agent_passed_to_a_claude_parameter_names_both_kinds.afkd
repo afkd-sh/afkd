@@ -6,8 +6,8 @@ coder :: claude.agent(model="opus", effort=.high)
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
   match a(task) {
-    Ok(_) => true
-    Err(_) => false
+    .ok(_) => true
+    .err(_) => false
   }
 }
 

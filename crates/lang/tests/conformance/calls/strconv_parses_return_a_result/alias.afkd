@@ -4,8 +4,8 @@ first :: proc(lines: list[str]) -> (int, conv.Error?) {
   last: conv.Error? = nil
   for line in lines {
     match conv.parse_int(line) {
-      Ok(n) => return n, nil
-      Err(err) => last = err
+      .ok(n) => return n, nil
+      .err(err) => last = err
     }
   }
   return 0, last

@@ -730,8 +730,6 @@ impl<'s> Printer<'s> {
     /// `pattern => statement`.
     fn arm(&mut self, arm: &MatchArm) -> Doc {
         let pattern = match &arm.pattern.kind {
-            PatternKind::Ok(bound) => Doc::text(format!("Ok({})", bound_name(bound.as_ref()))),
-            PatternKind::Err(bound) => Doc::text(format!("Err({})", bound_name(bound.as_ref()))),
             PatternKind::Member { name, places: None } => Doc::text(format!(".{}", name.name)),
             PatternKind::Member {
                 name,

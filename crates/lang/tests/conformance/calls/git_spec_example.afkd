@@ -7,8 +7,8 @@ import "std:io"
 main :: proc(args: list[str]) {
   on := ""
   match git.current_branch() {
-    Ok(branch) => on = branch ?? fail("HEAD is detached: check out a branch first")
-    Err(err) => fail(err.message)
+    .ok(branch) => on = branch ?? fail("HEAD is detached: check out a branch first")
+    .err(err) => fail(err.message)
   }
   stopped := git.rebase("origin/main")
   if stopped != nil {

@@ -16,15 +16,15 @@ catalog :: service(manual) {
     page := sh("curl -fsS -H 'Authorization: Bearer #{KEY}' '#{BASE}?missing=true&limit=50'")
     if page.error != nil { fail("catalog: #{page.error.message}") }
     match json.strings(page.stdout, "items[].id") {
-      Ok(ids) => {
+      .ok(ids) => {
         for id in ids {
           match researcher("Fill catalog row #{id}.") {
-            Ok(_) => { }
-            Err(e) => fail("researcher: #{e.message}")
+            .ok(_) => { }
+            .err(e) => fail("researcher: #{e.message}")
           }
         }
       }
-      Err(err) => fail("catalog: #{err.message}")
+      .err(err) => fail("catalog: #{err.message}")
     }
   }
 }

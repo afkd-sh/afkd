@@ -13,12 +13,12 @@ docs :: service(fswatch) {
   on_run proc(run: afkd.Run, changes: list[str]) {
     level := Level.low
     match re.match("^ドキュメント", changes[0]) {
-      Ok(found) => {
+      .ok(found) => {
         if found {
           level = .high
         }
       }
-      Err(err) => fail(err.message)
+      .err(err) => fail(err.message)
     }
     match level {
       .low => $ echo calm

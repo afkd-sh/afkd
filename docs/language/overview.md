@@ -83,11 +83,11 @@ nightly :: service(daily) {
     r := sh("cargo test", timeout=30m)
     if r.error != nil {
       match fixer("Fix the tests:\n#{r.stderr}") {
-        Ok(_) => {
+        .ok(_) => {
           $ git commit -am "fix tests"
           $ git push
         }
-        Err(e) => fail(e.message)
+        .err(e) => fail(e.message)
       }
     }
   }
@@ -226,12 +226,12 @@ coder :: claude.agent(timeout=1h)
 develop :: service(manual) {
   on_run proc(run: afkd.Run) {
     match coder(TASK) {
-      Ok(_) => { }
-      Err(e) => fail("coder: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("coder: #{e.message}")
     }
     match coder(REVIEW) {
-      Ok(_) => { }
-      Err(e) => fail("coder: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("coder: #{e.message}")
     }
   }
 }
@@ -659,23 +659,23 @@ What the runtime itself hands you has a type in `import "afkd"`, a webhook's req
 | `afkd.Sandbox` | none | a sandbox's name |
 | `afkd.Queue` | none | a queue's name |
 
-What a call returns is a type of its own: `sh` returns an `afkd.Process_Result`, a call that can fail and gives a value returns a `result[T, E]`, `Ok` of the value or `Err` of its package's error, and every other call that can fail returns its package's error, `nil` when it worked:
+What a call returns is a type of its own: `sh` returns an `afkd.Process_Result`, a call that can fail and gives a value returns a `result[T, E]`, `.ok` of the value or `.err` of its package's error, and every other call that can fail returns its package's error, `nil` when it worked:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `afkd.Process_Result` | `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, a `$` command used as a value |
-| `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.symlink`, and the `Err` of `fs.read_file`, `fs.list_dir`, `fs.glob` and `fs.stat` |
+| `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.symlink`, and the `.err` of `fs.read_file`, `fs.list_dir`, `fs.glob` and `fs.stat` |
 | `afkd.Daemon_Error?` | `message`, `service` | every `afkd` call to the daemon |
-| `git.Error?` | `message` | the `Err` of `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files`, and what the `git` writes return |
-| `time.Error?` | `message` | `time.parse`'s `Err` |
-| `strconv.Error?` | `message` | `strconv.parse_int`'s and `strconv.parse_float`'s `Err` |
-| `json.Error?` | `message`, `path` | the `Err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
-| `hash.Error?` | `message`, `path` | `hash.sha256_file`'s `Err` |
-| `re.Error?` | `message` | the `Err` of `re.match`, `re.find_all` and `re.replace` |
-| `csv.Error?` | `message`, `line`, `column` | the `Err` of `csv.decode` and `csv.decode_rows` |
-| `http.Error?` | `message` | the `Err` of `http.get`, `http.post` and `http.request` |
+| `git.Error?` | `message` | the `.err` of `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files`, and what the `git` writes return |
+| `time.Error?` | `message` | `time.parse`'s `.err` |
+| `strconv.Error?` | `message` | `strconv.parse_int`'s and `strconv.parse_float`'s `.err` |
+| `json.Error?` | `message`, `path` | the `.err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
+| `hash.Error?` | `message`, `path` | `hash.sha256_file`'s `.err` |
+| `re.Error?` | `message` | the `.err` of `re.match`, `re.find_all` and `re.replace` |
+| `csv.Error?` | `message`, `line`, `column` | the `.err` of `csv.decode` and `csv.decode_rows` |
+| `http.Error?` | `message` | the `.err` of `http.get`, `http.post` and `http.request` |
 | `afkd.Process_Error?` | `message`, `code` | an `afkd.Process_Result`'s `error` |
-| `claude.Error`, `codex.Error` | `message` | the `Err` of a call to an agent of that kind |
+| `claude.Error`, `codex.Error` | `message` | the `.err` of a call to an agent of that kind |
 | `afkd.Error?` | `message` | an `afkd.Outcome`'s `error` |
 | `kanban.Error?` | `message` | every action of a plugin, here `kanban`'s |
 
@@ -848,7 +848,7 @@ Full rules: [`return`](../lang-v2.md#76-return).
 
 ### `match`
 
-`match` runs the one arm whose pattern takes its value: an enum's member, or a result's `Ok` or `Err` ([results](#results)). A member that carries values names a place for each, `.failed(why, _)`, binding what it carries; `_` binds nothing. Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does. A `match` is also a value, the value of the arm that runs, as in `owner` below: every arm gives one type, and an arm that returns or fails fits beside any.
+`match` runs the one arm whose pattern takes its value: an enum's member, or a result's `.ok` or `.err` ([results](#results)). A member that carries values names a place for each, `.failed(why, _)`, binding what it carries; `_` binds nothing. Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does. A `match` is also a value, the value of the arm that runs, as in `owner` below: every arm gives one type, and an arm that returns or fails fits beside any.
 
 ```afkd
 import "afkd"
@@ -1010,7 +1010,7 @@ Full rules: [`??`](../lang-v2.md#64-), [nil](../lang-v2.md#57-nil).
 
 ### Results
 
-A proc whose work can fail returns a `result[T, E]`: `Ok(value)` when it worked and `Err(error)` when it did not, where `E` is any type, a `str` here. The caller reads it with `match`, one arm for each case, or with `??`, which gives the `Ok` value or a fallback. A result has no fields and never compares, so those two are how it is read.
+A proc whose work can fail returns a `result[T, E]`: `.ok(value)` when it worked and `.err(error)` when it did not, where `E` is any type, a `str` here. The caller reads it with `match`, one arm for each case, or with `??`, which gives the `.ok` value or a fallback. A result has no fields and never compares, so those two are how it is read.
 
 ```afkd
 import "afkd"
@@ -1021,16 +1021,16 @@ PORTS :: { blog: 8789, shop: 8790 }
 port_of :: proc(site: str) -> result[int, str] {
   port := PORTS[site] ?? 0
   if port == 0 {
-    return Err("no port for #{site}")
+    return .err("no port for #{site}")
   }
-  Ok(port)
+  .ok(port)
 }
 
 serve :: service(manual) {
   on_run proc(run: afkd.Run) {
     match port_of("blog") {
-      Ok(port) => $ ./serve --port #{port}
-      Err(e) => fail(e)
+      .ok(port) => $ ./serve --port #{port}
+      .err(e) => fail(e)
     }
     fallback := port_of("ドキュメント") ?? 9100
     $ echo docs on #{fallback}
@@ -1132,7 +1132,7 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a process result, a `result[T, E]` or an error: `sh` and `git.fetch` return a process result; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, the `strconv` parses, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions their error, `nil` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a process result's `.error` is not `nil` and its `.message` says why, a `result[T, E]` is an `Err`, read with `match` or given a fallback with `??`, and an error is not `nil`. To stop the run on one, check it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a process result, a `result[T, E]` or an error: `sh` and `git.fetch` return a process result; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, the `strconv` parses, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions their error, `nil` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a process result's `.error` is not `nil` and its `.message` says why, a `result[T, E]` is an `.err`, read with `match` or given a fallback with `??`, and an error is not `nil`. To stop the run on one, check it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
 A call whose value is never used, standing alone as a statement, is a load warning whose hint writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
@@ -1184,7 +1184,7 @@ Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results an
 
 ### Reading a file
 
-`fs.read_file` returns a result: `Ok` of the file's text, or `Err` of why it could not be read, a reason such as `no such file`. A missing file never fails the run by itself: `match` the result to run one arm or the other, as below, or give a fallback with `??`, as in `fs.read_file(NOTES) ?? ""`, which is the text or an empty one.
+`fs.read_file` returns a result: `.ok` of the file's text, or `.err` of why it could not be read, a reason such as `no such file`. A missing file never fails the run by itself: `match` the result to run one arm or the other, as below, or give a fallback with `??`, as in `fs.read_file(NOTES) ?? ""`, which is the text or an empty one.
 
 ```afkd
 import "afkd"
@@ -1196,13 +1196,13 @@ NOTES :: "/srv/app/RELEASE_NOTES.md"
 publish :: service(manual) {
   on_run proc(run: afkd.Run) {
     match fs.read_file(NOTES) {
-      Ok(notes) => {
+      .ok(notes) => {
         if len(notes) == 0 {
           fail("#{NOTES} is empty")
         }
         $ ./release --notes #{notes}
       }
-      Err(_) => $ ./release
+      .err(_) => $ ./release
     }
   }
 }
@@ -1355,12 +1355,12 @@ develop :: service(manual) {
 
   on_run proc(run: afkd.Run) {
     match builder("Implement the task in TODO.md and run the tests.") {
-      Ok(_) => { }
-      Err(e) => fail("builder: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("builder: #{e.message}")
     }
     match reviewer("Review the last commit and list anything unsafe.") {
-      Ok(_) => { }
-      Err(e) => fail("reviewer: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("reviewer: #{e.message}")
     }
   }
 }
@@ -1382,7 +1382,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 ### Calling an agent
 
-`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `Err`, so read it with `match coder(prompt) { Ok(said) => …; Err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
+`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `.err`, so read it with `match coder(prompt) { .ok(said) => …; .err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
 
 ```afkd
 import "afkd"
@@ -1409,17 +1409,17 @@ develop :: service(manual) {
       Keep the subject under 72 characters.
       `
     ) {
-      Ok(_) => { }
-      Err(e) => fail("coder: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("coder: #{e.message}")
     }
     review := ""
     match fs.read_file("#{PROMPTS}/review.md") {
-      Ok(text) => review = text
-      Err(err) => fail("cannot read #{err.path}: #{err.message}")
+      .ok(text) => review = text
+      .err(err) => fail("cannot read #{err.path}: #{err.message}")
     }
     match coder(review) {
-      Ok(_) => { }
-      Err(e) => fail("coder: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("coder: #{e.message}")
     }
   }
 }
@@ -1429,7 +1429,7 @@ Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 
 ### Results and spend
 
-A call's `Ok` holds the agent's final message, and its `Err` why it did not finish: `timed out after 15m`, or `no reply` when it ended with neither. What the agent has spent is read off the agent: `critic.cost`, `critic.turns` and `critic.duration` sum every call to it in the run, and start at `0.0`, `0` and `0s`. A codex agent has `turns` and `duration`, and a plugin's agent `duration`. Reading a field the kind lacks is a load error. A call through a parameter returns its kind's result too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the runtime types](#the-runtime-types).
+A call's `.ok` holds the agent's final message, and its `.err` why it did not finish: `timed out after 15m`, or `no reply` when it ended with neither. What the agent has spent is read off the agent: `critic.cost`, `critic.turns` and `critic.duration` sum every call to it in the run, and start at `0.0`, `0` and `0s`. A codex agent has `turns` and `duration`, and a plugin's agent `duration`. Reading a field the kind lacks is a load error. A call through a parameter returns its kind's result too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the runtime types](#the-runtime-types).
 
 ```afkd
 import "afkd"
@@ -1447,19 +1447,19 @@ review :: service(manual) {
       Answer with exactly yes or no.
       `
     ) {
-      Ok(said) => {
+      .ok(said) => {
         $ echo #{critic.cost} #{critic.turns} #{critic.duration} \
           >> #{run.scratch_dir}/critic.log
         if said != "yes" { fail("the critic said: #{said}") }
       }
-      Err(e) => fail("the critic did not answer: #{e.message}")
+      .err(e) => fail("the critic did not answer: #{e.message}")
     }
     $ ./ship
   }
 }
 ```
 
-An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"failed": {"0": "red", "1": 101}}` into `.failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `Ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"failed": {"0": "red", "1": 101}}` into `.failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `.ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `.err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afkd
 import "afkd"
@@ -1488,8 +1488,8 @@ audit :: service(manual) {
   on_run proc(run: afkd.Run) {
     findings: list[Finding] = [ ]
     match auditor("List every unchecked unwrap in src/, one finding each.") {
-      Ok(found) => findings = found
-      Err(e) => fail("the auditor did not answer: #{e.message}")
+      .ok(found) => findings = found
+      .err(e) => fail("the auditor did not answer: #{e.message}")
     }
     for finding in findings {
       if finding.severity == .high {
@@ -1524,8 +1524,8 @@ develop :: service(kanban) {
 
   on_run proc(run: afkd.Run, card: kanban.Card) {
     match worker("Work on the card \"#{card.title}\". Pick up where you left off.") {
-      Ok(_) => { }
-      Err(e) => fail("worker: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("worker: #{e.message}")
     }
   }
 }
@@ -1549,8 +1549,8 @@ pairing :: claude.agent(timeout=30m)
 
 review :: proc(chat: claude.Session) {
   match chat("List the risks in what you just wrote.") {
-    Ok(_) => { }
-    Err(e) => fail(e.message)
+    .ok(_) => { }
+    .err(e) => fail(e.message)
   }
 }
 
@@ -1558,12 +1558,12 @@ change :: service(manual) {
   on_run proc(run: afkd.Run) {
     chat := claude.session(pairing)
     match chat("Read task.md and plan the change.") {
-      Ok(_) => { }
-      Err(e) => fail(e.message)
+      .ok(_) => { }
+      .err(e) => fail(e.message)
     }
     match chat("Now implement the plan.") {
-      Ok(_) => { }
-      Err(e) => fail(e.message)
+      .ok(_) => { }
+      .err(e) => fail(e.message)
     }
     review(chat)
 
@@ -1609,8 +1609,8 @@ nightly :: service(daily) {
     r := sh("cargo test --offline", timeout=30m)
     if r.error != nil {
       match fixer("Fix the failing tests:\n#{r.stderr}") {
-        Ok(_) => { }
-        Err(e) => fail("fixer: #{e.message}")
+        .ok(_) => { }
+        .err(e) => fail("fixer: #{e.message}")
       }
     }
   }
@@ -1673,8 +1673,8 @@ review_master :: service(manual) {
     with git.worktree("origin/master") {
       $ cargo test
       match reviewer("Review the newest commit in this checkout.") {
-        Ok(_) => { }
-        Err(e) => fail("reviewer: #{e.message}")
+        .ok(_) => { }
+        .err(e) => fail("reviewer: #{e.message}")
       }
     }
     $ git status --short
@@ -2202,12 +2202,12 @@ coder :: claude.agent(timeout=2h, session=.per_claim)
 work :: proc(run: afkd.Run, card: kanban.Card) {
   task := ""
   match fs.read_file("#{run.scratch_dir}/task.md") {
-    Ok(text) => task = text
-    Err(err) => fail("cannot read #{err.path}: #{err.message}")
+    .ok(text) => task = text
+    .err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
   match coder(task) {
-    Ok(_) => { }
-    Err(e) => fail("coder: #{e.message}")
+    .ok(_) => { }
+    .err(e) => fail("coder: #{e.message}")
   }
   $ cargo test --workspace
   $ echo #{card.id} #{card.key} >> #{run.scratch_dir}/claimed.txt

@@ -227,8 +227,9 @@ fn word_role(
         "bool" | "str" | "duration" if !after_dot => Role::Identity,
         "list" | "map" | "result" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
         "fs" | "git" | "env" | "int" | "float" | "sh" | "len" | "delete_key" | "has_key"
-        | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values" | "fail"
-        | "Ok" | "Err" => Role::Identity,
+        | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values" | "fail" => {
+            Role::Identity
+        }
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         name if is_constant_name(name) || is_type_name(name) => Role::Identity,

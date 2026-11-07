@@ -9,8 +9,8 @@ main :: proc(args: list[str]) {
   with fs.lock("#{site}.lock") {
     pages: list[str] = [ ]
     match fs.glob("#{site}/docs/**/*.md") {
-      Ok(found) => pages = found
-      Err(bad) => fail("#{bad.path}: #{bad.message}")
+      .ok(found) => pages = found
+      .err(bad) => fail("#{bad.path}: #{bad.message}")
     }
     with fs.temp_dir() {
       for page in pages {
@@ -23,8 +23,8 @@ main :: proc(args: list[str]) {
       if moved != nil { fail("cannot keep the build: #{moved.message}") }
     }
     match fs.stat("#{site}/releases/pages.tgz") {
-      Ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")
-      Err(err) => fail(err.message)
+      .ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")
+      .err(err) => fail(err.message)
     }
     _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
     names := fs.list_dir("#{site}/releases") ?? [ ]

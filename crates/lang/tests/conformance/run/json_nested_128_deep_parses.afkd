@@ -13,8 +13,8 @@ site :: service(manual) {
       path = path + "[0]"
     }
     match json.string(deep, path) {
-      Ok(value) => $ echo #{value ?? "?"}
-      Err(err) => fail(err.message)
+      .ok(value) => $ echo #{value ?? "?"}
+      .err(err) => fail(err.message)
     }
   }
 }

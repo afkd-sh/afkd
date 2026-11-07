@@ -8,10 +8,10 @@ critic :: claude.agent(model="opus")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    // error-next: result[str, claude.Error] has no field "value" // hint: read the value with ?? or match: critic("x — 日本") ?? …, or match critic("x — 日本") { Ok(v) => …; Err(e) => … }
+    // error-next: result[str, claude.Error] has no field "value" // hint: read the value with ?? or match: critic("x — 日本") ?? …, or match critic("x — 日本") { .ok(v) => …; .err(e) => … }
     $ echo "#{critic("x — 日本").value}"
     r := critic("review the diff ✓")
-    // error-next: result[str, claude.Error] has no field "error" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }
+    // error-next: result[str, claude.Error] has no field "error" // hint: read the error with match: match r { .ok(v) => …; .err(e) => … }
     $ echo "#{r.error.message}"
     // error-next: result[str, claude.Error] has no field "cost" // hint: read cost off the agent, which sums its sends this run: <agent>.cost
     $ echo "#{r.cost}"
@@ -19,7 +19,7 @@ site :: service(manual) {
     $ echo "#{r.turns}"
     // error-next: result[str, claude.Error] has no field "duration" // hint: read duration off the agent, which sums its sends this run: <agent>.duration
     $ echo "#{r.duration}"
-    // error-next: result[str, claude.Error] has no field "session" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }
+    // error-next: result[str, claude.Error] has no field "session" // hint: read the error with match: match r { .ok(v) => …; .err(e) => … }
     $ echo "#{r.session}"
   }
 }

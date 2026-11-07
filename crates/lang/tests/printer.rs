@@ -2224,23 +2224,23 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
 #[test]
 fn a_match_prints_one_arm_per_line_and_keeps_its_comments() {
     let before = r#"lane_of :: proc(name: str) -> result[  int,str ] {
-  Err("no lane — 日本")
+  .err("no lane — 日本")
 }
 
 route :: proc(name: str) -> int {
-  match lane_of(name) {Ok(_)=>fail("known")
-  Err(_)=>{}}
-  match lane_of(name) { Ok(lane)=>lane;Err( e )=>{ fail("✗ #{e}") } }
+  match lane_of(name) {.ok(_)=>fail("known")
+  .err(_)=>{}}
+  match lane_of(name) { .ok(lane)=>lane;.err( e )=>{ fail("✗ #{e}") } }
 }
 
 watch :: proc(name: str) {
   // before the match
   match lane_of(name) {
-      Ok(lane)  =>  $ echo #{lane}
+      .ok(lane)  =>  $ echo #{lane}
 
 
       // leading the err arm
-      Err(e)=>{ // after its brace
+      .err(e)=>{ // after its brace
         $ echo #{e}
         return
       }   // trailing the err arm
@@ -2249,27 +2249,27 @@ watch :: proc(name: str) {
 }
 "#;
     let after = r#"lane_of :: proc(name: str) -> result[int, str] {
-  Err("no lane — 日本")
+  .err("no lane — 日本")
 }
 
 route :: proc(name: str) -> int {
   match lane_of(name) {
-    Ok(_) => fail("known")
-    Err(_) => { }
+    .ok(_) => fail("known")
+    .err(_) => { }
   }
   match lane_of(name) {
-    Ok(lane) => lane
-    Err(e) => { fail("✗ #{e}") }
+    .ok(lane) => lane
+    .err(e) => { fail("✗ #{e}") }
   }
 }
 
 watch :: proc(name: str) {
   // before the match
   match lane_of(name) {
-    Ok(lane) => $ echo #{lane}
+    .ok(lane) => $ echo #{lane}
 
     // leading the err arm
-    Err(e) => {
+    .err(e) => {
       // after its brace
       $ echo #{e}
       return
@@ -2289,7 +2289,7 @@ watch :: proc(name: str) {
 fn fmt_prints_if_match_and_with_values() {
     let before = r##"label :: proc(name: str, urgent: bool, r: result[int, str]) -> str {
   word := if urgent {"!"}else{ "." }
-  lane := match r { Ok(v)=>v; Err(_)=>0 }
+  lane := match r { .ok(v)=>v; .err(_)=>0 }
   io.println(if urgent {
       tag := "!"
       "#{tag}#{name}"
@@ -2301,7 +2301,7 @@ fn fmt_prints_if_match_and_with_values() {
     prefix := "至急"
     "#{prefix} #{name}"
   } else { name }, lane: "ops" }
-  if urgent { x := match r { Ok(v) => v; Err(_) => 0 } }
+  if urgent { x := match r { .ok(v) => v; .err(_) => 0 } }
   size := with fs.temp_dir() {  len(name)  }
   "#{word} #{lane} #{size}"
 }
@@ -2309,8 +2309,8 @@ fn fmt_prints_if_match_and_with_values() {
     let after = r##"label :: proc(name: str, urgent: bool, r: result[int, str]) -> str {
   word := if urgent { "!" } else { "." }
   lane := match r {
-    Ok(v) => v
-    Err(_) => 0
+    .ok(v) => v
+    .err(_) => 0
   }
   io.println(
     if urgent {
@@ -2330,8 +2330,8 @@ fn fmt_prints_if_match_and_with_values() {
   }
   if urgent {
     x := match r {
-      Ok(v) => v
-      Err(_) => 0
+      .ok(v) => v
+      .err(_) => 0
     }
   }
   size := with fs.temp_dir() { len(name) }
@@ -2373,13 +2373,13 @@ parse :: proc(s: str) -> result[int, str] {
   helper :: proc(s: str) -> str {
     return "no — #{s}"
   }
-  return Err(helper(s))
+  return .err(helper(s))
 }
 
 route :: proc(s: str) -> int {
   match parse(s) {
-    Ok(v) => return v
-    Err(e) => {
+    .ok(v) => return v
+    .err(e) => {
       io.println("✗ #{e}")
       return -1
     }
@@ -2461,13 +2461,13 @@ parse :: proc(s: str) -> result[int, str] {
   helper :: proc(s: str) -> str {
     "no — #{s}"
   }
-  Err(helper(s))
+  .err(helper(s))
 }
 
 route :: proc(s: str) -> int {
   match parse(s) {
-    Ok(v) => v
-    Err(e) => {
+    .ok(v) => v
+    .err(e) => {
       io.println("✗ #{e}")
       -1
     }

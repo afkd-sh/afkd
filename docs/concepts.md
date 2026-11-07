@@ -223,8 +223,8 @@ bump :: proc() {
       migration guide, then migrate.
     `
     ) {
-      Ok(_) => { }
-      Err(e) => fail(e.message)
+      .ok(_) => { }
+      .err(e) => fail(e.message)
     }
     // no changes: the run ends here
     r := $ git commit -am deps

@@ -1,6 +1,6 @@
 // case: check
 // spec: 7.12
-// Every pattern: `Ok(v)`, `Err(e)`, each with `_` for its name, an enum's members and `_`
+// Every pattern: `.ok(v)`, `.err(e)`, each with `_` for its name, an enum's members and `_`
 // alone. Arms stand one per line or after a `;`, a `{ … }` holds several statements, and
 // a `$` line is the statement of an arm that starts its line.
 import "std:io"
@@ -9,20 +9,20 @@ Level :: enum { low, medium, high }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return Ok(1)
+    return .ok(1)
   }
-  Err("no lane named #{name} — 日本")
+  .err("no lane named #{name} — 日本")
 }
 
 route :: proc(name: str, level: Level) {
   match lane_of(name) {
-    Ok(lane) => io.println("lane #{lane}")
-    Err(e) => {
+    .ok(lane) => io.println("lane #{lane}")
+    .err(e) => {
       io.println("✗ #{e}")
       io.println("falling back to the default lane")
     }
   }
-  match lane_of(name) { Ok(_) => io.println("known"); Err(_) => io.println("unknown") }
+  match lane_of(name) { .ok(_) => io.println("known"); .err(_) => io.println("unknown") }
   match level {
     .low => $ echo "calm — 平穏"
     .medium => io.println("watch #{name}")

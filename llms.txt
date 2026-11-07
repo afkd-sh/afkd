@@ -326,8 +326,8 @@ main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
-      Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
-      Err(e) => fail("reviewer: #{e.message}")
+      .ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
+      .err(e) => fail("reviewer: #{e.message}")
     }
   }
 }
@@ -388,8 +388,8 @@ time, as a result read with `??` or `match`. `reviewer <- prompt` is a load erro
 `effort` for itself: `reviewer(prompt, model="opus")`. It returns a result of its kind,
 `result[str, claude.Error]` or `result[str, codex.Error]`, through a `claude.Agent`
 parameter as much as straight to the definition, and never fails the run by itself
-(reference §4.13): `match reviewer(p) { Ok(said) => …; Err(e) => fail(e.message) }`,
-`reviewer(p) ?? ""`, or `_ =` to drop it. `Ok` holds the final message, and `Err` a
+(reference §4.13): `match reviewer(p) { .ok(said) => …; .err(e) => fail(e.message) }`,
+`reviewer(p) ?? ""`, or `_ =` to drop it. `.ok` holds the final message, and `.err` a
 `claude.Error` whose `message` says why, such as `timed out after 20m`, or `no reply`.
 A plugin worker kind returns `result[acme.Reply, acme.Error]`, the reply holding `value`
 and the fields its manifest declares, or `result[str, acme.Error]` when it declares
@@ -408,8 +408,8 @@ and a field the kind lacks is a load error naming the ones it has.
 after the call's name, `finder :: claude.agent[list[Bad_File]](…)`, where the type is JSON data: a
 struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a JSON
 schema of it, and a call returns `result[list[Bad_File], claude.Error]`:
-`match finder(p) { Ok(files) => for bad in files { … }; Err(e) => … }`, or
-`finder(p) ?? [ ]`. A reply that is not JSON or does not fit the type is an `Err` whose
+`match finder(p) { .ok(files) => for bad in files { … }; .err(e) => … }`, or
+`finder(p) ?? [ ]`. A reply that is not JSON or does not fit the type is an `.err` whose
 `message` says where: `the reply does not fit list[Bad_File]: value[1].reason
 is missing, not a string`. A proc takes or returns a typed agent as messages print it,
 `a: claude.Agent[list[Bad_File]]`, and its session as `claude.Session[T]`, codex alike;
@@ -487,8 +487,8 @@ nightly_review :: service(daily) {
     ) ?? "clean"
     if found != "clean" {
       match nightly_codex("Fix what the review found: #{found}") {
-        Ok(_) => { }
-        Err(e) => fail("nightly_codex: #{e.message}")
+        .ok(_) => { }
+        .err(e) => fail("nightly_codex: #{e.message}")
       }
     }
   }
@@ -871,8 +871,8 @@ Target :: enum { staging, production }
 
 ship :: proc(run: afkd.Run, target: Target) {
   match architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.") {
-    Ok(_) => { }
-    Err(e) => fail("architect: #{e.message}")
+    .ok(_) => { }
+    .err(e) => fail("architect: #{e.message}")
   }
   if !fs.is_file("#{run.scratch_dir}/notes.md") {
     fail("no release notes in run #{run.id}")
@@ -1144,8 +1144,8 @@ coder :: claude.agent(timeout=2h, model="opus", session=.per_claim)
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
-    Ok(_) => { }
-    Err(e) => fail("coder: #{e.message}")
+    .ok(_) => { }
+    .err(e) => fail("coder: #{e.message}")
   }
   $ cargo test
 }
@@ -1644,16 +1644,16 @@ task :: proc(run: afkd.Run) {
       Build and test as you go.
       `
     ) {
-      Ok(_) => { }
-      Err(e) => fail("builder: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("builder: #{e.message}")
     }
     match critic(`
       Review the working tree against the task.
       Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
       `
     ) {
-      Ok(_) => { }
-      Err(e) => fail("critic: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("critic: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/review.ok") { break }
   }

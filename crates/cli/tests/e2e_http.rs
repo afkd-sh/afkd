@@ -65,8 +65,8 @@ host_box :: sandbox {{
 
 ping :: proc() -> str {{
   match http.get(URL, headers={{ accept: "application/json" }}) {{
-    Ok(resp) => return "#{{resp.status}}|#{{resp.body}}"
-    Err(err) => return "Err|#{{err.message}}"
+    .ok(resp) => return "#{{resp.status}}|#{{resp.body}}"
+    .err(err) => return "Err|#{{err.message}}"
   }}
 }}
 

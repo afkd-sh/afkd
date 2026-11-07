@@ -1,30 +1,30 @@
 // case: fail
 // spec: 5.4
-// `Ok` and `Err` with nothing to say their other type, one where no result is expected,
+// `.ok` and `.err` with nothing to say their other type, one where no result is expected,
 // one with no value, and a result compared, interpolated, tested as a condition, read
 // for a field and dropped: each is the one error, or the one warning.
 import "std:io"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return Ok(1)
+    return .ok(1)
   }
-  Err("no lane named #{name}")
+  .err("no lane named #{name}")
 }
 
 main :: proc() {
-  x := Ok(3) // error: Ok(3) does not say its error type // hint: type the local: x: result[int, E] = Ok(3), with E its error's type
-  y := Err("不良 — bad") // error: Err("不良 — bad") does not say its value type // hint: type the local: y: result[T, str] = Err("不良 — bad"), with T its value's type
-  _ = Ok(true) // error: Ok(true) does not say its error type // hint: write it where its result type is known: a return, an argument or a typed local
-  n: int = Ok(3) // error: expected int, found Ok(…) // hint: Ok(…) and Err(…) build a result, which only a result[T, E] place holds
-  z: result[int, str] = Ok() // error: Ok takes one value // hint: write Ok(value)
-  w: result[int, str] = Err(1) // error: expected str, found int
+  x := .ok(3) // error: .ok(3) does not say its error type // hint: type the local: x: result[int, E] = .ok(3), with E its error's type
+  y := .err("不良 — bad") // error: .err("不良 — bad") does not say its value type // hint: type the local: y: result[T, str] = .err("不良 — bad"), with T its value's type
+  _ = .ok(true) // error: .ok(true) does not say its error type // hint: write it where its result type is known: a return, an argument or a typed local
+  n: int = .ok(3) // error: expected int, found .ok(…) // hint: .ok(…) and .err(…) build a result, which only a result[T, E] place holds
+  z: result[int, str] = .ok() // error: .ok takes 1 value, found 0 // hint: write .ok(value)
+  w: result[int, str] = .err(1) // error: expected str, found int
   r := lane_of("ops")
   if r == lane_of("web") { } // error: result[int, str] values cannot be compared // hint: read a result with match or ??
   if r != nil { } // error: result[int, str] values cannot be compared // hint: read a result with match or ??
   io.println("lane #{r}") // error: cannot interpolate a result[int, str] // hint: match it first, then interpolate the value
   if r { } // error: a condition is a bool, found result[int, str] // hint: read it with match, or give a fallback: r ?? …
-  io.println("#{r.value}") // error: result[int, str] has no field "value" // hint: read the value with ?? or match: r ?? …, or match r { Ok(v) => …; Err(e) => … }
-  io.println(lane_of("web").error) // error: result[int, str] has no field "error" // hint: read the error with match: match lane_of("web") { Ok(v) => …; Err(e) => … }
-  lane_of("ops") // warning: the result[int, str] that lane_of returns is never used // hint: match it, as in match lane_of(…) { Ok(v) => …; Err(e) => … }, or drop it with _ = lane_of(…)
+  io.println("#{r.value}") // error: result[int, str] has no field "value" // hint: read the value with ?? or match: r ?? …, or match r { .ok(v) => …; .err(e) => … }
+  io.println(lane_of("web").error) // error: result[int, str] has no field "error" // hint: read the error with match: match lane_of("web") { .ok(v) => …; .err(e) => … }
+  lane_of("ops") // warning: the result[int, str] that lane_of returns is never used // hint: match it, as in match lane_of(…) { .ok(v) => …; .err(e) => … }, or drop it with _ = lane_of(…)
 }

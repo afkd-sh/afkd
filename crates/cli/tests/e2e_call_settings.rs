@@ -26,7 +26,7 @@ const DONE: &str = "done.marker";
 const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 
 /// A config whose one run, in `work`, calls each agent with settings of its own, then
-/// without, and fails on any call's `Err`.
+/// without, and fails on any call's `.err`.
 fn config(work: &Path) -> String {
     format!(
         r#"import "afkd"; import "service:interval"; import "agent:claude"; import "agent:codex"
@@ -42,13 +42,13 @@ worker :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     if sh("test ! -f {DONE}").error == nil {{
       chat := claude.session(coder)
-      match chat("first — 一 ✓", model="opus", effort=.high) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-      match chat("second") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-      match reviewer("third", model="gpt-5.1-codex-mini", effort=.xhigh) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-      match reviewer("fourth") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+      match chat("first — 一 ✓", model="opus", effort=.high) {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+      match chat("second") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+      match reviewer("third", model="gpt-5.1-codex-mini", effort=.xhigh) {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+      match reviewer("fourth") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
       notes := codex.session(reviewer, key="notes — メモ")
-      match notes("fifth", effort=.high) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-      match notes("sixth") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+      match notes("fifth", effort=.high) {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+      match notes("sixth") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
       $ touch {DONE}
     }}
   }}

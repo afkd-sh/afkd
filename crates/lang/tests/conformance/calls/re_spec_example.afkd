@@ -5,12 +5,12 @@ import "std:re"
 main :: proc(args: list[str]) {
   log := $ git log --format=%s origin/main..HEAD
   match re.find_all("(?i)\\bproj-(\\d+)\\b", log.stdout) {
-    Ok(ids) => {
+    .ok(ids) => {
       for id in ids {
         $ echo closes PROJ-#{id}
       }
     }
-    Err(err) => fail(err.message)
+    .err(err) => fail(err.message)
   }
   if re.match("(?m)^\\w+(\\([^)]*\\))?!:", log.stdout) ?? false {
     $ echo a breaking change — 日本 ✓

@@ -321,6 +321,11 @@ daemon.afkd:1:32: error: the values a member carries have no names
 Build :: enum { queued, failed(why: str, code: int) }
                                ^^^^^^^^
   hint: write failed(str, int)
+== parser/a_member_named_ok_carries_values ==
+daemon.afkd:1:19: error: a member named ok cannot carry values
+Verdict :: enum { ok(str), refused }
+                  ^^
+  hint: .ok(…) builds a result; pick another name for the member
 == parser/a_member_with_empty_parentheses ==
 daemon.afkd:1:31: error: a member's ( ) hold at least one type
 Build :: enum { queued, failed() }
@@ -443,9 +448,14 @@ daemon.afkd:2:3: error: `while` is not a keyword
   hint: loops are bounded: write `for _ in 0..<n { … }`
 == parser/bar_before_a_match_arm ==
 daemon.afkd:7:5: error: unexpected `|` before a match arm
-    | Ok(v) => return v
+    | .ok(v) => return v
     ^
-  hint: write the arm without it: Ok(v) => return v
+  hint: write the arm without it: .ok(v) => return v
+== parser/a_retired_result_word ==
+daemon.afkd:3:12: error: Err is .err now
+    return Err("負 — #{n}")
+           ^^^
+  hint: write .err("負 — #{n}")
 == parser/parallel_argument ==
 daemon.afkd:2:11: error: `parallel` takes only `max=N`
   parallel(limit=2) {
@@ -1563,7 +1573,7 @@ daemon.afkd:2:8: error: the left side of ?? is never nil
 daemon.afkd:3:17: error: strconv.parse_float(reply) gives one result[float, strconv.Error], not 2 values
   ratio, err := strconv.parse_float(reply)
                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: match it: match strconv.parse_float(reply) { Ok(ratio) => …; Err(err) => … }
+  hint: match it: match strconv.parse_float(reply) { .ok(ratio) => …; .err(err) => … }
 == check/env_index ==
 daemon.afkd:3:8: error: env[…] is now env.get(…)
   h := env["HOOK_#{repo}"] ?? ""
@@ -1972,9 +1982,9 @@ daemon.afkd:6:5: error: this arm never runs: _ above takes every case
     ^^^^
   hint: move _ last, or drop this arm
 == check/a_match_case_with_two_arms ==
-daemon.afkd:8:5: error: Ok has two arms
-    Ok(w) => $ echo #{w}
-    ^^^^^
+daemon.afkd:8:5: error: .ok has two arms
+    .ok(w) => $ echo #{w}
+    ^^^^^^
   note: the first is here (daemon.afkd:7)
   hint: merge them into one arm
 == check/a_match_missing_a_case ==
@@ -2001,37 +2011,42 @@ daemon.afkd:2:9: error: cannot match a str
 daemon.afkd:7:5: error: .low is not a pattern of a result[int, str]
     .low => $ echo 日本
     ^^^^
-  hint: its patterns are Ok(…), Err(…) and _
-== check/a_result_pattern_on_an_enum ==
-daemon.afkd:5:5: error: Ok(…) is not a pattern of Level
-    Ok(v) => $ echo #{v}
-    ^^^^^
-  hint: its patterns are .low, .high and _
-== check/ok_takes_one_value ==
-daemon.afkd:2:10: error: Ok takes one value
-  return Ok(n, "半分")
-         ^^^^^^^^^^^^^
-  hint: write Ok(value)
+  hint: its patterns are .ok(…), .err(…) and _
+== check/a_result_member_takes_one_value ==
+daemon.afkd:2:10: error: .ok takes 1 value, found 2
+  return .ok(n, "半分")
+         ^^^^^^^^^^^^^^
+  hint: write .ok(value)
+== check/a_result_member_names_its_value ==
+daemon.afkd:2:15: error: the values a member carries have no names
+  return .err(error="半分 — 日本")
+              ^^^^^
+  hint: drop the names: .err("半分 — 日本")
+== check/a_result_member_without_its_value ==
+daemon.afkd:2:10: error: result[int, str].ok takes 1 value
+  return .ok
+         ^^^
+  hint: write .ok(…) with a value for each of ok(int)
 == check/ok_where_no_result_is_expected ==
-daemon.afkd:2:10: error: expected int, found Ok(…)
-  return Ok(n)
-         ^^^^^
-  hint: Ok(…) and Err(…) build a result, which only a result[T, E] place holds
+daemon.afkd:2:10: error: expected int, found .ok(…)
+  return .ok(n)
+         ^^^^^^
+  hint: .ok(…) and .err(…) build a result, which only a result[T, E] place holds
 == check/ok_with_no_error_type ==
-daemon.afkd:2:12: error: Ok(3) does not say its error type
-  count := Ok(3)
-           ^^^^^
-  hint: type the local: count: result[int, E] = Ok(3), with E its error's type
+daemon.afkd:2:12: error: .ok(3) does not say its error type
+  count := .ok(3)
+           ^^^^^^
+  hint: type the local: count: result[int, E] = .ok(3), with E its error's type
 == check/err_with_no_value_type ==
-daemon.afkd:2:7: error: Err("半分 — 日本") does not say its value type
-  _ = Err("半分 — 日本")
-      ^^^^^^^^^^^^^^^^^^
+daemon.afkd:2:7: error: .err("半分 — 日本") does not say its value type
+  _ = .err("半分 — 日本")
+      ^^^^^^^^^^^^^^^^^^^
   hint: write it where its result type is known: a return, an argument or a typed local
 == check/a_result_has_no_value_field ==
 daemon.afkd:7:14: error: result[int, str] has no field "value"
   $ echo #{r.value}
              ^^^^^
-  hint: read the value with ?? or match: r ?? …, or match r { Ok(v) => …; Err(e) => … }
+  hint: read the value with ?? or match: r ?? …, or match r { .ok(v) => …; .err(e) => … }
 == check/a_result_never_compares ==
 daemon.afkd:6:6: error: result[int, str] values cannot be compared
   if half(n) == half(2) {

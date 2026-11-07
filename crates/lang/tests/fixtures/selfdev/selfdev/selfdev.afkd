@@ -99,8 +99,8 @@ Verdict :: enum { blocked, approved, rejected }
 // A prompt file's text; a missing or unreadable one fails the run.
 prompt :: proc(name: str) -> str {
   match fs.read_file("#{PROMPTS}/#{name}") {
-    Ok(text) => text
-    Err(err) => fail("cannot read #{err.path}: #{err.message}")
+    .ok(text) => text
+    .err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
 }
 
@@ -108,14 +108,14 @@ prompt :: proc(name: str) -> str {
 gate :: proc(run: afkd.Run, phase: str, build: str, critique: str) -> Verdict {
   for _ in 0..<3 {
     match builder(prompt(build)) {
-      Ok(_) => { }
-      Err(e) => fail("builder: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("builder: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
 
     match critic(prompt(critique)) {
-      Ok(_) => { }
-      Err(e) => fail("critic: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("critic: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
@@ -143,8 +143,8 @@ implement :: proc(run: afkd.Run) {
 // Commits the approved work, then checks the fact rather than the agent's word.
 commit :: proc(run: afkd.Run) {
   match builder(prompt("40-commit.md")) {
-    Ok(_) => { }
-    Err(e) => fail("builder: #{e.message}")
+    .ok(_) => { }
+    .err(e) => fail("builder: #{e.message}")
   }
   if fs.is_file("#{run.scratch_dir}/commit.blocked") {
     fail("commit blocked: approval stale, real change needed - see card comment")
@@ -153,10 +153,10 @@ commit :: proc(run: afkd.Run) {
   fetched := git.fetch("origin", "master")
   if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
   match git.is_merged("HEAD", into="origin/master") {
-    Ok(merged) => {
+    .ok(merged) => {
       if !merged { fail("the commit never reached origin/master - the push did not land") }
     }
-    Err(err) => fail("cannot tell whether HEAD reached origin/master: #{err.message}")
+    .err(err) => fail("cannot tell whether HEAD reached origin/master: #{err.message}")
   }
 }
 
@@ -235,8 +235,8 @@ discuss_task :: proc() {
   if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
   with git.worktree("origin/master") {
     match discusser(DISCUSS_PROMPT) {
-      Ok(_) => { }
-      Err(e) => fail("discusser: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("discusser: #{e.message}")
     }
   }
 }

@@ -1,7 +1,7 @@
 // case: run
 // spec: 14.10
 // json.decode reads a whole text as a type: a list of structs looped over, a map, an enum, an
-// optional at the root and in a field, and, for a text that falls short, an `Err` of an error
+// optional at the root and in a field, and, for a text that falls short, an `.err` of an error
 // whose path says where and whose message says why.
 import "afkd"; import "service:manual"; import "std:json"
 
@@ -12,20 +12,20 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     page := sh("printf '%s\\n' '[{\"name\":\"Kia — 日本 ✓\",\"level\":\"high\",\"seats\":5,\"tags\":{\"日本\":1,\"a.b\":2}},{\"name\":\"VW \\\"ID.3\\\"\",\"level\":\"low\",\"seats\":4,\"note\":null,\"tags\":{}}]'")
     match json.decode(page.stdout, list[Row]) {
-      Ok(rows) => {
+      .ok(rows) => {
         for row in rows {
           $ echo #{row.name} / #{row.level} / #{row.seats} / #{row.note ?? "no note"} / #{len(row.tags)}
         }
       }
-      Err(err) => fail("#{err.path}: #{err.message}")
+      .err(err) => fail("#{err.path}: #{err.message}")
     }
     counts := json.decode("{\"ünï\": 9223372036854775807, \"\": -1}", map[int]) ?? fail("no counts")
     $ echo #{counts["ünï"] ?? 0} #{counts[""] ?? 0}
     level := json.decode("\"high\"", Level) ?? Level.low
     $ echo #{level}
     match json.decode("null", Row?) {
-      Ok(none) => $ echo #{none == nil}
-      Err(nothing) => $ echo #{nothing.message}
+      .ok(none) => $ echo #{none == nil}
+      .err(nothing) => $ echo #{nothing.message}
     }
     for text in [
       "[{\"name\":\"a\",\"level\":\"low\",\"seats\":1,\"tags\":{}},{\"level\":\"low\",\"seats\":1,\"tags\":{}}]",
@@ -37,8 +37,8 @@ site :: service(manual) {
       "[1, 2",
     ] {
       match json.decode(text, list[Row]) {
-        Ok(rows) => $ echo #{len(rows)}
-        Err(why) => $ echo path=#{why.path} #{why.message}
+        .ok(rows) => $ echo #{len(rows)}
+        .err(why) => $ echo path=#{why.path} #{why.message}
       }
     }
   }

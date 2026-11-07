@@ -16,8 +16,8 @@ site :: service(manual) {
       path = path + ".名前"
     }
     match json.int("\n" + deep, path) {
-      Ok(_) => $ echo never
-      Err(err) => fail(err.message)
+      .ok(_) => $ echo never
+      .err(err) => fail(err.message)
     }
   }
 }

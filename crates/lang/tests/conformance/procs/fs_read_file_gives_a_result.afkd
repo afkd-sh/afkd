@@ -8,8 +8,8 @@ builder :: claude.agent()
 go :: proc(p: str) {
   notes := "no notes"
   match fs.read_file("#{NOTES}/40 commit ✓.md") {
-    Ok(text) => notes = text
-    Err(err) => $ echo "#{err.message} — #{err.path}"
+    .ok(text) => notes = text
+    .err(err) => $ echo "#{err.message} — #{err.path}"
   }
   prompt := fs.read_file("#{NOTES}/prompt.md") ?? ""
   _ = builder(prompt)
@@ -18,8 +18,8 @@ go :: proc(p: str) {
   read = fs.read_file("#{NOTES}/日本.md")
   _ = fs.read_file(p)
   match read {
-    Ok(a) => $ echo #{a}
-    Err(e) => $ echo #{e.message}
+    .ok(a) => $ echo #{a}
+    .err(e) => $ echo #{e.message}
   }
   $ echo #{notes} #{text}
 }

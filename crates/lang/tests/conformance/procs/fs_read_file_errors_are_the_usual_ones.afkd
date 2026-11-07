@@ -27,20 +27,20 @@ wc :: proc(text: str) -> int {
 }
 
 go :: proc(p: str) {
-  text, err := fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }
-  a, b, c := fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 3 values // hint: match it: match fs.read_file(p) { Ok(a) => …; Err(b) => … }
+  text, err := fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { .ok(text) => …; .err(err) => … }
+  a, b, c := fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 3 values // hint: match it: match fs.read_file(p) { .ok(a) => …; .err(b) => … }
   s := ""
   s = fs.read_file(p) // error: expected str, found result[str, fs.Error] // note: s is declared here (daemon.afkd:32)
-  fs.read_file(p) // warning: the result[str, fs.Error] that fs.read_file returns is never used // hint: match it, as in match fs.read_file(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = fs.read_file(…)
+  fs.read_file(p) // warning: the result[str, fs.Error] that fs.read_file returns is never used // hint: match it, as in match fs.read_file(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = fs.read_file(…)
   x := fs.read_file(p)
-  builder(fs.read_file("#{NOTES}/プロンプト ✓.md")) // warning: the result[str, claude.Error] that builder(…) returns is never used // hint: match it, as in match builder(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = builder(…) // error: expected str, found result[str, fs.Error] // note: parameter prompt of builder takes a str
+  builder(fs.read_file("#{NOTES}/プロンプト ✓.md")) // warning: the result[str, claude.Error] that builder(…) returns is never used // hint: match it, as in match builder(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = builder(…) // error: expected str, found result[str, fs.Error] // note: parameter prompt of builder takes a str
   n := wc(fs.read_file(p)) // error: expected str, found result[str, fs.Error] // note: parameter text of wc is declared here (daemon.afkd:25)
   // error-next: cannot interpolate a result[str, fs.Error] // hint: match it first, then interpolate the value
   // error-next: cannot interpolate a result[str, fs.Error] // hint: match it first, then interpolate the value
   $ echo #{fs.read_file(p)} #{x} #{n}
   why: fs.Error? = nil
-  s, why = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(e) => why = e }
-  s, _ = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { Ok(v) => s = v; Err(_) => … }
+  s, why = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { .ok(v) => s = v; .err(e) => why = e }
+  s, _ = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { .ok(v) => s = v; .err(_) => … }
 }
 
 split :: proc(s: str) -> (str, str) {

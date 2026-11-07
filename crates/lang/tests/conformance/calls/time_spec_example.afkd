@@ -15,10 +15,10 @@ catalogue :: service(manual) {
     for _ in 0..<50 {
       if time.since(start) > 30m { break }
       match researcher(NEXT_ROW_PROMPT) {
-        Ok(said) => {
+        .ok(said) => {
           if said == "done" { break }
         }
-        Err(e) => fail("researcher: #{e.message}")
+        .err(e) => fail("researcher: #{e.message}")
       }
     }
   }

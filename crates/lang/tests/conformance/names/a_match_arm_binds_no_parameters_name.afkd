@@ -3,28 +3,28 @@
 // The name an arm binds is a local of that arm, so it reuses no parameter's, local's or
 // package name; two arms may each bind the same name, and `_` binds nothing.
 lane_of :: proc(name: str) -> result[int, str] {
-  Err("no lane named #{name} — 日本")
+  .err("no lane named #{name} — 日本")
 }
 
 route :: proc(name: str, x: int) -> int {
   seen := 0
   match lane_of(name) {
-    Ok(x) => x // error: "x" is already declared // hint: a local cannot reuse a name from an enclosing block or the package
-    Err(_) => 0
+    .ok(x) => x // error: "x" is already declared // hint: a local cannot reuse a name from an enclosing block or the package
+    .err(_) => 0
   }
 }
 
 again :: proc(name: str) -> int {
   seen := 0
   match lane_of(name) {
-    Ok(seen) => seen // error: "seen" is already declared
-    Err(lane_of) => 0 // error: "lane_of" is already declared
+    .ok(seen) => seen // error: "seen" is already declared
+    .err(lane_of) => 0 // error: "lane_of" is already declared
   }
 }
 
 twice :: proc(name: str) -> int {
   match lane_of(name) {
-    Ok(v) => v
-    Err(v) => fail(v)
+    .ok(v) => v
+    .err(v) => fail(v)
   }
 }

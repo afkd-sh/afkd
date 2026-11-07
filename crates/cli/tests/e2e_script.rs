@@ -453,7 +453,7 @@ const CLAUDE_AUTH_FAILURE: &str =
 const CODEX_UNAUTHORIZED: &str = r#"unexpected status 401 Unauthorized: {"error":{"message":"Incorrect API key provided: sk-proj-****Qx7w. You can find your API key at https://platform.openai.com/account/api-keys.","type":"invalid_request_error","code":"invalid_api_key"}}"#;
 
 /// Runs a script whose `kind` agent is answered by a stub `kind` CLI printing `lines`, and
-/// returns the script's stdout, its call's `Err` message, with its stderr.
+/// returns the script's stdout, its call's `.err` message, with its stderr.
 fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let place = Place::new();
     let mut body = format!(
@@ -466,7 +466,7 @@ fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let script = place.write(
         "ask.afkd",
         &format!(
-            "import \"agent:{kind}\"\n\nbot :: {kind}.agent()\n\nmain :: proc(args: list[str]) {{\n  match bot(\"List the first three primes.\") {{\n    Ok(_) => $ echo finished\n    Err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
+            "import \"agent:{kind}\"\n\nbot :: {kind}.agent()\n\nmain :: proc(args: list[str]) {{\n  match bot(\"List the first three primes.\") {{\n    .ok(_) => $ echo finished\n    .err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
         ),
     );
     let path = format!(
@@ -1164,8 +1164,8 @@ main :: proc(args: list[str]) {
   io.println("#{fix} #{len(ids)} #{ids[0]} #{ids[2]}")
   io.print(tidy)
   match re.match(args[0], log) {
-    Ok(hit) => io.println("#{hit}")
-    Err(err) => io.println("Err: #{err.message}")
+    .ok(hit) => io.println("#{hit}")
+    .err(err) => io.println("Err: #{err.message}")
   }
   io.println("still running")
 }
@@ -1199,8 +1199,8 @@ main :: proc(args: list[str]) {
   oere: list[int] = []
   for arg in args {
     match strconv.parse_int(arg) {
-      Ok(n) => oere += [ n ]
-      Err(_) => fail("not öre: #{arg}")
+      .ok(n) => oere += [ n ]
+      .err(_) => fail("not öre: #{arg}")
     }
   }
   total := math.sum(oere)
@@ -1259,23 +1259,23 @@ import "std:json"
 main :: proc(args: list[str]) {
   base := args[0]
   match http.get("#{base}/repos/日本", headers={ accept: "application/json" }) {
-    Ok(repo) => {
+    .ok(repo) => {
       name := json.string(repo.body, "name") ?? nil
       io.println("#{repo.status} #{name ?? "?"} #{repo.headers["content-type"] ?? "?"}")
     }
-    Err(err) => fail("GET: #{err.message}")
+    .err(err) => fail("GET: #{err.message}")
   }
   match http.post("#{base}/comments", "{\"body\": \"klart — 日本 ✓\"}") {
-    Ok(sent) => io.println("#{sent.status} #{sent.body}")
-    Err(serr) => fail("POST: #{serr.message}")
+    .ok(sent) => io.println("#{sent.status} #{sent.body}")
+    .err(serr) => fail("POST: #{serr.message}")
   }
   patched := http.request("patch", "#{base}/issues/7", body="{\"state\": \"closed\"}") ?? fail("PATCH")
   io.println("#{patched.status} #{patched.body}")
   gone := http.get("#{base}/missing") ?? fail("GET missing")
   io.println("#{gone.status} #{gone.body}")
   match http.get(args[1], timeout=5s) {
-    Ok(refused) => io.println("#{refused.status}")
-    Err(rerr) => io.println("Err: #{rerr.message}")
+    .ok(refused) => io.println("#{refused.status}")
+    .err(rerr) => io.println("Err: #{rerr.message}")
   }
 }
 "##,
@@ -1334,8 +1334,8 @@ main :: proc(args: list[str]) {
   if len(args) > 1 { sep = args[1] }
   prices: list[map[str]] = [ ]
   match csv.decode(text, sep=sep) {
-    Ok(rows) => prices = rows
-    Err(bad) => {
+    .ok(rows) => prices = rows
+    .err(bad) => {
       io.println("#{bad.line}:#{bad.column} #{bad.message}")
       return
     }
@@ -1345,11 +1345,11 @@ main :: proc(args: list[str]) {
   for row in prices {
     name := row["vara"] ?? ""
     match strconv.parse_int(row["öre"] ?? "") {
-      Ok(oere) => {
+      .ok(oere) => {
         total += oere
         report += [ [ name, "#{oere}" ] ]
       }
-      Err(nan) => fail("#{name}: #{nan.message}")
+      .err(nan) => fail("#{name}: #{nan.message}")
     }
   }
   report += [ [ "totalt ✓", "#{total}" ] ]
@@ -1413,12 +1413,12 @@ Row :: struct { name: str, level: Level, seats: int?, tags: map[int] }
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
   match json.decode(text, list[Row]) {
-    Ok(rows) => {
+    .ok(rows) => {
       for row in rows {
         io.println("#{row.name} | #{row.level} | #{row.seats ?? 0} | #{len(row.tags)}")
       }
     }
-    Err(bad) => {
+    .err(bad) => {
       io.println("path=#{bad.path} #{bad.message}")
       fail("#{args[0]} is no list of rows")
     }
@@ -1481,8 +1481,8 @@ main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
   rows: list[Row] = [ ]
   match json.decode(text, list[Row]) {
-    Ok(decoded) => rows = decoded
-    Err(bad) => fail("#{bad.path}: #{bad.message}")
+    .ok(decoded) => rows = decoded
+    .err(bad) => fail("#{bad.path}: #{bad.message}")
   }
   raised: list[Row] = [ ]
   for row in rows {
@@ -1629,16 +1629,16 @@ main :: proc(args: list[str]) {
   if stopped != nil { io.println("» stopped #{after} #{still ?? "detached"}") }
   moved := git.checkout("HEAD~1")
   match git.current_branch() {
-    Ok(detached) => io.println("» detached #{moved == nil} #{detached ?? "nil"}")
-    Err(err) => io.println("» detached #{moved == nil} #{err.message}")
+    .ok(detached) => io.println("» detached #{moved == nil} #{detached ?? "nil"}")
+    .err(err) => io.println("» detached #{moved == nil} #{err.message}")
   }
   back := git.checkout("main")
   reset := git.reset("HEAD~1", hard=true)
   parent := git.rev_parse("HEAD") ?? "?"
   io.println("» reset #{back == nil} #{reset == nil} #{parent}")
   match git.rev_parse("nope") {
-    Ok(none) => io.println("» nope #{none}")
-    Err(bad) => io.println("» nope #{bad.message}")
+    .ok(none) => io.println("» nope #{none}")
+    .err(bad) => io.println("» nope #{bad.message}")
   }
 }
 "#,
@@ -1954,8 +1954,8 @@ import "std:str"
 main :: proc(args: list[str]) {
   text := ""
   match fs.read_file("branches — 日本.txt") {
-    Ok(read) => text = read
-    Err(err) => fail(err.message)
+    .ok(read) => text = read
+    .err(err) => fail(err.message)
   }
   rows := str.lines(text)
   io.println("#{len(rows)}: #{str.join(rows, "|")}")
@@ -2027,8 +2027,8 @@ main :: proc(args: list[str]) {
   io.println(hash.sha256("日本 ✓"))
   for path in args {
     match hash.sha256_file(path) {
-      Ok(digest) => io.println(digest)
-      Err(err) => io.println("#{err.message} #{err.path}")
+      .ok(digest) => io.println(digest)
+      .err(err) => io.println("#{err.message} #{err.path}")
     }
   }
 }
@@ -2099,8 +2099,8 @@ main :: proc(args: list[str]) {
   twice := time.parse("2026-10-25 02:30", "%F %H:%M") ?? time.from_unix(0)
   io.println("#{twice} #{twice == now} #{time.to_unix(twice)}")
   match time.parse(args[0], "%d.%m.%Y") {
-    Ok(bad) => io.println("#{time.to_unix(bad)}")
-    Err(err) => io.println("Err: #{err.message}")
+    .ok(bad) => io.println("#{time.to_unix(bad)}")
+    .err(err) => io.println("Err: #{err.message}")
   }
   io.println(time.format(time.from_unix(0), "%c %Z"))
 }

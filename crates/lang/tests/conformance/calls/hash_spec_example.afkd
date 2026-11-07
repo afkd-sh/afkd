@@ -9,8 +9,8 @@ main :: proc(args: list[str]) {
   seen := fs.read_file(".reviewed") ?? ""
   if key == seen { return }
   match hash.sha256_file("dist/site — 日本.tar") {
-    Ok(archive) => $ echo reviewing #{key} for #{archive}
-    Err(err) => fail("cannot hash #{err.path}: #{err.message}")
+    .ok(archive) => $ echo reviewing #{key} for #{archive}
+    .err(err) => fail("cannot hash #{err.path}: #{err.message}")
   }
   _ = fs.write_file(".reviewed", key)
 }

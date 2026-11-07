@@ -218,7 +218,7 @@ main = true
 A config that imports this plugin declares `reviewer :: echoer.agent()` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
 a parameter that takes such an agent, and `echoer.Reply`, the reply a call to one returns
-in its `Ok`, as `result[echoer.Reply, echoer.Error]`, whose `words` field the
+in its `.ok`, as `result[echoer.Reply, echoer.Error]`, whose `words` field the
 `[[kind.reply]]` table above adds to `value`. A kind that declares no reply fields has no
 reply type: a call to it returns `result[str, echoer.Error]`. Each worker kind has its own
 types: a second, non-main kind `deep` would be made by `echoer.deep_agent(…)`, with
@@ -910,7 +910,7 @@ The reply is one envelope. `outcome` is `finished`, `unfinished`, `no_reply` or
 present only when you actually measured them — a reported `0` shows up as a measured zero.
 A `finished` envelope also carries the reply the config reads:
 
-- `text` is the reply's `value`, your agent's final message, and the whole `Ok` when the
+- `text` is the reply's `value`, your agent's final message, and the whole `.ok` when the
   kind declares no reply fields; left out, it is `""`. An
   agent of a plugin's kind replies with text, so it declares no type of its own with
   `-> T` (lang-v2 §9.3).
@@ -919,7 +919,7 @@ A `finished` envelope also carries the reply the config reads:
   zero — `""`, `0`, `false`, `0s`, `[]`, `{}`; one of the wrong type is a malformed
   envelope; a member you did not declare is ignored.
 
-Both are read only beside `"outcome":"finished"`. Every other outcome is the call's `Err`,
+Both are read only beside `"outcome":"finished"`. Every other outcome is the call's `.err`,
 an `echoer.Error` whose `message` is afkd's own words for why the run did not finish — so
 a reason of yours belongs on stderr, where the service log keeps it. The agent's
 `duration` is afkd's too: the spans afkd measured, summed over the run's calls.
@@ -975,8 +975,8 @@ nightly :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match reviewer("review the デプロイ notes") {
-      Ok(review) => $ echo #{review.words} words: #{review.value}
-      Err(e) => fail("the review did not finish: #{e.message}")
+      .ok(review) => $ echo #{review.words} words: #{review.value}
+      .err(e) => fail("the review did not finish: #{e.message}")
     }
   }
 }

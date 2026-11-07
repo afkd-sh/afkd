@@ -35,9 +35,9 @@ pub(crate) enum Val {
     /// A package's error (§5.4): what a fallible call other than a process returned
     /// when it failed; a call that worked gives `nil`.
     Error(Box<CallError>),
-    /// `Ok(value)`: a `result[T, E]` that worked (§5.4).
+    /// `.ok(value)`: a `result[T, E]` that worked (§5.4).
     Ok(Box<Self>),
-    /// `Err(error)`: a `result[T, E]` that did not (§5.4).
+    /// `.err(error)`: a `result[T, E]` that did not (§5.4).
     Err(Box<Self>),
     /// A tracker's claimed item (§13.8).
     Handle(Box<Handle>),
@@ -86,7 +86,7 @@ pub(crate) struct CallResult {
 }
 
 /// A package's error (§5.4): `fs.Error`, `afkd.Daemon_Error`, `git.Error`, `strconv.Error`,
-/// `json.Error`, an `http.Error`, a plugin's `<leaf>.Error`, an agent call's `Err`, or what
+/// `json.Error`, an `http.Error`, a plugin's `<leaf>.Error`, an agent call's `.err`, or what
 /// a failed process's result or an outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
@@ -123,7 +123,7 @@ impl CallError {
     }
 }
 
-/// A std call's `result[T, E]` (§5.4): `Ok` of the value it gave, or `Err` of its package's
+/// A std call's `result[T, E]` (§5.4): `.ok` of the value it gave, or `.err` of its package's
 /// error of why it failed.
 pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
     match result {
@@ -337,8 +337,8 @@ impl Val {
             // Not a type: every package's error is one value here.
             Self::Result(_) => "a call's result",
             Self::Error(_) => "an error",
-            Self::Ok(_) => "an Ok result",
-            Self::Err(_) => "an Err result",
+            Self::Ok(_) => "an .ok result",
+            Self::Err(_) => "an .err result",
             Self::Handle(_) => "a handle",
             Self::Def(_) => "a definition",
             Self::Made(_) => "an agent",

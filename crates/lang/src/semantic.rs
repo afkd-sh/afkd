@@ -207,8 +207,8 @@ coder :: claude.agent(
 
 helper :: proc() {
   match coder("go — 日本語で") {
-    Ok(_) => { }
-    Err(e) => fail("coder: #{e.message}")
+    .ok(_) => { }
+    .err(e) => fail("coder: #{e.message}")
   }
 }
 

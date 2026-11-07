@@ -98,7 +98,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     let stmts = &task.code.body.stmts;
     assert_eq!(stmts.len(), 3);
 
-    // for _ in 0..<3 { match builder(…) { Ok(_) => { }; Err(e) => fail(…) };
+    // for _ in 0..<3 { match builder(…) { .ok(_) => { }; .err(e) => fail(…) };
     // match critic(…) { … }; if fs.is_file("#{run.scratch_dir}/…") { break } }
     let StmtKind::For(repeat) = &stmts[0].kind else {
         panic!("a for: {:?}", stmts[0]);
@@ -779,12 +779,12 @@ totals :: proc(oere: list[int], kronor: list[float]) {{
 
 #[test]
 fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
-    // `??` on a `result[T, E]` unwraps an `Ok` and falls back on `Err` (§5.4); on a `T?`,
+    // `??` on a `result[T, E]` unwraps an `.ok` and falls back on `.err` (§5.4); on a `T?`,
     // a `result[T, E]?` among them, it falls back on `nil` alone and keeps a result whole.
     let program = ir_of(
         r#"lanes :: proc(r: result[int, str], maybe: result[int, str]?, n: int?) {
   a := r ?? 0
-  b := maybe ?? Err("no lane — 車線なし")
+  b := maybe ?? .err("no lane — 車線なし")
   c := n ?? 1
   $ echo #{a} #{b ?? 2} #{c}
 }

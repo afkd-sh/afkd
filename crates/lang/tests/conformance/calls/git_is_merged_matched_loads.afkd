@@ -1,15 +1,15 @@
 // case: check
 // spec: 14, 5.4, 14.5
 // Matched, read with `??`, held in a typed local or dropped whole with `_ =`, the result is
-// read like any, and its `Err` holds a `git.Error` like any package's (§5.4).
+// read like any, and its `.err` holds a `git.Error` like any package's (§5.4).
 import "std:git"
 
 pushed :: proc(branch: str, e: git.Error?) -> bool {
   match git.is_merged("HEAD", into="origin/master") {
-    Ok(merged) => {
+    .ok(merged) => {
       if !merged { fail("the commit never reached origin/master - the push did not land") }
     }
-    Err(err) => fail("cannot tell whether HEAD reached origin/master: #{err.message}")
+    .err(err) => fail("cannot tell whether HEAD reached origin/master: #{err.message}")
   }
   answer := git.is_merged(branch, into="feat/ünï — 日本 it's") ?? false
   kept: result[bool, git.Error] = git.is_merged(branch, into="master")
@@ -17,8 +17,8 @@ pushed :: proc(branch: str, e: git.Error?) -> bool {
   m := false
   m = git.is_merged(branch, into="master") ?? false
   match kept {
-    Ok(_) => $ echo kept
-    Err(broken) => {
+    .ok(_) => $ echo kept
+    .err(broken) => {
       last: git.Error = broken
       return last.message == ""
     }

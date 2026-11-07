@@ -1,7 +1,7 @@
 // case: fail
 // spec: 14, 5.4
 // A parse returns one result: where its number is expected it is a mismatch, it does not
-// destructure into a number and an error, and one never used is a warning. The error an `Err`
+// destructure into a number and an error, and one never used is a warning. The error an `.err`
 // holds is read as every package error is (§5.4).
 import "std:strconv"
 
@@ -10,11 +10,11 @@ total :: proc(text: str, e: strconv.Eror) -> int { // error: unknown type "strco
   // error-next: cannot interpolate a result[float, strconv.Error] // hint: match it first, then interpolate the value
   $ echo #{strconv.parse_float(text)}
   takes(strconv.parse_int(text)) // error: expected int, found result[int, strconv.Error] // note: parameter n of takes is declared here (daemon.afkd:27)
-  strconv.parse_int("合計 — 7") // warning: the result[int, strconv.Error] that strconv.parse_int returns is never used // hint: match it, as in match strconv.parse_int(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = strconv.parse_int(…)
-  n, err := strconv.parse_int(text) // error: strconv.parse_int(text) gives one result[int, strconv.Error], not 2 values // hint: match it: match strconv.parse_int(text) { Ok(n) => …; Err(err) => … }
+  strconv.parse_int("合計 — 7") // warning: the result[int, strconv.Error] that strconv.parse_int returns is never used // hint: match it, as in match strconv.parse_int(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = strconv.parse_int(…)
+  n, err := strconv.parse_int(text) // error: strconv.parse_int(text) gives one result[int, strconv.Error], not 2 values // hint: match it: match strconv.parse_int(text) { .ok(n) => …; .err(err) => … }
   match strconv.parse_int(text) {
-    Ok(v) => v
-    Err(bad) => {
+    .ok(v) => v
+    .err(bad) => {
       // error-next: cannot interpolate a strconv.Error // hint: interpolate one of its fields: #{bad.<field>}
       $ echo #{bad}
       if bad == bad { return 0 } // error: strconv.Error values cannot be compared // hint: an error never compares: compare its fields, as in bad.message

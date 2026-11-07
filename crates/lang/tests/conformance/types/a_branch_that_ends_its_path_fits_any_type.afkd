@@ -1,21 +1,21 @@
 // case: check
 // spec: 7.1, 7.4, 7.12
 // A branch that ends its path with `return`, `break` or `fail(…)` gives no value, so it
-// fits beside a branch of any type: `Err(e) => fail(…)` beside `Ok(v) => v`, a `return`
+// fits beside a branch of any type: `.err(e) => fail(…)` beside `.ok(v) => v`, a `return`
 // that leaves the proc from inside a value, and a `break` that leaves the loop.
 import "std:io"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return Ok(1)
+    return .ok(1)
   }
-  Err("no lane named #{name} — 日本")
+  .err("no lane named #{name} — 日本")
 }
 
 lane :: proc(name: str) -> int {
   n := match lane_of(name) {
-    Ok(v) => v
-    Err(e) => fail("lane_of: #{e}")
+    .ok(v) => v
+    .err(e) => fail("lane_of: #{e}")
   }
   n
 }

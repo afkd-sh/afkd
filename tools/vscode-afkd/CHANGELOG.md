@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- `Ok` and `Err` are no words of the language any more: a result's members are `.ok(…)` and
+  `.err(…)`, which paint as every enum member does, `variable.other.enummember.afkd`.
+
 ## 0.5.0
 
 - `match` paints as `keyword.control.afkd` where it starts a statement, before the value it

@@ -3,7 +3,7 @@
 // A process result's and an outcome's `error` is a typed error of its own domain, nil when
 // it worked: tested against nil, never interpolated, never compared. The `error` of a local
 // or parameter narrows as the local would; a field path's, a call's and an item's does not.
-// A failed agent call's error is its result's `Err`, of its kind's domain.
+// A failed agent call's error is its result's `.err`, of its kind's domain.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
@@ -42,8 +42,8 @@ checked :: proc() {
     $ echo "#{r.error.message} #{r.error.code}"
   }
   match writer("go") {
-    Ok(_) => { }
-    Err(err) => fail(err.message)
+    .ok(_) => { }
+    .err(err) => fail(err.message)
   }
   if r.error == nil {
     $ echo worked
@@ -85,8 +85,8 @@ assigned :: proc() {
 
 codex_fields :: proc() {
   match reviewer("review") {
-    Ok(_) => { }
-    Err(err) => {
+    .ok(_) => { }
+    .err(err) => {
       // error-next: codex.Error has no field "code" // hint: its fields are message
       $ echo #{err.code}
     }

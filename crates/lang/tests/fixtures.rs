@@ -259,16 +259,16 @@ fn the_complete_example_reads_as_written() {
         r##"gate :: proc(run: afkd.Run, phase: str, build: str, critique: str) -> Verdict
   for _ in 0..<3
     match builder(prompt(build))
-      Ok(_) =>
+      .ok(_) =>
         {block}
-      Err(e) =>
+      .err(e) =>
         fail("builder: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
       return .blocked
     match critic(prompt(critique))
-      Ok(_) =>
+      .ok(_) =>
         {block}
-      Err(e) =>
+      .err(e) =>
         fail("critic: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
       return .approved
@@ -295,9 +295,9 @@ fn the_complete_example_reads_as_written() {
     fail("git fetch: #{fetched.error.message}")
   with git.worktree("origin/master")
     match discusser(DISCUSS_PROMPT)
-      Ok(_) =>
+      .ok(_) =>
         {block}
-      Err(e) =>
+      .err(e) =>
         fail("discusser: #{e.message}")
 "#
     );
@@ -401,14 +401,14 @@ fn the_before_and_after_example_parses_clean() {
         r##"task :: proc(run: afkd.Run)
   for _ in 0..<3
     match builder("Implement the next item in TODO.md.")
-      Ok(_) =>
+      .ok(_) =>
         {block}
-      Err(e) =>
+      .err(e) =>
         fail("builder: #{e.message}")
     match critic("Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
-      Ok(_) =>
+      .ok(_) =>
         {block}
-      Err(e) =>
+      .err(e) =>
         fail("critic: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/review.ok")
       break

@@ -26,12 +26,12 @@ reviewer :: codex.agent(
 develop :: service(manual) {
   on_run proc(run: afkd.Run) {
     match builder("implement task.md — 日本 ✓") {
-      Ok(_) => { }
-      Err(e) => fail("builder: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("builder: #{e.message}")
     }
     match reviewer("review the diff") {
-      Ok(_) => { }
-      Err(e) => fail("reviewer: #{e.message}")
+      .ok(_) => { }
+      .err(e) => fail("reviewer: #{e.message}")
     }
   }
 }

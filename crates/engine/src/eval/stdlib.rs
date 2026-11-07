@@ -54,7 +54,7 @@ pub(super) const SH_TIMEOUT: Duration = Duration::from_mins(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Evaluator<'_, '_> {
-    /// `fs.read_file(path)`'s result (§14.2): `Ok` of the file's text, or `Err` of the
+    /// `fs.read_file(path)`'s result (§14.2): `.ok` of the file's text, or `.err` of the
     /// `fs.Error` of why it could not be read, whose `message` is the bare reason. A fault is
     /// an argument the checker rules out.
     fn fs_read_file(
@@ -72,8 +72,8 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `hash.sha256_file(path)`'s result (§14.13): `Ok` of the SHA-256 of the file's bytes,
-    /// read in pieces, or `Err` of the `hash.Error` of why it could not be read, worded as
+    /// `hash.sha256_file(path)`'s result (§14.13): `.ok` of the SHA-256 of the file's bytes,
+    /// read in pieces, or `.err` of the `hash.Error` of why it could not be read, worded as
     /// `fs.read_file`'s. A fault is an argument the checker rules out.
     fn hash_sha256_file(
         &self,
@@ -231,8 +231,8 @@ impl Evaluator<'_, '_> {
     }
 
     /// An http call's result (§14.17), its request sent as an `Http` node labelled with its
-    /// method and host, and relabelled with the status an answer gives: `Ok` of the response,
-    /// whatever its status; or `Err` of the `http.Error` of why no answer came. A negative
+    /// method and host, and relabelled with the status an answer gives: `.ok` of the response,
+    /// whatever its status; or `.err` of the `http.Error` of why no answer came. A negative
     /// timeout fails the run; a fault of another wording is an argument the checker rules out.
     fn http(
         &self,
@@ -352,8 +352,8 @@ impl Evaluator<'_, '_> {
         )
     }
 
-    /// A json getter's result (§14.10): `Ok` of a single getter's value, `nil` where the path
-    /// reaches nothing, or with `list` of a list getter's values; or `Err` of the `json.Error`
+    /// A json getter's result (§14.10): `.ok` of a single getter's value, `nil` where the path
+    /// reaches nothing, or with `list` of a list getter's values; or `.err` of the `json.Error`
     /// of why they cannot be read, whose `path` is the path as given.
     fn json_get(
         &self,
@@ -376,8 +376,8 @@ impl Evaluator<'_, '_> {
         })))
     }
 
-    /// `json.decode(text, T)`'s result (§14.10): `Ok` of the text as a value of `shape`, the
-    /// shape of `T`; or `Err` of the `json.Error` of where it falls short, whose `path` is that
+    /// `json.decode(text, T)`'s result (§14.10): `.ok` of the text as a value of `shape`, the
+    /// shape of `T`; or `.err` of the `json.Error` of where it falls short, whose `path` is that
     /// place, `""` for the root and the text itself.
     pub(super) fn json_decode(
         &self,
@@ -953,8 +953,8 @@ impl Evaluator<'_, '_> {
         Ok(self.wall_time(mono, unix))
     }
 
-    /// `time.parse(text, layout)`'s result (§14.8): `Ok` of the time `text`, trimmed of the
-    /// whitespace around it, names when read by `layout`; or `Err` of the `time.Error` of why
+    /// `time.parse(text, layout)`'s result (§14.8): `.ok` of the time `text`, trimmed of the
+    /// whitespace around it, names when read by `layout`; or `.err` of the `time.Error` of why
     /// it names none, which quotes the text as it was given.
     fn time_parse(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [text, layout] = self.bind(frame, args, ["text", "layout"], ctx)?;
@@ -1087,8 +1087,8 @@ impl Evaluator<'_, '_> {
         error.map_or(Val::Nil, |error| daemon_error(name, error))
     }
 
-    /// `afkd.get_capacity(q)`'s result (§14.4): `Ok` of `queue`'s capacity as it is now, the
-    /// declared one or the one last set on its lane; or `Err` of an `afkd.Daemon_Error` when no
+    /// `afkd.get_capacity(q)`'s result (§14.4): `.ok` of `queue`'s capacity as it is now, the
+    /// declared one or the one last set on its lane; or `.err` of an `afkd.Daemon_Error` when no
     /// lane of that name is declared. Without the daemon's lanes nothing can have changed a
     /// lane, so the declared capacity is the one it has. A script, or a call with a
     /// `daemon`, asks that daemon.
@@ -1316,13 +1316,13 @@ const NOT_A_NUMBER: &str = "not a number";
 /// A strconv parse's `message` for a number outside what its type holds (§14.9).
 const OUT_OF_RANGE: &str = "out of range";
 
-/// A parse's result (§14.9): `Ok` of the number, or `Err` of a `strconv.Error` whose `message`
+/// A parse's result (§14.9): `.ok` of the number, or `.err` of a `strconv.Error` whose `message`
 /// is the bare reason.
 fn parsed(number: Result<Val, &'static str>) -> Val {
     outcome(number.map_err(|reason| CallError::new(reason.to_owned())))
 }
 
-/// An `re` call's result (§14.14): `Ok` of its value, or `Err` of an `re.Error` whose `message`
+/// An `re` call's result (§14.14): `.ok` of its value, or `.err` of an `re.Error` whose `message`
 /// says why the pattern is invalid.
 fn matched(value: Result<Val, String>) -> Val {
     outcome(value.map_err(CallError::new))

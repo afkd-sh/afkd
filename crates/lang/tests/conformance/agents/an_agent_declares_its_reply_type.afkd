@@ -41,20 +41,20 @@ site :: service(manual) {
     d := deep("group them") ?? {}
     $ echo "#{label} #{same} #{n} #{x} #{ok} #{l} #{len(files)} #{len(m)} #{len(d)}"
     match one("the worst one") {
-      Ok(worst) => $ echo "#{worst.path} #{worst.level}"
-      Err(e) => fail(e.message)
+      .ok(worst) => $ echo "#{worst.path} #{worst.level}"
+      .err(e) => fail(e.message)
     }
     match mapper("the tree") {
-      Ok(tree) => $ echo "#{tree.name} #{len(tree.kids)}"
-      Err(e) => fail(e.message)
+      .ok(tree) => $ echo "#{tree.name} #{len(tree.kids)}"
+      .err(e) => fail(e.message)
     }
     match reporter("report") {
-      Ok(rep) => {
+      .ok(rep) => {
         if rep != nil {
           $ echo "#{rep.note ?? ""} #{len(rep.files)}"
         }
       }
-      Err(e) => fail(e.message)
+      .err(e) => fail(e.message)
     }
     a := finder
     for each in [ finder, a ] {

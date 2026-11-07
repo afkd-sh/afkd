@@ -36,13 +36,13 @@ site :: service(manual) {
     tested := $ cargo test
     review: claude.Error? = nil
     match writer("summarise") {
-      Ok(_) => { }
-      Err(err) => review = err
+      .ok(_) => { }
+      .err(err) => review = err
     }
     second: codex.Error? = nil
     match reviewer("review") {
-      Ok(_) => { }
-      Err(err) => second = err
+      .ok(_) => { }
+      .err(err) => second = err
     }
     failures := Failures{ build: built.error, run: nil, review: review, second: second }
     e := first([ built.error, tested.error ])

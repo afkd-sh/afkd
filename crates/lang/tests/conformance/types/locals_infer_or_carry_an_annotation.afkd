@@ -26,8 +26,8 @@ pick :: proc(name: str, tries := TRIES, target: Target = .staging, hint: str? = 
   if name != "" && target == .production && pause > 1s {
     reply: result[str, claude.Error] = coder(label)
     match reply {
-      Ok(_) => { }
-      Err(e) => fail(e.message)
+      .ok(_) => { }
+      .err(e) => fail(e.message)
     }
   }
   maybe ?? label

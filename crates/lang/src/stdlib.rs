@@ -2489,8 +2489,8 @@ mod tests {
         }
     }
 
-    /// §5.7: `T?` is absence only. A std call reports a failure as the `Err` of a result, so
-    /// an optional non-error value it returns, in a result's `Ok` or on its own, means "not
+    /// §5.7: `T?` is absence only. A std call reports a failure as the `.err` of a result, so
+    /// an optional non-error value it returns, in a result's `.ok` or on its own, means "not
     /// there".
     #[test]
     fn no_std_call_reports_a_failure_as_nil() {

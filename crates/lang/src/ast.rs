@@ -982,12 +982,11 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// The names the pattern binds, in order: `v` of `Ok(v)` or `Err(v)`, `why` and `code`
+    /// The names the pattern binds, in order: `v` of `.ok(v)` or `.err(v)`, `why` and `code`
     /// of `.failed(why, code)`; a `_` binds nothing.
     #[must_use]
     pub fn bindings(&self) -> Vec<&Ident> {
         match &self.kind {
-            PatternKind::Ok(name) | PatternKind::Err(name) => name.iter().collect(),
             PatternKind::Member {
                 places: Some(places),
                 ..
@@ -1005,12 +1004,8 @@ impl Pattern {
 /// The patterns of a match arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatternKind {
-    /// `Ok(v)`: a result that worked, its value bound to `v`; `None` for `Ok(_)`.
-    Ok(Option<Ident>),
-    /// `Err(e)`: a result that did not, its error bound to `e`; `None` for `Err(_)`.
-    Err(Option<Ident>),
     /// `.member`, an enum value, or `.member(a, _)`, one that carries values, each bound by
-    /// its place.
+    /// its place: a result's `.ok(v)` and `.err(e)` among them.
     Member {
         /// The member's name.
         name: Ident,

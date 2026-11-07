@@ -27,13 +27,13 @@ site :: service(manual) {
     }
     for pattern in [ "**/*.md", "docs — 日本/?.md", ".git/*", "none/*", "a**" ] {
       match fs.glob(pattern) {
-        Ok(paths) => {
+        .ok(paths) => {
           $ echo glob #{pattern} #{len(paths)}
           for p in paths {
             $ echo "  " #{p}
           }
         }
-        Err(bad) => $ echo glob #{bad.path} — #{bad.message}
+        .err(bad) => $ echo glob #{bad.path} — #{bad.message}
       }
     }
     copied := fs.copy("top.md", "copie ✓.md")
@@ -63,7 +63,7 @@ site :: service(manual) {
     }
     for path in [ "top.md", "docs — 日本", "current", "gone ✓" ] {
       match fs.stat(path) {
-        Ok(stat) => {
+        .ok(stat) => {
           // A directory's size is the filesystem's own, so only a file's and a link's show.
           size := "#{stat.size}"
           if stat.is_dir {
@@ -71,7 +71,7 @@ site :: service(manual) {
           }
           $ echo stat #{path} #{size} #{stat.is_file} #{stat.is_dir} #{stat.is_link} #{time.since(stat.modified) < 1m}
         }
-        Err(serr) => $ echo stat #{serr.path} — #{serr.message}
+        .err(serr) => $ echo stat #{serr.path} — #{serr.message}
       }
     }
   }

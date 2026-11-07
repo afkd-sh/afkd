@@ -1,0 +1,82 @@
+// case: check
+// spec: 5.4, 7.12, 6.4
+// A result's members are `.ok` and `.err`. Each is built with its one value, typed by a
+// return, a proc's last expression, an argument, a typed local, a struct field, a list's
+// item and a `T?`, and a match takes `.ok(v)`, `.err(e)`, `.ok(_)`, `.err(_)` and `_`.
+// `??` still reads the value, and an enum's own plain `ok` member is built and matched
+// alone.
+import "std:fs"; import "std:io"
+
+Lookup :: struct {
+  name: str,
+  lane: result[int, str],
+}
+
+Verdict :: enum { ok, no }
+
+lane_of :: proc(name: str) -> result[int, str] {
+  if name == "ops" {
+    return .ok(1)
+  }
+  .err("no lane named #{name} — 日本")
+}
+
+listing :: proc(path: str) -> result[str, fs.Error]? {
+  if path == "" {
+    return nil
+  }
+  .ok("📁 #{path}")
+}
+
+report :: proc(r: result[int, str]) -> str {
+  match r {
+    .ok(lane) => "lane #{lane + 1 - 1}"
+    .err(e) => "✗ #{e}"
+  }
+}
+
+worked :: proc(r: result[int, str]) -> bool {
+  match r {
+    .ok(_) => true
+    .err(_) => false
+  }
+}
+
+first_lane :: proc(r: result[int, str]) -> int {
+  match r {
+    .ok(lane) => lane
+    _ => 0
+  }
+}
+
+judge :: proc(lane: int) -> Verdict {
+  if lane > 0 {
+    return .ok
+  }
+  .no
+}
+
+main :: proc() {
+  first: result[int, str] = .ok(3)
+  missing: result[int, str] = .err("none")
+  lookup := Lookup{ name: "web", lane: .err("not yet") }
+  lanes: list[result[int, str]] = [ .ok(2), .err("down — 停止"), first, missing, lookup.lane ]
+  for r in lanes {
+    io.println("#{report(r)} #{worked(r)} #{first_lane(r)}")
+  }
+  io.println(report(.ok(7)))
+  io.println(report(.err("by hand — 手作業")))
+  fallback := lane_of("web") ?? 0
+  io.println("#{fallback}")
+  found := listing("/srv/ノート")
+  if found != nil {
+    match found {
+      .ok(text) => io.println(text)
+      .err(e) => io.println(e.message)
+    }
+  }
+  match judge(fallback) {
+    .ok => io.println("ok")
+    .no => io.println("no")
+  }
+}

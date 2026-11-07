@@ -523,6 +523,11 @@ fn cases() -> Vec<Case> {
             "Build :: enum { queued, failed(why: str, code: int) }\n",
         ),
         main_case(
+            "parser/a_member_named_ok_carries_values",
+            "a member named ok cannot carry values",
+            "Verdict :: enum { ok(str), refused }\n",
+        ),
+        main_case(
             "parser/a_member_with_empty_parentheses",
             "a member's ( ) hold at least one type",
             "Build :: enum { queued, failed() }\n",
@@ -645,7 +650,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/bar_before_a_match_arm",
             "unexpected `|` before a match arm",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | Ok(v) => return v\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | .ok(v) => return v\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+        ),
+        main_case(
+            "parser/a_retired_result_word",
+            "Err is .err now",
+            "half :: proc(n: int) -> result[int, str] {\n  if n < 0 {\n    return Err(\"負 — #{n}\")\n  }\n  return .ok(n / 2)\n}\n",
         ),
         main_case(
             "parser/parallel_argument",
@@ -2196,8 +2206,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/a_match_case_with_two_arms",
-            "Ok has two arms",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(v) => $ echo #{v}\n    Ok(w) => $ echo #{w}\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+            ".ok has two arms",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .ok(v) => $ echo #{v}\n    .ok(w) => $ echo #{w}\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
             "check/a_match_missing_a_case",
@@ -2222,47 +2232,52 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_member_pattern_on_a_result",
             ".low is not a pattern of a result[int, str]",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
-            "check/a_result_pattern_on_an_enum",
-            "Ok(…) is not a pattern of Level",
-            "Level :: enum { low, high }\n\ngo :: proc(level: Level) {\n  match level {\n    Ok(v) => $ echo #{v}\n    _ => $ echo 日本\n  }\n}\n",
+            "check/a_result_member_takes_one_value",
+            ".ok takes 1 value, found 2",
+            "go :: proc(n: int) -> result[int, str] {\n  return .ok(n, \"半分\")\n}\n",
         ),
         main_case(
-            "check/ok_takes_one_value",
-            "Ok takes one value",
-            "go :: proc(n: int) -> result[int, str] {\n  return Ok(n, \"半分\")\n}\n",
+            "check/a_result_member_names_its_value",
+            "the values a member carries have no names",
+            "go :: proc(n: int) -> result[int, str] {\n  return .err(error=\"半分 — 日本\")\n}\n",
+        ),
+        main_case(
+            "check/a_result_member_without_its_value",
+            "result[int, str].ok takes 1 value",
+            "go :: proc() -> result[int, str] {\n  return .ok\n}\n",
         ),
         main_case(
             "check/ok_where_no_result_is_expected",
-            "expected int, found Ok(…)",
-            "go :: proc(n: int) -> int {\n  return Ok(n)\n}\n",
+            "expected int, found .ok(…)",
+            "go :: proc(n: int) -> int {\n  return .ok(n)\n}\n",
         ),
         main_case(
             "check/ok_with_no_error_type",
             "does not say its error type",
-            "go :: proc() {\n  count := Ok(3)\n  _ = count\n}\n",
+            "go :: proc() {\n  count := .ok(3)\n  _ = count\n}\n",
         ),
         main_case(
             "check/err_with_no_value_type",
             "does not say its value type",
-            "go :: proc() {\n  _ = Err(\"半分 — 日本\")\n}\n",
+            "go :: proc() {\n  _ = .err(\"半分 — 日本\")\n}\n",
         ),
         main_case(
             "check/a_result_has_no_value_field",
             "has no field \"value\"",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  r := half(n)\n  $ echo #{r.value}\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  r := half(n)\n  $ echo #{r.value}\n}\n",
         ),
         main_case(
             "check/a_result_never_compares",
             "values cannot be compared",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  if half(n) == half(2) {\n    $ echo 日本\n  }\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  if half(n) == half(2) {\n    $ echo 日本\n  }\n}\n",
         ),
         main_case(
             "check/a_result_does_not_interpolate",
             "cannot interpolate a result[int, str]",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  $ echo \"半分 — #{half(n)}\"\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  $ echo \"半分 — #{half(n)}\"\n}\n",
         ),
         // --- Settings -----------------------------------------------------------------
         main_case(
@@ -2715,7 +2730,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/code_after_match",
             "code after match never runs",
-            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) => return v\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n  return 0\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    .ok(v) => return v\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n  return 0\n}\n",
         ),
         main_case(
             "warn/code_after_fail",
@@ -2832,7 +2847,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 382;
+const SITES: usize = 385;
 
 #[test]
 fn the_catalogue_covers_every_site() {

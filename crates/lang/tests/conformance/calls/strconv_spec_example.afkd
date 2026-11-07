@@ -9,7 +9,7 @@ budget :: proc(input: str, judge: claude.Agent) -> (int, float) {
   n := strconv.parse_int(input) ?? 0                 // 0 when it does not parse
 
   match strconv.parse_int(input) {
-    Ok(_) => return n, ratio
-    Err(bad) => fail("not a number: #{input}: #{bad.message}")
+    .ok(_) => return n, ratio
+    .err(bad) => fail("not a number: #{input}: #{bad.message}")
   }
 }

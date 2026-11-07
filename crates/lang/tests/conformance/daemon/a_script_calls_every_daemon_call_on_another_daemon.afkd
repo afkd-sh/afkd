@@ -17,8 +17,8 @@ main :: proc(args: list[str]) {
   _ = afkd.restart(args[1], daemon=lab)
   _ = afkd.run("develop.#{len(args)}", daemon=orion)
   match afkd.get_capacity("ops.heavy", daemon=lab) {
-    Ok(now) => io.println("ops.heavy: #{now}")
-    Err(err) => io.eprintln("#{err.message}")
+    .ok(now) => io.println("ops.heavy: #{now}")
+    .err(err) => io.eprintln("#{err.message}")
   }
   _ = afkd.set_capacity("ops.heavy", 1, daemon=lab)
   _ = afkd.reset_capacity("重い", daemon=lab)

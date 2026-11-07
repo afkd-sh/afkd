@@ -8,8 +8,8 @@ catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
     page := sh("printf '%s' '{\"items\":[{\"id\":7}]}'")
     match json.strings(page.stdout, "items[].id") {
-      Ok(ids) => $ echo #{len(ids)}
-      Err(err) => {
+      .ok(ids) => $ echo #{len(ids)}
+      .err(err) => {
         $ echo "#{err.message} — #{err.path} ✓"
         // error-next: json.Error has no field "code" // hint: its fields are message and path
         $ echo #{err.code}

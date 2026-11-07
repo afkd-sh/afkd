@@ -59,13 +59,31 @@ pub const RESULT_TYPE: &str = "result";
 /// still keys a setting and names a member after a dot.
 pub const MATCH: &str = "match";
 
-/// The prelude word that builds a result that worked (§5.4), and a match arm's pattern
-/// for one.
+/// The retired word for a result that worked: `Ok(…)`, as a value or a pattern, is read
+/// as `.ok(…)` and reported (§5.4).
 pub const OK: &str = "Ok";
 
-/// The prelude word that builds a result that did not work (§5.4), and a match arm's
-/// pattern for one.
+/// The retired word for a result that did not work: `Err(…)`, as a value or a pattern, is
+/// read as `.err(…)` and reported (§5.4).
 pub const ERR: &str = "Err";
+
+/// The member of a result that worked (§5.4): `.ok(value)` builds one, and `.ok(v)`
+/// matches one.
+pub const OK_MEMBER: &str = "ok";
+
+/// The member of a result that did not work (§5.4): `.err(error)` builds one, and
+/// `.err(e)` matches one.
+pub const ERR_MEMBER: &str = "err";
+
+/// Which of a result's members `name` is: `Some(true)` for `ok`, `Some(false)` for `err`,
+/// `None` for any other name.
+pub(crate) fn result_member(name: &str) -> Option<bool> {
+    match name {
+        OK_MEMBER => Some(true),
+        ERR_MEMBER => Some(false),
+        _ => None,
+    }
+}
 
 /// The word after an import's path that names what it binds (§3.4): `import "x" as y`.
 pub const IMPORT_AS: &str = "as";
@@ -1613,10 +1631,23 @@ impl<'s> Parser<'s> {
 
     /// A member, `name` or `name(type, …)`, the types of the values it carries (§5.2). A
     /// place written with a name, `why: str`, is reported, and its type kept; so is an
-    /// empty `( )`.
+    /// empty `( )`, and values on a member named `ok` or `err`, whose builds are a
+    /// result's.
     fn enum_member(&mut self) -> PResult<EnumMember> {
         let name = self.ident("a member name")?;
         let start = name.span.start;
+        if result_member(&name.name).is_some() && self.at(&TokenKind::LParen) {
+            self.diags.push(
+                Diagnostic::error(
+                    name.span,
+                    format!("a member named {} cannot carry values", name.name),
+                )
+                .hint(format!(
+                    ".{}(…) builds a result; pick another name for the member",
+                    name.name
+                )),
+            );
+        }
         let Some(open) = self.eat(&TokenKind::LParen) else {
             return Ok(EnumMember {
                 span: name.span,
@@ -2668,8 +2699,9 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// A match arm's pattern: `Ok(name)`, `Err(name)`, either with `_` for the name,
-    /// `.member`, `.member(name, …)` with `_` for any place, or `_`.
+    /// A match arm's pattern: `.member`, `.member(name, …)` with `_` for any place, or
+    /// `_`. The retired `Ok(name)` and `Err(name)` are read as `.ok(name)` and
+    /// `.err(name)`, and reported.
     fn pattern(&mut self) -> PResult<Pattern> {
         let start = self.peek().span.start;
         let kind = match self.peek_kind() {
@@ -2680,45 +2712,90 @@ impl<'s> Parser<'s> {
             TokenKind::Ident(word)
                 if matches!(word.as_str(), OK | ERR) && self.nth(1) == &TokenKind::LParen =>
             {
-                let ok = word == OK;
-                self.bump();
-                self.bump();
-                let name = self.ident("a name to bind, or _")?;
-                self.expect(&TokenKind::RParen, "`)`")?;
-                let name = (name.name != "_").then_some(name);
-                if ok {
-                    PatternKind::Ok(name)
-                } else {
-                    PatternKind::Err(name)
+                let member = if word == OK { OK_MEMBER } else { ERR_MEMBER };
+                let name = Ident {
+                    name: member.to_owned(),
+                    span: self.bump(),
+                };
+                let open = self.bump();
+                let places = self.pattern_places(open);
+                self.report_retired_result_word(name.span);
+                match places {
+                    Some(places) => PatternKind::Member {
+                        name,
+                        places: Some(places),
+                    },
+                    None => PatternKind::Error,
                 }
             }
             TokenKind::Dot if matches!(self.nth(1), TokenKind::Ident(_)) => {
                 self.bump();
                 let name = self.ident("a member name")?;
-                let places = self.eat(&TokenKind::LParen).map(|open| {
-                    self.comma_list(open, Noun::Places, |p| {
-                        let place = p.ident("a name to bind, or _")?;
-                        Ok(PatternPlace {
-                            span: place.span,
-                            name: (place.name != "_").then_some(place),
-                            trivia: Trivia::NONE,
-                        })
-                    })
-                });
-                PatternKind::Member { name, places }
+                match self.eat(&TokenKind::LParen) {
+                    None => PatternKind::Member { name, places: None },
+                    Some(open) => match self.pattern_places(open) {
+                        Some(places) => PatternKind::Member {
+                            name,
+                            places: Some(places),
+                        },
+                        None => PatternKind::Error,
+                    },
+                }
             }
             _ => {
                 let hint = "an arm is <pattern> => <statement>".to_owned();
-                return Err(self.expected_hint(
-                    "a pattern: Ok(name), Err(name), .member, .member(…) or _",
-                    hint,
-                ));
+                return Err(self.expected_hint("a pattern: .member, .member(…) or _", hint));
             }
         };
         Ok(Pattern {
             kind,
             span: self.since(start),
         })
+    }
+
+    /// The places of a member pattern, `(name, _, …)`, after its `(` at `open`; `None`
+    /// when one could not be read, which is reported, so the arm stands for every case
+    /// and its count is not also judged.
+    fn pattern_places(&mut self, open: Span) -> Option<Vec<PatternPlace>> {
+        let (places, whole) = self.comma_items(open, Noun::Places, |p| {
+            let place = p.ident("a name to bind, or _")?;
+            Ok(PatternPlace {
+                span: place.span,
+                name: (place.name != "_").then_some(place),
+                trivia: Trivia::NONE,
+            })
+        });
+        whole.then_some(places)
+    }
+
+    /// Reads a callee `expr` that is a retired result word, `Ok` or `Err`, as the member
+    /// `.ok` or `.err` it is now, and gives the word's span to report once its call is read.
+    fn retired_result_word(expr: &mut Expr) -> Option<Span> {
+        let ExprKind::Name(word) = &expr.kind else {
+            return None;
+        };
+        let member = match word.as_str() {
+            OK => OK_MEMBER,
+            ERR => ERR_MEMBER,
+            _ => return None,
+        };
+        expr.kind = ExprKind::EnumValue(Ident {
+            name: member.to_owned(),
+            span: expr.span,
+        });
+        Some(expr.span)
+    }
+
+    /// Reports `Ok` or `Err` at `word`, a retired result word, in the value or pattern
+    /// read from it up to here: its hint writes that text with `.ok` or `.err`.
+    fn report_retired_result_word(&mut self, word: Span) {
+        let written = &self.src[word.start..word.end];
+        let member = if written == OK { OK_MEMBER } else { ERR_MEMBER };
+        let rest = self.since(word.end);
+        let rest = &self.src[rest.start..rest.end];
+        let diag = Diagnostic::error(word, format!("{written} is .{member} now"))
+            .hint(format!("write {}", snippet(&format!(".{member}{rest}"))));
+        self.diags.push(diag);
     }
 
     /// What follows an `if`'s block. An `else` on the next line is reported, and the
@@ -3104,10 +3181,17 @@ impl<'s> Parser<'s> {
                     self.map_depth -= 1;
                     ExprKind::StructLit { name, fields }
                 }
-                _ => ExprKind::Call {
-                    callee: Box::new(expr),
-                    args: self.comma_list(token.span, Noun::Args, Self::arg),
-                },
+                _ => {
+                    let retired = Self::retired_result_word(&mut expr);
+                    let args = self.comma_list(token.span, Noun::Args, Self::arg);
+                    if let Some(word) = retired {
+                        self.report_retired_result_word(word);
+                    }
+                    ExprKind::Call {
+                        callee: Box::new(expr),
+                        args,
+                    }
+                }
             };
             expr = Expr::new(kind, self.since(start));
         };

@@ -14,12 +14,12 @@ main :: proc(args: list[str]) {
   $ mkdir -p builds/#{stamp}
   last := $ git log -1 --format=%cd --date=format:%Y-%m-%dT%H:%M:%S%z
   match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") {
-    Ok(committed) => {
+    .ok(committed) => {
       if time.since(committed) > 168h {
         $ echo the last commit is from #{time.format(committed, "%A %-d %B")}
       }
     }
-    Err(err) => fail(err.message)
+    .err(err) => fail(err.message)
   }
   epoch := strconv.parse_int(env.get("SOURCE_DATE_EPOCH") ?? "0") ?? 0
   $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}

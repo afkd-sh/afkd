@@ -263,11 +263,6 @@ fn match_stmt(stmt: &mut MatchStmt) {
         arm.trivia = Trivia::NONE;
         clear(&mut arm.pattern.span);
         match &mut arm.pattern.kind {
-            PatternKind::Ok(name) | PatternKind::Err(name) => {
-                if let Some(name) = name {
-                    ident(name);
-                }
-            }
             PatternKind::Member { name, places } => {
                 ident(name);
                 for place in places.iter_mut().flatten() {

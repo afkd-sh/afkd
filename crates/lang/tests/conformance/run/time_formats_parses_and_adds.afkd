@@ -3,7 +3,7 @@
 // The calendar calls read the daemon's zone, so each is checked against `date` reading the
 // same second in the same zone, and only what no zone moves is echoed: a parse of a text
 // that gives its offset, `%s` both ways, a move of whole hours, an unknown conversion
-// written as it is, and a parse's `Err`.
+// written as it is, and a parse's `.err`.
 import "afkd"; import "service:manual"; import "std:time"
 
 stamp :: service(manual) {
@@ -24,8 +24,8 @@ stamp :: service(manual) {
     if back.error != nil { fail("a local parse is not date's") }
 
     match time.parse(" 2026-10-30 18:05 +01:00\n", "%Y-%m-%d %H:%M %:z") {
-      Ok(p) => $ echo #{time.to_unix(p)}
-      Err(err) => fail(err.message)
+      .ok(p) => $ echo #{time.to_unix(p)}
+      .err(err) => fail(err.message)
     }
     q := time.parse(time.format(t, "%s"), "%s") ?? time.from_unix(0)
     r := time.parse(time.format(t, "%F %T %:z"), "%F %T %:z") ?? time.from_unix(0)
@@ -33,8 +33,8 @@ stamp :: service(manual) {
     $ echo #{time.to_unix(time.add(time.from_unix(0), 36h))} #{time.to_unix(time.add(t, -1500ms))}
     $ echo #{time.format(t, "%Y %Ö 100%%")}
     match time.parse("2026-13-01", "%F") {
-      Ok(bad) => $ echo #{time.to_unix(bad)}
-      Err(berr) => $ echo #{berr.message}
+      .ok(bad) => $ echo #{time.to_unix(bad)}
+      .err(berr) => $ echo #{berr.message}
     }
   }
 }

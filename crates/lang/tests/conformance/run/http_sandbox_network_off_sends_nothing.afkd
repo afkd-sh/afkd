@@ -3,7 +3,7 @@
 // A request afkd sends itself reads the network of the sandbox it runs in, composed by meet:
 // under `off` or `loopback` nothing is sent, and the error names the sandbox whose own
 // setting decided, an inner one that tightens an outer `host` included. A sandbox's loopback
-// is its own, so the host's port is never reached. The call is an `Err`, and the run goes on.
+// is its own, so the host's port is never reached. The call is an `.err`, and the run goes on.
 import "afkd"; import "service:manual"; import "std:http"
 
 offline :: sandbox {
@@ -24,21 +24,21 @@ pinger :: service(manual) {
     seen: list[str] = [ ]
     with sandbox(offline) {
       match http.get(url, timeout=0s) {
-        Ok(resp) => seen += [ "#{resp.status}" ]
-        Err(err) => seen += [ err.message ]
+        .ok(resp) => seen += [ "#{resp.status}" ]
+        .err(err) => seen += [ err.message ]
       }
     }
     with sandbox(lab) {
       match http.post(url, "{\"namn\": \"Åsa ✓\"}") {
-        Ok(resp) => seen += [ "#{resp.status}" ]
-        Err(err) => seen += [ err.message ]
+        .ok(resp) => seen += [ "#{resp.status}" ]
+        .err(err) => seen += [ err.message ]
       }
     }
     with sandbox(wide) {
       with sandbox(offline) {
         match http.request("delete", url) {
-          Ok(resp) => seen += [ "#{resp.status}" ]
-          Err(err) => seen += [ err.message ]
+          .ok(resp) => seen += [ "#{resp.status}" ]
+          .err(err) => seen += [ err.message ]
         }
       }
     }

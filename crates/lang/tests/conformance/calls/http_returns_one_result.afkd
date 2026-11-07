@@ -7,7 +7,7 @@ import "std:http"
 
 status :: proc(url: str) -> int {
   resp: http.Response = http.get(url) // error: expected http.Response, found result[http.Response, http.Error] // note: local resp is declared here (daemon.afkd:9)
-  sent, err := http.post(url, "{\"ok\": \"日本 ✓\"}") // error: http.post(url, "{\"ok\": \"日本 ✓\"}") gives one result[http.Response, http.Error], not 2 values // hint: match it: match http.post(url, "{\"ok\": \"日本 ✓\"}") { Ok(sent) => …; Err(err) => … }
+  sent, err := http.post(url, "{\"ok\": \"日本 ✓\"}") // error: http.post(url, "{\"ok\": \"日本 ✓\"}") gives one result[http.Response, http.Error], not 2 values // hint: match it: match http.post(url, "{\"ok\": \"日本 ✓\"}") { .ok(sent) => …; .err(err) => … }
   more := http.request("PATCH", url) ?? fail("no answer")
   if http.get(url) == nil { return 0 } // error: result[http.Response, http.Error] values cannot be compared // hint: read a result with match or ??
   more.status

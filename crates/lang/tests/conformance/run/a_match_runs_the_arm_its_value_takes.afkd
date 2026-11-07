@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.12
 // The first arm whose pattern takes the value runs, with the name it binds in scope: an
-// `Ok` arm, an `Err` arm, an enum's member and `_`. A `return` inside an arm returns from
+// `.ok` arm, an `.err` arm, an enum's member and `_`. A `return` inside an arm returns from
 // the proc, and an arm's statement may assign a local outside the match.
 import "afkd"; import "service:manual"
 
@@ -9,9 +9,9 @@ Level :: enum { low, medium, high }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return Ok(1)
+    return .ok(1)
   }
-  Err("no lane named #{name}")
+  .err("no lane named #{name}")
 }
 
 word :: proc(level: Level) -> str {
@@ -26,8 +26,8 @@ word :: proc(level: Level) -> str {
 first_lane :: proc(names: list[str]) -> int {
   for name in names {
     match lane_of(name) {
-      Ok(lane) => return lane
-      Err(e) => $ echo skip: #{e}
+      .ok(lane) => return lane
+      .err(e) => $ echo skip: #{e}
     }
   }
   0
@@ -37,14 +37,14 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     for name in [ "ops", "ウェブ" ] {
       match lane_of(name) {
-        Ok(lane) => $ echo lane #{lane}
-        Err(e) => $ echo #{e}
+        .ok(lane) => $ echo lane #{lane}
+        .err(e) => $ echo #{e}
       }
     }
     $ echo #{word(.low)} #{word(.medium)} #{word(.high)}
     $ echo first #{first_lane([ "web", "ops", "db" ])}
     lane := 5
-    match lane_of("db") { Ok(found) => lane = found; Err(_) => lane = 0 }
+    match lane_of("db") { .ok(found) => lane = found; .err(_) => lane = 0 }
     $ echo lane is #{lane}
   }
 }

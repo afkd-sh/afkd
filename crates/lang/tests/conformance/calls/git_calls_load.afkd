@@ -8,13 +8,13 @@ import "std:git"
 ship :: proc(branch: str, notes: list[str]) -> str {
   sha := ""
   match git.rev_parse("origin/#{branch}^{commit}") {
-    Ok(found) => sha = found
-    Err(err) => fail("cannot resolve origin/#{branch}: #{err.message}")
+    .ok(found) => sha = found
+    .err(err) => fail("cannot resolve origin/#{branch}: #{err.message}")
   }
   on: str? = nil
   match git.current_branch() {
-    Ok(name) => on = name
-    Err(lost) => fail("cannot tell the branch: #{lost.message}")
+    .ok(name) => on = name
+    .err(lost) => fail("cannot tell the branch: #{lost.message}")
   }
   if on == nil { fail("HEAD is detached at #{sha}") }
   clean := git.is_clean() ?? false
@@ -22,8 +22,8 @@ ship :: proc(branch: str, notes: list[str]) -> str {
   _ = git.changed_files("v1.0", to="feat/日本 it's")
   files := git.changed_files("HEAD~1", to="HEAD") ?? [ ]
   match changed {
-    Ok(_) => $ echo changed since origin/main
-    Err(_) => return ""
+    .ok(_) => $ echo changed since origin/main
+    .err(_) => return ""
   }
   failed: git.Error? = git.checkout("feat/日本 — \"ünï\" it's")
   if failed != nil { fail(failed.message) }

@@ -844,13 +844,13 @@ name = "lock"
                 no("declares reply field `duration` on kind `fast`, which afkd reads off the \
                     agent: what its sends took this run"),
             ),
-            // No reply has `error`: a failure is the call's Err.
+            // No reply has `error`: a failure is the call's `.err`.
             (
                 kind("fast", "worker", "[[kind.reply]]\nname = \"error\"\ntype = \"str\"\n"),
                 kanban,
                 Provider,
                 no("declares reply field `error` on kind `fast`, which no reply has: a failed \
-                    call is the call's Err"),
+                    call is the call's .err"),
             ),
             // No reply has `text`: the plugin's answer is the reply's value, read one way.
             (
@@ -872,13 +872,13 @@ name = "lock"
                 no("declares reply field `summary` on kind `fast` with type `list[string]`; \
                     `string` is `str` now: write `list[str]`"),
             ),
-            // No reply has `ok`: a failure is the call's Err.
+            // No reply has `ok`: a failure is the call's `.err`.
             (
                 kind("fast", "worker", "[[kind.reply]]\nname = \"ok\"\ntype = \"bool\"\n"),
                 kanban,
                 Provider,
                 no("declares reply field `ok` on kind `fast`, which no reply has: a failed call \
-                    is the call's Err"),
+                    is the call's .err"),
             ),
             // Slots start `on_` and run `"pre"` or `"post"` the run, or are `on_run`.
             (

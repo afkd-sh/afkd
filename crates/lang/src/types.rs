@@ -30,7 +30,7 @@ pub enum Type {
     List(Box<Self>),
     /// `map[T]`
     Map(Box<Self>),
-    /// `result[T, E]` (§5.4): a `T` that `Ok(…)` holds or an `E` that `Err(…)` holds.
+    /// `result[T, E]` (§5.4): a `T` that `.ok(…)` holds or an `E` that `.err(…)` holds.
     Result(Box<Self>, Box<Self>),
     /// `T?`: a `T` or `nil` (§5.7). Never of an `Optional` or of `Unknown`; build one
     /// with [`Type::optional`].
@@ -513,7 +513,7 @@ pub(crate) fn worker_type(kind: &str, main: bool, suffix: &str) -> String {
 pub(crate) const AGENT_TYPES: [&str; 2] = ["Agent", "Reply"];
 
 /// The types an agent package gives its kind: a reference to an agent of it, a
-/// conversation with one (§9.5), which no plugin worker kind has, the `Err` of a failed
+/// conversation with one (§9.5), which no plugin worker kind has, the `.err` of a failed
 /// call, and the enum of its `effort` words (§9.2).
 pub(crate) const AGENT_PACKAGE_TYPES: [&str; 4] = ["Agent", "Session", "Error", EFFORT_TYPE];
 

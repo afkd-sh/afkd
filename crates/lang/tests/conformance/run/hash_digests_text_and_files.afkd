@@ -2,7 +2,7 @@
 // spec: 14.13
 // `hash.sha256` is `printf %s <text> | sha256sum`; `hash.sha256_file` hashes a file's bytes,
 // empty, binary or a million long, by a path relative to the current directory, and a file
-// it cannot read is an `Err` of the reason and the path as given.
+// it cannot read is an `.err` of the reason and the path as given.
 import "afkd"; import "service:manual"; import "std:hash"
 
 site :: service(manual) {
@@ -14,8 +14,8 @@ site :: service(manual) {
     $ head -c 1000000 /dev/zero | tr '\0' a > "ノート/million a.txt"
     for path in ["ノート/empty", "ノート/abc.txt", "ノート/bom.bin", "ノート/million a.txt", "gone ✓.bin", "ノート"] {
       match hash.sha256_file(path) {
-        Ok(digest) => $ echo #{digest}
-        Err(err) => $ echo #{err.message} #{err.path}
+        .ok(digest) => $ echo #{digest}
+        .err(err) => $ echo #{err.message} #{err.path}
       }
     }
   }

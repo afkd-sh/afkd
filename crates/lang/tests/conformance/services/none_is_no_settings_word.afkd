@@ -24,12 +24,12 @@ develop :: service(manual) {
       $ make
     }
     match cold("plan the build — 日本語 ✓\nthen list the risks") {
-      Ok(_) => { }
-      Err(e) => fail(e.message)
+      .ok(_) => { }
+      .err(e) => fail(e.message)
     }
     match dotted("review it") {
-      Ok(_) => { }
-      Err(e) => fail(e.message)
+      .ok(_) => { }
+      .err(e) => fail(e.message)
     }
   }
 }

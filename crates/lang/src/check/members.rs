@@ -11,7 +11,7 @@ use super::{
 };
 use crate::ast::{self, Arg, DeclValue, Expr, ExprKind, Ident, Member, PatternKind};
 use crate::diag::{Diagnostic, Span};
-use crate::parser::NAMELESS_VALUES;
+use crate::parser::{result_member, NAMELESS_VALUES};
 use crate::resolve::{flatten, member_key, member_span};
 use crate::schema::or_list;
 use crate::suggest::snippet;
@@ -90,10 +90,13 @@ impl<'a> Checker<'a> {
     }
 
     /// What `callee` names when the call it is the callee of builds an enum's member:
-    /// `.member`, or `Enum.member` or `pkg.Enum.member` of an enum the file sees.
+    /// `.member`, or `Enum.member` or `pkg.Enum.member` of an enum the file sees. A bare
+    /// `.ok(…)` or `.err(…)` builds a result, not a member.
     pub(super) fn member_callee(&self, sc: &Scope<'a>, callee: &'a Expr) -> Option<Built<'a>> {
         if let ExprKind::EnumValue(member) = &callee.kind {
-            return Some(Built::Bare(member));
+            return result_member(&member.name)
+                .is_none()
+                .then_some(Built::Bare(member));
         }
         let (root, members) = flatten(callee);
         let ExprKind::Name(name) = &root.kind else {
@@ -243,6 +246,25 @@ impl<'a> Checker<'a> {
         );
     }
 
+    /// Reports `.ok` or `.err`, `member`, written at `span` without the value it carries,
+    /// where result type `ty` is expected, whose `member` carries a `carried`.
+    pub(super) fn result_member_alone(
+        &mut self,
+        sc: &Scope<'a>,
+        span: Span,
+        ty: &Type,
+        member: &str,
+        carried: &Type,
+    ) {
+        let types = member_types(member, std::slice::from_ref(carried));
+        self.push(
+            sc.file,
+            Diagnostic::error(span, format!("{ty}.{member} takes {}", count_values(1))).hint(
+                format!("write .{member}(…) with a value for each of {types}"),
+            ),
+        );
+    }
+
     /// Reports `.member`, written at `span`, where no enum is expected, or `expected` is
     /// expected and is no enum: with each enum the file sees that has the member, the
     /// member written in full with one `…` for each value it carries.
@@ -273,8 +295,8 @@ impl<'a> Checker<'a> {
 
     /// The types the places of `pattern`, an arm of a match whose cases are `cases`, bind,
     /// one for each place written; `Unknown` where the member or its types are not known.
-    /// A member pattern whose places are not one for each value the member carries is
-    /// reported.
+    /// A result's `.ok` and `.err` each carry one value, its `T` or its `E`. A member
+    /// pattern whose places are not one for each value the member carries is reported.
     pub(super) fn place_types(
         &mut self,
         sc: &Scope<'a>,
@@ -286,15 +308,22 @@ impl<'a> Checker<'a> {
         };
         let written = places.as_ref().map_or(0, Vec::len);
         let unknown = || vec![Type::Unknown; written];
-        let Cases::Enum(e) = cases else {
-            return unknown();
-        };
-        if !e.has(&name.name) {
-            return unknown();
-        }
-        let values = self.member_values(e, &name.name);
-        let carried = values.len();
         let member = &name.name;
+        let (values, pattern_shown) = match cases {
+            Cases::Result(value, error) => match result_member(member) {
+                Some(ok) => {
+                    let carried = if ok { value } else { error };
+                    (Rc::from([(**carried).clone()]), format!(".{member}(_)"))
+                }
+                None => return unknown(),
+            },
+            Cases::Enum(e) if e.has(member) => (
+                self.member_values(e, member),
+                self.member_pattern(e, member),
+            ),
+            _ => return unknown(),
+        };
+        let carried = values.len();
         let message = match places {
             None if carried > 0 => format!(".{member} carries {}", count_values(carried)),
             Some(_) if carried == 0 => format!(".{member} carries no values"),
@@ -305,7 +334,7 @@ impl<'a> Checker<'a> {
             ),
             _ => return values.to_vec(),
         };
-        let hint = format!("write {}", self.member_pattern(e, member));
+        let hint = format!("write {pattern_shown}");
         self.push(sc.file, Diagnostic::error(pattern.span, message).hint(hint));
         unknown()
     }
@@ -337,12 +366,15 @@ fn count_values(n: usize) -> String {
 }
 
 /// The member a build or a `.member` stands for, when `expr` is one, parentheses
-/// stripped: the member, and the build's values when it is one.
+/// stripped: the member, and the build's values when it is one. `.ok(…)` and `.err(…)`
+/// build a result, not a member.
 pub(super) fn bare_member(expr: &Expr) -> Option<(&Ident, Option<&[Arg]>)> {
     match &super::strip_parens(expr).kind {
         ExprKind::EnumValue(member) => Some((member, None)),
         ExprKind::Call { callee, args } => match &callee.kind {
-            ExprKind::EnumValue(member) => Some((member, Some(args))),
+            ExprKind::EnumValue(member) if result_member(&member.name).is_none() => {
+                Some((member, Some(args)))
+            }
             _ => None,
         },
         _ => None,

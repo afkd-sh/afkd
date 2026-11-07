@@ -1,0 +1,22 @@
+// case: fail
+// spec: 5.2, 5.4
+// `.ok(…)` and `.err(…)` build a result, so an enum's member named `ok` or `err` carries no
+// values. A plain `ok` or `err` member is still an enum's own, built and matched alone.
+import "std:io"
+
+Verdict :: enum { ok(int), err(str), no } // error: a member named ok cannot carry values // hint: .ok(…) builds a result; pick another name for the member // error: a member named err cannot carry values // hint: .err(…) builds a result; pick another name for the member
+
+Gate :: enum { ok, err, held }
+
+say :: proc(gate: Gate) {
+  match gate {
+    .ok => io.println("通過 — ok")
+    .err => io.println("err")
+    .held => io.println("held")
+  }
+}
+
+main :: proc() {
+  say(.ok)
+  say(.err)
+}
