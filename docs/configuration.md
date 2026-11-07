@@ -1773,8 +1773,10 @@ Three values. `ansi` is the default. `truecolor` is the 24-bit palette. `auto` p
 `truecolor` when `COLORTERM` says `truecolor` or `24bit`, and `ansi` otherwise. The night
 look moves more than hues: the row marks and the `≡` queue lead are one cell where the
 emoji are two, so the names sit one cell further left, the column headers lose their bold,
-the header spells `0 down` when nothing is down, and the rules take the blank row under the
-load strip and one row above the footer. The 16-colour render keeps its glyphs, weights and layout exactly.
+the header spells `0 down` when nothing is down, the rules take the blank row under the
+load strip and one row above the footer, and each load graph sits on a chip in a colour of
+its own, with round ends where the terminal draws the Powerline caps (kitty, ghostty,
+WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all. The 16-colour render keeps its glyphs, weights and layout exactly.
 The 24-bit palette is tuned for a **dark** background, which is why it is opt-in: a light
 theme remaps a named ANSI colour to something legible, but it cannot remap an RGB triple.
 

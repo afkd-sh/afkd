@@ -463,14 +463,90 @@ fn header_right(h: &HeaderView, level: usize) -> HeaderRight {
     right
 }
 
-/// One drawn run of the host-load strip: `lit` paints at normal weight, the rest dim. No
-/// colour at all, so the strip reads identically under `NO_COLOR`.
+/// One drawn run of the host-load strip: `lit` paints at normal weight, the rest dim. Below
+/// 24-bit that weight is all the strip draws, so it reads identically under `NO_COLOR`; at
+/// 24-bit the shell hues each run by its `part`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadSpan {
     /// The drawn text, the string the width was measured over.
     pub text: String,
     /// Whether this run is lit: each lane's newest cell and its value, nothing else.
     pub lit: bool,
+    /// What the run is on the strip.
+    pub part: LoadPart,
+}
+
+/// What a run of the host-load strip is, which the night look hues it by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadPart {
+    /// A segment label, `CPU `, `Mem ` or `Net ↓`, or the ` ↑` that leads the up lane.
+    Label,
+    /// The house ` · ` between two segments.
+    Sep,
+    /// A reading's number.
+    Value,
+    /// A trend lane's cells, its blank head included.
+    Bars(LoadLane),
+    /// A rounded chip end: [`CHIP_LEFT_CAP`] or [`CHIP_RIGHT_CAP`].
+    RoundCap,
+    /// A square chip end: one blank cell on the chip.
+    SquareCap,
+}
+
+/// The reading a trend lane draws, which picks its hue at 24-bit. Both net lanes are `Net`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadLane {
+    /// The cpu share.
+    Cpu,
+    /// The memory share.
+    Mem,
+    /// A network rate, down or up.
+    Net,
+}
+
+/// The chip each trend lane sits on: none below 24-bit, where weight alone carries the strip;
+/// round caps on a terminal that draws them ([`crate::palette::draws_round_caps`]); square
+/// ends of the same width everywhere else, so the planned widths depend on the depth alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoadChips {
+    /// No chip: the bars alone.
+    Bare,
+    /// [`CHIP_LEFT_CAP`] and [`CHIP_RIGHT_CAP`] around each lane.
+    Round,
+    /// A blank cell on the chip at each end of each lane.
+    Square,
+}
+
+impl LoadChips {
+    /// The two runs that open and close a lane's chip, or `None` for [`LoadChips::Bare`].
+    fn caps(self) -> Option<[LoadSpan; 2]> {
+        let cap = |part: LoadPart, text: &str| LoadSpan {
+            text: text.to_owned(),
+            lit: false,
+            part,
+        };
+        match self {
+            Self::Bare => None,
+            Self::Round => Some([
+                cap(LoadPart::RoundCap, CHIP_LEFT_CAP),
+                cap(LoadPart::RoundCap, CHIP_RIGHT_CAP),
+            ]),
+            Self::Square => Some([
+                cap(LoadPart::SquareCap, CHIP_SQUARE_CAP),
+                cap(LoadPart::SquareCap, CHIP_SQUARE_CAP),
+            ]),
+        }
+    }
+
+    /// The cells one lane's caps take, measured over the runs [`caps`](Self::caps) draws.
+    fn cap_cells(self) -> usize {
+        use unicode_width::UnicodeWidthStr;
+        self.caps().map_or(0, |caps| {
+            caps.iter()
+                .map(|cap| UnicodeWidthStr::width(cap.text.as_str()))
+                .sum()
+        })
+    }
 }
 
 /// The host-load strip under the title bar, already sized and shed to fit by
@@ -490,6 +566,15 @@ pub(crate) const STRIP_MAX_AGE: Duration = Duration::from_secs(3);
 pub(crate) const LOAD_CPU_LABEL: &str = "CPU ";
 pub(crate) const LOAD_MEM_LABEL: &str = "Mem ";
 pub(crate) const LOAD_NET_LABEL: &str = "Net ↓";
+
+/// The rounded ends of a lane's chip, the Powerline extra glyphs: a left half-circle and a
+/// right one, each drawn in the chip colour on the ground. Both are Private Use, so East
+/// Asian Ambiguous, and one cell wide.
+pub(crate) const CHIP_LEFT_CAP: &str = "\u{E0B6}";
+pub(crate) const CHIP_RIGHT_CAP: &str = "\u{E0B4}";
+
+/// A square chip end: one blank cell the shell paints in the chip colour.
+const CHIP_SQUARE_CAP: &str = " ";
 
 /// The eighths ladder all four lanes draw on. A zero reading draws `▁`, never a blank, so a
 /// blank cell means only one thing: no history yet.
@@ -543,38 +628,44 @@ fn trend_tail(window: &[HostLoad], cells: usize) -> &[HostLoad] {
     &window[window.len().saturating_sub(cells)..]
 }
 
-/// One lane, `cells` wide: the newest `cells` levels, newest cell lit and hard against its
-/// number, left-padded with blanks when the history is shorter. The one renderer behind
-/// all four lanes. Never an empty span, since the spans are what the width measures.
-fn trend_spans(levels: &[usize], cells: usize) -> Vec<LoadSpan> {
+/// One lane, `cells` wide, between its `chips` caps: the newest `cells` levels, newest cell
+/// lit and hard against its number, left-padded with blanks when the history is shorter.
+/// The one renderer behind all four lanes. Never an empty span, since the spans are what the
+/// width measures.
+fn trend_spans(levels: &[usize], cells: usize, lane: LoadLane, chips: LoadChips) -> Vec<LoadSpan> {
     let glyph = |level: &usize| TREND_LADDER[(*level).min(TREND_LADDER.len() - 1)];
+    let bars = LoadPart::Bars(lane);
     let drawn = &levels[levels.len().saturating_sub(cells)..];
-    let mut spans = Vec::new();
+    let [left, right] = chips.caps().map_or([None, None], |caps| caps.map(Some));
+    let mut spans: Vec<LoadSpan> = left.into_iter().collect();
     if drawn.len() < cells {
-        spans.push(dim_span(" ".repeat(cells - drawn.len())));
+        spans.push(dim_span(bars, " ".repeat(cells - drawn.len())));
     }
     if let Some((newest, older)) = drawn.split_last() {
         if !older.is_empty() {
-            spans.push(dim_span(older.iter().map(glyph).collect::<String>()));
+            spans.push(dim_span(bars, older.iter().map(glyph).collect::<String>()));
         }
-        spans.push(lit_span(glyph(newest).to_string()));
+        spans.push(lit_span(bars, glyph(newest).to_string()));
     }
+    spans.extend(right);
     spans
 }
 
-/// A dim run of plain text.
-fn dim_span(text: impl Into<String>) -> LoadSpan {
+/// A dim run of `part`.
+fn dim_span(part: LoadPart, text: impl Into<String>) -> LoadSpan {
     LoadSpan {
         text: text.into(),
         lit: false,
+        part,
     }
 }
 
-/// A run painted at normal weight — a lane's newest cell, or a value.
-fn lit_span(text: impl Into<String>) -> LoadSpan {
+/// A run of `part` painted at normal weight — a lane's newest cell, or a value.
+fn lit_span(part: LoadPart, text: impl Into<String>) -> LoadSpan {
     LoadSpan {
         text: text.into(),
         lit: true,
+        part,
     }
 }
 
@@ -589,16 +680,21 @@ fn mem_pct(load: &HostLoad) -> u8 {
 }
 
 /// Plans the load strip at `width` over `window`, oldest first; the last reading's numbers
-/// print. The four lanes take whatever width the text leaves; below four of
-/// [`TREND_MIN_CELLS`] the trends shed as one group, then net, then mem, or `None` when even
-/// `CPU  38%` does not fit. Each rung is chosen by measuring the spans the shell draws.
-pub(crate) fn plan_load_strip(window: &[HostLoad], width: usize) -> Option<LoadStrip> {
+/// print. The four lanes, each on its `chips`, take whatever width the text and the caps
+/// leave; below four of [`TREND_MIN_CELLS`] the trends shed as one group, then net, then mem,
+/// or `None` when even `CPU  38%` does not fit. Each rung is chosen by measuring the spans
+/// the shell draws.
+pub(crate) fn plan_load_strip(
+    window: &[HostLoad],
+    width: usize,
+    chips: LoadChips,
+) -> Option<LoadStrip> {
     use unicode_width::UnicodeWidthStr;
 
     let load = window.last()?;
     for rung in 0..=3 {
         let spans = match rung {
-            0 => match trend_row(window, load, width) {
+            0 => match trend_row(window, load, width, chips) {
                 Some(spans) => spans,
                 // No room for four lanes at their floor.
                 None => continue,
@@ -638,11 +734,26 @@ fn load_window(model: &DashboardModel, now: Instant) -> Vec<(HostLoad, Instant)>
     window
 }
 
-/// The trend rung: four lanes beside their numbers, or `None` when `width` cannot hold four
-/// of [`TREND_MIN_CELLS`]. The budget is `width` minus the measured text, split so the net
-/// lanes are equal and no lane narrows as the terminal widens; an odd cell falls off the
-/// right, undrawn.
-fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<LoadSpan>> {
+/// The chips the strip's lanes sit on, from the depth and the caps the shell stamped: only
+/// the night look draws them, so the 16-colour and `NO_COLOR` strips keep the bars alone.
+fn load_chips(model: &DashboardModel) -> LoadChips {
+    match (model.depth().night(), model.round_caps()) {
+        (false, _) => LoadChips::Bare,
+        (true, true) => LoadChips::Round,
+        (true, false) => LoadChips::Square,
+    }
+}
+
+/// The trend rung: four lanes on their `chips` beside their numbers, or `None` when `width`
+/// cannot hold four of [`TREND_MIN_CELLS`]. The budget is `width` minus the measured text and
+/// caps, split so the net lanes are equal and no lane narrows as the terminal widens; an odd
+/// cell falls off the right, undrawn.
+fn trend_row(
+    window: &[HostLoad],
+    load: &HostLoad,
+    width: usize,
+    chips: LoadChips,
+) -> Option<Vec<LoadSpan>> {
     use unicode_width::UnicodeWidthStr;
 
     // Each value is padded to four cells so a rate crossing an octave does not shift the row
@@ -671,7 +782,8 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
     ]
     .iter()
     .map(|t| UnicodeWidthStr::width(*t))
-    .sum();
+    .sum::<usize>()
+        + 4 * chips.cap_cells();
 
     let budget = width.checked_sub(text)?;
     if budget < 4 * TREND_MIN_CELLS {
@@ -694,26 +806,40 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
     };
 
     let mut spans = Vec::new();
-    spans.push(dim_span(LOAD_CPU_LABEL));
+    spans.push(dim_span(LoadPart::Label, LOAD_CPU_LABEL));
     spans.extend(trend_spans(
         &level(cpu, |load| pct_level(load.cpu_pct)),
         cpu,
+        LoadLane::Cpu,
+        chips,
     ));
-    spans.push(lit_span(cpu_value));
-    spans.push(dim_span(" · "));
-    spans.push(dim_span(LOAD_MEM_LABEL));
+    spans.push(lit_span(LoadPart::Value, cpu_value));
+    spans.push(dim_span(LoadPart::Sep, " · "));
+    spans.push(dim_span(LoadPart::Label, LOAD_MEM_LABEL));
     spans.extend(trend_spans(
         &level(mem, |load| pct_level(mem_pct(load))),
         mem,
+        LoadLane::Mem,
+        chips,
     ));
-    spans.push(lit_span(mem_value));
-    spans.push(dim_span(" · "));
-    spans.push(dim_span(LOAD_NET_LABEL));
-    spans.extend(trend_spans(&rates(net, |load| load.rx_bps), net));
-    spans.push(lit_span(rx_value));
-    spans.push(dim_span(" ↑"));
-    spans.extend(trend_spans(&rates(net, |load| load.tx_bps), net));
-    spans.push(lit_span(tx_value));
+    spans.push(lit_span(LoadPart::Value, mem_value));
+    spans.push(dim_span(LoadPart::Sep, " · "));
+    spans.push(dim_span(LoadPart::Label, LOAD_NET_LABEL));
+    spans.extend(trend_spans(
+        &rates(net, |load| load.rx_bps),
+        net,
+        LoadLane::Net,
+        chips,
+    ));
+    spans.push(lit_span(LoadPart::Value, rx_value));
+    spans.push(dim_span(LoadPart::Label, " ↑"));
+    spans.extend(trend_spans(
+        &rates(net, |load| load.tx_bps),
+        net,
+        LoadLane::Net,
+        chips,
+    ));
+    spans.push(lit_span(LoadPart::Value, tx_value));
     Some(spans)
 }
 
@@ -722,31 +848,34 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
 fn shed_row(load: &HostLoad, rung: usize) -> Vec<LoadSpan> {
     // `cpu`'s value keeps its four-cell pad but loses the lanes' leading space.
     let mut segments: Vec<Vec<LoadSpan>> = vec![vec![
-        dim_span(LOAD_CPU_LABEL),
-        lit_span(format!("{:>3}%", load.cpu_pct)),
+        dim_span(LoadPart::Label, LOAD_CPU_LABEL),
+        lit_span(LoadPart::Value, format!("{:>3}%", load.cpu_pct)),
     ]];
     if rung < 3 {
         segments.push(vec![
-            dim_span(LOAD_MEM_LABEL),
-            lit_span(format!(
-                "{}/{}",
-                format_bytes(load.mem_used),
-                format_bytes(load.mem_total)
-            )),
+            dim_span(LoadPart::Label, LOAD_MEM_LABEL),
+            lit_span(
+                LoadPart::Value,
+                format!(
+                    "{}/{}",
+                    format_bytes(load.mem_used),
+                    format_bytes(load.mem_total)
+                ),
+            ),
         ]);
     }
     if rung < 2 {
         segments.push(vec![
-            dim_span(LOAD_NET_LABEL),
-            lit_span(format!("{}/s", format_bytes(load.rx_bps))),
-            dim_span(" ↑"),
-            lit_span(format!("{}/s", format_bytes(load.tx_bps))),
+            dim_span(LoadPart::Label, LOAD_NET_LABEL),
+            lit_span(LoadPart::Value, format!("{}/s", format_bytes(load.rx_bps))),
+            dim_span(LoadPart::Label, " ↑"),
+            lit_span(LoadPart::Value, format!("{}/s", format_bytes(load.tx_bps))),
         ]);
     }
     let mut spans: Vec<LoadSpan> = Vec::new();
     for segment in segments {
         if !spans.is_empty() {
-            spans.push(dim_span(" · "));
+            spans.push(dim_span(LoadPart::Sep, " · "));
         }
         spans.extend(segment);
     }
@@ -1005,7 +1134,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         .filter(|(_, at)| now.saturating_duration_since(*at) <= STRIP_MAX_AGE)
         .and_then(|_| {
             let readings: Vec<HostLoad> = window.iter().map(|(load, _)| *load).collect();
-            plan_load_strip(&readings, model.list_content_width())
+            plan_load_strip(&readings, model.list_content_width(), load_chips(model))
         });
 
     ListView {
@@ -5908,31 +6037,32 @@ mod tests {
     }
 
     /// Each lane's drawn text, read off the **drawn spans** rather than recomputed from the
-    /// allocator: the runs between a label and the value it feeds, in lane order (cpu, mem,
-    /// net down, net up). A shed rung yields none.
+    /// allocator: the bar runs between a label and the value it feeds, in lane order (cpu,
+    /// mem, net down, net up), a chip's caps left out. A shed rung yields none.
     fn lanes(strip: &LoadStrip) -> Vec<String> {
-        let is_lane = |text: &str| text.chars().all(|c| c == ' ' || TREND_LADDER.contains(&c));
         let mut lanes = Vec::new();
         let mut cells = String::new();
-        let mut lane = false;
         for span in &strip.spans {
-            match span.text.as_str() {
-                LOAD_CPU_LABEL | LOAD_MEM_LABEL | LOAD_NET_LABEL | " ↑" => {
-                    (lane, cells) = (true, String::new());
-                }
-                text if lane && is_lane(text) => cells.push_str(text),
+            match span.part {
+                LoadPart::Label => cells.clear(),
+                LoadPart::Bars(_) => cells.push_str(&span.text),
                 // The value the label feeds closes its lane — and a shed rung, whose label is
                 // followed straight by its value, contributes none.
-                _ if lane => {
-                    if !cells.is_empty() {
-                        lanes.push(std::mem::take(&mut cells));
-                    }
-                    lane = false;
-                }
-                _ => {}
+                LoadPart::Value if !cells.is_empty() => lanes.push(std::mem::take(&mut cells)),
+                LoadPart::Value | LoadPart::Sep | LoadPart::RoundCap | LoadPart::SquareCap => {}
             }
         }
         lanes
+    }
+
+    /// The strip's spans with a chip's caps taken out.
+    fn uncapped(strip: &LoadStrip) -> Vec<LoadSpan> {
+        strip
+            .spans
+            .iter()
+            .filter(|s| !matches!(s.part, LoadPart::RoundCap | LoadPart::SquareCap))
+            .cloned()
+            .collect()
     }
 
     /// Each lane's width in cells — every glyph the ladder and the blank head draw is width 1.
@@ -5973,7 +6103,8 @@ mod tests {
         // reads `  88k/s` — and memory reads used/total rather than a second percentage. The row
         // opens on `CPU` at column 0, exactly where the title above it and the rows below it
         // open.
-        let strip = plan_load_strip(&window(), 100).expect("a wide pane draws the full strip");
+        let strip = plan_load_strip(&window(), 100, LoadChips::Bare)
+            .expect("a wide pane draws the full strip");
         assert_eq!(
             strip_text(&strip),
             "CPU ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s"
@@ -6033,7 +6164,7 @@ mod tests {
         };
         // A zero reads `   0` in every value, not `0`: the four-cell pad is what keeps this row
         // the same shape as a busy one, so the lanes do not re-slice as the traffic starts.
-        let strip = plan_load_strip(&vec![idle; TREND_MAX_CELLS], 80).unwrap();
+        let strip = plan_load_strip(&vec![idle; TREND_MAX_CELLS], 80, LoadChips::Bare).unwrap();
         assert_eq!(
             strip_text(&strip),
             "CPU ▁▁▁▁▁▁▁▁▁   0% · Mem ▁▁▁▁▁▁▁▁    0/0 · Net ↓▁▁▁▁▁▁▁▁    0/s ↑▁▁▁▁▁▁▁▁    0/s"
@@ -6048,7 +6179,7 @@ mod tests {
             mem_used: 16 * 1024 * 1024 * 1024,
             ..load()
         };
-        let strip = plan_load_strip(&vec![pegged; TREND_MAX_CELLS], 100).unwrap();
+        let strip = plan_load_strip(&vec![pegged; TREND_MAX_CELLS], 100, LoadChips::Bare).unwrap();
         assert!(
             strip_text(&strip).starts_with("CPU █████████████ 100% · Mem █████████████  16G/16G"),
             "a pegged box tops both lanes: {:?}",
@@ -6061,7 +6192,7 @@ mod tests {
             mem_used: 4 * 1024 * 1024 * 1024,
             ..load()
         };
-        let strip = plan_load_strip(&vec![flat; TREND_MAX_CELLS], 100).unwrap();
+        let strip = plan_load_strip(&vec![flat; TREND_MAX_CELLS], 100, LoadChips::Bare).unwrap();
         assert!(
             strip_text(&strip).starts_with("CPU ▃▃▃▃▃▃▃▃▃▃▃▃▃  28% · Mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 4.0G/16G"),
             "an absolute scale draws a flat box flat and low: {:?}",
@@ -6076,105 +6207,261 @@ mod tests {
         // (never wrap, never clip), and each thing, once shed, must stay shed as the pane
         // narrows, so a rung can never come back and re-overrun a width below the one that
         // dropped it. Over `deep_window`, the only fixture deep enough to fill the wide half.
+        // Swept bare, as the 16-colour and `NO_COLOR` strips draw, and on both chips the night
+        // look draws: the caps take two cells a lane, so the trend rung needs eight more and
+        // every shed rung, which draws no lane and so no chip, sheds where it always has.
         const SWEEP: usize = 1100;
         let window = deep_window();
-        // The widest row the lanes can draw: this fixture's text plus four capped lanes.
-        let full = 49 + 4 * TREND_MAX_CELLS;
-        let planned: Vec<Option<LoadStrip>> =
-            (0..=SWEEP).map(|w| plan_load_strip(&window, w)).collect();
-        let (mut had_trends, mut had_net, mut had_mem) = (false, false, false);
-        for w in (1..=SWEEP).rev() {
-            let Some(strip) = &planned[w] else {
-                // Below the last rung there is nothing to draw — and once nothing fits,
-                // nothing wider is being asserted here (the sweep runs widest-first).
-                continue;
-            };
-            let text = strip_text(strip);
-            assert!(
-                strip_width(strip) <= w,
-                "the strip overran a {w}-column pane: {text:?}"
-            );
-            assert!(
-                !text.contains('░'),
-                "a fill-bar cell survived at {w}: {text:?}"
-            );
-            let lanes = lane_widths(strip);
-            let (trends, net, mem) = (
-                !lanes.is_empty(),
-                text.contains(LOAD_NET_LABEL),
-                text.contains(LOAD_MEM_LABEL),
-            );
-            if w < SWEEP {
-                assert!(!trends || had_trends, "a trend came back at {w}: {text:?}");
-                assert!(!net || had_net, "`net` came back at {w}: {text:?}");
-                assert!(!mem || had_mem, "`mem` came back at {w}: {text:?}");
-            }
-            (had_trends, had_net, had_mem) = (trends, net, mem);
-            if trends {
-                // At the trend rung the row starts at column 0 and fills the pane to within
-                // the one cell four equal lanes cannot divide — and above the cap it is the
-                // capped row, still anchored left and simply ending short. The two net lanes
-                // are equal, cpu and mem one cell apart at most, every share inside the clamp.
+        for (chips, extra) in [
+            (LoadChips::Bare, 0),
+            (LoadChips::Round, 8),
+            (LoadChips::Square, 8),
+        ] {
+            // The widest row the lanes can draw: this fixture's text plus four capped lanes.
+            let full = 49 + extra + 4 * TREND_MAX_CELLS;
+            let planned: Vec<Option<LoadStrip>> = (0..=SWEEP)
+                .map(|w| plan_load_strip(&window, w, chips))
+                .collect();
+            let (mut had_trends, mut had_net, mut had_mem) = (false, false, false);
+            for w in (1..=SWEEP).rev() {
+                let Some(strip) = &planned[w] else {
+                    // Below the last rung there is nothing to draw — and once nothing fits,
+                    // nothing wider is being asserted here (the sweep runs widest-first).
+                    continue;
+                };
+                let text = strip_text(strip);
                 assert!(
-                    !text.starts_with(' '),
-                    "the trend rung opens on a pad at {w}: {text:?}"
+                    strip_width(strip) <= w,
+                    "the strip overran a {w}-column pane ({chips:?}): {text:?}"
                 );
                 assert!(
-                    strip_width(strip) >= (w - 1).min(full),
-                    "the trend rung floats at {w}: {text:?}"
+                    !text.contains('░'),
+                    "a fill-bar cell survived at {w} ({chips:?}): {text:?}"
                 );
-                assert_eq!(lanes.len(), 4, "four lanes or none at {w}: {lanes:?}");
-                assert_eq!(lanes[2], lanes[3], "the net lanes differ at {w}: {lanes:?}");
-                assert!(
-                    lanes[0].abs_diff(lanes[1]) <= 1,
-                    "cpu vs mem at {w}: {lanes:?}"
+                let lanes = lane_widths(strip);
+                let (trends, net, mem) = (
+                    !lanes.is_empty(),
+                    text.contains(LOAD_NET_LABEL),
+                    text.contains(LOAD_MEM_LABEL),
                 );
-                assert!(
-                    lanes
-                        .iter()
-                        .all(|n| (TREND_MIN_CELLS..=TREND_MAX_CELLS).contains(n)),
-                    "a share left the clamp at {w}: {lanes:?}"
-                );
-                // …and no lane is narrower than it was one column *narrower*: a lane that
-                // shrank as the terminal grew would read as a bug in the row.
-                if let Some(previous) = planned[w - 1].as_ref().map(lane_widths) {
-                    if !previous.is_empty() {
+                if w < SWEEP {
+                    assert!(
+                        !trends || had_trends,
+                        "a trend came back at {w} ({chips:?}): {text:?}"
+                    );
+                    assert!(
+                        !net || had_net,
+                        "`net` came back at {w} ({chips:?}): {text:?}"
+                    );
+                    assert!(
+                        !mem || had_mem,
+                        "`mem` came back at {w} ({chips:?}): {text:?}"
+                    );
+                }
+                (had_trends, had_net, had_mem) = (trends, net, mem);
+                if trends {
+                    // At the trend rung the row starts at column 0 and fills the pane to within
+                    // the one cell four equal lanes cannot divide — and above the cap it is the
+                    // capped row, still anchored left and simply ending short. The two net lanes
+                    // are equal, cpu and mem one cell apart at most, every share inside the clamp.
+                    assert!(
+                        !text.starts_with(' '),
+                        "the trend rung opens on a pad at {w} ({chips:?}): {text:?}"
+                    );
+                    assert!(
+                        strip_width(strip) >= (w - 1).min(full),
+                        "the trend rung floats at {w} ({chips:?}): {text:?}"
+                    );
+                    assert_eq!(
+                        lanes.len(),
+                        4,
+                        "four lanes or none at {w} ({chips:?}): {lanes:?}"
+                    );
+                    // On a chip each lane sits between one left and one right cap, hard against
+                    // its bars on both sides: its label, a cap, the bars, a cap, its value.
+                    let caps: Vec<usize> = (0..strip.spans.len())
+                        .filter(|&i| {
+                            matches!(
+                                strip.spans[i].part,
+                                LoadPart::RoundCap | LoadPart::SquareCap
+                            )
+                        })
+                        .collect();
+                    // Every cap is one cell, so the eight the chips add are eight caps.
+                    assert_eq!(caps.len(), extra, "caps at {w} ({chips:?}): {text:?}");
+                    for (n, &i) in caps.iter().enumerate() {
+                        let (before, after) = (strip.spans[i - 1].part, strip.spans[i + 1].part);
+                        let hugs = if n % 2 == 0 {
+                            before == LoadPart::Label && matches!(after, LoadPart::Bars(_))
+                        } else {
+                            matches!(before, LoadPart::Bars(_)) && after == LoadPart::Value
+                        };
                         assert!(
-                            lanes
-                                .iter()
-                                .zip(&previous)
-                                .all(|(now, before)| now >= before),
-                            "a lane shrank between {} and {w}: {previous:?} → {lanes:?}",
-                            w - 1
+                            hugs,
+                            "cap #{n} strays from its lane at {w} ({chips:?}): {text:?}"
                         );
+                    }
+                    assert_eq!(
+                        lanes[2], lanes[3],
+                        "the net lanes differ at {w} ({chips:?}): {lanes:?}"
+                    );
+                    assert!(
+                        lanes[0].abs_diff(lanes[1]) <= 1,
+                        "cpu vs mem at {w} ({chips:?}): {lanes:?}"
+                    );
+                    assert!(
+                        lanes
+                            .iter()
+                            .all(|n| (TREND_MIN_CELLS..=TREND_MAX_CELLS).contains(n)),
+                        "a share left the clamp at {w} ({chips:?}): {lanes:?}"
+                    );
+                    // …and no lane is narrower than it was one column *narrower*: a lane that
+                    // shrank as the terminal grew would read as a bug in the row.
+                    if let Some(previous) = planned[w - 1].as_ref().map(lane_widths) {
+                        if !previous.is_empty() {
+                            assert!(
+                                lanes
+                                    .iter()
+                                    .zip(&previous)
+                                    .all(|(now, before)| now >= before),
+                                "a lane shrank between {} and {w} ({chips:?}): {previous:?} → {lanes:?}",
+                                w - 1
+                            );
+                        }
                     }
                 }
             }
+            // The exact rung boundaries for this reading — `deep_window`'s newest sample is
+            // `load()`, so the shed rungs read exactly as they always have — pinned so a future
+            // width change fails loudly rather than silently shedding a segment one column
+            // earlier. Below four lanes of `TREND_MIN_CELLS` the trends go **as one group**: a row
+            // where cpu has history and net does not is worse than a row with none. The boundary
+            // is `text + 4 × TREND_MIN_CELLS`, and it sits one column higher than it once did
+            // because the values are now their widest selves always (49 + 24, never 48 + 24), and
+            // on a chip the caps add their eight.
+            let at = |w: usize| planned[w].as_ref().map(strip_text);
+            assert_ne!(
+                lane_widths(planned[73 + extra].as_ref().unwrap()),
+                [] as [usize; 0]
+            );
+            assert_eq!(
+                lane_widths(planned[72 + extra].as_ref().unwrap()),
+                [] as [usize; 0]
+            );
+            assert_eq!(
+                at(71).as_deref(),
+                Some("CPU  38% · Mem 9.7G/16G · Net ↓1.2M/s ↑88k/s")
+            );
+            assert_eq!(at(44).as_deref().map(|t| t.contains("Net ")), Some(true));
+            assert_eq!(at(43).as_deref().map(|t| t.contains("Net ")), Some(false));
+            assert_eq!(at(43).as_deref().map(|t| t.contains("Mem ")), Some(true));
+            assert_eq!(at(22).as_deref().map(|t| t.contains("Mem ")), Some(false));
+            assert_eq!(at(8).as_deref(), Some("CPU  38%"));
+            assert_eq!(
+                at(7),
+                None,
+                "below the bare percent there is nothing honest"
+            );
         }
-        // The exact rung boundaries for this reading — `deep_window`'s newest sample is
-        // `load()`, so the shed rungs read exactly as they always have — pinned so a future
-        // width change fails loudly rather than silently shedding a segment one column
-        // earlier. Below four lanes of `TREND_MIN_CELLS` the trends go **as one group**: a row
-        // where cpu has history and net does not is worse than a row with none. The boundary
-        // is `text + 4 × TREND_MIN_CELLS`, and it sits one column higher than it once did
-        // because the values are now their widest selves always (49 + 24, never 48 + 24).
-        let at = |w: usize| planned[w].as_ref().map(strip_text);
-        assert_ne!(lane_widths(planned[73].as_ref().unwrap()), [] as [usize; 0]);
-        assert_eq!(lane_widths(planned[72].as_ref().unwrap()), [] as [usize; 0]);
+    }
+
+    #[test]
+    fn the_chips_add_two_cells_a_lane_and_nothing_else() {
+        // At 24-bit each lane sits between two caps, rounded where the terminal draws them and
+        // square elsewhere, and the planner counts them. A chipped plan is the bare plan at a
+        // pane eight cells narrower with the caps put in, span for span, so a chip moves no
+        // number, no lane and no shed rung, and round and square plan the same widths.
+        let window = deep_window();
+        // The plan's outline: one token a run, a lane's bar runs folded into one.
+        let outline = |strip: &LoadStrip| -> Vec<String> {
+            let mut outline: Vec<String> = Vec::new();
+            for span in &strip.spans {
+                let token = match span.part {
+                    LoadPart::RoundCap | LoadPart::SquareCap => {
+                        format!("{:?} {:?}", span.part, span.text)
+                    }
+                    part => format!("{part:?}"),
+                };
+                if !matches!(span.part, LoadPart::Bars(_)) || outline.last() != Some(&token) {
+                    outline.push(token);
+                }
+            }
+            outline
+        };
+        // Lane by lane: its label, the left cap, its bars, the right cap, then its value.
+        let chipped = |cap: LoadPart, left: &str, right: &str| -> Vec<String> {
+            let mut want = Vec::new();
+            let lanes = [LoadLane::Cpu, LoadLane::Mem, LoadLane::Net, LoadLane::Net];
+            for (i, lane) in lanes.into_iter().enumerate() {
+                if i == 1 || i == 2 {
+                    want.push("Sep".to_owned());
+                }
+                want.extend([
+                    "Label".to_owned(),
+                    format!("{cap:?} {left:?}"),
+                    format!("{:?}", LoadPart::Bars(lane)),
+                    format!("{cap:?} {right:?}"),
+                    "Value".to_owned(),
+                ]);
+            }
+            want
+        };
+        let round = plan_load_strip(&window, 100, LoadChips::Round).expect("the trend rung");
+        let square = plan_load_strip(&window, 100, LoadChips::Square).expect("the trend rung");
+        let bare = plan_load_strip(&window, 92, LoadChips::Bare).expect("the trend rung");
         assert_eq!(
-            at(71).as_deref(),
-            Some("CPU  38% · Mem 9.7G/16G · Net ↓1.2M/s ↑88k/s")
+            outline(&round),
+            chipped(LoadPart::RoundCap, CHIP_LEFT_CAP, CHIP_RIGHT_CAP)
         );
-        assert_eq!(at(44).as_deref().map(|t| t.contains("Net ")), Some(true));
-        assert_eq!(at(43).as_deref().map(|t| t.contains("Net ")), Some(false));
-        assert_eq!(at(43).as_deref().map(|t| t.contains("Mem ")), Some(true));
-        assert_eq!(at(22).as_deref().map(|t| t.contains("Mem ")), Some(false));
-        assert_eq!(at(8).as_deref(), Some("CPU  38%"));
+        assert_eq!(outline(&square), chipped(LoadPart::SquareCap, " ", " "));
         assert_eq!(
-            at(7),
-            None,
-            "below the bare percent there is nothing honest"
+            uncapped(&round),
+            bare.spans,
+            "the round chips add only their caps"
         );
+        assert_eq!(
+            uncapped(&square),
+            bare.spans,
+            "the square chips add only their caps"
+        );
+        assert_eq!(strip_width(&round), strip_width(&bare) + 8);
+        assert_eq!(strip_width(&square), strip_width(&round));
+
+        // At every width: round and square plan alike, and a chipped trend rung is the bare
+        // one eight cells narrower, while a shed rung draws no chip and is the bare one as is.
+        for w in 1..=1100 {
+            let round = plan_load_strip(&window, w, LoadChips::Round);
+            let square = plan_load_strip(&window, w, LoadChips::Square);
+            assert_eq!(
+                round.as_ref().map(strip_width),
+                square.as_ref().map(strip_width),
+                "round and square widths differ at {w}"
+            );
+            assert_eq!(
+                round.as_ref().map(lane_widths),
+                square.as_ref().map(lane_widths),
+                "round and square lanes differ at {w}"
+            );
+            let Some(round) = round else {
+                assert_eq!(plan_load_strip(&window, w, LoadChips::Bare), None, "at {w}");
+                continue;
+            };
+            if lane_widths(&round).is_empty() {
+                assert_eq!(Some(&round), square.as_ref(), "a shed rung at {w}");
+                assert_eq!(
+                    uncapped(&round),
+                    round.spans,
+                    "a shed rung draws no chip at {w}"
+                );
+                continue;
+            }
+            assert_eq!(
+                Some(uncapped(&round)),
+                plan_load_strip(&window, w - 8, LoadChips::Bare).map(|s| s.spans),
+                "the chipped plan at {w} is not the bare one at {}",
+                w - 8
+            );
+        }
     }
 
     #[test]
@@ -6187,7 +6474,8 @@ mod tests {
             tx_bps: 200_000,
             ..load()
         };
-        let strip = plan_load_strip(&vec![asymmetric; TREND_MAX_CELLS], 100).unwrap();
+        let strip =
+            plan_load_strip(&vec![asymmetric; TREND_MAX_CELLS], 100, LoadChips::Bare).unwrap();
         let text = strip_text(&strip);
         assert!(
             text.contains("↓████████████ 1.9M/s") && text.contains("↑▂▂▂▂▂▂▂▂▂▂▂▂ 195k/s"),
@@ -6203,7 +6491,7 @@ mod tests {
                 ..load()
             })
             .collect();
-        let text = strip_text(&plan_load_strip(&trickle, 100).unwrap());
+        let text = strip_text(&plan_load_strip(&trickle, 100, LoadChips::Bare).unwrap());
         assert!(
             text.contains("↓▁▆▁▆▁▆▁▆▁▆▁▆  12k/s"),
             "a 12 kB/s link lost its shape against the floor: {text:?}"
@@ -6262,8 +6550,8 @@ mod tests {
         let before: Vec<HostLoad> = rates[..12].iter().map(|&r| sample(r)).collect();
         let after: Vec<HostLoad> = rates[1..].iter().map(|&r| sample(r)).collect();
         let (before, after) = (
-            lanes(&plan_load_strip(&before, 100).unwrap()).remove(2),
-            lanes(&plan_load_strip(&after, 100).unwrap()).remove(2),
+            lanes(&plan_load_strip(&before, 100, LoadChips::Bare).unwrap()).remove(2),
+            lanes(&plan_load_strip(&after, 100, LoadChips::Bare).unwrap()).remove(2),
         );
         assert_eq!(before.chars().count(), 12);
         assert_eq!(
@@ -6282,7 +6570,7 @@ mod tests {
         // were: the values are fixed-width now, so the text is 49 rather than 48.
         let window = window();
         for (w, glyph) in [(177usize, '▃'), (73, '▅')] {
-            let strip = plan_load_strip(&window, w).unwrap();
+            let strip = plan_load_strip(&window, w, LoadChips::Bare).unwrap();
             let cells = lane_widths(&strip);
             let scale = net_scale(&window, cells[2]);
             // Recomputed rather than hand-written: each newest cell agrees
@@ -6487,7 +6775,7 @@ mod tests {
                 .map(|load| HostLoad { mem_total, ..load })
                 .collect();
             for w in 1..=1200usize {
-                let Some(strip) = plan_load_strip(&window, w) else {
+                let Some(strip) = plan_load_strip(&window, w, LoadChips::Bare) else {
                     continue;
                 };
                 let text = strip_text(&strip);
@@ -6508,16 +6796,16 @@ mod tests {
         // fill — at `text + 4 × TREND_MAX_CELLS`.
         let window = deep_window();
         assert_eq!(
-            lane_widths(&plan_load_strip(&window, 177).unwrap()),
+            lane_widths(&plan_load_strip(&window, 177, LoadChips::Bare).unwrap()),
             vec![32, 32, 32, 32]
         );
         assert_eq!(
-            lane_widths(&plan_load_strip(&window, 200).unwrap()),
+            lane_widths(&plan_load_strip(&window, 200, LoadChips::Bare).unwrap()),
             vec![38, 38, 37, 37],
             "the lanes stopped growing below the cap"
         );
         let deepest = 49 + 4 * TREND_MAX_CELLS;
-        let capped = plan_load_strip(&window, deepest).unwrap();
+        let capped = plan_load_strip(&window, deepest, LoadChips::Bare).unwrap();
         assert_eq!(lane_widths(&capped), vec![TREND_MAX_CELLS; 4]);
         assert_eq!(strip_width(&capped), deepest);
 
@@ -6525,7 +6813,7 @@ mod tests {
         // and the surplus is not spent on a pad of any kind: the drawn text at a wider pane is
         // *identical*, character for character, to the capped row's — which is the no-pad claim
         // stated as an equality — and it still opens on `C`.
-        let wide = plan_load_strip(&window, 1100).unwrap();
+        let wide = plan_load_strip(&window, 1100, LoadChips::Bare).unwrap();
         assert_eq!(
             lane_widths(&wide),
             vec![TREND_MAX_CELLS; 4],
@@ -6553,7 +6841,8 @@ mod tests {
                 };
                 TREND_MAX_CELLS
             ];
-            let strip = plan_load_strip(&window, 100).expect("a wide pane draws the full strip");
+            let strip = plan_load_strip(&window, 100, LoadChips::Bare)
+                .expect("a wide pane draws the full strip");
             let head = strip.spans.first().map(|s| s.text.as_str());
             assert_eq!(
                 (lane_widths(&strip), head, strip_width(&strip)),
@@ -6569,7 +6858,8 @@ mod tests {
             };
             TREND_MAX_CELLS
         ];
-        let strip = plan_load_strip(&absurd, 100).expect("an absurd reading still draws");
+        let strip =
+            plan_load_strip(&absurd, 100, LoadChips::Bare).expect("an absurd reading still draws");
         assert!(strip_width(&strip) <= 100 && strip_text(&strip).contains("16777216T/s"));
     }
 
@@ -6652,7 +6942,8 @@ mod tests {
         // The three documentation fences quote **one** strip line, and this is what keeps it
         // the renderer's own rather than a sketch that can drift from it: the fixture is
         // planned at the fences' hundred cells and the drawn line is looked up in each file.
-        let strip = plan_load_strip(&documented_window(), 100).expect("the fences' pane");
+        let strip =
+            plan_load_strip(&documented_window(), 100, LoadChips::Bare).expect("the fences' pane");
         let line = strip_text(&strip);
         assert_eq!(
             line,
@@ -8543,6 +8834,12 @@ mod tests {
             1,
             "the night lead is one cell narrower than the spool"
         );
+        // The chip's round caps are Private Use, so Ambiguous too: one cell each, the width of
+        // the square end that stands in for them.
+        for cap in [CHIP_LEFT_CAP, CHIP_RIGHT_CAP, CHIP_SQUARE_CAP] {
+            assert_eq!(UnicodeWidthStr::width(cap), 1, "{cap:?} is one cell");
+            assert_eq!(cap.chars().count(), 1, "{cap:?} is one char");
+        }
     }
 
     #[test]

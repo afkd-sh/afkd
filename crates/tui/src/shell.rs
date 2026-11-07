@@ -36,8 +36,9 @@ use crate::infoview::{
 };
 use crate::keys::{self, act, Keys};
 use crate::layout::{
-    self, card_icon, list_view, plan_header, Align, Column, HeaderPlan, ListView, Mark, Row,
-    RowKind, UsageRanges, COLUMN_ORDER, TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
+    self, card_icon, list_view, plan_header, Align, Column, HeaderPlan, ListView, LoadLane,
+    LoadPart, LoadSpan, Mark, Row, RowKind, UsageRanges, COLUMN_ORDER, TREE_BODY_BAR,
+    TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
 };
 use crate::legend::{self, Hint};
 use crate::logview::{log_view, LogView};
@@ -196,6 +197,9 @@ pub struct Shell {
     /// flattened to [`Palette::Plain`] under `NO_COLOR`. Colour is strictly additive over the
     /// bold/dim baseline.
     palette: Palette,
+    /// Whether the terminal draws the host-load chips' round caps itself, read off the
+    /// environment at [`enter`](Shell::enter) by [`palette::draws_round_caps`].
+    round_caps: bool,
     /// ratatui's mirror of the model's selection, synced each frame.
     table_state: TableState,
     /// Session start: anchors the heartbeat's floored-second buckets to a fixed phase, which
@@ -221,6 +225,7 @@ impl std::fmt::Debug for Shell {
         f.debug_struct("Shell")
             .field("terminal", &self.terminal)
             .field("palette", &self.palette)
+            .field("round_caps", &self.round_caps)
             .field("table_state", &self.table_state)
             .field("anchor", &self.anchor)
             .field("heartbeat_bucket", &self.heartbeat_bucket)
@@ -439,6 +444,7 @@ impl Shell {
             _guard: guard,
             _panic_guard: panic_guard,
             palette: session_depth(requested, std::env::var_os("NO_COLOR").as_deref()),
+            round_caps: palette::draws_round_caps(|name| std::env::var_os(name)),
             table_state: TableState::default(),
             anchor: Instant::now(),
             heartbeat_bucket: 0,
@@ -468,8 +474,10 @@ impl Shell {
         );
         self.heartbeat_bucket = sample_bucket(self.anchor, now, HEARTBEAT_CADENCE);
         let civil = self.civil_now;
-        // Before any view lays out, so the layout and the paint read one depth.
+        // Before any view lays out, so the layout and the paint read one depth and one set of
+        // chip caps.
         model.set_depth(self.palette);
+        model.set_round_caps(self.round_caps);
         if model.is_info_view() {
             return self.draw_info(model, now, civil);
         }
@@ -906,6 +914,33 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
     Line::from(spans)
 }
 
+/// The style of one host-load run. Below 24-bit weight alone carries the strip, a lit run at
+/// normal weight and the rest dim, so it reads identically under `NO_COLOR`. At 24-bit each
+/// lane sits on a chip in a hue of its own, every bar cell at full weight since the hue is the
+/// stated colour and the value beside it already marks "now"; the labels are muted, the values
+/// take the ground and the separators stay dim.
+fn load_span_style(span: &LoadSpan, palette: Palette) -> Style {
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    if !palette.night() {
+        return if span.lit { Style::default() } else { dim };
+    }
+    let on_chip = |style: Style| {
+        palette
+            .night_hue(Night::Chip)
+            .map_or(style, |chip| style.bg(chip))
+    };
+    match span.part {
+        LoadPart::Label => night_style(palette, Night::Muted),
+        LoadPart::Sep => dim,
+        LoadPart::Value => Style::default(),
+        LoadPart::Bars(LoadLane::Cpu) => on_chip(night_style(palette, Night::Plugin)),
+        LoadPart::Bars(LoadLane::Mem) => on_chip(fg_style(palette, Hue::PreRun)),
+        LoadPart::Bars(LoadLane::Net) => on_chip(fg_style(palette, Hue::Ok)),
+        LoadPart::RoundCap => night_style(palette, Night::Chip),
+        LoadPart::SquareCap => on_chip(Style::default()),
+    }
+}
+
 /// Renders the neutral [`ListView`]: the pinned title band (title, host-load strip, spacer),
 /// the flexing table, and the pinned footer; no outer frame. At 24-bit the spacer is a `─`
 /// rule, and a second rule takes the row above the footer.
@@ -922,20 +957,12 @@ fn render_list(
     let plan = plan_header(&view.header, area.width as usize);
     let title = Line::from(title_spans(plan, run_state, palette));
 
-    // The host-load strip, already sized by `plan_load_strip`. One bool per run, weight only
-    // and never a colour, so it reads identically under `NO_COLOR`; with none the row is blank.
+    // The host-load strip, already sized by `plan_load_strip`; with none the row is blank.
     let strip = match &view.load {
         Some(load) => Line::from(
             load.spans
                 .iter()
-                .map(|s| {
-                    let style = if s.lit {
-                        Style::default()
-                    } else {
-                        Style::default().add_modifier(Modifier::DIM)
-                    };
-                    Span::styled(s.text.clone(), style)
-                })
+                .map(|s| Span::styled(s.text.clone(), load_span_style(s, palette)))
                 .collect::<Vec<_>>(),
         ),
         None => Line::default(),
@@ -7644,8 +7671,13 @@ mod tests {
                 ConfirmVerb::Force,
                 vec!["watch.監視サービス".into(), "watch.café_wörker".into()],
             );
+            // The host-load strip on its chips, which `depth_fixture` draws no reading for.
+            let mut strip = depth_fixture();
+            seed_load_history(&mut strip);
+            strip.set_list_content_width(usize::from(width));
+            strip.set_round_caps(true);
             // The `Queues` section, which `depth_fixture` sets no lane on at all.
-            vec![plain, help, confirm, stamped_queue_board(width)]
+            vec![plain, help, confirm, strip, stamped_queue_board(width)]
         };
         for m in &list_cases {
             let m = &stamped_depth(m, palette);
@@ -7726,6 +7758,7 @@ mod tests {
             Night::Plugin,
             Night::Mark,
             Night::Free,
+            Night::Chip,
         ]
         .map(|role| (format!("Night::{role:?}"), palette.night_hue(role)));
         for (role, colour) in hues.into_iter().chain(nights) {
@@ -8188,7 +8221,12 @@ mod tests {
         // bold with no fg, the triggers and the times unhued, the emoji diamonds and the 🧵
         // lane lead with no text mark, and no 24-bit colour on any cell.
         let (w, h) = (110u16, 32u16);
-        let board = night_board();
+        // The strip rides along on a terminal that draws the chip caps, which the night look
+        // alone may read.
+        let mut board = night_board();
+        let window = seed_load_history(&mut board);
+        board.set_list_content_width(usize::from(w));
+        board.set_round_caps(true);
         let mut calm = board.clone();
         for card in &mut calm.cards {
             if !card.badge.is_alive() {
@@ -8204,6 +8242,19 @@ mod tests {
             assert!(
                 row_text(buf, 2, w).trim().is_empty(),
                 "{at}: row 2 stays blank"
+            );
+            // The strip is the bars alone, as planned bare, on no background.
+            let bare = layout::plan_load_strip(&window, usize::from(w), layout::LoadChips::Bare)
+                .expect("the trend rung");
+            let bare: String = bare.spans.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(
+                row_text(buf, 1, w).trim_end(),
+                bare,
+                "{at}: the strip is bare"
+            );
+            assert!(
+                (0..w).all(|x| cell_bg(buf, x, 1) == Some(Color::Reset)),
+                "{at}: the strip sets no background"
             );
             assert!(
                 (0..h).all(|y| (0..w).any(|x| glyph(buf, x, y) != "─")),
@@ -10139,7 +10190,7 @@ mod tests {
             m.set_list_content_width(usize::from(w));
             let terminal = render_list_buf(&m, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
-            let want = layout::plan_load_strip(&window, usize::from(w))
+            let want = layout::plan_load_strip(&window, usize::from(w), layout::LoadChips::Bare)
                 .map(|strip| {
                     strip
                         .spans
@@ -10164,7 +10215,7 @@ mod tests {
 
     #[test]
     fn the_strip_carries_its_information_through_weight_alone() {
-        // The strip introduces no colour, so `NO_COLOR` loses nothing. The same model
+        // Below 24-bit the strip introduces no colour, so `NO_COLOR` loses nothing. The same model
         // rendered with colour on and off must paint row 1 byte-identically, set no
         // foreground on any of its cells, and light the *same* columns — each lane's newest
         // cell and the value it produced, the only runs that drop the DIM weight.
@@ -10200,7 +10251,7 @@ mod tests {
         // The lit *columns* are the plan's lit runs, cell for cell: the four newest trend
         // cells and the four values they produced. Everything else — labels, arrows,
         // connectors and older cells — stays dim.
-        let strip = layout::plan_load_strip(&window, usize::from(w))
+        let strip = layout::plan_load_strip(&window, usize::from(w), layout::LoadChips::Bare)
             .expect("a hundred-cell pane draws the trend rung");
         let mut want = Vec::new();
         let mut column = 0u16;
@@ -10228,6 +10279,109 @@ mod tests {
             lit_glyphs, "▄  38%▅ 9.7G/16G▅ 1.2M/s▁  88k/s",
             "the lit cells are each lane's newest mark and the number beside it"
         );
+    }
+
+    #[test]
+    fn the_night_strip_draws_each_lane_on_a_rounded_chip() {
+        // At 24-bit, on a terminal that draws the Powerline caps, every lane sits on a chip: a
+        // `U+E0B6` cap in the chip colour on the ground, the bars in the lane's hue on the chip
+        // at full weight, a `U+E0B4` cap, then the value in the text tone. The labels are
+        // muted and the separators keep their dim. Read cell by cell off the real render
+        // against the planned runs, every hex written out so a palette respelling reddens
+        // here. Where the terminal draws no caps the chip keeps its width and takes a square
+        // end, one blank cell on the chip, and no other cell moves.
+        const CHIP: Color = Color::Rgb(0x1f, 0x23, 0x35);
+        const TEXT: Color = Color::Rgb(0xc0, 0xca, 0xf5);
+        const MUTED: Color = Color::Rgb(0x73, 0x7a, 0xa2);
+        let hue = |lane: LoadLane| match lane {
+            LoadLane::Cpu => Color::Rgb(0x7d, 0xcf, 0xff),
+            LoadLane::Mem => Color::Rgb(0xbb, 0x9a, 0xf7),
+            LoadLane::Net => Color::Rgb(0x9e, 0xce, 0x6a),
+        };
+        let (w, h) = (100u16, 24u16);
+        let mut m = one_service_model();
+        let window = seed_load_history(&mut m);
+        m.set_list_content_width(usize::from(w));
+        let paint = |round_caps: bool| -> Vec<(String, Color, Color, Modifier)> {
+            let mut m = m.clone();
+            m.set_round_caps(round_caps);
+            let terminal = render_list_buf(&m, w, h, Palette::Rgb);
+            let buf = terminal.backend().buffer();
+            (0..w)
+                .map(|x| {
+                    let cell = &buf[(x, 1)];
+                    (cell.symbol().to_owned(), cell.fg, cell.bg, cell.modifier)
+                })
+                .collect()
+        };
+        let round = paint(true);
+        let strip = layout::plan_load_strip(&window, usize::from(w), layout::LoadChips::Round)
+            .expect("a hundred-cell pane draws the trend rung");
+        let (mut x, mut caps, mut lanes) = (0usize, Vec::new(), Vec::new());
+        for span in &strip.spans {
+            for ch in span.text.chars() {
+                let (symbol, fg, bg, modifier) = &round[x];
+                assert_eq!(
+                    symbol,
+                    &ch.to_string(),
+                    "column {x} draws the planned glyph"
+                );
+                let want = match span.part {
+                    LoadPart::Label => (MUTED, Color::Reset, Modifier::empty()),
+                    LoadPart::Sep => (TEXT, Color::Reset, Modifier::DIM),
+                    LoadPart::Value => (TEXT, Color::Reset, Modifier::empty()),
+                    LoadPart::Bars(lane) => {
+                        if lanes.last() != Some(&(caps.len(), lane)) {
+                            lanes.push((caps.len(), lane));
+                        }
+                        (hue(lane), CHIP, Modifier::empty())
+                    }
+                    LoadPart::RoundCap => {
+                        caps.push(x);
+                        (CHIP, Color::Reset, Modifier::empty())
+                    }
+                    LoadPart::SquareCap => panic!("a round plan draws a square end at {x}"),
+                };
+                assert_eq!(
+                    (*fg, *bg, *modifier),
+                    want,
+                    "column {x} {symbol:?} ({:?})",
+                    span.part
+                );
+                x += 1;
+            }
+        }
+        // Four chips, each cap pair around one lane's bars, in cpu, mem, net down, net up
+        // order, so the four lanes wear three hues.
+        let ends: String = caps.iter().map(|&x| round[x].0.as_str()).collect();
+        assert_eq!(
+            ends,
+            "\u{E0B6}\u{E0B4}".repeat(4),
+            "the caps alternate left, right"
+        );
+        assert_eq!(
+            lanes,
+            [
+                (1, LoadLane::Cpu),
+                (3, LoadLane::Mem),
+                (5, LoadLane::Net),
+                (7, LoadLane::Net),
+            ],
+            "each lane's bars sit between its own two caps"
+        );
+
+        let square = paint(false);
+        for (x, (round, square)) in round.iter().zip(&square).enumerate() {
+            if caps.contains(&x) {
+                assert_eq!(
+                    (square.0.as_str(), square.2),
+                    (" ", CHIP),
+                    "column {x} takes a square end on the chip"
+                );
+            } else {
+                assert_eq!(round, square, "column {x} moved with the caps");
+            }
+        }
     }
 
     #[test]

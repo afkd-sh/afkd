@@ -185,9 +185,10 @@ switched-off sibling, drawn at 24-bit as the `◇`/`◆`/`▫` text marks
 (`layout::QUEUE_LANE_GLYPH`, `layout::QUEUE_LANE_GLYPH_NIGHT`) — every identity cell on the list is one of them,
 an icon and **one** space before the name — the eighths ladder `▁▂▃▄▅▆▇█`
 (`layout::TREND_LADDER`) every host-load trend lane draws on, and the `!`/`*`
-sigils. The strip's weight rule is the ladder's companion: each lane's **newest**
-cell and the value it produced are the only lit runs on the row, so the eye lands
-on "now" without a second hue (ADR-0080 §2). Color means **one** thing (the badge-palette philosophy: restrained,
+sigils. The strip's weight rule is the ladder's companion: below 24-bit each lane's
+**newest** cell and the value it produced are the only lit runs on the row, so the
+eye lands on "now" without a second hue (ADR-0080 §2); at 24-bit each lane sits on
+a chip in a hue of its own instead (the load chips, below). Color means **one** thing (the badge-palette philosophy: restrained,
 earned — red = broken, one accent, a grayscale ladder); a signal is not dyed two
 ways. That rule reaches the icon family too: a glyph that carries **red** in it
 (🚦/🚥 for the lane lead, say) is refused however apt, because a standing red on
@@ -295,7 +296,7 @@ same best-effort single-width caveat `Badge::glyph` documents for `●`/`▶`.
 Every hue above is a **role**, not a colour: ten of them, spelled once in
 `tui::palette` and named nowhere else in the shell. A role has two spellings,
 and which one paints is the client's own `top { color … }` key — `ansi` (the
-default) or `truecolor`, with `auto` deciding off `COLORTERM`. Six more roles
+default) or `truecolor`, with `auto` deciding off `COLORTERM`. Seven more roles
 (`palette::Night`) exist only at 24-bit: nothing paints them at 16 colours or
 under `NO_COLOR`, where their cells keep the look they have there. The contrast
 figures are measured on a dark `#0d1117` ground, which the 24-bit arm assumes
@@ -304,25 +305,26 @@ and which is why it is opt-in.
 | Role | `ansi` | `truecolor` | Contrast | Where |
 |---|---|---|---|---|
 | accent | `Cyan` | `#7aa2f7` | 7.51 | `▶ Busy`, a held queue cell; at 24-bit the executing `◆` mark and a `Held` count above 0 |
-| pre-run | `Cyan` | `#bb9af7` | 8.18 | `▷ Queued`, `◎ Checking`, a waiting pip; at 24-bit a `Waiting` count above 0 |
+| pre-run | `Cyan` | `#bb9af7` | 8.18 | `▷ Queued`, `◎ Checking`, a waiting pip; at 24-bit a `Waiting` count above 0 and the load strip's mem bars |
 | caution | `Yellow` | `#e0af68` | 9.46 | `◌ Starting`, `■ Stopping`, a recovered `↻`; at 24-bit the header's cost |
 | alarm | `Red` | `#f7768e` | 7.15 | `✕ Crashed`, a failed/killed node; at 24-bit the header's down count and a troubled mark |
-| ok | `Green` | `#9ece6a` | 10.35 | the header's running dot, an `Ok` node; at 24-bit the up count and `● Idle`'s dot |
+| ok | `Green` | `#9ece6a` | 10.35 | the header's running dot, an `Ok` node; at 24-bit the up count, `● Idle`'s dot and the load strip's two net lanes' bars |
 | secondary | `Gray` | `#a9b1d6` | 8.96 | `● Idle`; at 24-bit only its word, and every trigger that is not a plugin's |
 | faint | `DarkGray` | `#565f89` | 3.06 | `□ Stopped`, a receded row/cell, an unavailable key hint, the quiet node statuses; below 24-bit a free queue cell; at 24-bit the header's `·`, a plugin trigger's `@scope/`, the stopped `▫` mark, a lane's `≡` lead and its fence |
 | bright | `White` | `#f0f6fc` | 17.39 | a live key cell, the selected tree label |
 | selection | `Indexed(24)` | `#232a45` | 1.34 (as a bg) | the selected row's bar |
 | inherit | `Reset` | `Reset` | — | the tree connector |
 | text | — | `#c0caf5` | 11.72 | the ground: every cell no other role hues |
-| muted | — | `#737aa2` | 4.54 | the column headers, a fresh `Last Activity`, a soon `Next Run` |
+| muted | — | `#737aa2` | 4.54 | the column headers, a fresh `Last Activity`, a soon `Next Run`, the load strip's labels |
 | rule | — | `#292e42` | 1.41 | the `─` rules under the load strip and above the footer |
-| plugin | — | `#7dcfff` | 11.03 | a plugin trigger's name after its `@scope/` |
+| plugin | — | `#7dcfff` | 11.03 | a plugin trigger's name after its `@scope/`, the load strip's cpu bars |
 | mark | — | `#3d59a1` | 2.83 | a parked, clean service's `◇` mark |
 | free | — | `#3b4261` | 1.93 | a lane's free `▯` cells |
+| chip | — | `#1f2335` | 1.22 (as a bg) | the chip under each load lane: its bars' background, its caps |
 
-The faint, rule, selection, mark and free figures are low on purpose: they are
-structure and recede, not text to read, and every one of them sits below the
-muted step.
+The faint, rule, selection, mark, free and chip figures are low on purpose: they
+are structure and recede, not text to read, and every one of them sits below the
+muted step. On the chip the bars keep their contrast: cpu 9.07, net 8.51, mem 6.72.
 
 **The 24-bit arm is the night look.** It spells afkd's own palette from the
 ground up rather than recolouring the 16-colour board:
@@ -349,6 +351,27 @@ ground up rather than recolouring the 16-colour board:
 - **Two rules** (§6), in the rule tone.
 - **The `Queues` runs and counts**: the free run dark, the lead and the fence
   faint, a `Held` or `Waiting` count above 0 in its run's hue.
+- **The load chips.** Each of the strip's four lanes sits on a chip: a `U+E0B6`
+  cap in the chip colour, the bars on a chip background, a `U+E0B4` cap in the
+  chip colour, then the value in the text tone. The bars are the plugin blue for
+  cpu, the pre-run purple for mem and the ok green for both net lanes, every cell
+  at full weight, since the hue is the stated colour and the value beside it
+  already marks "now"; a lane's blank head is chip too. The labels (`CPU`, `Mem`,
+  `Net ↓`, `↑`) are muted, the ` · ` separators keep their `DIM`, and the scales
+  do not move (cpu and mem against their totals). The planner counts the caps,
+  two cells a lane, so at 24-bit the trend rung sheds eight columns earlier than
+  at 16 colours; the shed rungs draw no lane and so no chip, and shed where they
+  always have. The caps are Powerline extra glyphs, and not every terminal draws
+  them: kitty, ghostty, WezTerm and Windows Terminal draw them themselves, but
+  iTerm2 only with its "Draw Powerline Glyphs" option, which is off by default,
+  and the macOS Terminal not at all, and no font macOS ships carries them. So
+  the client **checks**, once at start (`palette::draws_round_caps`): the caps
+  are round only where the environment names a terminal that draws them
+  (`TERM` `xterm-kitty` or `xterm-ghostty`, `TERM_PROGRAM` `ghostty` or
+  `WezTerm`, a non-empty `WT_SESSION`), and everywhere else, tmux and a WezTerm
+  reached over ssh included, a chip end is one blank cell on the chip, a square
+  end of the same width. Square chips everywhere would have thrown the look away
+  on the four terminals that draw it; the check never shows a missing glyph.
 
 On the selection bar a receded cell keeps the 16-colour rule — the row's own fg
 with `DIM` and without `BOLD` — since the faint tone (2.28 on the bar) sinks into
@@ -358,8 +381,9 @@ stale one beside it. Every status fg stays legible on the `#232a45` bar: alarm
 
 What **never** moves at 16 colours and under `NO_COLOR`: the glyphs (the emoji
 diamonds and the 🧵 lead included), the widths, every `BOLD`/`DIM`, the blank
-row under the strip, the omitted `0 down` and the unhued header, triggers, times
-and queue counts. `NO_COLOR` outranks both arms and is
+row under the strip, the strip itself (the bars alone, no chip, whatever the
+terminal), the omitted `0 down` and the unhued header, triggers, times and queue
+counts. `NO_COLOR` outranks both arms and is
 unchanged. *Enforced by* `shell::tests::the_night_board_paints_every_role` (every
 role above, cell by cell, on one adversarial board),
 `shell::tests::the_night_cues_stay_off_the_16_colour_and_plain_boards` (the same
@@ -367,8 +391,14 @@ board at `ansi` and under `NO_COLOR`: no rule, no `0 down`, bold headers, the
 emoji and 🧵, no 24-bit colour), `shell::tests::every_24_bit_role_reaches_a_cell`
 (every surface at 24-bit, so no role is a spelling nothing paints),
 `layout::tests::the_night_glyphs_measure_one_cell`,
+`shell::tests::the_night_strip_draws_each_lane_on_a_rounded_chip` (the chip,
+caps and hues cell by cell, and the square ends),
+`layout::tests::the_chips_add_two_cells_a_lane_and_nothing_else` and
+`layout::tests::the_strip_sheds_the_trends_as_a_group_then_net_then_mem_and_never_overruns`
+(the rungs still fit with the caps), `palette::tests::draws_round_caps_names_the_terminals_that_draw_them`,
 `shell::tests::no_color_flattens_every_requested_palette` and
-`e2e_top::top_paints_busy_in_the_brand_blue_under_truecolor` (the real binary).
+`e2e_top::top_paints_busy_in_the_brand_blue_under_truecolor` and
+`e2e_top::top_draws_the_load_graphs_on_chips_under_truecolor` (the real binary).
 
 `pre-run` is the one role that **shares** a spelling with another inside the
 `ansi` arm, and the reason the pre-run tier is a role at all. Sixteen colours

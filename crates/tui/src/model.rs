@@ -1071,7 +1071,8 @@ struct CursorNode {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "each flag is a toggle of its own: the help overlay, a lost daemon, the grouped tree"
+    reason = "each flag is a fact of its own: the help overlay, a lost daemon, the grouped tree, \
+              the terminal's chip caps"
 )]
 pub struct UiState {
     /// The list cursor, resolved through [`DashboardModel::resolve_selection`].
@@ -1091,6 +1092,9 @@ pub struct UiState {
     /// The palette depth the shell paints at, stamped each frame before the layout runs, so
     /// a 24-bit board lays out its night cues (`0 down`) from the same depth it is painted at.
     depth: Palette,
+    /// Whether the terminal draws the host-load chips' round caps itself, stamped each frame
+    /// beside [`depth`](Self::depth) from what the shell read off the environment at entry.
+    round_caps: bool,
     /// The client's civil clock (`hh:mm:ss`), stamped by the shell each frame via
     /// The client's civil clock, stamped by the shell each frame: the `now` a running peek
     /// node's `TOOK` ticks against. `None` before the first draw.
@@ -2099,6 +2103,18 @@ impl DashboardModel {
     /// The palette depth the shell last stamped; [`Palette::Ansi`] before the first draw.
     pub(crate) fn depth(&self) -> Palette {
         self.ui.depth
+    }
+
+    /// Stamps whether the terminal draws the chips' round caps, each frame, before the layout
+    /// runs.
+    pub(crate) fn set_round_caps(&mut self, round_caps: bool) {
+        self.ui.round_caps = round_caps;
+    }
+
+    /// Whether the terminal draws the chips' round caps, as the shell last stamped; `false`
+    /// before the first draw.
+    pub(crate) fn round_caps(&self) -> bool {
+        self.ui.round_caps
     }
 
     /// Stamps the client's civil clock, each frame, for the ticking `TOOK` cells.

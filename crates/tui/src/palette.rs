@@ -5,7 +5,7 @@
 //! ground, which is why it is opt-in: a light theme can remap a named ANSI colour but not an
 //! RGB triple.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 
 use ratatui::{buffer::Buffer, style::Color};
 
@@ -29,14 +29,16 @@ pub(crate) enum Hue {
     Accent,
     /// The pre-run tier: `▷ Queued`/`◎ Checking`, and a lane's waiting pips. Under
     /// [`Palette::Ansi`] it is the accent itself, since sixteen colours have no second blue;
-    /// the `DIM` baseline separates them. At 24-bit it is a purple of its own.
+    /// the `DIM` baseline separates them. At 24-bit it is a purple of its own, which the
+    /// host-load strip's mem lane wears too.
     PreRun,
     /// A transition in flight: `◌ Starting`/`■ Stopping`, a recovered `↻` node, and at 24-bit
     /// the header's cost.
     Caution,
     /// A fault: `✕ Crashed`, a failed/killed trace node, and at 24-bit the header's down count.
     Alarm,
-    /// Health: the header's running dot, an `Ok` trace node, and at 24-bit the up count.
+    /// Health: the header's running dot, an `Ok` trace node, and at 24-bit the up count and
+    /// the host-load strip's two net lanes.
     Ok,
     /// Secondary text: a live but unoccupied service's `● Idle`, whose dot takes [`Hue::Ok`]
     /// at 24-bit, and there a trigger that is not a plugin's.
@@ -65,12 +67,14 @@ pub(crate) enum Night {
     Muted,
     /// The `─` rules under the host-load strip and above the footer.
     Rule,
-    /// A plugin trigger's name, after its faint `@scope/`.
+    /// A plugin trigger's name, after its faint `@scope/`, and the host-load strip's cpu lane.
     Plugin,
     /// A parked, clean service's `◇` row mark.
     Mark,
     /// A lane's free capacity, the `▯` run of its `Usage`.
     Free,
+    /// The chip each host-load lane sits on: its bars' background and its caps' fg.
+    Chip,
 }
 
 /// The selected row's background bar: a steel blue, a hue rather than a gray so it reads on
@@ -123,6 +127,7 @@ const fn night_rgb(role: Night) -> Color {
         Night::Plugin => Color::from_u32(0x007d_cfff),
         Night::Mark => Color::from_u32(0x003d_59a1),
         Night::Free => Color::from_u32(0x003b_4261),
+        Night::Chip => Color::from_u32(0x001f_2335),
     }
 }
 
@@ -182,6 +187,21 @@ pub(crate) fn paint_ground(buf: &mut Buffer, palette: Palette) {
             cell.fg = text;
         }
     }
+}
+
+/// Whether the terminal the environment names, read through `var`, draws the Powerline caps
+/// `U+E0B6`/`U+E0B4` itself, so a host-load chip can wear round ends: a `TERM` of
+/// `xterm-kitty` or `xterm-ghostty`, a `TERM_PROGRAM` of `ghostty` or `WezTerm`, or a
+/// non-empty `WT_SESSION` (Windows Terminal). Each value is a terminal's own spelling, so it
+/// is matched exactly. Anywhere else the glyph would come from the font, and no font macOS
+/// ships carries it, so the chip takes square ends there rather than risk a missing glyph.
+pub(crate) fn draws_round_caps(var: impl Fn(&str) -> Option<OsString>) -> bool {
+    let names = |name: &str, terminals: &[&str]| {
+        var(name).is_some_and(|v| terminals.iter().any(|t| v == *t))
+    };
+    names("TERM", &["xterm-kitty", "xterm-ghostty"])
+        || names("TERM_PROGRAM", &["ghostty", "WezTerm"])
+        || var("WT_SESSION").is_some_and(|v| !v.is_empty())
 }
 
 /// Whether `COLORTERM`, trimmed and case-folded, is `truecolor` or `24bit`. Tolerant because
@@ -265,6 +285,7 @@ mod tests {
             (Night::Plugin, Color::Rgb(0x7d, 0xcf, 0xff)),
             (Night::Mark, Color::Rgb(0x3d, 0x59, 0xa1)),
             (Night::Free, Color::Rgb(0x3b, 0x42, 0x61)),
+            (Night::Chip, Color::Rgb(0x1f, 0x23, 0x35)),
         ];
         for (role, rgb) in night {
             assert_eq!(Palette::Plain.night_hue(role), None, "{role:?} under Plain");
@@ -309,6 +330,7 @@ mod tests {
             Night::Plugin,
             Night::Mark,
             Night::Free,
+            Night::Chip,
         ];
         for depth in [Palette::Ansi, Palette::Rgb] {
             let spelled: Vec<(String, Option<Color>)> = hues
@@ -429,5 +451,42 @@ mod tests {
             );
         }
         assert_eq!(Palette::default(), Ansi);
+    }
+
+    /// The caps are round only where the environment names a terminal that draws them
+    /// itself, each by its own exact spelling: an empty `WT_SESSION` is no session, and a
+    /// recased `TERM` is no terminal's. Everywhere else (iTerm2, the macOS Terminal, tmux, a
+    /// 256-colour xterm, nothing set at all) the chip takes square ends.
+    #[test]
+    fn draws_round_caps_names_the_terminals_that_draw_them() {
+        let cases: [(&[(&str, &str)], bool); 13] = [
+            (&[("TERM", "xterm-kitty")], true),
+            (&[("TERM", "xterm-ghostty")], true),
+            (&[("TERM_PROGRAM", "ghostty")], true),
+            (&[("TERM_PROGRAM", "WezTerm")], true),
+            (
+                &[("WT_SESSION", "9f2c6a0e-4b1d-4c8e-a3f7-0d5e1b2c3a4f")],
+                true,
+            ),
+            (
+                &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "WezTerm")],
+                true,
+            ),
+            (&[("TERM", "xterm-256color")], false),
+            (&[("TERM", "tmux-256color")], false),
+            (&[("TERM_PROGRAM", "iTerm.app")], false),
+            (&[("TERM_PROGRAM", "Apple_Terminal")], false),
+            (&[("WT_SESSION", "")], false),
+            (&[("TERM", "XTERM-KITTY")], false),
+            (&[], false),
+        ];
+        for (env, want) in cases {
+            let var = |name: &str| {
+                env.iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| OsString::from(v))
+            };
+            assert_eq!(draws_round_caps(var), want, "{env:?}");
+        }
     }
 }

@@ -708,6 +708,104 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     );
 }
 
+/// The host-load chips at 24-bit, between the real client and daemon: the client reads its
+/// terminal off its own environment, so under kitty's `TERM` every lane sits between the
+/// two Powerline caps in the chip colour, the cpu bars in their blue, and under a plain
+/// `TERM` the same strip draws square ends instead, never a glyph that terminal may lack. The
+/// shape is asserted, never the values: the readings are this host's.
+#[test]
+fn top_draws_the_load_graphs_on_chips_under_truecolor() {
+    /// The chip colour, `#1f2335`, which a round cap is drawn in.
+    const CHIP: vt100::Color = vt100::Color::Rgb(0x1f, 0x23, 0x35);
+    /// The cpu lane's blue, `#7dcfff`.
+    const CPU: vt100::Color = vt100::Color::Rgb(0x7d, 0xcf, 0xff);
+    const LEFT: &str = "\u{E0B6}";
+    const RIGHT: &str = "\u{E0B4}";
+
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
+    write_sibling(dir.path(), "top.afkd", "color truecolor\n");
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Every variable the cap check reads is pinned, so the suite's own terminal cannot leak in.
+    let client = |term: &str| {
+        spawn_captured_with_env(
+            dir.path(),
+            &["top"],
+            &[
+                ("TERM", term),
+                ("TERM_PROGRAM", ""),
+                ("WT_SESSION", ""),
+                ("NO_COLOR", ""),
+            ],
+        )
+    };
+    let strip_drawn = |s: &str| {
+        let strip = s.lines().nth(1).unwrap_or("");
+        strip.starts_with("CPU ")
+            && strip.contains('%')
+            && strip.contains('↓')
+            && strip.contains('↑')
+    };
+
+    let tui = client("xterm-kitty");
+    assert!(
+        tui.wait_until(BUDGET, |s| strip_drawn(s)
+            && s.lines().nth(1).is_some_and(|strip| {
+                strip.matches(LEFT).count() == 4 && strip.matches(RIGHT).count() == 4
+            })),
+        "row 1 never drew four round chips under kitty; last screen:\n{}",
+        tui.screen()
+    );
+    let cells = tui.row_cells(1);
+    let left = cells
+        .iter()
+        .position(|(c, _)| c == LEFT)
+        .expect("a left cap");
+    let right = cells
+        .iter()
+        .position(|(c, _)| c == RIGHT)
+        .expect("a right cap");
+    assert_eq!(
+        (cells[left].1, cells[right].1),
+        (CHIP, CHIP),
+        "the caps are drawn in the chip colour; row 1: {cells:?}"
+    );
+    assert_eq!(
+        cells[left + 1].1,
+        CPU,
+        "the first bar cell on the cpu chip is the cpu blue; row 1: {cells:?}"
+    );
+    tui.send(b"q");
+    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+
+    let tui = client("xterm-256color");
+    assert!(
+        tui.wait_until(BUDGET, |s| strip_drawn(s)),
+        "row 1 never carried the host-load strip under xterm; last screen:\n{}",
+        tui.screen()
+    );
+    let strip = tui.screen().lines().nth(1).unwrap_or("").to_owned();
+    assert!(
+        !strip.contains(LEFT) && !strip.contains(RIGHT),
+        "a terminal that may lack the caps draws square ends: {strip:?}"
+    );
+    tui.send(b"q");
+    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The fallback half of the switch, end-to-end: a **bad** `color` value is a stamped
 /// `<file>:<line>:<col>: error: …` line on plain stderr — emitted *before* the alternate screen
 /// swallows it — and the session runs on at the default 16-colour depth rather than refusing to
