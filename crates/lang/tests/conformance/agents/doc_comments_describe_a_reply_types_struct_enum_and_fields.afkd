@@ -33,7 +33,7 @@ Owner :: struct { name: str }
 /// The prompt the auditor is sent.
 ASK :: "audit the dir"
 
-auditor :: claude.agent[List[Finding]](model="sonnet")
+auditor :: claude.agent[List[Finding]](~model="sonnet")
 counter :: codex.agent[Map[Finding]]()
 
 /// Reads the findings a file holds.

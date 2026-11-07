@@ -298,7 +298,7 @@ driver :: service(interval) {
   on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      err := afkd.stop("db", wait=true, timeout=300ms)
+      err := afkd.stop("db", ~wait=true, ~timeout=300ms)
       if err != nil { fail("afkd.stop: #{err.message}") }
       $ touch never.marker
     }

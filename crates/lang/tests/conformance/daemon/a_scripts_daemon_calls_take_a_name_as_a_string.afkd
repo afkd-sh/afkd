@@ -9,8 +9,8 @@ LANE :: "ops.heavy"
 main :: proc(args: List[str]) {
   _ = afkd.start("selfdev.develop")
   _ = afkd.stop(args[0])
-  _ = afkd.restart("ウェブ.サービス", wait=true, timeout=5m)
-  _ = afkd.run(args[0], wait=nil)
+  _ = afkd.restart("ウェブ.サービス", ~wait=true, ~timeout=5m)
+  _ = afkd.run(args[0], ~wait=nil)
   _ = afkd.stop("develop.#{len(args)}")
   _ = afkd.set_capacity(LANE, 2)
   _ = afkd.reset_capacity("重い")

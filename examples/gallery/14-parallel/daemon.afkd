@@ -5,7 +5,7 @@
 // when steps are independent and you want the wall-clock cost of the slowest, not
 // the sum.
 //
-// Each branch calls `check`, which runs an `sh("...", timeout=...)` so one hung check
+// Each branch calls `check`, which runs an `sh("...", ~timeout=...)` so one hung check
 // cannot stall the join: `timeout` bounds the command and fails it if it overruns. An
 // `sh` call never fails the run by itself, so `check` reads its result and fails the
 // branch when the command failed.
@@ -15,7 +15,7 @@ import "service:interval"
 
 // Runs `cmd` bounded by `limit`, and fails when it does not succeed.
 check :: proc(cmd: str, limit: duration) {
-  r := sh(cmd, timeout=limit)
+  r := sh(cmd, ~timeout=limit)
   if r.error != nil { fail("#{cmd}: #{r.error.message}") }
 }
 

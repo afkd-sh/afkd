@@ -6,7 +6,7 @@
 //   fs.exists(path)    the path exists at all (a file OR a directory)
 //   fs.is_file(path)   the path is a regular file        (shown in 08 and 16)
 //   fs.is_dir(path)    the path is a directory
-// `fs.make_dir(path)` MAKES a directory; `parents=true` is `mkdir -p`.
+// `fs.make_dir(path)` MAKES a directory; `~parents=true` is `mkdir -p`.
 //
 // Here `on_start` makes the cache tree idempotently, and each run refuses to go on
 // unless its inputs are in place (a directory of inputs AND a config file) rather
@@ -21,10 +21,10 @@ ingest :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  // Idempotent setup: `parents=true` makes the whole tree and succeeds when it
+  // Idempotent setup: `~parents=true` makes the whole tree and succeeds when it
   // already exists, so a restart runs `on_start` again safely.
   on_start proc() {
-    err := fs.make_dir("var/cache", parents=true)
+    err := fs.make_dir("var/cache", ~parents=true)
     if err != nil { fail("cannot make var/cache: #{err.message}") }
   }
 

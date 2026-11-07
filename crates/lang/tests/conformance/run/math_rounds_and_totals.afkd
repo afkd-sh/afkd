@@ -8,8 +8,8 @@ import "afkd"; import "service:manual"; import "std:math"
 
 ledger :: service(manual) {
   on_run proc(run: afkd.Run) {
-    $ echo round #{math.round(2.5)} #{math.round(-2.5)} #{math.round(2.675, places=2)} #{math.round(1.005, places=2)} #{math.round(9.995, places=2)} #{math.round(1.25, places=5)}
-    $ echo floor #{math.floor(2.7)} #{math.floor(-2.7)} ceil #{math.ceil(2.7)} #{math.ceil(-2.7)} #{math.ceil(-0.5)} #{math.round(-0.004, places=2)}
+    $ echo round #{math.round(2.5)} #{math.round(-2.5)} #{math.round(2.675, ~places=2)} #{math.round(1.005, ~places=2)} #{math.round(9.995, ~places=2)} #{math.round(1.25, ~places=5)}
+    $ echo floor #{math.floor(2.7)} #{math.floor(-2.7)} ceil #{math.ceil(2.7)} #{math.ceil(-2.7)} #{math.ceil(-0.5)} #{math.round(-0.004, ~places=2)}
     $ echo abs #{math.abs(-3)} #{math.abs(-2.5)} #{math.abs(-0.0)} #{math.abs(9223372036854775807)}
     $ echo pow #{math.pow(2.0, 10.0)} #{math.pow(2.0, -1.0)} #{math.pow(9.0, 0.5)} #{math.pow(10.0, -400.0)}
     oere := [ 1250, 87, 3, 4999, 87 ]
@@ -19,6 +19,6 @@ ledger :: service(manual) {
     $ echo ints #{math.min(oere)} #{math.max(oere)} #{math.sum(oere)} #{math.sum(none)}
     $ echo floats #{math.min(ratios)} #{math.max(ratios)} #{math.sum(ratios)} #{math.sum([ 0.1, 0.2 ])} #{math.sum(nothing)}
     total := math.sum(oere)
-    $ echo spent #{math.round(float(total) / 100.0, places=1)} kr — 日本 ✓
+    $ echo spent #{math.round(float(total) / 100.0, ~places=1)} kr — 日本 ✓
   }
 }

@@ -32,18 +32,18 @@ halt :: proc(s: afkd.Service, q: afkd.Queue) {
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {
     _ = afkd.start(develop) // error: afkd.start takes the service's name as a string // hint: write afkd.start("develop")
-    _ = afkd.stop(lunchbox.develop, timeout=2h) // error: afkd.stop takes the service's name as a string // hint: write afkd.stop("lunchbox.develop", timeout=2h)
+    _ = afkd.stop(lunchbox.develop, ~timeout=2h) // error: afkd.stop takes the service's name as a string // hint: write afkd.stop("lunchbox.develop", ~timeout=2h)
     _ = afkd.restart(develop.1) // error: afkd.restart takes the service's name as a string // hint: write "develop.1"
     for i in 0..<3 {
       _ = afkd.run(develop[i]) // error: afkd.run takes the service's name as a string // hint: write "develop.#{i}"
-      _ = afkd.stop(develop[i + 1], wait=false) // error: afkd.stop takes the service's name as a string // hint: write "develop.#{i + 1}"
+      _ = afkd.stop(develop[i + 1], ~wait=false) // error: afkd.stop takes the service's name as a string // hint: write "develop.#{i + 1}"
     }
     _ = afkd.set_capacity(heavy, 1) // error: afkd.set_capacity takes the queue's name as a string // hint: write afkd.set_capacity("heavy", 1)
     n := afkd.get_capacity(lunchbox.light) ?? 0 // error: afkd.get_capacity takes the queue's name as a string // hint: write afkd.get_capacity("lunchbox.light")
     _ = afkd.reset_capacity((heavy)) // error: afkd.reset_capacity takes the queue's name as a string // hint: write afkd.reset_capacity("heavy")
     _ = afkd.stop(
       develop, // error: afkd.stop takes the service's name as a string // hint: write afkd.stop("develop", …)
-      wait=true,
+      ~wait=true,
     )
     _ = afkd.set_capacity(self, n) // error: expected str, found afkd.Service // note: parameter q of afkd.set_capacity takes a str
     _ = afkd.get_capacity(develop) // error: expected str, found afkd.Service // note: parameter q of afkd.get_capacity takes a str

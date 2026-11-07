@@ -1569,7 +1569,11 @@ impl<'p> Resolver<'p, '_> {
                 let at = std::mem::replace(&mut w.at, In::Load);
                 let local = !self.hidden.is_empty();
                 for arg in def.args() {
-                    self.walk_expr(w, &arg.value, ENUM);
+                    if arg.short {
+                        self.short_arg(w, &arg.value);
+                    } else {
+                        self.walk_expr(w, &arg.value, ENUM);
+                    }
                     self.agent_arg(w.file, local, &arg.value);
                 }
                 w.at = at;
@@ -2422,10 +2426,39 @@ impl<'p> Resolver<'p, '_> {
                         self.type_argument(w, &arg.value);
                         continue;
                     }
+                    if arg.short {
+                        self.short_arg(w, &arg.value);
+                        continue;
+                    }
                     let pos = if enums { ENUM } else { VALUE };
                     self.walk_expr(w, &arg.value, pos);
                 }
             }
+        }
+    }
+
+    /// Resolves `value`, the name of a `~name` argument alone (§3.7), which passes that name
+    /// in scope, never a bare word of the callee's: reported as not declared when it names
+    /// nothing, else walked as any value is. Not in code the checker reports as a slot
+    /// missing its parentheses, as [`unbound`](Self::unbound) is not.
+    fn short_arg(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
+        let ExprKind::Name(name) = &value.kind else {
+            return self.walk_expr(w, value, VALUE);
+        };
+        let declared = name == "_"
+            || w.local(name).is_some()
+            || self.lookup(w.file, name).is_some()
+            || self.files[&w.file].std.is_gone(name)
+            || self.hidden_local(name).is_some();
+        if declared {
+            return self.walk_expr(w, value, VALUE);
+        }
+        if w.at != In::Bare {
+            self.push(
+                w.file,
+                Diagnostic::error(value.span, format!("\"{name}\" is not declared"))
+                    .hint(format!("pass a value: ~{name}=…")),
+            );
         }
     }
 

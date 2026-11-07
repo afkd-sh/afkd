@@ -3,7 +3,7 @@ import "afkd"; import "std:env"; import "agent:claude"
 ship :: proc(model: str, paths: List[str]) {
   tag := "v1 — ünï"
   writer :: claude.agent(
-    model=model, // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
+    ~model=model, // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
   )
   LABEL :: "release #{tag}" // error: local "tag" cannot be read in a local definition // note: "LABEL" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
   for p in paths {

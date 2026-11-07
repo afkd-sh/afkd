@@ -442,7 +442,8 @@ impl Noun {
     /// likely mistake.
     fn starts_item(self, kind: &TokenKind) -> bool {
         match self {
-            Self::List | Self::Args => starts_expr(kind),
+            Self::List => starts_expr(kind),
+            Self::Args => starts_expr(kind) || *kind == TokenKind::Tilde,
             Self::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
             Self::Fields | Self::Members | Self::Returns | Self::Values | Self::Places => {
                 matches!(kind, TokenKind::Ident(_))
@@ -690,7 +691,7 @@ impl<'s> Parser<'s> {
                 .hint("`..<` makes a range only in a `for` head: `for i in 0..<n`"),
             TokenKind::Tilde => Diagnostic::error(span, "unexpected `~`").hint(
                 "`~` makes a jitter range only as a setting's value, `every 1m~3m`, \
-                 or marks a named-only parameter: `proc(~at: int)`",
+                 or names an argument at a call: `~timeout=5m`",
             ),
             TokenKind::Pipe => Diagnostic::error(span, "unexpected `|`").hint("`||` is logical or"),
             TokenKind::Question => Diagnostic::error(span, "unexpected `?`")
@@ -2412,6 +2413,7 @@ impl<'s> Parser<'s> {
                 let arg = Arg {
                     name: None,
                     value: Expr::new(ExprKind::Str(lit), span),
+                    short: false,
                     span,
                     trivia: Trivia::NONE,
                 };
@@ -3567,10 +3569,14 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `value` or `name=value`. A value that fails to parse is skipped and an `Error`
-    /// stands in, so the argument keeps its place and the call is not also missing it.
+    /// `value`, or a named argument: `~name=value`, `~name`, or `name=value`, which is
+    /// reported. A value that fails to parse is skipped and an `Error` stands in, so the
+    /// argument keeps its place and the call is not also missing it.
     fn arg(&mut self) -> PResult<Arg> {
         let start = self.peek().span.start;
+        if self.eat(&TokenKind::Tilde).is_some() {
+            return self.named_arg(start);
+        }
         let name = match (self.peek_kind(), self.nth(1)) {
             (TokenKind::Ident(_), TokenKind::Eq) => {
                 let name = self.ident("an argument name")?;
@@ -3580,10 +3586,75 @@ impl<'s> Parser<'s> {
             _ => None,
         };
         let value = self.arg_value()?;
+        // A named argument without its `~` is the spelling §3.7 retired; it is reported and
+        // bound by its name, as if the `~` were there.
+        if let Some(name) = &name {
+            let shown = &self.src[value.span.start..value.span.end];
+            let shown = if shown.contains('\n') { "…" } else { shown };
+            self.diags.push(
+                Diagnostic::error(name.span, "named argument needs ~")
+                    .hint(format!("write ~{}={shown}", name.name)),
+            );
+        }
         Ok(Arg {
             name,
             value,
+            short: false,
             span: self.since(start),
+            trivia: Trivia::NONE,
+        })
+    }
+
+    /// A named argument whose `~` (at `start`) is consumed: `~name=value`, or `~name` alone,
+    /// which passes the name in scope (§3.7). `~a.b` is reported and read on as `~b=a.b`;
+    /// any other value after a lone `~` has no name to bind and is dropped.
+    fn named_arg(&mut self, start: usize) -> PResult<Arg> {
+        if matches!(
+            (self.peek_kind(), self.nth(1)),
+            (TokenKind::Ident(_), TokenKind::Eq)
+        ) {
+            let name = self.ident("an argument name")?;
+            self.bump();
+            let value = self.arg_value()?;
+            return Ok(Arg {
+                name: Some(name),
+                value,
+                short: false,
+                span: self.since(start),
+                trivia: Trivia::NONE,
+            });
+        }
+        let value = self.expr()?;
+        let span = self.since(start);
+        let shown = &self.src[value.span.start..value.span.end];
+        let shown = if shown.contains('\n') { "…" } else { shown };
+        let (name, short) = match &value.kind {
+            ExprKind::Name(name) => (Some(name.clone()), true),
+            ExprKind::Field {
+                member: Member::Name(member),
+                ..
+            } => (Some(member.name.clone()), false),
+            _ => (None, false),
+        };
+        if !short {
+            let named = name.as_deref().unwrap_or("name");
+            self.diags.push(
+                Diagnostic::error(span, "`~` alone takes a plain name")
+                    .hint(format!("write ~{named}={shown}")),
+            );
+        }
+        let Some(name) = name else {
+            return Err(Bail);
+        };
+        let name = Ident {
+            name,
+            span: value.span,
+        };
+        Ok(Arg {
+            name: Some(name),
+            value,
+            short,
+            span,
             trivia: Trivia::NONE,
         })
     }

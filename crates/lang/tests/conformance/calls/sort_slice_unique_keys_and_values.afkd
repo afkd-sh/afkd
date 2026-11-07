@@ -21,7 +21,7 @@ ship :: proc(names: List[str], counts: Map[int], sites: List[Site], title: str) 
   ns: List[int] = sort([ 3, -1, 2 ])
   zs: List[float] = sort([ 2.5, -0.0 ])
   ws: List[str] = reverse(names)
-  t: str = slice("naïve — 素朴", 2, to=5)
+  t: str = slice("naïve — 素朴", 2, ~to=5)
   head: str = slice(title, 0)
   xs: List[Target] = unique([ Target.staging, .production, .staging ])
   ks: List[str] = keys(OWNERS)
@@ -33,10 +33,10 @@ ship :: proc(names: List[str], counts: Map[int], sites: List[Site], title: str) 
   for n in values(counts) {
     total += n
   }
-  firsts: List[Site] = slice(unique(sites), 0, to=2)
+  firsts: List[Site] = slice(unique(sites), 0, ~to=2)
   low: float = math.sum(sort([ 2.5, -0.0 ]))
   top: int = math.max(unique(ns))
-  report(slice(sort(unique(names)), 0, to=3))
-  report(slice(names, 1, to=nil))
+  report(slice(sort(unique(names)), 0, ~to=3))
+  report(slice(names, 1, ~to=nil))
   $ echo #{len(ns)} #{len(zs)} #{len(ws)} #{t} #{head} #{len(xs)} #{len(ks)} #{len(vs)} #{total} #{len(firsts)} #{low} #{top}
 }

@@ -6,7 +6,7 @@ import "afkd"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    sh("sleep 5", timeout=200ms) // warning: never used
+    sh("sleep 5", ~timeout=200ms) // warning: never used
     $ echo after
   }
 }

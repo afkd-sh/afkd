@@ -2,7 +2,7 @@
 // spec: 5.10
 import "afkd"; import "std:fs"; import "std:git"; import "service:manual"; import "agent:claude"
 
-builder :: claude.agent(model="opus")
+builder :: claude.agent(~model="opus")
 
 code :: proc() -> int {
   return sh("make") // error: expected int, found afkd.Process_Result // note: code returns int (daemon.afkd:7)

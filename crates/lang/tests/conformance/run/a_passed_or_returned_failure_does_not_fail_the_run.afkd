@@ -7,7 +7,7 @@ import "afkd"; import "service:manual"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     report(sh("false"))
-    passed := check(sh("exit 101", timeout=30m))
+    passed := check(sh("exit 101", ~timeout=30m))
     n, r := lint()
     $ echo #{passed} #{n} #{r.code}
   }

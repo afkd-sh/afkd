@@ -1475,13 +1475,13 @@ role = "worker"
 import "@acme/kanban"
 
 fast :: kanban.fast_agent(
-  timeout=30m,
-  tier=.large,
+  ~timeout=30m,
+  ~tier=.large,
 )
 
 scribe :: claude.agent(
-  timeout=5m,
-  model="haiku",
+  ~timeout=5m,
+  ~model="haiku",
 )
 
 deep :: proc(run: afkd.Run) {
@@ -1507,8 +1507,8 @@ quiet :: service(manual) {
     const QUIET_CONFIG: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
 
 scribe :: claude.agent(
-  timeout=5m,
-  model="haiku",
+  ~timeout=5m,
+  ~model="haiku",
 )
 
 quiet :: service(manual) {
@@ -1569,7 +1569,7 @@ quiet :: service(manual) {
         ),
         (
             "plugins/@local/notes/agents.afkd",
-            "import \"agent:claude\"\n\nscribe :: claude.agent(timeout=5m, model=\"haiku\")\n",
+            "import \"agent:claude\"\n\nscribe :: claude.agent(~timeout=5m, ~model=\"haiku\")\n",
         ),
     ];
 

@@ -5,8 +5,8 @@
 // and `Result[str, <leaf>.Error]` when it declares none.
 import "afkd"; import "service:manual"; import "@test/scribe"
 
-writer :: scribe.agent(model="scribe-2")
-thinker :: scribe.deep_agent(tier=.large)
+writer :: scribe.agent(~model="scribe-2")
+thinker :: scribe.deep_agent(~tier=.large)
 
 kept :: proc(r: scribe.Reply) -> str {
   "#{r.verdict}: #{r.value}"

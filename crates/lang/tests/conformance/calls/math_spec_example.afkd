@@ -5,7 +5,7 @@ import "std:math"
 main :: proc(args: List[str]) {
   oere := [ 1250, 87, 3, 4999 ]
   total := math.sum(oere)
-  kronor := math.round(float(total) / 100.0, places=2)
+  kronor := math.round(float(total) / 100.0, ~places=2)
   $ echo spent #{kronor} kr — 日本 ✓, the dearest run #{math.max(oere)} öre
   ratios := [ 0.25, 1.5, 0.75 ]
   $ echo spread #{math.max(ratios) - math.min(ratios)}, drift #{math.abs(-0.125)}

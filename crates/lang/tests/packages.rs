@@ -414,7 +414,7 @@ fn a_conf_pack_loads_through_its_import() {
         ("daemon.afkd", "// 監視\n\nimport \"@local/notes\"\n"),
         (
             "plugins/@local/notes/agents.afkd",
-            "// the pack's agents\n\ntriage :: claude.agent(model=\"opus\")\n",
+            "// the pack's agents\n\ntriage :: claude.agent(~model=\"opus\")\n",
         ),
         ("plugins/@local/notes/services.afkd", ""),
         (

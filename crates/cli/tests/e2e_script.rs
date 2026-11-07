@@ -765,7 +765,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     let script = place.write(
         "names.afkd",
         &format!(
-            "import \"afkd\"\n\nsay :: proc(err: afkd.Daemon_Error?) {{\n  if err != nil {{\n    $ echo [#{{err.service}}] #{{err.message}}\n  }} else {{\n    $ echo nil\n  }}\n}}\n\nmain :: proc(args: List[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\"))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := afkd.get_capacity(args[0]) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
+            "import \"afkd\"\n\nsay :: proc(err: afkd.Daemon_Error?) {{\n  if err != nil {{\n    $ echo [#{{err.service}}] #{{err.message}}\n  }} else {{\n    $ echo nil\n  }}\n}}\n\nmain :: proc(args: List[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", ~timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\"))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := afkd.get_capacity(args[0]) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
         ),
     );
     let out = place.run(&[script.to_str().unwrap(), LANE]);
@@ -1258,7 +1258,7 @@ main :: proc(args: List[str]) {
     }
   }
   total := math.sum(oere)
-  io.println("総計 ✓ #{total} öre = #{math.round(float(total) / 100.0, places=2)} kr")
+  io.println("総計 ✓ #{total} öre = #{math.round(float(total) / 100.0, ~places=2)} kr")
   io.println("cheapest #{math.min(oere)}, dearest #{math.max(oere)}")
   io.println("doubled ten times: #{math.pow(2.0, 10.0)}")
 }
@@ -1312,7 +1312,7 @@ import "std:json"
 
 main :: proc(args: List[str]) {
   base := args[0]
-  match http.get("#{base}/repos/日本", headers={ accept: "application/json" }) {
+  match http.get("#{base}/repos/日本", ~headers={ accept: "application/json" }) {
     .ok(repo) => {
       name := json.string(repo.body, "name") ?? nil
       io.println("#{repo.status} #{name ?? "?"} #{repo.headers["content-type"] ?? "?"}")
@@ -1323,11 +1323,11 @@ main :: proc(args: List[str]) {
     .ok(sent) => io.println("#{sent.status} #{sent.body}")
     .err(serr) => fail("POST: #{serr.message}")
   }
-  patched := http.request("patch", "#{base}/issues/7", body="{\"state\": \"closed\"}") ?? fail("PATCH")
+  patched := http.request("patch", "#{base}/issues/7", ~body="{\"state\": \"closed\"}") ?? fail("PATCH")
   io.println("#{patched.status} #{patched.body}")
   gone := http.get("#{base}/missing") ?? fail("GET missing")
   io.println("#{gone.status} #{gone.body}")
-  match http.get(args[1], timeout=5s) {
+  match http.get(args[1], ~timeout=5s) {
     .ok(refused) => io.println("#{refused.status}")
     .err(rerr) => io.println("Err: #{rerr.message}")
   }
@@ -1387,7 +1387,7 @@ main :: proc(args: List[str]) {
   sep := ";"
   if len(args) > 1 { sep = args[1] }
   prices: List[Map[str]] = [ ]
-  match csv.decode(text, sep=sep) {
+  match csv.decode(text, ~sep=sep) {
     .ok(rows) => prices = rows
     .err(bad) => {
       io.println("#{bad.line}:#{bad.column} #{bad.message}")
@@ -1545,7 +1545,7 @@ main :: proc(args: List[str]) {
     raised += [ copy ]
   }
   io.println(json.encode(raised))
-  io.println(json.encode(raised[0], indent=true))
+  io.println(json.encode(raised[0], ~indent=true))
   back := json.decode(json.encode(raised), List[Row]) ?? [ ]
   io.println("#{back == raised}")
 }
@@ -1687,7 +1687,7 @@ main :: proc(args: List[str]) {
     .err(err) => io.println("» detached #{moved == nil} #{err.message}")
   }
   back := git.checkout("main")
-  reset := git.reset("HEAD~1", hard=true)
+  reset := git.reset("HEAD~1", ~hard=true)
   parent := git.rev_parse("HEAD") ?? "?"
   io.println("» reset #{back == nil} #{reset == nil} #{parent}")
   match git.rev_parse("nope") {
@@ -2404,7 +2404,7 @@ fn a_scripts_per_claim_agent_is_refused_before_it_runs() {
     let place = Place::new();
     let file = place.write(
         "kiwi.afkd",
-        "import \"agent:claude\"\nimport \"std:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_claim,\n)\n\nmain :: proc(args: List[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
+        "import \"agent:claude\"\nimport \"std:io\"\n\ncoder :: claude.agent(\n  ~model=\"haiku\",\n  ~session=.per_claim,\n)\n\nmain :: proc(args: List[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
     );
     let path = file.to_str().unwrap();
     for argv in [vec![path], vec!["validate", path]] {
@@ -2412,10 +2412,10 @@ fn a_scripts_per_claim_agent_is_refused_before_it_runs() {
         let report = text(&out.stdout) + &text(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{argv:?}: {report}");
         for want in [
-            "session=.per_claim needs a trigger that claims work",
+            "~session=.per_claim needs a trigger that claims work",
             "agent \"coder\" is used by the script's main (",
             "kiwi.afkd:9), and a script claims nothing",
-            "write session=.shared, or make a session with claude.session(…)",
+            "write ~session=.shared, or make a session with claude.session(…)",
         ] {
             assert!(report.contains(want), "{argv:?}: {want}: {report}");
         }

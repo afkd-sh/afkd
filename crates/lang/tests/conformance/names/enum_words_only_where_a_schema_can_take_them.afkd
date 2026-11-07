@@ -9,7 +9,7 @@ import "afkd"; import "service:daily"; import "@test/kanban"; import "agent:clau
 gate :: proc(level: str) { }
 
 builder :: claude.agent(
-  effort=.hihg, // error: claude.Effort has no member "hihg" // hint: did you mean .high?
+  ~effort=.hihg, // error: claude.Effort has no member "hihg" // hint: did you mean .high?
 )
 
 nightly :: service(daily) {
@@ -25,5 +25,5 @@ nightly :: service(daily) {
 }
 
 tidy :: proc(card: kanban.Card) {
-  _ = kanban.move_to(card, "Review", at=tpo) // error: unknown name "tpo" // note: an enum value is written with a leading dot // hint: did you mean .top?
+  _ = kanban.move_to(card, "Review", ~at=tpo) // error: unknown name "tpo" // note: an enum value is written with a leading dot // hint: did you mean .top?
 }

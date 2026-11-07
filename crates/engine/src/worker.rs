@@ -82,8 +82,8 @@ pub struct WorkerTask {
     /// text.
     pub reply: Option<ReplyShape>,
     /// The whole agent when a local's call made it as its code ran,
-    /// `writer := claude.agent(model=m)` (lang-v2 §9.1), or when a call runs it with its own
-    /// `timeout`, `model` or `effort`, `critic(prompt, model="opus")` (§9.3): its settings,
+    /// `writer := claude.agent(~model=m)` (lang-v2 §9.1), or when a call runs it with its own
+    /// `timeout`, `model` or `effort`, `critic(prompt, ~model="opus")` (§9.3): its settings,
     /// which the provider reads in place of the ones it was built with for
     /// [`agent_name`](Self::agent_name). `None` for a declared agent as it is declared.
     pub made: Option<Arc<Agent>>,

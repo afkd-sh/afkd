@@ -3,6 +3,11 @@
 
 import "agent:claude"
 
-planner :: claude.agent(timeout=15m, model="opus", effort=.high, permission_mode=.plan)
+planner :: claude.agent(~timeout=15m, ~model="opus", ~effort=.high, ~permission_mode=.plan)
 
-builder :: claude.agent(timeout=30m, model="sonnet", effort=.medium, permission_mode=.accept_edits)
+builder :: claude.agent(
+  ~timeout=30m,
+  ~model="sonnet",
+  ~effort=.medium,
+  ~permission_mode=.accept_edits,
+)

@@ -10,7 +10,7 @@ nightly_backup :: service(daily) {
   work_dir "/path/to/repo"
 
   on_run proc(run: afkd.Run) {
-    backup := sh("./scripts/backup.sh", timeout=1h) // past a `$` line's 10m
+    backup := sh("./scripts/backup.sh", ~timeout=1h) // past a `$` line's 10m
     if backup.error != nil { fail("backup: #{backup.error.message}") }
   }
 }

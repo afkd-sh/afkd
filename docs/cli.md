@@ -134,7 +134,7 @@ import "agent:claude"
 import "std:git"
 import "@afkd/trello"
 
-reviewer :: claude.agent(model="opus")
+reviewer :: claude.agent(~model="opus")
 
 main :: proc(args: List[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }

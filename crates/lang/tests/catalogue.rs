@@ -388,6 +388,16 @@ fn cases() -> Vec<Case> {
             "X :: 1m~2m\n",
         ),
         main_case(
+            "parser/tilde_alone_takes_a_name",
+            "`~` alone takes a plain name",
+            "Config :: struct { pause: duration }\n\ndeploy :: proc(~pause := 5s) {\n  $ echo #{pause}\n}\n\ngo :: proc(cfg: Config) {\n  deploy(~cfg.pause)\n}\n",
+        ),
+        main_case(
+            "parser/named_argument_needs_tilde",
+            "named argument needs ~",
+            "deploy :: proc(~pause := 5s) {\n  $ echo #{pause}\n}\n\ngo :: proc() {\n  deploy(pause=1m)\n}\n",
+        ),
+        main_case(
             "parser/jitter_written_with_to",
             "written lo~hi",
             "import \"afkd\"; import \"service:interval\"\nbrownout :: service(interval) {\n  every 4m to 7m\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
@@ -505,7 +515,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/agent_reply_brackets_hold_no_type",
             "the brackets after claude.agent hold its reply type",
-            "import \"agent:claude\"\n\nfinder :: claude.agent[1 + 2](model=\"sonnet\")\n",
+            "import \"agent:claude\"\n\nfinder :: claude.agent[1 + 2](~model=\"sonnet\")\n",
         ),
         main_case(
             "parser/reply_type_after_an_arrow",
@@ -957,6 +967,11 @@ fn cases() -> Vec<Case> {
             "Result :: struct { passed: bool, note: str }\n",
         ),
         main_case(
+            "resolve/tilde_name_not_declared",
+            "\"pause\" is not declared",
+            "deploy :: proc(~pause := 5s) {\n  $ echo #{pause}\n}\n\ngo :: proc() {\n  deploy(~pause)\n}\n",
+        ),
+        main_case(
             "resolve/discard_declared",
             "declares nothing",
             "_ :: 1\n",
@@ -1028,7 +1043,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/agent_kind_not_imported",
             "agent kind claude is not imported",
-            "reviewer :: claude.agent(\n  model=\"opus\",\n)\n",
+            "reviewer :: claude.agent(\n  ~model=\"opus\",\n)\n",
         ),
         main_case(
             "resolve/agent_kind_imported_as",
@@ -1503,7 +1518,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/default_names_a_definition",
             "a default is a load-time value",
-            "import \"agent:claude\"\nbuilder :: claude.agent(model=\"opus\")\n\nask :: proc(a: claude.Agent = builder) {\n  _ = a(\"日本 — レビュー\")\n}\n",
+            "import \"agent:claude\"\nbuilder :: claude.agent(~model=\"opus\")\n\nask :: proc(a: claude.Agent = builder) {\n  _ = a(\"日本 — レビュー\")\n}\n",
         ),
         main_case(
             "check/every_slot_in_one_scope",
@@ -1523,7 +1538,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/named_argument_through_a_proc_value",
             "a call through a proc value takes no named arguments",
-            "retry :: proc(step: proc(dir: str, tries: int) -> bool) -> bool {\n  return step(\"/srv/リポ\", tries=3)\n}\n",
+            "retry :: proc(step: proc(dir: str, tries: int) -> bool) -> bool {\n  return step(\"/srv/リポ\", ~tries=3)\n}\n",
         ),
         main_case(
             "check/optional_proc_called",
@@ -1683,7 +1698,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_result_as_a_condition",
             "a condition is a bool, found Result[bool, git.Error]",
-            "import \"std:git\"\ngo :: proc() {\n  if !git.is_merged(\"feat/ünï — 日本\", into=\"origin/master\") {\n    fail(\"not merged\")\n  }\n}\n",
+            "import \"std:git\"\ngo :: proc() {\n  if !git.is_merged(\"feat/ünï — 日本\", ~into=\"origin/master\") {\n    fail(\"not merged\")\n  }\n}\n",
         ),
         main_case(
             "check/slot_returns_no_value",
@@ -1749,7 +1764,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/unknown_bare_word",
             "unknown name \"yes\"",
-            "import \"std:fs\"\ngo :: proc() {\n  _ = fs.make_dir(\"/srv/キャッシュ\", parents=yes)\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  _ = fs.make_dir(\"/srv/キャッシュ\", ~parents=yes)\n}\n",
         ),
         main_case(
             "check/unknown_bare_word_near_a_local",
@@ -1785,7 +1800,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_member_build_names_its_values",
             "the values a member carries have no names",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.failed(why=\"clippy は赤\", code=101))\n}\n",
+            "Build :: enum { queued, running(int), failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.failed(~why=\"clippy は赤\", ~code=101))\n}\n",
         ),
         main_case(
             "check/a_member_build_with_too_few_values",
@@ -1805,7 +1820,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/bare_enum_word",
             "unknown name \"top\"",
-            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  _ = kanban.move_to(card, \"Review — 査読\", at=top)\n}\n",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  _ = kanban.move_to(card, \"Review — 査読\", ~at=top)\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -2007,12 +2022,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/positional_after_named",
             "a positional argument cannot follow a named one",
-            "go :: proc() {\n  _ = sh(cwd=\"/tmp/日本\", \"ls\")\n}\n",
+            "go :: proc() {\n  _ = sh(~cwd=\"/tmp/日本\", \"ls\")\n}\n",
         ),
         main_case(
             "check/named_only",
             "timeout is named-only",
-            "go :: proc() {\n  _ = sh(\"cargo test\", 5m)\n}\n",
+            "go :: proc(timeout: duration) {\n  _ = sh(\"cargo test — 日本\", timeout)\n}\n",
         ),
         main_case(
             "check/too_many_positional",
@@ -2022,17 +2037,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/no_parameter",
             "has no parameter \"versoin\"",
-            "deploy :: proc(target: str, ~version: str = \"latest\") {\n}\n\ngo :: proc() {\n  deploy(\"prod\", versoin=\"2.0 — 日本\")\n}\n",
+            "deploy :: proc(target: str, ~version: str = \"latest\") {\n}\n\ngo :: proc() {\n  deploy(\"prod\", ~versoin=\"2.0 — 日本\")\n}\n",
         ),
         main_case(
             "check/passed_twice",
             "cmd is passed twice",
-            "retry :: proc(cmd: str) {\n}\n\ngo :: proc() {\n  retry(\"cargo test\", cmd=\"cargo build\")\n}\n",
+            "retry :: proc(cmd: str) {\n}\n\ngo :: proc() {\n  retry(\"cargo test\", ~cmd=\"cargo build\")\n}\n",
         ),
         main_case(
             "check/positional_by_name",
             "cmd is positional",
-            "retry :: proc(cmd: str) {\n}\n\ngo :: proc() {\n  retry(cmd=\"cargo test — 日本\")\n}\n",
+            "retry :: proc(cmd: str) {\n}\n\ngo :: proc() {\n  retry(~cmd=\"cargo test — 日本\")\n}\n",
         ),
         main_case(
             "check/expected_a_sized_value",
@@ -2055,12 +2070,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/sh_empty_command_list",
             "the command list is empty",
-            "go :: proc() {\n  _ = sh([], timeout=1m)\n}\n",
+            "go :: proc() {\n  _ = sh([], ~timeout=1m)\n}\n",
         ),
         main_case(
             "check/detached_with_a_timeout",
-            "detached=true cannot take a timeout",
-            "go :: proc() {\n  _ = sh(\"./server --port 8788\", detached=true, timeout=1m)\n}\n",
+            "~detached=true cannot take a timeout",
+            "go :: proc() {\n  _ = sh(\"./server --port 8788\", ~detached=true, ~timeout=1m)\n}\n",
         ),
         main_case(
             "check/service_starts_itself",
@@ -2070,17 +2085,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/service_waits_on_itself",
             "a service cannot wait on itself",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(self, wait=true)\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(self, ~wait=true)\n  }\n}\n",
         ),
         main_case(
             "check/timeout_without_a_wait",
             "timeout bounds a wait",
-            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"other\", wait=false, timeout=1m)\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"other\", ~wait=false, ~timeout=1m)\n  }\n}\n",
         ),
         main_case(
             "check/a_daemon_call_takes_a_name_as_a_string",
             "afkd.stop takes the service's name as a string",
-            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(other, timeout=1m)\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(other, ~timeout=1m)\n  }\n}\n",
         ),
         main_case(
             "check/a_daemon_call_names_a_declared_service",
@@ -2090,12 +2105,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/self_takes_no_daemon",
             "self is a service of this daemon, so it takes no daemon",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.restart(self, daemon=afkd.connect(\"orion\"))\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.restart(self, ~daemon=afkd.connect(\"orion\"))\n  }\n}\n",
         ),
         main_case(
             "check/a_literal_endpoint_is_a_host_and_port",
             "\"orion:http\" is not a host[:port]",
-            "import \"afkd\"\n\nmain :: proc() {\n  _ = afkd.reload(daemon=afkd.connect(\"orion:http\"))\n}\n",
+            "import \"afkd\"\n\nmain :: proc() {\n  _ = afkd.reload(~daemon=afkd.connect(\"orion:http\"))\n}\n",
         ),
         main_case(
             "check/set_capacity_range",
@@ -2133,7 +2148,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/invalid_separator",
             "invalid separator \";;\": the separator is one character other than a quote or a line break",
-            "import \"std:csv\"\n\ngo :: proc(text: str) -> int {\n  return len(csv.decode_rows(text, sep=\";;\") ?? [ ])\n}\n",
+            "import \"std:csv\"\n\ngo :: proc(text: str) -> int {\n  return len(csv.decode_rows(text, ~sep=\";;\") ?? [ ])\n}\n",
         ),
         case(
             "check/type_argument_is_a_value",
@@ -2159,12 +2174,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/encode_not_json_data",
             "json.encode writes JSON data, and Row.when is a duration",
-            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(rows: List[Row], wait: duration) -> str {\n  return json.encode(rows) + json.encode(wait, indent=true)\n}\n",
+            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(rows: List[Row], wait: duration) -> str {\n  return json.encode(rows) + json.encode(wait, ~indent=true)\n}\n",
         ),
         main_case(
             "check/reply_type_not_json_data",
             "a reply is JSON data, and Bad_File.when is a duration",
-            "import \"agent:claude\"\n\nBad_File :: struct { path: str, when: duration }\n\nfinder :: claude.agent[List[Bad_File]](model=\"sonnet\")\n",
+            "import \"agent:claude\"\n\nBad_File :: struct { path: str, when: duration }\n\nfinder :: claude.agent[List[Bad_File]](~model=\"sonnet\")\n",
         ),
         main_case(
             "check/reply_type_on_a_type_without_replies",
@@ -2181,13 +2196,13 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_has_no_sessions",
             "plugin scribe has no sessions",
-            "import \"@test/scribe\"\n\nwriter :: scribe.agent(model=\"scribe-2\")\n\ngo :: proc() -> str {\n  chat := scribe.session(writer, key=\"notes — メモ\")\n  return chat(\"draft\") ?? \"\"\n}\n",
+            "import \"@test/scribe\"\n\nwriter :: scribe.agent(~model=\"scribe-2\")\n\ngo :: proc() -> str {\n  chat := scribe.session(writer, ~key=\"notes — メモ\")\n  return chat(\"draft\") ?? \"\"\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
             "check/session_open_is_now_session",
             "claude.session_open is now claude.session",
-            "import \"agent:claude\"\n\ncoder :: claude.agent(model=\"opus\")\n\ngo :: proc(card: str) -> str {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return notes(\"draft\") ?? \"\"\n}\n",
+            "import \"agent:claude\"\n\ncoder :: claude.agent(~model=\"opus\")\n\ngo :: proc(card: str) -> str {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return notes(\"draft\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/retired_agent_form",
@@ -2197,12 +2212,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/agent_call_outside_a_declaration",
             "claude.agent(…) makes an agent only as the value of a declaration or a local",
-            "import \"agent:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(a(\"count — 数える\")?? \"\")\n}\n\ngo :: proc(model: str) -> int {\n  return count(claude.agent(model=model))\n}\n",
+            "import \"agent:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(a(\"count — 数える\")?? \"\")\n}\n\ngo :: proc(model: str) -> int {\n  return count(claude.agent(~model=model))\n}\n",
         ),
         main_case(
             "check/local_agent_keeps_no_conversation",
             "a local agent cannot keep a conversation",
-            "import \"agent:claude\"\n\ngo :: proc(model: str, card: str) -> str {\n  writer := claude.agent(model=model)\n  notes := claude.session(writer, key=\"#{card}/notes — メモ\")\n  return notes(\"draft\") ?? \"\"\n}\n",
+            "import \"agent:claude\"\n\ngo :: proc(model: str, card: str) -> str {\n  writer := claude.agent(~model=model)\n  notes := claude.session(writer, ~key=\"#{card}/notes — メモ\")\n  return notes(\"draft\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/local_enum_member_names_its_enum",
@@ -2212,7 +2227,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_agent_declares_a_reply_type",
             "only a claude or codex agent declares its reply type",
-            "import \"@test/scribe\"\n\nwriter :: scribe.agent[List[str]](model=\"scribe-2\")\n",
+            "import \"@test/scribe\"\n\nwriter :: scribe.agent[List[str]](~model=\"scribe-2\")\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
@@ -2308,7 +2323,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_result_member_names_its_value",
             "the values a member carries have no names",
-            "go :: proc(n: int) -> Result[int, str] {\n  return .err(error=\"半分 — 日本\")\n}\n",
+            "go :: proc(n: int) -> Result[int, str] {\n  return .err(~error=\"半分 — 日本\")\n}\n",
         ),
         main_case(
             "check/a_result_member_without_its_value",
@@ -2369,7 +2384,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/setting_of_the_other_kind",
             "codex.agent has no parameter \"tools\"",
-            "import \"agent:codex\"\n\nreviewer :: codex.agent(model=\"gpt-5.1-codex\", tools=[ \"Bash\" ])\n",
+            "import \"agent:codex\"\n\nreviewer :: codex.agent(~model=\"gpt-5.1-codex\", ~tools=[ \"Bash\" ])\n",
         ),
         main_case(
             "settings/slot_needs_proc",
@@ -2507,7 +2522,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/agent_timeout",
             "timeout must be longer than 0s",
-            "import \"agent:claude\"\nreviewer :: claude.agent(\n  timeout=0s,\n)\n",
+            "import \"agent:claude\"\nreviewer :: claude.agent(\n  ~timeout=0s,\n)\n",
         ),
         main_case(
             "settings/interval_every",
@@ -2659,18 +2674,18 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/slot_run_before_the_run",
             "on_claim under service(kanban) takes no run",
-            "import \"@test/kanban\"; import \"afkd\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_claim proc(run: afkd.Run, card: kanban.Card) {\n    _ = kanban.move_to(card, \"In Progress — 進行中\", at=.top)\n  }\n  on_run proc(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
+            "import \"@test/kanban\"; import \"afkd\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_claim proc(run: afkd.Run, card: kanban.Card) {\n    _ = kanban.move_to(card, \"In Progress — 進行中\", ~at=.top)\n  }\n  on_run proc(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
             "settings/session_per_claim",
-            "session=.per_claim needs a trigger that claims work",
-            "import \"afkd\"; import \"service:daily\"; import \"agent:claude\"\ngroomer :: claude.agent(\n  session=.per_claim,\n)\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
+            "~session=.per_claim needs a trigger that claims work",
+            "import \"afkd\"; import \"service:daily\"; import \"agent:claude\"\ngroomer :: claude.agent(\n  ~session=.per_claim,\n)\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
         ),
         main_case(
             "settings/session_per_claim_in_a_script",
-            "session=.per_claim needs a trigger that claims work",
-            "import \"agent:claude\"\ncoder :: claude.agent(\n  session=.per_claim,\n)\n\nmain :: proc(args: List[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
+            "~session=.per_claim needs a trigger that claims work",
+            "import \"agent:claude\"\ncoder :: claude.agent(\n  ~session=.per_claim,\n)\n\nmain :: proc(args: List[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
         ),
         main_case(
             "settings/plugin_setting_without_a_file",
@@ -2750,7 +2765,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/unresolved_skill",
             "is not bundled or provided",
-            "import \"agent:claude\"\nreviewer :: claude.agent(\n  skills=[ \"review-日本\" ],\n)\n",
+            "import \"agent:claude\"\nreviewer :: claude.agent(\n  ~skills=[ \"review-日本\" ],\n)\n",
         ),
         main_case(
             "warn/weak_webhook_secret",
@@ -2985,7 +3000,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 395;
+const SITES: usize = 398;
 
 #[test]
 fn the_catalogue_covers_every_site() {

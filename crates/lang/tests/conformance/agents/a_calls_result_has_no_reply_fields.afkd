@@ -4,7 +4,7 @@
 // with `match`, and what the call spent off the agent.
 import "afkd"; import "service:manual"; import "agent:claude"
 
-critic :: claude.agent(model="opus")
+critic :: claude.agent(~model="opus")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

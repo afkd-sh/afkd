@@ -11,8 +11,8 @@ ledger :: service(manual) {
     oere := [ 1250, 87, 3 ]
     maybe: int? = nil
     a := math.floor(3) // error: expected float, found int // note: parameter x of math.floor takes a float // hint: write 3.0
-    b := math.round(2.5, 1) // error: places is named-only // hint: pass it by name: places=1
-    c := math.round(2.5, places=1.0) // error: expected int, found float
+    b := math.round(2.5, 1) // error: places is named-only // hint: pass it by name: ~places=1
+    c := math.round(2.5, ~places=1.0) // error: expected int, found float
     d := math.pow(2.0) // error: missing argument y of math.pow
     e := math.round() // error: missing argument x of math.round
     g := math.pow(2.0, 3.0, 4.0) // error: math.pow takes 2 positional arguments // hint: remove the extra argument

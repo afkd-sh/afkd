@@ -12,5 +12,5 @@ collect :: proc(xs: List[str], ~seen: Map[int] = { }, ~extra := [ ]) { // error:
   m := env.vars({ }) // error: an afkd.Scope is valid only directly after with // hint: enter it: with env.vars({ }) { … }
   y := xs + [ ]
   z := [ ] + [ ] // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
-  sh("true", env={ }) // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
+  sh("true", ~env={ }) // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
 }

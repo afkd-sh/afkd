@@ -5,7 +5,7 @@ import "afkd"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := sh("sleep 5", timeout=200ms)
+    r := sh("sleep 5", ~timeout=200ms)
     if r.error != nil {
       $ echo #{r.code} #{r.error.message} #{r.error.code}
     }

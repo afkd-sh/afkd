@@ -1,7 +1,8 @@
 # The made-up provider the conformance cases import as `@test/locker`: no kinds, one
 # withable `lock` and one action `release`, so a plugin withable's call is bound against
 # its manifest beside an action's. Its `lock` takes a positional, a defaulted duration and
-# a defaulted enum, the parameters the binding rules tell apart.
+# a defaulted enum, the parameters the binding rules tell apart, and its `release` a
+# positional and a defaulted named-only string.
 name = "@test/locker"
 version = "0.1.0"
 proto = 2
@@ -15,6 +16,12 @@ name = "release"
   name = "name"
   type = "str"
   required = true
+
+  [[action.param]]
+  name = "reason"
+  type = "str"
+  named_only = true
+  default = ""
 
 [[withable]]
 name = "lock"

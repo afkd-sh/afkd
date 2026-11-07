@@ -14,7 +14,7 @@ develop :: service(kanban) {
     if fs.make_dir("cache ünï").ok { // error: fs.Error? has no field "ok" // hint: a call that can fail returns its error, nil when it worked: copy it into a local, err := fs.make_dir("cache ünï"), then test err == nil, and read err.message once err != nil
       $ echo made
     }
-    err := fs.remove_dir("old/日本", recursive=true)
+    err := fs.remove_dir("old/日本", ~recursive=true)
     err2 := fs.remove_file("old/notes — 古い.txt")
     if err != nil {
       // error-next: fs.Error has no field "error" // hint: it is the error itself: read err.message

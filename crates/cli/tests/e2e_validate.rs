@@ -252,7 +252,7 @@ fn none_is_no_settings_word_and_password_nil_stays() {
         let jail = format!(
             "jail :: sandbox {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n"
         );
-        let cold = format!("cold :: claude.agent(model=\"opus\", session=.{session})\n");
+        let cold = format!("cold :: claude.agent(~model=\"opus\", ~session=.{session})\n");
         let notes = service(
             "notes",
             "manual",
@@ -769,7 +769,7 @@ fn a_package_agents_unknown_model_warns_at_its_own_file() {
     let offset = agents
         .lines()
         .skip(coder)
-        .position(|l| l.trim_start().starts_with("model="))
+        .position(|l| l.trim_start().starts_with("~model="))
         .expect("`coder` sets a model");
     let line = coder + offset + 1;
     let mut lines: Vec<String> = agents.lines().map(str::to_owned).collect();
@@ -809,7 +809,7 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
     // positional one to `claude.agent`, is the error of the first setting that takes its
     // type, so a string names `model` and a duration `timeout`. A list no setting takes
     // counts the positional parameters, and its hint lists the settings and writes no fix.
-    let reviewer = "reviewer :: claude.agent(model=\"sonnet\")\n\
+    let reviewer = "reviewer :: claude.agent(~model=\"sonnet\")\n\
                     fast :: claude.agent(\"opus\")\n";
     let review = service(
         "review",
@@ -824,9 +824,9 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     for (line, times) in [
         ("error: model is named-only", 2),
-        ("hint: pass it by name: model=\"opus\"", 2),
+        ("hint: pass it by name: ~model=\"opus\"", 2),
         ("error: timeout is named-only", 1),
-        ("hint: pass it by name: timeout=5m", 1),
+        ("hint: pass it by name: ~timeout=5m", 1),
         ("error: reviewer takes 1 positional argument", 1),
         (
             "hint: its named-only parameters are timeout, model and effort, and none takes a \
@@ -850,7 +850,7 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
     // `claude.agent([ ])` names `skills` and adds no error for the literal's type. When no
     // setting takes one, the error counts the positional parameters, and its hint lists the
     // settings and writes no fix.
-    let decls = "reviewer :: claude.agent(model=\"sonnet\")\n\
+    let decls = "reviewer :: claude.agent(~model=\"sonnet\")\n\
                  listed :: claude.agent([ ])\n\
                  ping :: proc(~at := 0) { }\n";
     let review = service(
@@ -866,7 +866,7 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     for (line, times) in [
         ("error: skills is named-only", 1),
-        ("hint: pass it by name: skills=[ ]", 1),
+        ("hint: pass it by name: ~skills=[ ]", 1),
         ("error: ping takes 0 positional arguments", 2),
         (
             "hint: its named-only parameter is at, which does not take a List",

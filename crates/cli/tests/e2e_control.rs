@@ -498,7 +498,7 @@ fn a_script_stops_a_service_on_a_gated_daemon_with_the_stored_password() {
 
     let client = client_home(Some("s3cret"));
     let src = remote_script(&format!(
-        "  orion := afkd.connect(\"127.0.0.1:{port}\")\n  say(afkd.stop(\"{SVC}\", daemon=orion, timeout=10s))\n"
+        "  orion := afkd.connect(\"127.0.0.1:{port}\")\n  say(afkd.stop(\"{SVC}\", ~daemon=orion, ~timeout=10s))\n"
     ));
     let out = run_script(client.path(), &src);
     let (stdout, stderr) = (
@@ -536,7 +536,7 @@ fn a_service_stops_a_service_on_another_daemon_with_the_stored_password() {
     let home = tempfile::TempDir::new().expect("tempdir");
     let result = home.path().join("result.txt");
     let caller = format!(
-        "import \"afkd\"; import \"service:manual\"\nimport \"std:fs\"\n\ncaller :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    orion := afkd.connect(\"127.0.0.1:{port}\")\n    r := afkd.stop(\"{SVC}\", daemon=orion, timeout=10s)\n    said := \"nil\"\n    if r != nil {{\n      said = \"[#{{r.service}}] #{{r.message}}\"\n    }}\n    _ = fs.write_file(\"{}\", said)\n  }}\n}}\n",
+        "import \"afkd\"; import \"service:manual\"\nimport \"std:fs\"\n\ncaller :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    orion := afkd.connect(\"127.0.0.1:{port}\")\n    r := afkd.stop(\"{SVC}\", ~daemon=orion, ~timeout=10s)\n    said := \"nil\"\n    if r != nil {{\n      said = \"[#{{r.service}}] #{{r.message}}\"\n    }}\n    _ = fs.write_file(\"{}\", said)\n  }}\n}}\n",
         result.display()
     );
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
@@ -582,7 +582,7 @@ fn a_daemon_call_with_no_password_names_the_endpoint_and_never_prompts() {
     let client = client_home(None);
     let free = free_loopback_port();
     let src = remote_script(&format!(
-        "  orion := afkd.connect(\"127.0.0.1:{port}\")\n  say(afkd.stop(\"{SVC}\", daemon=orion))\n  say(afkd.reload(daemon=orion))\n  say(afkd.stop(\"{SVC}\", daemon=afkd.connect(\"127.0.0.1:{port}\", password=\"wrong 秘密\")))\n  say(afkd.set_capacity(\"heavy\", 1, daemon=afkd.connect(\"127.0.0.1:{free}\")))\n"
+        "  orion := afkd.connect(\"127.0.0.1:{port}\")\n  say(afkd.stop(\"{SVC}\", ~daemon=orion))\n  say(afkd.reload(~daemon=orion))\n  say(afkd.stop(\"{SVC}\", ~daemon=afkd.connect(\"127.0.0.1:{port}\", ~password=\"wrong 秘密\")))\n  say(afkd.set_capacity(\"heavy\", 1, ~daemon=afkd.connect(\"127.0.0.1:{free}\")))\n"
     ));
     let started = std::time::Instant::now();
     let out = run_script(client.path(), &src);

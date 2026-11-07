@@ -23,7 +23,7 @@ site :: service(manual) {
       back := json.decode(text, Build) ?? fail("#{text} does not read back")
       io.println("#{text} #{back == b}")
     }
-    io.println(json.encode(builds[2], indent=true))
+    io.println(json.encode(builds[2], ~indent=true))
     for text in [ "\"merge\"", "{\"failed\":{\"0\":\"red\"}}", "{\"running\":2,\"queued\":1}", "{\"queued\":1}" ] {
       match json.decode(text, Build) {
         .ok(_) => io.println("fits")

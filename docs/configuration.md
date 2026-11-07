@@ -69,15 +69,15 @@ prompt, `critic(prompt)`.
 <!-- validate: decl -->
 ```conf
 builder :: claude.agent(
-  timeout=4h,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  skills=[ "code/review" ],
-  tools=[ "Bash", "Edit", "Read", "Write" ],
+  ~timeout=4h,
+  ~model="opus",
+  ~effort=.high,
+  ~permission_mode=.bypass_permissions,
+  ~skills=[ "code/review" ],
+  ~tools=[ "Bash", "Edit", "Read", "Write" ],
 )
 
-reviewer :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high)
+reviewer :: codex.agent(~timeout=20m, ~model="gpt-5.1-codex", ~effort=.high)
 ```
 
 Three settings are afkd's and every kind has them; the rest belong to the kind:
@@ -95,7 +95,7 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 | `allow`           | claude         | `List[str]`: permission rules that enable a tool      | none emitted            |
 | `deny`            | claude         | `List[str]`: permission rules that block a tool       | none emitted            |
 
-Every setting is passed by name. A word is written as an enum's member, `effort=.high`,
+Every setting is passed by name. A word is written as an enum's member, `~effort=.high`,
 and a list as a list. An argument not valid for the agent's kind is an error with a
 did-you-mean. `claude` and `codex` are compiled in, each imported from its agent package,
 `import "agent:claude"` and `import "agent:codex"`; a plugin providing a worker kind makes
@@ -135,11 +135,11 @@ Whatever the setting, a call that still ends with background work pending fails.
 GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
 
 critic :: claude.agent(
-  model="opus",
-  effort=.high,
-  permission_mode=.dont_ask,
-  allow=[ "Bash(cargo test *)", "Read" ],
-  deny=[ "Edit", "Write" ] + GIT_WRITES,
+  ~model="opus",
+  ~effort=.high,
+  ~permission_mode=.dont_ask,
+  ~allow=[ "Bash(cargo test *)", "Read" ],
+  ~deny=[ "Edit", "Write" ] + GIT_WRITES,
 )
 ```
 
@@ -170,7 +170,7 @@ calls `fail`, stops the run on a missing file.
 A call returns a result and never fails the run by itself: a failed or timed-out agent is
 an `.err`, so `match` it, `match critic(p) { .ok(said) => …; .err(e) => fail(e.message) }`, give
 it a fallback, `critic(p) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
-`critic(prompt, model="opus")`; the next call uses the agent's own again.
+`critic(prompt, ~model="opus")`; the next call uses the agent's own again.
 
 <!-- validate: steps -->
 ```conf
@@ -228,7 +228,7 @@ does not fit List[Bad_File]: value[1].path is a number, not a string`:
 ```conf
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
 
 audit :: proc() -> int {
   match finder("Find every invalid file in the dir.") {
@@ -245,10 +245,10 @@ audit :: proc() -> int {
 
 ### Sessions
 
-`session=.fresh`, the default, makes every call a cold start. `session=.per_claim` gives each
+`~session=.fresh`, the default, makes every call a cold start. `~session=.per_claim` gives each
 claimed card, issue or merge request its own conversation, resumed whenever that item comes
 back — valid only under a claim-bearing trigger, so an agent with it used by a service
-whose trigger claims nothing is an error. `session=.shared` keeps one conversation for this
+whose trigger claims nothing is an error. `~session=.shared` keeps one conversation for this
 agent in this service. Conversations are always scoped by service and agent. A claude
 session is scoped to its working directory too, so a service that calls from a fresh
 `git.worktree` every run resumes within a run, never across runs.
@@ -275,7 +275,7 @@ plan_and_build :: proc(coder: claude.Agent, key: str) {
   }
   review(chat)
 
-  notes := claude.session(coder, key=key) // resumed across runs under this key
+  notes := claude.session(coder, ~key) // resumed across runs under this key
   _ = notes("record what changed — 変更点")
 }
 
@@ -287,9 +287,9 @@ review :: proc(chat: claude.Session) {
 }
 ```
 
-`claude.session(agent, key=key)` resumes the conversation kept under `key` for this
+`claude.session(agent, ~key=key)` resumes the conversation kept under `key` for this
 service and agent, or starts it: the same key space as the setting, so a key of `shared`
-is the conversation `session=.shared` keeps, and an empty key fails the run. Its signature is
+is the conversation `~session=.shared` keeps, and an empty key fails the run. Its signature is
 `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]`, the key
 named-only: without a key, or with `nil`, the conversation is the run's own. A call on a session, `chat(prompt)`, is a call to its agent — same
 result type, timeout and failure rules — that continues the conversation, whatever the
@@ -360,7 +360,7 @@ repo_only :: sandbox {
   read_only  "/usr/", "/etc/ssl/"
 }
 
-fixer :: claude.agent(model="sonnet")
+fixer :: claude.agent(~model="sonnet")
 
 fix_flaky :: service(interval) {
   every 2h
@@ -642,7 +642,7 @@ Target :: enum { staging, production }
 
 ship :: proc(target: Target) {
   with env.vars({ DEPLOY_ENV: "#{target}" }) {
-    r := sh("./deploy.sh", timeout=15m)
+    r := sh("./deploy.sh", ~timeout=15m)
     if r.error != nil { fail("deploy #{target}: #{r.error.message}") }
   }
 }
@@ -660,11 +660,11 @@ nightly :: service(daily) {
   description "Ships the widgets to production every weekday night"
   env         { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
-  on_start proc() { fs.make_dir("cache/tmp", parents=true) }
+  on_start proc() { fs.make_dir("cache/tmp", ~parents=true) }
 
   on_run proc(run: afkd.Run) { ship(.production) }
 
-  on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
+  on_stop proc() { fs.remove_dir("cache/tmp", ~recursive=true, ~force=true) }
 }
 ```
 
@@ -730,9 +730,9 @@ repaints the card with no restart asked for.
 **A foreground command that never returns holds the graceful drain until its timeout**
 (10m unless its `sh` call writes another), since afkd waits for the current step before
 stopping. A long-running process starts in `on_start proc()` with
-`sh(cmd, detached=true)`, which returns once the process is spawned, and is killed in
+`sh(cmd, ~detached=true)`, which returns once the process is spawned, and is killed in
 `on_stop proc()`. A detached command narrates one `[ BG ]` line and no completion — you read "did
-it launch?", never "did it finish?" — has no timeout, and `detached=true` beside a `timeout`
+it launch?", never "did it finish?" — has no timeout, and `~detached=true` beside a `timeout`
 is an error.
 
 <!-- validate: decl -->
@@ -744,20 +744,20 @@ vite :: service(interval) {
   autostart false
 
   on_start proc() {
-    server := sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
+    server := sh("echo $$ > .vite.pid; exec vite --port 5173", ~detached=true)
     if server.error != nil { fail("vite did not launch: #{server.error.message}") }
     time.sleep(2s)
   }
 
   on_run proc(run: afkd.Run) {
-    if sh("curl -fsS http://localhost:5173/", timeout=10s).error != nil {
+    if sh("curl -fsS http://localhost:5173/", ~timeout=10s).error != nil {
       fail("vite stopped answering")
     }
   }
 
   on_stop proc() {
     $ kill -- -$(cat .vite.pid)
-    _ = fs.remove_file(".vite.pid", force=true) // best effort: vite is gone
+    _ = fs.remove_file(".vite.pid", ~force=true) // best effort: vite is gone
   }
 }
 ```
@@ -1124,7 +1124,7 @@ rebuild_docs :: service(fswatch) {
     for path in changes {
       $ ./render.sh #{path}
     }
-    r := sh("make docs", timeout=10m)
+    r := sh("make docs", ~timeout=10m)
     if r.error != nil { fail("make docs: #{r.error.message}") }
   }
 }
@@ -1304,7 +1304,7 @@ import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 
-coder :: claude.agent(timeout=2h, model="opus", session=.per_claim)
+coder :: claude.agent(~timeout=2h, ~model="opus", ~session=.per_claim)
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
@@ -1327,20 +1327,20 @@ develop :: service(trello) {
   on_claim proc(card: trello.Card) {
     added := trello.add_member(card)
     if added != nil { fail("trello.add_member: #{added.message}") }
-    moved := trello.move_to(card, "In Progress", at=.top)
+    moved := trello.move_to(card, "In Progress", ~at=.top)
     if moved != nil { fail("trello.move_to: #{moved.message}") }
   }
 
   on_run proc(run: afkd.Run, card: trello.Card) { task(run, card) }
 
   on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    moved := trello.move_to(card, "Review", at=.top)
+    moved := trello.move_to(card, "Review", ~at=.top)
     if moved != nil { fail("trello.move_to: #{moved.message}") }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
   on_fail proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    _ = trello.move_to(card, "Backlog", at=.bottom)
+    _ = trello.move_to(card, "Backlog", ~at=.bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")
     }
@@ -1420,7 +1420,7 @@ under the name it imports it `as`:
 |--------------------------------|--------------------------------------------|-------------------------------------------|
 | its main kind, if it marks one | `service(leaf)`, `leaf.agent(…)`           | `service(gitea)`                          |
 | any other kind                 | `service(leaf.kind)`, `leaf.kind_agent(…)` | `service(gitea.pr)`, `acme.fast_agent(…)` |
-| actions, each a `leaf.Error?`  | `leaf.action(args)`                        | `trello.move_to(card, "Review", at=.top)` |
+| actions, each a `leaf.Error?`  | `leaf.action(args)`                        | `trello.move_to(card, "Review", ~at=.top)` |
 | withables                      | `with leaf.name(args) { … }`               |                                           |
 | handle types                   | `leaf.Type`                                | `trello.Card`                             |
 | hooks, which are code slots    | settings of a service of its kind          | `on_claim`, `on_done`                     |
@@ -1515,7 +1515,10 @@ that run rather than poisoning its source.
 
 <!-- validate: decl -->
 ```conf
-helper :: claude.agent(model="sonnet", skills=[ "telegram", "code/review", "@afkd/trello/trello" ])
+helper :: claude.agent(
+  ~model="sonnet",
+  ~skills=[ "telegram", "code/review", "@afkd/trello/trello" ],
+)
 ```
 
 **Where a name is looked up.** A name is a **relative path**, resolved against four tiers in
@@ -1812,9 +1815,9 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
-| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_claim` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
+| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `~session=.per_claim` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
 
-| calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
+| calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `~detached=true` and a `timeout`, `afkd.start(self)`, `~wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
 | daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a `nil`, `none` or empty password in `top.afkd` (`afkd top`'s check, not `afkd validate`'s), a missing required plugin config key, an uninstalled or unimported plugin |
 

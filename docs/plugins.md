@@ -400,7 +400,7 @@ import "@acme/kanban"
 develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
 fast    :: kanban.fast_agent(…)          a worker kind, made by a call
-kanban.move_to(card, "Review", at=.top)   an action, returning nil or an error
+kanban.move_to(card, "Review", ~at=.top)   an action, returning nil or an error
 with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
 ```
@@ -449,7 +449,7 @@ anew:
 ``declares setting `labels` on kind `issue` with type `list[str]`; `list` is `List` now: write `List[str]` ``.
 
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
-`~`: the caller writes `at=.top`. A positional parameter is `required` or has a `default`,
+`~`: the caller writes `~at=.top`. A positional parameter is `required` or has a `default`,
 the required ones come first, and every named-only one comes after them; a named-only one
 may be required, defaulted, or neither.
 
@@ -470,7 +470,7 @@ plugin's own id for the item, and `key`, afkd's claim key for it, both strings; 
 `[[handle.field]]` declares one more, which your plugin sends in the unit's
 [`fields`](#the-unit-you-hand-over). An action or withable that acts on an item takes its
 handle as its first parameter, positional and `required`, with no `default`:
-`kanban.move_to(card, "Review", at=.top)` acts on the card passed, never on an implied
+`kanban.move_to(card, "Review", ~at=.top)` acts on the card passed, never on an implied
 current one, and passing another handle type is a load error.
 
 ### What install refuses
@@ -548,7 +548,7 @@ An operator names it with **your plugin's install name, then the skill's**:
 ```conf
 import "agent:claude"
 
-sorter :: claude.agent(model="sonnet", skills=[ "@local/inbox/triage" ])
+sorter :: claude.agent(~model="sonnet", ~skills=[ "@local/inbox/triage" ])
 ```
 
 A scoped plugin's install name is its own, so `@examples/web_ui` supplying `board-tour` is
@@ -795,7 +795,7 @@ intake :: service(inbox) {
   on_done proc(run: afkd.Run, item: inbox.Item, outcome: afkd.Outcome) {
     archived := inbox.archive(item)
     if archived != nil { fail("inbox.archive: #{archived.message}") }
-    _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
+    _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", ~labels=[ "triaged" ])
   }
 }
 ```
@@ -969,7 +969,7 @@ import "service:interval"
 import "std:env"
 import "@local/echoer"
 
-reviewer :: echoer.agent(model="fast")
+reviewer :: echoer.agent(~model="fast")
 
 HOME :: env.get("HOME") ?? "/root"
 
@@ -1061,9 +1061,9 @@ answers it.
   plugin as.
 - **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
   positionals in declaration order, named ones by name, an absent parameter its default or
-  left out. A string or an enum value (`at=.top`) is a JSON string, the member's name, an
+  left out. A string or an enum value (`~at=.top`) is a JSON string, the member's name, an
   `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `List` an array and a
-  `Map` an object — so `labels`, written `labels=[ "triaged" ]`, is an array.
+  `Map` an object — so `labels`, written `~labels=[ "triaged" ]`, is an array.
 - **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
   the unit your `poll` returned. The request has no `key` of its own, so act on the handle
   in `args` — a hook may pass another item than the one its run claimed.
@@ -1119,7 +1119,7 @@ digest :: service(interval) {
   every    1h
 
   on_run proc(run: afkd.Run) {
-    err := inbox.note("digest ran in #{run.id}", labels=[ "digest" ])
+    err := inbox.note("digest ran in #{run.id}", ~labels=[ "digest" ])
     if err != nil { fail("inbox.note: #{err.message}") }
   }
 }

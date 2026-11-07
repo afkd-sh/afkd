@@ -4,17 +4,17 @@
 // left-out key does.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+coder :: claude.agent(~model="opus")
+reviewer :: codex.agent(~model="gpt-5.1-codex")
 
 open_with :: proc(key: str? = nil) -> claude.Session {
-  claude.session(coder, key=key)
+  claude.session(coder, ~key=key)
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     fresh := claude.session(coder)
-    none := claude.session(coder, key=nil)
+    none := claude.session(coder, ~key=nil)
     passed := open_with()
     keyed := open_with("card — カード #{run.id}")
     $ echo "#{fresh == none} #{passed == keyed}"

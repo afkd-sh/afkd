@@ -58,8 +58,8 @@ Build_Report :: struct { ok: bool, took: int }
 hooks :: [ "lint" ]
 
 builder :: claude.agent(
-  model="opus",
-  sandbox=.repo_only,
+  ~model="opus",
+  ~sandbox=.repo_only,
 )
 
 nightly :: service(kanban.board) {
@@ -79,7 +79,7 @@ nightly :: service(kanban.board) {
     for i in 0..<len(hooks) { time.sleep(1s) }
     if reply.verdict == .blocked { return false }
     seen := has_key({ k: 1 }, "日本") && !contains(hooks, "lint")
-    first := slice(sort(keys({ b: 2 })), 0, to=1)
+    first := slice(sort(keys({ b: 2 })), 0, ~to=1)
     x := self.name ?? "1.5"
     ratio := 0.92
     return true
@@ -557,7 +557,7 @@ fn enum_values_are_literals_and_field_access_is_not() {
     // A `.name` where an operand starts is a value, as `true` is; the `.` of a field, of a
     // call's or an index's result, of a copy index and the point in a float are not.
     use Role::*;
-    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == .blocked {\n    return .blocked\n  }\n  board.move_to(card, \"In Progress\", at=.top)\n  ok := fs.is_file(path) && contains(stages, .canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(.rejected) } // 日本 ✓\n  return .approved\n}\n";
+    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == .blocked {\n    return .blocked\n  }\n  board.move_to(card, \"In Progress\", ~at=.top)\n  ok := fs.is_file(path) && contains(stages, .canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(.rejected) } // 日本 ✓\n  return .approved\n}\n";
     assert_roles(
         src,
         &[
@@ -665,7 +665,7 @@ fn claude_codex_webhook_are_namespaces_before_a_dot() {
     // The std packages that are also kinds name the package before a `.`, as in the call
     // that makes an agent, a kind inside `service(…)`, and a plain local anywhere else.
     use Role::*;
-    let src = "coder :: claude.agent(model=\"opus\")\n\nhook :: service(webhook) {\n  on_request proc(req: webhook.Request) -> claude.Reply {\n    s := claude.session(coder)\n    r := codex.session(x)\n    claude := 1 // ✓\n  }\n}\n";
+    let src = "coder :: claude.agent(~model=\"opus\")\n\nhook :: service(webhook) {\n  on_request proc(req: webhook.Request) -> claude.Reply {\n    s := claude.session(coder)\n    r := codex.session(x)\n    claude := 1 // ✓\n  }\n}\n";
     assert_roles(
         src,
         &[

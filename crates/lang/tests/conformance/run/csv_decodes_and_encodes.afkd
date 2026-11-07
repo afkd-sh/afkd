@@ -10,7 +10,7 @@ prices :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ printf '\357\273\277vara;öre;not\r\nkaffe — 日本;1250;"a; ""b"""\r\nte;87;\r\n' > priser.csv
     text := fs.read_file("priser.csv") ?? ""
-    maps := csv.decode(text, sep=";") ?? fail("priser.csv is not CSV")
+    maps := csv.decode(text, ~sep=";") ?? fail("priser.csv is not CSV")
     $ echo #{len(maps)}
     for row in maps {
       name := row["vara"] ?? "?"
@@ -18,7 +18,7 @@ prices :: service(manual) {
       note := row["not"] ?? "?"
       $ echo #{name} #{oere} [#{note}]
     }
-    rows := csv.decode_rows(text, sep=";") ?? [ ]
+    rows := csv.decode_rows(text, ~sep=";") ?? [ ]
     $ echo #{len(rows)} #{len(rows[0])} #{rows[0][0]} #{rows[1][2]}
     out := csv.encode(rows)
     $ printf '%s' #{out}

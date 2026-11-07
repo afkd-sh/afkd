@@ -72,10 +72,10 @@ fn dir_for_pipeline() -> tempfile::TempDir {
         r#"import "afkd"; import "service:interval"; import "agent:codex"
 
 codexer :: codex.agent(
-  timeout=5m,
-  model="gpt-5.1-codex",
-  effort=.high,
-  skills=[ "telegram" ],
+  ~timeout=5m,
+  ~model="gpt-5.1-codex",
+  ~effort=.high,
+  ~skills=[ "telegram" ],
 )
 
 worker :: service(interval) {{

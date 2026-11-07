@@ -4,8 +4,8 @@ import "agent:claude" as claude_agent
 import "claude"
 
 reviewer :: claude.agent( // error: unknown agent kind "claude.agent" // hint: this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)
-  model="opus",
-  tools=[ "Read" ],
+  ~model="opus",
+  ~tools=[ "Read" ],
 )
 
 ask :: proc(a: claude_agent.Agent) -> Result[str, claude_agent.Error] {

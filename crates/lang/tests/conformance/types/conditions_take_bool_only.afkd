@@ -2,7 +2,7 @@
 // spec: 5.1, 5.5
 import "agent:claude"
 
-critic :: claude.agent(model="opus")
+critic :: claude.agent(~model="opus")
 
 check :: proc(name: str, xs: List[str]) {
   if sh("cargo test") { return } // error: a condition is a bool, found afkd.Process_Result // hint: test whether it failed: sh("cargo test").error != nil

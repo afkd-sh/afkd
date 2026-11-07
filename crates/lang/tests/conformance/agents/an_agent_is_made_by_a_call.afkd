@@ -16,31 +16,31 @@ THOROUGH :: claude.Effort.high
 
 plain :: claude.agent()
 finder :: claude.agent[List[Bad_File]](
-  model="sonnet",
-  timeout=20m,
-  effort=THOROUGH,
-  session=.shared,
-  permission_mode=.bypass_permissions,
-  tools=[ "Bash", "Read" ],
-  deny=GIT_WRITES,
-  skills=[ ],
+  ~model="sonnet",
+  ~timeout=20m,
+  ~effort=THOROUGH,
+  ~session=.shared,
+  ~permission_mode=.bypass_permissions,
+  ~tools=[ "Bash", "Read" ],
+  ~deny=GIT_WRITES,
+  ~skills=[ ],
 )
-text :: claude.agent[str](model="opus — 日本")
-maybe :: claude.agent[Report?](effort=.xhigh)
-deep :: codex.agent[Map[List[Bad_File?]]](model="gpt-5.1-codex", effort=.minimal)
-counter :: codex.agent[int](timeout=90s)
+text :: claude.agent[str](~model="opus — 日本")
+maybe :: claude.agent[Report?](~effort=.xhigh)
+deep :: codex.agent[Map[List[Bad_File?]]](~model="gpt-5.1-codex", ~effort=.minimal)
+counter :: codex.agent[int](~timeout=90s)
 
 count :: proc(a: claude.Agent[List[Bad_File]], effort: claude.Effort = .high) -> int {
   len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
 audit :: proc(card: str) -> claude.Session[List[Bad_File]] {
-  claude.session(finder, key="#{card}/files")
+  claude.session(finder, ~key="#{card}/files")
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    critic :: claude.agent[Level](effort=.low, model="haiku")
+    critic :: claude.agent[Level](~effort=.low, ~model="haiku")
     level: Level = critic("how bad is it?") ?? .low
     said: str = plain("hi ✓") ?? ""
     same: str = text("hi") ?? ""

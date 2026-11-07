@@ -18,7 +18,7 @@ main :: proc(args: List[str]) {
         if copied != nil { fail("cannot copy #{copied.path}: #{copied.message}") }
       }
       $ tar -czf pages.tgz *.md
-      _ = fs.make_dir("#{site}/releases", parents=true)
+      _ = fs.make_dir("#{site}/releases", ~parents=true)
       moved := fs.move("pages.tgz", "#{site}/releases/pages.tgz")
       if moved != nil { fail("cannot keep the build: #{moved.message}") }
     }

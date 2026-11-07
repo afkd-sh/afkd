@@ -15,7 +15,7 @@ keep :: proc(run: afkd.Run) {
 }
 
 bot :: claude.agent(
-  session=run.claim, // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
+  ~session=run.claim, // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
 )
 
 jail :: sandbox {

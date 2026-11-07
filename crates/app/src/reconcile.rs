@@ -796,16 +796,16 @@ mod tests {
     fn an_agent_only_opened_a_session_with_is_reached_but_not_used() {
         let config = load_src(&format!(
             "{}; import \"agent:claude\"\n\n\
-             opened :: claude.agent(model=\"haiku\")\n\
-             sent :: claude.agent(model=\"haiku\")\n\
-             passed :: claude.agent(model=\"haiku\")\n\
-             picked :: claude.agent(model=\"haiku\")\n\n\
+             opened :: claude.agent(~model=\"haiku\")\n\
+             sent :: claude.agent(~model=\"haiku\")\n\
+             passed :: claude.agent(~model=\"haiku\")\n\
+             picked :: claude.agent(~model=\"haiku\")\n\n\
              relay :: proc(a: claude.Agent) {{\n  _ = a(\"relay «this» — 日本\")\n}}\n\n\
              pick :: proc(a: claude.Agent) -> claude.Agent {{\n  return a\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \
              o := claude.session(opened)\n    _ = o(\"hi\")\n    \
-             k := claude.session(opened, key=\"board ✓\")\n    _ = k(\"hi\")\n    \
+             k := claude.session(opened, ~key=\"board ✓\")\n    _ = k(\"hi\")\n    \
              s := claude.session(sent)\n    _ = s(\"in the session\")\n    \
              _ = sent(\"then plainly\")\n    \
              relay(passed)\n    \
@@ -839,8 +839,8 @@ mod tests {
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \
              model := \"claude-sonnet-5 — 日本\"\n    \
-             writer := claude.agent(model=model)\n    \
-             plain := claude.agent(model=\"haiku\")\n    \
+             writer := claude.agent(~model=model)\n    \
+             plain := claude.agent(~model=\"haiku\")\n    \
              _ = writer(\"one line\")\n    _ = plain(\"another\")\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));
@@ -868,12 +868,12 @@ mod tests {
     fn a_proc_a_call_sets_a_setting_with_is_reached() {
         let config = load_src(&format!(
             "{}; import \"agent:claude\"\n\n\
-             coder :: claude.agent(model=\"haiku\")\n\n\
+             coder :: claude.agent(~model=\"haiku\")\n\n\
              pick :: proc() -> str {{\n  return \"claude-sonnet-5 — 日本\"\n}}\n\n\
              slow :: proc() -> duration {{\n  return 2h\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \
-             _ = coder(\"one line\", model=pick(), timeout=slow())\n  }}\n}}\n",
+             _ = coder(\"one line\", ~model=pick(), ~timeout=slow())\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));
         let service = &config.services[0];

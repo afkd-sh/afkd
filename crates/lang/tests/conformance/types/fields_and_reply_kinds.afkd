@@ -2,7 +2,7 @@
 // spec: 5.1
 import "afkd"; import "std:fs"; import "service:manual"; import "agent:codex"
 
-reviewer :: codex.agent(model="gpt-5.1-codex")
+reviewer :: codex.agent(~model="gpt-5.1-codex")
 
 develop :: service(manual) {
   instances 2

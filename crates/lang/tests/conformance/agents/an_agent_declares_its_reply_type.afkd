@@ -12,15 +12,15 @@ Bad_File :: struct { path: str, reason: str, level: Level, lines: Map[int] }
 Report :: struct { files: List[Bad_File], note: str? }
 Tree :: struct { name: str, kids: List[Tree] }
 
-plain :: claude.agent(model="sonnet")
-writer :: claude.agent[str](model="sonnet")
-count :: codex.agent[int](model="gpt-5.1-codex")
+plain :: claude.agent(~model="sonnet")
+writer :: claude.agent[str](~model="sonnet")
+count :: codex.agent[int](~model="gpt-5.1-codex")
 ratio :: claude.agent[float]()
 yes :: codex.agent[bool]()
 grader :: claude.agent[Level]()
 one :: claude.agent[(Bad_File)]()
 finder :: claude.agent[List[Bad_File]](
-  model="sonnet",
+  ~model="sonnet",
 )
 counts :: codex.agent[Map[int]]()
 reporter :: claude.agent[Report?]()
@@ -62,7 +62,7 @@ site :: service(manual) {
         $ echo "#{bad.path} #{bad.reason} #{bad.level} #{bad.lines["日本"] ?? 0}"
       }
     }
-    chat := claude.session(finder, key="files")
+    chat := claude.session(finder, ~key="files")
     turn := chat("and now?")
     more: List[Bad_File] = turn ?? []
     tally := codex.session(count)

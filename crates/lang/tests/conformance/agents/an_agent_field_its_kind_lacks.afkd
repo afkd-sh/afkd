@@ -6,15 +6,15 @@ import "afkd"; import "service:manual"; import "agent:claude"; import "agent:cod
 
 import "@test/scribe"
 
-critic :: claude.agent(model="opus")
-rev :: codex.agent(model="gpt-5.1-codex")
-writer :: scribe.agent(model="scribe-2")
+critic :: claude.agent(~model="opus")
+rev :: codex.agent(~model="gpt-5.1-codex")
+writer :: scribe.agent(~model="scribe-2")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     // error-next: codex.Agent has no field "cost" // hint: its fields are turns and duration
     $ echo "#{rev.cost}"
-    pair := codex.session(rev, key="pair — ペア")
+    pair := codex.session(rev, ~key="pair — ペア")
     // error-next: codex.Session has no field "cost" // hint: its fields are turns and duration
     $ echo "#{pair.cost}"
     // error-next: scribe.Agent has no field "turns" // hint: its only field is duration

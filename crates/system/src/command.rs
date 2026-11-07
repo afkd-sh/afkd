@@ -385,7 +385,7 @@ impl ShellCommandRunner {
     }
 
     /// Launches a detached background child through the same tracked chokepoint and returns
-    /// without waiting, the `sh(…, detached=true)` path; `Err` carries the host's text.
+    /// without waiting, the `sh(…, ~detached=true)` path; `Err` carries the host's text.
     fn launch(
         &self,
         verb: &str,

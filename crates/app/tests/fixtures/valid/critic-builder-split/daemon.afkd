@@ -12,18 +12,18 @@ import "agent:claude"
 import "service:interval"
 
 builder :: claude.agent(
-  timeout=30m,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Read", "Edit", "Bash", "Grep", "Glob" ],
-  allow=[ "Bash(git *)", "Bash(cargo *)" ],
+  ~timeout=30m,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Read", "Edit", "Bash", "Grep", "Glob" ],
+  ~allow=[ "Bash(git *)", "Bash(cargo *)" ],
 )
 
 critic :: claude.agent(
-  timeout=20m,
-  model="opus",
-  effort=.high,
-  deny=[ "Write", "Edit", "Bash(git commit *)" ],
+  ~timeout=20m,
+  ~model="opus",
+  ~effort=.high,
+  ~deny=[ "Write", "Edit", "Bash(git commit *)" ],
 )
 
 build_and_critique :: service(interval) {

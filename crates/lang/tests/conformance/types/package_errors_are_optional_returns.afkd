@@ -15,7 +15,7 @@ Tried :: struct {
 }
 
 make :: proc(p: str) -> fs.Error? {
-  fs.make_dir(p, parents=true)
+  fs.make_dir(p, ~parents=true)
 }
 
 exited :: proc(r: afkd.Process_Result) -> int {
@@ -25,7 +25,7 @@ exited :: proc(r: afkd.Process_Result) -> int {
 develop :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
-    err := fs.make_dir("cache ünï", parents=true)
+    err := fs.make_dir("cache ünï", ~parents=true)
     if err != nil {
       fail("cannot make cache: #{err.message} at #{err.path}")
     }

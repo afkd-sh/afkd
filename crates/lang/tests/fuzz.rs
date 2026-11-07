@@ -890,7 +890,7 @@ impl<'a> Writer<'a> {
         self.in_constant = false;
         self.out.push('\n');
         if program.agent {
-            let _ = writeln!(self.out, "{AGENT} :: claude.agent(timeout=10m)\n");
+            let _ = writeln!(self.out, "{AGENT} :: claude.agent(~timeout=10m)\n");
         }
         for (k, def) in program.procs.iter().enumerate() {
             self.proc_def(k, def);

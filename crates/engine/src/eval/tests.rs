@@ -1289,7 +1289,7 @@ fn every_scope_tears_down_however_its_block_ends() {
             signal: |h| h.fault("$ false", "command failed: false (exit status 1)"),
         },
         WayOut {
-            body: "with SCOPE {\n  r := sh(\"cargo test\", timeout=1s)\n  if r.error != nil { fail(r.error.message) }\n  $ echo never\n}",
+            body: "with SCOPE {\n  r := sh(\"cargo test\", ~timeout=1s)\n  if r.error != nil { fail(r.error.message) }\n  $ echo never\n}",
             rest: "",
             script: |commands| {
                 commands.push_shell(ShellOutcome {
@@ -2395,10 +2395,10 @@ fn sh_passes_its_options_alike_in_either_form() {
     // One fixture of options, each given to both forms: the requests and the contexts
     // they reach the runner with differ only in the command.
     let calls = [
-        ("a", "capture=false, timeout=1h"),
-        ("b", "detached=true"),
-        ("c", r#"cwd="web", env={ A: "1", "B-2": "日本\ntwo" }"#),
-        ("d", r#"cwd="/srv/ünï""#),
+        ("a", "~capture=false, ~timeout=1h"),
+        ("b", "~detached=true"),
+        ("c", r#"~cwd="web", ~env={ A: "1", "B-2": "日本\ntwo" }"#),
+        ("d", r#"~cwd="/srv/ünï""#),
         ("e", ""),
     ];
     let body: String = calls.iter().fold(String::new(), |mut out, (cmd, opts)| {
@@ -2488,13 +2488,13 @@ fn the_10m_default_bounds_sh_dollar_values_and_git() {
 _ = sh([ "make", "lint — 日本" ])
 _ = $ make check
 _ = git.fetch("origin", "master")
-_ = git.is_merged("HEAD", into="master")
+_ = git.is_merged("HEAD", ~into="master")
 _ = git.push("origin", "HEAD:refs/heads/main")
 _ = git.changed_files("origin/main")
-_ = sh("cargo build", timeout=1h)
-_ = sh([ "cargo", "test" ], timeout=1m)
-_ = sh("./serve --port 8080", detached=true)
-_ = sh([ "./serve", "--port", "8080" ], detached=true)
+_ = sh("cargo build", ~timeout=1h)
+_ = sh([ "cargo", "test" ], ~timeout=1m)
+_ = sh("./serve --port 8080", ~detached=true)
+_ = sh([ "./serve", "--port", "8080" ], ~detached=true)
 $ cargo build --release"#,
         "",
     );
@@ -3208,7 +3208,7 @@ fn self_outside_a_service_run_faults() {
 
 /// A claude agent and a codex one, beside `site`.
 const AGENTS: &str =
-    "\nbuilder :: claude.agent(\n  timeout=20m,\n)\n\nreviewer :: codex.agent(\n  timeout=5m,\n)\n";
+    "\nbuilder :: claude.agent(\n  ~timeout=20m,\n)\n\nreviewer :: codex.agent(\n  ~timeout=5m,\n)\n";
 
 /// A finished run reporting `turns`, `cost`, its final `text` and `session`.
 fn finished(
@@ -3253,8 +3253,8 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
 const REVIEW: &str = r#"
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: claude.agent(
-    model="opus",
-    effort=.high,
+    ~model="opus",
+    ~effort=.high,
   )
   MAX_TRIES :: 3
 
@@ -3326,7 +3326,7 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
 
 /// A typed agent (§9.3): a struct of each JSON type there is, a map keyed by wide text,
 /// an optional field, and a list of the struct as the reply.
-const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: Map[int], note: str? }\n\nfinder :: claude.agent[List[Bad_File]](\n  timeout=20m,\n)\n";
+const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: Map[int], note: str? }\n\nfinder :: claude.agent[List[Bad_File]](\n  ~timeout=20m,\n)\n";
 
 #[test]
 fn a_typed_reply_reads_as_the_agents_type() {
@@ -3361,7 +3361,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
 fn a_local_typed_agent_replies_with_its_type() {
     // A typed agent declared inside the slot is hoisted with its reply's shape.
     let h = Harness::new(
-        "counter :: codex.agent[Map[int]](\n  timeout=5m,\n)\nr := counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "counter :: codex.agent[Map[int]](\n  ~timeout=5m,\n)\nr := counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
         "",
     );
     h.worker.push(finished(
@@ -3559,7 +3559,7 @@ fn a_failed_send_reaches_err_with_its_message() {
 
 /// Typed agents (§9.3) whose replies are enums with members that carry values (§5.2): a
 /// list, a string, several values, and a struct.
-const VERDICTS: &str = "\nVerdict :: enum { approve, change(List[str]), reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { queued, running(int), failed(str, int), done(Ran) }\n\nreviewer :: claude.agent[Verdict](\n  timeout=20m,\n)\n\nbuilder :: codex.agent[Build](\n  timeout=20m,\n)\n";
+const VERDICTS: &str = "\nVerdict :: enum { approve, change(List[str]), reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { queued, running(int), failed(str, int), done(Ran) }\n\nreviewer :: claude.agent[Verdict](\n  ~timeout=20m,\n)\n\nbuilder :: codex.agent[Build](\n  ~timeout=20m,\n)\n";
 
 #[test]
 fn a_typed_reply_decodes_into_the_member_it_names() {
@@ -3654,7 +3654,7 @@ fn a_failed_send_never_fails_the_run() {
             check: |_| {},
         },
         Row {
-            body: "chat := codex.session(reviewer, key=\"review ✓\")\nmatch chat(\"assigned\") {\n  .ok(_) => $ echo worked\n  .err(e) => $ echo failed #{e.message}\n}\nchat(\"unused\")\n$ echo after",
+            body: "chat := codex.session(reviewer, ~key=\"review ✓\")\nmatch chat(\"assigned\") {\n  .ok(_) => $ echo worked\n  .err(e) => $ echo failed #{e.message}\n}\nchat(\"unused\")\n$ echo after",
             rest: CODERS,
             replies: &[|| RunOutcome::Unfinished, RunOutcome::no_reply],
             seen: &["echo failed 'stopped at its turn limit'", "echo after"],
@@ -3698,7 +3698,7 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
         "on_run proc(run: afkd.Run, card: kanban.Card)",
         1,
     )
-        + "\ncold :: claude.agent(\n  session=.fresh,\n)\n\ngroomer :: claude.agent(\n  session=.per_claim,\n)\n\nkeeper :: codex.agent(\n  session=.shared,\n)\n";
+        + "\ncold :: claude.agent(\n  ~session=.fresh,\n)\n\ngroomer :: claude.agent(\n  ~session=.per_claim,\n)\n\nkeeper :: codex.agent(\n  ~session=.shared,\n)\n";
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let session = |name: &str| {
         let agent = h.config.agents.iter().find(|a| a.name == name).unwrap();
@@ -3741,7 +3741,7 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
 
 /// The claude agent `coder` and the codex agent `reviewer`, beside `site`.
 const CODERS: &str =
-    "\ncoder :: claude.agent(timeout=20m)\n\nreviewer :: codex.agent(timeout=5m)\n";
+    "\ncoder :: claude.agent(~timeout=20m)\n\nreviewer :: codex.agent(~timeout=5m)\n";
 
 /// The session key each task the worker was handed carried, in order.
 fn session_keys(h: &Harness) -> Vec<Option<String>> {
@@ -3767,7 +3767,7 @@ import "agent:claude"
 import "@test/kanban"
 
 coder :: claude.agent(
-  model="opus",
+  ~model="opus",
 )
 
 site :: service(kanban) {
@@ -3781,7 +3781,7 @@ site :: service(kanban) {
     )
     review(chat)
 
-    memory := claude.session(coder, key=card.key)     // resume the card's conversation across runs
+    memory := claude.session(coder, ~key=card.key)     // resume the card's conversation across runs
     memory("the reviewer asked for changes, apply them")
 
     coder("summarise the repo")                      // a call to the agent is unchanged
@@ -3837,8 +3837,8 @@ review :: proc(chat: claude.Session) {
 #[test]
 fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
     let h = Harness::new(
-        "chat := claude.session(coder)\nagain := claude.session(coder)\nmemory := claude.session(coder, key=\"notes — メモ ✓\")\nnone := claude.session(coder, key=nil)\npassed := open_with()\nchat(\"one\")\nagain(\"two\")\nmemory(\"three\")\nnone(\"four\")\npassed(\"five\")",
-        &format!("{CODERS}\nopen_with :: proc(key: str? = nil) -> claude.Session {{\n  return claude.session(coder, key=key)\n}}\n"),
+        "chat := claude.session(coder)\nagain := claude.session(coder)\nmemory := claude.session(coder, ~key=\"notes — メモ ✓\")\nnone := claude.session(coder, ~key=nil)\npassed := open_with()\nchat(\"one\")\nagain(\"two\")\nmemory(\"three\")\nnone(\"four\")\npassed(\"five\")",
+        &format!("{CODERS}\nopen_with :: proc(key: str? = nil) -> claude.Session {{\n  return claude.session(coder, ~key=key)\n}}\n"),
     );
     for run in ["run1", "run2"] {
         for _ in 0..5 {
@@ -3898,13 +3898,13 @@ fn session_keys_are_unique_across_slots_procs_and_branches() {
 #[test]
 fn an_empty_session_key_fails_the_run() {
     let h = Harness::new(
-        "key := \"\"\nnotes := claude.session(coder, key=key)\nnotes(\"never sent\")",
+        "key := \"\"\nnotes := claude.session(coder, ~key=key)\nnotes(\"never sent\")",
         CODERS,
     );
     assert_eq!(
         h.run(),
         h.fault(
-            "session(coder, key=key)",
+            "session(coder, ~key=key)",
             "claude.session: the key is empty"
         )
     );
@@ -3918,8 +3918,8 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
     // two agents. Held in a map or a struct field, a session sends on the same
     // conversation.
     let h = Harness::new(
-        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\na(\"one\")\n(by_name[\"first\"] ?? a)(\"two\")\npair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
-        &format!("{CODERS}\ncritic :: claude.agent(timeout=5m)\n\nPair :: struct {{\n  chat: claude.Session,\n  label: str,\n}}\n"),
+        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, ~key=\"notes\")\nk2 := claude.session(coder, ~key=\"notes\")\nother := claude.session(critic, ~key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\na(\"one\")\n(by_name[\"first\"] ?? a)(\"two\")\npair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
+        &format!("{CODERS}\ncritic :: claude.agent(~timeout=5m)\n\nPair :: struct {{\n  chat: claude.Session,\n  label: str,\n}}\n"),
     );
     for _ in 0..3 {
         h.worker.push(RunOutcome::finished());
@@ -3938,13 +3938,13 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
 
 #[test]
 fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
-    // `writer := claude.agent(model=model, effort=effort)` in a proc: each call makes it
+    // `writer := claude.agent(~model, ~effort)` in a proc: each call makes it
     // with the values it was passed, which ride on the task under the local's identity,
     // through a parameter and a session as well. A local of values known at load is the
     // agent the load declared, as a `::` one is.
     let h = Harness::new(
-        "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(model=\"haiku\")\nplain(\"hi\")",
-        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.high\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  ask(writer)\n  chat := claude.session(writer)\n  chat(\"again\")\n  return writer(\"write one line about #{model}\") ?? fail(\"no line\")\n}\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\")\n}\n",
+        "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(~model=\"haiku\")\nplain(\"hi\")",
+        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.high\n  writer := claude.agent(~model=model, ~effort=effort, ~timeout=5m)\n  ask(writer)\n  chat := claude.session(writer)\n  chat(\"again\")\n  return writer(\"write one line about #{model}\") ?? fail(\"no line\")\n}\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\")\n}\n",
     );
     for _ in 0..7 {
         h.worker.push(RunOutcome::finished());
@@ -4007,7 +4007,7 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
 #[test]
 fn a_local_agent_whose_timeout_is_no_time_fails_the_run_when_it_is_made() {
     let h = Harness::new(
-        "t := 0s\nwriter := claude.agent(model=\"opus\", timeout=t)\nwriter(\"never sent\")",
+        "t := 0s\nwriter := claude.agent(~model=\"opus\", ~timeout=t)\nwriter(\"never sent\")",
         "",
     );
     assert_eq!(
@@ -4019,7 +4019,7 @@ fn a_local_agent_whose_timeout_is_no_time_fails_the_run_when_it_is_made() {
 
 /// The claude agent `coder` and the codex agent `reviewer` with a model and an effort each,
 /// and `ask`, which calls an agent it is passed with settings of its own, then without.
-const TUNED: &str = "\ncoder :: claude.agent(model=\"sonnet\", effort=.medium, timeout=20m)\n\nreviewer :: codex.agent(model=\"gpt-5.1-codex\", effort=.low)\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=.max)\n  a(\"again\")\n}\n";
+const TUNED: &str = "\ncoder :: claude.agent(~model=\"sonnet\", ~effort=.medium, ~timeout=20m)\n\nreviewer :: codex.agent(~model=\"gpt-5.1-codex\", ~effort=.low)\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\", ~model=\"claude-opus-5 — 日本 ✓\", ~effort=.max)\n  a(\"again\")\n}\n";
 
 #[test]
 fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
@@ -4027,7 +4027,7 @@ fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
     // next call without them runs it as declared, or as a local's call made it. On a
     // session, the conversation is the same either way.
     let h = Harness::new(
-        "coder(\"one\", model=\"opus\", effort=.high)\ncoder(\"two\")\nreviewer(\"three\", model=\"gpt-5.1-codex-mini\", effort=.xhigh)\nreviewer(\"four\")\nask(coder)\nchat := claude.session(coder, key=\"notes — メモ\")\nchat(\"five\", effort=.low)\nchat(\"six\")\ne := claude.Effort.low\nlocal := claude.agent(model=\"haiku\", effort=e)\nlocal(\"seven\", effort=.high)\nlocal(\"eight\")",
+        "coder(\"one\", ~model=\"opus\", ~effort=.high)\ncoder(\"two\")\nreviewer(\"three\", ~model=\"gpt-5.1-codex-mini\", ~effort=.xhigh)\nreviewer(\"four\")\nask(coder)\nchat := claude.session(coder, ~key=\"notes — メモ\")\nchat(\"five\", ~effort=.low)\nchat(\"six\")\ne := claude.Effort.low\nlocal := claude.agent(~model=\"haiku\", ~effort=e)\nlocal(\"seven\", ~effort=.high)\nlocal(\"eight\")",
         TUNED,
     );
     for _ in 0..10 {
@@ -4094,7 +4094,7 @@ fn a_call_with_a_timeout_times_out_at_it() {
     // `coder` is given 20m; a call that sets 50ms times out at it, and the next call has
     // the agent's own deadline again.
     let h = Harness::new(
-        "r := coder(\"slow\", timeout=50ms)\nagain := coder(\"again\")\nmatch r {\n  .ok(_) => $ echo finished\n  .err(e) => $ echo #{e.message}\n}\nmatch again {\n  .ok(_) => $ echo finished\n  .err(e) => $ echo #{e.message}\n}",
+        "r := coder(\"slow\", ~timeout=50ms)\nagain := coder(\"again\")\nmatch r {\n  .ok(_) => $ echo finished\n  .err(e) => $ echo #{e.message}\n}\nmatch again {\n  .ok(_) => $ echo finished\n  .err(e) => $ echo #{e.message}\n}",
         TUNED,
     );
     h.worker.set_dwell(Duration::from_millis(300));
@@ -4115,7 +4115,7 @@ fn a_call_with_a_timeout_times_out_at_it() {
 
 #[test]
 fn a_call_timeout_known_when_it_runs_must_be_above_0s() {
-    let h = Harness::new("t := 0s\ncoder(\"never sent\", timeout=t)", TUNED);
+    let h = Harness::new("t := 0s\ncoder(\"never sent\", ~timeout=t)", TUNED);
     assert_eq!(
         h.run(),
         h.fault("coder(\"never sent\"", "timeout must be longer than 0s")
@@ -4128,10 +4128,10 @@ fn sends_on_one_conversation_run_one_at_a_time() {
     // Two sends on one conversation take turns, even from `parallel` branches: on one session
     // value, and on two handles opened on one key. (A third handle, the same key for
     // another agent, is another conversation.)
-    let critic = format!("{CODERS}\ncritic :: claude.agent(timeout=5m)\n");
+    let critic = format!("{CODERS}\ncritic :: claude.agent(~timeout=5m)\n");
     let rows = [
         "chat := claude.session(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
-        "x := claude.session(coder, key=\"notes\")\ny := claude.session(coder, key=\"notes\")\nz := claude.session(critic, key=\"notes\")\nparallel {\n  x(\"a\")\n  y(\"b\")\n}",
+        "x := claude.session(coder, ~key=\"notes\")\ny := claude.session(coder, ~key=\"notes\")\nz := claude.session(critic, ~key=\"notes\")\nparallel {\n  x(\"a\")\n  y(\"b\")\n}",
     ];
     for body in rows {
         let h = Harness::new(body, &critic);
@@ -4286,7 +4286,7 @@ fn an_agent_and_its_session_sum_what_their_sends_spent() {
     // copy of it reads the same. Before the first send each reads zero, a duration `0s`,
     // which `#{…}` writes `0ms`.
     let mut h = Harness::new(
-        "chat := claude.session(builder, key=\"notes — メモ ✓\")\n$ echo #{builder.cost} #{builder.turns} #{builder.duration == 0s} #{chat.cost} #{chat.turns} #{chat.duration == 0s}\n_ = builder(\"one\")\n_ = chat(\"two — 二\")\ncopy := chat\n$ echo #{builder.cost} #{builder.turns} #{builder.duration} #{chat.cost} #{chat.turns} #{chat.duration} #{copy.cost} #{copy.turns}\n$ echo #{reviewer.turns} #{reviewer.duration}",
+        "chat := claude.session(builder, ~key=\"notes — メモ ✓\")\n$ echo #{builder.cost} #{builder.turns} #{builder.duration == 0s} #{chat.cost} #{chat.turns} #{chat.duration == 0s}\n_ = builder(\"one\")\n_ = chat(\"two — 二\")\ncopy := chat\n$ echo #{builder.cost} #{builder.turns} #{builder.duration} #{chat.cost} #{chat.turns} #{chat.duration} #{copy.cost} #{copy.turns}\n$ echo #{reviewer.turns} #{reviewer.duration}",
         AGENTS,
     );
     h.clock = SteppingClock::new([], Duration::from_secs(2));
@@ -4309,7 +4309,7 @@ fn a_local_agent_sums_its_own_sends() {
     // A made agent's sums are its own, apart from the declared agent's, and a failed send
     // adds no usage.
     let h = Harness::new(
-        "w := claude.agent(timeout=5m)\n_ = w(\"one\")\n_ = w(\"two\")\n_ = builder(\"three\")\n_ = w(\"four\")\n$ echo #{w.cost} #{w.turns} #{builder.cost} #{builder.turns}",
+        "w := claude.agent(~timeout=5m)\n_ = w(\"one\")\n_ = w(\"two\")\n_ = builder(\"three\")\n_ = w(\"four\")\n$ echo #{w.cost} #{w.turns} #{builder.cost} #{builder.turns}",
         AGENTS,
     );
     h.worker.push(finished(Some(2), Some(0.125), "", None));
@@ -4322,11 +4322,11 @@ fn a_local_agent_sums_its_own_sends() {
 
 /// `site` running `body` beside a `@test/kanban` scorer agent.
 fn scorer_program(body: &str) -> String {
-    service(body, "\nscorer :: kanban.scorer_agent(\n  timeout=5m,\n)\n").replacen(
-        '\n',
-        "\n\nimport \"@test/kanban\"\n",
-        1,
+    service(
+        body,
+        "\nscorer :: kanban.scorer_agent(\n  ~timeout=5m,\n)\n",
     )
+    .replacen('\n', "\n\nimport \"@test/kanban\"\n", 1)
 }
 
 /// `@test/kanban`'s scorer fields, each at its zero.
@@ -4558,13 +4558,13 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
             disk: |fs| assert_eq!(fs.deleted(), [PathBuf::from("/work/gone.txt")]),
         },
         FsWrite {
-            call: "fs.remove_file(\"gone.txt\", force=true)",
+            call: "fs.remove_file(\"gone.txt\", ~force=true)",
             error: None,
             label: "delete_file gone.txt",
             disk: |fs| assert_eq!(fs.deleted(), [PathBuf::from("/work/gone.txt")]),
         },
         FsWrite {
-            call: "fs.remove_file(\"web\", force=true)",
+            call: "fs.remove_file(\"web\", ~force=true)",
             error: Some("not a file: web"),
             label: "delete_file web",
             disk: |fs| assert!(fs.is_dir(Path::new("/work/web"))),
@@ -4588,7 +4588,7 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
             disk: |fs| assert!(fs.exists(Path::new("/work/web/index.html"))),
         },
         FsWrite {
-            call: "fs.remove_dir(\"web\", recursive=true)",
+            call: "fs.remove_dir(\"web\", ~recursive=true)",
             error: None,
             label: "delete_dir web",
             disk: |fs| {
@@ -4603,13 +4603,13 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
             disk: |_| {},
         },
         FsWrite {
-            call: "fs.remove_dir(\"gone\", force=true)",
+            call: "fs.remove_dir(\"gone\", ~force=true)",
             error: None,
             label: "delete_dir gone",
             disk: |_| {},
         },
         FsWrite {
-            call: "fs.remove_dir(\"notes ünï.txt\", force=true)",
+            call: "fs.remove_dir(\"notes ünï.txt\", ~force=true)",
             error: Some("not a directory: notes ünï.txt"),
             label: "delete_dir notes ünï.txt",
             disk: |fs| assert!(fs.is_file(Path::new("/work/notes ünï.txt"))),
@@ -4633,19 +4633,19 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
             disk: |fs| assert!(fs.exists(Path::new("/work/web/index.html"))),
         },
         FsWrite {
-            call: "fs.make_dir(\"web\", parents=true)",
+            call: "fs.make_dir(\"web\", ~parents=true)",
             error: None,
             label: "create_dir web",
             disk: |fs| assert!(fs.exists(Path::new("/work/web/index.html"))),
         },
         FsWrite {
-            call: "fs.make_dir(\"out/ünï 日本\", parents=true)",
+            call: "fs.make_dir(\"out/ünï 日本\", ~parents=true)",
             error: None,
             label: "create_dir out/ünï 日本",
             disk: |fs| assert!(fs.is_dir(Path::new("/work/out/ünï 日本"))),
         },
         FsWrite {
-            call: "fs.make_dir(\"notes ünï.txt\", parents=true)",
+            call: "fs.make_dir(\"notes ünï.txt\", ~parents=true)",
             error: Some("could not create notes ünï.txt: not a directory"),
             label: "create_dir notes ünï.txt",
             disk: |fs| assert!(fs.is_file(Path::new("/work/notes ünï.txt"))),
@@ -5141,7 +5141,7 @@ fn git_calls_run_their_command_line_and_read_its_end() {
     assert_eq!(h.opened()[0].3, line);
 
     let h = Harness::new(
-        "m1 := git.is_merged(\"feat/ünï\", into=\"master\") ?? false\nm2 := git.is_merged(\"abc123\", into=\"master\") ?? true\n$ echo #{m1} #{m2}\nmatch git.is_merged(\"nope\", into=\"master\") {\n  .ok(m3) => $ echo #{m3}\n  .err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", into=\"main\") {\n  .ok(m4) => $ echo #{m4}\n  .err(e4) => $ printf %s #{e4.message}\n}\nm5 := git.is_merged(\"main\", into=\"feat/日本 it's\") ?? false\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
+        "m1 := git.is_merged(\"feat/ünï\", ~into=\"master\") ?? false\nm2 := git.is_merged(\"abc123\", ~into=\"master\") ?? true\n$ echo #{m1} #{m2}\nmatch git.is_merged(\"nope\", ~into=\"master\") {\n  .ok(m3) => $ echo #{m3}\n  .err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", ~into=\"main\") {\n  .ok(m4) => $ echo #{m4}\n  .err(e4) => $ printf %s #{e4.message}\n}\nm5 := git.is_merged(\"main\", ~into=\"feat/日本 it's\") ?? false\n_ = git.is_merged(\"nope\", ~into=\"main\")\n$ echo #{m5} next",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());
@@ -5230,7 +5230,7 @@ f1 := git.changed_files("--hard") ?? [ ]
 for f in f1 {
   $ printf '<%s>' #{f}
 }
-match git.changed_files("main", to="feat/日本 it's") {
+match git.changed_files("main", ~to="feat/日本 it's") {
   .ok(f2) => $ printf %s #{len(f2)}
   .err(e7) => $ printf %s #{len(f1)} #{e7.message}
 }"#,
@@ -5333,14 +5333,14 @@ fn git_writes_run_their_command_lines_and_hand_back_gits_message() {
         r#"e1 := git.checkout("--hard")
 e2 := git.checkout("feat/日本 it's")
 e3 := git.reset("HEAD~1")
-e4 := git.reset("--hard", hard=true)
+e4 := git.reset("--hard", ~hard=true)
 e5 := git.rebase("origin/feat/日本 it's")
 e6 := git.add([ "notes — メモ.md", "it's.md", "-n" ])
 e7 := git.add([ ])
 e8 := git.commit("docs: 日本 ✓\n\nit's \"quoted\", $HOME and `ls`")
 e9 := git.commit("again")
 e10 := git.push("origin", "HEAD:refs/heads/main")
-e11 := git.push("--force", "feat/日本 it's", force=true)
+e11 := git.push("--force", "feat/日本 it's", ~force=true)
 e12 := git.clone("https://example.com/r.git", "work — 日本")
 e13 := git.clone("https://example.com/r.git", "work — 日本")
 $ echo #{e1 == nil} #{e3 == nil} #{e4 == nil} #{e6 == nil} #{e7 == nil} #{e8 == nil} #{e12 == nil}
@@ -5530,7 +5530,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
 #[test]
 fn daemon_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
-        "r := afkd.stop(\"web\", wait=true, timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.stop(\"web\", wait=true, timeout=30s)\n$ echo after",
+        "r := afkd.stop(\"web\", ~wait=true, ~timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.stop(\"web\", ~wait=true, ~timeout=30s)\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
@@ -5576,7 +5576,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
 
     // A written timeout replaces the default.
     let h = Harness::new(
-        "r := afkd.stop(\"web\", timeout=1h)\n$ echo #{r == nil}",
+        "r := afkd.stop(\"web\", ~timeout=1h)\n$ echo #{r == nil}",
         WEB,
     );
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
@@ -5590,7 +5590,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
 #[test]
 fn calls_that_do_not_wait_never_use_the_default() {
     let mut h = Harness::new(
-        "a := afkd.stop(self)\nb := afkd.run(self)\nc := afkd.restart(\"web\", wait=false)\nd := afkd.run(\"web\", wait=false)\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil}",
+        "a := afkd.stop(self)\nb := afkd.run(self)\nc := afkd.restart(\"web\", ~wait=false)\nd := afkd.run(\"web\", ~wait=false)\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil}",
         WEB,
     );
     // A wait would time out at once.
@@ -5622,7 +5622,10 @@ fn calls_that_do_not_wait_never_use_the_default() {
 #[test]
 fn a_nil_wait_takes_the_automatic_choice() {
     // Another service is waited on…
-    let h = Harness::new("r := afkd.stop(\"web\", wait=nil)\n$ echo #{r == nil}", WEB);
+    let h = Harness::new(
+        "r := afkd.stop(\"web\", ~wait=nil)\n$ echo #{r == nil}",
+        WEB,
+    );
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
@@ -5632,7 +5635,7 @@ fn a_nil_wait_takes_the_automatic_choice() {
     // deferred.
     let h = Harness::new(
         "halt(self)",
-        "halt :: proc(s: afkd.Service, wait: bool? = nil) {\n  afkd.stop(s.name, wait=wait)\n}\n",
+        "halt :: proc(s: afkd.Service, wait: bool? = nil) {\n  afkd.stop(s.name, ~wait=wait)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
@@ -5704,7 +5707,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
     // Waiting on it, through a parameter the checker cannot see through, fails.
     let h = Harness::new(
         "bounce(self)",
-        "bounce :: proc(s: afkd.Service) {\n  afkd.restart(s.name, wait=true)\n}\n",
+        "bounce :: proc(s: afkd.Service) {\n  afkd.restart(s.name, ~wait=true)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(
@@ -5738,7 +5741,7 @@ fn a_scripts_service_calls_go_to_its_daemon_through_the_reporter() {
     // computed copy sent without a wait, and one the daemon has no service by, whose
     // message is the call's error, `service` the name as written.
     let mut h = Harness::new(
-        "svc := \"lunchbox.develop\"\na := afkd.stop(svc, timeout=2h)\ni := 1\nb := afkd.run(\"develop.#{i}\", wait=false)\nweb := \"ウェブ\"\nc := afkd.restart(web)\nif c != nil {\n    $ echo #{a == nil} #{b == nil} [#{c.service}] #{c.message}\n}",
+        "svc := \"lunchbox.develop\"\na := afkd.stop(svc, ~timeout=2h)\ni := 1\nb := afkd.run(\"develop.#{i}\", ~wait=false)\nweb := \"ウェブ\"\nc := afkd.restart(web)\nif c != nil {\n    $ echo #{a == nil} #{b == nil} [#{c.service}] #{c.message}\n}",
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().answering([
@@ -5820,7 +5823,7 @@ fn a_call_with_a_daemon_goes_to_that_daemon_even_from_a_daemons_run() {
     // on, never deferred.
     let mut h = Harness::new(
         &format!(
-            "orion := afkd.connect(\"orion\", password=\"{SECRET}\")\na := afkd.stop(\"site\", daemon=orion, wait=true, timeout=2h)\nb := afkd.set_capacity(\"ops.重い\", 2, daemon=orion)\nn := afkd.get_capacity(\"ops.重い\", daemon=orion) ?? -1\nr := afkd.reset_capacity(\"ops.重い\", daemon=orion)\nl := afkd.reload(daemon=orion)\nq := afkd.quit(daemon=orion)\nif l != nil {{\n    $ echo #{{a == nil}} #{{b == nil}} #{{n}} #{{r == nil}} #{{q == nil}} [#{{l.service}}] #{{l.message}}\n}}"
+            "orion := afkd.connect(\"orion\", ~password=\"{SECRET}\")\na := afkd.stop(\"site\", ~daemon=orion, ~wait=true, ~timeout=2h)\nb := afkd.set_capacity(\"ops.重い\", 2, ~daemon=orion)\nn := afkd.get_capacity(\"ops.重い\", ~daemon=orion) ?? -1\nr := afkd.reset_capacity(\"ops.重い\", ~daemon=orion)\nl := afkd.reload(~daemon=orion)\nq := afkd.quit(~daemon=orion)\nif l != nil {{\n    $ echo #{{a == nil}} #{{b == nil}} #{{n}} #{{r == nil}} #{{q == nil}} [#{{l.service}}] #{{l.message}}\n}}"
         ),
         "",
     );
@@ -5877,7 +5880,7 @@ fn a_daemons_password_shows_in_no_trace_narration_or_message() {
     // message; the password, written or in a computed endpoint's daemon, is in none of them.
     let mut h = Harness::new(
         &format!(
-            "d := afkd.connect(\"build-box.lan:9000\", password=\"{SECRET}\")\nr := afkd.restart(\"ウェブ\", daemon=d)\nep := \"東京:http\"\nbad := afkd.connect(ep, password=\"{SECRET}\")\ns := afkd.stop(\"ウェブ\", daemon=bad)\nif r != nil && s != nil {{\n    $ echo #{{r.message}} / [#{{s.service}}] #{{s.message}}\n}}"
+            "d := afkd.connect(\"build-box.lan:9000\", ~password=\"{SECRET}\")\nr := afkd.restart(\"ウェブ\", ~daemon=d)\nep := \"東京:http\"\nbad := afkd.connect(ep, ~password=\"{SECRET}\")\ns := afkd.stop(\"ウェブ\", ~daemon=bad)\nif r != nil && s != nil {{\n    $ echo #{{r.message}} / [#{{s.service}}] #{{s.message}}\n}}"
         ),
         "",
     );
@@ -5923,7 +5926,7 @@ fn a_daemon_value_never_shows_its_password_and_compares_by_what_named_it() {
     // and a daemon does not interpolate.
     let h = Harness::new(
         &format!(
-            "a := afkd.connect(\"orion\", password=\"{SECRET}\")\nb := a\nc := afkd.connect(\"orion\")\nempty := \"\"\nbad := afkd.connect(empty)\n$ echo #{{a == b}} #{{a == c}} #{{bad == bad}}"
+            "a := afkd.connect(\"orion\", ~password=\"{SECRET}\")\nb := a\nc := afkd.connect(\"orion\")\nempty := \"\"\nbad := afkd.connect(empty)\n$ echo #{{a == b}} #{{a == c}} #{{bad == bad}}"
         ),
         "",
     );
@@ -6889,7 +6892,7 @@ fn math_gives_numbers_of_its_arguments_type() {
 none: List[int] = []
 nothing: List[float] = []
 $ echo #{math.sum(oere)} #{math.min(oere)} #{math.max(oere)} #{math.sum(none)} #{math.sum(nothing)}
-$ echo #{math.round(float(math.sum(oere)) / 100.0, places=1)} #{math.round(-2.5)} #{math.floor(-2.7)} #{math.ceil(-0.5)}
+$ echo #{math.round(float(math.sum(oere)) / 100.0, ~places=1)} #{math.round(-2.5)} #{math.floor(-2.7)} #{math.ceil(-0.5)}
 $ echo #{math.abs(-3)} #{math.abs(-2.5)} #{math.pow(2.0, 10.0)} #{math.sum([ 0.1, 0.2 ])} — 日本 ✓",
         "",
     );
@@ -6940,7 +6943,7 @@ fn math_faults_fail_the_run() {
             "math.pow: -8.0 to the power 0.5 is not a real number",
         ),
         (
-            "n := -1\nlow := math.round(2.5, places=n)",
+            "n := -1\nlow := math.round(2.5, ~places=n)",
             "math.round: places cannot be negative, found -1",
         ),
     ] {
@@ -6954,7 +6957,7 @@ fn math_faults_fail_the_run() {
 /// `column` as one int, and its `message`.
 const SHOW_CSV: &str = r##"
 show_maps :: proc(text: str, sep: str) -> str {
-  match csv.decode(text, sep=sep) {
+  match csv.decode(text, ~sep=sep) {
     .ok(rows) => {
       out := "#{len(rows)}:"
       for row in rows { out = out + " <" + (row["vara"] ?? "?") + "=" + (row["öre"] ?? "?") + ">" }
@@ -6965,7 +6968,7 @@ show_maps :: proc(text: str, sep: str) -> str {
 }
 
 show_rows :: proc(text: str, sep: str) -> str {
-  match csv.decode_rows(text, sep=sep) {
+  match csv.decode_rows(text, ~sep=sep) {
     .ok(rows) => {
       out := "#{len(rows)}:"
       for row in rows { out = out + " [" + row[0] + "|" + row[1] + "]" }
@@ -6987,7 +6990,7 @@ fn csv_calls_give_a_result() {
 $ echo #{show_maps(text, ";")} #{show_rows(text, ";")}
 bad := sh("cat trasig.csv").stdout
 $ echo #{show_maps(bad, ",")} #{show_rows(bad, ",")} #{show_maps("id;id\n1;2\n", ";")}
-$ echo #{csv.encode([ [ "vara", "öre" ], [ "kaffe; 日本", "say \"hej\"" ] ], sep=";")}"#,
+$ echo #{csv.encode([ [ "vara", "öre" ], [ "kaffe; 日本", "say \"hej\"" ] ], ~sep=";")}"#,
         SHOW_CSV,
     );
     h.commands.push_shell(ShellOutcome {
@@ -7028,9 +7031,12 @@ fn csv_separator_faults_fail_the_run() {
     // A separator made at run time that is not one character other than a quote or a line
     // break fails the run, named for the function, for `encode` too (§14.16).
     for (call, name) in [
-        (r#"out := csv.decode("a;b\n", sep=sep)"#, "decode"),
-        (r#"out := csv.decode_rows("a;b\n", sep=sep)"#, "decode_rows"),
-        (r#"out := csv.encode([ [ "a" ] ], sep=sep)"#, "encode"),
+        (r#"out := csv.decode("a;b\n", ~sep=sep)"#, "decode"),
+        (
+            r#"out := csv.decode_rows("a;b\n", ~sep=sep)"#,
+            "decode_rows",
+        ),
+        (r#"out := csv.encode([ [ "a" ] ], ~sep=sep)"#, "encode"),
     ] {
         for (stdout, shown) in [(";;", r#"";;""#), ("\r", r#""\r""#), ("日本", r#""日本""#)] {
             let h = Harness::new(
@@ -7067,12 +7073,12 @@ fn http_calls_send_their_request_and_give_a_result() {
     let h = Harness::new(
         r##"api := "https://api.example.com/v1"
 auth := { authorization: "Bearer s3cret", accept: "application/json" }
-resp := http.get("#{api}/rader/日本", headers=auth) ?? fail("no answer")
+resp := http.get("#{api}/rader/日本", ~headers=auth) ?? fail("no answer")
 $ echo #{resp.status} #{resp.body} #{resp.headers["content-type"] ?? "?"}
-sent := http.post(api, "{\"namn\": \"Åsa ✓\"}", timeout=5s) ?? fail("no answer")
+sent := http.post(api, "{\"namn\": \"Åsa ✓\"}", ~timeout=5s) ?? fail("no answer")
 $ echo #{sent.status} #{sent.body}
-_ = http.post(api, "hej — 日本", headers={ "Content-Type": "text/csv" })
-patched := http.request("patch", "#{api}/1", body="[1, 2]") ?? fail("no answer")
+_ = http.post(api, "hej — 日本", ~headers={ "Content-Type": "text/csv" })
+patched := http.request("patch", "#{api}/1", ~body="[1, 2]") ?? fail("no answer")
 $ echo #{patched.status}
 match http.request("DELETE", "#{api}/1") {
   .ok(gone) => $ echo #{gone.status}
@@ -7167,7 +7173,7 @@ fn an_http_call_is_a_node_labelled_with_its_method_host_and_status() {
     // with no answer closes failed under its first label.
     let h = Harness::new(
         r#"_ = http.get("http://127.0.0.1:8080/ping")
-_ = http.request("put", "https://user:tok@api.例え.jp:8443/v1?token=secret", body="✓")
+_ = http.request("put", "https://user:tok@api.例え.jp:8443/v1?token=secret", ~body="✓")
 _ = http.post("https://api.example.com/hook", "{}")"#,
         "",
     )
@@ -7273,9 +7279,9 @@ fn a_negative_http_timeout_fails_the_run() {
     // A timeout made at run time that is below zero is a fault in the program, worded as
     // `afkd.*`'s, and nothing is sent; `0s` is the client's to answer (§14.17).
     for (call, name) in [
-        (r"r := http.get(u, timeout=t)", "get"),
-        (r#"r := http.post(u, "{}", timeout=t)"#, "post"),
-        (r#"r := http.request("PUT", u, timeout=t)"#, "request"),
+        (r"r := http.get(u, ~timeout=t)", "get"),
+        (r#"r := http.post(u, "{}", ~timeout=t)"#, "post"),
+        (r#"r := http.request("PUT", u, ~timeout=t)"#, "request"),
     ] {
         let h = Harness::new(
             &format!("u := \"https://api.example.com\"\nt := 0s - 1s\n{call}\n$ echo never"),
@@ -7286,7 +7292,7 @@ fn a_negative_http_timeout_fails_the_run() {
         assert_eq!(h.http.seen().len(), 0, "{call}");
         assert_eq!(h.commands.seen(), Vec::<String>::new(), "{call}");
     }
-    let h = Harness::new("_ = http.get(\"https://api.example.com\", timeout=0s)", "");
+    let h = Harness::new("_ = http.get(\"https://api.example.com\", ~timeout=0s)", "");
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.http.seen()[0].0.timeout, Duration::ZERO);
 }
@@ -7638,7 +7644,7 @@ match json.decode(sh("cat rows.json").stdout, List[Seat_Row]) {
 }
 row := rows[0]
 $ echo #{json.encode(row)}
-$ echo #{json.encode(row, indent=true)}
+$ echo #{json.encode(row, ~indent=true)}
 back := json.decode(json.encode(rows), List[Seat_Row]) ?? [ ]
 $ echo #{back == rows} #{json.encode([1.5, 690.0])}"#,
         SHOW_ENCODED,
@@ -7848,7 +7854,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         &kanban(
             "import \"@test/kanban\"",
             r#"  on_claim proc(card: kanban.Card) {
-    kanban.move_to("In Progress — 進行中 ✓", at=.top)
+    kanban.move_to("In Progress — 進行中 ✓", ~at=.top)
     kanban.add_member("afkd-bot ✓")
     r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
     if r != nil {
@@ -7988,12 +7994,12 @@ const DIGEST: &str = r#"import "afkd"; import "service:manual"
 import "@test/kanban"
 
 ping :: proc() {
-  kanban.note("from a proc — プロック ✓\nsecond line `$(id)`", labels=["proc"])
+  kanban.note("from a proc — プロック ✓\nsecond line `$(id)`", ~labels=["proc"])
 }
 
 digest :: service(manual) {
   on_run proc(run: afkd.Run) {
-    kanban.note("from on_run — 実行 ✓", labels=["on_run"])
+    kanban.note("from on_run — 実行 ✓", ~labels=["on_run"])
     ping()
   }
 }

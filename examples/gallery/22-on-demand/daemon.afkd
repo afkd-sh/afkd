@@ -15,7 +15,7 @@ import "agent:claude"
 import "service:manual"
 
 // The agent the service below calls. Minimal, so this file validates on its own.
-maintainer :: claude.agent(model="sonnet")
+maintainer :: claude.agent(~model="sonnet")
 
 reindex_search :: service(manual) {
   work_dir "/path/to/repo"

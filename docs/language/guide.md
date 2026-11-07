@@ -499,16 +499,16 @@ Full rules: [shell lines](reference.md#410-shell-lines), [`fail`](reference.md#4
 
 <!-- validate: steps -->
 ```afkd
-tests := sh("cargo test --workspace", timeout=30m)
+tests := sh("cargo test --workspace", ~timeout=30m)
 if tests.error != nil {
   fail("cargo test: #{tests.error.message}")
 }
-site := sh("pnpm build", cwd="web", env={ NODE_ENV: "production" }, timeout=15m)
+site := sh("pnpm build", ~cwd="web", ~env={ NODE_ENV: "production" }, ~timeout=15m)
 if site.error != nil {
   fail("pnpm build: #{site.error.message}")
 }
 archive := "/home/you/builds/app #{run.id}"
-copied := sh([ "cp", "target/release/app", archive ], timeout=1m)
+copied := sh([ "cp", "target/release/app", archive ], ~timeout=1m)
 if copied.error != nil {
   fail("cp: #{copied.stderr}")
 }
@@ -526,7 +526,7 @@ An `afkd.Process_Result` has five fields: `code`, `stdout`, `stderr`, `error` an
 
 <!-- validate: steps -->
 ```afkd
-tests := sh("cargo test --workspace", timeout=30m)
+tests := sh("cargo test --workspace", ~timeout=30m)
 $ echo tests took #{tests.duration} >> #{run.scratch_dir}/timings.txt
 if tests.error != nil {
   fail("cargo test exited #{tests.code}: #{tests.error.message}\n#{tests.stderr}")
@@ -560,7 +560,7 @@ nightly :: service(daily) {
     if status.stdout != "" {
       fail("the build dirtied the tree:\n#{status.stdout}")
     }
-    tests := sh("cargo test --workspace", timeout=30m)
+    tests := sh("cargo test --workspace", ~timeout=30m)
     $ echo tests took #{tests.duration} >> #{run.scratch_dir}/timings.txt
     if tests.error != nil {
       fail("cargo test exited #{tests.code}: #{tests.error.message}\n#{tests.stderr}")
@@ -569,7 +569,7 @@ nightly :: service(daily) {
       pnpm install --frozen-lockfile && \
       pnpm build
     archive := "/home/you/builds/app #{run.id}"
-    copied := sh([ "cp", "target/release/app", archive ], timeout=1m)
+    copied := sh([ "cp", "target/release/app", archive ], ~timeout=1m)
     if copied.error != nil {
       fail("cp: #{copied.stderr}")
     }
@@ -586,10 +586,10 @@ An agent is a coding agent you call with a prompt, such as Claude Code, made onc
 <!-- validate: decl -->
 ```afkd
 fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Bash", "Edit", "Read" ],
+  ~timeout=1h,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Bash", "Edit", "Read" ],
 )
 ```
 
@@ -600,7 +600,7 @@ Made with `:=` inside code instead, an agent is a local, made each time that cod
 <!-- validate: decl -->
 ```afkd
 pick :: proc(model: str) -> str {
-  writer := claude.agent(model=model)
+  writer := claude.agent(~model)
 
   writer("write one line about #{model}") ?? fail("no line")
 }
@@ -634,13 +634,13 @@ match fixer("Make cargo test pass, then stop — テストを直して") {
 
 - **A call never fails the run by itself.** A failed or timed-out call is an `.err`: `match` it, as above, or drop it on purpose with `_ =`.
 - **The agent works where the run is.** It starts in the current directory, the service's `work_dir`, with the same environment as the run's commands.
-- **The prompt is the first argument**, a `str`. A call may pass `timeout`, `model` and `effort` for itself: `fixer(prompt, model="opus")`. The next call uses the agent's own again.
+- **The prompt is the first argument**, a `str`. A call may pass `timeout`, `model` and `effort` for itself: `fixer(prompt, ~model="opus")`. The next call uses the agent's own again.
 
 A longer prompt is a backtick string inside the parentheses. It spans lines, its indentation up to the closing backtick is stripped, and `#{…}` interpolates. The closing backtick stands alone on its line, so the `)` goes on the next:
 
 <!-- validate: steps -->
 ```afkd
-tests := sh("cargo test --workspace", timeout=30m)
+tests := sh("cargo test --workspace", ~timeout=30m)
 match fixer(`
   The workspace tests fail. Their output:
 
@@ -677,7 +677,7 @@ An agent can say what type its answer has, in brackets after the call's name, as
 ```afkd
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
 
 audit :: proc(run: afkd.Run) {
   match finder("Find every invalid file in the dir — 無効なファイル.") {
@@ -699,7 +699,7 @@ A proc that takes such an agent writes its type the way messages print it, the r
 ```afkd
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
 
 count_bad :: proc(a: claude.Agent[List[Bad_File]], dir: str) -> int {
   files := a("Find every invalid file in #{dir} — 無効なファイル.") ?? [ ]
@@ -725,10 +725,10 @@ import "service:daily"
 REPO :: "/home/you/src/app"
 
 fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Bash", "Edit", "Read" ],
+  ~timeout=1h,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Bash", "Edit", "Read" ],
 )
 
 nightly :: service(daily) {
@@ -737,7 +737,7 @@ nightly :: service(daily) {
   work_dir REPO
 
   on_run proc(run: afkd.Run) {
-    tests := sh("cargo test --workspace", timeout=30m)
+    tests := sh("cargo test --workspace", ~timeout=30m)
     if tests.error == nil {
       return
     }
@@ -753,7 +753,7 @@ nightly :: service(daily) {
       .err(e) => fail("fixer: #{e.message}")
     }
     $ echo fixer took #{fixer.turns} turns and cost #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
-    again := sh("cargo test --workspace", timeout=30m)
+    again := sh("cargo test --workspace", ~timeout=30m)
     if again.error != nil {
       fail("the tests still fail after the fixer: #{again.error.message}")
     }
@@ -770,7 +770,7 @@ Chapter 4's nightly run does one thing twice: it runs the tests, then decides wh
 <!-- validate: decl -->
 ```afkd
 run_tests :: proc(dir: str) -> bool {
-  tests := sh("cargo test --workspace", cwd=dir, timeout=30m)
+  tests := sh("cargo test --workspace", ~cwd=dir, ~timeout=30m)
   tests.error == nil
 }
 
@@ -818,7 +818,7 @@ Some tests fail now and then for reasons of their own. A proc that runs a comman
 ```afkd
 retry :: proc(cmd: str, tries := 3, ~pause := 30s) -> bool {
   for _ in 0..<tries {
-    r := sh(cmd, timeout=30m)
+    r := sh(cmd, ~timeout=30m)
     if r.error == nil {
       return true
     }
@@ -836,7 +836,7 @@ nightly :: service(daily) {
     if !retry("cargo test --workspace") {
       fail("the tests failed three times")
     }
-    if !retry("pnpm --dir web test", 5, pause=2m) {
+    if !retry("pnpm --dir web test", 5, ~pause=2m) {
       fail("the web tests failed five times")
     }
   }
@@ -845,7 +845,7 @@ nightly :: service(daily) {
 
 - A parameter is written `name: T`; `name := default`, which takes its type from the default; or `name: T = default`.
 - Arguments are passed by position. A parameter with a default may be left out, so those come after the ones without. The first call makes three tries, and the second five.
-- A `~` before the name makes a parameter named-only: a call passes it as `pause=2m`, never by position. The `~` is written in the declaration only.
+- A `~` before the name makes a parameter named-only: a call passes it with the `~` too, as `~pause=2m`, never by position. `~pause` alone passes the `pause` in scope, and `afkd fmt` writes `~pause=pause` that way.
 - A default is fixed when the config loads: a literal, a constant, `env.get(…)`, a named proc or a schema instance, never another call or a local.
 - A parameter is a local of the proc's body. The proc may assign it, and only its own copy changes.
 
@@ -889,7 +889,7 @@ count_failures :: proc(cmds: List[str]) -> (int, str) {
   failed := 0
   first := ""
   for cmd in cmds {
-    r := sh(cmd, timeout=30m)
+    r := sh(cmd, ~timeout=30m)
     if r.error != nil {
       failed += 1
       if first == "" {
@@ -959,7 +959,7 @@ Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), 
 REPO :: "/home/you/src/app"
 
 run_tests :: proc(run: afkd.Run) -> bool {
-  tests := sh("cargo test --workspace", timeout=30m)
+  tests := sh("cargo test --workspace", ~timeout=30m)
   if tests.error != nil {
     err := fs.write_file("#{run.scratch_dir}/tests.log", tests.stdout + tests.stderr)
     if err != nil {
@@ -1008,14 +1008,14 @@ import "std:fs"
 REPO :: "/home/you/src/app"
 
 fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Bash", "Edit", "Read" ],
+  ~timeout=1h,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Bash", "Edit", "Read" ],
 )
 
 run_tests :: proc(run: afkd.Run) -> bool {
-  tests := sh("cargo test --workspace", timeout=30m)
+  tests := sh("cargo test --workspace", ~timeout=30m)
   if tests.error != nil {
     err := fs.write_file("#{run.scratch_dir}/tests.log", tests.stdout + tests.stderr)
     if err != nil {
@@ -1096,7 +1096,7 @@ Check :: struct {
 TESTS :: Check{ name: "tests", cmd: "cargo test --workspace", timeout: 30m }
 
 run_check :: proc(check: Check) -> bool {
-  r := sh(check.cmd, timeout=check.timeout)
+  r := sh(check.cmd, ~timeout=check.timeout)
   r.error == nil
 }
 
@@ -1189,7 +1189,7 @@ CHECKS :: [
 count_failures :: proc() -> int {
   failed := 0
   for check in CHECKS {
-    r := sh(check.cmd, timeout=check.timeout)
+    r := sh(check.cmd, ~timeout=check.timeout)
     if r.error != nil {
       failed += 1
     }
@@ -1236,14 +1236,14 @@ CHECKS :: [
 ]
 
 fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Bash", "Edit", "Read" ],
+  ~timeout=1h,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
-  r := sh(check.cmd, timeout=check.timeout)
+  r := sh(check.cmd, ~timeout=check.timeout)
   if r.error != nil {
     err := fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr)
     if err != nil {
@@ -1398,7 +1398,7 @@ Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [service s
 ```afkd
 $ git pull --ff-only
 with sandbox(build_jail) {
-  r := sh("cargo test --workspace", timeout=30m)
+  r := sh("cargo test --workspace", ~timeout=30m)
   if r.error != nil {
     $ touch #{run.scratch_dir}/tests.failed
   }
@@ -1455,14 +1455,14 @@ build_jail :: sandbox {
 }
 
 fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Bash", "Edit", "Read" ],
+  ~timeout=1h,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
-  r := sh(check.cmd, timeout=check.timeout)
+  r := sh(check.cmd, ~timeout=check.timeout)
   if r.error != nil {
     err := fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr)
     if err != nil {
@@ -1629,14 +1629,14 @@ build_jail :: sandbox {
 }
 
 fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Bash", "Edit", "Read" ],
+  ~timeout=1h,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
-  r := sh(check.cmd, timeout=check.timeout)
+  r := sh(check.cmd, ~timeout=check.timeout)
   if r.error != nil {
     err := fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr)
     if err != nil {
@@ -1746,7 +1746,7 @@ CHECKS :: [
 
 count_failures :: proc(run: afkd.Run) -> int {
   parallel for check in CHECKS {
-    r := sh(check.cmd, timeout=check.timeout)
+    r := sh(check.cmd, ~timeout=check.timeout)
     if r.error != nil {
       $ touch #{run.scratch_dir}/#{check.name}.failed
     }
@@ -1784,7 +1784,7 @@ Full rules: [`parallel`](reference.md#411-parallel).
 parts := [ "api", "web", "docs — ドキュメント" ]
 parallel(max=2) for part in parts {
   with git.worktree("HEAD") {
-    r := sh([ "make", "-C", part, "test" ], timeout=20m)
+    r := sh([ "make", "-C", part, "test" ], ~timeout=20m)
     if r.error != nil {
       fail("#{part}: #{r.error.message}")
     }
@@ -1865,14 +1865,14 @@ build_jail :: sandbox {
 }
 
 fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Bash", "Edit", "Read" ],
+  ~timeout=1h,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
-  r := sh(check.cmd, timeout=check.timeout)
+  r := sh(check.cmd, ~timeout=check.timeout)
   if r.error != nil {
     err := fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr)
     if err != nil {
@@ -2029,7 +2029,7 @@ Some calls return an error value instead: the `fs` writes, such as `fs.make_dir`
 <!-- validate: steps -->
 ```afkd
 dir := "#{run.scratch_dir}/レポート"
-made := fs.make_dir(dir, parents=true)
+made := fs.make_dir(dir, ~parents=true)
 if made != nil {
   fail("cannot make #{made.path}: #{made.message}")
 }
@@ -2042,7 +2042,7 @@ written := fs.write_file("#{dir}/夜間.md", notes)
 if written != nil {
   fail(written.message)
 }
-match git.is_merged("HEAD", into="origin/master") {
+match git.is_merged("HEAD", ~into="origin/master") {
   .ok(merged) => {
     if !merged {
       $ echo HEAD is not on origin/master yet
@@ -2148,14 +2148,14 @@ build_jail :: sandbox {
 }
 
 fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Bash", "Edit", "Read" ],
+  ~timeout=1h,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
-  r := sh(check.cmd, timeout=check.timeout)
+  r := sh(check.cmd, ~timeout=check.timeout)
   if r.error != nil {
     err := fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr)
     if err != nil {
@@ -2395,7 +2395,7 @@ build_jail :: sandbox {
 }
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
-  r := sh(check.cmd, timeout=check.timeout)
+  r := sh(check.cmd, ~timeout=check.timeout)
   if r.error != nil {
     err := fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr)
     if err != nil {
@@ -2419,10 +2419,10 @@ import "std:git"
 import "shared"
 
 fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  tools=[ "Bash", "Edit", "Read" ],
+  ~timeout=1h,
+  ~model="sonnet",
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Bash", "Edit", "Read" ],
 )
 
 fix :: proc(check: Check, run: afkd.Run) {
@@ -2581,7 +2581,7 @@ develop :: service(trello) {
   pick_from "Up for Grabs"
 
   on_claim proc(card: trello.Card) {
-    moved := trello.move_to(card, "In Progress", at=.top)
+    moved := trello.move_to(card, "In Progress", ~at=.top)
     if moved != nil {
       fail("trello.move_to: #{moved.message}")
     }
@@ -2592,7 +2592,7 @@ develop :: service(trello) {
   }
 
   on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    _ = trello.move_to(card, "Review", at=.top)
+    _ = trello.move_to(card, "Review", ~at=.top)
   }
 
   on_fail proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
@@ -2608,7 +2608,7 @@ develop :: service(trello) {
 - `on_claim` runs once the card is claimed, before the run starts, so it is passed the card and no run. If it fails, the claim is given back and `on_run` never starts.
 - `on_done`, `on_fail` and `on_park` run after the run: when it ended well, when it failed, and when it parked, waiting for a person's reply. Each is passed the run, the card and the run's `outcome`, whose `duration` and `error` say how it went: its `error` is `nil` unless the run failed. A failing one is logged, and never changes the outcome.
 - An action, such as `trello.move_to(…)` or `trello.comment(…)`, returns a `trello.Error?`: `nil` when it worked. Check it as section 10.3 checks an `fs` call, or drop it with `_ =` when it does not matter. An action never fails the run by itself, and afkd never retries one.
-- `at=.top` is one of the action's own words, written with a leading dot.
+- `~at=.top` is one of the action's own words, written with a leading dot.
 
 Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds), [actions](reference.md#135-actions).
 
@@ -2619,17 +2619,17 @@ Each card gets a builder and a critic. The builder implements the card, the crit
 <!-- validate: decl -->
 ```afkd
 builder :: claude.agent(
-  timeout=45m,
-  model="opus",
-  permission_mode=.bypass_permissions,
-  session=.per_claim,
+  ~timeout=45m,
+  ~model="opus",
+  ~permission_mode=.bypass_permissions,
+  ~session=.per_claim,
 )
 
 critic :: claude.agent(
-  timeout=20m,
-  model="opus",
-  permission_mode=.bypass_permissions,
-  deny=[ "Edit", "Write", "Bash(git commit *)", "Bash(git push *)" ],
+  ~timeout=20m,
+  ~model="opus",
+  ~permission_mode=.bypass_permissions,
+  ~deny=[ "Edit", "Write", "Bash(git commit *)", "Bash(git push *)" ],
 )
 
 build_and_review :: proc(run: afkd.Run) {
@@ -2657,7 +2657,7 @@ build_and_review :: proc(run: afkd.Run) {
 }
 ```
 
-- `session=.per_claim` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
+- `~session=.per_claim` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
 - The critic may read and run what it likes, but `deny` takes away editing and committing, so it can only judge.
 - `break` leaves the loop as soon as the verdict file exists. The run's directory is new for each attempt, so a verdict from an earlier attempt never counts.
 - The agents run inside a sandbox, through the service's `sandbox` setting. An agent's command-line tool needs the network and its own files, so this sandbox gives it the host's network and binds its configuration, unlike chapter 7's `build_jail`. The plugin's actions run in the plugin's own process, outside it.
@@ -2704,17 +2704,17 @@ agent_jail :: sandbox {
 }
 
 builder :: claude.agent(
-  timeout=45m,
-  model="opus",
-  permission_mode=.bypass_permissions,
-  session=.per_claim,
+  ~timeout=45m,
+  ~model="opus",
+  ~permission_mode=.bypass_permissions,
+  ~session=.per_claim,
 )
 
 critic :: claude.agent(
-  timeout=20m,
-  model="opus",
-  permission_mode=.bypass_permissions,
-  deny=[ "Edit", "Write" ] + GIT_WRITES,
+  ~timeout=20m,
+  ~model="opus",
+  ~permission_mode=.bypass_permissions,
+  ~deny=[ "Edit", "Write" ] + GIT_WRITES,
 )
 ```
 
@@ -2772,7 +2772,7 @@ develop :: service(trello) {
   sandbox  agent_jail
 
   on_claim proc(card: trello.Card) {
-    moved := trello.move_to(card, "In Progress", at=.top)
+    moved := trello.move_to(card, "In Progress", ~at=.top)
     if moved != nil {
       fail("trello.move_to: #{moved.message}")
     }
@@ -2783,7 +2783,7 @@ develop :: service(trello) {
   }
 
   on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    _ = trello.move_to(card, "Review", at=.top)
+    _ = trello.move_to(card, "Review", ~at=.top)
     _ = trello.comment(card, "Built and reviewed in #{outcome.duration} — レビュー待ち")
   }
 
@@ -2792,7 +2792,7 @@ develop :: service(trello) {
   }
 
   on_fail proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    _ = trello.move_to(card, "Backlog", at=.bottom)
+    _ = trello.move_to(card, "Backlog", ~at=.bottom)
     if outcome.error == nil { return }
     err := trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}")
     if err != nil {
@@ -2885,7 +2885,7 @@ Report :: struct {
 }
 
 run_check :: proc(check: Check) -> bool {
-  sh(check.cmd, timeout=20m).error == nil
+  sh(check.cmd, ~timeout=20m).error == nil
 }
 
 report_add_line :: proc(report: Report, line: str) -> Report {
@@ -2986,7 +2986,7 @@ production :: Target {
 }
 
 deploy_target :: proc(t: Target) {
-  r := sh([ "./deploy.sh", t.host, "#{t.retries}" ], timeout=30m)
+  r := sh([ "./deploy.sh", t.host, "#{t.retries}" ], ~timeout=30m)
   if r.error != nil {
     fail("#{t.host}: #{r.error.message}")
   }
@@ -3009,9 +3009,9 @@ import "afkd"
 import "service:manual"
 import "agent:claude"
 reviewer :: claude.agent(
-  timeout=20m, model="opus",
-  allow=[ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ],
-  deny=[ "Edit", "Write" ],
+  ~timeout=20m, ~model="opus",
+  ~allow=[ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ],
+  ~deny=[ "Edit", "Write" ],
 )
 CHANNELS :: { "ops": "#ops", "web-ui": "#web — ウェブ" }
 publish :: service(manual) {
@@ -3035,10 +3035,10 @@ import "agent:claude"
 import "service:manual"
 
 reviewer :: claude.agent(
-  timeout=20m,
-  model="opus",
-  allow=[ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ],
-  deny=[ "Edit", "Write" ],
+  ~timeout=20m,
+  ~model="opus",
+  ~allow=[ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ],
+  ~deny=[ "Edit", "Write" ],
 )
 
 CHANNELS :: { ops: "#ops", "web-ui": "#web — ウェブ" }
@@ -3106,7 +3106,7 @@ TEAMS :: { api: "backend", shop: "payments — 決済" }
 MUTED :: [ "docs" ]
 
 check_site :: proc(site: Site) -> bool {
-  r := sh([ "curl", "-fsS", "--max-time", "10", "-o", "/dev/null", site.url ], timeout=30s)
+  r := sh([ "curl", "-fsS", "--max-time", "10", "-o", "/dev/null", site.url ], ~timeout=30s)
   r.error == nil
 }
 
@@ -3206,7 +3206,7 @@ import "agent:claude"
 import "std:git"
 import "@afkd/trello"
 
-reviewer :: claude.agent(model="opus")
+reviewer :: claude.agent(~model="opus")
 
 main :: proc(args: List[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
@@ -3266,7 +3266,7 @@ import "std:io"
 
 main :: proc(args: List[str]) {
   for host in args {
-    stopped := afkd.stop("lunchbox.develop", daemon=afkd.connect(host), timeout=30m)
+    stopped := afkd.stop("lunchbox.develop", ~daemon=afkd.connect(host), ~timeout=30m)
     if stopped != nil { fail("#{host}: #{stopped.message}") }
     io.println("stopped on #{host}")
   }
@@ -3313,11 +3313,11 @@ main :: proc(args: List[str]) {
 
 - It matches text without `grep` or `sed` through the `re` package, `import "std:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns a result of its answer or an `re.Error`, so `ids := re.find_all("PROJ-(\\d+)", log) ?? [ ]`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
 
-- It adds up and rounds numbers through the `math` package, `import "std:math"`: `math.sum(oere)` totals a list, `math.min` and `math.max` pick its least and greatest item, and `math.round(float(total) / 100.0, places=2)` shows öre as kronor, rounding half away from zero. Money is best kept as whole öre in an `int` and rounded only to show it, since `0.1 + 0.2` is `0.30000000000000004` in a float. `math.floor`, `math.ceil`, `math.abs` and `math.pow` are there too. None returns an error: `math.min` of an empty list, for one, fails the run.
+- It adds up and rounds numbers through the `math` package, `import "std:math"`: `math.sum(oere)` totals a list, `math.min` and `math.max` pick its least and greatest item, and `math.round(float(total) / 100.0, ~places=2)` shows öre as kronor, rounding half away from zero. Money is best kept as whole öre in an `int` and rounded only to show it, since `0.1 + 0.2` is `0.30000000000000004` in a float. `math.floor`, `math.ceil`, `math.abs` and `math.pow` are there too. None returns an error: `math.min` of an empty list, for one, fails the run.
 
-- It reads and writes comma-separated values through the `csv` package, `import "std:csv"`: `csv.decode(text, sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `.err` whose error's `line` and `column` say where, and its `message` says so too, so `.err(err) => fail(err.message)` is enough.
+- It reads and writes comma-separated values through the `csv` package, `import "std:csv"`: `csv.decode(text, ~sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `.err` whose error's `line` and `column` say where, and its `message` says so too, so `.err(err) => fail(err.message)` is enough.
 
-- It calls an API without `curl` through the `http` package, `import "std:http"`: `http.get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.string(resp.body, "name")` reads a field out of it. `http.post(url, body)` sends a body, as JSON when it is JSON, and `http.request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `.err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network is `off` or `loopback`, nothing is sent and the error says which sandbox stopped it.
+- It calls an API without `curl` through the `http` package, `import "std:http"`: `http.get(url, ~headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.string(resp.body, "name")` reads a field out of it. `http.post(url, body)` sends a body, as JSON when it is JSON, and `http.request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `.err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `~timeout=` says otherwise. Inside `with sandbox(…)` whose network is `off` or `loopback`, nothing is sent and the error says which sandbox stopped it.
 
 - It builds paths through the `path` package, `import "std:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `std:path` cannot have a local called `path`; write `import "std:path" as paths` to keep the name.
 

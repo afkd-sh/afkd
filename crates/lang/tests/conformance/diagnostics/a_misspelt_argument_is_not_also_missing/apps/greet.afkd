@@ -4,5 +4,5 @@ greet :: proc(name: str) {
 }
 
 go :: proc() {
-  greet(nme="世界") // error: greet has no parameter "nme" // hint: did you mean "name"?
+  greet(~nme="世界") // error: greet has no parameter "nme" // hint: did you mean "name"?
 }

@@ -9,7 +9,7 @@
 //   deny    blocked (deny wins over allow)
 // These are SCOPING, not confinement: the OS sandbox stays the security boundary.
 //
-// A call can set its own timeout, model and effort, as in `reviewer(prompt, timeout=10m)`,
+// A call can set its own timeout, model and effort, as in `reviewer(prompt, ~timeout=10m)`,
 // but not its permissions. A stricter set of permissions for one job is a second agent
 // with those settings, so each agent's permissions read in one place.
 
@@ -19,21 +19,21 @@ import "service:interval"
 import "std:fs"
 
 coder :: claude.agent(
-  timeout=30m,
-  model="sonnet",
-  effort=.medium,
-  permission_mode=.accept_edits,
-  tools=[ "Read", "Edit", "Bash", "Grep", "Glob" ], // the loaded universe
-  allow=[ "Bash(git *)", "Bash(cargo *)" ], // auto-approved
-  deny=[ "Bash(rm *)" ], // blocked
+  ~timeout=30m,
+  ~model="sonnet",
+  ~effort=.medium,
+  ~permission_mode=.accept_edits,
+  ~tools=[ "Read", "Edit", "Bash", "Grep", "Glob" ], // the loaded universe
+  ~allow=[ "Bash(git *)", "Bash(cargo *)" ], // auto-approved
+  ~deny=[ "Bash(rm *)" ], // blocked
 )
 
 // The same worker, pinned to a read-only review by blocking the mutating tools.
 reviewer :: claude.agent(
-  timeout=30m,
-  model="sonnet",
-  tools=[ "Read", "Bash", "Grep", "Glob" ],
-  deny=[ "Write", "Edit", "Bash(rm *)", "Bash(git commit *)" ],
+  ~timeout=30m,
+  ~model="sonnet",
+  ~tools=[ "Read", "Bash", "Grep", "Glob" ],
+  ~deny=[ "Write", "Edit", "Bash(rm *)", "Bash(git commit *)" ],
 )
 
 implement_and_review :: service(interval) {

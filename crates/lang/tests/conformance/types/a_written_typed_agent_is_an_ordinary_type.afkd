@@ -10,9 +10,9 @@ import "afkd"; import "service:manual"; import "agent:claude"; import "agent:cod
 Bad_File :: struct { path: str, reason: str, lines: Map[int] }
 Crew :: struct { finder: claude.Agent[List[Bad_File]], count: codex.Agent[int] }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
-count :: codex.agent[int](model="gpt-5.1-codex")
-plain :: claude.agent(model="sonnet")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
+count :: codex.agent[int](~model="gpt-5.1-codex")
+plain :: claude.agent(~model="sonnet")
 
 review :: proc(a: claude.Agent[List[Bad_File]]) -> int {
   match a("find the invalid files — 日本 ✓") {

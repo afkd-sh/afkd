@@ -4,7 +4,7 @@
 // an error whose hint writes the call, one error a line.
 import "afkd"; import "service:manual"; import "agent:claude"
 
-critic :: claude.agent(model="opus")
+critic :: claude.agent(~model="opus")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -1,24 +1,27 @@
 // case: fail
 // spec: 9.5
 // `session_open` is now `session`: one error at the callee, written as the file binds the
-// package, whose hint writes the call with the key named. A value over several lines is
-// `…` in the hint. The call is typed as `session`'s, so its uses report nothing more.
+// package, whose hint writes the call with the key named, `~key` alone as written. A value
+// over several lines is `…` in the hint. The call is typed as `session`'s, so its uses
+// report nothing more.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex" as cx
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
-reviewer :: cx.agent(model="gpt-5.1-codex")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
+reviewer :: cx.agent(~model="gpt-5.1-codex")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     chat := claude.session_open(finder) // error: claude.session_open is now claude.session // hint: write claude.session(finder)
-    notes := claude.session_open(finder, "#{run.id}/notes — メモ ✓") // error: claude.session_open is now claude.session // hint: write claude.session(finder, key="#{run.id}/notes — メモ ✓")
-    review := cx.session_open(reviewer, key="review") // error: cx.session_open is now cx.session // hint: write cx.session(reviewer, key="review")
-    long := claude.session_open(finder, [ // error: claude.session_open is now claude.session // hint: write claude.session(finder, key=…)
+    notes := claude.session_open(finder, "#{run.id}/notes — メモ ✓") // error: claude.session_open is now claude.session // hint: write claude.session(finder, ~key="#{run.id}/notes — メモ ✓")
+    review := cx.session_open(reviewer, ~key="review") // error: cx.session_open is now cx.session // hint: write cx.session(reviewer, ~key="review")
+    key := "#{run.id}/review — 査読"
+    again := cx.session_open(reviewer, ~key) // error: cx.session_open is now cx.session // hint: write cx.session(reviewer, ~key)
+    long := claude.session_open(finder, [ // error: claude.session_open is now claude.session // hint: write claude.session(finder, ~key=…)
       "a",
     ][0])
     found := chat("find") ?? []
-    $ echo "#{len(found)} #{len(notes("again") ?? [])} #{review("go") ?? ""} #{long == notes}"
+    $ echo "#{len(found)} #{len(notes("again") ?? [])} #{review("go") ?? ""} #{again("go") ?? ""} #{long == notes}"
   }
 }

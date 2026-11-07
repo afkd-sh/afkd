@@ -9,7 +9,7 @@ import "afkd"
 import "agent:claude"
 import "service:fswatch"
 
-summarizer :: claude.agent(timeout=10m, model="sonnet")
+summarizer :: claude.agent(~timeout=10m, ~model="sonnet")
 
 summarize_logs :: service(fswatch) {
   paths    "var/log"

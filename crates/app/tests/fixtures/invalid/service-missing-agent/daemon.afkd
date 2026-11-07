@@ -9,4 +9,4 @@
 import "agent:claude"
 import "ops"
 
-coder :: claude.agent(model="sonnet")
+coder :: claude.agent(~model="sonnet")

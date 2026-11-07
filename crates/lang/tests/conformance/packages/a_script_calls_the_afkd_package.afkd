@@ -11,7 +11,7 @@ halt :: proc(s: afkd.Service, lane: str, q: afkd.Queue, r: afkd.Run, o: afkd.Out
   _ = afkd.stop("lunchbox.develop")
   _ = afkd.restart("develop.#{r.id}")
   _ = afkd.run(s.name)
-  _ = afkd.stop(s.name, wait=true, timeout=1m)
+  _ = afkd.stop(s.name, ~wait=true, ~timeout=1m)
   _ = afkd.set_capacity(lane, 2)
   _ = afkd.reset_capacity("ops.重い")
   match afkd.get_capacity(lane) {

@@ -5524,18 +5524,26 @@ impl<'a> Checker<'a> {
             }
             Callee::Value(sig) => {
                 self.called(sc, expr.span, To::AnyProc(Arc::clone(&sig)));
-                let named: Vec<&Ident> = args.iter().filter_map(|arg| arg.name.as_ref()).collect();
+                let named: Vec<(&Ident, bool)> = args
+                    .iter()
+                    .filter_map(|arg| arg.name.as_ref().map(|name| (name, arg.short)))
+                    .collect();
                 if named.is_empty() {
                     (Rc::new(value_sig(&sig)), None, Words::Resolver)
                 } else {
-                    for name in named {
+                    for (name, short) in named {
+                        let drop = if short {
+                            "~".to_owned()
+                        } else {
+                            format!("~{}=", name.name)
+                        };
                         self.push(
                             sc.file,
                             Diagnostic::error(
                                 name.span,
                                 "a call through a proc value takes no named arguments",
                             )
-                            .hint(format!("drop \"{}=\" and pass it in its place", name.name)),
+                            .hint(format!("drop \"{drop}\" and pass it in its place")),
                         );
                     }
                     for arg in args {
@@ -5667,7 +5675,7 @@ impl<'a> Checker<'a> {
 
     /// Reports `callee`, called with `args`, when it is a compiled-in kind's retired
     /// `session_open` (§9.5), and says whether it is: its hint writes the call with
-    /// `session` and `key=`, and [`callee`](Self::callee) types it as `session`.
+    /// `session` and `~key=`, and [`callee`](Self::callee) types it as `session`.
     fn session_open(&mut self, sc: &Scope<'a>, callee: &Expr, args: &[Arg]) -> bool {
         let ExprKind::Field {
             base,
@@ -5701,9 +5709,10 @@ impl<'a> Checker<'a> {
             .iter()
             .enumerate()
             .map(|(i, arg)| match (&arg.name, i) {
-                (Some(named), _) => format!("{}={}", named.name, text(&arg.value)),
+                (Some(named), _) if arg.short => format!("~{}", named.name),
+                (Some(named), _) => format!("~{}={}", named.name, text(&arg.value)),
                 (None, 0) => text(&arg.value).to_owned(),
-                (None, _) => format!("key={}", text(&arg.value)),
+                (None, _) => format!("~key={}", text(&arg.value)),
             })
             .collect();
         let bound = self.text(sc.file, base.span);
@@ -6446,14 +6455,13 @@ impl<'a> Checker<'a> {
                         None => {
                             // Bound as the positional argument it is, so a positional
                             // one after it is not reported as well.
-                            let value = self.text(sc.file, arg.value.span);
                             self.push(
                                 sc.file,
                                 Diagnostic::error(
                                     name.span,
                                     format!("{} is positional", name.name),
                                 )
-                                .hint(format!("pass it without the name: {value}")),
+                                .hint("pass it in its place"),
                             );
                             if positional.get(next) == Some(&i) {
                                 next += 1;
@@ -6469,8 +6477,9 @@ impl<'a> Checker<'a> {
             };
             bound[i] = Some(arg);
             let param = &params[i];
+            // A `~name` alone passes a name in scope, never a bare word.
             let pos = Pos {
-                bare_word: words.note(Some(param)),
+                bare_word: words.note(Some(param)).filter(|_| !arg.short),
                 string: matches!(
                     param.ty,
                     ParamTy::Is(Type::String) | ParamTy::ServiceName | ParamTy::LaneName
@@ -6480,6 +6489,7 @@ impl<'a> Checker<'a> {
             match &param.ty {
                 ParamTy::Is(Type::Enum(e))
                     if matches!(words, Words::Action | Words::Agent)
+                        && !arg.short
                         && self.is_bare_word(sc, &arg.value) =>
                 {
                     self.bare_enum_word(sc, &arg.value, e);
@@ -6670,7 +6680,7 @@ impl<'a> Checker<'a> {
     /// Types argument `arg`, which binds no parameter, as `words` reads a bare word.
     fn unbound_arg(&mut self, sc: &mut Scope<'a>, arg: &'a Arg, words: Words) -> Type {
         let pos = Pos {
-            bare_word: words.note(None),
+            bare_word: words.note(None).filter(|_| !arg.short),
             ..VALUE
         };
         // An argument bound to no parameter has no enum to read a `.word` against,
@@ -6732,8 +6742,8 @@ impl<'a> Checker<'a> {
                     if literal_bool(&detached.value) == Some(true) {
                         self.push(
                             sc.file,
-                            Diagnostic::error(timeout.span, "detached=true cannot take a timeout")
-                                .hint("drop the timeout, or set detached=false"),
+                            Diagnostic::error(timeout.span, "~detached=true cannot take a timeout")
+                                .hint("drop the timeout, or set ~detached=false"),
                         );
                     }
                 }
@@ -6789,7 +6799,7 @@ impl<'a> Checker<'a> {
                     self.push(
                         sc.file,
                         Diagnostic::error(wait.span, "a service cannot wait on itself")
-                            .hint("drop wait=true: the call happens after this slot returns"),
+                            .hint("drop ~wait=true: the call happens after this slot returns"),
                     );
                 }
                 if let (false, Some(timeout)) = (waits, arg("timeout")) {
@@ -6802,7 +6812,7 @@ impl<'a> Checker<'a> {
                         .hint(if running {
                             "a call on the running service never waits: drop the timeout"
                         } else {
-                            "drop the timeout, or wait=true"
+                            "drop the timeout, or pass ~wait=true"
                         }),
                     );
                 }
@@ -7653,8 +7663,9 @@ fn value_sig(sig: &ProcSig) -> Signature {
 /// The error for positional argument `arg`, written `value` and of type `ty`, past the `n`
 /// positional parameters of `shown`, whose unbound named-only ones are `named_only` (§6.6):
 /// the first that takes its type, or for a `.member` the first whose enum has it, is written
-/// by name. An empty `[ ]` or `{ }` comes typed as a list or a map of unknown items, so it is
-/// the first that takes a list or a map. With none, the hint lists them and writes no fix.
+/// by name, `~p=value`, or `~p` where the value is that name. An empty `[ ]` or `{ }` comes
+/// typed as a list or a map of unknown items, so it is the first that takes a list or a map.
+/// With none, the hint lists them and writes no fix.
 fn past_positional(
     arg: &Arg,
     value: &str,
@@ -7673,8 +7684,14 @@ fn past_positional(
     };
     if let Some(p) = named_only.iter().find(|p| takes(p)) {
         let p = &p.name;
+        // A value that is the parameter's own name is written short, as fmt prints it.
+        let written = if value == p {
+            format!("~{p}")
+        } else {
+            format!("~{p}={value}")
+        };
         return Diagnostic::error(arg.span, format!("{p} is named-only"))
-            .hint(format!("pass it by name: {p}={value}"));
+            .hint(format!("pass it by name: {written}"));
     }
     let noun = if n == 1 { "argument" } else { "arguments" };
     let diag = Diagnostic::error(arg.span, format!("{shown} takes {n} positional {noun}"));

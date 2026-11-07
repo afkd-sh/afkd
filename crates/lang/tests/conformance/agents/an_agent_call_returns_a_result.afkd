@@ -7,9 +7,9 @@ import "afkd"; import "std:io"; import "service:manual"; import "agent:claude"; 
 
 Bad_File :: struct { path: str, reason: str }
 
-adder :: claude.agent[int](model="sonnet")
-finder :: claude.agent[List[Bad_File]](model="sonnet")
-rev :: codex.agent(model="gpt-5.1-codex")
+adder :: claude.agent[int](~model="sonnet")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
+rev :: codex.agent(~model="gpt-5.1-codex")
 
 add :: proc(x: int, y: int) -> int {
   match adder("add the two numbers #{x} + #{y}") {
@@ -40,7 +40,7 @@ site :: service(manual) {
       .ok(said) => $ echo "#{said}"
       .err(e) => fail("rev: #{e.message}")
     }
-    chat := claude.session(finder, key="files — ファイル")
+    chat := claude.session(finder, ~key="files — ファイル")
     again: List[Bad_File] = chat("and the ones you missed?") ?? []
     pair := codex.session(rev)
     noted: str = pair("and now?") ?? ""

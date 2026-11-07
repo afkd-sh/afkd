@@ -19,15 +19,15 @@ ship :: proc(branch: str, notes: List[str]) -> str {
   if on == nil { fail("HEAD is detached at #{sha}") }
   clean := git.is_clean() ?? false
   changed: Result[List[str], git.Error] = git.changed_files("origin/main")
-  _ = git.changed_files("v1.0", to="feat/日本 it's")
-  files := git.changed_files("HEAD~1", to="HEAD") ?? [ ]
+  _ = git.changed_files("v1.0", ~to="feat/日本 it's")
+  files := git.changed_files("HEAD~1", ~to="HEAD") ?? [ ]
   match changed {
     .ok(_) => $ echo changed since origin/main
     .err(_) => return ""
   }
   failed: git.Error? = git.checkout("feat/日本 — \"ünï\" it's")
   if failed != nil { fail(failed.message) }
-  if git.reset("origin/#{branch}", hard=true) != nil { return "" }
+  if git.reset("origin/#{branch}", ~hard=true) != nil { return "" }
   _ = git.reset("HEAD~1")
   stopped := git.rebase("origin/main")
   if stopped != nil { fail("the rebase stopped, and was aborted: #{stopped.message}") }
@@ -37,7 +37,7 @@ ship :: proc(branch: str, notes: List[str]) -> str {
     nothing := git.commit("docs: 日本 ✓\n\nit's \"quoted\"")
     if nothing != nil { fail(nothing.message) }
   }
-  pushed := git.push("origin", "HEAD:refs/heads/#{on}", force=true)
+  pushed := git.push("origin", "HEAD:refs/heads/#{on}", ~force=true)
   if pushed != nil { fail(pushed.message) }
   _ = git.push("origin", "HEAD")
   cloned := git.clone("https://example.com/afkd.git", "work — 日本")

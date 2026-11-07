@@ -7,9 +7,9 @@
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 import "@test/scribe"; import "review"
 
-coder :: claude.agent(model="opus")
-reviewer :: codex.agent[int](model="gpt-5.1-codex")
-writer :: scribe.agent(model="scribe-2")
+coder :: claude.agent(~model="opus")
+reviewer :: codex.agent[int](~model="gpt-5.1-codex")
+writer :: scribe.agent(~model="scribe-2")
 
 Crew :: struct {
   critic: claude.Agent,
@@ -31,7 +31,7 @@ site :: service(manual) {
     n: int = reviewer("count the files") ?? 0
     verdict := writer("judge it ✓") ?? fail("no verdict")
     scored: int = review.critic("score it") ?? 0
-    local :: claude.agent(model="haiku")
+    local :: claude.agent(~model="haiku")
     l := local(``
       Read the plan.
       Say what is missing.

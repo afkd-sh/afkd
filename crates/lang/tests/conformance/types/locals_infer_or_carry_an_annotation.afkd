@@ -10,7 +10,7 @@ TRIES :: 3
 Target :: enum { staging, production }
 
 coder :: claude.agent(
-  model="opus",
+  ~model="opus",
 )
 
 pick :: proc(name: str, tries := TRIES, target: Target = .staging, hint: str? = nil, ~pause: duration = 5s) -> str {

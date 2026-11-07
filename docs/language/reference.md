@@ -167,7 +167,7 @@ docs :: service(fswatch) {
   on_run proc(run: afkd.Run, changes: List[str]) {
     if len(changes) > 20 { fail("too many changes at once: #{len(changes)}") }
     for check in CHECKS {
-      r := sh(check, timeout=20m)
+      r := sh(check, ~timeout=20m)
       if r.error != nil { fail("#{check}: #{r.error.message}") }
     }
   }
@@ -578,7 +578,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
-- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.high` (§7.2). A setting in a body writes the bare word, `keep_runs on_fail`, because a setting's value is never a variable; a member of a config's own enum is a bare word in a schema instance's settings too (§5.5).
+- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `~at=.bottom`, and so does the call that makes an agent, `~effort=.high` (§7.2). A setting in a body writes the bare word, `keep_runs on_fail`, because a setting's value is never a variable; a member of a config's own enum is a bare word in a schema instance's settings too (§5.5).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
 **Members that carry values.** A member may declare the types of values it carries, in order: `failed(str, int)`.
@@ -652,7 +652,7 @@ release :: service(kanban) {
     ship(target)
     shipped := [ Target.staging, .production ]
     if contains(shipped, target) {
-      _ = kanban.move_to(card, "Shipped — 出荷済み", at=.bottom)
+      _ = kanban.move_to(card, "Shipped — 出荷済み", ~at=.bottom)
     }
     $ echo #{card.title} went to #{target}
   }
@@ -675,7 +675,7 @@ release :: service(kanban) {
 - `unknown name "<word>"`, for a bare word as a plugin action's enum argument, with the note `an enum value is written with a leading dot`. Hint: `write .top`, or `did you mean .top?`.
 - `expected enum { top, bottom }, found str`. Hint: `write .bottom`.
 - `a type is not a set of strings`. Hint: ``declare an enum and name it here: `Target :: enum { staging, production }` ``, named after the parameter, field or proc.
-- `the values a member carries have no names`, for `failed(why: str)`. Hint: `write failed(str)`, the member's types as written. A build with a named value, `.failed(why="red", code=1)`, is the same error, hint `drop the names: .failed("red", 1)`.
+- `the values a member carries have no names`, for `failed(why: str)`. Hint: `write failed(str)`, the member's types as written. A build with a named value, `.failed(~why="red", ~code=1)`, is the same error, hint `drop the names: .failed("red", 1)`.
 - `a member's ( ) hold at least one type`, for `failed()`. Hint: `write failed alone, or the types it carries: failed(str)`.
 - `` trailing `,` in a one-line value type list ``, hint `` drop it; only a value type list spanning lines ends in `,` ``, and `` missing `,` between value types ``, hint `` separate value types with `,` ``, as for lists.
 - `Build.failed takes 2 values, found 1`, for too few or too many values, the enum written in even for `.failed(…)`. Hint: `write a value for each of failed(str, int)`.
@@ -720,7 +720,7 @@ nightly :: proc(repo: Repo) {
   fetched := git.fetch("origin", repo.branch)
   if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
   for check in repo.checks {
-    r := sh(check, timeout=30m)
+    r := sh(check, ~timeout=30m)
     if r.error != nil { fail("#{check}: #{r.error.message}") }
   }
 }
@@ -831,7 +831,7 @@ lint :: proc(dir: str) -> bool {
 }
 
 run_tests :: proc(d: str) -> bool {
-  sh([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], timeout=30m).error == nil
+  sh([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], ~timeout=30m).error == nil
 }
 
 run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
@@ -887,14 +887,14 @@ A written `claude.Agent` or `claude.Session` replies with text, as `claude.Agent
 ```afkd
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
 
 review :: proc(a: claude.Agent[List[Bad_File]]) -> int {
   len(a("Find every invalid file in the dir — 無効なファイル") ?? [ ])
 }
 
 follow_up :: proc() -> claude.Session[List[Bad_File]] {
-  claude.session(finder, key="files")
+  claude.session(finder, ~key="files")
 }
 ```
 
@@ -982,7 +982,7 @@ A call that can fail returns its failure as a value. One that has nothing else t
 
 <!-- validate: steps -->
 ```afkd
-err := fs.make_dir("cache/日本", parents=true)
+err := fs.make_dir("cache/日本", ~parents=true)
 if err != nil { fail("cannot make #{err.path}: #{err.message}") }
 text := fs.read_file("notes/今日.md") ?? "0"
 match int.from_str(text) {
@@ -1009,7 +1009,7 @@ A handle is an item a plugin hands over, such as a tracker's card. Its type is d
 - A handle carries the values the plugin sent when it handed the item over, fixed for the run.
 - Handles are passed, returned, stored in locals, struct fields, lists and maps, and compared: `==` is true when two name the same item.
 - No literal builds a handle: it arrives as a slot parameter or from an action.
-- A plugin's actions take the handle they act on as an argument: `kanban.move_to(card, "Review", at=.top)`.
+- A plugin's actions take the handle they act on as an argument: `kanban.move_to(card, "Review", ~at=.top)`.
 - A handle does not interpolate; interpolate a field, `#{card.title}`.
 
 ```afkd
@@ -1150,7 +1150,7 @@ route :: proc(name: str) {
 - `<call> does not say its error type`, as in `.ok(3) does not say its error type`, and `<call> does not say its value type` for an `.err(…)`. Hint, at a `:=`: `type the local: x: Result[int, E] = .ok(3), with E its error's type`, or `type the local: x: Result[T, str] = .err("bad"), with T its value's type`; elsewhere: `write it where its result type is known: a return, an argument or a typed local`.
 - `expected <type>, found .ok(…)`, and `.err(…)`, where another type is expected. Hint: `.ok(…) and .err(…) build a result, which only a Result[T, E] place holds`.
 - `.ok takes 1 value, found 2`, and `.err takes 1 value, found 0`, for any other count. Hint: `write .ok(value)`, or `write .err(error)`.
-- `the values a member carries have no names`, for `.ok(value=3)`. Hint: `drop the names: .ok(3)`.
+- `the values a member carries have no names`, for `.ok(~value=3)`. Hint: `drop the names: .ok(3)`.
 - `Result[int, str].ok takes 1 value`, for `.ok` or `.err` alone where a result is expected. Hint: `write .ok(…) with a value for each of ok(int)`, the type the member carries.
 - `Ok is .ok now`, and `Err is .err now`, for the retired words `Ok` and `Err` before `(`, as a value or a pattern. Hint: `write .ok(3)`, what was written with `.ok` or `.err`. The file is checked on as if it said so.
 - `<type> has no field "value"`, as in `Result[int, str] has no field "value"`. Hint: `read the value with ?? or match: r ?? …, or match r { .ok(v) => …; .err(e) => … }`, with the result as written. Any other field: `read the error with match: match r { .ok(v) => …; .err(e) => … }`, but `cost`, `turns` and `duration` on an agent call's result: `read cost off the agent, which sums its sends this run: <agent>.cost` (§7.4).
@@ -1374,11 +1374,12 @@ first_check :: proc(checks: List[str]) -> str {
 ```text
 call = postfix '(' [ args ] ')'
 args = arg { ',' arg } [ ',' ]
-arg  = [ identifier '=' ] ( expr | type )
+arg  = '~' identifier [ '=' ( expr | type ) ] | expr | type
 ```
 
 - Procs, values of a proc type, agents, sessions, the prelude's functions, the std packages' functions and plugins' actions are callable. An agent or a session is called with its prompt, `critic(prompt)` (§7.3).
-- Arguments bind positionally, in order. A parameter declared with `~` is named-only, and is always passed as `name=value`: `sh("make", timeout=5m)`. A named argument follows every positional one.
+- Arguments bind positionally, in order. A parameter declared with `~` is named-only, and a call passes it with the `~` too, as `~name=value`: `sh("make", ~timeout=5m)`. A named argument follows every positional one.
+- **`~name` alone** passes the name in scope to the parameter of that name: `~timeout` is `~timeout=timeout`, the local, parameter or constant `timeout`, typed as any argument is. Only a plain name has the short form, so `~cfg.timeout` and `~pick()` are errors. `afkd fmt` writes `~timeout=timeout` as `~timeout`, and keeps every other `~name=value` as written.
 - **A type argument.** One call takes a type as an argument: `json.decode(text, T)`, whose `T` is written as §2.1 writes a type, `Row`, `List[Row]`, `Map[int]`, `List[Row?]` or `shared.Repo` (§14.10). It is positional, as every std parameter without `~` is. Tokens that read as a type to the argument's end and not as an expression, such as `List[Row?]` and `Row?`, are a type wherever they stand, and only `json.decode`'s second argument takes one. A name, a `List[…]` or `Map[…]` of one, or one in parentheses reads as both, and there it is read by what each name names: a primitive type word, a struct, enum or schema, a std or plugin type, or a name that names nothing is a type, the last an unknown one; a local, a parameter, `run`, a constant, a proc, a function, a package or a namespace is a value. So `json.decode(text, int)` decodes an int, and `json.decode(text, n)` is an error. `afkd fmt` prints a type argument as the type it is.
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
@@ -1390,7 +1391,7 @@ arg  = [ identifier '=' ] ( expr | type )
 ```afkd
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd, timeout=20m).error == nil { return true }
+    if sh(cmd, ~timeout=20m).error == nil { return true }
     time.sleep(pause)
   }
   false
@@ -1401,11 +1402,11 @@ split :: proc(line: str) -> (str, str) {
 }
 
 nightly :: proc() {
-  if !retry("cargo test --workspace", 5, pause=1m) {
+  if !retry("cargo test --workspace", 5, ~pause=1m) {
     fail("the tests never passed")
   }
   head, _ := split("release notes — リリース")
-  _ = sh([ "git", "tag", "--annotate", "nightly", "--message", head ], timeout=1m)
+  _ = sh([ "git", "tag", "--annotate", "nightly", "--message", head ], ~timeout=1m)
 }
 ```
 
@@ -1414,8 +1415,11 @@ nightly :: proc() {
 - `<callee> has no parameter "<name>"`, as in `sh has no parameter "timout"`. Hint: `did you mean "timeout"?`, or `its parameters are card, list and at`.
 - `missing argument <name> of <callee>`, or `missing arguments target and version of deploy`, with a note at the declaration.
 - `<name> is passed twice`, with a note at the first. Hint: `remove one of them`.
-- `<name> is positional`, for a positional parameter passed by name. Hint: `pass it without the name: "cargo test"`.
-- `<name> is named-only`, for a positional argument past the positional parameters, naming the first `~` parameter that takes its type, or for a `.member` the first whose enum has it. Hint: `pass it by name: timeout=5m`.
+- `named argument needs ~`, for `timeout=5m`. Hint: `write ~timeout=5m`.
+- `` `~` alone takes a plain name ``, for `~cfg.pause` or `~pick()`. Hint: `write ~pause=cfg.pause`, or `write ~name=pick()`.
+- `"<name>" is not declared`, for `~pause` with no `pause` in scope. Hint: `pass a value: ~pause=…`.
+- `<name> is positional`, for a positional parameter passed by name, `~cmd="cargo test"` or `~cmd`. Hint: `pass it in its place`.
+- `<name> is named-only`, for a positional argument past the positional parameters, naming the first `~` parameter that takes its type, or for a `.member` the first whose enum has it. Hint: `pass it by name: ~timeout=5m`.
 - `a positional argument cannot follow a named one`. Hint: `pass positional arguments first`.
 - `<callee> takes 1 positional argument`, for one past them that no `~` parameter takes, or past a callee's with none. Hint: `its named-only parameters are via and retries, and none takes a bool`, `its named-only parameter is at, which does not take a str`, or `remove the extra argument`.
 - `expected str, found int`, for an argument of the wrong type, with a note at the parameter.
@@ -1484,7 +1488,7 @@ expr_stmt = call
 cache := { stale: "v1", fresh: "v2 — 新" }
 delete_key(cache, "stale")
 _ = $ make lint
-r := sh("cargo test --workspace", timeout=30m)
+r := sh("cargo test --workspace", ~timeout=30m)
 if r.error != nil { fail("tests: #{r.error.message}") }
 _ = reviewer("Review the diff in #{run.scratch_dir}")
 ```
@@ -1515,7 +1519,7 @@ name   = identifier | '_'
 value  = expr | shell_value                                (§4.10)
 ```
 
-- `name := value` declares a local, typed by its value (§2.11). A local may hold an agent its value's call makes, `writer := claude.agent(model=model)` (§7.1). `name: T = value` declares one of type `T`, which the value must fit; `T` may be a `T?`, so `hint: str? = nil` is a local where `hint := nil` is an error. Either may take a `$` command as its value (§4.10).
+- `name := value` declares a local, typed by its value (§2.11). A local may hold an agent its value's call makes, `writer := claude.agent(~model)` (§7.1). `name: T = value` declares one of type `T`, which the value must fit; `T` may be a `T?`, so `hint: str? = nil` is a local where `hint := nil` is an error. Either may take a `$` command as its value (§4.10).
 - `name: T` with no value is an error: a local needs a value. Only a plain name takes a type, so there is no typed destructuring.
 - Inside braces, `name :` on a line that reaches an `=` outside brackets is a typed local, so the braces are a block: `if ok { said: str = critic(task) ?? "" }`.
 - A local's name is new in its proc or slot: not declared earlier in the same block or an enclosing one, not a parameter, a loop variable, a declaration in scope or a top-level name of the package, and not a name the file imports.
@@ -1574,7 +1578,7 @@ ports := { web: 8788 }
 ports["api"] = 8789
 ports["web"] += 1
 merged := false
-merged = git.is_merged("HEAD", into="origin/master") ?? false
+merged = git.is_merged("HEAD", ~into="origin/master") ?? false
 hint: str? = "retry later — 後で"
 hint = nil
 $ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
@@ -1858,7 +1862,7 @@ deploy :: service(manual) {
       pnpm build
     r := ship("web — ウェブ")
     if r.error != nil { fail("tests: #{r.error.message}") }
-    migrated := sh([ "./migrate.sh", path ], timeout=1h)
+    migrated := sh([ "./migrate.sh", path ], ~timeout=1h)
     if migrated.error != nil { fail("migrate: #{migrated.error.message}") }
   }
 }
@@ -1901,7 +1905,7 @@ parallel {
 }
 sites := [ "blog", "web-ui", "日本語サイト" ]
 parallel(max=2) for site in sites {
-  r := sh([ "./deploy.sh", site ], timeout=15m)
+  r := sh([ "./deploy.sh", site ], ~timeout=15m)
   if r.error != nil { fail("#{site}: #{r.error.message}") }
 }
 ```
@@ -1946,7 +1950,7 @@ deploy :: service(manual) {
       $ cargo build --release
       with sandbox(repo_jail) {
         with env.vars({ DEPLOY_ENV: "staging", REGION: "東京" }) {
-          r := sh("./deploy.sh", timeout=15m)
+          r := sh("./deploy.sh", ~timeout=15m)
           if r.error != nil { fail("deploy: #{r.error.message}") }
         }
       }
@@ -2007,16 +2011,16 @@ Read one with `match` (§4.14), which runs the `.ok` or the `.err` arm, or with 
 
 <!-- validate: steps -->
 ```afkd
-r := sh("make lint", timeout=20m)
+r := sh("make lint", ~timeout=20m)
 if r.error != nil { fail("lint: #{r.error.message}") }
-err := fs.make_dir("cache/日本", parents=true)
+err := fs.make_dir("cache/日本", ~parents=true)
 if err != nil { fail(err.message) }
 match builder("Implement task.md — 実装して") {
   .ok(_) => { }
   .err(e) => fail("builder: #{e.message}")
 }
-_ = afkd.stop("develop", timeout=2h)
-match git.is_merged("HEAD", into="origin/master") {
+_ = afkd.stop("develop", ~timeout=2h)
+match git.is_merged("HEAD", ~into="origin/master") {
   .ok(merged) => {
     if !merged { fail("the push did not land") }
   }
@@ -2155,7 +2159,7 @@ REPO :: "/srv/afkd"
 
 Verdict :: enum { approved, rejected }
 
-reviewer :: claude.agent(model="opus")
+reviewer :: claude.agent(~model="opus")
 
 nightly :: service(daily) {
   at       "02:30"
@@ -2505,7 +2509,7 @@ deploy :: service(manual) {
   on_run proc(run: afkd.Run) {
     for t in TARGETS {
       host := t.pick([ t.host ])
-      r := sh([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], timeout=30m)
+      r := sh([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], ~timeout=30m)
       if r.error != nil { fail("#{t.host}: #{r.error.message}") }
       t.on_done()
       $ echo #{t.notify ?? "no channel"}
@@ -2560,7 +2564,7 @@ ship :: service(manual) {
 }
 
 review :: proc(run: afkd.Run, diff: str) -> bool {
-  critic    :: claude.agent(model="opus", effort=.high)
+  critic    :: claude.agent(~model="opus", ~effort=.high)
   MAX_TRIES :: 3
   Verdict :: enum { yes, no }
 
@@ -2652,7 +2656,7 @@ log :: proc(text: str) {
 - **Three spellings.** A parameter is `name: T`, `name := default`, whose type is the default's, or `name: T = default`.
 - **Positional.** Parameters are passed by position, and a call may pass a defaulted one by position too.
 - **Defaults last.** Among the positional parameters, those with a default come after those without.
-- **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `pause=1s`, never by position. The `~` is written in the declaration only. Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
+- **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `~pause=1s`, with the `~` too, never by position, and `~pause` alone passes the `pause` in scope (§3.7). Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
 - **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), or a call of a top-level proc, `len`, `contains` or `has_key`, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body: the proc may assign it, and only its own copy changes (§2.12).
@@ -2670,25 +2674,25 @@ default_pause :: proc() -> duration {
 
 retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
   for _ in 0..<tries {
-    if sh(cmd, timeout=20m).error == nil { return true }
+    if sh(cmd, ~timeout=20m).error == nil { return true }
     time.sleep(pause)
   }
   false
 }
 
 ship :: proc(name: str, target: Target = .staging, ~into: str, ~notes: List[str] = [ ]) {
-  r := sh([ "./ship.sh", name, "#{target}", into ] + notes, timeout=30m)
+  r := sh([ "./ship.sh", name, "#{target}", into ] + notes, ~timeout=30m)
   if r.error != nil { fail("ship #{name}: #{r.error.message}") }
 }
 
 nightly :: proc() {
-  if !retry("cargo test --workspace", 5, pause=1m) { fail("the tests never passed") }
-  ship("café — カフェ", into="/srv/releases")
-  ship("web-ui", .production, into="/srv/releases", notes=[ "--tag", "nightly" ])
+  if !retry("cargo test --workspace", 5, ~pause=1m) { fail("the tests never passed") }
+  ship("café — カフェ", ~into="/srv/releases")
+  ship("web-ui", .production, ~into="/srv/releases", ~notes=[ "--tag", "nightly" ])
 }
 ```
 
-`retry("cargo test")` makes 3 tries with 5 seconds between them, 30 on `build-01`, `retry("cargo test", 5)` makes 5, and `pause` is passed by name only.
+`retry("cargo test")` makes 3 tries with 5 seconds between them, 30 on `build-01`, `retry("cargo test", 5)` makes 5, and `pause` is passed by name only: `~pause=1m`, or `~pause` for a `pause` in scope.
 
 **Errors**
 
@@ -2716,7 +2720,7 @@ nightly :: proc() {
 ROOTS :: [ "/srv/blog", "/srv/web ui", "/srv/日本語" ]
 
 build :: proc(root: str) -> afkd.Process_Result {
-  sh([ "make", "-C", root ], timeout=30m)
+  sh([ "make", "-C", root ], ~timeout=30m)
 }
 
 build_all :: proc() -> int {
@@ -2765,7 +2769,7 @@ lint :: proc(dir: str) -> bool {
 }
 
 run_tests :: proc(dir: str) -> bool {
-  sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=30m).error == nil
+  sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], ~timeout=30m).error == nil
 }
 
 retry_with :: proc(step: proc(dir: str) -> bool, dir: str, tries := 3) -> bool {
@@ -2789,7 +2793,7 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
 
 - `proc "notify" is not a value: its parameter ~via is named-only`. Hint: `a proc value takes its arguments in order: drop the ~ from via, or call it: notify(…)`.
 - `expected proc(dir: str) -> bool, found proc(dir: str, tries: int) -> bool`, for a proc whose defaulted parameters make it another type.
-- `a call through a proc value takes no named arguments`. Hint: `drop "tries=" and pass it in its place`.
+- `a call through a proc value takes no named arguments`. Hint: `drop "~tries=" and pass it in its place`.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`. Hint: `call it: sh(…)`.
 - `kanban.comment is an action of plugin kanban, not a value`. Hint: `call it: kanban.comment(…)`.
 - `expected proc(x: str) -> Result[str, claude.Error], found claude.Agent`, for an agent where a proc value goes.
@@ -2816,7 +2820,7 @@ report :: proc(s: afkd.Service, run: afkd.Run, outcome: afkd.Outcome) {
 
 publish :: proc(dir: str) {
   with sandbox(repo_jail) {
-    r := sh([ "./publish.sh", dir ], timeout=15m)
+    r := sh([ "./publish.sh", dir ], ~timeout=15m)
     if r.error != nil { fail("publish #{dir}: #{r.error.message}") }
   }
 }
@@ -2841,10 +2845,10 @@ agent_member = 'agent' | identifier '_agent'
 
 An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a prompt and reads the result: its reply, or why it failed (§7.3). A call makes it.
 
-- `name :: claude.agent(model="opus")`. The call names the worker kind, and its named arguments are the agent's settings (§7.2). A call with none makes an agent of every default: `reviewer :: claude.agent()`.
+- `name :: claude.agent(~model="opus")`. The call names the worker kind, and its named arguments are the agent's settings (§7.2). A call with none makes an agent of every default: `reviewer :: claude.agent()`.
 - `name :: claude.agent[T](…)` declares the type of the agent's reply, which a call returns in its `.ok` (§7.4). Without the brackets the agent replies with text, as `claude.agent[str](…)` does.
 - **A constant.** Declared with `::`, an agent is a constant (§5.2), at the top level or in a block (§5.6). Its arguments are known at load, and it keeps its identity, such as `review::critic`, that the run tree and its conversations are keyed by (§5.6, §7.5).
-- **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `.fresh`, and a session made on it takes no key (§7.5).
+- **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(~model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `.fresh`, and a session made on it takes no key (§7.5).
 - **Only as a value it names.** The call stands only as the whole value of a declaration or a local, since an agent is known by its name: passed, returned, assigned or listed, it is an error.
 - **Compiled-in kinds.** `claude.agent(…)` comes from `import "agent:claude"` and `codex.agent(…)` from `import "agent:codex"`. A file writes the call under the name its import binds, so one that imports `"agent:claude" as claude_agent` writes `claude_agent.agent(…)`. Neither name is reserved.
 - **Plugin kinds.** A plugin that provides worker kinds makes agents of them in the files that import it: `echoer.agent(…)` for the kind its manifest marks main, and `echoer.deep_agent(…)` for any other. How a manifest declares a kind is §13.4's.
@@ -2858,21 +2862,21 @@ import "agent:codex"
 import "@local/echoer"
 
 builder :: claude.agent(
-  timeout=4h,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  tools=[ "Bash", "Edit", "Read", "Write" ],
+  ~timeout=4h,
+  ~model="opus",
+  ~effort=.high,
+  ~permission_mode=.bypass_permissions,
+  ~tools=[ "Bash", "Edit", "Read", "Write" ],
 )
 
-reviewer :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high)
+reviewer :: codex.agent(~timeout=20m, ~model="gpt-5.1-codex", ~effort=.high)
 
-counter :: echoer.agent(model="small")
+counter :: echoer.agent(~model="small")
 
 quick :: claude.agent()
 
 pick :: proc(model: str) -> str {
-  writer := claude.agent(model=model, timeout=20m)
+  writer := claude.agent(~model, ~timeout=20m)
 
   writer("write one line about #{model}") ?? fail("no line")
 }
@@ -2884,11 +2888,11 @@ pick :: proc(model: str) -> str {
 - `unknown agent kind "<callee>"`, as in `unknown agent kind "clade.agent"`. Hint: `did you mean "claude.agent"?`. For a kind imported under another name it is `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `plugin kanban marks no main agent kind`, for `kanban.agent(…)`. Hint: `name one of its kinds: kanban.fast_agent(…)`.
 - `kanban.pr_agent is a service kind, not an agent kind`. Hint: `declare a service of it: service(kanban.pr)`.
-- `an agent is made by a call: claude.agent(…)`, for the retired form `finder :: agent(claude) -> List[Bad_File] { … }`. Hint: `write finder :: claude.agent[List[Bad_File]](model="sonnet", effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, and a value over several lines as `…`.
+- `an agent is made by a call: claude.agent(…)`, for the retired form `finder :: agent(claude) -> List[Bad_File] { … }`. Hint: `write finder :: claude.agent[List[Bad_File]](~model="sonnet", ~effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, and a value over several lines as `…`.
 - `the brackets after claude.agent hold its reply type`, for brackets that hold no type. Hint: `write a type, as in claude.agent[List[Bad_File]](…)`.
 - `a constant must be known at load: a call is not`, for an argument such as `sh("cat model.txt").stdout` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.6). A local made with `:=` takes either.
 - `claude.agent(…) makes an agent only as the value of a declaration or a local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
-- `a local agent cannot keep a conversation`, at a local's `session` other than `.fresh`. Hint, the local declared as a constant: `declare it with ::, as in writer :: claude.agent(model="opus", session=.shared)`, with `claude.agent(…)` for a call over several lines.
+- `a local agent cannot keep a conversation`, at a local's `session` other than `.fresh`. Hint, the local declared as a constant: `declare it with ::, as in writer :: claude.agent(~model="opus", ~session=.shared)`, with `claude.agent(…)` for a call over several lines.
 - Fails the run, for a local's argument known only when the call runs: `timeout must be longer than 0s`.
 - `agent "<name>" is not lower_snake` (§1.5).
 
@@ -2912,8 +2916,8 @@ The call's arguments are the agent's settings, each named-only:
 - **An argument is the kind's.** An argument the agent's kind does not take is an error. A plugin kind takes the settings its manifest declares, beside the three every kind has, and one the manifest marks `required` must be passed; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
 - **By name.** Every argument is named-only, so a positional one is §3.7's argument error.
 - **A call overrides three.** A call to the agent may pass `timeout`, on every kind, and `model` and `effort`, on `claude` and `codex`, for that one call (§7.3). The others are the agent's alone.
-- **Enums.** A setting of words takes a member, written as an expression writes one: `effort=.high`, `session=.shared`, `permission_mode=.bypass_permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `effort=THOROUGH`, with `THOROUGH :: claude.Effort.high`. `session`, `permission_mode` and a plugin's word settings take their members only.
-- **Lists** are written as lists, `tools=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
+- **Enums.** A setting of words takes a member, written as an expression writes one: `~effort=.high`, `~session=.shared`, `~permission_mode=.bypass_permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `~effort=THOROUGH`, with `THOROUGH :: claude.Effort.high`. `session`, `permission_mode` and a plugin's word settings take their members only.
+- **Lists** are written as lists, `~tools=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
 - **Skills** are relative paths, each resolved first hit wins through four tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, an installed plugin's skills under its install name (`@local/inbox/triage`), and the skills bundled into afkd. `afkd validate` warns on a name that afkd does not bundle and no installed plugin provides, and `afkd doctor` looks in the first two tiers as well.
 - **Permissions are not the boundary.** `tools`, `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a sandbox.
 
@@ -2923,26 +2927,26 @@ import "agent:claude"
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 
 critic :: claude.agent(
-  timeout=30m,
-  model="sonnet",
-  effort=.medium,
-  permission_mode=.plan,
-  skills=[ "@local/inbox/triage" ],
-  tools=[ "Bash", "Read", "Grep" ],
-  allow=[ "Bash(cargo test *)", "Bash(git diff *)" ],
-  deny=GIT_WRITES,
+  ~timeout=30m,
+  ~model="sonnet",
+  ~effort=.medium,
+  ~permission_mode=.plan,
+  ~skills=[ "@local/inbox/triage" ],
+  ~tools=[ "Bash", "Read", "Grep" ],
+  ~allow=[ "Bash(cargo test *)", "Bash(git diff *)" ],
+  ~deny=GIT_WRITES,
 )
 ```
 
 **Errors**
 
 - `claude.agent has no parameter "<name>"`. Hint: `did you mean "model"?`, or `its parameters are …` when nothing is near. A parameter of the other compiled-in kind gets the note `tools is a parameter of claude.agent`, hint `remove it, or call claude.agent(…)`. For a plugin kind the hint lists its parameters, as in `its parameters are timeout, skills, session and tier`.
-- `model is named-only`, for a positional argument a setting takes, as in `claude.agent("sonnet")`. Hint: `pass it by name: model="sonnet"`. One no setting takes, such as `claude.agent([ 1 ])`, is `claude.agent takes 0 positional arguments` (§3.7).
+- `model is named-only`, for a positional argument a setting takes, as in `claude.agent("sonnet")`. Hint: `pass it by name: ~model="sonnet"`. One no setting takes, such as `claude.agent([ 1 ])`, is `claude.agent takes 0 positional arguments` (§3.7).
 - `missing argument budget of kanban.fast_agent`, for a setting the manifest marks `required`.
 - `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh`, or `did you mean .high?`. A `session` or `permission_mode` member names its enum by its members: `enum { fresh, per_claim, shared } has no member "none"`.
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of claude.agent takes a claude.Effort`.
 - `unknown name "high"`, for a member written without its dot, with the note `an enum value is written with a leading dot`. Hint: `write .high`.
-- `expected List[str], found str`, for `skills="review"`, with the note `parameter skills of claude.agent takes a List[str]`. Hint: `write [ "review" ]`.
+- `expected List[str], found str`, for `~skills="review"`, with the note `parameter skills of claude.agent takes a List[str]`. Hint: `write [ "review" ]`.
 - `timeout must be longer than 0s`. Hint: `write a duration above 0s, such as 30m`.
 - `unknown name "opus"`, for an unquoted model, with the note `only an agent's enum setting takes a word, as .word`. Hint: `a string is quoted: "opus"`.
 - Warning: `skill "<name>" is not bundled or provided by an installed plugin`, with the note `afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/`.
@@ -2957,7 +2961,7 @@ call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 `critic(prompt)` runs the agent once on `prompt`, a `str`, and returns a `Result[T, claude.Error]`, `Result[T, codex.Error]` for codex: `.ok` of its reply, a `T` for an agent made `claude.agent[T](…)` and the final message as a `str` otherwise, or `.err` of why it failed (§7.4).
 
 - **The prompt** is the first argument, passed by position. No prompt, a named one or a prompt of another type is §3.7's argument error, naming the agent as the call writes it.
-- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model` and `effort`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, model="opus", effort=.high, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again. Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
+- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model` and `effort`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, ~model="opus", ~effort=.high, ~timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again. Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
 - **Known when it runs.** A setting's value may be any expression of its type, a parameter or a local included. One §7.2 refuses is an error where load knows it, as a `timeout` of `0s` written in, and fails the run when the call runs otherwise, as a local agent's does (§7.1).
 - The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`c.critic(prompt)`), or a session (§7.5).
 - A prompt over several lines is a backtick string inside the parentheses (§1.8). Its closing fence stands alone on its line, so the `)` follows on the next, at the statement's indent, and `afkd fmt` prints it so.
@@ -2985,7 +2989,7 @@ reply := critic(``
 if reply == "yes" {
   $ echo approved in #{critic.duration}
 }
-match critic("Review it again — 再確認", model="opus", effort=.high, timeout=2h) {
+match critic("Review it again — 再確認", ~model="opus", ~effort=.high, ~timeout=2h) {
   .ok(_) => { }
   .err(e) => fail("critic: #{e.message}")
 }
@@ -2996,10 +3000,10 @@ _ = builder("Summarise what changed for the changelog")
 
 - `` unexpected `<-` ``, for an arrow from a prompt to an agent or a session. Hint: `an agent is called with its prompt: critic("Review it")`, with the agent and the prompt as the source writes them, either one shown as `…` when it runs over several lines (§3.1).
 - `missing argument prompt of critic`, for a call with no prompt.
-- `prompt is positional`, for `critic(prompt="…")`. Hint: `pass it without the name: "…"`.
+- `prompt is positional`, for `critic(~prompt="…")`. Hint: `pass it in its place`.
 - `expected str, found int`, for a prompt of another type, with the note `parameter prompt of critic takes a str`. Hint: `write "3"`.
 - `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model and effort` when nothing is near, as for `tools` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
-- `model is named-only`, for a second positional argument of a setting's type, as in `critic("a", "b")`. Hint: `pass it by name: model="b"`, or `timeout=5m` for `critic("a", 5m)`. One no setting takes, `critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model and effort, and none takes a List[int]` (§3.7).
+- `model is named-only`, for a second positional argument of a setting's type, as in `critic("a", "b")`. Hint: `pass it by name: ~model="b"`, or `~timeout=5m` for `critic("a", 5m)`. One no setting takes, `critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model and effort, and none takes a List[int]` (§3.7).
 - `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh` (§7.2).
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of critic takes a claude.Effort`.
 - `timeout must be longer than 0s`, for a `timeout` of `0s` or below known at load. Hint: `write a duration above 0s, such as 30m`.
@@ -3066,7 +3070,7 @@ Bad_File :: struct {
   lines: Map[int],
 }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
 
 audit :: proc() -> int {
   match finder("Find every invalid file in the dir — 無効なファイル") {
@@ -3100,7 +3104,7 @@ Verdict :: enum {
   reject(str),
 }
 
-reviewer :: claude.agent[Verdict](model="sonnet")
+reviewer :: claude.agent[Verdict](~model="sonnet")
 
 review :: proc(diff: str) {
   verdict := reviewer("Review this diff — 差分:\n#{diff}") ?? fail("no verdict")
@@ -3159,9 +3163,9 @@ The `session` setting says which conversation a call to the agent continues:
 
 - `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]`, and `codex.session(agent: codex.Agent[T], ~key: str? = nil) -> codex.Session[T]`. The session replies as its agent does.
 - **No key** makes a new conversation that lasts as long as the run. Nothing else can name it.
-- **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `per_claim` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
+- **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, ~key=card.key)` is what `per_claim` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
 - **A local agent** (§7.1) keeps no conversation across runs, so a session made on one takes no key; with none it is a conversation that lasts the run, as any keyless session is.
-- **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `chat(prompt, effort=.high)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
+- **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `chat(prompt, ~effort=.high)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
 - **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). Its fields are its kind's spend, summed over the calls on its conversation this run (§7.4), and it does not interpolate. `==` is true when two name the same conversation, so two `claude.session(coder)` are never equal.
 - **Turns.** Within a run, calls on one conversation run one at a time, whichever handle each goes through, in the order they start. A `parallel` branch cancelled while it waits its turn ends without calling the agent.
 - **Plugin kinds** have no sessions: `<leaf>.session(…)` on a plugin with worker kinds is an error, and a manifest may not name an action `session` (§13.5).
@@ -3171,7 +3175,7 @@ import "afkd"
 import "agent:claude"
 import "@acme/kanban"
 
-coder :: claude.agent(model="opus", session=.per_claim)
+coder :: claude.agent(~model="opus", ~session=.per_claim)
 
 develop :: service(kanban) {
   board     "Engineering — エンジニアリング"
@@ -3189,7 +3193,7 @@ develop :: service(kanban) {
     _ = chat("Read task.md and list the risks")
     review(chat)
 
-    memory := claude.session(coder, key="#{card.key}/review")
+    memory := claude.session(coder, ~key="#{card.key}/review")
     _ = memory("The reviewer asked for changes: apply them")
   }
 }
@@ -3207,14 +3211,14 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 
 **Errors**
 
-- `session=.per_claim needs a trigger that claims work`, at the argument, with the note `agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing`. Hint: `drop session=.per_claim, or use the agent only under a claiming trigger`.
-- `session=.per_claim needs a trigger that claims work`, at the argument, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
+- `~session=.per_claim needs a trigger that claims work`, at the argument, with the note `agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing`. Hint: `drop ~session=.per_claim, or use the agent only under a claiming trigger`.
+- `~session=.per_claim needs a trigger that claims work`, at the argument, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write ~session=.shared, or make a session with claude.session(…)`, or `write ~session=.shared` for a plugin kind.
 - `enum { fresh, per_claim, shared } has no member "none"`. Hint: `its members are .fresh, .per_claim and .shared` (§7.2).
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent`.
 - `expected str?, found int`, with the note `parameter key of claude.session takes a str?`.
-- `key is named-only`, for a key passed by position. Hint: `pass it by name: key="notes"` (§3.7).
-- `a local agent cannot keep a conversation`, at the key of a session made on a local agent, as in `claude.session(writer, key="notes")`. Hint: `declare it with ::, as in writer :: claude.agent(model=model)`, the local's call as written (§7.1).
-- `claude.session_open is now claude.session`, at the callee as the file names the package. Hint, the call with its key named: `write claude.session(coder, key="notes")`, with `…` for a value over several lines.
+- `key is named-only`, for a key passed by position. Hint: `pass it by name: ~key="notes"` (§3.7).
+- `a local agent cannot keep a conversation`, at the key of a session made on a local agent, as in `claude.session(writer, ~key="notes")`. Hint: `declare it with ::, as in writer :: claude.agent(~model)`, the local's call as written (§7.1).
+- `claude.session_open is now claude.session`, at the callee as the file names the package. Hint, the call with its key named: `write claude.session(coder, ~key="notes")`, with `…` for a value over several lines.
 - `plugin echoer has no sessions`, with the note `its worker kind echoer declares no session support`. Hint: `call the agent itself: <agent>(prompt), which its session setting governs`.
 - `claude.session is a function`. Hint: `call it: claude.session(…)`.
 - `cannot interpolate a claude.Session`. Hint: `#{…} takes a str, int, float, duration, bool, time.Time or enum value`.
@@ -3513,7 +3517,7 @@ nightly :: service(daily) {
   env         { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
   on_start proc() {
-    err := fs.make_dir("cache/tmp", parents=true)
+    err := fs.make_dir("cache/tmp", ~parents=true)
     if err != nil { fail(err.message) }
   }
 
@@ -3522,7 +3526,7 @@ nightly :: service(daily) {
   }
 
   on_stop proc() {
-    _ = fs.remove_dir("cache/tmp", recursive=true, force=true)
+    _ = fs.remove_dir("cache/tmp", ~recursive=true, ~force=true)
   }
 }
 ```
@@ -3659,7 +3663,7 @@ daemon.afkd:7:39: error: parameter "changes" of on_run is List[str] under servic
 - **`on_run proc(…)`** runs once per run. Runs of one service never overlap: a trigger event that arrives during a run coalesces into one pending run.
 - **`on_stop proc()`** runs once when the service stops, whatever stops it: a stop, a restart, a quit, `stop_on_fail` after a faulted run, or a faulted `on_start`. It does not run after each run, so it is written to tolerate an `on_start` that never finished.
 - **Ending a slot.** A bare `return` ends a slot early with success, and `fail(…)` ends it with a fault (§4.9).
-- **Commands that never return.** A stop waits for the running step, so a foreground command that never returns holds the stop until its timeout ends it, 10 minutes unless its `sh(…)` sets another. A long-running process starts in `on_start proc()` with `sh(cmd, detached=true)`, which returns once the process is spawned, and is stopped in `on_stop proc()`.
+- **Commands that never return.** A stop waits for the running step, so a foreground command that never returns holds the stop until its timeout ends it, 10 minutes unless its `sh(…)` sets another. A long-running process starts in `on_start proc()` with `sh(cmd, ~detached=true)`, which returns once the process is spawned, and is stopped in `on_stop proc()`.
 - How a quit, a stop and a restart drain a run in flight is §17.6's.
 
 ```afkd
@@ -3674,20 +3678,20 @@ preview :: service(interval) {
   work_dir "/srv/app"
 
   on_start proc() {
-    server := sh("echo $$ > .preview.pid; exec ./serve --port 5173", detached=true)
+    server := sh("echo $$ > .preview.pid; exec ./serve --port 5173", ~detached=true)
     if server.error != nil { fail("the preview server did not launch: #{server.error.message}") }
     time.sleep(2s)
   }
 
   on_run proc(run: afkd.Run) {
-    if sh("curl -fsS http://localhost:5173/", timeout=10s).error != nil {
+    if sh("curl -fsS http://localhost:5173/", ~timeout=10s).error != nil {
       fail("the preview server stopped answering — 応答なし")
     }
   }
 
   on_stop proc() {
     $ kill -- -$(cat .preview.pid)
-    _ = fs.remove_file(".preview.pid", force=true)
+    _ = fs.remove_file(".preview.pid", ~force=true)
   }
 }
 ```
@@ -3769,7 +3773,7 @@ report :: proc(s: afkd.Service, card: kanban.Card, outcome: afkd.Outcome) {
 - `self is valid only in a service's own slots`. Hint: `a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self` in a proc, and `name the service instead` in a constant or a setting.
 - `afkd.Service has no field "<field>"`. Hint: `did you mean "name"?`.
 - `a service cannot start itself: it is already running`. Hint: `restart it with afkd.restart(self)`.
-- `a service cannot wait on itself`. Hint: `drop wait=true: the call happens after this slot returns`.
+- `a service cannot wait on itself`. Hint: `drop ~wait=true: the call happens after this slot returns`.
 
 ## 11. Triggers
 
@@ -3802,7 +3806,7 @@ The compiled-in kinds' slots:
 | `fswatch` | `on_run` | `run: afkd.Run, changes: List[str]` |
 | `webhook` | `on_run` | `run: afkd.Run, request: webhook.Request` |
 
-A compiled-in kind claims nothing, so none of them takes `session=.per_claim` agents (§7.5) or grows an `instances auto` pool (§10.6).
+A compiled-in kind claims nothing, so none of them takes `~session=.per_claim` agents (§7.5) or grows an `instances auto` pool (§10.6).
 
 **Errors**
 
@@ -4125,7 +4129,7 @@ develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     added := kanban.add_member(card)
     if added != nil { fail("kanban.add_member: #{added.message}") }
-    moved := kanban.move_to(card, "In Progress", at=.top)
+    moved := kanban.move_to(card, "In Progress", ~at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
   }
 
@@ -4374,7 +4378,7 @@ import "service:webhook" as hook
 import "std:fs" as std_fs
 import "std:int"
 
-reviewer :: claude_agent.agent(model="opus")
+reviewer :: claude_agent.agent(~model="opus")
 
 // `fs` is a free name here: this file binds std:fs as std_fs.
 fs :: proc(path: str) -> bool {
@@ -4502,7 +4506,7 @@ A provider's manifest declares, with types, everything a config can name of it:
 | its main kind, if it marks one | `service(<leaf>)` or `<leaf>.agent(…)` | `service(kanban)`, `echoer.agent(…)` | §11.9, §7.1 |
 | every other kind | `service(<leaf>.<kind>)` or `<leaf>.<kind>_agent(…)` | `service(kanban.pr)`, `kanban.fast_agent(…)` | §13.4 |
 | a worker kind's agent type, and its reply type when it declares reply fields | `<leaf>.Agent` and `<leaf>.Reply` for the main kind, `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for another | `echoer.Agent`, `echoer.Reply`, `kanban.Fast_Agent` | §7.4 |
-| actions | `<leaf>.<action>(args)`, returning `<leaf>.Error?` | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
+| actions | `<leaf>.<action>(args)`, returning `<leaf>.Error?` | `kanban.move_to(card, "Review", ~at=.top)` | §13.5 |
 | withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
 | its error type | `<leaf>.Error`, which its actions return and its worker kinds' calls give as their `.err` | `kanban.Error` | §2.9 |
@@ -4542,7 +4546,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 ```afkd
 import "@local/echoer"
 
-counter :: echoer.agent(timeout=5m, model="small — 小")
+counter :: echoer.agent(~timeout=5m, ~model="small — 小")
 
 count_words :: proc(text: str) -> int {
   match counter(text) {
@@ -4566,7 +4570,7 @@ count_words :: proc(text: str) -> int {
 action_call = identifier '.' identifier '(' [ args ] ')'      (§3.7)
 ```
 
-An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progress", at=.top)`.
+An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progress", ~at=.top)`.
 
 - **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes `.word` (§2.4), and an action that acts on an item takes its handle first (§13.7).
 - **It returns `<leaf>.Error?`:** `nil` when the plugin did it, and otherwise an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
@@ -4590,7 +4594,7 @@ digest :: service(interval) {
   work_dir QUEUE
 
   on_run proc(run: afkd.Run) {
-    err := inbox.note("digest ran in #{run.id} — 要約", labels=[ "digest", "日次" ])
+    err := inbox.note("digest ran in #{run.id} — 要約", ~labels=[ "digest", "日次" ])
     if err != nil { fail("inbox.note: #{err.message}") }
   }
 }
@@ -4780,9 +4784,9 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 - **A string** goes to `/bin/sh -c` as written, so pipes, `&&`, redirects, globs and `$VARS` work. `#{…}` in it is ordinary interpolation and is not quoted; quoting is what a `$` line does (§4.10).
 - **A list** is a program and its arguments: `/bin/sh -c '"$@"' /bin/sh <item> …`. The first item is looked up as the string form looks a program up, on the `PATH`, as a builtin or a function, and each item reaches the program as exactly one argument, byte for byte: a `$`, a `*`, a `;`, a space or `FOO=bar` in one is literal. Items are strings, so a number is written `"#{n}"`. The run's log and tree show a list as its items joined by spaces, each shell-quoted where it needs it.
 - **A missing program** gives `code` `127`, an `error` whose `message` is `exit status 127`, and the shell's `not found` line in `stderr`, in either form.
-- **`timeout`** bounds the call, 10 minutes unless written. When it runs out, the process group gets SIGTERM, then SIGKILL 10 seconds later, and the result has `code` `-1` and an `error` whose `message` is `timed out after 10m`, in the timeout's own spelling. There is no unbounded call: a long command writes its bound, `timeout=4h`.
-- **`detached=true`** returns as soon as the command is spawned, with `code` `0` and a `nil` `error`, and the command is never awaited, so it takes no `timeout`.
-- **`capture=false`** streams the output to the run's log only and leaves `stdout` and `stderr` empty. Otherwise all of the output is captured, with no cap, and it reaches the log too.
+- **`timeout`** bounds the call, 10 minutes unless written. When it runs out, the process group gets SIGTERM, then SIGKILL 10 seconds later, and the result has `code` `-1` and an `error` whose `message` is `timed out after 10m`, in the timeout's own spelling. There is no unbounded call: a long command writes its bound, `~timeout=4h`.
+- **`~detached=true`** returns as soon as the command is spawned, with `code` `0` and a `nil` `error`, and the command is never awaited, so it takes no `timeout`.
+- **`~capture=false`** streams the output to the run's log only and leaves `stdout` and `stderr` empty. Otherwise all of the output is captured, with no cap, and it reaches the log too.
 - **`cwd`** resolves against the current directory, and **`env`** overlays variables on those already in effect (§17.4), for this call only.
 - A literal empty list, `sh([ ])`, is a load error, and a list that is empty when the call runs fails the run.
 - A `$` line is `sh` with its defaults, as a statement or as a value (§4.10).
@@ -4791,10 +4795,10 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 <!-- validate: steps -->
 ```afkd
 name := "café menu; v2 — メニュー"
-copied := sh([ "cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}" ], timeout=2m)
+copied := sh([ "cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}" ], ~timeout=2m)
 if copied.error != nil { fail("cp: #{copied.error.message}\n#{copied.stderr}") }
-count := sh("ls drafts | wc -l", capture=true, cwd="site")
-served := sh("./serve --port 5173", detached=true, env={ PORT: "5173", LANG: "ja_JP.UTF-8" })
+count := sh("ls drafts | wc -l", ~capture=true, ~cwd="site")
+served := sh("./serve --port 5173", ~detached=true, ~env={ PORT: "5173", LANG: "ja_JP.UTF-8" })
 if served.error != nil { fail("the server did not launch: #{served.error.message}") }
 $ echo #{count.stdout} #{len(name)} #{contains([ "a", "b" ], "b")}
 ```
@@ -4808,7 +4812,7 @@ $ echo #{count.stdout} #{len(name)} #{contains([ "a", "b" ], "b")}
 - **`slice`** takes the items of a list, or the characters of a string as `len` counts them, from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `[ ]` or `""`. Nothing counts from the end. On a string it gives a `str`, and on a list a list of the same items.
 - **`unique`** drops each item that is `==` an earlier one (§3.3), so the first of each stays, in order: `unique([ 0.0, -0.0 ])` is `[ 0.0 ]`. Its items must compare, so a list of procs or agents is a load error.
 - **`keys`** lists a map's keys in byte-wise order, and **`values`** its values in that same order. A key written as an enum value is its member's name.
-- A result has the type of the argument: `sort(xs)` over a `List[int]` is a `List[int]`, `slice(s, 0, to=3)` over a `str` is a `str`, and `values(m)` over a `Map[float]` is a `List[float]`.
+- A result has the type of the argument: `sort(xs)` over a `List[int]` is a `List[int]`, `slice(s, 0, ~to=3)` over a `str` is a `str`, and `values(m)` over a `Map[float]` is a `List[float]`.
 
 <!-- validate: steps -->
 ```afkd
@@ -4818,8 +4822,8 @@ for site in keys(owners) {
   $ echo #{site}
 }
 people := unique(sort(values(owners)))
-latest := slice(reverse(sort(unique(branches))), 0, to=2)
-title := slice("naïve — 素朴", 0, to=5)
+latest := slice(reverse(sort(unique(branches))), 0, ~to=2)
+title := slice("naïve — 素朴", 0, ~to=5)
 $ echo #{len(people)} #{len(latest)} #{title}
 ```
 
@@ -4829,7 +4833,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 
 - `expected a str or a List[str], found int`, for `sh(3)`.
 - `the command list is empty`, for `sh([ ])`. Hint: `name the program as its first item, as in sh([ "make", "test" ])`.
-- `detached=true cannot take a timeout`. Hint: `drop the timeout, or set detached=false`.
+- `~detached=true cannot take a timeout`. Hint: `drop the timeout, or set ~detached=false`.
 - `timeout is named-only` (§3.7), and the other errors of binding an argument.
 - `expected a list, map or str, found int`, for `len(3)`; `expected a list, found str`, for `reverse("abc")` or `unique("abc")`, with no hint; `expected a map, found List[int]`, for `keys([ 1 ])` or `values([ 1 ])`.
 - `expected a list, found str`, for `contains("abc", "b")`. Hint: `did you mean "str.contains()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file` (§14.19). A list of the wrong item type is §3.3's `cannot compare` error, with no such hint.
@@ -4837,7 +4841,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - `expected a list or str, found int`, for `slice(3, 0)`.
 - `proc() values cannot be compared`, for `unique` over a list of procs, and the same for any item `==` cannot compare (§3.3).
 - `cannot infer the item type of an empty list`, for `sort([ ])` or `reverse([ ])`. Hint: `write it where its type is known, such as an argument or an assignment to a typed local`.
-- `missing argument from of slice`, and `to is named-only` for `slice(names, 0, 2)` with the hint `pass it by name: to=2` (§3.7).
+- `missing argument from of slice`, and `to is named-only` for `slice(names, 0, 2)` with the hint `pass it by name: ~to=2` (§3.7).
 - `unknown name "revers"`. Hint: `did you mean "reverse"?`, and the same for each prelude function.
 - `prelude function "sh" is not a value` (§3.7).
 - Warning: `this sh command duplicates fs.make_dir`, and the same for each std function. Hint: `call fs.make_dir(…), which needs no shell`.
@@ -4852,9 +4856,9 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 | `fs.is_file(path: str) -> bool` | whether a regular file is there |
 | `fs.is_dir(path: str) -> bool` | whether a directory is there |
 | `fs.exists(path: str) -> bool` | whether anything is there |
-| `fs.make_dir(path: str, ~parents := false) -> fs.Error?` | creates a directory; `parents=true` creates its missing parents and accepts one that exists |
-| `fs.remove_file(path: str, ~force := false) -> fs.Error?` | deletes a file; `force=true` accepts one that is missing |
-| `fs.remove_dir(path: str, ~recursive := false, ~force := false) -> fs.Error?` | deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one that is missing |
+| `fs.make_dir(path: str, ~parents := false) -> fs.Error?` | creates a directory; `~parents=true` creates its missing parents and accepts one that exists |
+| `fs.remove_file(path: str, ~force := false) -> fs.Error?` | deletes a file; `~force=true` accepts one that is missing |
+| `fs.remove_dir(path: str, ~recursive := false, ~force := false) -> fs.Error?` | deletes an empty directory; `~recursive=true` deletes a tree, `~force=true` accepts one that is missing |
 | `fs.list_dir(path: str) -> Result[List[str], fs.Error]` | the names in the directory, sorted; or the error of why it could not be read |
 | `fs.glob(pattern: str) -> Result[List[str], fs.Error]` | the paths `pattern`'s `*`, `?` and `**` match, sorted; or the error of why the pattern is wrong |
 | `fs.copy(from: str, to: str) -> fs.Error?` | copies a file, or a directory whole, to `to` |
@@ -4866,7 +4870,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 | `fs.lock(path: str) -> afkd.Scope` | a withable: holds an exclusive lock on the file `path` for its block |
 
 - **`fs.read_file`** returns a result: `.ok` of the text, or `.err` of the error, read with `match` or `??` (§4.13). Its error's `message` is the bare reason: `no such file`, `permission denied`, `is a directory`, `not UTF-8 text`, or the host's own text.
-- **`fs.write_file`** creates the file or replaces its whole content, as UTF-8. It writes a temporary file beside it and renames it over, so a reader never sees half a file and a failed write leaves the old content. It never creates a missing parent: call `fs.make_dir(dir, parents=true)` first. Its error's `message` is `no such directory`, `permission denied`, `is a directory`, or the host's text.
+- **`fs.write_file`** creates the file or replaces its whole content, as UTF-8. It writes a temporary file beside it and renames it over, so a reader never sees half a file and a failed write leaves the old content. It never creates a missing parent: call `fs.make_dir(dir, ~parents=true)` first. Its error's `message` is `no such directory`, `permission denied`, `is a directory`, or the host's text.
 - **The predicates** answer and cannot fail, so they return a `bool`. One alone as a statement is §4.2's warning.
 - **`fs.make_dir`, `fs.remove_file` and `fs.remove_dir`** return `nil`, or an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
 - **`fs.list_dir`** gives every name in the directory but `.` and `..`, a hidden one too, sorted byte-wise, as `sort` sorts strings. A link to a directory is listed through. Its error's `message` is `no such directory`, `not a directory`, `permission denied`, `a name in it is not UTF-8`, or the host's text.
@@ -4886,7 +4890,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 <!-- validate: steps -->
 ```afkd
 dir := "#{run.scratch_dir}/notes — メモ"
-made := fs.make_dir(dir, parents=true)
+made := fs.make_dir(dir, ~parents=true)
 if made != nil { fail("cannot make #{made.path}: #{made.message}") }
 plan := ""
 match fs.read_file("plans/今週の計画.md") {
@@ -4896,9 +4900,9 @@ match fs.read_file("plans/今週の計画.md") {
 written := fs.write_file("#{dir}/plan.md", plan)
 if written != nil { fail(written.message) }
 if fs.exists("cache") && !fs.is_file("cache") {
-  _ = fs.remove_dir("cache", recursive=true, force=true)
+  _ = fs.remove_dir("cache", ~recursive=true, ~force=true)
 }
-_ = fs.remove_file("#{dir}/stale.lock", force=true)
+_ = fs.remove_file("#{dir}/stale.lock", ~force=true)
 ```
 
 A deploy script that packs its pages in a scratch directory and keeps the build under a lock, so two runs never write it at once:
@@ -4922,7 +4926,7 @@ main :: proc(args: List[str]) {
         if copied != nil { fail("cannot copy #{copied.path}: #{copied.message}") }
       }
       $ tar -czf pages.tgz *.md
-      _ = fs.make_dir("#{site}/releases", parents=true)
+      _ = fs.make_dir("#{site}/releases", ~parents=true)
       moved := fs.move("pages.tgz", "#{site}/releases/pages.tgz")
       if moved != nil { fail("cannot keep the build: #{moved.message}") }
     }
@@ -4949,7 +4953,7 @@ main :: proc(args: List[str]) {
 - `an afkd.Scope is valid only directly after with`, for `fs.temp_dir()` or `fs.lock(…)` outside a `with`. Hint: `enter it: with fs.temp_dir() { … }`.
 - `fs.read_file is a function`. Hint: `call it: fs.read_file(…)`.
 - `std namespace fs is not a value`. Hint: `name one of its members, as in fs.<name>`.
-- `unknown name "yes"`, for `parents=yes`, with the note `std functions take no bare enum words`. Hint: `did you mean "true"?`.
+- `unknown name "yes"`, for `~parents=yes`, with the note `std functions take no bare enum words`. Hint: `did you mean "true"?`.
 - Warning: `the fs.Error? that fs.make_dir returns is never used` (§4.2).
 - Fails the run: `fs.temp_dir: could not create <dir>: <reason>`, `fs.lock: could not open <path>: <reason>`, and `stopped while waiting on lock <path>`, for a stop that comes while the block waits.
 - Reported, the block's outcome standing: `[ERR] fs.temp_dir: could not remove <dir>: <reason>`, for a temp dir that cannot be removed after its block.
@@ -4966,14 +4970,14 @@ main :: proc(args: List[str]) {
 | `git.is_clean() -> Result[bool, git.Error]` | whether nothing is staged, unstaged or untracked; or the error of why git cannot tell |
 | `git.changed_files(from: str, ~to := "HEAD") -> Result[List[str], git.Error]` | the paths that differ between `from` and `to`; or the error of why git cannot compare them |
 | `git.checkout(rev: str) -> git.Error?` | checks out `rev`: its branch, or a detached head at it |
-| `git.reset(rev: str, ~hard := false) -> git.Error?` | moves the current branch and the index to `rev`; `hard=true` the working tree too |
+| `git.reset(rev: str, ~hard := false) -> git.Error?` | moves the current branch and the index to `rev`; `~hard=true` the working tree too |
 | `git.rebase(onto: str) -> git.Error?` | replays the current branch's commits onto `onto`; a rebase that stops is aborted |
 | `git.add(paths: List[str]) -> git.Error?` | stages `paths`, their removals included |
 | `git.commit(message: str) -> git.Error?` | commits what is staged with `message` |
-| `git.push(remote: str, ref: str, ~force := false) -> git.Error?` | pushes `ref` to `remote`; `force=true` overwrites what is there |
+| `git.push(remote: str, ref: str, ~force := false) -> git.Error?` | pushes `ref` to `remote`; `~force=true` overwrites what is there |
 | `git.clone(url: str, dir: str) -> git.Error?` | clones `url` into the new directory `dir` |
 
-- **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is `sh("git clone …", timeout=1h)`.
+- **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is `sh("git clone …", ~timeout=1h)`.
 - **`git.fetch`** gives the `afkd.Process_Result` of `git fetch <remote> <ref>`.
 - **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `.ok(true)` when `commit` is reachable from `into` and `.ok(false)` when it is not. `into` is named-only and required.
 - **`git.rev_parse`** runs `git rev-parse --verify`, and gives the full hash of the object `rev` names: the commit of a branch or of `HEAD~1`, and the tag object of an annotated tag. `v1.0^{commit}` names that tag's commit.
@@ -4984,11 +4988,11 @@ main :: proc(args: List[str]) {
 - **The writes**, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, give `nil` when git exits 0, and a `git.Error` when it does not.
 - **A `git.Error`'s `message`** is how git ended, and what git wrote to stderr, or to stdout when stderr is empty: `exit status 128: fatal: Not a valid object name nope`, and for a commit with nothing staged `exit status 1: On branch main` and the rest of git's status, which ends `nothing to commit, working tree clean`. A command that wrote nothing gives the bare `exit status 128`, a killed one `killed by SIGTERM`, a timed-out one `timed out after 10m`.
 - **`git.checkout(rev)`** checks out a branch, or detaches `HEAD` at any other revision. A branch only a remote has, such as `feat/日本` beside `origin/feat/日本`, is created to track it.
-- **`git.reset(rev)`** is git's mixed reset: it moves the current branch and the index to `rev`, and leaves the working tree. `hard=true` resets the working tree too.
+- **`git.reset(rev)`** is git's mixed reset: it moves the current branch and the index to `rev`, and leaves the working tree. `~hard=true` resets the working tree too.
 - **`git.rebase(onto)`** replays the current branch's commits onto `onto`. A rebase that stops, as on a conflict, is aborted before the call returns, so the branch and the working tree are as the call found them, and its `git.Error` carries git's own message. A rebase already in progress, from a `$ git rebase` that stopped or a run killed mid-rebase, is left as it is, with whatever was resolved in it: git refuses to start another, and that refusal is the call's `git.Error`. A job that resolves conflicts runs `$ git rebase` itself.
 - **`git.add(paths)`** stages each path, a removed file's removal included: `git.add([ "." ])` stages everything under the current directory. An empty list stages nothing and gives `nil`.
 - **`git.commit(message)`** commits what is staged. Nothing staged is an error.
-- **`git.push(remote, ref)`** pushes `ref`, one word that may be a refspec: `"HEAD:refs/heads/main"`. `force=true` pushes with `--force`.
+- **`git.push(remote, ref)`** pushes `ref`, one word that may be a refspec: `"HEAD:refs/heads/main"`. `~force=true` pushes with `--force`.
 - **`git.clone(url, dir)`** clones into `dir`, relative to the current directory, which must be missing or empty.
 - **Anything else git does** is `sh("git …")`.
 - **`with git.worktree(rev)`** checks `rev` out into a throwaway worktree of the current directory's repository, under its `.afkd/worktrees/`, on the branch `afkd/run/<identity>/<token>` (§12.7), and moves the current directory into it for the block. A branch of that name left over from a crashed run is reset rather than refused. At teardown the worktree is force-removed and its branch deleted, however the block ended (§4.12).
@@ -5006,7 +5010,7 @@ release_notes :: service(manual) {
   on_run proc(run: afkd.Run) {
     fetched := git.fetch("origin", "release/2.0")
     if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
-    merged := git.is_merged("feat/日本語", into="origin/release/2.0") ?? fail("cannot tell")
+    merged := git.is_merged("feat/日本語", ~into="origin/release/2.0") ?? fail("cannot tell")
     if !merged { return }
     with git.worktree("origin/release/2.0") {
       match fs.read_file("CHANGELOG.md") {
@@ -5073,7 +5077,7 @@ changelog :: service(manual) {
 - `a condition is a bool, found Result[bool, git.Error]`, for `if git.is_merged(…) { … }`, and `expected str, found Result[str, git.Error]` for another read where its value is expected (§2.13). Hint: `read it with match, or give a fallback: git.is_merged(…) ?? …`.
 - `Result[bool, git.Error] values cannot be compared`, for `git.is_merged(…) == nil` (§4.13).
 - `missing argument into of git.is_merged`, and `into is named-only` (§3.7).
-- `missing argument rev of git.checkout`, and `hard is named-only`. Hint: `pass it by name: hard=true` (§3.7).
+- `missing argument rev of git.checkout`, and `hard is named-only`. Hint: `pass it by name: ~hard=true` (§3.7).
 - `std namespace git has no member "checkuot"`. Hint: `did you mean "checkout"?`, or `its members are fetch, is_merged, worktree, rev_parse, current_branch, is_clean, changed_files, checkout, reset, rebase, add, commit, push and clone`.
 - `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }` (§4.12).
 - Warning: `the afkd.Process_Result that git.fetch returns is never used` (§4.2).
@@ -5136,8 +5140,8 @@ sync :: service(interval) {
 - **`s`** is the service's name as a string, or `self` (§10.7). The name is the service's identity, the one the CLI and `afkd top` print: `develop` in package main and `lunchbox.develop` in package `lunchbox`, whatever package the call is written in. The plain name reaches the service and every live copy of it, `"develop.1"` one copy, and `"develop.#{i}"` a computed one (§10.6).
 - **A name written as a literal** in a daemon config's code, with no `daemon`, is checked at load against the config's own services, so a misspelt one is an error with the did-you-mean an unknown name gets (§1.4). A copy's literal names a declared service, whatever its index. A computed name is judged when the call runs: one the daemon has no service by is a no-op that returns `nil`, as an index past the last copy is. A script's call, and any call with a `daemon`, is the daemon's it reaches to judge, which returns `no service named … at <endpoint>` for a name it has no service by (§18.4).
 - **`daemon`** is the daemon the call reaches, from `afkd.connect` (§14.7). `nil`, written or left out, is the daemon the code runs on, or a script's local daemon. With a daemon the call sends what `afkd @host stop` sends, over TCP with the same waits, `timeout` and results, and a name there is never the running service: `self` names this daemon's, so `self` with a `daemon` is an error.
-- **`wait`** is the automatic choice when it is `nil`, written or left out: wait on another service, and never on the running service, named as `self`, by its identity or by its family's base name. `wait=true` and `wait=false` say so outright, and `wait=true` on the running service is an error.
-- **`timeout`** bounds a wait and nothing else, 10 minutes unless written. The action is sent first, and only the waiting is bounded: when the bound runs out, the call returns an `afkd.Daemon_Error` whose `message` is `timed out after 10m`, in the timeout's own spelling, and the action still goes ahead. A call that does not wait takes no `timeout`. There is no unbounded wait: a long drain writes its bound, `afkd.stop("develop", timeout=2h)`.
+- **`wait`** is the automatic choice when it is `nil`, written or left out: wait on another service, and never on the running service, named as `self`, by its identity or by its family's base name. `~wait=true` and `~wait=false` say so outright, and `~wait=true` on the running service is an error.
+- **`timeout`** bounds a wait and nothing else, 10 minutes unless written. The action is sent first, and only the waiting is bounded: when the bound runs out, the call returns an `afkd.Daemon_Error` whose `message` is `timed out after 10m`, in the timeout's own spelling, and the action still goes ahead. A call that does not wait takes no `timeout`. There is no unbounded wait: a long drain writes its bound, `afkd.stop("develop", ~timeout=2h)`.
 - **Actions on the running service are deferred.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)`, and the same through the service's identity, return `nil` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `afkd.start(self)` is an error: the service is running.
 - **Each returns** `nil` when it completed or was deferred, and an `afkd.Daemon_Error` whose
   `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start
@@ -5148,31 +5152,31 @@ sync :: service(interval) {
 
 <!-- validate: steps -->
 ```afkd
-stopped := afkd.stop("develop", timeout=2h)
+stopped := afkd.stop("develop", ~timeout=2h)
 if stopped != nil { fail("#{stopped.service} did not drain: #{stopped.message}") }
 $ ./migrate-database.sh --region 東京
-_ = afkd.start("develop", wait=false)
+_ = afkd.start("develop", ~wait=false)
 for i in 0..<2 {
   ran := afkd.run("develop.#{i}")
   if ran != nil { fail("develop.#{i}: #{ran.message}") }
 }
 orion := afkd.connect("orion")
-drained := afkd.stop("lunchbox.develop", daemon=orion, timeout=2h)
+drained := afkd.stop("lunchbox.develop", ~daemon=orion, ~timeout=2h)
 if drained != nil { fail("stop on orion: #{drained.message}") }
 ```
 
 **Errors**
 
 - `a service cannot start itself: it is already running`. Hint: `restart it with afkd.restart(self)`.
-- `a service cannot wait on itself`. Hint: `drop wait=true: the call happens after this slot returns`.
-- `timeout bounds a wait, and this call does not wait`. Hint: `drop the timeout, or wait=true`, or, on the running service, `a call on the running service never waits: drop the timeout`.
+- `a service cannot wait on itself`. Hint: `drop ~wait=true: the call happens after this slot returns`.
+- `timeout bounds a wait, and this call does not wait`. Hint: `drop the timeout, or pass ~wait=true`, or, on the running service, `a call on the running service never waits: drop the timeout`.
 - `afkd.stop takes the service's name as a string`, at a declared service written by its name. Hint: the call with the name in quotes, `write afkd.stop("develop")`, and for a copy its string, `write "develop.1"` or `write "develop.#{i}"`.
 - `expected str, found afkd.Service`, with the note `parameter s of afkd.stop takes a str`, for any other service value. Hint: `write s.name`.
 - `no service is named "devlop"`, at a literal in a daemon config's code that names none of its services. Hint: the nearest, with where it is declared, `did you mean "develop" (daemon.afkd:3)?`, else `name a service of this config, as in "develop"`.
 - `self is a service of this daemon, so it takes no daemon`, at the `daemon`. Hint: `name the service as a string, as in "develop"`, the running service's name.
 - `self is valid only in a service's own slots` (§10.7).
 - Warning: `the afkd.Daemon_Error? that afkd.stop returns is never used` (§4.2).
-- Fails the run: ``afkd.<verb> cannot wait on the running service``, for `wait=true` on it through a value the checker could not see, and ``afkd.<verb>'s timeout cannot be negative``.
+- Fails the run: ``afkd.<verb> cannot wait on the running service``, for `~wait=true` on it through a value the checker could not see, and ``afkd.<verb>'s timeout cannot be negative``.
 
 ### 14.7 `afkd`: reload, quit and capacity
 
@@ -5212,8 +5216,8 @@ reloaded := afkd.reload()
 if reloaded != nil {
   $ echo "no reload: #{reloaded.message}"
 }
-lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
-on_lab := afkd.get_capacity("heavy", daemon=lab) ?? -1
+lab := afkd.connect("lab.internal:9000", ~password=env.get("LAB_PASSWORD"))
+on_lab := afkd.get_capacity("heavy", ~daemon=lab) ?? -1
 $ echo "heavy on lab: #{on_lab}"
 ```
 
@@ -5489,7 +5493,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - **A struct** is an object of its fields in declaration order, a field that holds `nil` written `null`, never left out. **A map** is an object with its keys in byte-wise order, as `keys` gives them. **An enum** is its member's name as a string, and a member that carries values an object of its one key, holding its one value or an object keyed `"0"`, `"1"` and on for several, as a typed reply's (§7.4). **`nil`** is `null`.
 - **An `int`** is written whole. **A `float`** is written in the shortest form that reads back as the same number, always with a fraction or an exponent: `690.0`, `0.1`, `1e+21`.
 - **A string** is escaped as RFC 8259 asks and no further: `"` as `\"`, `\` as `\\`, the control characters as `\n`, `\t`, `\r`, `\b`, `\f` or `\u001f`. `/` and every character past ASCII, emoji included, stay as UTF-8.
-- **`indent`** is a `bool`. Left out or `false`, the text holds no whitespace at all. `indent=true` writes two spaces per level, one member or item per line, and `": "` after a key; an empty list or object stays `[]` or `{}`. Neither ends the text with a newline.
+- **`indent`** is a `bool`. Left out or `false`, the text holds no whitespace at all. `~indent=true` writes two spaces per level, one member or item per line, and `": "` after a key; an empty list or object stays `[]` or `{}`. Neither ends the text with a newline.
 - **It round-trips.** For every JSON data type `T` and value `v` of it, `json.decode(json.encode(v), T)` gives `v` back, floats included, bit for bit.
 - A call opens no node in the run tree.
 
@@ -5544,7 +5548,7 @@ With the same `Level`, `Row` and `Build`, and `row := Row{ name: "Kia — 日本
 | `json.encode(0.1 + 0.2)` | `0.30000000000000004` |
 | `json.encode("say \"hi\"\ttab / ✓")` | `"say \"hi\"\ttab / ✓"` |
 
-and `json.encode([ row ], indent=true)` is the text
+and `json.encode([ row ], ~indent=true)` is the text
 
 ```text
 [
@@ -5650,7 +5654,7 @@ catalog :: service(manual) {
 - `json.encode writes JSON data, not a duration`, and for a struct's field `json.encode writes JSON data, and Row.when is a duration`, at the value. Hint: `declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `fail never returns, so it has no value to bind`, for `json.encode(fail("…"))`. Hint: `call it on a line of its own: fail("…")`.
 - `2 names, but json.encode(row) gives 1 value`, for `text, err := json.encode(row)`. Hint: `give one name per value; _ drops one`.
-- `indent is named-only`, for `json.encode(row, true)`. Hint: `pass it by name: indent=true`.
+- `indent is named-only`, for `json.encode(row, true)`. Hint: `pass it by name: ~indent=true`.
 
 ### 14.11 `io`
 
@@ -5866,8 +5870,8 @@ main :: proc(args: List[str]) {
 
 - **`round`, `floor`, `ceil` and `pow` take floats.** Nothing converts an int to a float by itself (§3.2), and an int needs no rounding. `int(math.floor(x))` gives an int back.
 - **The result follows the argument.** `math.abs(-3)` is an `int` and `math.abs(-2.5)` a `float`. `math.min`, `math.max` and `math.sum` give their list's item type, so the sum of a `List[float]` is a `float`.
-- **`round` is half away from zero, on the decimal the float is written as** (§1.8), not on the double just below it. So `math.round(2.675, places=2)` is `2.68`, `math.round(1.005, places=2)` is `1.01` and `math.round(-2.5)` is `-3.0`. A float that shows no more than `places` decimals is returned as it is.
-- **No `-0.0`.** `round`, `floor` and `ceil` give `0.0` where the result is zero, so `math.ceil(-0.5)` and `math.round(-0.004, places=2)` are `0.0`.
+- **`round` is half away from zero, on the decimal the float is written as** (§1.8), not on the double just below it. So `math.round(2.675, ~places=2)` is `2.68`, `math.round(1.005, ~places=2)` is `1.01` and `math.round(-2.5)` is `-3.0`. A float that shows no more than `places` decimals is returned as it is.
+- **No `-0.0`.** `round`, `floor` and `ceil` give `0.0` where the result is zero, so `math.ceil(-0.5)` and `math.round(-0.004, ~places=2)` are `0.0`.
 - **`sum` adds from left to right, as `+` does** (§3.2), with `+`'s rounding: `math.sum([ 0.1, 0.2 ])` is `0.30000000000000004`. So money is best kept as whole öre in an `int`, and rounded only to show it. A partial sum past the range fails the run, even where a later item would bring it back. An empty list sums to `0`, or `0.0` for a `List[float]`.
 - **`min` and `max` give the first of equal items.** An empty list has neither, so it fails the run.
 - **No math function returns an error.** Each failure fails the run (§4.13), with the messages below. A result too small for a float is `0.0`, which is no failure. A call opens no node in the run tree.
@@ -5878,7 +5882,7 @@ import "std:math"
 main :: proc(args: List[str]) {
   oere := [ 1250, 87, 3, 4999 ]
   total := math.sum(oere)
-  kronor := math.round(float(total) / 100.0, places=2)
+  kronor := math.round(float(total) / 100.0, ~places=2)
   $ echo spent #{kronor} kr — 日本 ✓, the dearest run #{math.max(oere)} öre
   ratios := [ 0.25, 1.5, 0.75 ]
   $ echo spread #{math.max(ratios) - math.min(ratios)}, drift #{math.abs(-0.125)}
@@ -5893,7 +5897,7 @@ main :: proc(args: List[str]) {
 - `expected a List[int] or a List[float], found List[str]`, for `math.sum([ "a", "b" ])`, and `cannot infer the item type of an empty list` for `math.sum([])`.
 - `expected float, found int`, for an int result where a float is wanted, such as `w: float = math.abs(-3)`. Hint: `write float(math.abs(-3))`.
 - `missing argument y of math.pow`, for `math.pow(2.0)`, and `missing argument x of math.round`, for `math.round()`.
-- `places is named-only`, for `math.round(2.5, 1)`. Hint: `pass it by name: places=1`. And `expected int, found float`, for `math.round(2.5, places=1.0)`.
+- `places is named-only`, for `math.round(2.5, 1)`. Hint: `pass it by name: ~places=1`. And `expected int, found float`, for `math.round(2.5, ~places=1.0)`.
 - `math.pow takes 2 positional arguments`, for a third argument. Hint: `remove the extra argument`.
 - `std namespace math has no member "<name>"`. Hint: the member it is close to, `did you mean "round"?` for `math.rond` and `did you mean "sum"?` for `math.summ`, or else `its members are round, floor, ceil, abs, pow, min, max and sum`.
 - `math.abs is a function`, for `math.abs` read without a call. Hint: `call it: math.abs(…)`.
@@ -5930,7 +5934,7 @@ import "std:io"
 main :: proc(args: List[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
   prices: List[Map[str]] = [ ]
-  match csv.decode(text, sep=";") {
+  match csv.decode(text, ~sep=";") {
     .ok(rows) => prices = rows
     .err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
@@ -5958,11 +5962,11 @@ main :: proc(args: List[str]) {
 
 **Errors**
 
-- `invalid separator "<sep>": the separator is one character other than a quote or a line break`, at a literal separator, such as `invalid separator ";;": …` for `sep=";;"`, with the separator written as a `"…"` string, so `"\n"` for a line break. Hint: `write one character, such as ";" or "\t"`.
+- `invalid separator "<sep>": the separator is one character other than a quote or a line break`, at a literal separator, such as `invalid separator ";;": …` for `~sep=";;"`, with the separator written as a `"…"` string, so `"\n"` for a line break. Hint: `write one character, such as ";" or "\t"`.
 - `missing argument text of csv.decode`, for `csv.decode()`, and `missing argument rows of csv.encode`, for `csv.encode()`.
 - `expected List[List[str]], found str`, with the note `parameter rows of csv.encode takes a List[List[str]]`, for rows of another type, such as `csv.encode("a;b")`. For a `List[str]` local `names`, the hint is `write [ names ]`.
-- `expected str, found int`, with the note `parameter sep of csv.decode_rows takes a str`, for `sep=1`. Hint: `write "1"`.
-- `sep is named-only`, for a separator passed by position, such as `csv.decode(text, ";")`. Hint: `pass it by name: sep=";"`.
+- `expected str, found int`, with the note `parameter sep of csv.decode_rows takes a str`, for `~sep=1`. Hint: `write "1"`.
+- `sep is named-only`, for a separator passed by position, such as `csv.decode(text, ";")`. Hint: `pass it by name: ~sep=";"`.
 - `expected List[Map[str]], found Result[List[Map[str]], csv.Error]`, for `csv.decode(…)` where its rows are expected, and `csv.decode_rows(…) gives one Result[List[List[str]], csv.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match csv.decode_rows(…) { .ok(rows) => …; .err(err) => … }`, with the call and the names as written.
 - `Result[List[Map[str]], csv.Error] values cannot be compared`, for `csv.decode(…) == nil` (§2.13).
 - `csv.Error has no field "<field>"`. Hint: `its fields are message, line and column`.
@@ -6010,7 +6014,7 @@ API :: "https://api.acme.example"
 main :: proc(args: List[str]) {
   auth := { authorization: "Bearer #{env.get("ACME_TOKEN") ?? ""}", accept: "application/json" }
   titles: List[str] = [ ]
-  match http.get("#{API}/v1/tickets?state=open", headers=auth) {
+  match http.get("#{API}/v1/tickets?state=open", ~headers=auth) {
     .ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
       titles = json.strings(found.body, "items[].title") ?? fail("acme sent no titles")
@@ -6019,14 +6023,14 @@ main :: proc(args: List[str]) {
   }
   for title in titles { io.print("· #{title}") }
   note := "{\"body\": \"#{len(titles)} öppna ärenden — 日本 ✓\"}"
-  match http.post("#{API}/v1/tickets/1/comments", note, headers=auth) {
+  match http.post("#{API}/v1/tickets/1/comments", note, ~headers=auth) {
     .ok(posted) => {
       if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
     }
     .err(perr) => fail("acme: #{perr.message}")
   }
   comment := "#{API}/v1/comments/7"
-  match http.request("delete", comment, headers=auth, timeout=10s) {
+  match http.request("delete", comment, ~headers=auth, ~timeout=10s) {
     .ok(_) => io.print("deleted #{comment}")
     .err(gone) => io.print("not deleted: #{gone.message}")
   }
@@ -6037,8 +6041,8 @@ main :: proc(args: List[str]) {
 
 - `missing argument url of http.get`, for `http.get()`, and `missing argument body of http.post`, for `http.post(url)`.
 - `expected Map[str], found List[str]`, with the note `parameter headers of http.get takes a Map[str]`, for headers of another type.
-- `expected duration, found int`, with the note `parameter timeout of http.get takes a duration`, for `timeout=30`. Hint: `a duration has a unit: write 30s or 30m`.
-- `body is named-only`, for a body passed to `http.request` by position, such as `http.request("PUT", url, "{}")`. Hint: `pass it by name: body="{}"`. `headers` and `timeout` are named-only too.
+- `expected duration, found int`, with the note `parameter timeout of http.get takes a duration`, for `~timeout=30`. Hint: `a duration has a unit: write 30s or 30m`.
+- `body is named-only`, for a body passed to `http.request` by position, such as `http.request("PUT", url, "{}")`. Hint: `pass it by name: ~body="{}"`. `headers` and `timeout` are named-only too.
 - `expected http.Response, found Result[http.Response, http.Error]`, for `http.get(…)` where a response is expected, and `http.post(…) gives one Result[http.Response, http.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match http.post(…) { .ok(resp) => …; .err(err) => … }`, with the call and the names as written. `http.request` reads the same.
 - `Result[http.Response, http.Error] values cannot be compared`, for `http.get(…) == nil` (§2.13).
 - `http.Response has no field "<field>"`. Hint: `its fields are status, headers and body`.
@@ -6192,7 +6196,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `agent kind claude is not imported in this file` (§7.1).
 - `"vendor:claude" is "agent:claude" now`. Hint: `write import "agent:claude"` (§12.5).
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent` (§7.5).
-- `claude.session_open is now claude.session`. Hint: `write claude.session(coder, key="notes")` (§7.5).
+- `claude.session_open is now claude.session`. Hint: `write claude.session(coder, ~key="notes")` (§7.5).
 - `std package claude has no value "<name>"`, with a hint naming what it declares, or `did you mean "claude.session"?`.
 - Fails the run: `claude.session: the key is empty`.
 
@@ -6342,7 +6346,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; recursion; expression statements | §4.2, §4.3, §4.8, §6 |
 | Statements | assignment; `if`, `for`, `break` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
-| Agents | the retired form; arguments of another kind; `timeout`; `session=.per_claim` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
+| Agents | the retired form; arguments of another kind; `timeout`; `~session=.per_claim` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances`, `icon` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
@@ -6445,7 +6449,7 @@ deploy :: service(manual) {
     with git.worktree("origin/master") {
       with env.vars({ REGION: "東京" }) {
         $ ./deploy.sh --env "$DEPLOY_ENV" --region "$REGION" --notes "$AFKD_SCRATCH_DIR/notes.md"
-        r := sh("./smoke-test.sh", timeout=5m, env={ REGION: "東京-1" })
+        r := sh("./smoke-test.sh", ~timeout=5m, ~env={ REGION: "東京-1" })
         if r.error != nil { fail("smoke test: #{r.error.message}") }
       }
     }
@@ -6483,7 +6487,7 @@ watcher :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     for _ in 0..<10 {
-      if sh("curl -fsS http://localhost:5173/", timeout=10s).error == nil { return }
+      if sh("curl -fsS http://localhost:5173/", ~timeout=10s).error == nil { return }
       time.sleep(30s)
     }
     $ ./page-oncall.sh "the preview server is down — プレビュー停止"
@@ -6547,7 +6551,7 @@ import "agent:claude"
 import "std:git"
 import "@afkd/trello"
 
-reviewer :: claude.agent(model="opus")
+reviewer :: claude.agent(~model="opus")
 
 main :: proc(args: List[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
@@ -6574,7 +6578,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
 - It declares constants, structs, enums, schemas, procs, agents and sandboxes. A queue or a `daemon` block is an error. A service is skipped, as above.
-- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=.per_claim` (§7.5). Write `session=.shared`, or make a session with the kind's `session`, `claude.session(…)`.
+- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `~session=.per_claim` (§7.5). Write `~session=.shared`, or make a session with the kind's `session`, `claude.session(…)`.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
 ### 18.2 `main`
@@ -6617,7 +6621,7 @@ import "std:io"
 main :: proc() {
   orion := afkd.connect("orion")
 
-  stopped := afkd.stop("lunchbox.develop", daemon=orion, timeout=2h)
+  stopped := afkd.stop("lunchbox.develop", ~daemon=orion, ~timeout=2h)
   if stopped != nil {
     fail("stop on orion: #{stopped.message}")
   }
@@ -6649,7 +6653,7 @@ main :: proc() {
 - `a script's main takes no run`, at `main`, for a `main` with an `afkd.Run` parameter, with the note `the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line`. Hint: `write main :: proc(args: List[str])`, or `write main :: proc()` when the run is its only parameter.
 - `a script's main takes () or (args: List[str])`, at `main`, for any other signature. Hint: `write main :: proc()` for a `main` that declares no parameter, else `write main :: proc(args: List[str])`.
 - `a script cannot name the service <name>, which it skips`, at the name, for code outside the services that names one, when a file with `main` and services runs by hand. Hint: `name it from a service's code, or delete main to make this file a daemon config`.
-- `session=.per_claim needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
+- `~session=.per_claim needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write ~session=.shared, or make a session with claude.session(…)`, or `write ~session=.shared` for a plugin kind.
 
 **Warnings**
 

@@ -7705,7 +7705,7 @@ mod tests {
     // and resolved through the select loop. Every service's runner shares one `MockFs`, so
     // `fs.deleted()` is a single ordered marker log across services.
 
-    /// `fs.remove_file(<name>, force=true)` — an ordered marker in the shared `MockFs`
+    /// `fs.remove_file(<name>, ~force=true)` — an ordered marker in the shared `MockFs`
     /// deletion log (`MockFs::delete` records the attempt whether or not the path exists,
     /// and `force` keeps a missing path from failing the code).
     fn marker(name: &str) -> ir::Stmt {

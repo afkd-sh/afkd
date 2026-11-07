@@ -19,8 +19,8 @@ files :: claude.agent[List[Bad_File]]() // error: a reply is JSON data, and Bad_
 forest :: codex.agent[Map[Tree?]]() // error: a reply is JSON data, and Tree.run is an afkd.Run?
 lanes :: claude.agent[Lane]() // error: a reply is JSON data, and Lane.after is a duration
 gates :: codex.agent[List[Gate?]]() // error: a reply is JSON data, and Gate.failed.1 is a duration
-writer :: scribe.agent[List[str]](model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.agent(…)
-thinker :: scribe.deep_agent[str](tier=.large)
+writer :: scribe.agent[List[str]](~model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.agent(…)
+thinker :: scribe.deep_agent[str](~tier=.large)
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -10,7 +10,7 @@ p :: proc() {
   _ = sh(`
     echo 名前 🦀
     `
-  , timeout=5m)
+  , ~timeout=5m)
 }
 X :: [ [
   1,

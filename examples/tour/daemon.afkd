@@ -68,7 +68,7 @@ ship_task :: proc() {
       }
       // `sh` returns a result and never fails the run by itself. Stop once the tests
       // pass. Like a `$` line it stops at 10m, unless it writes a longer timeout.
-      if sh("cargo test", timeout=30m).error == nil {
+      if sh("cargo test", ~timeout=30m).error == nil {
         break
       }
     }
@@ -111,7 +111,7 @@ nightly_docs :: service(interval) {
   // `on_start` runs ONCE when the service starts, before the trigger arms: setup
   // the runs assume is done (make a directory, load secrets, warm a tool).
   on_start proc() {
-    err := fs.make_dir("cache", parents=true)
+    err := fs.make_dir("cache", ~parents=true)
     if err != nil { fail("cannot make cache: #{err.message}") }
     if fs.is_file(".env") {
       $ ./scripts/load-secrets.sh
@@ -126,12 +126,12 @@ nightly_docs :: service(interval) {
   }
 
   // `on_stop` runs ONCE when the service stops, on every exit path, including a
-  // failed `on_start`, so it tolerates a half-finished setup: with `force=true`
+  // failed `on_start`, so it tolerates a half-finished setup: with `~force=true`
   // both removals succeed when the target is absent, and `_ =` drops any other failure
   // on purpose.
   on_stop proc() {
-    _ = fs.remove_file("cache/.lock", force=true)
-    _ = fs.remove_dir("cache/tmp", recursive=true, force=true)
+    _ = fs.remove_file("cache/.lock", ~force=true)
+    _ = fs.remove_dir("cache/tmp", ~recursive=true, ~force=true)
   }
 }
 
@@ -185,7 +185,7 @@ rebuild_docs :: service(fswatch) {
 
   // `changes` is the list of paths that started this run.
   on_run proc(run: afkd.Run, changes: List[str]) {
-    docs := sh("make docs", timeout=30m)
+    docs := sh("make docs", ~timeout=30m)
     if docs.error != nil { fail("make docs: #{docs.error.message}") }
   }
 }

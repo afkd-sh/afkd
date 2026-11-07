@@ -6,7 +6,7 @@
 import "@acme/shadow"
 
 scout :: shadow.agent(
-  timeout=5m,
-  skills=[ "@test/kanban/kanban" ],
-  session=.shared,
+  ~timeout=5m,
+  ~skills=[ "@test/kanban/kanban" ],
+  ~session=.shared,
 )

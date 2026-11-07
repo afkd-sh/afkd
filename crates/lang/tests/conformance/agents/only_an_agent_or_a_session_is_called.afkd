@@ -4,8 +4,8 @@
 // a string.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+coder :: claude.agent(~model="opus")
+reviewer :: codex.agent(~model="gpt-5.1-codex")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

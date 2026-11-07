@@ -5,7 +5,7 @@ import "afkd"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := sh("true", detached=true)
+    r := sh("true", ~detached=true)
     $ printf '[%s]\n' #{r.error == nil} #{r.code}
   }
 }

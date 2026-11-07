@@ -1,0 +1,20 @@
+// case: run
+// spec: 6.6, 8.1
+// `~name` alone passes the local of that name to the named-only parameter of that name, and
+// `~name=value` passes its value; a named-only parameter left out takes its default.
+import "afkd"; import "service:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    sep := " · "
+    join("web", "docs ✓", ~sep, ~tail="日本 — the end")
+    join("api", "cli")
+    tail := "last word, then more"
+    join("one", "two", ~tail)
+  }
+}
+
+join :: proc(a: str, b: str, ~sep := ", ", ~tail := "") {
+  line := "#{a}#{sep}#{b} [#{tail}]"
+  $ echo #{line}
+}

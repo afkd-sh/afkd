@@ -2134,8 +2134,8 @@ mod tests {
         // stays a call.
         let src = r##"import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+coder :: claude.agent(~model="opus")
+reviewer :: codex.agent(~model="gpt-5.1-codex")
 
 Crew :: struct { critic: claude.Agent }
 
@@ -2152,7 +2152,7 @@ label :: proc(n: str) -> str {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     n := coder("count ✓") ?? ""
-    local :: claude.agent(model="haiku")
+    local :: claude.agent(~model="haiku")
     l := local(`
       Read the plan.
       `
@@ -2166,7 +2166,7 @@ site :: service(manual) {
     c := crew.critic("from a field")
     chat := claude.session(coder)
     said := ask(coder, chat)
-    deep := coder("go deep — 日本", model="claude-opus-5", effort=.high)
+    deep := coder("go deep — 日本", ~model="claude-opus-5", ~effort=.high)
     show := label
     $ echo "#{show(n)} #{l ?? ""} #{h ?? ""} #{c ?? ""} #{said} #{deep ?? ""}"
   }

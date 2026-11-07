@@ -10,7 +10,7 @@ stars :: service(manual) {
     repo := shared.Repo { url: "https://git.example.com/日本.git", stars: 690, labels: [ "rust", "✓" ] }
     body := j.encode(repo)
     $ echo #{body}
-    $ echo #{j.encode([ repo ], indent=true)}
+    $ echo #{j.encode([ repo ], ~indent=true)}
     _ = j.encode(5m) // error: j.encode writes JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
   }
 }

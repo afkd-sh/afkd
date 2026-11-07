@@ -4,7 +4,7 @@ import "afkd"; import "agent:claude"
 import "@test/kanban"
 
 groomer :: claude.agent(
-  session=.per_claim,
+  ~session=.per_claim,
 )
 
 cards :: service(kanban) {

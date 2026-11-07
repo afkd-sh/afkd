@@ -215,7 +215,7 @@ fn a_lone_interpolation_in_a_setting_is_its_constants_text() {
 MODEL :: "opus — 日本 ✓"
 
 b :: claude.agent(
-  model="#{MODEL}",
+  ~model="#{MODEL}",
 )
 "##,
         &[],
@@ -237,9 +237,9 @@ high :: queue
 WORD :: "not the word"
 
 b :: claude.agent(
-  effort=.high,
-  permission_mode=.accept_edits,
-  model=WORD,
+  ~effort=.high,
+  ~permission_mode=.accept_edits,
+  ~model=WORD,
 )
 "#,
         &[],
@@ -337,8 +337,8 @@ groom :: service(kanban) {
   pick_from "Discussion"
 
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=.top)
-    kanban.move_to(card, "In Progress", at=.bottom)
+    kanban.move_to(card, "In Progress", ~at=.top)
+    kanban.move_to(card, "In Progress", ~at=.bottom)
   }
   on_run proc(_: afkd.Run, card: kanban.Card) {
     label := env.get("AFKD_LABEL") ?? "ラベル"
@@ -990,7 +990,7 @@ Row :: struct {{ title: str, id: int, level: Level, note: str? }}
 
 write :: proc(row: Row) {{
   flat := {ns}.encode(row)
-  pretty := {ns}.encode([ "日本 ✓" ], indent=true)
+  pretty := {ns}.encode([ "日本 ✓" ], ~indent=true)
 }}
 "#
         );
@@ -1355,7 +1355,7 @@ fn a_setting_that_cannot_be_evaluated_is_an_error() {
 big :: queue { capacity 9223372036854775807 + 1 }
 
 b :: claude.agent(
-  timeout=2562047788015h + 2562047788015h,
+  ~timeout=2562047788015h + 2562047788015h,
 )
 
 site :: service(manual) {
@@ -1371,7 +1371,7 @@ site :: service(manual) {
             .collect::<Vec<_>>(),
         [
             "daemon.afkd:3:25: error: integer overflow",
-            "daemon.afkd:6:11: error: duration overflow",
+            "daemon.afkd:6:12: error: duration overflow",
             "daemon.afkd:10:35: error: fail(\"SITE_DIR is unset — 日本\") cannot be evaluated at load",
         ],
         "{errors}"
@@ -1486,12 +1486,12 @@ fn compound_durations_build_in_settings_calls_and_jitter() {
 brownout :: service(interval) {
   every 4m30s~7m
   on_run proc(run: afkd.Run) {
-    _ = sh("make", timeout=1m30s)
+    _ = sh("make", ~timeout=1m30s)
   }
 }
 
 b :: claude.agent(
-  timeout=1h30m,
+  ~timeout=1h30m,
 )
 "#,
         &[],

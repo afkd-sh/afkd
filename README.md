@@ -70,7 +70,7 @@ import "agent:claude"
 import "service:daily"
 import "std:git"
 
-upgrader :: claude.agent(permission_mode=.auto)
+upgrader :: claude.agent(~permission_mode=.auto)
 
 bump :: proc() {
   with git.worktree("origin/main") {

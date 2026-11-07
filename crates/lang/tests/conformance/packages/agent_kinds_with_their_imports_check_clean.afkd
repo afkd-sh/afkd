@@ -1,8 +1,8 @@
 // case: check
 // spec: 3.4, 9.3
 import "agent:claude"; import "agent:codex"
-builder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+builder :: claude.agent(~model="opus")
+reviewer :: codex.agent(~model="gpt-5.1-codex")
 
 draft :: proc(task: str) -> Result[str, claude.Error] {
   builder(task)

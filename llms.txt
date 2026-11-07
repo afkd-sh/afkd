@@ -305,10 +305,10 @@ path, for an agent in a checkout, and by its web address, for one with network:
 [ARGS...]`, or executing the file through its `#!/usr/bin/env afkd` line, runs `main` once in
 the foreground, in the current directory, with no daemon. It is loaded alone, so it imports std
 packages and installed plugins but no package, and declares no queue or `daemon` block. A
-service in it is skipped, with a warning naming it; loaded by the daemon or `afkd validate`,
-the same file is a daemon config whose `main` is never called, and `afkd --install FILE` hands
-it to the daemon. `main` takes `()` or `(args: List[str])`, never the run, and a `main` that
-takes nothing refuses arguments. Each run gets a fresh scratch dir under the temp dir,
+service in it is skipped, with a warning naming it; loaded by the daemon or `afkd validate`, the
+same file is a daemon config whose `main` is never called, and `afkd --install FILE` hands it to
+the daemon. `main` takes `()` or `(args: List[str])`, never the run, and a `main` that takes
+nothing refuses arguments. Each run gets a fresh scratch dir under the temp dir,
 `$AFKD_SCRATCH_DIR` to its commands and agents, removed on success and kept, its path printed,
 on failure. The exit code is 0 when `main` returns, 1 when the run fails or the file does not
 load, and 130 on Ctrl-C, after the running command is stopped and every `with` scope has torn
@@ -320,7 +320,7 @@ import "agent:claude"
 import "std:git"
 import "@afkd/trello"
 
-reviewer :: claude.agent(model="opus")
+reviewer :: claude.agent(~model="opus")
 
 main :: proc(args: List[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
@@ -347,8 +347,8 @@ queues, services, triggers, plugins, the daemon and validation, each with comple
 An **agent** is a named, pre-tuned worker with a deadline, made by a call that names its
 kind — `claude` and `codex` are compiled in, each imported from its agent package,
 `import "agent:claude"`, and a plugin can add more (§9) — whose named arguments are its
-settings: `reviewer :: claude.agent(model="opus", effort=.high)`. A word is written as an
-enum's member, `.high`, and a list as a list, `tools=[ "Bash", "Read" ]`.
+settings: `reviewer :: claude.agent(~model="opus", ~effort=.high)`. A word is written as an
+enum's member, `.high`, and a list as a list, `~tools=[ "Bash", "Read" ]`.
 
 | Argument          | Kinds         | Value                                     | Default      |
 |-------------------|---------------|-------------------------------------------|--------------|
@@ -375,7 +375,7 @@ writes the call. `model` is free text: an unrecognized claude model earns a warn
 forwarded anyway, so a brand-new model works before afkd learns its name, and codex models
 are never warned about.
 
-A local, `writer := claude.agent(model=model)`, makes the agent each time its code runs, so
+A local, `writer := claude.agent(~model=model)`, makes the agent each time its code runs, so
 a setting can be a value the code picked, and one afkd refuses, such as a `timeout` of `0s`,
 fails the run there. A local agent keeps no conversation: a `session` other than `.fresh`,
 or a session key on it, is a load error whose hint declares it with `::`.
@@ -385,7 +385,7 @@ a prompt over several lines is a backtick string inside the parentheses, the `)`
 line after its closing backtick, and `fs.read_file("p.md")` reads a prompt file at run
 time, as a result read with `??` or `match`. `reviewer <- prompt` is a load error,
 `` unexpected `<-` ``, whose hint writes the call. A call may pass `timeout`, `model` and
-`effort` for itself: `reviewer(prompt, model="opus")`. It returns a result of its kind,
+`effort` for itself: `reviewer(prompt, ~model="opus")`. It returns a result of its kind,
 `Result[str, claude.Error]` or `Result[str, codex.Error]`, through a `claude.Agent`
 parameter as much as straight to the definition, and never fails the run by itself
 (reference §4.13): `match reviewer(p) { .ok(said) => …; .err(e) => fail(e.message) }`,
@@ -416,7 +416,7 @@ is missing, not a string`. A proc takes or returns a typed agent as messages pri
 one fits its own `[T]` or `[T?]`, never a plain `claude.Agent`, which replies with text.
 `claude.Agent[T]?` is an optional one.
 
-**Sessions.** `session=.fresh`, the default, makes every call a cold start. `.per_claim`
+**Sessions.** `~session=.fresh`, the default, makes every call a cold start. `.per_claim`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
 that item comes back — valid only under a claim-bearing trigger, so an agent with it used
 by a service whose trigger claims nothing is an error. `.shared` keeps one conversation
@@ -428,8 +428,8 @@ the CLI has pruned is not an error, that call just starts cold.
 
 The setting governs every call to the agent. Code that picks which calls share a conversation
 makes one as a value: `chat := claude.session(coder)`, or
-`claude.session(coder, key=nil)` (`~key: str? = nil`, named-only), starts a conversation
-that lives as long as the run, and `claude.session(coder, key=card.key)` resumes the one kept
+`claude.session(coder, ~key=nil)` (`~key: str? = nil`, named-only), starts a conversation
+that lives as long as the run, and `claude.session(coder, ~key=card.key)` resumes the one kept
 under that key for this service and agent, across runs, the key space of the setting.
 `chat(prompt)` is a call like `coder(prompt)`, same result and failure rules, that
 continues the conversation, and `chat.cost`, `chat.turns` and `chat.duration` sum its calls.
@@ -441,7 +441,7 @@ has sessions yet, so `acme.session(…)` is a load error.
 **Permissions are not the boundary.** `tools`, `allow` and `deny` carry Claude permission
 rules such as `"Bash(git *)"`; afkd forwards them verbatim and never parses the grammar.
 They shape what the agent *intends*; the sandbox (§5) bounds what it can *reach*, and
-`permission_mode=.bypass_permissions` widens nothing about a sandbox. Unset, afkd emits no
+`~permission_mode=.bypass_permissions` widens nothing about a sandbox. Unset, afkd emits no
 permission flag at all and the vendor CLI's own default stands — afkd sets no floor of
 its own. A codex agent has no permission keys (codex has no per-tool rule grammar), and
 its own sandbox and approval switches are fixed open so that OS confinement is the one
@@ -463,16 +463,16 @@ import "agent:codex"
 import "service:daily"
 
 reviewer :: claude.agent(
-  timeout=15m,
-  model="opus",
-  effort=.high,
-  permission_mode=.dont_ask,
-  skills=[ "code/review" ],
-  allow=[ "Read", "Bash(git diff *)" ],
-  deny=[ "Bash(git push *)", "Bash(git commit *)" ],
+  ~timeout=15m,
+  ~model="opus",
+  ~effort=.high,
+  ~permission_mode=.dont_ask,
+  ~skills=[ "code/review" ],
+  ~allow=[ "Read", "Bash(git diff *)" ],
+  ~deny=[ "Bash(git push *)", "Bash(git commit *)" ],
 )
 
-nightly_codex :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high, session=.shared)
+nightly_codex :: codex.agent(~timeout=20m, ~model="gpt-5.1-codex", ~effort=.high, ~session=.shared)
 
 nightly_review :: service(daily) {
   at "02:00"
@@ -583,7 +583,7 @@ offline :: sandbox {
   read_only REPO
 }
 
-fixer :: claude.agent(model="opus", effort=.high)
+fixer :: claude.agent(~model="opus", ~effort=.high)
 
 fix_flaky :: service(interval) {
   every 2h
@@ -594,7 +594,7 @@ fix_flaky :: service(interval) {
   on_run proc(run: afkd.Run) {
     for _ in 0..<3 {
       _ = fixer("Make `cargo test` pass. Keep changes minimal.")
-      if sh("cargo test", timeout=20m).error == nil {
+      if sh("cargo test", ~timeout=20m).error == nil {
         break
       }
     }
@@ -785,7 +785,7 @@ faulted `on_start` — never after each run, so write it to tolerate an `on_star
 never finished. A bare `return` ends a slot early with success; `fail` ends it with a
 fault. **A foreground command that never returns holds the graceful drain until its
 timeout** (10m unless its `sh` call writes another): start a long-running process in
-`on_start proc()` with `sh(cmd, detached=true)`, which returns once it is spawned, and kill it
+`on_start proc()` with `sh(cmd, ~detached=true)`, which returns once it is spawned, and kill it
 in `on_stop proc()` (§12).
 
 **`keep_runs`.** Every run gets a directory — its `run.log`, `trace.jsonl` and scratch.
@@ -865,7 +865,7 @@ repo_jail :: sandbox {
 
 heavy :: queue { capacity 2 }
 
-architect :: claude.agent(model="opus")
+architect :: claude.agent(~model="opus")
 
 Target :: enum { staging, production }
 
@@ -878,7 +878,7 @@ ship :: proc(run: afkd.Run, target: Target) {
     fail("no release notes in run #{run.id}")
   }
   with env.vars({ DEPLOY_ENV: "#{target}" }) {
-    r := sh("./deploy.sh", timeout=15m)
+    r := sh("./deploy.sh", ~timeout=15m)
     if r.error != nil { fail("deploy #{target}: #{r.error.message}") }
   }
 }
@@ -899,11 +899,11 @@ nightly :: service(daily) {
   description  "Ships the widgets to production every weekday night"
   env          { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
-  on_start proc() { fs.make_dir("cache/tmp", parents=true) }
+  on_start proc() { fs.make_dir("cache/tmp", ~parents=true) }
 
   on_run proc(run: afkd.Run) { ship(run, .production) }
 
-  on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
+  on_stop proc() { fs.remove_dir("cache/tmp", ~recursive=true, ~force=true) }
 }
 ```
 
@@ -1140,7 +1140,7 @@ import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 
-coder :: claude.agent(timeout=2h, model="opus", session=.per_claim)
+coder :: claude.agent(~timeout=2h, ~model="opus", ~session=.per_claim)
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
@@ -1163,20 +1163,20 @@ develop :: service(trello) {
   on_claim proc(card: trello.Card) {
     added := trello.add_member(card)
     if added != nil { fail("trello.add_member: #{added.message}") }
-    moved := trello.move_to(card, "In Progress", at=.top)
+    moved := trello.move_to(card, "In Progress", ~at=.top)
     if moved != nil { fail("trello.move_to: #{moved.message}") }
   }
 
   on_run proc(run: afkd.Run, card: trello.Card) { task(run, card) }
 
   on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    moved := trello.move_to(card, "Review", at=.top)
+    moved := trello.move_to(card, "Review", ~at=.top)
     if moved != nil { fail("trello.move_to: #{moved.message}") }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
   on_fail proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    _ = trello.move_to(card, "Backlog", at=.bottom)
+    _ = trello.move_to(card, "Backlog", ~at=.bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")
     }
@@ -1212,7 +1212,7 @@ or `import "@acme/git" as acme_git`.
 | skills                | a name under its install name              | `@afkd/trello/trello`       |
 
 Every action returns the plugin's `<leaf>.Error?`, `nil` when it was done, and one that
-acts on an item takes its handle first: `trello.move_to(card, "Review", at=.top)`. afkd
+acts on an item takes its handle first: `trello.move_to(card, "Review", ~at=.top)`. afkd
 provides `<leaf>.Error` for every provider; no manifest declares a handle type `Error`.
 
 A plugin exposes no values: `leaf.name` read as a value is a load error. For "myself" a
@@ -1467,8 +1467,8 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   a value, a `proc(…)?` called unchecked.
 - **procs and calls**: a path missing its `return`, recursion, an expression statement
   that is not a call, unknown or repeated arguments, a named-only parameter
-  passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`,
-  `wait=true` on the running service, `self` with a `daemon`, a literal endpoint that is
+  passed positionally, `sh` with `~detached=true` and a `timeout`, `afkd.start(self)`,
+  `~wait=true` on the running service, `self` with a `daemon`, a literal endpoint that is
   not a `host[:port]`, a handle of the wrong type, a run-reading proc
   called from `on_start proc()` or `on_stop proc()`.
 - **settings and services**: unknown and duplicate keys, missing required ones, enum
@@ -1477,7 +1477,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   short of its typed signature or with too many parameters, `self` outside a service's
   slots.
 - **agents, scopes, daemon and plugins**: the old `agent(kind) { … }` form, an argument
-  invalid for the kind, `session=.per_claim` under a trigger that claims nothing, a
+  invalid for the kind, `~session=.per_claim` under a trigger that claims nothing, a
   non-scope after `with`, every slot wrapped in one sandbox, a `daemon` block outside
   `main`, `listen` without `password`,
   `password none`, an empty password, a password that is `nil` at load or falls back to
@@ -1526,15 +1526,15 @@ backup :: service(daily) {
   env      { BACKUP_DEST: "/srv/backups" }
 
   on_run proc(run: afkd.Run) {
-    made := fs.make_dir("/srv/backups/daily", parents=true)
+    made := fs.make_dir("/srv/backups/daily", ~parents=true)
     if made != nil {
       fail("cannot make the backup dir: #{made.message}")
     }
-    r := sh("./backup.sh", timeout=30m)
+    r := sh("./backup.sh", ~timeout=30m)
     if r.error != nil {
       fail("backup did not finish: #{r.error.message}")
     }
-    _ = fs.remove_file("/srv/data/.lock", force=true)
+    _ = fs.remove_file("/srv/data/.lock", ~force=true)
   }
 }
 ```
@@ -1554,20 +1554,20 @@ vite :: service(interval) {
   autostart false
 
   on_start proc() {
-    server := sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
+    server := sh("echo $$ > .vite.pid; exec vite --port 5173", ~detached=true)
     if server.error != nil { fail("vite did not launch: #{server.error.message}") }
     time.sleep(2s)
   }
 
   on_run proc(run: afkd.Run) {
-    if sh("curl -fsS http://localhost:5173/", timeout=10s).error != nil {
+    if sh("curl -fsS http://localhost:5173/", ~timeout=10s).error != nil {
       fail("vite stopped answering")
     }
   }
 
   on_stop proc() {
     $ kill -- -$(cat .vite.pid)
-    _ = fs.remove_file(".vite.pid", force=true) // best effort: vite is gone
+    _ = fs.remove_file(".vite.pid", ~force=true) // best effort: vite is gone
   }
 }
 ```
@@ -1616,19 +1616,19 @@ repo_only :: sandbox {
 }
 
 builder :: claude.agent(
-  timeout=45m,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  skills=[ "telegram" ],
+  ~timeout=45m,
+  ~model="opus",
+  ~effort=.high,
+  ~permission_mode=.bypass_permissions,
+  ~skills=[ "telegram" ],
 )
 
 critic :: claude.agent(
-  timeout=20m,
-  model="opus",
-  effort=.max,
-  permission_mode=.bypass_permissions,
-  deny=[ "Edit", "Write" ] + GIT_WRITES,
+  ~timeout=20m,
+  ~model="opus",
+  ~effort=.max,
+  ~permission_mode=.bypass_permissions,
+  ~deny=[ "Edit", "Write" ] + GIT_WRITES,
 )
 ```
 
@@ -1695,12 +1695,12 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
    `"."` is an error — and under a sandbox it must also be bound, or the commands start
    somewhere that does not exist in the box (a validate warning).
-4. **`session=.per_claim` under a trigger that claims nothing.** It needs a tracker; on a
-   clock, watch or webhook service it is an error. Use `session=.shared` for one
+4. **`~session=.per_claim` under a trigger that claims nothing.** It needs a tracker; on a
+   clock, watch or webhook service it is an error. Use `~session=.shared` for one
    conversation per service.
 5. **Blocking in `on_run`.** A foreground command that never returns holds its run, and
    the graceful drain, until its 10m timeout. Long-running processes start in
-   `on_start proc()` with `sh(…, detached=true)` and are killed in `on_stop proc()` (§12).
+   `on_start proc()` with `sh(…, ~detached=true)` and are killed in `on_stop proc()` (§12).
 6. **Reading a green `validate` as "it will run".** `validate` never touches the
    filesystem. Run `doctor` to learn whether the agent runtime and the sandbox backend
    are actually available; a missing `work_dir` neither command catches.

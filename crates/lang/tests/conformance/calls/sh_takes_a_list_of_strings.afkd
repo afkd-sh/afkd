@@ -4,9 +4,9 @@ import "afkd"
 
 stop :: proc(name: str, argv: List[str]) -> bool {
   r := sh(["docker", "stop", name])
-  _ = sh(argv, timeout=1h, capture=false, cwd="/srv/日本", env={K: "v ü"})
-  _ = sh(["printf", "[%s]\n", "a b", "$HOME", ";ls", "--name=#{name}"], detached=true)
-  _ = sh((["make", "lint — 日本"]), timeout=30m)
-  _ = sh("pnpm build 2>&1 | tee build.log", timeout=30m)
+  _ = sh(argv, ~timeout=1h, ~capture=false, ~cwd="/srv/日本", ~env={K: "v ü"})
+  _ = sh(["printf", "[%s]\n", "a b", "$HOME", ";ls", "--name=#{name}"], ~detached=true)
+  _ = sh((["make", "lint — 日本"]), ~timeout=30m)
+  _ = sh("pnpm build 2>&1 | tee build.log", ~timeout=30m)
   r.error == nil
 }

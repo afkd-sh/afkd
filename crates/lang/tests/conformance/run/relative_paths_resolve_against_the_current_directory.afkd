@@ -7,7 +7,7 @@ import "afkd"; import "std:fs"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    err := fs.make_dir("ノート", parents=true)
+    err := fs.make_dir("ノート", ~parents=true)
     if err != nil { fail(err.message) }
     err = fs.write_file("ノート/note.txt", "日本 ✓\nsecond line\n")
     if err != nil { fail(err.message) }

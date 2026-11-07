@@ -4,7 +4,7 @@ X :: [ "Bash" "Edit" ] // error: missing `,` between list items // hint: separat
 Y :: { a: 1 b: 2 } // error: missing `,` between map entries // hint: separate map entries with `,`
 
 p :: proc() {
-  _ = sh("x" timeout=5m) // error: missing `,` between arguments // hint: separate arguments with `,`
+  _ = sh("x" ~timeout=5m) // error: missing `,` between arguments // hint: separate arguments with `,`
 }
 
 q :: proc(a: int ~b: int) { } // error: missing `,` between parameters // hint: separate parameters with `,`

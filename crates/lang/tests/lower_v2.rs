@@ -668,8 +668,8 @@ fn local_definitions_lower_under_their_hidden_identities() {
 
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: claude.agent(
-    model="opus",
-    effort=.high,
+    ~model="opus",
+    ~effort=.high,
   )
   jail :: sandbox {
     network off
@@ -734,8 +734,8 @@ fn a_plugin_kind_lowers_to_its_install_and_manifest_name() {
 import "@test/kanban"
 
 groomer :: kanban.fast_agent(
-  timeout=5m,
-  tier=.large,
+  ~timeout=5m,
+  ~tier=.large,
 )
 
 groom :: service(kanban) {
@@ -779,14 +779,14 @@ fn an_agent_a_call_makes_lowers_to_the_model_its_arguments_write() {
 GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
 
 counter :: claude.agent[int](
-  model="opus — 日本",
-  timeout=20m,
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  session=.shared,
-  allow=[ "Read", "Grep" ],
-  deny=GIT_WRITES,
-  skills=[ "review" ],
+  ~model="opus — 日本",
+  ~timeout=20m,
+  ~effort=.high,
+  ~permission_mode=.bypass_permissions,
+  ~session=.shared,
+  ~allow=[ "Read", "Grep" ],
+  ~deny=GIT_WRITES,
+  ~skills=[ "review" ],
 )
 "#,
         &[],
@@ -920,7 +920,7 @@ groom :: service(kanban) {
   }
   board     "https://kanban.example/b/42/看板"
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress — 進行中", at=.top)
+    kanban.move_to(card, "In Progress — 進行中", ~at=.top)
     $ echo "claimed #{card.key}"
   }
   pick_from "Discussion"
@@ -1076,7 +1076,7 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "import \"afkd\"; import \"std:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "import \"afkd\"; import \"std:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", ~force=true)\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");

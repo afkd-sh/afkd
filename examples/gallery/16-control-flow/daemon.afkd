@@ -32,18 +32,18 @@ gated_release :: service(interval) {
 
     // `||` short-circuits: the network build runs only if the offline one failed.
     // A condition's commands may have side effects; that is the point of this form.
-    offline := sh("cargo build --offline", timeout=30m)
-    if offline.error == nil || sh("cargo build", timeout=30m).error == nil {
+    offline := sh("cargo build --offline", ~timeout=30m)
+    if offline.error == nil || sh("cargo build", ~timeout=30m).error == nil {
       // `&&` short-circuits too: the suite runs, and only a green suite on a repo
       // without the opt-out marker reaches the release script.
-      if sh("cargo test", timeout=30m).error == nil && !fs.is_file(".skip-release") {
+      if sh("cargo test", ~timeout=30m).error == nil && !fs.is_file(".skip-release") {
         // `??` falls back only on nil, so the `fail` runs only when the variable is
         // unset, and `channel` is a plain `str`, never a `str?`.
         channel := env.get("RELEASE_CHANNEL") ?? fail(
           "RELEASE_CHANNEL is unset; set it to stable or beta",
         )
         // The channel is data, so it is one item of the list: never shell syntax.
-        released := sh([ "./scripts/release.sh", channel ], timeout=30m)
+        released := sh([ "./scripts/release.sh", channel ], ~timeout=30m)
         if released.error != nil { fail("release: #{released.error.message}") }
       } else {
         // `fail()` with no reason ends the run when the cause is obvious.

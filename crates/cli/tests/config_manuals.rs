@@ -2359,7 +2359,7 @@ develop :: service(kanban) {
 {settings}
 
   on_claim proc(card: kanban.Card) {
-    err := kanban.move_to(card, "In Progress — 進行中", at=.top)
+    err := kanban.move_to(card, "In Progress — 進行中", ~at=.top)
     if err != nil { fail(err.message) }
   }
 
@@ -2572,7 +2572,7 @@ Target :: struct {
 }
 
 scribe :: claude.agent(
-  model="opus",
+  ~model="opus",
 )
 
 repo_only :: sandbox {
@@ -2609,7 +2609,7 @@ watchdog :: service(interval) {
     afkd.restart(api_server.name)  // …but this one is declared BELOW: the violation
   }
   on_stop proc() {
-    fs.remove_dir("/srv/web/cache", recursive=true, force=true)
+    fs.remove_dir("/srv/web/cache", ~recursive=true, ~force=true)
   }
 }
 
@@ -2621,7 +2621,7 @@ api_server :: service(interval) {
 }
 
 nightwatch :: claude.agent(
-  model="sonnet",
+  ~model="sonnet",
 )
 
 scratch_only :: sandbox {
@@ -3082,7 +3082,7 @@ const FRAGMENT_PAGE: &str = r#"# Agents
 
 ```afkd
 coder :: claude.agent(
-  timeout=1h,
+  ~timeout=1h,
 )
 ```
 
@@ -5243,7 +5243,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
         "import \"afkd\"\nimport \"service:interval\"\nimport \"agent:claude\"\n\n\
-         reviewer :: claude.agent(model=\"opus\")\n\n\
+         reviewer :: claude.agent(~model=\"opus\")\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run proc(run: afkd.Run) {\n    reviewer(\"review\")\n  }\n}\n",
     );

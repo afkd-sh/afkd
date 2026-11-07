@@ -41,8 +41,8 @@ const PASSWORD: &str = "s3cret";
 /// unequal label width, one with a `→` target and two without — rather than one trivial line.
 const LUNCHBOX: &str = r#"import "afkd"; import "service:interval"
 poster :: claude.agent(
-  model="opus",
-  skills=[ "telegram" ],
+  ~model="opus",
+  ~skills=[ "telegram" ],
 )
 
 develop :: service(interval) {

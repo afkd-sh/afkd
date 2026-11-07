@@ -166,7 +166,17 @@ X :: 0..<3
 daemon.afkd:1:8: error: unexpected `~`
 X :: 1m~2m
        ^
-  hint: `~` makes a jitter range only as a setting's value, `every 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
+  hint: `~` makes a jitter range only as a setting's value, `every 1m~3m`, or names an argument at a call: `~timeout=5m`
+== parser/tilde_alone_takes_a_name ==
+daemon.afkd:8:10: error: `~` alone takes a plain name
+  deploy(~cfg.pause)
+         ^^^^^^^^^^
+  hint: write ~pause=cfg.pause
+== parser/named_argument_needs_tilde ==
+daemon.afkd:6:10: error: named argument needs ~
+  deploy(pause=1m)
+         ^^^^^
+  hint: write ~pause=1m
 == parser/jitter_written_with_to ==
 daemon.afkd:3:9: error: a jitter range is written lo~hi, not lo to hi
   every 4m to 7m
@@ -298,7 +308,7 @@ ship :: proc(pick: proc(repo: str) -> (int, str)?) {
   hint: write `(proc(repo: str) -> (int, str))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil
 == parser/agent_reply_brackets_hold_no_type ==
 daemon.afkd:3:24: error: the brackets after claude.agent hold its reply type
-finder :: claude.agent[1 + 2](model="sonnet")
+finder :: claude.agent[1 + 2](~model="sonnet")
                        ^^^^^
   hint: write a type, as in claude.agent[List[Bad_File]](…)
 == parser/reply_type_after_an_arrow ==
@@ -732,6 +742,11 @@ daemon.afkd:1:1: error: "Result" is a global type and cannot be declared
 Result :: struct { passed: bool, note: str }
 ^^^^^^
   hint: pick another name
+== resolve/tilde_name_not_declared ==
+daemon.afkd:6:11: error: "pause" is not declared
+  deploy(~pause)
+          ^^^^^
+  hint: pass a value: ~pause=…
 == resolve/discard_declared ==
 daemon.afkd:1:1: error: "_" discards a value and declares nothing
 _ :: 1
@@ -1285,10 +1300,10 @@ daemon.afkd:5:8: error: proc "notify" is not a value: its parameter ~via is name
        ^^^^^^
   hint: a proc value takes its arguments in order: drop the ~ from via, or call it: notify(…)
 == check/named_argument_through_a_proc_value ==
-daemon.afkd:2:26: error: a call through a proc value takes no named arguments
-  return step("/srv/リポ", tries=3)
-                           ^^^^^
-  hint: drop "tries=" and pass it in its place
+daemon.afkd:2:27: error: a call through a proc value takes no named arguments
+  return step("/srv/リポ", ~tries=3)
+                            ^^^^^
+  hint: drop "~tries=" and pass it in its place
 == check/optional_proc_called ==
 daemon.afkd:2:3: error: cannot call on_fail, a proc(name: str)?, which may be nil
   on_fail("lint")
@@ -1448,9 +1463,9 @@ daemon.afkd:6:12: error: split returns 2 values, where one value is expected
   hint: destructure them first, one name per value: a, b := split(…)
 == check/a_result_as_a_condition ==
 daemon.afkd:3:7: error: a condition is a bool, found Result[bool, git.Error]
-  if !git.is_merged("feat/ünï — 日本", into="origin/master") {
-      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: read it with match, or give a fallback: git.is_merged("feat/ünï — 日本", into="origin/master") ?? …
+  if !git.is_merged("feat/ünï — 日本", ~into="origin/master") {
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: read it with match, or give a fallback: git.is_merged("feat/ünï — 日本", ~into="origin/master") ?? …
 == check/slot_returns_no_value ==
 daemon.afkd:4:12: error: a slot returns no value
     return 1
@@ -1513,9 +1528,9 @@ daemon.afkd:6:21: error: codex.Agent has no field "cost"
                     ^^^^
   hint: its fields are turns and duration
 == check/unknown_bare_word ==
-daemon.afkd:3:41: error: unknown name "yes"
-  _ = fs.make_dir("/srv/キャッシュ", parents=yes)
-                                             ^^^
+daemon.afkd:3:42: error: unknown name "yes"
+  _ = fs.make_dir("/srv/キャッシュ", ~parents=yes)
+                                              ^^^
   note: std functions take no bare enum words
   hint: did you mean "true"?
 == check/unknown_bare_word_near_a_local ==
@@ -1550,9 +1565,9 @@ daemon.afkd:7:8: error: Build.queued takes no values
        ^^^^^^^^^^
   hint: write .queued
 == check/a_member_build_names_its_values ==
-daemon.afkd:7:16: error: the values a member carries have no names
-  ship(.failed(why="clippy は赤", code=101))
-               ^^^
+daemon.afkd:7:17: error: the values a member carries have no names
+  ship(.failed(~why="clippy は赤", ~code=101))
+                ^^^
   hint: drop the names: .failed("clippy は赤", 101)
 == check/a_member_build_with_too_few_values ==
 daemon.afkd:7:8: error: Build.failed takes 2 values, found 1
@@ -1570,9 +1585,9 @@ daemon.afkd:4:17: error: a Build cannot key a map
                 ^
   hint: match it first, then key the map by what an arm reads
 == check/bare_enum_word ==
-daemon.afkd:4:46: error: unknown name "top"
-  _ = kanban.move_to(card, "Review — 査読", at=top)
-                                               ^^^
+daemon.afkd:4:47: error: unknown name "top"
+  _ = kanban.move_to(card, "Review — 査読", ~at=top)
+                                                ^^^
   note: an enum value is written with a leading dot
   hint: write .top
 == check/cannot_interpolate ==
@@ -1776,36 +1791,36 @@ daemon.afkd:4:8: error: constant "LIMIT" is not callable
   note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called
   hint: remove the ( ) to read it: LIMIT
 == check/positional_after_named ==
-daemon.afkd:2:25: error: a positional argument cannot follow a named one
-  _ = sh(cwd="/tmp/日本", "ls")
-                          ^^^^
+daemon.afkd:2:26: error: a positional argument cannot follow a named one
+  _ = sh(~cwd="/tmp/日本", "ls")
+                           ^^^^
   hint: pass positional arguments first
 == check/named_only ==
-daemon.afkd:2:24: error: timeout is named-only
-  _ = sh("cargo test", 5m)
-                       ^^
-  hint: pass it by name: timeout=5m
+daemon.afkd:2:29: error: timeout is named-only
+  _ = sh("cargo test — 日本", timeout)
+                              ^^^^^^^
+  hint: pass it by name: ~timeout
 == check/too_many_positional ==
 daemon.afkd:3:32: error: fs.read_file takes 1 positional argument
   text := fs.read_file("a.md", "b.md") ?? ""
                                ^^^^^^
   hint: remove the extra argument
 == check/no_parameter ==
-daemon.afkd:5:18: error: deploy has no parameter "versoin"
-  deploy("prod", versoin="2.0 — 日本")
-                 ^^^^^^^
+daemon.afkd:5:19: error: deploy has no parameter "versoin"
+  deploy("prod", ~versoin="2.0 — 日本")
+                  ^^^^^^^
   hint: did you mean "version"?
 == check/passed_twice ==
-daemon.afkd:5:23: error: cmd is passed twice
-  retry("cargo test", cmd="cargo build")
-                      ^^^
+daemon.afkd:5:24: error: cmd is passed twice
+  retry("cargo test", ~cmd="cargo build")
+                       ^^^
   note: the first is here (daemon.afkd:5)
   hint: remove one of them
 == check/positional_by_name ==
-daemon.afkd:5:9: error: cmd is positional
-  retry(cmd="cargo test — 日本")
-        ^^^
-  hint: pass it without the name: "cargo test — 日本"
+daemon.afkd:5:10: error: cmd is positional
+  retry(~cmd="cargo test — 日本")
+         ^^^
+  hint: pass it in its place
 == check/expected_a_sized_value ==
 daemon.afkd:2:12: error: expected a list, map or str, found int
   n := len(3)
@@ -1821,14 +1836,14 @@ daemon.afkd:2:10: error: expected a str or a List[str], found int
          ^
 == check/sh_empty_command_list ==
 daemon.afkd:2:10: error: the command list is empty
-  _ = sh([], timeout=1m)
+  _ = sh([], ~timeout=1m)
          ^^
   hint: name the program as its first item, as in sh([ "make", "test" ])
 == check/detached_with_a_timeout ==
-daemon.afkd:2:49: error: detached=true cannot take a timeout
-  _ = sh("./server --port 8788", detached=true, timeout=1m)
-                                                ^^^^^^^^^^
-  hint: drop the timeout, or set detached=false
+daemon.afkd:2:50: error: ~detached=true cannot take a timeout
+  _ = sh("./server --port 8788", ~detached=true, ~timeout=1m)
+                                                 ^^^^^^^^^^^
+  hint: drop the timeout, or set ~detached=false
 == check/service_starts_itself ==
 daemon.afkd:4:20: error: a service cannot start itself: it is already running
     _ = afkd.start(self)
@@ -1836,19 +1851,19 @@ daemon.afkd:4:20: error: a service cannot start itself: it is already running
   hint: restart it with afkd.restart(self)
 == check/service_waits_on_itself ==
 daemon.afkd:4:25: error: a service cannot wait on itself
-    _ = afkd.stop(self, wait=true)
-                        ^^^^^^^^^
-  hint: drop wait=true: the call happens after this slot returns
+    _ = afkd.stop(self, ~wait=true)
+                        ^^^^^^^^^^
+  hint: drop ~wait=true: the call happens after this slot returns
 == check/timeout_without_a_wait ==
-daemon.afkd:10:40: error: timeout bounds a wait, and this call does not wait
-    _ = afkd.stop("other", wait=false, timeout=1m)
-                                       ^^^^^^^^^^
-  hint: drop the timeout, or wait=true
+daemon.afkd:10:41: error: timeout bounds a wait, and this call does not wait
+    _ = afkd.stop("other", ~wait=false, ~timeout=1m)
+                                        ^^^^^^^^^^^
+  hint: drop the timeout, or pass ~wait=true
 == check/a_daemon_call_takes_a_name_as_a_string ==
 daemon.afkd:10:19: error: afkd.stop takes the service's name as a string
-    _ = afkd.stop(other, timeout=1m)
+    _ = afkd.stop(other, ~timeout=1m)
                   ^^^^^
-  hint: write afkd.stop("other", timeout=1m)
+  hint: write afkd.stop("other", ~timeout=1m)
 == check/a_daemon_call_names_a_declared_service ==
 daemon.afkd:10:19: error: no service is named "othr"
     _ = afkd.stop("othr")
@@ -1856,13 +1871,13 @@ daemon.afkd:10:19: error: no service is named "othr"
   hint: did you mean "other" (daemon.afkd:2)?
 == check/self_takes_no_daemon ==
 daemon.afkd:4:28: error: self is a service of this daemon, so it takes no daemon
-    _ = afkd.restart(self, daemon=afkd.connect("orion"))
-                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    _ = afkd.restart(self, ~daemon=afkd.connect("orion"))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: name the service as a string, as in "site"
 == check/a_literal_endpoint_is_a_host_and_port ==
-daemon.afkd:4:39: error: "orion:http" is not a host[:port]
-  _ = afkd.reload(daemon=afkd.connect("orion:http"))
-                                      ^^^^^^^^^^^^
+daemon.afkd:4:40: error: "orion:http" is not a host[:port]
+  _ = afkd.reload(~daemon=afkd.connect("orion:http"))
+                                       ^^^^^^^^^^^^
   note: the port must be 1 to 65535
   hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
 == check/set_capacity_range ==
@@ -1893,9 +1908,9 @@ daemon.afkd:4:21: error: the pattern compiles past the 10 MiB size limit
                     ^^^^^^^^^^^^^^^^^
   hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
 == check/invalid_separator ==
-daemon.afkd:4:40: error: invalid separator ";;": the separator is one character other than a quote or a line break
-  return len(csv.decode_rows(text, sep=";;") ?? [ ])
-                                       ^^^^
+daemon.afkd:4:41: error: invalid separator ";;": the separator is one character other than a quote or a line break
+  return len(csv.decode_rows(text, ~sep=";;") ?? [ ])
+                                        ^^^^
   hint: write one character, such as ";" or "\t"
 == check/type_argument_is_a_value ==
 daemon.afkd:5:26: error: json.decode's second argument is a type, as in json.decode(text, List[Row])
@@ -1934,16 +1949,16 @@ daemon.afkd:7:26: error: json.decode reads JSON data, not a duration
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/encode_not_json_data ==
 daemon.afkd:6:22: error: json.encode writes JSON data, and Row.when is a duration
-  return json.encode(rows) + json.encode(wait, indent=true)
+  return json.encode(rows) + json.encode(wait, ~indent=true)
                      ^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 daemon.afkd:6:42: error: json.encode writes JSON data, not a duration
-  return json.encode(rows) + json.encode(wait, indent=true)
+  return json.encode(rows) + json.encode(wait, ~indent=true)
                                          ^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_not_json_data ==
 daemon.afkd:5:24: error: a reply is JSON data, and Bad_File.when is a duration
-finder :: claude.agent[List[Bad_File]](model="sonnet")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
                        ^^^^^^^^^^^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_on_a_type_without_replies ==
@@ -1958,7 +1973,7 @@ daemon.afkd:4:10: error: plugin kanban has no action "archive"
   hint: its actions are add_label, add_member, comment or move_to
 == check/plugin_has_no_sessions ==
 daemon.afkd:6:11: error: plugin scribe has no sessions
-  chat := scribe.session(writer, key="notes — メモ")
+  chat := scribe.session(writer, ~key="notes — メモ")
           ^^^^^^^^^^^^^^
   note: its worker kinds deep and scribe declare no session support
   hint: call the agent itself: <agent>(prompt), which its session setting governs
@@ -1966,22 +1981,22 @@ daemon.afkd:6:11: error: plugin scribe has no sessions
 daemon.afkd:6:12: error: claude.session_open is now claude.session
   notes := claude.session_open(coder, "#{card}/notes — メモ")
            ^^^^^^^^^^^^^^^^^^^
-  hint: write claude.session(coder, key="#{card}/notes — メモ")
+  hint: write claude.session(coder, ~key="#{card}/notes — メモ")
 == check/retired_agent_form ==
 daemon.afkd:5:11: error: an agent is made by a call: claude.agent(…)
 finder :: agent(claude) -> List[Bad_File] {
           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write finder :: claude.agent[List[Bad_File]](model="sonnet", effort=.high, tools=[ "Read", "Grep" ], skills=[ "review — 日本" ])
+  hint: write finder :: claude.agent[List[Bad_File]](~model="sonnet", ~effort=.high, ~tools=[ "Read", "Grep" ], ~skills=[ "review — 日本" ])
 == check/agent_call_outside_a_declaration ==
 daemon.afkd:8:16: error: claude.agent(…) makes an agent only as the value of a declaration or a local
-  return count(claude.agent(model=model))
-               ^^^^^^^^^^^^^^^^^^^^^^^^^
+  return count(claude.agent(~model=model))
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: make it on a line of its own: a := claude.agent(…)
 == check/local_agent_keeps_no_conversation ==
 daemon.afkd:5:35: error: a local agent cannot keep a conversation
-  notes := claude.session(writer, key="#{card}/notes — メモ")
-                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: declare it with ::, as in writer :: claude.agent(model=model)
+  notes := claude.session(writer, ~key="#{card}/notes — メモ")
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: declare it with ::, as in writer :: claude.agent(~model=model)
 == check/local_enum_member_names_its_enum ==
 daemon.afkd:4:13: error: cannot tell which enum .high belongs to
   effort := .high
@@ -1989,7 +2004,7 @@ daemon.afkd:4:13: error: cannot tell which enum .high belongs to
   hint: write effort: claude.Effort = .high
 == check/plugin_agent_declares_a_reply_type ==
 daemon.afkd:3:24: error: only a claude or codex agent declares its reply type
-writer :: scribe.agent[List[str]](model="scribe-2")
+writer :: scribe.agent[List[str]](~model="scribe-2")
                        ^^^^^^^^^
   note: an agent of a plugin's worker kind replies with text
   hint: drop the brackets: scribe.agent(…)
@@ -2084,9 +2099,9 @@ daemon.afkd:2:10: error: .ok takes 1 value, found 2
          ^^^^^^^^^^^^^^
   hint: write .ok(value)
 == check/a_result_member_names_its_value ==
-daemon.afkd:2:15: error: the values a member carries have no names
-  return .err(error="半分 — 日本")
-              ^^^^^
+daemon.afkd:2:16: error: the values a member carries have no names
+  return .err(~error="半分 — 日本")
+               ^^^^^
   hint: drop the names: .err("半分 — 日本")
 == check/a_result_member_without_its_value ==
 daemon.afkd:2:10: error: Result[int, str].ok takes 1 value
@@ -2145,9 +2160,9 @@ daemon.afkd:2:3: error: unknown setting "lanes" for queue
   ^^^^^
   hint: its settings are capacity
 == settings/setting_of_the_other_kind ==
-daemon.afkd:3:48: error: codex.agent has no parameter "tools"
-reviewer :: codex.agent(model="gpt-5.1-codex", tools=[ "Bash" ])
-                                               ^^^^^
+daemon.afkd:3:50: error: codex.agent has no parameter "tools"
+reviewer :: codex.agent(~model="gpt-5.1-codex", ~tools=[ "Bash" ])
+                                                 ^^^^^
   note: tools is a parameter of claude.agent
   hint: remove it, or call claude.agent(…)
 == settings/slot_needs_proc ==
@@ -2286,9 +2301,9 @@ jail :: sandbox
 ^^^^
   hint: set at least one of them
 == settings/agent_timeout ==
-daemon.afkd:3:11: error: timeout must be longer than 0s
-  timeout=0s,
-          ^^
+daemon.afkd:3:12: error: timeout must be longer than 0s
+  ~timeout=0s,
+           ^^
   hint: write a duration above 0s, such as 30m
 == settings/interval_every ==
 daemon.afkd:3:9: error: every must be longer than 0s
@@ -2431,17 +2446,17 @@ daemon.afkd:8:17: error: on_claim under service(kanban) takes no run: it runs be
                 ^^^^^^^^^^^^^
   hint: write on_claim proc(card: kanban.Card)
 == settings/session_per_claim ==
-daemon.afkd:3:11: error: session=.per_claim needs a trigger that claims work
-  session=.per_claim,
-          ^^^^^^^^^^
+daemon.afkd:3:12: error: ~session=.per_claim needs a trigger that claims work
+  ~session=.per_claim,
+           ^^^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing
-  hint: drop session=.per_claim, or use the agent only under a claiming trigger
+  hint: drop ~session=.per_claim, or use the agent only under a claiming trigger
 == settings/session_per_claim_in_a_script ==
-daemon.afkd:3:11: error: session=.per_claim needs a trigger that claims work
-  session=.per_claim,
-          ^^^^^^^^^^
+daemon.afkd:3:12: error: ~session=.per_claim needs a trigger that claims work
+  ~session=.per_claim,
+           ^^^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afkd:6), and a script claims nothing
-  hint: write session=.shared, or make a session with claude.session(…)
+  hint: write ~session=.shared, or make a session with claude.session(…)
 == settings/plugin_setting_without_a_file ==
 daemon.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
 LABEL :: "日本"
@@ -2512,9 +2527,9 @@ daemon.afkd:2:12: warning: queue "heavy" is paused at capacity 0
   note: every run on it waits until the lane gets capacity
   hint: give it capacity, or open it at run time with afkd.set_capacity
 == warn/unresolved_skill ==
-daemon.afkd:3:12: warning: skill "review-日本" is not bundled or provided by an installed plugin
-  skills=[ "review-日本" ],
-           ^^^^^^^^^^^^^
+daemon.afkd:3:13: warning: skill "review-日本" is not bundled or provided by an installed plugin
+  ~skills=[ "review-日本" ],
+            ^^^^^^^^^^^^^
   note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
 == warn/weak_webhook_secret ==
 daemon.afkd:3:10: warning: webhook secret is shorter than 32 characters

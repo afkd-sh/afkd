@@ -30,7 +30,7 @@ repo_only :: sandbox {
 }
 
 reviewer :: claude.agent(
-  model=MODEL, // MODEL stays a string
+  ~model=MODEL, // MODEL stays a string
 )
 
 docs_audit :: service(interval) {

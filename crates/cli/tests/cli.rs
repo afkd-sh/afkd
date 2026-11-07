@@ -616,7 +616,7 @@ fn doctor_prints_config_warnings_before_the_host_section() {
         r#"import "afkd"; import "service:interval"; import "agent:claude"
 
 bot :: claude.agent(
-  model="gpt-5",
+  ~model="gpt-5",
 )
 
 s :: service(interval) {
@@ -936,7 +936,7 @@ fn skills_config(root: &Path, skills: &[&str]) -> String {
     format!(
         r#"import "afkd"; import "service:interval"; import "agent:claude"
 
-bot :: claude.agent(skills=[ {skills} ])
+bot :: claude.agent(~skills=[ {skills} ])
 
 discuss :: service(interval) {{
   every    1s
@@ -1018,7 +1018,7 @@ fn validate_warns_only_on_a_skill_nothing_supplies() {
     let warning = |name: &str| {
         format!("warning: skill \"{name}\" is not bundled or provided by an installed plugin")
     };
-    let typo = format!("daemon.afkd:3:30: {}", warning("telegram/commenting"));
+    let typo = format!("daemon.afkd:3:31: {}", warning("telegram/commenting"));
     for (skills, plugin, expected) in [
         (&["telegram/commenting"][..], false, Some(typo.clone())),
         (&["telegram", "@local/inbox/triage"], true, None),

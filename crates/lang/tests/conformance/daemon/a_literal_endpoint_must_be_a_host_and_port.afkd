@@ -26,8 +26,8 @@ main :: proc(args: List[str]) {
   _ = afkd.connect("::1")
   _ = afkd.connect(args[0])
   _ = afkd.connect("#{args[0]}:9000")
-  d := afkd.connect("orion", password="s3cret")
-  _ = afkd.connect("orion", "s3cret") // error: password is named-only // hint: pass it by name: password="s3cret"
+  d := afkd.connect("orion", ~password="s3cret")
+  _ = afkd.connect("orion", "s3cret") // error: password is named-only // hint: pass it by name: ~password="s3cret"
   _ = afkd.connect(8788) // error: expected str, found int // note: parameter endpoint of afkd.connect takes a str
   $ echo "#{d}" // error: cannot interpolate an afkd.Daemon
 }

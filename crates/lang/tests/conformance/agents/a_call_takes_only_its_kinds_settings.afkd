@@ -10,24 +10,24 @@ import "@test/scribe"
 
 NONE :: 0ms
 
-critic :: claude.agent(model="sonnet")
-reviewer :: codex.agent(model="gpt-5.1-codex")
-writer :: scribe.agent(model="scribe-2")
+critic :: claude.agent(~model="sonnet")
+reviewer :: codex.agent(~model="gpt-5.1-codex")
+writer :: scribe.agent(~model="scribe-2")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = critic("p", modle="opus") // error: critic has no parameter "modle" // hint: did you mean "model"?
-    _ = critic("p", tools=[ "Bash" ]) // error: critic has no parameter "tools" // hint: its parameters are prompt, timeout, model and effort
+    _ = critic("p", ~modle="opus") // error: critic has no parameter "modle" // hint: did you mean "model"?
+    _ = critic("p", ~tools=[ "Bash" ]) // error: critic has no parameter "tools" // hint: its parameters are prompt, timeout, model and effort
     chat := claude.session(critic)
-    _ = chat("p", skills=[ "review" ]) // error: chat has no parameter "skills" // hint: its parameters are prompt, timeout, model and effort
-    _ = writer("p", effort=.high) // error: writer has no parameter "effort" // note: effort is a setting of claude and codex // hint: its parameters are prompt and timeout
-    _ = writer("p", model="scribe-3") // error: writer has no parameter "model" // hint: its parameters are prompt and timeout
-    _ = reviewer("p", effort=.max) // error: codex.Effort has no member "max" // hint: its members are .minimal, .low, .medium, .high and .xhigh
-    _ = critic("p", effort=.minimal) // error: claude.Effort has no member "minimal" // hint: its members are .low, .medium, .high, .xhigh and .max
-    _ = critic("p", effort=codex.Effort.high) // error: expected claude.Effort, found codex.Effort // note: parameter effort of critic takes a claude.Effort
-    _ = critic("p", timeout=0s) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
-    _ = critic("p", timeout=NONE) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
-    _ = critic("p", timeout=-5m) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
-    _ = critic("p", "opus") // error: model is named-only // hint: pass it by name: model="opus"
+    _ = chat("p", ~skills=[ "review" ]) // error: chat has no parameter "skills" // hint: its parameters are prompt, timeout, model and effort
+    _ = writer("p", ~effort=.high) // error: writer has no parameter "effort" // note: effort is a setting of claude and codex // hint: its parameters are prompt and timeout
+    _ = writer("p", ~model="scribe-3") // error: writer has no parameter "model" // hint: its parameters are prompt and timeout
+    _ = reviewer("p", ~effort=.max) // error: codex.Effort has no member "max" // hint: its members are .minimal, .low, .medium, .high and .xhigh
+    _ = critic("p", ~effort=.minimal) // error: claude.Effort has no member "minimal" // hint: its members are .low, .medium, .high, .xhigh and .max
+    _ = critic("p", ~effort=codex.Effort.high) // error: expected claude.Effort, found codex.Effort // note: parameter effort of critic takes a claude.Effort
+    _ = critic("p", ~timeout=0s) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
+    _ = critic("p", ~timeout=NONE) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
+    _ = critic("p", ~timeout=-5m) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
+    _ = critic("p", "opus") // error: model is named-only // hint: pass it by name: ~model="opus"
   }
 }

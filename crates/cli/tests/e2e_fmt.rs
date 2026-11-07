@@ -26,8 +26,8 @@ BRANCH :: "main" // the branch 🚀 to build
 RETRIES :: 3    // tries before giving up
 
 nightly :: claude.agent(
-  timeout=30m,
-  model="sonnet", permission_mode=.accept_edits,
+  ~timeout=30m,
+  ~model="sonnet", ~permission_mode=.accept_edits,
 )
 
 build :: service(interval) {

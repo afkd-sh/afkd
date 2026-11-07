@@ -180,7 +180,7 @@ DONE :: kanban.done_list
 
 review :: service(kanban) {
   on_run proc(run: afkd.Run, card: board.Card) {
-    _ = kanban.move_to(card, "Done — 完了", at=.bottom)
+    _ = kanban.move_to(card, "Done — 完了", ~at=.bottom)
   }
 }
 "#,

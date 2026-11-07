@@ -2,8 +2,8 @@
 // spec: 5.10
 import "afkd"; import "std:fs"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-builder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+builder :: claude.agent(~model="opus")
+reviewer :: codex.agent(~model="gpt-5.1-codex")
 
 Ran :: struct {
   result: afkd.Process_Result,
@@ -53,7 +53,7 @@ tally :: proc(runs: List[Ran], made: Map[fs.Error?]) -> int {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    passed := check(sh("cargo test", timeout=30m))
+    passed := check(sh("cargo test", ~timeout=30m))
     n, r := fetch()
     made := { cache: r }
     made["logs"] = fs.make_dir("/var/log/ログ 📦")

@@ -8,9 +8,9 @@ import "@test/scribe"
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
-reviewer :: codex.agent(model="gpt-5.1-codex")
-writer :: scribe.agent(model="scribe-2")
+finder :: claude.agent[List[Bad_File]](~model="sonnet")
+reviewer :: codex.agent(~model="gpt-5.1-codex")
+writer :: scribe.agent(~model="scribe-2")
 
 keep :: proc(files: List[Bad_File]) -> int {
   len(files)

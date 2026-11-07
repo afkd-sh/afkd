@@ -29,8 +29,8 @@ go :: proc(names: List[str], counts: Map[int]) {
   _ = slice(3, 0) // error: expected a list or str, found int
   _ = slic(names, 0) // error: unknown name "slic" // hint: did you mean "slice"?
   _ = slice(names, "1") // error: expected int, found str // note: parameter from of slice takes an int // hint: write 1 without quotes
-  _ = slice(names, 0, 2) // error: to is named-only // hint: pass it by name: to=2
-  _ = slice(names, 0, upto=2) // error: slice has no parameter "upto" // hint: did you mean "to"?
+  _ = slice(names, 0, 2) // error: to is named-only // hint: pass it by name: ~to=2
+  _ = slice(names, 0, ~upto=2) // error: slice has no parameter "upto" // hint: did you mean "to"?
   _ = unique() // error: missing argument xs of unique
   _ = unique("abc") // error: expected a list, found str
   _ = uniqe(names) // error: unknown name "uniqe" // hint: did you mean "unique"?

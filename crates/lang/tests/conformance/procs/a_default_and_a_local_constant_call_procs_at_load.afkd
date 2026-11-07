@@ -39,7 +39,7 @@ site :: service(manual) {
       "#{text} — #{by}"
     }
     $ echo #{greet()}
-    $ echo #{greet("日本 ✓", tries=1)}
+    $ echo #{greet("日本 ✓", ~tries=1)}
     for label in LABELS {
       $ echo #{label}
     }

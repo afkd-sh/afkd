@@ -945,7 +945,7 @@ ledger :: service(manual) {{
     oere := [ 1250, 87, 3, 4999 ]
     costs := [ 0.42, 1.5, 0.08 ]
     total := {ns}.sum(oere)
-    kronor := {ns}.round(float(total) / 100.0, places=2)
+    kronor := {ns}.round(float(total) / 100.0, ~places=2)
     down := {ns}.floor(kronor)
     up := {ns}.ceil(kronor)
     drift := {ns}.abs(-3)
@@ -1008,9 +1008,9 @@ fn price_list(imports: &str, ns: &str) -> String {
 
 prices :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    maps := {ns}.decode("vara;öre\nkaffe — 日本;1250\n", sep=";")
+    maps := {ns}.decode("vara;öre\nkaffe — 日本;1250\n", ~sep=";")
     rows := {ns}.decode_rows("\"a, b\",✓\n")
-    report := {ns}.encode(rows ?? [ ], sep="\t")
+    report := {ns}.encode(rows ?? [ ], ~sep="\t")
     $ echo #{{len(maps ?? [ ])}} #{{report}}
   }}
 }}
@@ -1048,9 +1048,9 @@ fn api_caller(imports: &str, ns: &str) -> String {
 
 pinger :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    resp := {ns}.get("https://api.example.com/v1/日本", headers={{ accept: "✓" }})
-    sent := {ns}.post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
-    gone := {ns}.request("delete", "https://api.example.com/v1/1", body="")
+    resp := {ns}.get("https://api.example.com/v1/日本", ~headers={{ accept: "✓" }})
+    sent := {ns}.post("https://api.example.com/v1", "{{\"a\": 1}}", ~timeout=5s)
+    gone := {ns}.request("delete", "https://api.example.com/v1/1", ~body="")
     match resp {{
       .ok(got) => {{
         t: {ns}.Response = got

@@ -11,10 +11,10 @@ pinger :: service(manual) {
     b := http.post("https://api.example.com/v1/日本") ?? fail() // error: missing argument body of http.post
     c := http.request("PATCH") ?? fail() // error: missing argument url of http.request
     names := [ "accept", "application/json" ]
-    d := http.get("https://api.example.com", headers=names) ?? fail() // error: expected Map[str], found List[str] // note: parameter headers of http.get takes a Map[str] // note: "names" is a List[str], declared here (daemon.afkd:13)
-    e := http.get("https://api.example.com", timeout=30) ?? fail() // error: expected duration, found int // note: parameter timeout of http.get takes a duration // hint: a duration has a unit: write 30s or 30m
-    f := http.request("PUT", "https://api.example.com", "{}") ?? fail() // error: body is named-only // hint: pass it by name: body="{}"
-    g := http.post("https://api.example.com", "{}", { accept: "✓" }) ?? fail() // error: headers is named-only // hint: pass it by name: headers={ accept: "✓" }
+    d := http.get("https://api.example.com", ~headers=names) ?? fail() // error: expected Map[str], found List[str] // note: parameter headers of http.get takes a Map[str] // note: "names" is a List[str], declared here (daemon.afkd:13)
+    e := http.get("https://api.example.com", ~timeout=30) ?? fail() // error: expected duration, found int // note: parameter timeout of http.get takes a duration // hint: a duration has a unit: write 30s or 30m
+    f := http.request("PUT", "https://api.example.com", "{}") ?? fail() // error: body is named-only // hint: pass it by name: ~body="{}"
+    g := http.post("https://api.example.com", "{}", { accept: "✓" }) ?? fail() // error: headers is named-only // hint: pass it by name: ~headers={ accept: "✓" }
     h := http.gett("https://api.example.com") ?? fail() // error: std namespace http has no member "gett" // hint: did you mean "get"?
     i := http.fetch("https://api.example.com") ?? fail() // error: std namespace http has no member "fetch" // hint: its members are get, post and request
     j := http.get // error: http.get is a function // hint: call it: http.get(…)

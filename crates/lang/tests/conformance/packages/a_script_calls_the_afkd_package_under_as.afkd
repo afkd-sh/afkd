@@ -11,7 +11,7 @@ halt :: proc(s: rt.Service, lane: str, q: rt.Queue, r: rt.Run, o: rt.Outcome, sb
   _ = rt.stop("lunchbox.develop")
   _ = rt.restart("develop.#{r.id}")
   _ = rt.run(s.name)
-  _ = rt.stop(s.name, wait=true, timeout=1m)
+  _ = rt.stop(s.name, ~wait=true, ~timeout=1m)
   _ = rt.set_capacity(lane, 2)
   _ = rt.reset_capacity("ops.重い")
   match rt.get_capacity(lane) {

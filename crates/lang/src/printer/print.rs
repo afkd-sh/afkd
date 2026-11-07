@@ -1054,10 +1054,13 @@ impl<'s> Printer<'s> {
     }
 
     fn arg(&mut self, arg: &Arg) -> ListItem {
-        let value = self.expr(&arg.value);
         let doc = match &arg.name {
-            Some(name) => Doc::Concat(vec![Doc::text(format!("{}=", name.name)), value]),
-            None => value,
+            Some(name) if arg.short => Doc::text(format!("~{}", name.name)),
+            Some(name) => Doc::Concat(vec![
+                Doc::text(format!("~{}=", name.name)),
+                self.expr(&arg.value),
+            ]),
+            None => self.expr(&arg.value),
         };
         self.list_item(&arg.trivia, doc)
     }

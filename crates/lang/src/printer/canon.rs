@@ -2,8 +2,9 @@
 //! spellings lang-v2 leaves to it (§8.1, §2.6, §7.11, §4.3, §7.6). A default drops a type
 //! its value already gives, an identifier map key loses its quotes, an `sh("…")` assigned
 //! whole becomes the `$` value that runs the same command, a setting's list of one
-//! becomes its item, and a `return` that ends a proc's body becomes the value it returns,
-//! each only where the result reads back the same.
+//! becomes its item, a named argument `~x=x` becomes `~x`, and a `return` that ends a
+//! proc's body becomes the value it returns, each only where the result reads back the
+//! same.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -309,6 +310,11 @@ impl Canon {
                 self.expr(callee);
                 for arg in args {
                     self.expr(&mut arg.value);
+                    // `~x=x` passes the name in scope, which `~x` alone says.
+                    arg.short = arg.name.as_ref().is_some_and(|name| {
+                        arg.value.trivia.is_empty()
+                            && matches!(&arg.value.kind, ExprKind::Name(value) if *value == name.name)
+                    });
                 }
             }
             ExprKind::If(stmt) => self.if_stmt(stmt),

@@ -7,7 +7,7 @@ import "agent:claude"
 import "std:io"
 
 coder :: claude.agent(
-  session=.per_claim,
+  ~session=.per_claim,
 )
 
 main :: proc(args: List[str]) {

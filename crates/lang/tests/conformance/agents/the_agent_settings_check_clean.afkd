@@ -5,22 +5,22 @@
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 builder :: claude.agent(
-  timeout=4h,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  skills=[ "@test/kanban/kanban" ],
-  tools=[ "Bash", "Edit", "Read", "Write" ],
-  allow=[ "Bash(cargo test *)", "Bash(git diff *)" ],
-  deny=[ "Bash(git push *)" ],
-  session=.shared,
+  ~timeout=4h,
+  ~model="opus",
+  ~effort=.high,
+  ~permission_mode=.bypass_permissions,
+  ~skills=[ "@test/kanban/kanban" ],
+  ~tools=[ "Bash", "Edit", "Read", "Write" ],
+  ~allow=[ "Bash(cargo test *)", "Bash(git diff *)" ],
+  ~deny=[ "Bash(git push *)" ],
+  ~session=.shared,
 )
 
 reviewer :: codex.agent(
-  timeout=20m,
-  model="gpt-5.1-codex",
-  effort=.minimal,
-  session=.fresh,
+  ~timeout=20m,
+  ~model="gpt-5.1-codex",
+  ~effort=.minimal,
+  ~session=.fresh,
 )
 
 develop :: service(manual) {

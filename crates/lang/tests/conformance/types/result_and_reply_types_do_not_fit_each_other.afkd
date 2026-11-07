@@ -2,7 +2,7 @@
 // spec: 5.10
 import "afkd"; import "std:fs"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-builder :: claude.agent(model="opus")
+builder :: claude.agent(~model="opus")
 
 Ran :: struct { result: afkd.Process_Result }
 
@@ -19,7 +19,7 @@ made :: proc() -> fs.Error? {
 }
 
 stopped :: proc() -> afkd.Daemon_Error? {
-  fs.remove_dir("/srv/キャッシュ", recursive=true) // error: expected afkd.Daemon_Error?, found fs.Error? // note: stopped returns afkd.Daemon_Error? (daemon.afkd:21)
+  fs.remove_dir("/srv/キャッシュ", ~recursive=true) // error: expected afkd.Daemon_Error?, found fs.Error? // note: stopped returns afkd.Daemon_Error? (daemon.afkd:21)
 }
 
 site :: service(manual) {

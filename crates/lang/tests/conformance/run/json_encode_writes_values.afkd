@@ -22,14 +22,14 @@ site :: service(manual) {
       kids: [ leaf ],
     }
     io.println(json.encode(row))
-    io.println(json.encode(row, indent=true))
+    io.println(json.encode(row, ~indent=true))
     io.println(json.encode([ 1.0, -0.0, 2.5, 1000000000000000000000.0, 1.0 / 3.0 ]))
     io.println(json.encode({ "on": true, "off": false }))
     maybe: Level? = nil
     io.println("#{json.encode(maybe)} #{json.encode(Level.high)} #{json.encode("line\nnext")}")
-    io.println(json.encode([ [ ] , [ 1 ] ], indent=true))
+    io.println(json.encode([ [ ] , [ 1 ] ], ~indent=true))
     back := json.decode(json.encode(row), Row) ?? leaf
-    pretty := json.decode(json.encode(row, indent=true), Row) ?? leaf
+    pretty := json.decode(json.encode(row, ~indent=true), Row) ?? leaf
     io.println("#{back == row} #{pretty == row}")
   }
 }

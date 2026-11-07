@@ -981,7 +981,7 @@ impl<'a> Checker<'a> {
                     .and_then(|schema| schema.key(&setting.key.name))
                     .map(|key| &key.ty);
                 let value = self.setting_as_arg(file, &setting.value, ty);
-                format!("{}={value}", setting.key.name)
+                format!("~{}={value}", setting.key.name)
             })
             .collect();
         self.push(
@@ -1967,9 +1967,9 @@ impl<'a> Checker<'a> {
                         ),
                         match &per_claim.session {
                             Some(session) => {
-                                format!("write session=.shared, or make a session with {session}(…)")
+                                format!("write ~session=.shared, or make a session with {session}(…)")
                             }
-                            None => "write session=.shared".to_owned(),
+                            None => "write ~session=.shared".to_owned(),
                         },
                     ),
                     Claimless::Slot(slot) => (
@@ -1979,13 +1979,13 @@ impl<'a> Checker<'a> {
                             self.at(slot.file, slot.service.name.span),
                             slot.kind
                         ),
-                        "drop session=.per_claim, or use the agent only under a claiming trigger"
+                        "drop ~session=.per_claim, or use the agent only under a claiming trigger"
                             .to_owned(),
                     ),
                 };
                 let diag = Diagnostic::error(
                     per_claim.span,
-                    "session=.per_claim needs a trigger that claims work",
+                    "~session=.per_claim needs a trigger that claims work",
                 )
                 .note(note)
                 .hint(hint);

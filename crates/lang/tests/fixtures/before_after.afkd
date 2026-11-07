@@ -11,13 +11,13 @@ repo_only :: sandbox {
   read_only  "/usr", "/etc/ssl", "/etc/resolv.conf"
 }
 
-builder :: claude.agent(timeout=45m, model="opus", effort=.high)
+builder :: claude.agent(~timeout=45m, ~model="opus", ~effort=.high)
 
 critic :: claude.agent(
-  timeout=20m,
-  model="opus",
-  effort=.max,
-  deny=[ "Edit", "Write", "Bash(git push *)" ],
+  ~timeout=20m,
+  ~model="opus",
+  ~effort=.max,
+  ~deny=[ "Edit", "Write", "Bash(git push *)" ],
 )
 
 task :: proc(run: afkd.Run) {

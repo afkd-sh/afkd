@@ -5,8 +5,8 @@
 // `scribe.Reply`, which its call's result holds.
 import "afkd"; import "service:manual"; import "@test/scribe"
 
-writer :: scribe.agent(model="scribe-2")
-thinker :: scribe.deep_agent(tier=.large)
+writer :: scribe.agent(~model="scribe-2")
+thinker :: scribe.deep_agent(~tier=.large)
 
 draft :: proc(a: scribe.Agent, task: str) -> Result[scribe.Reply, scribe.Error] {
   a(`

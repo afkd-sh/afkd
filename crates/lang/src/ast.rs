@@ -166,7 +166,7 @@ pub struct Definition {
     pub ret: Option<Type>,
     /// The settings; a bare `queue` and an agent have none.
     pub body: Option<Body>,
-    /// The call that makes an agent, as written: `claude.agent[T](model="opus")`. Boxed, so
+    /// The call that makes an agent, as written: `claude.agent[T](~model="opus")`. Boxed, so
     /// no definition grows.
     pub call: Option<Box<Expr>>,
     /// From the kind word to the body's `}`, or to the `)` or kind word without one; an
@@ -1432,13 +1432,15 @@ pub enum Member {
     },
 }
 
-/// One call argument, positional or `name=value`.
+/// One call argument: positional, `~name=value` or `~name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arg {
     /// The name of a named argument.
     pub name: Option<Ident>,
     /// The value.
     pub value: Expr,
+    /// Whether it is `~name` alone, whose `value` is that name.
+    pub short: bool,
     /// From the name, or the value, to the value's end.
     pub span: Span,
     /// Its comments and the blank lines before it.

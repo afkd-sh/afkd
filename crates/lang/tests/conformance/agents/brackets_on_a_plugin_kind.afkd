@@ -4,5 +4,5 @@
 // error whose hint writes the call without them.
 import "@test/scribe"
 
-writer :: scribe.agent[List[str]](model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.agent(…)
-thinker :: scribe.deep_agent[int](tier=.large) // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.deep_agent(…)
+writer :: scribe.agent[List[str]](~model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.agent(…)
+thinker :: scribe.deep_agent[int](~tier=.large) // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.deep_agent(…)
