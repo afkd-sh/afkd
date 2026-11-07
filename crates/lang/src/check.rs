@@ -730,6 +730,11 @@ const EMPTY_HINT: &str =
 
 const DEFAULT_HINT: &str = "use a literal or a constant; compute anything else in the body";
 
+/// The hint for a default that names `what`, which is not known at load (§8.1).
+fn run_time_default_hint(what: &str) -> String {
+    format!("{what} is not known at load; drop the default and pass it, or name it in the body")
+}
+
 /// The hint for a `.member` no enum the file sees has, which names its enum only by where
 /// it stands (§5.2).
 const MEMBER_IN_CONTEXT: &str = "write .member where an enum is expected: an argument, a return, \
@@ -1577,10 +1582,7 @@ impl<'a> Checker<'a> {
                 self.not_default(
                     sc,
                     span,
-                    format!(
-                        "{kind} \"{written}\" is not known at load; drop the default and pass it, \
-                         or name it in the body"
-                    ),
+                    run_time_default_hint(&format!("{kind} \"{written}\"")),
                 );
                 self.def_type(decl, def)
             }
@@ -5057,6 +5059,12 @@ impl<'a> Checker<'a> {
                 let function = stdlib::lookup(Some(ns), &key);
                 // `int.to_str` is also a value of a proc type (§8.1, §14.9).
                 if let Some(sig) = function.and_then(StdFn::proc_sig) {
+                    // Known at run time only, so no default (§8.1); typed as itself, so nothing
+                    // else is reported.
+                    if sc.site == Site::Default {
+                        let hint = run_time_default_hint(&format!("{name}.{key}"));
+                        self.not_default(sc, through(member), hint);
+                    }
                     return Head::value(Type::Proc(Arc::new(sig)), 1);
                 }
                 if function.is_some() {
