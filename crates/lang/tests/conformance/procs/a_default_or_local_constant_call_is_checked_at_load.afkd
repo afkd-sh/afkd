@@ -35,7 +35,7 @@ back :: proc() -> int {
   again()
 }
 
-dated :: proc(~stamp := sh("date")) { // error: a default is a load-time value: literals and constants // hint: use a literal or a constant; compute anything else in the body
+dated :: proc(~stamp := sh("date")) { // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of len, contains and has_key; compute anything else in the body
 }
 
 titled :: proc(title: str = stage_count()) -> str { // error: expected str, found int // note: parameter title is declared here (daemon.afkd:41) // hint: interpolate it: "#{stage_count()}"

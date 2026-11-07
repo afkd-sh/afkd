@@ -1,0 +1,27 @@
+// case: fail
+// spec: 8.1, 4.3, 4.4
+// A parameter's default and a setting run their calls at load, where a local proc is not
+// bound: a call of one, written directly or inside another call or a string, is one error
+// whose hint moves the proc to the top level.
+import "afkd"; import "service:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    near :: proc() -> str {
+      "/srv/日本 ✓"
+    }
+    tag :: proc(t := near()) -> str { // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
+      t
+    }
+    span :: proc(~cols := len(near())) -> int { // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
+      cols
+    }
+    box :: sandbox {
+      read_write near() // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
+      read_only  "#{near()}/キャッシュ" // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
+    }
+    with sandbox(box) {
+      $ echo #{tag()} #{span()}
+    }
+  }
+}

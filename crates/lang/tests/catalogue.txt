@@ -1179,6 +1179,16 @@ daemon.afkd:7:14: error: sandbox cycle: repo_jail -> repo_dirs -> repo_jail
   read_write repo_dirs()
              ^^^^^^^^^^^
   hint: a sandbox cannot depend on itself
+== consts/default_calls_a_local_proc ==
+daemon.afkd:5:20: error: near() cannot run at load: a proc called at load is a top-level one, and near is local
+  tag :: proc(t := near()) -> str {
+                   ^^^^^^
+  hint: move near to the top level of the file
+== consts/setting_calls_a_local_proc ==
+daemon.afkd:6:16: error: near() cannot run at load: a proc called at load is a top-level one, and near is local
+    read_write near()
+               ^^^^^^
+  hint: move near to the top level of the file
 == check/mismatch_interpolate ==
 daemon.afkd:6:9: error: expected str, found int
   greet(n)
@@ -1250,12 +1260,12 @@ daemon.afkd:4:16: error: afkd.Process_Result has no field "ok"
                ^^
   hint: a failure is its error, nil when it worked: test built.error != nil, or built.error == nil for a success
 == check/default_not_known_at_load ==
-daemon.afkd:1:22: error: a default is a load-time value: literals and constants
+daemon.afkd:1:22: error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key
 stamp :: proc(~at := sh("date")) {
                      ^^^^^^^^^^
-  hint: use a literal or a constant; compute anything else in the body
+  hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of len, contains and has_key; compute anything else in the body
 == check/default_names_a_definition ==
-daemon.afkd:4:31: error: a default is a load-time value: literals and constants
+daemon.afkd:4:31: error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key
 ask :: proc(a: claude.Agent = builder) {
                               ^^^^^^^
   hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body

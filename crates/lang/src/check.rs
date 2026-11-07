@@ -733,7 +733,10 @@ pub(crate) const NEVER_NIL_HINT: &str =
 const EMPTY_HINT: &str =
     "write it where its type is known, such as an argument or an assignment to a typed local";
 
-const DEFAULT_HINT: &str = "use a literal or a constant; compute anything else in the body";
+/// What a parameter's default holds, where it is refused something (§8.1).
+const DEFAULT_HINT: &str = "a default holds literals, constants, env.get(…), a named proc, a \
+     schema instance, and calls of top-level procs and of len, contains and has_key; compute \
+     anything else in the body";
 
 /// The hint for a default that names `what`, which is not known at load (§8.1).
 fn run_time_default_hint(what: &str) -> String {
@@ -1030,7 +1033,8 @@ impl<'a> Checker<'a> {
             sc.file,
             Diagnostic::error(
                 span,
-                "a default is a load-time value: literals and constants",
+                "a default is a load-time value: literals, constants and calls of top-level \
+                 procs, len, contains and has_key",
             )
             .hint(hint),
         );
@@ -5445,6 +5449,8 @@ impl<'a> Checker<'a> {
             // A constant and a parameter's default call these at load, typed as in code.
             Site::LoadTime if sc.load_calls && self.load_callee(sc, callee) => {}
             Site::Default if self.load_callee(sc, callee) => {}
+            // A local proc is not bound at load, which the resolver reports.
+            Site::Default if self.local_proc_callee(sc, callee) => return vec![Type::Unknown],
             // Not known at load, which the evaluator reports; its arguments are not
             // looked at.
             Site::LoadTime => return vec![Type::Unknown],
@@ -5645,6 +5651,18 @@ impl<'a> Checker<'a> {
             _ => return false,
         };
         matches!(decl.value, DeclValue::Proc(_)) && self.resolved.local(sc.file, decl).is_none()
+    }
+
+    /// Whether `callee` is a local proc, by its name: one a parameter's default cannot call,
+    /// as it is not bound at load (§8.1).
+    fn local_proc_callee(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
+        let ExprKind::Name(name) = &callee.kind else {
+            return false;
+        };
+        let Some(Target::Decl { decl, .. }) = self.lookup(sc.file, name, callee.span) else {
+            return false;
+        };
+        matches!(decl.value, DeclValue::Proc(_)) && self.resolved.local(sc.file, decl).is_some()
     }
 
     /// Reports `callee`, called with `args`, when it is a compiled-in kind's retired

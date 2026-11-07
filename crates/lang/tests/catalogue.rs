@@ -1423,6 +1423,16 @@ fn cases() -> Vec<Case> {
             "sandbox cycle",
             "repo_dirs :: proc() -> List[str] {\n  jail := repo_jail\n  [ \"/srv/リポ\" ]\n}\n\nrepo_jail :: sandbox {\n  read_write repo_dirs()\n}\n",
         ),
+        main_case(
+            "consts/default_calls_a_local_proc",
+            "a proc called at load is a top-level one",
+            "go :: proc() {\n  near :: proc() -> str {\n    \"/srv/日本 ✓\"\n  }\n  tag :: proc(t := near()) -> str {\n    t\n  }\n  $ echo #{tag()}\n}\n",
+        ),
+        main_case(
+            "consts/setting_calls_a_local_proc",
+            "a proc called at load is a top-level one",
+            "go :: proc() {\n  near :: proc() -> str {\n    \"/srv/日本 ✓\"\n  }\n  box :: sandbox {\n    read_write near()\n  }\n  with sandbox(box) {\n    $ make\n  }\n}\n",
+        ),
         // --- Types --------------------------------------------------------------------
         main_case(
             "check/mismatch_interpolate",
@@ -2975,7 +2985,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 394;
+const SITES: usize = 395;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -2383,6 +2383,7 @@ repo_jail :: sandbox {
 - `` setting `<key>` has no value ``. Hint: ``write `<key> value` or `<key> { ... }` ``.
 - `a jitter range is written lo~hi, not lo to hi` (§1.7).
 - The slot errors are §10.3's.
+- `near() cannot run at load: a proc called at load is a top-level one, and near is local`, at the call, for a local definition's setting that calls a local proc, directly, inside another call or in a string. Hint: `move near to the top level of the file`.
 - `sandbox cycle: repo_jail -> repo_dirs -> repo_jail`, at the call, for a setting whose proc reads back the definition the setting is of, naming each proc the read goes through; `service cycle: …` and `queue cycle: …` for the others. Hint: `a sandbox cannot depend on itself`. A call's other errors are §5.2's, each at the call: what the proc reaches that does not only compute, a `fail(…)` or fault it runs into, the load's steps, and how deep it nests.
 
 ### 5.4 Schemas
@@ -2695,7 +2696,8 @@ nightly :: proc() {
 - `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `tries: T = default` ``, with the parameter's name.
 - `required parameter cmd follows a defaulted one`. Hint: `move cmd before the defaulted parameters, or give it a default`.
 - `positional parameter target follows a named-only one`. Hint: `move target before the ~ parameters`.
-- `a default is a load-time value: literals and constants`. Hint: `use a literal or a constant; compute anything else in the body`. For a default that names a definition, the hint names it: `agent "builder" is not known at load; drop the default and pass it, or name it in the body`.
+- `a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key`. Hint: `a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of len, contains and has_key; compute anything else in the body`. For a default that names a definition, the hint names it: `agent "builder" is not known at load; drop the default and pass it, or name it in the body`.
+- `near() cannot run at load: a proc called at load is a top-level one, and near is local`, at the call, for a default that calls a local proc, directly or inside another call. Hint: `move near to the top level of the file`.
 - `expected float, found int`, for `ratio: float = 1`, with a note at the parameter. Hint: `write 1.0`.
 - `parameter "<name>" is declared twice`, with a note at the first. Hint: `rename one`.
 - `parameter "<name>" is not lower_snake` (§1.5), and `"<word>" is a reserved word and cannot be a name` (§1.6).

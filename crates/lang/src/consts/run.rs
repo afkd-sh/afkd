@@ -376,8 +376,9 @@ impl<'p> Resolver<'p, '_> {
     /// Runs each call `expr`, a setting's value or a parameter's default written in `file`,
     /// makes at load (§5.3, §6.2), and records what it gives by the call's span: a top-level
     /// proc's, `len`'s, `contains`'s or `has_key`'s. `owner` is the definition the setting is
-    /// of, which a proc it calls cannot read back. Any other call is the IR builder's, and
-    /// its arguments are searched for calls in turn; code is not, as it never runs at load.
+    /// of, which a proc it calls cannot read back. A call of a local proc is reported, as it
+    /// is not bound at load. Any other call is the IR builder's, and its arguments are
+    /// searched for calls in turn; code is not, as it never runs at load.
     pub(crate) fn load_calls_in(
         &mut self,
         file: FileId,
@@ -391,6 +392,9 @@ impl<'p> Resolver<'p, '_> {
                     self.record_load_call(file, owner, expr.span, callee, args);
                 }
                 _ => {
+                    if let Some(name) = self.local_proc(file, callee) {
+                        self.push(file, local_proc_at_load(expr.span, name));
+                    }
                     for arg in args {
                         self.load_calls_in(file, owner, &arg.value);
                     }
@@ -441,7 +445,8 @@ impl<'p> Resolver<'p, '_> {
     /// `callee(args)`, called at `span` in a top-level constant's value, or in a setting of
     /// `reader`: a prelude function that loads, over its arguments evaluated as the
     /// constant's value is, or a top-level proc, run at load. A proc that reads `reader`
-    /// back is a cycle. Any other call is reported as not known at load.
+    /// back is a cycle. A local proc, in a setting or a default, is reported as not bound at
+    /// load. Any other call is reported as not known at load.
     pub(super) fn load_call(
         &mut self,
         cx: Cx,
@@ -454,6 +459,12 @@ impl<'p> Resolver<'p, '_> {
         match found {
             Callee::Proc(_) => {}
             Callee::Builtin(name) if BUILTINS.contains(&name) => {}
+            _ if cx.setting => {
+                if let Some(name) = self.local_proc(cx.file, callee) {
+                    self.push(cx.file, local_proc_at_load(span, name));
+                }
+                return None;
+            }
             _ => return self.not_load_time(cx, span, "a call"),
         }
         // Every value is evaluated, so every name in them resolves.
@@ -608,6 +619,19 @@ impl<'p> Resolver<'p, '_> {
             (Some(Target::Plugin), [_]) => Callee::Reaches(self.text(file, callee.span).to_owned()),
             _ => Callee::Open,
         }
+    }
+
+    /// The name of the local proc `callee`, written in `file`, calls by its name, which no
+    /// call at load runs, as it is bound only where its block runs.
+    fn local_proc(&self, file: FileId, callee: &'p Expr) -> Option<&'p str> {
+        let ExprKind::Name(name) = &callee.kind else {
+            return None;
+        };
+        let Some(Target::Decl { pkg, decl }) = self.lookup(file, name) else {
+            return None;
+        };
+        let local = matches!(decl.value, DeclValue::Proc(_)) && self.top_file(pkg, decl).is_none();
+        local.then_some(name.as_str())
     }
 
     /// What `decl` of `pkg`, called as the text `shown`, is as a callee at load; `value` is
@@ -1676,6 +1700,19 @@ fn reaches_at_load(span: Span, call: &str, found: &Found, at: &str, chain: &[&st
         format!("{call}() cannot run at load: it reaches {what} at {at}{through}"),
     )
     .hint(hint)
+}
+
+/// "`name`() cannot run at load: …" at `span`, a call in a setting or a parameter's default
+/// of the local proc `name`.
+fn local_proc_at_load(span: Span, name: &str) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!(
+            "{name}() cannot run at load: a proc called at load is a top-level one, and {name} \
+             is local"
+        ),
+    )
+    .hint(format!("move {name} to the top level of the file"))
 }
 
 /// "sandbox cycle: …" at `span`, a call in a setting of a definition of kind `kind` whose
