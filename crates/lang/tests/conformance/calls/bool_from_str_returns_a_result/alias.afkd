@@ -1,0 +1,21 @@
+import "std:bool" as flag
+
+first :: proc(lines: List[str]) -> (bool, flag.Error?) {
+  last: flag.Error? = nil
+  for line in lines {
+    match flag.from_str(line) {
+      .ok(b) => return b, nil
+      .err(err) => last = err
+    }
+  }
+  return false, last
+}
+
+lenient :: proc(lines: List[str]) -> List[bool] {
+  out: List[bool] = []
+  for line in lines {
+    on: bool? = flag.parse_str(line)
+    if on != nil { out = out + [on] }
+  }
+  out
+}

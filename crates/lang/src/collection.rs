@@ -75,7 +75,7 @@ const fn agent_package(path: &'static str, kind: &'static str) -> StdPackage {
 }
 
 /// The std packages, `afkd` and `std` first, then `service`, then `agent`.
-pub const PACKAGES: [StdPackage; 26] = [
+pub const PACKAGES: [StdPackage; 27] = [
     std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
     std_package("std:fs", "fs", &["Error", "Stat"], true),
     std_package("std:git", "git", &["Error"], true),
@@ -83,6 +83,7 @@ pub const PACKAGES: [StdPackage; 26] = [
     std_package("std:time", "time", &["Time", "Error"], true),
     std_package("std:int", "int", &["Error"], true),
     std_package("std:float", "float", &["Error"], true),
+    std_package("std:bool", "bool", &["Error"], true),
     std_package("std:json", "json", &["Error"], true),
     std_package("std:io", "io", &[], true),
     std_package("std:os", "os", &[], true),
@@ -153,9 +154,9 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 }
 
 /// The names the std imports bind by default, in the collections' order: `afkd`, `fs`,
-/// `git`, `env`, `time`, `int`, `float`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`,
-/// `http`, `path`, `str`, `interval`, `daily`, `hourly`, `monthly`, `manual`, `fswatch`,
-/// `webhook`, `claude`, `codex`.
+/// `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `hash`, `re`, `math`,
+/// `csv`, `http`, `path`, `str`, `interval`, `daily`, `hourly`, `monthly`, `manual`,
+/// `fswatch`, `webhook`, `claude`, `codex`.
 #[must_use]
 pub fn std_names() -> Vec<&'static str> {
     PACKAGES.iter().map(|p| p.binds).collect()
@@ -953,6 +954,7 @@ mod tests {
                 "std:time",
                 "std:int",
                 "std:float",
+                "std:bool",
                 "std:json",
                 "std:io",
                 "std:os",
@@ -977,8 +979,8 @@ mod tests {
         assert_eq!(
             std_names(),
             [
-                "afkd", "fs", "git", "env", "time", "int", "float", "json", "io", "os", "hash",
-                "re", "math", "csv", "http", "path", "str", "interval", "daily", "hourly",
+                "afkd", "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os",
+                "hash", "re", "math", "csv", "http", "path", "str", "interval", "daily", "hourly",
                 "monthly", "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
@@ -1077,8 +1079,8 @@ mod tests {
         assert_eq!(
             near.labels[1].message,
             "the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, \
-             std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, \
-             std:str"
+             std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, \
+             std:path, std:str"
         );
         assert_eq!(
             find("agent:codex", Span::default()).unwrap().agent,
@@ -1177,8 +1179,8 @@ mod tests {
     #[test]
     fn a_library_package_imported_from_core_means_its_std_package() {
         for leaf in [
-            "fs", "git", "env", "time", "int", "float", "json", "io", "os", "hash", "re", "math",
-            "csv", "http", "path", "str",
+            "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os", "hash", "re",
+            "math", "csv", "http", "path", "str",
         ] {
             let package = moved_std(&format!("core:{leaf}")).unwrap();
             assert_eq!(package.path, format!("std:{leaf}"));
@@ -1500,6 +1502,39 @@ mod tests {
         assert_eq!(
             imported.std_type(&["real", "Error"]),
             StdType::Found(Type::Error(ErrorOf::Std("float")), None)
+        );
+    }
+
+    #[test]
+    fn bool_is_the_type_bare_in_a_type_and_its_package_before_a_dot() {
+        assert!(!shares_prelude_name("bool"), "bool is no prelude word");
+        let none = bindings(&[]);
+        for (ns, fix) in [
+            none.value_target("bool").unwrap(),
+            none.namespace_target("bool").unwrap(),
+        ] {
+            assert_eq!(ns, "bool");
+            assert_eq!(fix.unwrap().key(), StdFixKey::Import("std:bool"));
+        }
+        let imported = bindings(&[("std:bool", "bool")]);
+        assert_eq!(imported.value_target("bool"), Some(("bool", None)));
+        assert_eq!(imported.namespace_target("bool"), Some(("bool", None)));
+        assert_eq!(
+            imported.std_type(&["bool", "Error"]),
+            StdType::Found(Type::Error(ErrorOf::Std("bool")), None)
+        );
+        let aliased = bindings(&[("std:bool", "flag")]);
+        assert_eq!(aliased.value_target("flag"), Some(("bool", None)));
+        assert_eq!(aliased.namespace_target("flag"), Some(("bool", None)));
+        assert_eq!(
+            aliased.value_target("bool"),
+            None,
+            "imported under another name"
+        );
+        assert_eq!(aliased.imported_as("bool"), Some(("std:bool", "flag")));
+        assert_eq!(
+            aliased.std_type(&["flag", "Error"]),
+            StdType::Found(Type::Error(ErrorOf::Std("bool")), None)
         );
     }
 

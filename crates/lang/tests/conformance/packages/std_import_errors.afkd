@@ -1,7 +1,7 @@
 // case: fail
 // spec: 3.4
-import "std:gti" // error: unknown std package "std:gti" // hint: did you mean import "std:git"? // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
-import "std:filesystem" // error: unknown std package "std:filesystem" // hint: import one of the packages the note lists // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
+import "std:gti" // error: unknown std package "std:gti" // hint: did you mean import "std:git"? // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
+import "std:filesystem" // error: unknown std package "std:filesystem" // hint: import one of the packages the note lists // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
 import "core:daemn" // error: unknown collection "core" // hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"
 import "std:fs"
 import "std:fs" // error: "std:fs" is imported twice in this file // note: the first is here (daemon.afkd:6) // hint: delete this import

@@ -1,0 +1,38 @@
+// case: check
+// spec: 14, 14.9, 5.4
+// `bool.from_str` returns a result holding the bool or a `bool.Error`, read under `match`
+// and `??`; `bool.parse_str` returns a `bool?`, read under `??` and compared with `nil`.
+import "std:bool"
+
+dry_run :: proc(text: str, e: bool.Error?) -> bool {
+  sure := false
+  match bool.from_str(text) {
+    .ok(v) => sure = v
+    .err(err) => fail("DRY_RUN=#{text}: #{err.message}")
+  }
+  quick := bool.from_str(" false\n") ?? true
+  parsed: Result[bool, bool.Error] = bool.from_str(text)
+  _ = bool.from_str(text)
+  match parsed {
+    .ok(_) => $ echo parsed
+    .err(bad) => {
+      last: bool.Error = bad
+      fail(last.message)
+    }
+  }
+  if e != nil { fail(e.message) }
+  sure && !quick
+}
+
+verbose :: proc(text: str) -> bool {
+  loud: bool? = bool.parse_str(text)
+  if bool.parse_str(text) == nil {
+    $ echo "not a flag — 日本 ✓: #{text}"
+  }
+  if bool.parse_str(" ON\n") != nil && loud != nil { return loud }
+  bool.parse_str(text) ?? false
+}
+
+strict :: proc(text: str) -> bool {
+  bool.from_str(text) ?? fail("not a bool: #{text}")
+}

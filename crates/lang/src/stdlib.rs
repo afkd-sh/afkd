@@ -1011,6 +1011,33 @@ static FUNCTIONS: &[StdFn] = &[
             "`x` as text, the text `#{x}` gives",
         )
     },
+    StdFn {
+        error: Some(StdError::Of("bool")),
+        ..fun(
+            Some("bool"),
+            "from_str",
+            &[pos("s", StdTy::Str)],
+            Some(StdTy::Bool),
+            "`s` as a `bool`; or the error of why it is not one",
+        )
+    },
+    StdFn {
+        value: true,
+        ..fun(
+            Some("bool"),
+            "to_str",
+            &[pos("b", StdTy::Bool)],
+            Some(StdTy::Str),
+            "`b` as text, the text `#{b}` gives",
+        )
+    },
+    fun(
+        Some("bool"),
+        "parse_str",
+        &[pos("s", StdTy::Str)],
+        Some(StdTy::OptBool),
+        "`s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one",
+    ),
     // §14.10
     StdFn {
         error: Some(StdError::Of("json")),
@@ -1762,6 +1789,7 @@ mod tests {
         assert_eq!(namespaces_of("sleep"), ["time"]);
         assert_eq!(members("int"), ["from_str", "to_str"]);
         assert_eq!(members("float"), ["from_str", "to_str"]);
+        assert_eq!(members("bool"), ["from_str", "to_str", "parse_str"]);
         assert!(lookup(None, "from_str").is_none());
         assert_eq!(
             members("json"),
@@ -2002,6 +2030,7 @@ mod tests {
                 (Some("time"), "parse", StdError::Of("time")),
                 (Some("int"), "from_str", StdError::Of("int")),
                 (Some("float"), "from_str", StdError::Of("float")),
+                (Some("bool"), "from_str", StdError::Of("bool")),
                 (Some("json"), "string", StdError::Of("json")),
                 (Some("json"), "int", StdError::Of("json")),
                 (Some("json"), "float", StdError::Of("json")),
@@ -2112,7 +2141,8 @@ mod tests {
             values,
             [
                 "int.to_str: proc(n: int) -> str",
-                "float.to_str: proc(x: float) -> str"
+                "float.to_str: proc(x: float) -> str",
+                "bool.to_str: proc(b: bool) -> str"
             ],
             "the std functions that are also values"
         );
@@ -2123,9 +2153,22 @@ mod tests {
     }
 
     #[test]
+    fn bool_parse_str_returns_an_optional_not_a_result() {
+        let parse = lookup(Some("bool"), "parse_str").unwrap();
+        assert_eq!(parse.error, None, "a flag that does not read is nil");
+        assert_eq!(parse.signature().rets, [Type::optional(Type::Bool)]);
+        assert_eq!(parse.proc_sig(), None, "bool.parse_str is no value");
+        let from_str = lookup(Some("bool"), "from_str").unwrap();
+        assert_eq!(from_str.signature().rets, [result(Type::Bool, "bool")]);
+    }
+
+    #[test]
     fn every_from_str_returns_a_result() {
         let parses: Vec<&StdFn> = FUNCTIONS.iter().filter(|f| f.name == "from_str").collect();
-        assert!(parses.len() >= 2, "int and float each have a from_str");
+        assert!(
+            parses.len() >= 3,
+            "int, float and bool each have a from_str"
+        );
         for parse in parses {
             let ns = parse.ns.unwrap_or("the prelude");
             assert!(parse.error.is_some(), "{ns}.from_str returns a result");
@@ -2597,12 +2640,13 @@ mod tests {
 
     /// §5.7: `T?` is absence only. A std call reports a failure as the `.err` of a result, so
     /// an optional non-error value it returns, in a result's `.ok` or on its own, means "not
-    /// there".
+    /// there": `bool.parse_str`'s `nil` is a text that holds no flag.
     #[test]
     fn no_std_call_reports_a_failure_as_nil() {
         const ABSENCE: &[(Option<&str>, &str)] = &[
             (Some("git"), "current_branch"),
             (Some("env"), "get"),
+            (Some("bool"), "parse_str"),
             (Some("json"), "string"),
             (Some("json"), "int"),
             (Some("json"), "float"),

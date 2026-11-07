@@ -208,8 +208,8 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
 fn word_role(name: &str, after_dot: bool, rest: &str, next: impl Fn(TokenKind) -> bool) -> Role {
     match name {
         "match" if !after_dot && starts_match(rest) => Role::Structure,
-        "afkd" | "time" | "int" | "float" | "json" | "io" | "os" | "hash" | "re" | "math"
-        | "csv" | "http" | "path" | "str" | "claude" | "codex" | "webhook"
+        "afkd" | "time" | "int" | "float" | "bool" | "json" | "io" | "os" | "hash" | "re"
+        | "math" | "csv" | "http" | "path" | "str" | "claude" | "codex" | "webhook"
             if next(TokenKind::Dot) =>
         {
             Role::Identity

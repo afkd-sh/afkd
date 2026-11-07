@@ -1,0 +1,13 @@
+import "std:bool" as flag
+
+either :: proc(a: bool, b: bool?) -> bool {
+  a || (b ?? false)
+}
+
+shown :: proc(on: bool, e: flag.Error) -> str {
+  "#{flag.to_str(on)}: #{e.message}"
+}
+
+lenient :: proc(s: str) -> bool? {
+  flag.parse_str(s)
+}

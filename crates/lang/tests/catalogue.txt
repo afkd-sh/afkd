@@ -516,7 +516,7 @@ daemon.afkd:1:8: error: unknown std package "std:filesystem"
 import "std:filesystem"
        ^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
+  note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
 == package/unknown_collection_core ==
 daemon.afkd:1:8: error: unknown collection "core"
 import "core:daemn"

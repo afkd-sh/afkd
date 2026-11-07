@@ -253,12 +253,12 @@
       "comment": "Painted by the word and the next character only, so a struct field or a package proc that reuses one of these words is not told apart.",
       "patterns": [
         { "match": "\\b(fs|git|env)\\b", "name": "support.type.namespace.afkd" },
-        { "match": "\\b(afkd|time|int|float|json|io|os|hash|re|math|csv|http|path|str|claude|codex|webhook)(?=\\s*\\.)", "name": "support.type.namespace.afkd" }
+        { "match": "\\b(afkd|time|int|float|bool|json|io|os|hash|re|math|csv|http|path|str|claude|codex|webhook)(?=\\s*\\.)", "name": "support.type.namespace.afkd" }
       ]
     },
 
     "primitive-type": {
-      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink. So a map key spelled str paints as a type, and str before a . is the std:str package. int and float before ( are the prelude's conversions, and before a . the std:int and std:float packages.",
+      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink. So a map key spelled str paints as a type, and str and bool before a . are the std:str and std:bool packages. int and float before ( are the prelude's conversions, and before a . the std:int and std:float packages.",
       "patterns": [
         { "match": "(?<!\\.)\\b(int|float)\\b(?!\\s*[(.])", "name": "support.type.primitive.afkd" },
         { "match": "(?<!\\.)\\b(bool|str|duration)\\b(?!\\s*\\.)", "name": "support.type.primitive.afkd" }

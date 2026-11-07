@@ -2023,7 +2023,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return an error or a result
 
-Some calls return an error value instead: the `fs` writes, such as `fs.make_dir` and `fs.write_file`, and the `git` writes, such as `git.push`. It is `nil` when the call worked, and an error with a `message` when it did not. A call that also gives a value returns a `result`, as section 5 showed for a proc: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str` and `float.from_str`, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders, the `http` calls and a call to an agent. Its `.ok` holds the value, and its `.err` the error.
+Some calls return an error value instead: the `fs` writes, such as `fs.make_dir` and `fs.write_file`, and the `git` writes, such as `git.push`. It is `nil` when the call worked, and an error with a `message` when it did not. A call that also gives a value returns a `result`, as section 5 showed for a proc: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str`, `float.from_str` and `bool.from_str`, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders, the `http` calls and a call to an agent. Its `.ok` holds the value, and its `.err` the error.
 
 
 <!-- validate: steps -->
@@ -2053,7 +2053,7 @@ match git.is_merged("HEAD", into="origin/master") {
 ```
 
 - `fs.make_dir` and `fs.write_file` return an `fs.Error?`. Test it against `nil`, and once it is not `nil`, read its `message` and `path`.
-- `fs.read_file` returns a `Result[str, fs.Error]`, and `git.is_merged` a `Result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.ok(text)` names the text, `.err(err)` the error. `int.from_str` works the same way.
+- `fs.read_file` returns a `Result[str, fs.Error]`, and `git.is_merged` a `Result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.ok(text)` names the text, `.err(err)` the error. `int.from_str` and `bool.from_str` work the same way.
 - To go on after an error, assign a fallback in the `.err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
 **Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `std:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afkd:
@@ -3322,6 +3322,8 @@ main :: proc(args: List[str]) {
 - It builds paths through the `path` package, `import "std:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `std:path` cannot have a local called `path`; write `import "std:path" as paths` to keep the name.
 
 - It works on text without `sed`, `cut`, `tr` or `grep` through the `str` package, `import "std:str"`: `str.lines(out)` gives a command's output as its lines, without the `\n` or `\r\n` that ends each one, `str.trim(line)` drops the spaces around one, `str.split(line, ",")` cuts it at every comma and `str.join(fields, " ")` puts the pieces back together. `str.replace(s, "*", "")` replaces every match, `str.contains`, `str.starts_with` and `str.ends_with` look for text, and `str.lower` and `str.upper` change case for any language, `straße` too. None returns an error. A file that imports `std:str` cannot have a local called `str`; write `import "std:str" as text` to keep the name.
+
+- It reads a flag through the `bool` package, `import "std:bool"`: `bool.parse_str(env.get("VERBOSE") ?? "") ?? false` takes `yes`, `On`, `1` or `off` as people write them, with the spaces and newline around them trimmed, and is `nil` for anything else, so the `?? false` picks the default. `bool.from_str` is the strict one: it reads only `true` and `false`, the text `#{b}` writes, and gives a result whose `.err` says `not a bool`. `bool.to_str(b)` writes a `bool` back as text. A file that imports `std:bool` cannot have a local called `bool`; write `import "std:bool" as flag` to keep the name.
 
 ### 14.4 Handing its services to the daemon
 

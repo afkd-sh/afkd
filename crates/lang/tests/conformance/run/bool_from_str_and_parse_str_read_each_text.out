@@ -1,0 +1,46 @@
+"true": true ?? true | nil false ?? true
+"false": false ?? false | nil false ?? false
+" false\n": false ?? false | nil false ?? false
+"\ttrue \n": true ?? true | nil false ?? true
+"True": not a bool ?? false | nil false ?? true
+"TRUE": not a bool ?? false | nil false ?? true
+"1": not a bool ?? false | nil false ?? true
+"0": not a bool ?? false | nil false ?? false
+"yes": not a bool ?? false | nil false ?? true
+"": not a bool ?? false | nil true ?? false
+"true": true ?? true | nil false ?? true
+"TRUE": not a bool ?? false | nil false ?? true
+"tRue": not a bool ?? false | nil false ?? true
+"t": not a bool ?? false | nil false ?? true
+"T": not a bool ?? false | nil false ?? true
+"yes": not a bool ?? false | nil false ?? true
+"YES": not a bool ?? false | nil false ?? true
+"Yes": not a bool ?? false | nil false ?? true
+"y": not a bool ?? false | nil false ?? true
+"Y": not a bool ?? false | nil false ?? true
+"on": not a bool ?? false | nil false ?? true
+"ON": not a bool ?? false | nil false ?? true
+"On": not a bool ?? false | nil false ?? true
+"1": not a bool ?? false | nil false ?? true
+"false": false ?? false | nil false ?? false
+"FALSE": not a bool ?? false | nil false ?? false
+"False": not a bool ?? false | nil false ?? false
+"f": not a bool ?? false | nil false ?? false
+"F": not a bool ?? false | nil false ?? false
+"no": not a bool ?? false | nil false ?? false
+"NO": not a bool ?? false | nil false ?? false
+"No": not a bool ?? false | nil false ?? false
+"n": not a bool ?? false | nil false ?? false
+"N": not a bool ?? false | nil false ?? false
+"off": not a bool ?? false | nil false ?? false
+"OFF": not a bool ?? false | nil false ?? false
+"Off": not a bool ?? false | nil false ?? false
+"0": not a bool ?? false | nil false ?? false
+" ON\n": not a bool ?? false | nil false ?? true
+"": not a bool ?? false | nil true ?? false
+"2": not a bool ?? false | nil true ?? false
+"01": not a bool ?? false | nil true ?? false
+"enabled": not a bool ?? false | nil true ?? false
+"yes please": not a bool ?? false | nil true ?? false
+"ｔｒｕｅ": not a bool ?? false | nil true ?? false
+"日本": not a bool ?? false | nil true ?? false

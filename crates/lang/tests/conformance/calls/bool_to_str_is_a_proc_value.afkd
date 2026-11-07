@@ -1,0 +1,22 @@
+// case: check
+// spec: 8.1, 14.9
+// `bool.to_str` is a value of type `proc(b: bool) -> str`: called, passed as an argument,
+// held in a local and in a struct field, and called through each.
+import "std:bool"
+
+Label :: struct {
+  name: str,
+  show: proc(b: bool) -> str,
+}
+
+apply :: proc(xs: List[bool], f: proc(b: bool) -> str) -> List[str] {
+  out: List[str] = []
+  for x in xs { out = out + [f(x)] }
+  out
+}
+
+flags :: proc(xs: List[bool]) -> List[str] {
+  write := bool.to_str
+  label := Label{ name: "dry run — 日本", show: bool.to_str }
+  apply(xs, bool.to_str) + [bool.to_str(true), write(false), label.show(true)]
+}

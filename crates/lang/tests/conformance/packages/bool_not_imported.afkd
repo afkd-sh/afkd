@@ -1,0 +1,15 @@
+// case: fail
+// spec: 3.4, 14.9
+// `bool.` is `std:bool`'s (§14.9): without the import it is an error like every std
+// namespace's, once, at the file's first use. `bool` where a type is written is the type,
+// which needs no import.
+import "afkd"; import "service:manual"
+
+flags :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    dry := bool.from_str("true") ?? false // error: bool is not imported in this file // hint: add import "std:bool" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    loud: bool = bool.parse_str("日本 — on ✓") ?? false
+    again := bool.from_str(" false\n") ?? true
+    $ echo "#{dry} #{loud} #{again}"
+  }
+}

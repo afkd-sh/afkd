@@ -580,8 +580,9 @@ fn time_reads_are_std_time() {
 /// pushes with no `$ git`, §14.17's script that reads and comments on an API, §14.18's script
 /// that files a report under its directory and §14.19's script that tidies its branch list, as
 /// check cases: each case's body after its two header lines.
-const SPEC_EXAMPLES: [&str; 16] = [
+const SPEC_EXAMPLES: [&str; 17] = [
     include_str!("conformance/calls/int_float_spec_example.afkd"),
+    include_str!("conformance/calls/bool_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
     include_str!("conformance/calls/time_spec_example.afkd"),
@@ -685,6 +686,46 @@ fn int_and_float_are_std_int_and_std_float() {
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
+}
+
+#[test]
+fn bool_is_std_bool() {
+    // `bool.from_str`, `bool.parse_str` and `bool.to_str` are `std:bool`'s (§14.9), read off
+    // the name the file binds, while `bool` where a type is written stays the type. Without
+    // the import they are an error: `packages/bool_not_imported`.
+    let reads = [
+        (Some("bool"), "from_str"),
+        (Some("bool"), "parse_str"),
+        (Some("bool"), "to_str"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &flags("; import \"std:bool\"", "bool"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &flags("; import \"std:bool\" as flag", "flag"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that reads its flags from text with `std:bool`, the file's std imports
+/// `imports` and the package read off `ns`.
+fn flags(imports: &str, ns: &str) -> String {
+    format!(
+        r##"import "afkd"; import "service:manual"{imports}
+
+flags :: service(manual) {{
+  on_run proc(run: afkd.Run) {{
+    dry: Result[bool, {ns}.Error] = {ns}.from_str(" false\n")
+    loud: bool? = {ns}.parse_str("日本 — On ✓")
+    t := {ns}.to_str(dry ?? false)
+    $ echo "#{{loud ?? false}} #{{t}}"
+  }}
+}}
+"##
+    )
 }
 
 /// A service that reads a catalog's answer with `std:json`, the file's std imports

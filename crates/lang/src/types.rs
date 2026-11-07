@@ -696,9 +696,9 @@ pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
 /// The fields of a `csv.Error` (§14.16): its `line` and `column` are ints.
 pub(crate) const CSV_ERROR_FIELDS: [&str; 3] = ["message", "line", "column"];
 
-/// The fields of a `git.Error`, a `time.Error`, an `int.Error`, a `float.Error`, a `re.Error`,
-/// an `http.Error`, an `afkd.Error`, a vendor's `claude.Error` and a plugin's `<leaf>.Error`
-/// (§5.4).
+/// The fields of a `git.Error`, a `time.Error`, an `int.Error`, a `float.Error`, a
+/// `bool.Error`, a `re.Error`, an `http.Error`, an `afkd.Error`, a vendor's `claude.Error` and
+/// a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
 /// The fields of an `afkd.Run` (§14.7).
@@ -1163,6 +1163,7 @@ mod tests {
             ErrorOf::Std("time"),
             ErrorOf::Std("int"),
             ErrorOf::Std("float"),
+            ErrorOf::Std("bool"),
             ErrorOf::Std("json"),
             ErrorOf::Std("hash"),
             ErrorOf::Std("re"),
@@ -1181,6 +1182,7 @@ mod tests {
                 "time.Error",
                 "int.Error",
                 "float.Error",
+                "bool.Error",
                 "json.Error",
                 "hash.Error",
                 "re.Error",
@@ -1199,6 +1201,10 @@ mod tests {
         assert_eq!(
             with_article(&Type::optional(Type::Error(ErrorOf::Std("int")))),
             "an int.Error?"
+        );
+        assert_eq!(
+            with_article(&Type::optional(Type::Error(ErrorOf::Std("bool")))),
+            "a bool.Error?"
         );
         assert_eq!(
             with_article(&Type::optional(Type::Error(ErrorOf::Std("json")))),

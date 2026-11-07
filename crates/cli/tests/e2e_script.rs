@@ -184,6 +184,60 @@ fn a_script_runs_once_with_its_arguments_verbatim() {
 }
 
 #[test]
+fn bool_reads_flags_through_a_script() {
+    // Each argument reads through `bool.from_str`, which takes only the literals, and
+    // `bool.parse_str`, which takes a flag in any case; `bool.to_str` is passed as a proc.
+    let place = Place::new();
+    let script = place.write(
+        "flags.afkd",
+        r##"import "std:bool"
+import "std:io"
+import "std:json"
+import "std:str"
+
+apply :: proc(xs: List[bool], f: proc(b: bool) -> str) -> List[str] {
+  out: List[str] = []
+  for x in xs { out = out + [f(x)] }
+  out
+}
+
+main :: proc(args: List[str]) {
+  flags: List[bool] = []
+  for a in args {
+    strict := ""
+    match bool.from_str(a) {
+      .ok(b) => strict = "#{b}"
+      .err(e) => strict = e.message
+    }
+    lenient := bool.parse_str(a)
+    flags = flags + [lenient ?? false]
+    io.println("#{json.encode(a)}: #{strict} | nil #{lenient == nil} ?? #{lenient ?? false}")
+  }
+  io.println(str.join(apply(flags, bool.to_str), ","))
+}
+"##,
+    );
+    let out = place.run(&[
+        script.to_str().unwrap(),
+        " TRUE\n",
+        "Off",
+        "日本",
+        "false",
+        "\ttrue\r\n",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "\" TRUE\\n\": not a bool | nil false ?? true\n\
+         \"Off\": not a bool | nil false ?? false\n\
+         \"日本\": not a bool | nil true ?? false\n\
+         \"false\": false | nil false ?? false\n\
+         \"\\ttrue\\r\\n\": true | nil false ?? true\n\
+         true,false,false,false,true\n"
+    );
+}
+
+#[test]
 fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
     let place = Place::new();
     // One fails by `fail(…)`, one by a command that fails.

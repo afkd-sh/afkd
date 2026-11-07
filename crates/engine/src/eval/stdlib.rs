@@ -639,6 +639,22 @@ impl Evaluator<'_, '_> {
                 }
                 [other] => Err(frame.fault(expected_opt("float.to_str's x", "a float", other))),
             },
+            (Some("bool"), "from_str") => {
+                let [text] = self.bind(frame, args, ["s"], ctx)?;
+                let text = string(frame, text, "bool.from_str's argument")?;
+                Ok(parsed(parse_bool(&text).map(Val::Bool)))
+            }
+            (Some("bool"), "to_str") => match self.bind(frame, args, ["b"], ctx)? {
+                [Some(b @ Val::Bool(_))] => {
+                    b.interp_text().map(Val::Str).map_err(|m| frame.fault(m))
+                }
+                [other] => Err(frame.fault(expected_opt("bool.to_str's b", "a bool", other))),
+            },
+            (Some("bool"), "parse_str") => {
+                let [text] = self.bind(frame, args, ["s"], ctx)?;
+                let text = string(frame, text, "bool.parse_str's argument")?;
+                Ok(parse_flag(&text).map_or(Val::Nil, Val::Bool))
+            }
             (Some("json"), "string") => self.json_get(frame, args, Want::String, false, ctx),
             (Some("json"), "int") => self.json_get(frame, args, Want::Int, false, ctx),
             (Some("json"), "float") => self.json_get(frame, args, Want::Float, false, ctx),
@@ -1329,10 +1345,19 @@ const NOT_A_NUMBER: &str = "not a number";
 /// A `from_str`'s `message` for a number outside what its type holds (§14.9).
 const OUT_OF_RANGE: &str = "out of range";
 
-/// A parse's result (§14.9): `.ok` of the number, or `.err` of an `int.Error` or a `float.Error`
-/// whose `message` is the bare reason.
-fn parsed(number: Result<Val, &'static str>) -> Val {
-    outcome(number.map_err(|reason| CallError::new(reason.to_owned())))
+/// A `from_str`'s `message` for text that is not a bool (§14.9).
+const NOT_A_BOOL: &str = "not a bool";
+
+/// The words `bool.parse_str` reads as `true`, in lower case (§14.9).
+const FLAG_TRUE: [&str; 6] = ["true", "t", "yes", "y", "on", "1"];
+
+/// The words `bool.parse_str` reads as `false`, in lower case (§14.9).
+const FLAG_FALSE: [&str; 6] = ["false", "f", "no", "n", "off", "0"];
+
+/// A parse's result (§14.9): `.ok` of the value, or `.err` of an `int.Error`, a `float.Error`
+/// or a `bool.Error` whose `message` is the bare reason.
+fn parsed(value: Result<Val, &'static str>) -> Val {
+    outcome(value.map_err(|reason| CallError::new(reason.to_owned())))
 }
 
 /// An `re` call's result (§14.14): `.ok` of its value, or `.err` of an `re.Error` whose `message`
@@ -1392,6 +1417,30 @@ fn parse_float(text: &str) -> Result<Float, &'static str> {
     let value = text.replace('_', "").parse().map_err(|_| NOT_A_NUMBER)?;
     // Past the largest double the std parser gives an infinity, which no float holds.
     Float::new(value).ok_or(OUT_OF_RANGE)
+}
+
+/// `bool.from_str(s)` (§14.9): `s`, whitespace trimmed, as `true` or `false`, spelled as the
+/// literals are; [`NOT_A_BOOL`] when it is anything else.
+fn parse_bool(text: &str) -> Result<bool, &'static str> {
+    match text.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(NOT_A_BOOL),
+    }
+}
+
+/// `bool.parse_str(s)` (§14.9): `s`, whitespace trimmed, as one of the [`FLAG_TRUE`] or
+/// [`FLAG_FALSE`] words in any ASCII case; `None` when it is none of them.
+fn parse_flag(text: &str) -> Option<bool> {
+    let text = text.trim();
+    let is = |words: [&str; 6]| words.iter().any(|w| w.eq_ignore_ascii_case(text));
+    if is(FLAG_TRUE) {
+        Some(true)
+    } else if is(FLAG_FALSE) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// The length of the longest start of `bytes` that is ASCII digits with single `_`s
@@ -1541,7 +1590,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("git", _) => "14.5",
         ("env", _) => "14.6",
         ("time", _) => "14.8",
-        ("int" | "float", _) => "14.9",
+        ("int" | "float" | "bool", _) => "14.9",
         ("json", _) => "14.10",
         ("io", _) => "14.11",
         ("os", _) => "14.12",
@@ -1758,6 +1807,110 @@ mod tests {
             };
             assert_eq!(parse_int(text).ok(), int, "{text:?}");
             assert_eq!(parse_float(text).ok(), float, "{text:?}");
+        }
+    }
+
+    /// `bool.from_str`: only `true` and `false`, trimmed, read; any other text, a
+    /// capitalised literal or a flag word among them, is not a bool.
+    #[test]
+    fn parse_bool_reads_only_the_literals_trimmed() {
+        let rows: [(&str, Result<bool, &str>); 14] = [
+            ("true", Ok(true)),
+            ("false", Ok(false)),
+            (" false\n", Ok(false)),
+            ("\ttrue\r\n", Ok(true)),
+            ("True", Err(NOT_A_BOOL)),
+            ("TRUE", Err(NOT_A_BOOL)),
+            ("1", Err(NOT_A_BOOL)),
+            ("0", Err(NOT_A_BOOL)),
+            ("yes", Err(NOT_A_BOOL)),
+            ("", Err(NOT_A_BOOL)),
+            (" \n", Err(NOT_A_BOOL)),
+            ("true false", Err(NOT_A_BOOL)),
+            ("ｔｒｕｅ", Err(NOT_A_BOOL)),
+            ("真", Err(NOT_A_BOOL)),
+        ];
+        for (text, want) in rows {
+            assert_eq!(parse_bool(text), want, "{text:?}");
+        }
+    }
+
+    /// `bool.parse_str`: each flag word reads in lower, upper and mixed case, trimmed; any
+    /// other text, a non-ASCII lookalike among them, is `None`.
+    #[test]
+    fn parse_flag_reads_each_word_in_any_ascii_case() {
+        let alternating = |word: &str| -> String {
+            word.chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i % 2 == 0 {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        };
+        for (words, want) in [(FLAG_TRUE, true), (FLAG_FALSE, false)] {
+            for word in words {
+                for text in [
+                    word.to_owned(),
+                    word.to_ascii_uppercase(),
+                    alternating(word),
+                    format!(" {} \n", alternating(word)),
+                ] {
+                    assert_eq!(parse_flag(&text), Some(want), "{text:?}");
+                }
+            }
+        }
+        for text in [
+            "",
+            " \n",
+            "2",
+            "01",
+            "enabled",
+            "yes please",
+            "ｙｅｓ",
+            "of",
+            "onn",
+            "1.0",
+            "日本",
+        ] {
+            assert_eq!(parse_flag(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn parse_bool_agrees_with_the_literal_lexer() {
+        // One datum, two readers: a word reads through `bool.from_str` exactly when the lexer
+        // takes it as one `true` or `false` literal, and to the same value.
+        use afkd_lang::{lex, Keyword, TokenKind};
+        for text in [
+            "true", "false", "True", "FALSE", "tru", "truex", "yes", "1", "nil",
+        ] {
+            let lexed = lex(text);
+            let literal = match (lexed.tokens.as_slice(), lexed.diagnostics.is_empty()) {
+                ([token, eof], true) if eof.kind == TokenKind::Eof => match token.kind {
+                    TokenKind::Kw(Keyword::True) => Some(true),
+                    TokenKind::Kw(Keyword::False) => Some(false),
+                    _ => None,
+                },
+                _ => None,
+            };
+            assert_eq!(parse_bool(text).ok(), literal, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn bool_to_str_and_from_str_round_trip() {
+        // `bool.to_str` writes what `bool.from_str` reads back, and `bool.parse_str` reads
+        // every text `bool.from_str` reads, to the same value.
+        for b in [true, false] {
+            let text = Val::Bool(b).interp_text().unwrap();
+            assert_eq!(parse_bool(&text), Ok(b), "{text:?}");
+        }
+        for text in ["true", "false", " false\n", "\ttrue\r\n"] {
+            assert_eq!(parse_flag(text), parse_bool(text).ok(), "{text:?}");
         }
     }
 }

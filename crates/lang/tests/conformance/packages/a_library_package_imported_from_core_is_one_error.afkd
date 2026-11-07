@@ -19,6 +19,7 @@ import "core:re" as regex // error: "core:re" is "std:re" now // hint: write imp
 import "core:str" // error: "core:str" is "std:str" now // hint: write import "std:str"
 import "core:int" as whole // error: "core:int" is "std:int" now // hint: write import "std:int" as whole
 import "core:float" // error: "core:float" is "std:float" now // hint: write import "std:float"
+import "core:bool" as flag // error: "core:bool" is "std:bool" now // hint: write import "std:bool" as flag
 import "core:time" // error: "core:time" is "std:time" now // hint: write import "std:time"
 import "core:strconv" // error: "core:strconv" is gone // hint: write import "std:int" or import "std:float"
 
@@ -28,6 +29,7 @@ Errors :: struct {
   time:  time.Error?,
   whole: whole.Error?,
   real:  float.Error?,
+  flag:  flag.Error?,
   js:    js.Error?,
   hash:  digest.Error?,
   regex: regex.Error?,
@@ -58,6 +60,7 @@ main :: proc() {
   n := whole.from_str("42") ?? 0
   x := float.from_str("0.5") ?? 0.0
   io.println("#{whole.to_str(n)} #{float.to_str(x)}")
+  io.println("#{flag.from_str("true") ?? false}")
   io.println("#{math.abs(n)} #{files.is_file(dir)} #{time.now()}")
   io.println(git.rev_parse("HEAD") ?? "")
   errors := Errors{
@@ -66,6 +69,7 @@ main :: proc() {
     time:  nil,
     whole: nil,
     real:  nil,
+  flag:  nil,
     js:    nil,
     hash:  nil,
     regex: nil,

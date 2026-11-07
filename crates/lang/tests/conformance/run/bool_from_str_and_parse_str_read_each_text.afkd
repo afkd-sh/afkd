@@ -1,0 +1,32 @@
+// case: run
+// spec: 14.9, 5.4, 5.7
+// `bool.from_str` reads only `true` and `false`, trimmed, under `match` and `??`; any other
+// text is an `.err` whose `message` is `not a bool`. `bool.parse_str` reads every flag word
+// in lower, upper and mixed case, trimmed, under `??` and compared with `nil`; any other text,
+// a full-width lookalike among them, is `nil`.
+import "afkd"; import "service:manual"; import "std:bool"; import "std:io"; import "std:json"
+
+strict :: proc(text: str) -> str {
+  match bool.from_str(text) {
+    .ok(b) => "#{b}"
+    .err(e) => e.message
+  }
+}
+
+rows :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    texts := [
+      "true", "false", " false\n", "\ttrue \n",
+      "True", "TRUE", "1", "0", "yes", "",
+      "true", "TRUE", "tRue", "t", "T", "yes", "YES", "Yes", "y", "Y", "on", "ON", "On", "1",
+      "false", "FALSE", "False", "f", "F", "no", "NO", "No", "n", "N", "off", "OFF", "Off", "0",
+      " ON\n",
+      "", "2", "01", "enabled", "yes please",
+      "ｔｒｕｅ", "日本",
+    ]
+    for text in texts {
+      lenient := bool.parse_str(text)
+      io.println("#{json.encode(text)}: #{strict(text)} ?? #{bool.from_str(text) ?? false} | nil #{bool.parse_str(text) == nil} ?? #{lenient ?? false}")
+    }
+  }
+}

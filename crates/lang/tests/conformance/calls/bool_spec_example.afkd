@@ -1,0 +1,15 @@
+// case: check
+// spec: 14.9, 5.4
+import "std:bool"
+import "std:env"
+
+dry_run :: proc() -> bool {
+  match bool.from_str(env.get("DRY_RUN") ?? "false") {
+    .ok(v) => v
+    .err(e) => fail("DRY_RUN: #{e.message}")
+  }
+}
+
+verbose :: proc() -> bool {
+  bool.parse_str(env.get("VERBOSE") ?? "") ?? false
+}

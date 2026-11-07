@@ -1,7 +1,8 @@
 // case: check
 // spec: 3.4, 14
-// Each of the library's sixteen packages loads from its `std:` path under an `as` name,
+// Each of the library's seventeen packages loads from its `std:` path under an `as` name,
 // which reads the package's functions and names its types as its own name would.
+import "std:bool" as flag
 import "std:csv" as sheet
 import "std:env" as environ
 import "std:float" as real
@@ -25,6 +26,7 @@ Errors :: struct {
   clock: clock.Error?,
   whole: whole.Error?,
   real:  real.Error?,
+  flag:  flag.Error?,
   js:    js.Error?,
   hash:  digest.Error?,
   regex: regex.Error?,
@@ -55,6 +57,8 @@ main :: proc() {
   n := whole.from_str("42") ?? 0
   x := real.from_str("0.5") ?? 0.0
   term.println("#{whole.to_str(n)} #{real.to_str(x)}")
+  b := flag.from_str("true") ?? false
+  term.println("#{flag.to_str(b)} #{flag.parse_str("ON") ?? false}")
   term.println("#{num.abs(n)} #{files.is_file(dir)} #{clock.now()}")
   term.println(repo.rev_parse("HEAD") ?? "")
   errors := Errors{
@@ -63,6 +67,7 @@ main :: proc() {
     clock: nil,
     whole: nil,
     real:  nil,
+  flag:  nil,
     js:    nil,
     hash:  nil,
     regex: nil,

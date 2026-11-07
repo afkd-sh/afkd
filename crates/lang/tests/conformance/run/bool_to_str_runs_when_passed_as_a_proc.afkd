@@ -1,0 +1,27 @@
+// case: run
+// spec: 8.1, 14.9
+// `bool.to_str` called, passed as a proc, held in a local and in a struct field, writes each
+// bool as `#{…}` does.
+import "afkd"; import "service:manual"; import "std:bool"; import "std:io"
+
+Label :: struct {
+  name: str,
+  show: proc(b: bool) -> str,
+}
+
+apply :: proc(xs: List[bool], f: proc(b: bool) -> str) -> List[str] {
+  out: List[str] = []
+  for x in xs { out = out + [f(x)] }
+  out
+}
+
+rows :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    xs := [ true, false, 1 < 2, "日本" == "日本 ✓" ]
+    shown := apply(xs, bool.to_str)
+    for i, b in xs { io.println("bool 日本 ✓ #{shown[i]} | #{b}") }
+    write := bool.to_str
+    label := Label{ name: "乾燥", show: bool.to_str }
+    io.println("#{bool.to_str(true)} | #{write(false)} | #{label.name}: #{label.show(true)}")
+  }
+}

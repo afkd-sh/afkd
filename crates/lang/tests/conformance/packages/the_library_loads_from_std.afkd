@@ -1,7 +1,8 @@
 // case: check
 // spec: 3.4, 14
-// The library is the `std` collection: each of its sixteen packages loads from its `std:`
+// The library is the `std` collection: each of its seventeen packages loads from its `std:`
 // path and binds its own name, which reads the package's functions and names its types.
+import "std:bool"
 import "std:csv"
 import "std:env"
 import "std:float"
@@ -25,6 +26,7 @@ Errors :: struct {
   time:    time.Error?,
   whole:   int.Error?,
   real:    float.Error?,
+  flag:    bool.Error?,
   json:    json.Error?,
   hash:    hash.Error?,
   re:      re.Error?,
@@ -55,6 +57,8 @@ main :: proc() {
   n := int.from_str("42") ?? 0
   x := float.from_str("0.5") ?? 0.0
   io.println("#{int.to_str(n)} #{float.to_str(x)}")
+  b := bool.from_str("true") ?? false
+  io.println("#{bool.to_str(b)} #{bool.parse_str("ON") ?? false}")
   io.println("#{math.abs(n)} #{fs.is_file(dir)} #{time.now()}")
   io.println(git.rev_parse("HEAD") ?? "")
   errors := Errors{
@@ -63,6 +67,7 @@ main :: proc() {
     time:    nil,
     whole:   nil,
     real:    nil,
+  flag:    nil,
     json:    nil,
     hash:    nil,
     re:      nil,

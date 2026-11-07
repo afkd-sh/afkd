@@ -390,6 +390,21 @@ fn str_is_the_type_and_before_a_dot_the_package() {
 }
 
 #[test]
+fn bool_is_the_type_and_before_a_dot_the_package() {
+    // `bool` paints as the type wherever a type is written, and as the std package when a
+    // `.` follows it; the package's own procs after the `.` keep the ink.
+    let src = "verbose :: proc(flag: str) -> bool? {\n  on: bool = bool.parse_str(flag + \" — 日本\") ?? false\n  return bool.from_str(bool.to_str(on)) ?? nil\n}\n";
+    for nth in 0..5 {
+        assert_eq!(role_of(src, "bool", nth), Role::Identity, "bool #{nth}");
+    }
+    assert_eq!(role_of(src, "parse_str", 0), Role::Plain);
+    assert_eq!(role_of(src, "from_str", 0), Role::Plain);
+    assert_eq!(role_of(src, "to_str", 0), Role::Plain);
+    assert_eq!(role_of(src, "flag", 1), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn string_is_a_plain_name() {
     // `string` is no type word: a local, a field or a parameter of that name keeps the ink,
     // and so does the word where a type is written, which the language refuses.

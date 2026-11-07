@@ -270,6 +270,7 @@ fn service(body: &str, rest: &str) -> String {
         ("std:time", &["time."]),
         ("std:int", &["int."]),
         ("std:float", &["float."]),
+        ("std:bool", &["bool."]),
         ("std:json", &["json."]),
         ("std:io", &["io."]),
         ("std:os", &["os."]),

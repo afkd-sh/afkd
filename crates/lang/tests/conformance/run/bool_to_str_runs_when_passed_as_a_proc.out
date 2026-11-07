@@ -1,0 +1,5 @@
+bool 日本 ✓ true | true
+bool 日本 ✓ false | false
+bool 日本 ✓ true | true
+bool 日本 ✓ false | false
+true | false | 乾燥: true

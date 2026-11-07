@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int` and `float`](#149-int-and-float), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [trigger packages](#1420-trigger-packages), [agent packages](#1421-agent-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [trigger packages](#1420-trigger-packages), [agent packages](#1421-agent-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -267,7 +267,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
-- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` and `str`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path`, `str` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -508,7 +508,7 @@ qualified_name = identifier [ '.' identifier ]
 | `str` | UTF-8 text | `+` joins, comparison, byte-wise ordering |
 | `duration` | whole milliseconds, 64-bit, negative too | `+` and `-` with a duration, unary `-`, comparison and ordering |
 
-- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `int.from_str` and `float.from_str` (§14.9), and anything that interpolates becomes text through `"#{x}"` (§1.8), a number also through `int.to_str` and `float.to_str`.
+- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `int.from_str` and `float.from_str`, and a `bool` through `bool.from_str` or the more lenient `bool.parse_str` (§14.9), and anything that interpolates becomes text through `"#{x}"` (§1.8), a number or a `bool` also through `int.to_str`, `float.to_str` and `bool.to_str`.
 - `len(s)` counts a string's characters, its Unicode scalar values, not its bytes.
 - **`str` is the text type, and `str.` the text package.** `str` is read as the type wherever a type is written, and `str` the package only before a `.` in code (§14.19), so the two never meet: a file that imports `std:str` still writes `name: str`, and so does one that imports it `as text`. Neither word is reserved (§1.6), and nor is `string`, which is free for a local or a parameter. Nor are `list`, `map` and `result`: they are no types (§2.1), and each is free for a local or a parameter, which is read and indexed as any other.
 - The operators are §3.
@@ -963,6 +963,7 @@ A call that can fail returns its failure as a value. One that has nothing else t
 | `time.Error` | `message` | the `.err` of `time.parse` |
 | `int.Error` | `message` | the `.err` of `int.from_str` |
 | `float.Error` | `message` | the `.err` of `float.from_str` |
+| `bool.Error` | `message` | the `.err` of `bool.from_str` |
 | `json.Error` | `message`, `path` | the `.err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
 | `hash.Error` | `message`, `path` | the `.err` of `hash.sha256_file` |
 | `re.Error` | `message` | the `.err` of `re.match`, `re.find_all` and `re.replace` |
@@ -1993,7 +1994,7 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 | `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files` | `Result[bool, git.Error]`, `Result[str, git.Error]`, `Result[str?, git.Error]` (`nil` on a detached head), `Result[bool, git.Error]`, `Result[List[str], git.Error]` |
 | `afkd.get_capacity` | `Result[int, afkd.Daemon_Error]` |
 | `time.parse` | `Result[time.Time, time.Error]` |
-| `int.from_str`, `float.from_str` | `Result[int, int.Error]`, `Result[float, float.Error]` |
+| `int.from_str`, `float.from_str`, `bool.from_str` | `Result[int, int.Error]`, `Result[float, float.Error]`, `Result[bool, bool.Error]` |
 | the `json` getters, `json.decode` | `Result[str?, json.Error]` and the like (`nil` where the path reaches nothing), `Result[List[str], json.Error]` for the list getters, `Result[T, json.Error]` for `json.decode(text, T)` |
 | `hash.sha256_file` | `Result[str, hash.Error]` |
 | `re.match`, `re.find_all`, `re.replace` | `Result[bool, re.Error]`, `Result[List[str], re.Error]`, `Result[str, re.Error]` |
@@ -2712,7 +2713,7 @@ A named proc is a value of its signature's proc type (§2.7) wherever a value of
 - `x := run_tests` gives `x` the proc's type.
 - **Positional defaults count.** A proc with defaulted positional parameters is a value of its full signature: `retry` of §6.2, without its `~pause`, would be a `proc(cmd: str, tries: int) -> bool`. A call through the value passes every argument, by position.
 - **Named-only parameters do not.** A proc with a `~` parameter is a value of no proc type, and using it as one is an error.
-- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str` and `float.to_str` are the two std functions that are also values (§14.9). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
+- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it.
 - **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), with positional arguments only (§3.7). For the call graph, it reaches every proc of the value's type that the program uses as a value anywhere, in any package, so a cycle closed through a value is the recursion error.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
@@ -4301,6 +4302,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Error` | §14.8 |
 | `import "std:int"` | `int` | `int.from_str`, `int.to_str`, `int.Error` | §14.9 |
 | `import "std:float"` | `float` | `float.from_str`, `float.to_str`, `float.Error` | §14.9 |
+| `import "std:bool"` | `bool` | `bool.from_str`, `bool.to_str`, `bool.parse_str`, `bool.Error` | §14.9 |
 | `import "std:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.decode`, `json.encode`, `json.Error` | §14.10 |
 | `import "std:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
 | `import "std:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
@@ -4329,7 +4331,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: the bare `Process_Result` is `afkd.Process_Result`.
 - **`core` is `afkd`.** `import "core"` and `import "core:daemon"`, with or without `as`, are each an error at the whole import whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other old spellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is a retired spelling whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type.
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
-- **The library is the `std` collection.** `import "core:fs"`, or any other of the sixteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- **The library is the `std` collection.** `import "core:fs"`, or any other of the seventeen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - **A service kind is not a `core` package.** `import "core:daily"`, or any other of the seven kinds imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `service` import in its place, `as` and all: `write import "service:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afkd
@@ -4365,14 +4367,14 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path but those below. Hint: `the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `core.Run is now afkd.Run`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the error is `core.Run is now rt.Run`, hint `write rt.Run`.
 - `"core" is "afkd" now`, and `"core:daemon" is "afkd" now`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`.
-- `"core:fs" is "std:fs" now`, and the same for each of the sixteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- `"core:fs" is "std:fs" now`, and the same for each of the seventeen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `"core:daily" is not a core package: service kind daily is in the service collection`, for any of the seven kinds imported from `core`. Hint: `write import "service:daily"`, with the import's `as` when it has one.
 - `"vendor:claude" is "agent:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `agent` import. Hint: `write import "agent:claude"`, with the import's `as` when it has one, as in `write import "agent:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
@@ -4699,6 +4701,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:time` | `time` | the clock, waiting, and dates: formatting, parsing and arithmetic | §14.8 |
 | `std:int` | `int` | text to an `int`, and an `int` to text | §14.9 |
 | `std:float` | `float` | text to a `float`, and a `float` to text | §14.9 |
+| `std:bool` | `bool` | text to a `bool`, a `bool` to text, and a flag read leniently | §14.9 |
 | `std:json` | `json` | values out of JSON text, and JSON text of values | §14.10 |
 | `std:io` | `io` | the terminal: reading a line, printing | §14.11 |
 | `std:os` | `os` | the host: its platform, its name and the programs on its `PATH` | §14.12 |
@@ -4714,7 +4717,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns an `afkd.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
-- The functions are called, never read as values (§6.4), but `int.to_str` and `float.to_str`, which are also values of type `proc(n: int) -> str` and `proc(x: float) -> str` (§2.7, §14.9).
+- The functions are called, never read as values (§6.4), but `int.to_str`, `float.to_str` and `bool.to_str`, which are also values of type `proc(n: int) -> str`, `proc(x: float) -> str` and `proc(b: bool) -> str` (§2.7, §14.9).
 
 ### 14.2 Prelude
 
@@ -5320,7 +5323,7 @@ main :: proc(args: List[str]) {
 - `time is not imported in this file` (§12.5).
 - Fails the run: `time.sleep's duration cannot be negative`; `time.from_unix's seconds must be -377705023201 to 253402207200, not <n>`; and `time.add's result must be -377705023201 to 253402207200 seconds, not <n>`.
 
-### 14.9 `int` and `float`
+### 14.9 `int`, `float` and `bool`
 
 | Signature | Does |
 | --- | --- |
@@ -5360,6 +5363,40 @@ match int.from_str(count.stdout) {
 }
 ```
 
+`bool` has a package of the same shape, and a lenient read of a flag beside it.
+
+| Signature | Does |
+| --- | --- |
+| `bool.from_str(s: str) -> Result[bool, bool.Error]` | `s` as a `bool`; or the error of why it is not one |
+| `bool.to_str(b: bool) -> str` | `b` as text, the text `#{b}` gives |
+| `bool.parse_str(s: str) -> bool?` | `s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one |
+
+- **A `bool`'s own package.** `import "std:bool"` binds `bool` beside the type, as `import "std:str"` binds `str`. Where a type is written, `bool` is the type, imported or not; `bool.<name>` in an expression is the package, as is `bool.Error`. Imported `as flag`, the package is read as `flag.from_str`, and `bool` is still the type. Without the import, `bool.from_str(s)` is §12.5's missing-import error.
+- **`bool.from_str` reads the literals.** After trimming, as `int.from_str` trims, the whole string is `true` or `false`, spelled as the literals are (§1.7). Any other text is an `.err` whose `message` is `not a bool`: `"True"`, `"TRUE"`, `"1"`, `"0"`, `"yes"` and `""` among them.
+- **`bool.parse_str` reads a flag as people write one.** After trimming, the whole string is one of `true`, `t`, `yes`, `y`, `on` and `1`, which are `true`, or `false`, `f`, `no`, `n`, `off` and `0`, which are `false`, in any ASCII case: `"True"`, `"tRue"`, `" ON\n"` and `"No"` all read. Any other text is `nil`: `""`, `"2"`, `"01"`, `"enabled"`, `"yes please"`, and full-width `"ｔｒｕｅ"`.
+- **`bool.parse_str` returns a `bool?`, not a result**, since a text that holds no flag has no reason worth giving. Its `nil` says no flag is there (§5.7). Read it with `??`, as in `bool.parse_str(s) ?? false`, or compare it with `nil`. `match` takes no `bool?`.
+- **`bool.to_str(b)` is the text `"#{b}"` gives**, `true` or `false`, and it is a value of type `proc(b: bool) -> str`, as `int.to_str` is one. `bool.from_str` and `bool.parse_str` are only called.
+- **A file that imports `std:bool` cannot also name a local, a parameter or a local definition `bool`** (§4.3, §5.6), as with `str` (§14.19). To keep that name, import the package `as` another name, `import "std:bool" as flag`.
+
+| Text | `bool.from_str` | `bool.parse_str` |
+| --- | --- | --- |
+| `"true"` | `true` | `true` |
+| `" false\n"` | `false` | `false` |
+| `"True"`, `"TRUE"` | `not a bool` | `true` |
+| `"yes"`, `"Y"`, `"on"`, `"1"` | `not a bool` | `true` |
+| `"No"`, `"OFF"`, `"f"`, `"0"` | `not a bool` | `false` |
+| `""`, `"2"`, `"01"`, `"enabled"`, `"yes please"` | `not a bool` | `nil` |
+| `"ｔｒｕｅ"`, full-width letters | `not a bool` | `nil` |
+
+<!-- validate: steps -->
+```afkd
+verbose := bool.parse_str(env.get("VERBOSE") ?? "") ?? false
+match bool.from_str(env.get("DRY_RUN") ?? "false") {
+  .ok(dry) => $ ./deploy.sh --dry-run=#{bool.to_str(dry)} --verbose=#{verbose} --region 日本
+  .err(err) => fail("DRY_RUN: #{err.message}")
+}
+```
+
 **Errors**
 
 - `expected int, found Result[int, int.Error]`, for `int.from_str(s)` where an int is expected, and `int.from_str(s) gives one Result[int, int.Error], not 2 values` for `n, err := int.from_str(s)` (§4.3). Hint: `match it: match int.from_str(s) { .ok(n) => …; .err(err) => … }`.
@@ -5370,6 +5407,12 @@ match int.from_str(count.stdout) {
 - `a constant must be known at load: int.to_str is not`, for `F :: int.to_str` (§5.2).
 - `"std:strconv" is gone`, at the whole import, and `"core:strconv" is gone` the same. Hint: the imports of what replaces the calls the file reads off it, as in `write import "std:int"; import "std:float"`, or `write import "std:int" or import "std:float"` when it reads none. The import still binds its name, so nothing else read off it is reported.
 - `strconv.parse_int is int.from_str now`, and `strconv.parse_float is float.from_str now`, read off a gone import's name, or off `strconv` where nothing binds it. Hint: `write int.from_str(…)`, or `write float.from_str(…)`.
+- `expected bool, found Result[bool, bool.Error]`, for `bool.from_str(s)` where a bool is expected, and `bool.from_str(s) gives one Result[bool, bool.Error], not 2 values` for `b, err := bool.from_str(s)` (§4.3). Hint: `match it: match bool.from_str(s) { .ok(b) => …; .err(err) => … }`.
+- `cannot match a bool?`, for `match bool.parse_str(s) { … }`. Hint: `match takes a Result[T, E] or an enum value`.
+- `bool is not imported in this file` (§12.5). Hint: `add import "std:bool" at the top of the file`.
+- `std namespace bool has no member "flag"`. Hint: `its members are from_str, to_str and parse_str`.
+- `bool.parse_str is a function`, for `bool.parse_str` read without a call. Hint: `call it: bool.parse_str(…)`.
+- `"bool" is already declared`, for a local or a parameter `bool` in a file that imports `std:bool` (§4.3).
 
 ### 14.10 `json`
 
