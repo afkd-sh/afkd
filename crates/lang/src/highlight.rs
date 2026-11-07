@@ -216,13 +216,14 @@ fn word_role(
 ) -> Role {
     match name {
         "match" if !after_dot && starts_match(rest) => Role::Structure,
-        "afkd" | "time" | "strconv" | "json" | "io" | "os" | "hash" | "re" | "math" | "csv"
-        | "http" | "path" | "str" | "claude" | "codex" | "webhook"
+        "afkd" | "time" | "int" | "float" | "json" | "io" | "os" | "hash" | "re" | "math"
+        | "csv" | "http" | "path" | "str" | "claude" | "codex" | "webhook"
             if next(TokenKind::Dot) =>
         {
             Role::Identity
         }
-        // A type, or before a `(` the prelude's conversion; after a `.`, a package's own.
+        // A type, or before a `(` the prelude's conversion, and before a `.` its package;
+        // after a `.`, a package's own.
         "int" | "float" if after_dot && !next(TokenKind::LParen) => Role::Plain,
         "bool" | "str" | "duration" if !after_dot => Role::Identity,
         "list" | "map" | "result" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,

@@ -1,0 +1,38 @@
+// case: check
+// spec: 14, 14.9
+// A `from_str` returns a result holding the number or the package's own error (§14.9): an
+// `int.Error` or a `float.Error`, a package error under whatever name the file imports
+// `std:int` and `std:float` as. Each reads under `match` and `??`.
+import "std:float"
+import "std:int"
+
+total :: proc(text: str, e: int.Error?) -> int {
+  sure := 0
+  match int.from_str(text) {
+    .ok(n) => sure = n
+    .err(err) => fail("#{text}: #{err.message}")
+  }
+  ratio := float.from_str(" 0.5 — 日本 ✓") ?? 0.0
+  parsed: result[float, float.Error] = float.from_str(text)
+  _ = int.from_str(text)
+  match parsed {
+    .ok(_) => $ echo parsed
+    .err(bad) => {
+      last: float.Error = bad
+      fail(last.message)
+    }
+  }
+  if e != nil { fail(e.message) }
+  sure + int(ratio)
+}
+
+limit :: proc(text: str) -> int {
+  int.from_str(text) ?? fail("not a count: #{text}")
+}
+
+fraction :: proc(text: str) -> float {
+  match float.from_str(text) {
+    .ok(v) => v
+    .err(e) => fail("not a ratio: #{e.message}")
+  }
+}

@@ -1,0 +1,19 @@
+// case: fail
+// spec: 3.4, 14.9
+// `std:strconv` is gone: its parses are `int.from_str` and `float.from_str` (§14.9). Its
+// import is one error at the whole import, whose hint writes the imports of what replaces the
+// calls the file makes, and each call is an error whose hint writes its replacement. Nothing
+// else read off the gone import is reported.
+import "afkd"; import "service:manual"
+import "std:strconv" // error: "std:strconv" is gone // hint: write import "std:int"; import "std:float"
+
+tally :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    text := "日本 — 42 ✓"
+    n := strconv.parse_int(text) ?? 0 // error: strconv.parse_int is int.from_str now // hint: write int.from_str(…)
+    f := strconv.parse_float(text) ?? 0.0 // error: strconv.parse_float is float.from_str now // hint: write float.from_str(…)
+    e: strconv.Error? = nil
+    m := strconv.parse_number(text)
+    $ echo "#{n} #{f} #{e} #{m}"
+  }
+}

@@ -267,7 +267,8 @@ fn service(body: &str, rest: &str) -> String {
         ("std:git", &["git."]),
         ("std:env", &["env."]),
         ("std:time", &["time."]),
-        ("std:strconv", &["strconv."]),
+        ("std:int", &["int."]),
+        ("std:float", &["float."]),
         ("std:json", &["json."]),
         ("std:io", &["io."]),
         ("std:os", &["os."]),
@@ -6638,14 +6639,14 @@ fn the_spec_example_stops_when_its_time_is_spent() {
 /// `message`.
 const SHOW_PARSES: &str = r##"
 show_int :: proc(text: str) -> str {
-  match strconv.parse_int(text) {
+  match int.from_str(text) {
     .ok(n) => return "#{n}"
     .err(err) => return "Err: #{err.message}"
   }
 }
 
 show_float :: proc(text: str) -> str {
-  match strconv.parse_float(text) {
+  match float.from_str(text) {
     .ok(f) => return "#{f}"
     .err(err) => return "Err: #{err.message}"
   }
@@ -6653,15 +6654,15 @@ show_float :: proc(text: str) -> str {
 "##;
 
 #[test]
-fn strconv_gives_a_result() {
+fn number_from_str_gives_a_result() {
     // `.ok` of the number, or `.err` of an error whose message is the bare reason (§14.9); a
     // dropped result, or one read with `??`, lets the run go on. The spellings each parse
     // takes are `stdlib.rs`'s tables; here is how the language reads the result.
     let h = Harness::new(
         r#"$ echo #{show_int(" 42\n")} #{show_int("42abc")} #{show_int("9223372036854775808")}
 $ echo #{show_float("-2.5e-3")} #{show_float("nan")} #{show_float("1e309")}
-_ = strconv.parse_int("x")
-x := strconv.parse_float("合計 — x") ?? 0.0
+_ = int.from_str("x")
+x := float.from_str("合計 — x") ?? 0.0
 $ echo #{x}"#,
         SHOW_PARSES,
     );
@@ -6673,6 +6674,51 @@ $ echo #{x}"#,
             "echo '-0.0025' 'Err: not a number' 'Err: out of range'",
             "echo '0.0'",
         ]
+    );
+}
+
+#[test]
+fn number_to_str_gives_the_text_interpolation_gives() {
+    // One datum, two spellings: `to_str` and `#{…}` write each number the same (§14.9).
+    let h = Harness::new(
+        r"n := -7
+x := 0.5
+big := 9223372036854775807
+$ echo #{int.to_str(n)} #{n}
+$ echo #{float.to_str(x)} #{x}
+$ echo #{int.to_str(big)} #{float.to_str(-0.0025)}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '-7' '-7'",
+            "echo '0.5' '0.5'",
+            "echo '9223372036854775807' '-0.0025'",
+        ]
+    );
+}
+
+#[test]
+fn a_to_str_held_as_a_proc_runs_as_its_call_and_opens_no_node() {
+    // A `to_str` passed, held in a local and called through it writes `#{…}`'s text (§8.1,
+    // §14.9), in the caller's node: only the procs of the program and the `$` line open one.
+    let h = Harness::new(
+        r"write := int.to_str
+$ echo #{apply(-7, int.to_str)} #{apply_float(-0.0025, float.to_str)} #{write(1_000)}",
+        r"
+apply :: proc(n: int, f: proc(n: int) -> str) -> str { f(n) }
+apply_float :: proc(x: float, f: proc(x: float) -> str) -> str { f(x) }
+",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '-7' '-0.0025' '1000'"]);
+    let labels: Vec<String> = h.opened().into_iter().map(|(.., label)| label).collect();
+    assert_eq!(
+        labels,
+        ["apply", "apply_float", "echo '-7' '-0.0025' '1000'"],
+        "the std values open no node"
     );
 }
 

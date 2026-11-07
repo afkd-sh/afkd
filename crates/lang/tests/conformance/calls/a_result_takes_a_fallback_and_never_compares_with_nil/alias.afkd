@@ -1,5 +1,5 @@
-import "std:strconv" as conv
+import "std:int" as whole
 
 count :: proc(s: str) -> int {
-  conv.parse_int(s) ?? 0
+  whole.from_str(s) ?? 0
 }

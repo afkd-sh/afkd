@@ -2023,7 +2023,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return an error or a result
 
-Some calls return an error value instead: the `fs` writes, such as `fs.make_dir` and `fs.write_file`, and the `git` writes, such as `git.push`. It is `nil` when the call worked, and an error with a `message` when it did not. A call that also gives a value returns a `result`, as section 5 showed for a proc: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `strconv`'s parsers, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders, the `http` calls and a call to an agent. Its `.ok` holds the value, and its `.err` the error.
+Some calls return an error value instead: the `fs` writes, such as `fs.make_dir` and `fs.write_file`, and the `git` writes, such as `git.push`. It is `nil` when the call worked, and an error with a `message` when it did not. A call that also gives a value returns a `result`, as section 5 showed for a proc: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str` and `float.from_str`, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders, the `http` calls and a call to an agent. Its `.ok` holds the value, and its `.err` the error.
 
 
 <!-- validate: steps -->
@@ -2053,7 +2053,7 @@ match git.is_merged("HEAD", into="origin/master") {
 ```
 
 - `fs.make_dir` and `fs.write_file` return an `fs.Error?`. Test it against `nil`, and once it is not `nil`, read its `message` and `path`.
-- `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.ok(text)` names the text, `.err(err)` the error. `strconv.parse_int` works the same way.
+- `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.ok(text)` names the text, `.err(err)` the error. `int.from_str` works the same way.
 - To go on after an error, assign a fallback in the `.err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
 **Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `std:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afkd:

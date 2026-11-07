@@ -45,6 +45,11 @@
 //! So are the retired result words: no manual page and no `.afkd` file writes `Ok(` or
 //! `Err(`, which a result's members `.ok(…)` and `.err(…)` replaced (§5.4), but for the
 //! lines of the one case that pins their errors ([`RESULT_WORD_CASE`]).
+//!
+//! So is the retired std package: no manual page and no `.afkd` file writes `strconv`,
+//! whose parses are `int.from_str` and `float.from_str` (§14.9), but for the cases that pin
+//! its errors ([`GONE_PACKAGE_CASES`]) and the manual's lines that quote them
+//! ([`GONE_PACKAGE_LINES`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -145,6 +150,33 @@ const RESULT_WORDS: &[&str] = &["Ok(", "Err("];
 /// In it a line may write one only where its marker expects that word's error.
 const RESULT_WORD_CASE: &str =
     "crates/lang/tests/conformance/types/ok_and_err_are_dot_ok_and_dot_err_now.afkd";
+
+/// The retired std package, matched whole: its parses are `int.from_str` and
+/// `float.from_str` (§14.9).
+const GONE_PACKAGE: &str = "strconv";
+
+/// The `.afkd` files that write [`GONE_PACKAGE`]: the cases that pin its errors, each of
+/// which must still quote one.
+const GONE_PACKAGE_CASES: &[&str] = &[
+    "crates/lang/tests/conformance/packages/a_library_package_imported_from_core_is_one_error.afkd",
+    "crates/lang/tests/conformance/packages/strconv_calls_without_the_import.afkd",
+    "crates/lang/tests/conformance/packages/strconv_is_gone.afkd",
+    "crates/lang/tests/conformance/packages/strconv_is_gone_under_as.afkd",
+];
+
+/// The manual's lines that write [`GONE_PACKAGE`], the errors that refuse it, as
+/// `(path, fragment)`: each is allowed in its own file only, and must still be there.
+const GONE_PACKAGE_LINES: &[(&str, &str)] = &[
+    (
+        "docs/language/reference.md",
+        "- `\"std:strconv\" is gone`, at the whole import",
+    ),
+    (
+        "docs/language/reference.md",
+        "- `strconv.parse_int is int.from_str now`",
+    ),
+    ("docs/lang-v2.md", "- `std:strconv` is gone (22.70)."),
+];
 
 /// The kind of text a tracked file holds, for the files the gate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -973,6 +1005,134 @@ fn ok_and_err_are_found_whole_before_a_paren() {
     assert_eq!(
         result_word_lines("x/y.afkd", Surface::Afkd, case).0.len(),
         3
+    );
+}
+
+/// The lines of the file at `path`, a manual page or an `.afkd` file as `surface` says, that
+/// write [`GONE_PACKAGE`] whole, as `(line, trimmed text)`. A page is read as [`page_lines`]
+/// reads it; an `.afkd` file whole, its comments and strings included.
+fn gone_package_lines(path: &str, surface: Surface, text: &str) -> Vec<(usize, String)> {
+    let lines = match surface {
+        Surface::Page => page_lines(path, text),
+        Surface::Afkd | Surface::Rust => text
+            .lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.to_owned()))
+            .collect(),
+    };
+    lines
+        .into_iter()
+        .filter(|(_, line)| !whole(&scanned(line), &[GONE_PACKAGE]).is_empty())
+        .map(|(number, line)| (number, line.trim().to_owned()))
+        .collect()
+}
+
+#[test]
+fn no_manual_page_or_afkd_file_writes_strconv() {
+    let root = Path::new(REPO_ROOT);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run `git ls-files` in {}: {e}", root.display()));
+    assert!(
+        output.status.success(),
+        "`git ls-files` failed in {}",
+        root.display()
+    );
+    let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
+    let (mut pages, mut configs, mut cases) = (Vec::new(), 0, Vec::new());
+    let (mut used, mut found) = (BTreeSet::new(), Vec::new());
+    for path in listing.split('\0').filter(|p| !p.is_empty()) {
+        let surface = match surface(path) {
+            Some(surface @ (Surface::Page | Surface::Afkd)) => surface,
+            Some(Surface::Rust) | None => continue,
+        };
+        let text = match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        match surface {
+            Surface::Page => pages.push(path),
+            Surface::Afkd | Surface::Rust => configs += 1,
+        }
+        let lines = gone_package_lines(path, surface, &text);
+        if GONE_PACKAGE_CASES.contains(&path) {
+            let pins = lines
+                .iter()
+                .any(|(_, line)| line.contains("// error: ") && line.contains("strconv"));
+            assert!(pins, "{path} no longer pins an error of {GONE_PACKAGE}");
+            cases.push(path);
+            continue;
+        }
+        for (line, text) in lines {
+            let allowed = GONE_PACKAGE_LINES
+                .iter()
+                .position(|(at, fragment)| *at == path && text.contains(fragment));
+            match allowed {
+                Some(entry) => {
+                    used.insert(entry);
+                }
+                None => found.push(format!("{path}:{line}: {text}")),
+            }
+        }
+    }
+    for page in PAGES {
+        assert!(
+            pages.contains(page),
+            "{page} was not read — is it still tracked?"
+        );
+    }
+    assert!(
+        configs > 1000,
+        "only {configs} .afkd files read — the walk is not reaching the tree"
+    );
+    assert_eq!(
+        cases.len(),
+        GONE_PACKAGE_CASES.len(),
+        "every case that pins {GONE_PACKAGE}'s errors is read: {cases:?}"
+    );
+    for (entry, (path, fragment)) in GONE_PACKAGE_LINES.iter().enumerate() {
+        assert!(
+            used.contains(&entry),
+            "allowed line {path} {fragment:?} matches no line"
+        );
+    }
+    assert!(
+        found.is_empty(),
+        "text becomes a number through int.from_str and float.from_str, not strconv (§14.9):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn strconv_is_found_whole_on_a_page_and_in_a_config() {
+    let page =
+        "# Numbers\n\nRead one with `strconv.parse_int(s)`.\n\n```afkd\nimport \"std:int\"\n\
+                n := int.from_str(s) ?? 0 // not my_strconv or strconvert\n```\n\nStrconv went.\n";
+    assert_eq!(
+        gone_package_lines("docs/concepts.md", Surface::Page, page),
+        [
+            (3, "Read one with `strconv.parse_int(s)`.".to_owned()),
+            (10, "Strconv went.".to_owned()),
+        ]
+    );
+    let config = "import \"std:strconv\" as conv\nn := conv.parse_int(s)\n// strconv.parse_float\n";
+    assert_eq!(
+        gone_package_lines("x/y.afkd", Surface::Afkd, config)
+            .iter()
+            .map(|(line, _)| *line)
+            .collect::<Vec<_>>(),
+        [1, 3]
+    );
+    // The spec's decisions name the package on purpose, and are not read.
+    let spec = "## 14. Library\n\nNo strconv here.\n\n## 22. Decisions\n\n| 99 | `strconv` |\n";
+    assert_eq!(
+        gone_package_lines(SPEC, Surface::Page, spec),
+        [(3, "No strconv here.".to_owned())]
     );
 }
 

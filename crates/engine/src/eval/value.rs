@@ -85,7 +85,7 @@ pub(crate) struct CallResult {
     pub(crate) duration_ms: i64,
 }
 
-/// A package's error (§5.4): `fs.Error`, `afkd.Daemon_Error`, `git.Error`, `strconv.Error`,
+/// A package's error (§5.4): `fs.Error`, `afkd.Daemon_Error`, `git.Error`, `int.Error`,
 /// `json.Error`, an `http.Error`, a plugin's `<leaf>.Error`, an agent call's `.err`, or what
 /// a failed process's result or an outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]

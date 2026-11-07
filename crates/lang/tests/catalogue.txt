@@ -511,7 +511,7 @@ daemon.afkd:1:8: error: unknown std package "std:filesystem"
 import "std:filesystem"
        ^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the std packages are std:fs, std:git, std:env, std:time, std:strconv, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
+  note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
 == package/unknown_collection_core ==
 daemon.afkd:1:8: error: unknown collection "core"
 import "core:daemn"
@@ -768,6 +768,16 @@ import "core:schedule"
 ^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "service:daily"; import "service:manual"
   note: the schedule kinds' packages are service:interval, service:daily, service:hourly, service:monthly, service:manual
+== resolve/std_gone ==
+daemon.afkd:1:1: error: "std:strconv" is gone
+import "std:strconv"
+^^^^^^^^^^^^^^^^^^^^
+  hint: write import "std:int" or import "std:float"
+== resolve/std_gone_call ==
+daemon.afkd:2:8: error: strconv.parse_int is int.from_str now
+  n := strconv.parse_int(text) ?? 0
+       ^^^^^^^^^^^^^^^^^
+  hint: write int.from_str(…)
 == resolve/std_not_imported ==
 daemon.afkd:2:7: error: fs is not imported in this file
   _ = fs.exists("/srv/日本")
@@ -1570,10 +1580,10 @@ daemon.afkd:2:8: error: the left side of ?? is never nil
        ^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 == check/destructured_result_call ==
-daemon.afkd:3:17: error: strconv.parse_float(reply) gives one result[float, strconv.Error], not 2 values
-  ratio, err := strconv.parse_float(reply)
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: match it: match strconv.parse_float(reply) { .ok(ratio) => …; .err(err) => … }
+daemon.afkd:3:17: error: float.from_str(reply) gives one result[float, float.Error], not 2 values
+  ratio, err := float.from_str(reply)
+                ^^^^^^^^^^^^^^^^^^^^^
+  hint: match it: match float.from_str(reply) { .ok(ratio) => …; .err(err) => … }
 == check/env_index ==
 daemon.afkd:3:8: error: env[…] is now env.get(…)
   h := env["HOOK_#{repo}"] ?? ""

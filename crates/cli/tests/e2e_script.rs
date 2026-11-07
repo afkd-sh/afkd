@@ -1191,14 +1191,14 @@ fn math_totals_and_rounds_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "ledger — 日本.afkd",
-        r#"import "std:io"
+        r#"import "std:int"
+import "std:io"
 import "std:math"
-import "std:strconv"
 
 main :: proc(args: list[str]) {
   oere: list[int] = []
   for arg in args {
-    match strconv.parse_int(arg) {
+    match int.from_str(arg) {
       .ok(n) => oere += [ n ]
       .err(_) => fail("not öre: #{arg}")
     }
@@ -1325,8 +1325,8 @@ fn csv_totals_a_price_list_through_a_script() {
         "priser — 日本.afkd",
         r##"import "std:csv"
 import "std:fs"
+import "std:int"
 import "std:io"
-import "std:strconv"
 
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
@@ -1344,10 +1344,10 @@ main :: proc(args: list[str]) {
   report := [ [ "vara", "öre" ] ]
   for row in prices {
     name := row["vara"] ?? ""
-    match strconv.parse_int(row["öre"] ?? "") {
+    match int.from_str(row["öre"] ?? "") {
       .ok(oere) => {
         total += oere
-        report += [ [ name, "#{oere}" ] ]
+        report += [ [ name, int.to_str(oere) ] ]
       }
       .err(nan) => fail("#{name}: #{nan.message}")
     }

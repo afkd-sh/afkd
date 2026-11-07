@@ -1,0 +1,13 @@
+// case: fail
+// spec: 3.4, 14.9
+// A misspelt member of `std:int` is the std namespace's no-member error, whose hint lists
+// its members.
+import "afkd"; import "service:manual"; import "std:int"
+
+tally :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    n := int.from_str(" 42\n") ?? 0
+    f := int.parse("日本 — 7 ✓") ?? fail() // error: std namespace int has no member "parse" // hint: its members are from_str and to_str
+    $ echo "#{n} #{f}"
+  }
+}

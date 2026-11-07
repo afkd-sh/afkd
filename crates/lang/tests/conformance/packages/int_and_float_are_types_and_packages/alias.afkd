@@ -1,0 +1,14 @@
+import "std:float" as real
+import "std:int" as whole
+
+halves :: proc(s: str) -> (int, real.Error?) {
+  n: int = whole.from_str(s) ?? 0
+  match real.from_str(s) {
+    .ok(x) => return n + int(x / 2.0), nil
+    .err(e) => return int(float(n) / 2.0), e
+  }
+}
+
+shown :: proc(n: int, e: whole.Error) -> str {
+  "#{whole.to_str(n)}: #{e.message}"
+}

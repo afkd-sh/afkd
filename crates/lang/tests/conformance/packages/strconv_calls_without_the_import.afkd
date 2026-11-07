@@ -1,0 +1,14 @@
+// case: fail
+// spec: 3.4, 14.9
+// Without an import, `strconv.parse_int(…)` and `strconv.parse_float(…)` are still the
+// calls' errors, whose hints write their replacements.
+import "afkd"; import "service:manual"; import "std:int"
+
+tally :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    n := strconv.parse_int(" 42\n") ?? 0 // error: strconv.parse_int is int.from_str now // hint: write int.from_str(…)
+    m := int.from_str("四二") ?? -1
+    f := strconv.parse_float("0.5") ?? 0.0 // error: strconv.parse_float is float.from_str now // hint: write float.from_str(…)
+    $ echo "#{n} #{m} #{f}"
+  }
+}

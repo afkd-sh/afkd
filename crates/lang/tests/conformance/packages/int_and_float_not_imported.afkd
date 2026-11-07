@@ -1,0 +1,19 @@
+// case: fail
+// spec: 3.4, 14.9
+// `int.` and `float.` are `std:int`'s and `std:float`'s (§14.9): without the import each is
+// an error like every std namespace's, once, at the file's first use. A bare `int` or
+// `float` is the prelude's conversion, which needs no import, and so is the name a
+// misspelt bare one is offered.
+import "afkd"; import "service:manual"
+
+tally :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    n := int.from_str(" 42\n") ?? 0 // error: int is not imported in this file // hint: add import "std:int" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    f := float.from_str("日本 — 0.5 ✓") ?? 0.0 // error: float is not imported in this file // hint: add import "std:float" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    whole := int(f)
+    real := float(n)
+    half := flot(n) / 2.0 // error: unknown name "flot" // hint: did you mean "float"?
+    again := int.from_str("7") ?? 0
+    $ echo "#{n} #{f} #{whole} #{real} #{again} #{half} #{int.to_str(n)}"
+  }
+}

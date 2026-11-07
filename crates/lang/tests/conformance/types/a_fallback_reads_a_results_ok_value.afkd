@@ -4,9 +4,9 @@
 // result's `T`, a `fail(…)`, or a `T?` that chains on to another `??`, a proc's result and a
 // std call's alike.
 import "std:fs"
+import "std:int"
 import "std:io"
 import "std:json"
-import "std:strconv"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
@@ -27,7 +27,7 @@ main :: proc(args: list[str]) {
   hint := hint_of("ops") ?? nil ?? "none"
   io.println(hint)
   notes: str = fs.read_file("ノート — 日本.md") ?? ""
-  n: int = strconv.parse_int(args[0]) ?? fail("not a number")
+  n: int = int.from_str(args[0]) ?? fail("not a number")
   key: str? = json.string(notes, "key") ?? nil
   io.println("#{len(notes)} #{n} #{key ?? "no key"}")
 }

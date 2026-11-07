@@ -75,13 +75,14 @@ const fn agent_package(path: &'static str, kind: &'static str) -> StdPackage {
 }
 
 /// The std packages, `afkd` and `std` first, then `service`, then `agent`.
-pub const PACKAGES: [StdPackage; 25] = [
+pub const PACKAGES: [StdPackage; 26] = [
     std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
     std_package("std:fs", "fs", &["Error", "Stat"], true),
     std_package("std:git", "git", &["Error"], true),
     std_package("std:env", "env", &[], true),
     std_package("std:time", "time", &["Time", "Error"], true),
-    std_package("std:strconv", "strconv", &["Error"], true),
+    std_package("std:int", "int", &["Error"], true),
+    std_package("std:float", "float", &["Error"], true),
     std_package("std:json", "json", &["Error"], true),
     std_package("std:io", "io", &[], true),
     std_package("std:os", "os", &[], true),
@@ -152,7 +153,7 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 }
 
 /// The names the std imports bind by default, in the collections' order: `afkd`, `fs`,
-/// `git`, `env`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`,
+/// `git`, `env`, `time`, `int`, `float`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`,
 /// `http`, `path`, `str`, `interval`, `daily`, `hourly`, `monthly`, `manual`, `fswatch`,
 /// `webhook`, `claude`, `codex`.
 #[must_use]
@@ -223,6 +224,65 @@ pub(crate) fn schedule_split(span: Span, paths: &[&str]) -> Diagnostic {
         "the schedule kinds' packages are {}",
         SCHEDULE_PACKAGES.join(", ")
     ))
+}
+
+/// The retired import paths of the package whose two parses are `int.from_str` and
+/// `float.from_str` now: importing one is the [`strconv_gone`] error.
+const GONE: [&str; 2] = ["std:strconv", "core:strconv"];
+
+/// The name an import of a [`GONE`] path binds when it has no `as`.
+pub(crate) const GONE_NAME: &str = "strconv";
+
+/// Each call of the [`GONE`] package, with the std namespace whose `from_str` replaces it.
+const GONE_CALLS: [(&str, &str); 2] = [("parse_int", "int"), ("parse_float", "float")];
+
+/// Whether import path `path` is a [`GONE`] one.
+pub(crate) fn gone(path: &str) -> bool {
+    GONE.contains(&path)
+}
+
+/// The std namespace whose `from_str` replaces `member`, a call of the [`GONE`] package:
+/// `int` for `parse_int`; `None` for any other member.
+pub(crate) fn gone_call(member: &str) -> Option<&'static str> {
+    GONE_CALLS
+        .iter()
+        .find(|(call, _)| *call == member)
+        .map(|(_, ns)| *ns)
+}
+
+/// The error for `name.member` at `span`, a call of the [`GONE`] package read off `name`,
+/// which `ns.from_str` replaces.
+pub(crate) fn gone_call_error(span: Span, name: &str, member: &str, ns: &str) -> Diagnostic {
+    Diagnostic::error(span, format!("{name}.{member} is {ns}.from_str now"))
+        .hint(format!("write {ns}.from_str(…)"))
+}
+
+/// The error for an import of `path`, a [`GONE`] one, at `span`, whose hint writes the
+/// imports of `uses`, the std namespaces whose `from_str` replaces a call the file reads off
+/// it, or of either when it reads none.
+pub(crate) fn strconv_gone(span: Span, path: &str, uses: &BTreeSet<&str>) -> Diagnostic {
+    let imports: Vec<String> = GONE_CALLS
+        .iter()
+        .filter(|(_, ns)| uses.contains(ns))
+        .map(|(_, ns)| format!("import \"std:{ns}\""))
+        .collect();
+    let hint = if imports.is_empty() {
+        let either: Vec<String> = GONE_CALLS
+            .iter()
+            .map(|(_, ns)| format!("import \"std:{ns}\""))
+            .collect();
+        format!("write {}", either.join(" or "))
+    } else {
+        format!("write {}", imports.join("; "))
+    };
+    Diagnostic::error(span, format!("\"{path}\" is gone")).hint(hint)
+}
+
+/// Whether `name` is a std package's default name that is also a prelude word (§3.4,
+/// §14.1): `int` and `float`, each the package that reads its type from text and the
+/// prelude's conversion. A bare one is the prelude's; one a `.` follows is the package's.
+pub(crate) fn shares_prelude_name(name: &str) -> bool {
+    by_name(name).is_some() && crate::resolve::PRELUDE.contains(&name)
 }
 
 /// The `service` package a `core:<kind>` import path means: the package of service kind
@@ -466,6 +526,8 @@ pub struct StdBindings {
     imported: BTreeSet<&'static str>,
     /// Whether the file imports the retired `core:schedule`.
     retired: bool,
+    /// Each name an import of a [`GONE`] path binds, which names nothing.
+    gone: BTreeSet<String>,
 }
 
 impl StdBindings {
@@ -477,6 +539,16 @@ impl StdBindings {
     /// Records that the file imports the retired `core:schedule`.
     pub(crate) fn import_retired(&mut self) {
         self.retired = true;
+    }
+
+    /// Binds `name` to an import of a [`GONE`] path, whose error covers each read off it.
+    pub(crate) fn bind_gone(&mut self, name: &str) {
+        self.gone.insert(name.to_owned());
+    }
+
+    /// Whether `name` is bound to an import of a [`GONE`] path.
+    pub(crate) fn is_gone(&self, name: &str) -> bool {
+        self.gone.contains(name)
     }
 
     /// Binds `name`, at `span`, to the std package at `path`.
@@ -518,8 +590,20 @@ impl StdBindings {
     /// The std namespace `name` names in the file, by its default name (`fs` for
     /// `std_fs`), after the file's own names, packages and plugins: a std import bound
     /// to it, or a namespace whose package the file does not import under any name,
-    /// which is [`StdFix`].
+    /// which is [`StdFix`]. A name the prelude shares, `int` or `float`,
+    /// is the prelude's here; read before a `.`, it is
+    /// [`namespace_target`](Self::namespace_target)'s.
     pub(crate) fn value_target(&self, name: &str) -> Option<(&'static str, Option<StdFix>)> {
+        if shares_prelude_name(name) {
+            return None;
+        }
+        self.namespace_target(name)
+    }
+
+    /// The std namespace `name` names in the file when a `.` follows it, as
+    /// [`value_target`](Self::value_target) but for a name the prelude shares, which is the
+    /// package here: `int` in `int.from_str(s)`.
+    pub(crate) fn namespace_target(&self, name: &str) -> Option<(&'static str, Option<StdFix>)> {
         if let Some(package) = self.bound(name) {
             return Some((package.binds, None));
         }
@@ -533,11 +617,15 @@ impl StdBindings {
 
     /// The names code may read a std namespace by in the file, for a did-you-mean: its
     /// bound ones, and the unimported namespaces, each with the path of the import it
-    /// needs.
+    /// needs. An unimported name the prelude shares, `int` or `float`, is left to the
+    /// prelude's, which a bare word means and which needs no import.
     pub(crate) fn value_names(&self) -> Vec<(&str, Option<&'static str>)> {
         let mut names: Vec<(&str, Option<&'static str>)> =
             self.names().map(|name| (name, None)).collect();
-        for package in PACKAGES.iter().filter(|p| p.namespace) {
+        let unimported = PACKAGES
+            .iter()
+            .filter(|p| p.namespace && !shares_prelude_name(p.binds));
+        for package in unimported {
             if !self.imports(package.path) && names.iter().all(|(n, _)| *n != package.binds) {
                 names.push((package.binds, Some(package.path)));
             }
@@ -728,7 +816,7 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
         "std:time" if ty == "Time" => Some(Type::Time),
         "std:http" if ty == "Response" => Some(Type::HttpResponse),
         "std:fs" if ty == "Stat" => Some(Type::FsStat),
-        // git, strconv, json, hash, re and csv, whose one type is their error, and
+        // git, int, float, json, hash, re and csv, whose one type is their error, and
         // fs's, time's and http's error.
         _ => Some(Type::Error(ErrorOf::Std(package.binds))),
     }
@@ -863,7 +951,8 @@ mod tests {
                 "std:git",
                 "std:env",
                 "std:time",
-                "std:strconv",
+                "std:int",
+                "std:float",
                 "std:json",
                 "std:io",
                 "std:os",
@@ -888,9 +977,9 @@ mod tests {
         assert_eq!(
             std_names(),
             [
-                "afkd", "fs", "git", "env", "time", "strconv", "json", "io", "os", "hash", "re",
-                "math", "csv", "http", "path", "str", "interval", "daily", "hourly", "monthly",
-                "manual", "fswatch", "webhook", "claude", "codex"
+                "afkd", "fs", "git", "env", "time", "int", "float", "json", "io", "os", "hash",
+                "re", "math", "csv", "http", "path", "str", "interval", "daily", "hourly",
+                "monthly", "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
         let agents: Vec<&str> = PACKAGES.iter().filter_map(|p| p.agent).collect();
@@ -987,8 +1076,9 @@ mod tests {
         assert_eq!(near.labels[0].message, "did you mean import \"std:git\"?");
         assert_eq!(
             near.labels[1].message,
-            "the std packages are std:fs, std:git, std:env, std:time, std:strconv, std:json, \
-             std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str"
+            "the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, \
+             std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, \
+             std:str"
         );
         assert_eq!(
             find("agent:codex", Span::default()).unwrap().agent,
@@ -1087,8 +1177,8 @@ mod tests {
     #[test]
     fn a_library_package_imported_from_core_means_its_std_package() {
         for leaf in [
-            "fs", "git", "env", "time", "strconv", "json", "io", "os", "hash", "re", "math", "csv",
-            "http", "path", "str",
+            "fs", "git", "env", "time", "int", "float", "json", "io", "os", "hash", "re", "math",
+            "csv", "http", "path", "str",
         ] {
             let package = moved_std(&format!("core:{leaf}")).unwrap();
             assert_eq!(package.path, format!("std:{leaf}"));
@@ -1325,6 +1415,10 @@ mod tests {
         let names = aliased.value_names();
         assert!(names.contains(&("std_fs", None)), "{names:?}");
         assert!(names.contains(&("git", Some("std:git"))), "{names:?}");
+        assert!(
+            names.iter().all(|(name, _)| !shares_prelude_name(name)),
+            "a bare int or float is the prelude's: {names:?}"
+        );
 
         let kinds = bindings(&[
             ("service:daily", "daily"),
@@ -1366,6 +1460,81 @@ mod tests {
             Some(("service:interval", "every"))
         );
         assert_eq!(kinds.renamed_kind("daily"), None);
+    }
+
+    #[test]
+    fn int_and_float_are_the_prelude_bare_and_their_packages_before_a_dot() {
+        let none = bindings(&[]);
+        for name in ["int", "float"] {
+            assert!(shares_prelude_name(name), "{name}");
+            assert_eq!(
+                none.value_target(name),
+                None,
+                "a bare {name} is the prelude's"
+            );
+            let (ns, fix) = none.namespace_target(name).unwrap();
+            assert_eq!(ns, name);
+            assert_eq!(
+                fix.unwrap().key(),
+                StdFixKey::Import(known(&format!("std:{name}")).path)
+            );
+        }
+        for name in ["fs", "str", "len", "sort", "strconv"] {
+            assert!(!shares_prelude_name(name), "{name}");
+        }
+        let imported = bindings(&[("std:int", "int"), ("std:float", "real")]);
+        assert_eq!(imported.value_target("int"), None);
+        assert_eq!(imported.namespace_target("int"), Some(("int", None)));
+        assert_eq!(imported.value_target("real"), Some(("float", None)));
+        assert_eq!(imported.namespace_target("real"), Some(("float", None)));
+        assert_eq!(
+            imported.namespace_target("float"),
+            None,
+            "imported under another name"
+        );
+        assert_eq!(imported.imported_as("float"), Some(("std:float", "real")));
+        assert_eq!(
+            imported.std_type(&["int", "Error"]),
+            StdType::Found(Type::Error(ErrorOf::Std("int")), None)
+        );
+        assert_eq!(
+            imported.std_type(&["real", "Error"]),
+            StdType::Found(Type::Error(ErrorOf::Std("float")), None)
+        );
+    }
+
+    #[test]
+    fn strconv_is_gone_and_its_calls_are_from_str() {
+        for path in ["std:strconv", "core:strconv"] {
+            assert!(gone(path), "{path}");
+            assert_eq!(package(path), None, "{path} names no package");
+            assert_eq!(moved_std(path), None, "{path} is gone, not moved");
+        }
+        assert!(!gone("std:int") && !gone("strconv") && !gone("core:int"));
+        assert_eq!(gone_call("parse_int"), Some("int"));
+        assert_eq!(gone_call("parse_float"), Some("float"));
+        assert_eq!(gone_call("Error"), None);
+        let call = gone_call_error(Span::default(), "conv", "parse_float", "float");
+        assert_eq!(call.message, "conv.parse_float is float.from_str now");
+        assert_eq!(call.labels[0].message, "write float.from_str(…)");
+        for (uses, hint) in [
+            (&["int"][..], "write import \"std:int\""),
+            (&["float"], "write import \"std:float\""),
+            (
+                &["float", "int"],
+                "write import \"std:int\"; import \"std:float\"",
+            ),
+            (&[], "write import \"std:int\" or import \"std:float\""),
+        ] {
+            let uses: BTreeSet<&str> = uses.iter().copied().collect();
+            let error = strconv_gone(Span::default(), "std:strconv", &uses);
+            assert_eq!(error.message, "\"std:strconv\" is gone");
+            assert_eq!(error.labels[0].message, hint, "{uses:?}");
+        }
+        let mut std = bindings(&[]);
+        std.bind_gone("conv");
+        assert!(std.is_gone("conv") && !std.is_gone("strconv"));
+        assert_eq!(std.bound("conv"), None, "a gone import binds no package");
     }
 
     #[test]

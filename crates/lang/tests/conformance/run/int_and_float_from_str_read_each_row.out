@@ -1,0 +1,23 @@
+" 42\n": 42 | 42.0
+"1_000": 1000 | 1000.0
+"-2.5e-3": not a number | -0.0025
+".5": not a number | 0.5
+"9223372036854775808": out of range | 9223372036854776000.0
+"1e309": not a number | out of range
+"４２": not a number | not a number
+"_1": not a number | not a number
+"1_": not a number | not a number
+"1__0": not a number | not a number
+"-9223372036854775808": -9223372036854775808 | -9223372036854776000.0
+"42abc": not a number | not a number
+"4 2": not a number | not a number
+"": not a number | not a number
+"nan": not a number | not a number
+"-inf": not a number | not a number
+"Infinity": not a number | not a number
+"0x1p3": not a number | not a number
+"NaN": not a number | not a number
+"+INF": not a number | not a number
+"-infinity": not a number | not a number
+"0X10": not a number | not a number
+-7 -7 0.5 0.5 -0.0025 -0.0025

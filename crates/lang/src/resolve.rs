@@ -165,6 +165,9 @@ pub struct Resolved<'p> {
     pub(crate) reads: ReadBudget,
     /// What each type argument's value is read as (§3.7), by file and the value's span.
     pub(crate) type_args: HashMap<(FileId, Span), TypeArg>,
+    /// What each name the prelude shares, `int` or `float`, names where a `.` follows it
+    /// (§3.4), by file and the name's start: its std namespace, or nothing.
+    namespace_roots: HashMap<(FileId, usize), Option<&'static str>>,
 }
 
 /// What a type argument (§3.7), `json.decode`'s `T`, is read as.
@@ -569,6 +572,12 @@ pub(crate) struct Resolver<'p, 'o> {
     hidden: Vec<Hidden<'p>>,
     /// What each type argument's value is read as, by file and the value's span.
     type_args: HashMap<(FileId, Span), TypeArg>,
+    /// What each name the prelude shares names before a `.`, by file and the name's start.
+    namespace_roots: HashMap<(FileId, usize), Option<&'static str>>,
+    /// Each import of a gone path, by file: its span and path.
+    gone_imports: Vec<(FileId, Span, &'p str)>,
+    /// The std namespaces whose `from_str` replaces a call each file reads off a gone package.
+    gone_uses: HashMap<FileId, BTreeSet<&'static str>>,
 }
 
 impl<'p, 'o> Resolver<'p, 'o> {
@@ -598,6 +607,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
             captured: HashSet::new(),
             hidden: Vec::new(),
             type_args: HashMap::new(),
+            namespace_roots: HashMap::new(),
+            gone_imports: Vec::new(),
+            gone_uses: HashMap::new(),
         }
     }
 
@@ -850,14 +862,19 @@ impl<'p, 'o> Resolver<'p, 'o> {
     /// Binds the std imports of `file` in `names`, after its packages and plugins: each
     /// under its default or `as` name, which no other import of the file may bind. An
     /// import of the retired `core:schedule` is the error whose hint writes the imports of
-    /// the schedule kinds the file's services write bare.
+    /// the schedule kinds the file's services write bare. An import of a gone path binds its
+    /// name to nothing, and is the error, reported once the code is walked, whose hint writes
+    /// the imports of what replaces the calls the file reads off it. A std package may bind
+    /// the prelude word it shares, `int` or `float`, by its default name.
     fn bind_std(&mut self, id: FileId, file: &'p LoadedFile, names: &mut FileNames<'p>) {
         let mut paths: HashMap<&str, Span> = HashMap::new();
         let mut retired = None;
         for import in &file.imports.std {
             let path = match import.package {
                 Some(package) => package.path,
-                None if import.path == collection::SCHEDULE => collection::SCHEDULE,
+                None if import.path == collection::SCHEDULE || collection::gone(&import.path) => {
+                    import.path.as_str()
+                }
                 // A path the collection lacks, which the loader reported.
                 None => continue,
             };
@@ -866,8 +883,16 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 continue;
             }
             let Some(package) = import.package else {
-                names.std.import_retired();
-                retired = Some(import.span);
+                if collection::gone(path) {
+                    let alias = import.alias.as_ref();
+                    names
+                        .std
+                        .bind_gone(alias.map_or(collection::GONE_NAME, |a| a.name.as_str()));
+                    self.gone_imports.push((id, import.span, path));
+                } else {
+                    names.std.import_retired();
+                    retired = Some(import.span);
+                }
                 continue;
             };
             names.std.import(package.path);
@@ -875,7 +900,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 Some(alias) => (alias.name.as_str(), alias.span),
                 None => (package.binds, import.path_span),
             };
-            if is_reserved_word(name) {
+            if is_reserved_word(name)
+                && !(name == package.binds && collection::shares_prelude_name(name))
+            {
                 self.reserved(id, span, name);
                 continue;
             }
@@ -1142,12 +1169,72 @@ impl<'p, 'o> Resolver<'p, 'o> {
         }
         target
     }
+
+    /// What `name`, the root of a field chain read in `file`, names: as
+    /// [`lookup`](Self::lookup), but a name the prelude shares, `int` or `float`, is its std
+    /// namespace before a `.`, bound or not imported ([`StdFix`]), never the prelude's
+    /// conversion (§3.4).
+    pub(crate) fn lookup_root(&self, file: FileId, name: &str) -> Option<Target<'p>> {
+        if !collection::shares_prelude_name(name) {
+            return self.lookup(file, name);
+        }
+        let target = self.files[&file].std.namespace_target(name);
+        target.map(|(ns, _)| Target::Std(ns))
+    }
+
+    /// [`lookup_root`](Self::lookup_root) of `name` read at `span` of `file`, which records
+    /// what [`lookup_at`](Self::lookup_at) records, and what a name the prelude shares names
+    /// there, for [`Resolved::lookup`].
+    pub(crate) fn lookup_root_at(
+        &mut self,
+        file: FileId,
+        name: &str,
+        span: Span,
+    ) -> Option<Target<'p>> {
+        if !collection::shares_prelude_name(name) {
+            return self.lookup_at(file, name, span);
+        }
+        let (ns, fix) = self.files[&file].std.namespace_target(name).unzip();
+        if let Some(fix) = fix.flatten() {
+            self.std_fix(file, span, fix);
+        }
+        self.namespace_roots.insert((file, span.start), ns);
+        ns.map(Target::Std)
+    }
+
+    /// Reports `name.member`, read at `span` of `file` where `name` names nothing, when it is
+    /// a call of a gone package, and records what replaces it for the import's error. Returns
+    /// whether the read is reported, or is covered by that error: any read off a name a gone
+    /// import binds.
+    pub(crate) fn gone_read(
+        &mut self,
+        file: FileId,
+        name: &str,
+        member: &Member,
+        span: Span,
+    ) -> bool {
+        let bound = self.files[&file].std.is_gone(name);
+        if !bound && name != collection::GONE_NAME {
+            return false;
+        }
+        let Member::Name(member) = member else {
+            return bound;
+        };
+        let Some(ns) = collection::gone_call(&member.name) else {
+            return bound;
+        };
+        let diagnostic = collection::gone_call_error(span, name, &member.name, ns);
+        self.push(file, diagnostic);
+        self.gone_uses.entry(file).or_default().insert(ns);
+        true
+    }
 }
 
 impl<'p> Resolved<'p> {
     /// What `name`, written at `span` of `file` of `program`, names, locals aside:
     /// [`Resolver::lookup`]'s §3.5 order read off the finished tables, for the checker
-    /// and the IR builder, a local definition by the use the resolver recorded.
+    /// and the IR builder, a local definition by the use the resolver recorded, and a name
+    /// the prelude shares before a `.` by [`Resolver::lookup_root_at`]'s record.
     pub(crate) fn lookup<'r>(
         &'r self,
         program: &'r Program,
@@ -1155,6 +1242,11 @@ impl<'p> Resolved<'p> {
         name: &str,
         span: Span,
     ) -> Option<Target<'r>> {
+        if collection::shares_prelude_name(name) {
+            if let Some(&ns) = self.namespace_roots.get(&(file, span.start)) {
+                return ns.map(Target::Std);
+            }
+        }
         if self.locals.captured.contains(&(file, span.start)) {
             return Some(Target::Unknown);
         }
@@ -1638,6 +1730,12 @@ impl<'p> Resolver<'p, '_> {
             _ => None,
         };
         let names = &self.names[&file];
+        // A gone import's error covers each type read off it.
+        if let [first, _] = segments.as_slice() {
+            if names.std.is_gone(first) {
+                return;
+            }
+        }
         let std = match segments.as_slice() {
             [first, _]
                 if names.packages.contains_key(first) || names.plugins.contains_key(first) =>
@@ -2252,6 +2350,8 @@ impl<'p> Resolver<'p, '_> {
         match self.lookup_at(w.file, name, span) {
             Some(target @ (Target::Package(_) | Target::Plugin | Target::Std(_))) => Some(target),
             Some(_) => None,
+            // A gone import's error covers it.
+            None if self.files[&w.file].std.is_gone(name) => None,
             None => {
                 // A bare word is the schema's, but for a local that a local definition
                 // cannot read.
@@ -2335,7 +2435,7 @@ impl<'p> Resolver<'p, '_> {
         !members.is_empty()
             && w.local(name).is_none()
             && matches!(
-                self.lookup(w.file, name),
+                self.lookup_root(w.file, name),
                 Some(Target::Std(_) | Target::Plugin)
             )
     }
@@ -2408,7 +2508,7 @@ impl<'p> Resolver<'p, '_> {
         if w.local(name).is_some() {
             return None;
         }
-        let Some(Target::Std(ns)) = self.lookup(w.file, name) else {
+        let Some(Target::Std(ns)) = self.lookup_root(w.file, name) else {
             return None;
         };
         stdlib::lookup(Some(ns), &member.name)?.type_param()
@@ -2530,7 +2630,7 @@ impl<'p> Resolver<'p, '_> {
         if first == "_" || first == "run" || w.local(first).is_some() {
             return Some(ArgKind::Value);
         }
-        match self.lookup(w.file, first) {
+        match self.lookup_root(w.file, first) {
             None | Some(Target::Plugin) => Some(ArgKind::Type),
             Some(Target::Unknown) => None,
             Some(Target::Decl { .. } | Target::Prelude(_)) => Some(ArgKind::Value),
@@ -2576,7 +2676,11 @@ impl<'p> Resolver<'p, '_> {
             return;
         }
         let (member, _) = members[0];
-        let Some(target) = self.lookup_at(w.file, name, root.span) else {
+        let Some(target) = self.lookup_root_at(w.file, name, root.span) else {
+            let through = Span::new(root.span.start, member_span(member).end);
+            if self.gone_read(w.file, name, member, through) {
+                return;
+            }
             let called = match member {
                 Member::Name(called) => Some(called.name.as_str()),
                 Member::Copy { .. } => None,
@@ -2924,6 +3028,10 @@ impl<'p> Resolver<'p, '_> {
         for ((file, _), (span, fix)) in std::mem::take(&mut self.std_fixes) {
             self.push(file, collection::std_fix_error(span, &fix));
         }
+        for (file, span, path) in std::mem::take(&mut self.gone_imports) {
+            let uses = self.gone_uses.get(&file).cloned().unwrap_or_default();
+            self.push(file, collection::strconv_gone(span, path, &uses));
+        }
         // Each value moves out of the memo, so a load never holds two copies of it.
         let mut memo = std::mem::take(&mut self.memo);
         let mut packages = BTreeMap::new();
@@ -2995,6 +3103,7 @@ impl<'p> Resolver<'p, '_> {
             },
             reads: memo.reads(),
             type_args: self.type_args,
+            namespace_roots: self.namespace_roots,
         }
     }
 }

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afkd_lang::ast::{AssignOp, DefKind};
+use afkd_lang::consts;
 use afkd_lang::ir::{self, Arg, Iter, Part, Pattern, StmtKind};
 use afkd_lang::{Agent, Queue, QueuePriority, Value, Workflow};
 
@@ -796,6 +797,10 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
+        // A std function held as a value runs as a call of it would, opening no node.
+        if let Some((ns, name)) = consts::std_proc(identity) {
+            return self.std(frame, Some(ns), name, args, ctx);
+        }
         let code = self
             .seams
             .procs

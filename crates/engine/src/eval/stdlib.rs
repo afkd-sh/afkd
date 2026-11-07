@@ -616,16 +616,29 @@ impl Evaluator<'_, '_> {
                 Ok(Val::Str(self.seams.unix.format(t.unix, &layout)))
             }
             (Some("time"), "parse") => self.time_parse(frame, args, ctx),
-            (Some("strconv"), "parse_int") => {
+            (Some("int"), "from_str") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
-                let text = string(frame, text, "strconv.parse_int's argument")?;
+                let text = string(frame, text, "int.from_str's argument")?;
                 Ok(parsed(parse_int(&text).map(Val::Int)))
             }
-            (Some("strconv"), "parse_float") => {
+            (Some("float"), "from_str") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
-                let text = string(frame, text, "strconv.parse_float's argument")?;
+                let text = string(frame, text, "float.from_str's argument")?;
                 Ok(parsed(parse_float(&text).map(Val::Float)))
             }
+            // The text `#{n}` gives.
+            (Some("int"), "to_str") => match self.bind(frame, args, ["n"], ctx)? {
+                [Some(n @ Val::Int(_))] => {
+                    n.interp_text().map(Val::Str).map_err(|m| frame.fault(m))
+                }
+                [other] => Err(frame.fault(expected_opt("int.to_str's n", "an int", other))),
+            },
+            (Some("float"), "to_str") => match self.bind(frame, args, ["x"], ctx)? {
+                [Some(x @ Val::Float(_))] => {
+                    x.interp_text().map(Val::Str).map_err(|m| frame.fault(m))
+                }
+                [other] => Err(frame.fault(expected_opt("float.to_str's x", "a float", other))),
+            },
             (Some("json"), "string") => self.json_get(frame, args, Want::String, false, ctx),
             (Some("json"), "int") => self.json_get(frame, args, Want::Int, false, ctx),
             (Some("json"), "float") => self.json_get(frame, args, Want::Float, false, ctx),
@@ -1310,14 +1323,14 @@ pub(super) fn write_reason(err: &io::Error) -> String {
     }
 }
 
-/// A strconv parse's `message` for text that is not a number (§14.9).
+/// A `from_str`'s `message` for text that is not a number (§14.9).
 const NOT_A_NUMBER: &str = "not a number";
 
-/// A strconv parse's `message` for a number outside what its type holds (§14.9).
+/// A `from_str`'s `message` for a number outside what its type holds (§14.9).
 const OUT_OF_RANGE: &str = "out of range";
 
-/// A parse's result (§14.9): `.ok` of the number, or `.err` of a `strconv.Error` whose `message`
-/// is the bare reason.
+/// A parse's result (§14.9): `.ok` of the number, or `.err` of an `int.Error` or a `float.Error`
+/// whose `message` is the bare reason.
 fn parsed(number: Result<Val, &'static str>) -> Val {
     outcome(number.map_err(|reason| CallError::new(reason.to_owned())))
 }
@@ -1328,7 +1341,7 @@ fn matched(value: Result<Val, String>) -> Val {
     outcome(value.map_err(CallError::new))
 }
 
-/// `strconv.parse_int(s)` (§14.9): `s`, whitespace trimmed, as one decimal int with an
+/// `int.from_str(s)` (§14.9): `s`, whitespace trimmed, as one decimal int with an
 /// optional sign and `_` between digits; [`NOT_A_NUMBER`] when it is anything else, and
 /// [`OUT_OF_RANGE`] when it is outside the 64-bit range.
 fn parse_int(text: &str) -> Result<i64, &'static str> {
@@ -1344,7 +1357,7 @@ fn parse_int(text: &str) -> Result<i64, &'static str> {
         .map_err(|_| OUT_OF_RANGE)
 }
 
-/// `strconv.parse_float(s)` (§14.9): `s`, whitespace trimmed, as one decimal float with
+/// `float.from_str(s)` (§14.9): `s`, whitespace trimmed, as one decimal float with
 /// an optional sign, digits on at least one side of an optional `.`, and an optional
 /// exponent; [`NOT_A_NUMBER`] when it is anything else, and [`OUT_OF_RANGE`] when it is
 /// too large for a double. One too small to hold is `0.0`. The grammar is checked here,
@@ -1528,7 +1541,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("git", _) => "14.5",
         ("env", _) => "14.6",
         ("time", _) => "14.8",
-        ("strconv", _) => "14.9",
+        ("int" | "float", _) => "14.9",
         ("json", _) => "14.10",
         ("io", _) => "14.11",
         ("os", _) => "14.12",
@@ -1588,7 +1601,7 @@ mod tests {
         }
     }
 
-    /// `strconv.parse_int`: a trimmed whole number in range reads; anything but one
+    /// `int.from_str`: a trimmed whole number in range reads; anything but one
     /// number is not a number, and a number past `i64` is out of range.
     #[test]
     fn parse_int_reads_one_trimmed_whole_number() {
@@ -1641,7 +1654,7 @@ mod tests {
         }
     }
 
-    /// `strconv.parse_float`: a trimmed finite number reads (`-0.0` keeps its sign); a
+    /// `float.from_str`: a trimmed finite number reads (`-0.0` keeps its sign); a
     /// non-finite spelling or a non-number is not a number, and one past `f64` is out of
     /// range.
     #[test]
@@ -1707,7 +1720,7 @@ mod tests {
     #[test]
     fn parse_int_and_parse_float_agree_with_the_literal_lexer() {
         // One datum, two parsers: every unsigned spelling a literal can take reads the
-        // same through strconv as through the lexer, and one the lexer refuses is an error.
+        // same through `from_str` as through the lexer, and one the lexer refuses is an error.
         use afkd_lang::{lex, TokenKind};
         let largest = format!("{}.0", f64::MAX);
         let too_large = format!("1{}.0", "0".repeat(309));

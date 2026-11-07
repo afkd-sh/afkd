@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [trigger packages](#1420-trigger-packages), [agent packages](#1421-agent-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int` and `float`](#149-int-and-float), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [trigger packages](#1420-trigger-packages), [agent packages](#1421-agent-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -265,7 +265,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
-- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` and `str`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` and `str`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -505,7 +505,7 @@ qualified_name = identifier [ '.' identifier ]
 | `str` | UTF-8 text | `+` joins, comparison, byte-wise ordering |
 | `duration` | whole milliseconds, 64-bit, negative too | `+` and `-` with a duration, unary `-`, comparison and ordering |
 
-- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `strconv.parse_int` and `strconv.parse_float` (§14.9), and anything that interpolates becomes text through `"#{x}"` (§1.8).
+- Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `int.from_str` and `float.from_str` (§14.9), and anything that interpolates becomes text through `"#{x}"` (§1.8), a number also through `int.to_str` and `float.to_str`.
 - `len(s)` counts a string's characters, its Unicode scalar values, not its bytes.
 - **`str` is the text type, and `str.` the text package.** `str` is read as the type wherever a type is written, and `str` the package only before a `.` in code (§14.19), so the two never meet: a file that imports `std:str` still writes `name: str`, and so does one that imports it `as text`. Neither word is reserved (§1.6), and nor is `string`, which is free for a local or a parameter.
 - The operators are §3.
@@ -958,7 +958,8 @@ A call that can fail returns its failure as a value. One that has nothing else t
 | `git.Error` | `message` | the `.err` of the `git` reads, and the `git` writes alone |
 | `afkd.Daemon_Error` | `message`, `service` | every `afkd.*` call, `afkd.get_capacity` in its `.err` |
 | `time.Error` | `message` | the `.err` of `time.parse` |
-| `strconv.Error` | `message` | the `.err` of `strconv.parse_int` and `strconv.parse_float` |
+| `int.Error` | `message` | the `.err` of `int.from_str` |
+| `float.Error` | `message` | the `.err` of `float.from_str` |
 | `json.Error` | `message`, `path` | the `.err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
 | `hash.Error` | `message`, `path` | the `.err` of `hash.sha256_file` |
 | `re.Error` | `message` | the `.err` of `re.match`, `re.find_all` and `re.replace` |
@@ -980,7 +981,7 @@ A call that can fail returns its failure as a value. One that has nothing else t
 err := fs.make_dir("cache/日本", parents=true)
 if err != nil { fail("cannot make #{err.path}: #{err.message}") }
 text := fs.read_file("notes/今日.md") ?? "0"
-match strconv.parse_int(text) {
+match int.from_str(text) {
   .ok(n) => $ echo #{n}
   .err(parse_err) => $ echo "not a number: #{parse_err.message}"
 }
@@ -1297,7 +1298,7 @@ if name != "" && len(notes) > 0 || sh("test -f RELEASE.md").error == nil {
 - The right side may be `fail(…)` (§4.9): `branch := state["branch"] ?? fail("no branch")` is a plain `str`, and the `fail` runs only when the left side is `nil`.
 - On a result, the right side is a `T`, or a `fail(…)`: `lane := lane_of(name) ?? 0` is an `int`.
 - A `result[T, E]?` is a `T?` like any other: `??` gives the right side on `nil` alone, and keeps an `.ok` or an `.err` whole. So `lane_of(name) ?? .err("no lane")`, with `lane_of` returning a `result[int, str]?`, is a `result[int, str]`, for a `match` or a second `??` to read, and a map read of a `map[result[int, str]]` is the same.
-- On a std call that can fail, such as `strconv.parse_int(s)` or `fs.read_file(p)`, `??` reads its result: `fs.read_file(p) ?? ""` is the text, or `""` when the file cannot be read (§4.13).
+- On a std call that can fail, such as `int.from_str(s)` or `fs.read_file(p)`, `??` reads its result: `fs.read_file(p) ?? ""` is the text, or `""` when the file cannot be read (§4.13).
 
 <!-- validate: steps -->
 ```afkd
@@ -1308,7 +1309,7 @@ alias: str? = nil
 label := alias ?? env.get("USER") ?? "unnamed — 名無し"
 state := { branch: "feat/café" }
 branch := state["branch"] ?? fail("no branch in the state")
-retries := strconv.parse_int(env.get("RETRIES") ?? "") ?? 3
+retries := int.from_str(env.get("RETRIES") ?? "") ?? 3
 $ echo #{hook} #{port} #{label} #{branch} #{retries}
 ```
 
@@ -1989,7 +1990,7 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 | `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files` | `result[bool, git.Error]`, `result[str, git.Error]`, `result[str?, git.Error]` (`nil` on a detached head), `result[bool, git.Error]`, `result[list[str], git.Error]` |
 | `afkd.get_capacity` | `result[int, afkd.Daemon_Error]` |
 | `time.parse` | `result[time.Time, time.Error]` |
-| `strconv.parse_int`, `strconv.parse_float` | `result[int, strconv.Error]`, `result[float, strconv.Error]` |
+| `int.from_str`, `float.from_str` | `result[int, int.Error]`, `result[float, float.Error]` |
 | the `json` getters, `json.decode` | `result[str?, json.Error]` and the like (`nil` where the path reaches nothing), `result[list[str], json.Error]` for the list getters, `result[T, json.Error]` for `json.decode(text, T)` |
 | `hash.sha256_file` | `result[str, hash.Error]` |
 | `re.match`, `re.find_all`, `re.replace` | `result[bool, re.Error]`, `result[list[str], re.Error]`, `result[str, re.Error]` |
@@ -2665,7 +2666,7 @@ A named proc is a value of its signature's proc type (§2.7) wherever a value of
 - `x := run_tests` gives `x` the proc's type.
 - **Positional defaults count.** A proc with defaulted positional parameters is a value of its full signature: `retry` of §6.2, without its `~pause`, would be a `proc(cmd: str, tries: int) -> bool`. A call through the value passes every argument, by position.
 - **Named-only parameters do not.** A proc with a `~` parameter is a value of no proc type, and using it as one is an error.
-- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
+- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str` and `float.to_str` are the two std functions that are also values (§14.9). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it.
 - **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), with positional arguments only (§3.7). For the call graph, it reaches every proc of the value's type that the program uses as a value anywhere, in any package, so a cycle closed through a value is the recursion error.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
@@ -4252,7 +4253,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
 | `import "std:env"` | `env` | `env.get`, `env.vars` | §14.5 |
 | `import "std:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Error` | §14.8 |
-| `import "std:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
+| `import "std:int"` | `int` | `int.from_str`, `int.to_str`, `int.Error` | §14.9 |
+| `import "std:float"` | `float` | `float.from_str`, `float.to_str`, `float.Error` | §14.9 |
 | `import "std:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.decode`, `json.encode`, `json.Error` | §14.10 |
 | `import "std:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
 | `import "std:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
@@ -4281,7 +4283,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: the bare `Process_Result` is `afkd.Process_Result`.
 - **`core` is `afkd`.** `import "core"` and `import "core:daemon"`, with or without `as`, are each an error at the whole import whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other old spellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is a retired spelling whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type.
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
-- **The library is the `std` collection.** `import "core:fs"`, or any other of the fifteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- **The library is the `std` collection.** `import "core:fs"`, or any other of the sixteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - **A service kind is not a `core` package.** `import "core:daily"`, or any other of the seven kinds imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `service` import in its place, `as` and all: `write import "service:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afkd
@@ -4289,7 +4291,7 @@ import "afkd" as rt
 import "agent:claude" as claude_agent
 import "service:webhook" as hook
 import "std:fs" as std_fs
-import "std:strconv"
+import "std:int"
 
 reviewer :: claude_agent.agent(model="opus")
 
@@ -4303,7 +4305,7 @@ triage :: service(hook) {
 
   on_run proc(run: rt.Run, request: hook.Request) {
     if !fs("#{run.scratch_dir}/ready — 準備") { return }
-    count := strconv.parse_int(request.headers["x-retry-count"] ?? "0") ?? 99
+    count := int.from_str(request.headers["x-retry-count"] ?? "0") ?? 99
     if count > 3 { return }
     reply: result[str, claude_agent.Error] = reviewer(request.body)
     match reply {
@@ -4317,14 +4319,14 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path but those below. Hint: `the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:strconv, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `core.Run is now afkd.Run`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the error is `core.Run is now rt.Run`, hint `write rt.Run`.
 - `"core" is "afkd" now`, and `"core:daemon" is "afkd" now`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`.
-- `"core:fs" is "std:fs" now`, and the same for each of the fifteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- `"core:fs" is "std:fs" now`, and the same for each of the sixteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `"core:daily" is not a core package: service kind daily is in the service collection`, for any of the seven kinds imported from `core`. Hint: `write import "service:daily"`, with the import's `as` when it has one.
 - `"vendor:claude" is "agent:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `agent` import. Hint: `write import "agent:claude"`, with the import's `as` when it has one, as in `write import "agent:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
@@ -4342,7 +4344,7 @@ A name that is not dotted resolves to the first of these that has it:
 - **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
-- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `strconv`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` or `str`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback.
+- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` or `str`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
 - A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
 
 **Errors**
@@ -4648,7 +4650,8 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
 | `std:env` | `env` | the daemon's environment, and overlays for child processes | §14.5 |
 | `std:time` | `time` | the clock, waiting, and dates: formatting, parsing and arithmetic | §14.8 |
-| `std:strconv` | `strconv` | text to numbers | §14.9 |
+| `std:int` | `int` | text to an `int`, and an `int` to text | §14.9 |
+| `std:float` | `float` | text to a `float`, and a `float` to text | §14.9 |
 | `std:json` | `json` | values out of JSON text, and JSON text of values | §14.10 |
 | `std:io` | `io` | the terminal: reading a line, printing | §14.11 |
 | `std:os` | `os` | the host: its platform, its name and the programs on its `PATH` | §14.12 |
@@ -4664,7 +4667,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns an `afkd.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
-- The functions are called, never read as values (§6.4).
+- The functions are called, never read as values (§6.4), but `int.to_str` and `float.to_str`, which are also values of type `proc(n: int) -> str` and `proc(x: float) -> str` (§2.7, §14.9).
 
 ### 14.2 Prelude
 
@@ -5223,7 +5226,7 @@ A release script stamps its build with the date and reads its last commit's:
 
 ```afkd
 import "std:env"
-import "std:strconv"
+import "std:int"
 import "std:time"
 
 main :: proc(args: list[str]) {
@@ -5243,7 +5246,7 @@ main :: proc(args: list[str]) {
     }
     .err(err) => fail(err.message)
   }
-  epoch := strconv.parse_int(env.get("SOURCE_DATE_EPOCH") ?? "0") ?? 0
+  epoch := int.from_str(env.get("SOURCE_DATE_EPOCH") ?? "0") ?? 0
   $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}
   next := time.add(time.today(), 24h)
   $ echo next build on #{time.format(next, "%A %F")}
@@ -5270,45 +5273,56 @@ main :: proc(args: list[str]) {
 - `time is not imported in this file` (§12.5).
 - Fails the run: `time.sleep's duration cannot be negative`; `time.from_unix's seconds must be -377705023201 to 253402207200, not <n>`; and `time.add's result must be -377705023201 to 253402207200 seconds, not <n>`.
 
-### 14.9 `strconv`
+### 14.9 `int` and `float`
 
 | Signature | Does |
 | --- | --- |
-| `strconv.parse_int(s: str) -> result[int, strconv.Error]` | `s` as an `int`; or the error of why it is not one |
-| `strconv.parse_float(s: str) -> result[float, strconv.Error]` | `s` as a `float`; or the error of why it is not one |
+| `int.from_str(s: str) -> result[int, int.Error]` | `s` as an `int`; or the error of why it is not one |
+| `int.to_str(n: int) -> str` | `n` as text, the text `#{n}` gives |
+| `float.from_str(s: str) -> result[float, float.Error]` | `s` as a `float`; or the error of why it is not one |
+| `float.to_str(x: float) -> str` | `x` as text, the text `#{x}` gives |
 
+- **A number type's own package.** `import "std:int"` binds `int`, and `import "std:float"` binds `float`, beside the type and the prelude's conversion of that name (§14.2). Where a type is written, `int` is the type; a bare `int(x)` is the prelude's conversion, imported or not; `int.<name>` in an expression is the package, as are `int.Error` and `float.Error`. Imported `as whole`, the package is read as `whole.from_str`. Without the import, `int(x)` still converts, and `int.from_str(s)` is §12.5's missing-import error.
 - **Trimmed, then whole.** Leading and trailing whitespace is trimmed first, so a `$` command's output parses with its trailing newline. After that, the whole string is the number: `"42abc"`, `"4 2"` and `""` are not numbers.
 - **Decimal ASCII digits**, with an optional `+` or `-` glued to them, and `_` between two digits as in a literal (§1.7): `1_000` parses, and `_1`, `1_` and `1__0` do not.
-- **`parse_int`** reads digits only, and takes `-9223372036854775808`, which no literal spells.
-- **`parse_float`** reads digits with an optional `.` and fraction, and an optional exponent, `e` or `E` with its own sign: `1.5`, `.5`, `1.`, `42`, `1e3`, `-2.5e-3`. A digit stands on at least one side of the `.`. `nan`, `inf`, `infinity` and hex are not numbers, and a value too small to hold is `.ok(0.0)`.
+- **`int.from_str`** reads digits only, and takes `-9223372036854775808`, which no literal spells.
+- **`float.from_str` reads only real numbers**: digits with an optional `.` and fraction, and an optional exponent, `e` or `E` with its own sign: `1.5`, `.5`, `1.`, `42`, `1e3`, `-2.5e-3`. A digit stands on at least one side of the `.`. `nan`, `inf`, `infinity` and hex, in any case and with any sign, are not numbers, and a value too small to hold is `.ok(0.0)`.
 - **The error's `message`** is the bare reason: `not a number`, or `out of range` for an int outside the 64-bit range or a float too large for a double, such as `1e309`.
-- Each returns a result, read with `match` or `??` (§4.13): `strconv.parse_int(s) ?? fail("not a number")` is an `int`.
+- **Every `from_str` returns a result**, read with `match` or `??` (§4.13): `int.from_str(s) ?? fail("not a number")` is an `int`. A `from_str` never returns a `T?` or a value beside an error, here or in any std package that has one.
+- **`to_str` cannot fail**, so it returns no error. `int.to_str(n)` is the text `"#{n}"` gives, and `float.to_str(x)` the text `"#{x}"` gives.
+- **`to_str` is also a value**, of type `proc(n: int) -> str` or `proc(x: float) -> str` (§6.4), passed where such a proc is wanted, `apply(counts, int.to_str)`, or held in a local or a struct field. A call through it is a call of `to_str`, and opens no node in the run tree. It is not known at load, so a constant or a default cannot hold it. Every other std function, `int.from_str` among them, is only called.
 
-| Text | `parse_int` | `parse_float` |
+| Text | `int.from_str` | `float.from_str` |
 | --- | --- | --- |
 | `" 42\n"` | `42` | `42.0` |
 | `"1_000"` | `1000` | `1000.0` |
 | `"-2.5e-3"` | `not a number` | `-0.0025` |
 | `".5"` | `not a number` | `0.5` |
-| `"9223372036854775808"` | `out of range` | `9223372036854775808.0` |
+| `"9223372036854775808"` | `out of range` | `9223372036854776000.0` |
 | `"1e309"` | `not a number` | `out of range` |
 | `"４２"`, full-width digits | `not a number` | `not a number` |
+| `"nan"`, `"-inf"`, `"Infinity"`, `"0x1p3"` | `not a number` | `not a number` |
 
 <!-- validate: steps -->
 ```afkd
 count := $ ./count-open-issues.sh --label 日本語
-ratio := strconv.parse_float(env.get("PARK_AT") ?? "0.92") ?? 0.92
-match strconv.parse_int(count.stdout) {
-  .ok(n) => $ echo #{n} #{ratio}
+ratio := float.from_str(env.get("PARK_AT") ?? "0.92") ?? 0.92
+match int.from_str(count.stdout) {
+  .ok(n) => $ echo #{int.to_str(n)} #{float.to_str(ratio)}
   .err(err) => fail("not a count: #{count.stdout} (#{err.message})")
 }
 ```
 
 **Errors**
 
-- `expected int, found result[int, strconv.Error]`, for `strconv.parse_int(s)` where an int is expected, and `strconv.parse_int(s) gives one result[int, strconv.Error], not 2 values` for `n, err := strconv.parse_int(s)` (§4.3). Hint: `match it: match strconv.parse_int(s) { .ok(n) => …; .err(err) => … }`.
-- `result[int, strconv.Error] values cannot be compared`, for `strconv.parse_int(s) == nil` (§2.13).
-- `strconv is not imported in this file` (§12.5).
+- `expected int, found result[int, int.Error]`, for `int.from_str(s)` where an int is expected, and `int.from_str(s) gives one result[int, int.Error], not 2 values` for `n, err := int.from_str(s)` (§4.3). Hint: `match it: match int.from_str(s) { .ok(n) => …; .err(err) => … }`.
+- `result[int, int.Error] values cannot be compared`, for `int.from_str(s) == nil` (§2.13).
+- `int is not imported in this file`, and `float is not imported in this file` (§12.5). Hint: `add import "std:int" at the top of the file`, or `add import "std:float" at the top of the file`.
+- `std namespace int has no member "parse"`. Hint: `its members are from_str and to_str`.
+- `int.from_str is a function`, for `int.from_str` read without a call. Hint: `call it: int.from_str(…)`.
+- `a constant must be known at load: int.to_str is not`, for `F :: int.to_str` (§5.2).
+- `"std:strconv" is gone`, at the whole import, and `"core:strconv" is gone` the same. Hint: the imports of what replaces the calls the file reads off it, as in `write import "std:int"; import "std:float"`, or `write import "std:int" or import "std:float"` when it reads none. The import still binds its name, so nothing else read off it is reported.
+- `strconv.parse_int is int.from_str now`, and `strconv.parse_float is float.from_str now`, read off a gone import's name, or off `strconv` where nothing binds it. Hint: `write int.from_str(…)`, or `write float.from_str(…)`.
 
 ### 14.10 `json`
 
@@ -5773,7 +5787,7 @@ main :: proc(args: list[str]) {
 | `csv.encode(rows: list[list[str]], ~sep := ",") -> str` | the rows as CSV text, each ending in `\n`, a field quoted where it holds the separator, a `"`, a `\r` or a `\n` |
 
 - **The text is RFC 4180's.** A field is quoted or not. A quoted field may hold the separator, a line break and `""` for each `"`, and its text is kept as written, a `\r\n` inside it included. A row ends at `\n` or `\r\n`, and a lone `\r` is data. A final line break adds no row. Spaces are data, so ` "a"` is an unquoted field with a stray `"` in it. A leading UTF-8 byte order mark is dropped.
-- **Every field is a `str`.** `strconv.parse_int` reads a number out of one (§14.9).
+- **Every field is a `str`.** `int.from_str` reads a number out of one (§14.9).
 - **`csv.decode` reads the first row as the header**, and maps each later row's fields to the header's names. `csv.decode_rows` gives every row, the header too. A call's result type never depends on an argument's value, so the two are functions of their own, as `json.string` and `json.strings` are.
 - **Empty text has no rows.** `""` decodes to `.ok([])`, and so does a header alone in `csv.decode`.
 - **A line with nothing on it is a row of one empty field.** In a file of several columns it is the field-count error, so no row drops out unseen.
@@ -5787,8 +5801,8 @@ main :: proc(args: list[str]) {
 ```afkd
 import "std:csv"
 import "std:fs"
+import "std:int"
 import "std:io"
-import "std:strconv"
 
 main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
@@ -5804,7 +5818,7 @@ main :: proc(args: list[str]) {
   total := 0
   for row in prices {
     name := row["vara"] ?? ""
-    match strconv.parse_int(row["öre"] ?? "") {
+    match int.from_str(row["öre"] ?? "") {
       .ok(oere) => {
         if !contains(skip, name) {
           total += oere
@@ -6380,7 +6394,7 @@ Each run records a tree of what it did, one node per:
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines, and a request's the size of the body it got back.
-- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat`, the `fs` predicates, `env.get`, the `int` and `float` calls, the `json` getters, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 
 ```text

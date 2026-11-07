@@ -1767,6 +1767,14 @@ impl<'a> Builder<'a> {
                         None => (self.not_a_value(file, span), members.len()),
                     }
                 }
+                // A std function that is also a value, `int.to_str` (§8.1, §14.9).
+                Some(Target::Std(ns)) => match stdlib::lookup(Some(ns), &member_key(first)) {
+                    Some(function) if function.value => {
+                        let identity = consts::std_proc_identity(ns, function.name);
+                        (Expr::Value(Value::Proc(ProcRef::Named(identity))), 1)
+                    }
+                    _ => (self.not_a_value(file, span), members.len()),
+                },
                 _ => (self.not_a_value(file, span), members.len()),
             },
             _ => (self.expr(cx, root, VALUE), 0),

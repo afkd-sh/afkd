@@ -1,13 +1,15 @@
 // case: check
 // spec: 3.4, 14
-// Each of the library's fifteen packages loads from its `std:` path under an `as` name,
+// Each of the library's sixteen packages loads from its `std:` path under an `as` name,
 // which reads the package's functions and names its types as its own name would.
 import "std:csv" as sheet
 import "std:env" as environ
+import "std:float" as real
 import "std:fs" as files
 import "std:git" as repo
 import "std:hash" as digest
 import "std:http" as web
+import "std:int" as whole
 import "std:io" as term
 import "std:json" as js
 import "std:math" as num
@@ -15,14 +17,14 @@ import "std:os" as host
 import "std:path" as paths
 import "std:re" as regex
 import "std:str" as text
-import "std:strconv" as conv
 import "std:time" as clock
 
 Errors :: struct {
   files: files.Error?,
   repo:  repo.Error?,
   clock: clock.Error?,
-  conv:  conv.Error?,
+  whole: whole.Error?,
+  real:  real.Error?,
   js:    js.Error?,
   hash:  digest.Error?,
   regex: regex.Error?,
@@ -50,14 +52,17 @@ main :: proc() {
   term.println(regex.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
   term.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
   term.println(js.encode(["日本", "✓"]))
-  n := conv.parse_int("42") ?? 0
+  n := whole.from_str("42") ?? 0
+  x := real.from_str("0.5") ?? 0.0
+  term.println("#{whole.to_str(n)} #{real.to_str(x)}")
   term.println("#{num.abs(n)} #{files.is_file(dir)} #{clock.now()}")
   term.println(repo.rev_parse("HEAD") ?? "")
   errors := Errors{
     files: nil,
     repo:  nil,
     clock: nil,
-    conv:  nil,
+    whole: nil,
+    real:  nil,
     js:    nil,
     hash:  nil,
     regex: nil,

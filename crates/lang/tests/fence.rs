@@ -51,7 +51,7 @@ fn rendered(found: &[Found]) -> String {
 /// The std imports a partial block's frame opens with when the block clashes with none.
 const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:git\"\n\
                              import \"std:env\"\n\
-                             import \"std:time\"\nimport \"std:strconv\"\n\
+                             import \"std:time\"\nimport \"std:int\"\nimport \"std:float\"\n\
                              import \"std:json\"\nimport \"std:io\"\nimport \"std:os\"\n\
                              import \"std:hash\"\n\
                              import \"std:re\"\nimport \"std:math\"\nimport \"std:csv\"\n\

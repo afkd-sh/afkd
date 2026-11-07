@@ -21,8 +21,7 @@ every_std_name :: proc(os: str, hash: int) -> str {
   http := { path: re }
   path := http["path"] ?? "日本"
   str := "#{csv} #{path}"
-  strconv := str
-  json := strconv
+  json := str
   claude := json
   codex := claude
   codex

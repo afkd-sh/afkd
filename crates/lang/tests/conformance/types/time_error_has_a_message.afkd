@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.4, 14.8
-// A `time.Error` has one field, its `message`, as a `strconv.Error` has.
+// A `time.Error` has one field, its `message`, as an `int.Error` has.
 import "afkd"; import "service:manual"; import "std:time"
 
 stamp :: service(manual) {

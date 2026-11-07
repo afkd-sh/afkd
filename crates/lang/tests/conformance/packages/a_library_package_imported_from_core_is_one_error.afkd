@@ -3,7 +3,7 @@
 // A library package imported from `core` is one error at the whole import, whose hint is
 // the `std` import to write in its place, `as` and all. The import still binds the
 // package, so its functions and types, under its own name or the `as` name, report
-// nothing more.
+// nothing more. `core:strconv` is gone, as `std:strconv` is (§14.9).
 import "core:csv" as sheet // error: "core:csv" is "std:csv" now // hint: write import "std:csv" as sheet
 import "core:env" // error: "core:env" is "std:env" now // hint: write import "std:env"
 import "core:fs" as files // error: "core:fs" is "std:fs" now // hint: write import "std:fs" as files
@@ -17,14 +17,17 @@ import "core:os" as host // error: "core:os" is "std:os" now // hint: write impo
 import "core:path" // error: "core:path" is "std:path" now // hint: write import "std:path"
 import "core:re" as regex // error: "core:re" is "std:re" now // hint: write import "std:re" as regex
 import "core:str" // error: "core:str" is "std:str" now // hint: write import "std:str"
-import "core:strconv" as conv // error: "core:strconv" is "std:strconv" now // hint: write import "std:strconv" as conv
+import "core:int" as whole // error: "core:int" is "std:int" now // hint: write import "std:int" as whole
+import "core:float" // error: "core:float" is "std:float" now // hint: write import "std:float"
 import "core:time" // error: "core:time" is "std:time" now // hint: write import "std:time"
+import "core:strconv" // error: "core:strconv" is gone // hint: write import "std:int" or import "std:float"
 
 Errors :: struct {
   files: files.Error?,
   git:   git.Error?,
   time:  time.Error?,
-  conv:  conv.Error?,
+  whole: whole.Error?,
+  real:  float.Error?,
   js:    js.Error?,
   hash:  digest.Error?,
   regex: regex.Error?,
@@ -52,14 +55,17 @@ main :: proc() {
   io.println(regex.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
   io.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
   io.println(js.encode(["日本", "✓"]))
-  n := conv.parse_int("42") ?? 0
+  n := whole.from_str("42") ?? 0
+  x := float.from_str("0.5") ?? 0.0
+  io.println("#{whole.to_str(n)} #{float.to_str(x)}")
   io.println("#{math.abs(n)} #{files.is_file(dir)} #{time.now()}")
   io.println(git.rev_parse("HEAD") ?? "")
   errors := Errors{
     files: nil,
     git:   nil,
     time:  nil,
-    conv:  nil,
+    whole: nil,
+    real:  nil,
     js:    nil,
     hash:  nil,
     regex: nil,

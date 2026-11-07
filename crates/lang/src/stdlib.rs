@@ -8,7 +8,7 @@
 
 pub use lexicon::std_lexicon;
 
-use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, SigParam, Signature, Type};
+use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, ProcSig, SigParam, Signature, Type};
 
 mod lexicon;
 
@@ -216,6 +216,8 @@ pub(crate) struct StdFn {
     /// The error it returns in a `result[T, E]` when it fails (§5.4, §7.9): `fs.Error` for
     /// `fs.read_file`'s `result[str, fs.Error]`.
     pub(crate) error: Option<StdError>,
+    /// Whether it is also a value of a proc type (§8.1, §14.9): `int.to_str`.
+    pub(crate) value: bool,
 }
 
 impl StdFn {
@@ -246,6 +248,23 @@ impl StdFn {
             at: None,
             other: None,
         }
+    }
+
+    /// Its type as a value (§8.1), `proc(n: int) -> str` for `int.to_str`; `None` for a
+    /// function that is not a value.
+    #[must_use]
+    pub(crate) fn proc_sig(&self) -> Option<ProcSig> {
+        if !self.value {
+            return None;
+        }
+        Some(ProcSig {
+            params: self
+                .params
+                .iter()
+                .map(|p| (p.name.to_owned(), p.ty.ty()))
+                .collect(),
+            rets: self.signature().rets,
+        })
     }
 
     /// The type a call gives when its list, map or string argument is `collection`, for a
@@ -356,6 +375,7 @@ const fn fun(
         ret,
         description,
         error: None,
+        value: false,
     }
 }
 
@@ -952,23 +972,43 @@ static FUNCTIONS: &[StdFn] = &[
     },
     // §14.9
     StdFn {
-        error: Some(StdError::Of("strconv")),
+        error: Some(StdError::Of("int")),
         ..fun(
-            Some("strconv"),
-            "parse_int",
+            Some("int"),
+            "from_str",
             &[pos("s", StdTy::Str)],
             Some(StdTy::Int),
             "`s` as an `int`; or the error of why it is not one",
         )
     },
     StdFn {
-        error: Some(StdError::Of("strconv")),
+        value: true,
         ..fun(
-            Some("strconv"),
-            "parse_float",
+            Some("int"),
+            "to_str",
+            &[pos("n", StdTy::Int)],
+            Some(StdTy::Str),
+            "`n` as text, the text `#{n}` gives",
+        )
+    },
+    StdFn {
+        error: Some(StdError::Of("float")),
+        ..fun(
+            Some("float"),
+            "from_str",
             &[pos("s", StdTy::Str)],
             Some(StdTy::Float),
             "`s` as a `float`; or the error of why it is not one",
+        )
+    },
+    StdFn {
+        value: true,
+        ..fun(
+            Some("float"),
+            "to_str",
+            &[pos("x", StdTy::Float)],
+            Some(StdTy::Str),
+            "`x` as text, the text `#{x}` gives",
         )
     },
     // §14.10
@@ -1712,8 +1752,9 @@ mod tests {
         assert!(lookup(Some("time"), "unix").is_none());
         assert!(lookup(None, "now").is_none());
         assert_eq!(namespaces_of("sleep"), ["time"]);
-        assert_eq!(members("strconv"), ["parse_int", "parse_float"]);
-        assert!(lookup(None, "parse_int").is_none());
+        assert_eq!(members("int"), ["from_str", "to_str"]);
+        assert_eq!(members("float"), ["from_str", "to_str"]);
+        assert!(lookup(None, "from_str").is_none());
         assert_eq!(
             members("json"),
             ["string", "int", "float", "bool", "strings", "ints", "decode", "encode"]
@@ -1951,8 +1992,8 @@ mod tests {
                 (Some("git"), "is_clean", StdError::Of("git")),
                 (Some("git"), "changed_files", StdError::Of("git")),
                 (Some("time"), "parse", StdError::Of("time")),
-                (Some("strconv"), "parse_int", StdError::Of("strconv")),
-                (Some("strconv"), "parse_float", StdError::Of("strconv")),
+                (Some("int"), "from_str", StdError::Of("int")),
+                (Some("float"), "from_str", StdError::Of("float")),
                 (Some("json"), "string", StdError::Of("json")),
                 (Some("json"), "int", StdError::Of("json")),
                 (Some("json"), "float", StdError::Of("json")),
@@ -2014,22 +2055,79 @@ mod tests {
     }
 
     #[test]
-    fn strconv_parses_return_a_result_of_a_number() {
-        for (name, ty) in [("parse_int", Type::Int), ("parse_float", Type::Float)] {
-            let parse = lookup(Some("strconv"), name).unwrap();
-            assert_eq!(parse.error, Some(StdError::Of("strconv")), "{name}");
+    fn number_parses_return_a_result_of_a_number() {
+        for (ns, ty) in [("int", Type::Int), ("float", Type::Float)] {
+            let parse = lookup(Some(ns), "from_str").unwrap();
+            assert_eq!(parse.error, Some(StdError::Of(ns)), "{ns}");
             let sig = parse.signature();
-            assert_eq!(sig.rets, [result(ty, "strconv")], "{name}");
+            assert_eq!(sig.rets, [result(ty.clone(), ns)], "{ns}");
             let [s] = sig.params.as_slice() else {
-                panic!("{name} takes one parameter: {:?}", sig.params)
+                panic!("{ns}.from_str takes one parameter: {:?}", sig.params)
             };
             assert_eq!(s.name, "s");
             assert!(!s.named_only);
             assert_eq!(s.presence, Presence::Required);
             assert!(
                 matches!(&s.ty, ParamTy::Is(Type::String)),
-                "{name}: {:?}",
+                "{ns}: {:?}",
                 s.ty
+            );
+            let to_str = lookup(Some(ns), "to_str").unwrap();
+            assert_eq!(to_str.error, None, "{ns}.to_str cannot fail");
+            let sig = to_str.signature();
+            assert_eq!(sig.rets, [Type::String], "{ns}");
+            let [n] = sig.params.as_slice() else {
+                panic!("{ns}.to_str takes one parameter: {:?}", sig.params)
+            };
+            assert!(
+                matches!(&n.ty, ParamTy::Is(t) if *t == ty),
+                "{ns}: {:?}",
+                n.ty
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_to_strs_are_values() {
+        let values: Vec<String> = FUNCTIONS
+            .iter()
+            .filter_map(|f| {
+                Some(format!(
+                    "{}.{}: {}",
+                    f.ns?,
+                    f.name,
+                    Type::Proc(f.proc_sig()?.into())
+                ))
+            })
+            .collect();
+        assert_eq!(
+            values,
+            [
+                "int.to_str: proc(n: int) -> str",
+                "float.to_str: proc(x: float) -> str"
+            ],
+            "the std functions that are also values"
+        );
+        assert!(
+            FUNCTIONS.iter().all(|f| f.value == f.proc_sig().is_some()),
+            "a function has a proc type exactly when it is a value"
+        );
+    }
+
+    #[test]
+    fn every_from_str_returns_a_result() {
+        let parses: Vec<&StdFn> = FUNCTIONS.iter().filter(|f| f.name == "from_str").collect();
+        assert!(parses.len() >= 2, "int and float each have a from_str");
+        for parse in parses {
+            let ns = parse.ns.unwrap_or("the prelude");
+            assert!(parse.error.is_some(), "{ns}.from_str returns a result");
+            let sig = parse.signature();
+            let [Type::Result(ok, _)] = sig.rets.as_slice() else {
+                panic!("{ns}.from_str returns one result: {:?}", sig.rets)
+            };
+            assert!(
+                !matches!(**ok, Type::Optional(_)),
+                "{ns}.from_str's value is never optional"
             );
         }
     }

@@ -2,7 +2,7 @@
 // spec: 6.4, 5.4
 // `??` on a result gives the `.ok` value, or its right side on `.err`, a proc's result and a
 // std call's alike; a `fail(…)` there runs only on `.err`, and ends the run.
-import "afkd"; import "service:manual"; import "std:fs"; import "std:strconv"
+import "afkd"; import "service:manual"; import "std:fs"; import "std:int"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
@@ -16,10 +16,10 @@ site :: service(manual) {
     $ echo #{lane_of("ops") ?? 0} #{lane_of("ウェブ") ?? -1}
     sure := lane_of("ops") ?? fail("no ops lane")
     $ echo ops is #{sure}
-    $ echo #{strconv.parse_int(" 42\n") ?? 0} #{strconv.parse_int("四二") ?? -1}
+    $ echo #{int.from_str(" 42\n") ?? 0} #{int.from_str("四二") ?? -1}
     notes := fs.read_file("ノート — gone ✓.md") ?? "no notes"
     $ echo #{notes}
-    n := strconv.parse_int("42") ?? fail("not a number")
+    n := int.from_str("42") ?? fail("not a number")
     $ echo #{n + 1}
     lane := lane_of("db") ?? fail("no lane for db")
     $ echo never #{lane}

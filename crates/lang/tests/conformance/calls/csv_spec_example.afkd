@@ -2,8 +2,8 @@
 // spec: 14.16, 3.7
 import "std:csv"
 import "std:fs"
+import "std:int"
 import "std:io"
-import "std:strconv"
 
 main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
@@ -19,7 +19,7 @@ main :: proc(args: list[str]) {
   total := 0
   for row in prices {
     name := row["vara"] ?? ""
-    match strconv.parse_int(row["öre"] ?? "") {
+    match int.from_str(row["öre"] ?? "") {
       .ok(oere) => {
         if !contains(skip, name) {
           total += oere

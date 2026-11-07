@@ -991,6 +991,16 @@ fn cases() -> Vec<Case> {
             "import \"afkd\"\nimport \"core:schedule\"\n\nnightly :: service(daily) {\n  at \"02:00\"\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
+            "resolve/std_gone",
+            "\"std:strconv\" is gone",
+            "import \"std:strconv\"\n\nlimit :: proc(text: str) -> int {\n  return len(text) // 日本\n}\n",
+        ),
+        main_case(
+            "resolve/std_gone_call",
+            "is int.from_str now",
+            "go :: proc(text: str) {\n  n := strconv.parse_int(text) ?? 0\n  $ echo \"件数 — #{n}\"\n}\n",
+        ),
+        main_case(
             "resolve/std_not_imported",
             "is not imported in this file",
             "go :: proc() {\n  _ = fs.exists(\"/srv/日本\")\n}\n",
@@ -1804,8 +1814,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/destructured_result_call",
-            "gives one result[float, strconv.Error], not 2 values",
-            "import \"std:strconv\"\ngo :: proc(reply: str) {\n  ratio, err := strconv.parse_float(reply)\n  $ echo \"比率 — #{ratio} ✓\"\n}\n",
+            "gives one result[float, float.Error], not 2 values",
+            "import \"std:float\"\ngo :: proc(reply: str) {\n  ratio, err := float.from_str(reply)\n  $ echo \"比率 — #{ratio} ✓\"\n}\n",
         ),
         main_case(
             "check/env_index",
@@ -2847,7 +2857,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 385;
+const SITES: usize = 387;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -572,7 +572,7 @@ fn time_reads_are_std_time() {
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file`, §14.8's
+/// The spec's std examples, §14.9's `int` and `float`, §14.2's `fs.write_file`, §14.8's
 /// time-bounded loop and its dated stamp, §14.10's loop over an API answer, §14.11's asking
 /// script, §14.12's script that checks for its program, §14.13's review that skips an
 /// unchanged diff, §14.14's script that reads its commits, §14.15's script that totals its
@@ -581,7 +581,7 @@ fn time_reads_are_std_time() {
 /// that files a report under its directory and §14.19's script that tidies its branch list, as
 /// check cases: each case's body after its two header lines.
 const SPEC_EXAMPLES: [&str; 16] = [
-    include_str!("conformance/calls/strconv_spec_example.afkd"),
+    include_str!("conformance/calls/int_float_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
     include_str!("conformance/calls/time_spec_example.afkd"),
@@ -611,17 +611,18 @@ fn the_spec_s_std_examples_are_conformance_cases() {
     }
 }
 
-/// A service that reads numbers out of text with `std:strconv`, the file's std imports
-/// `imports` and the package read off `ns`.
-fn tally(imports: &str, ns: &str) -> String {
+/// A service that reads numbers out of text and writes one back with `std:int` and
+/// `std:float`, the file's std imports `imports` and the packages read off `int` and `float`.
+fn tally(imports: &str, int: &str, float: &str) -> String {
     format!(
         r##"import "afkd"; import "service:manual"{imports}
 
 tally :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    n := {ns}.parse_int(" 42\n")
-    f := {ns}.parse_float("日本 — 0.5 ✓")
-    $ echo "#{{n ?? 0}} #{{f ?? 0.0}}"
+    n := {int}.from_str(" 42\n")
+    f := {float}.from_str("日本 — 0.5 ✓")
+    t := {float}.to_str(float(n ?? 0))
+    $ echo "#{{int(f ?? 0.0)}} #{{t}} #{{{int}.to_str(1)}}"
   }}
 }}
 "##
@@ -657,24 +658,33 @@ fn std_lets(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> 
 }
 
 #[test]
-fn strconv_is_std_strconv() {
-    // `strconv.parse_int` and `strconv.parse_float` are `std:strconv`'s (§14.9), read
-    // off the name the file binds. Without the import they are an error, and a misspelt
-    // member another: `packages/strconv_not_imported` and `packages/strconv_has_no_member`.
-    let parses = [
-        (Some("strconv"), "parse_int"),
-        (Some("strconv"), "parse_float"),
+fn int_and_float_are_std_int_and_std_float() {
+    // `int.from_str`, `int.to_str` and `float`'s are `std:int`'s and `std:float`'s (§14.9),
+    // read off the names the file binds, while a bare `int(x)` and `float(n)` stay the
+    // prelude's. Without the imports they are an error, and a misspelt member another:
+    // `packages/int_and_float_not_imported` and `packages/int_has_no_member`.
+    let reads = [
+        (Some("int"), "from_str"),
+        (Some("float"), "from_str"),
+        (Some("float"), "to_str"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &tally("; import \"std:strconv\"", "strconv"))]);
+    let imported = config_dir(&[(
+        "daemon.afkd",
+        &tally("; import \"std:float\"; import \"std:int\"", "int", "float"),
+    )]);
     assert_typecheck(imported.path(), &[], &[], "");
-    assert_eq!(std_lets(imported.path()), parses);
+    assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afkd",
-        &tally("; import \"std:strconv\" as conv", "conv"),
+        &tally(
+            "; import \"std:float\" as real; import \"std:int\" as whole",
+            "whole",
+            "real",
+        ),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
-    assert_eq!(std_lets(aliased.path()), parses);
+    assert_eq!(std_lets(aliased.path()), reads);
 }
 
 /// A service that reads a catalog's answer with `std:json`, the file's std imports

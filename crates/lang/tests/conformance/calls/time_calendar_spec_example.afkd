@@ -1,7 +1,7 @@
 // case: check
 // spec: 14.8, 3.7
 import "std:env"
-import "std:strconv"
+import "std:int"
 import "std:time"
 
 main :: proc(args: list[str]) {
@@ -21,7 +21,7 @@ main :: proc(args: list[str]) {
     }
     .err(err) => fail(err.message)
   }
-  epoch := strconv.parse_int(env.get("SOURCE_DATE_EPOCH") ?? "0") ?? 0
+  epoch := int.from_str(env.get("SOURCE_DATE_EPOCH") ?? "0") ?? 0
   $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}
   next := time.add(time.today(), 24h)
   $ echo next build on #{time.format(next, "%A %F")}

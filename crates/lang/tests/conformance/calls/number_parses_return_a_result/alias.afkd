@@ -1,0 +1,20 @@
+import "std:float" as real
+import "std:int" as whole
+
+first :: proc(lines: list[str]) -> (int, whole.Error?) {
+  last: whole.Error? = nil
+  for line in lines {
+    match whole.from_str(line) {
+      .ok(n) => return n, nil
+      .err(err) => last = err
+    }
+  }
+  return 0, last
+}
+
+share :: proc(text: str) -> float {
+  match real.from_str(text) {
+    .ok(x) => x
+    .err(e) => fail("not a ratio: #{e.message}")
+  }
+}

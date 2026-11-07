@@ -306,19 +306,31 @@ fn time_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
-fn strconv_is_a_namespace_only_before_a_dot() {
-    // Like `time`, `strconv` paints as the std package only when a `.` follows it.
-    let src = "count :: proc(strconv: str) -> int {\n  n := strconv.parse_int(strconv) ?? 0\n  return n // 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "strconv", 0), Role::Plain);
-    assert_eq!(role_of(src, "strconv", 1), Role::Identity);
-    assert_eq!(role_of(src, "parse_int", 0), Role::Plain);
-    assert_eq!(role_of(src, "strconv", 2), Role::Plain);
+fn int_and_float_are_packages_before_a_dot() {
+    // `int` and `float` are names as types, as the prelude's conversions before a `(`, and
+    // as the `std:int` and `std:float` packages before a `.`; a field after a `.` keeps the
+    // ink.
+    use Role::*;
+    let src = "count :: proc(s: str, x: float) -> int {\n  n := int.from_str(s) ?? int(x)\n  t := float.to_str(x) // 日本 ✓\n  return n + row.int\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("float", 0, Identity),
+            ("int", 0, Identity),
+            ("int", 1, Identity),
+            ("from_str", 0, Plain),
+            ("int", 2, Identity),
+            ("float", 1, Identity),
+            ("to_str", 0, Plain),
+            ("int", 3, Plain),
+        ],
+    );
     assert_tiles(src);
 }
 
 #[test]
 fn json_is_a_namespace_only_before_a_dot() {
-    // Like `strconv`, `json` paints as the std package only when a `.` follows it.
+    // Like `time`, `json` paints as the std package only when a `.` follows it.
     let src = "ids :: proc(json: str) -> list[str] {\n  ids := json.strings(json, \"items[].id\") ?? [ ]\n  return ids // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "json", 0), Role::Plain);
     assert_eq!(role_of(src, "json", 1), Role::Identity);
@@ -561,7 +573,7 @@ fn primitive_types_are_names_and_int_float_calls_stay_the_prelude() {
     // A primitive type is a name wherever it is written; `int` and `float` before a `(` are
     // the prelude's conversions, and a package's own proc after a `.` keeps the ink.
     use Role::*;
-    let src = "prompt :: proc(name: str) -> str {\n  return name\n}\n\nratio :: proc(n: int, total: float, ok: bool, wait: duration) -> list[str]? {\n  seen: map[bool] = {}\n  a := int(x) + float (y) + strconv.int(x) + json.int\n  b := json.string(x) + json.bool(x) // ünï\n  list := 1\n  return nil\n}\n";
+    let src = "prompt :: proc(name: str) -> str {\n  return name\n}\n\nratio :: proc(n: int, total: float, ok: bool, wait: duration) -> list[str]? {\n  seen: map[bool] = {}\n  a := int(x) + float (y) + json.int(x) + json.int\n  b := json.string(x) + json.bool(x) // ünï\n  list := 1\n  return nil\n}\n";
     assert_roles(
         src,
         &[

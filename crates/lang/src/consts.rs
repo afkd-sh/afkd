@@ -84,6 +84,23 @@ pub enum ProcRef {
     Local(FileId, usize),
 }
 
+/// The identity a [`ProcRef::Named`] holds for the std function `name` of namespace `ns`
+/// read as a value (§8.1, §14.9): `std:int.to_str`. No proc's identity has a single `:`,
+/// so it names no proc of the program.
+#[must_use]
+pub fn std_proc_identity(ns: &str, name: &str) -> String {
+    format!("std:{ns}.{name}")
+}
+
+/// The namespace and name of the std function `identity` is, as [`std_proc_identity`]
+/// writes it; `None` for a proc's identity, `deploy.ship` or `go::helper`.
+#[must_use]
+pub fn std_proc(identity: &str) -> Option<(&str, &str)> {
+    let (ns, name) = identity.strip_prefix("std:")?.split_once('.')?;
+    let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    (word(ns) && word(name)).then_some((ns, name))
+}
+
 /// An instance of a schema (§5.11): every value field of its schema, and the procs its
 /// written slots are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1541,79 +1558,82 @@ impl<'p> Resolver<'p, '_> {
         let member = members[0].0;
         let through = |m: &Member| Span::new(root.span.start, member_span(m).end);
         let (value, used) = match &root.kind {
-            ExprKind::Name(name) if name != "_" => match self.lookup_at(cx.file, name, root.span) {
-                Some(Target::Package(pkg)) => {
-                    let key = member_key(member);
-                    let Some(top) = self.tables[pkg].get(key.as_str()) else {
-                        self.unknown_member(cx.file, member_span(member), pkg, &key);
-                        return None;
-                    };
-                    match top.decl {
-                        decl @ ast::Decl {
-                            value: DeclValue::Enum(_),
-                            ..
-                        } if members.len() > 1 => (enum_member(decl, members[1].0)?, 2),
-                        decl => {
-                            let value = self.decl_value(cx, through(member), pkg, decl)?;
-                            (value, 1)
+            ExprKind::Name(name) if name != "_" => {
+                match self.lookup_root_at(cx.file, name, root.span) {
+                    Some(Target::Package(pkg)) => {
+                        let key = member_key(member);
+                        let Some(top) = self.tables[pkg].get(key.as_str()) else {
+                            self.unknown_member(cx.file, member_span(member), pkg, &key);
+                            return None;
+                        };
+                        match top.decl {
+                            decl @ ast::Decl {
+                                value: DeclValue::Enum(_),
+                                ..
+                            } if members.len() > 1 => (enum_member(decl, members[1].0)?, 2),
+                            decl => {
+                                let value = self.decl_value(cx, through(member), pkg, decl)?;
+                                (value, 1)
+                            }
                         }
                     }
-                }
-                // `env.get` and `env.vars` are functions, not load-time values.
-                Some(Target::Std("env")) if !matches!(member, Member::Name(m) if stdlib::lookup(Some("env"), &m.name).is_some()) =>
-                {
-                    // `env.NAME` is the checker's to report (§14.6).
-                    return None;
-                }
-                Some(Target::Std(ns))
-                    if members.len() > 1
-                        && collection::std_enum(ns, &member_key(member)).is_some() =>
-                {
-                    // A member of an enum the package declares, `claude.Effort.high`, whose
-                    // value is its name (§5.2); one it has not is the checker's.
-                    (std_enum_member(ns, member, members[1].0)?, 2)
-                }
-                Some(Target::Std(ns)) => {
-                    let key = member_key(member);
-                    let at = member_span(member);
-                    if let Some(diagnostic) =
-                        collection::no_value(through(member), at, ns, name, &key)
+                    // `env.get` and `env.vars` are functions, not load-time values.
+                    Some(Target::Std("env")) if !matches!(member, Member::Name(m) if stdlib::lookup(Some("env"), &m.name).is_some()) =>
                     {
+                        // `env.NAME` is the checker's to report (§14.6).
+                        return None;
+                    }
+                    Some(Target::Std(ns))
+                        if members.len() > 1
+                            && collection::std_enum(ns, &member_key(member)).is_some() =>
+                    {
+                        // A member of an enum the package declares, `claude.Effort.high`, whose
+                        // value is its name (§5.2); one it has not is the checker's.
+                        (std_enum_member(ns, member, members[1].0)?, 2)
+                    }
+                    Some(Target::Std(ns)) => {
+                        let key = member_key(member);
+                        let at = member_span(member);
+                        if let Some(diagnostic) =
+                            collection::no_value(through(member), at, ns, name, &key)
+                        {
+                            self.push(cx.file, diagnostic);
+                            return None;
+                        }
+                        let what = format!("{name}.{key}");
+                        return self.not_load_time(cx, through(member), &what);
+                    }
+                    Some(Target::Plugin) => {
+                        let key = member_key(member);
+                        let diagnostic = check::no_plugin_value(through(member), name, &key, None);
                         self.push(cx.file, diagnostic);
                         return None;
                     }
-                    let what = format!("{name}.{key}");
-                    return self.not_load_time(cx, through(member), &what);
+                    Some(Target::Unknown) => return None,
+                    None if self.gone_read(cx.file, name, member, through(member)) => return None,
+                    // As the code walk reports it, with the member read off it.
+                    None if !cx.local && name != "run" => {
+                        let called = match member {
+                            Member::Name(called) => Some(called.name.as_str()),
+                            Member::Copy { .. } => None,
+                        };
+                        self.undefined(cx.file, root.span, name, called, &[]);
+                        return None;
+                    }
+                    Some(Target::Decl {
+                        decl:
+                            decl @ ast::Decl {
+                                value: DeclValue::Enum(_),
+                                ..
+                            },
+                        ..
+                    }) => (enum_member(decl, member)?, 1),
+                    Some(Target::Decl { .. } | Target::Prelude(_)) | None => {
+                        let value = self.eval(cx, root)?;
+                        (value, 0)
+                    }
                 }
-                Some(Target::Plugin) => {
-                    let key = member_key(member);
-                    let diagnostic = check::no_plugin_value(through(member), name, &key, None);
-                    self.push(cx.file, diagnostic);
-                    return None;
-                }
-                Some(Target::Unknown) => return None,
-                // As the code walk reports it, with the member read off it.
-                None if !cx.local && name != "run" => {
-                    let called = match member {
-                        Member::Name(called) => Some(called.name.as_str()),
-                        Member::Copy { .. } => None,
-                    };
-                    self.undefined(cx.file, root.span, name, called, &[]);
-                    return None;
-                }
-                Some(Target::Decl {
-                    decl:
-                        decl @ ast::Decl {
-                            value: DeclValue::Enum(_),
-                            ..
-                        },
-                    ..
-                }) => (enum_member(decl, member)?, 1),
-                Some(Target::Decl { .. } | Target::Prelude(_)) | None => {
-                    let value = self.eval(cx, root)?;
-                    (value, 0)
-                }
-            },
+            }
             _ => {
                 let value = self.eval(cx, root)?;
                 (value, 0)
@@ -2119,6 +2139,33 @@ mod tests {
         );
         assert_eq!(OpFault::DivZero.to_string(), "division by zero");
         is_error::<OpFault>();
+    }
+
+    #[test]
+    fn a_std_proc_identity_names_its_function_and_no_proc() {
+        for (ns, name) in [("int", "to_str"), ("float", "to_str")] {
+            let identity = std_proc_identity(ns, name);
+            assert_eq!(
+                std_proc(&identity),
+                Some((ns, name)),
+                "{identity} round-trips"
+            );
+        }
+        assert_eq!(std_proc_identity("int", "to_str"), "std:int.to_str");
+        for proc in [
+            "lint",
+            "deploy.ship",
+            "go::helper",
+            "std::helper",
+            "std::a.b",
+            "main#2",
+            "std:int",
+            "std:.to_str",
+            "std:int.",
+            "std:日本.to_str",
+        ] {
+            assert_eq!(std_proc(proc), None, "{proc} is no std function");
+        }
     }
 
     fn text(value: &str) -> Value {

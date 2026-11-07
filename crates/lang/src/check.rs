@@ -5054,7 +5054,12 @@ impl<'a> Checker<'a> {
                 if sc.site == Site::LoadTime {
                     return Head::done(all);
                 }
-                if stdlib::lookup(Some(ns), &key).is_some() {
+                let function = stdlib::lookup(Some(ns), &key);
+                // `int.to_str` is also a value of a proc type (§8.1, §14.9).
+                if let Some(sig) = function.and_then(StdFn::proc_sig) {
+                    return Head::value(Type::Proc(Arc::new(sig)), 1);
+                }
+                if function.is_some() {
                     self.push(
                         sc.file,
                         Diagnostic::error(through(member), format!("{name}.{key} is a function"))

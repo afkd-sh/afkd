@@ -3,17 +3,18 @@
 // `??` reads a result's `.ok` value, and its right side on an `.err`, on `fs.read_file` and the
 // parses alike, and through an alias; a fallback of the wrong type is its own error. A result
 // is never nil, so `== nil` and `!= nil` cannot compare it.
+import "std:float"
 import "std:fs"
-import "std:strconv"
+import "std:int"
 
 spell :: proc(s: str, p: str) -> int {
-  a := strconv.parse_int(s) ?? 0
-  b := strconv.parse_float(s) ?? 0.5
-  c := (strconv.parse_int(s)) ?? -1
+  a := int.from_str(s) ?? 0
+  b := float.from_str(s) ?? 0.5
+  c := (int.from_str(s)) ?? -1
   d := fs.read_file(p) ?? "none"
-  e := strconv.parse_int("日本 — 42 ✓") ?? "x" // error: expected int, found str
-  if strconv.parse_int(s) == nil { return 0 } // error: result[int, strconv.Error] values cannot be compared // hint: read a result with match or ??
-  if nil != strconv.parse_float(s) { return 1 } // error: result[float, strconv.Error] values cannot be compared // hint: read a result with match or ??
+  e := int.from_str("日本 — 42 ✓") ?? "x" // error: expected int, found str
+  if int.from_str(s) == nil { return 0 } // error: result[int, int.Error] values cannot be compared // hint: read a result with match or ??
+  if nil != float.from_str(s) { return 1 } // error: result[float, float.Error] values cannot be compared // hint: read a result with match or ??
   if fs.read_file(p) == nil { return 2 } // error: result[str, fs.Error] values cannot be compared // hint: read a result with match or ??
   a + c + len(d)
 }

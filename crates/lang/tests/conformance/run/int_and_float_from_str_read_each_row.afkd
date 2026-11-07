@@ -1,0 +1,38 @@
+// case: run
+// spec: 14.9
+// `int.from_str` and `float.from_str` read each row of §14.9's table: the number an `.ok`
+// holds, or the bare reason an `.err`'s `message` gives. Only real numbers read: `nan`, an
+// infinity and hex are not numbers, in any case and with any sign. `int.to_str` and
+// `float.to_str` write a number as `#{…}` does.
+import "afkd"; import "service:manual"; import "std:float"; import "std:int"; import "std:io"; import "std:json"
+
+show_int :: proc(text: str) -> str {
+  match int.from_str(text) {
+    .ok(n) => "#{n}"
+    .err(e) => e.message
+  }
+}
+
+show_float :: proc(text: str) -> str {
+  match float.from_str(text) {
+    .ok(x) => "#{x}"
+    .err(e) => e.message
+  }
+}
+
+rows :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    texts := [
+      " 42\n", "1_000", "-2.5e-3", ".5", "9223372036854775808", "1e309", "４２",
+      "_1", "1_", "1__0", "-9223372036854775808", "42abc", "4 2", "",
+      "nan", "-inf", "Infinity", "0x1p3", "NaN", "+INF", "-infinity", "0X10",
+    ]
+    for text in texts {
+      io.println("#{json.encode(text)}: #{show_int(text)} | #{show_float(text)}")
+    }
+    n := -7
+    x := 0.5
+    tiny := -0.0025
+    io.println("#{int.to_str(n)} #{n} #{float.to_str(x)} #{x} #{float.to_str(tiny)} #{tiny}")
+  }
+}

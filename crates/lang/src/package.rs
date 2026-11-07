@@ -329,7 +329,7 @@ pub struct StdImport {
     /// The package it names, or, for a moved package's old path (`core`, `core:daemon`,
     /// `core:<kind>`, `vendor:<kind>`, `core:fs`), the package it means, whose error the
     /// loader reported; `None` when it names none, which the loader reported, or is the
-    /// retired `core:schedule`, which the resolver reports.
+    /// retired `core:schedule` or the gone `std:strconv`, which the resolver reports.
     pub package: Option<&'static StdPackage>,
 }
 
@@ -965,8 +965,9 @@ impl<'a> Loader<'a> {
     /// imported from `core`, an agent kind from `vendor` and a library package from `core`; it
     /// reads nothing.
     fn import_std(&mut self, id: FileId, import: &ast::Import) {
-        // The resolver reports it, once it knows the file's services.
-        if import.path == collection::SCHEDULE {
+        // The resolver reports it, once it knows the file's services, or the calls it reads
+        // off a gone package.
+        if import.path == collection::SCHEDULE || collection::gone(&import.path) {
             return;
         }
         // Each moved import still binds its package, so its uses report nothing more.

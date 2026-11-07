@@ -1,0 +1,30 @@
+// case: check
+// spec: 8.1, 14.9
+// `int.to_str` and `float.to_str` are values of type `proc(n: int) -> str` and
+// `proc(x: float) -> str`: passed as an argument, held in a local and in a struct field,
+// and called through each.
+import "std:float"
+import "std:int"
+
+Label :: struct {
+  name: str,
+  show: proc(x: float) -> str,
+}
+
+apply :: proc(xs: list[int], f: proc(n: int) -> str) -> list[str] {
+  out: list[str] = []
+  for x in xs { out = out + [f(x)] }
+  out
+}
+
+apply_float :: proc(xs: list[float], f: proc(x: float) -> str) -> list[str] {
+  out: list[str] = []
+  for x in xs { out = out + [f(x)] }
+  out
+}
+
+counts :: proc(ns: list[int], xs: list[float]) -> list[str] {
+  write := int.to_str
+  label := Label{ name: "ratio", show: float.to_str }
+  apply(ns, int.to_str) + apply_float(xs, float.to_str) + [write(-7), label.show(0.5)]
+}

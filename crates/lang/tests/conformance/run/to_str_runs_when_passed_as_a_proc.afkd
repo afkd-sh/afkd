@@ -1,0 +1,36 @@
+// case: run
+// spec: 8.1, 14.9
+// `int.to_str` and `float.to_str` passed as procs, held in a local and in a struct field,
+// write each number as `#{…}` does.
+import "afkd"; import "service:manual"; import "std:float"; import "std:int"; import "std:io"
+
+Label :: struct {
+  name: str,
+  show: proc(x: float) -> str,
+}
+
+apply :: proc(xs: list[int], f: proc(n: int) -> str) -> list[str] {
+  out: list[str] = []
+  for x in xs { out = out + [f(x)] }
+  out
+}
+
+apply_float :: proc(xs: list[float], f: proc(x: float) -> str) -> list[str] {
+  out: list[str] = []
+  for x in xs { out = out + [f(x)] }
+  out
+}
+
+rows :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    ns := [ 0, -7, 1_000, 9223372036854775807, -9223372036854775807 - 1 ]
+    xs := [ 0.5, -0.0025, 1000000000000000000000.0, 2.0, 9223372036854775808.0 ]
+    shown := apply(ns, int.to_str)
+    for i, n in ns { io.println("int 日本 ✓ #{shown[i]} | #{n}") }
+    floats := apply_float(xs, float.to_str)
+    for i, x in xs { io.println("float 日本 ✓ #{floats[i]} | #{x}") }
+    write := int.to_str
+    label := Label{ name: "比率", show: float.to_str }
+    io.println("#{write(42)} | #{label.name}: #{label.show(0.25)}")
+  }
+}
