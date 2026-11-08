@@ -4616,6 +4616,63 @@ fn every_command_word_the_cli_pages_name_is_a_real_command() {
 }
 
 #[test]
+fn self_uninstall_yes_is_described_by_kind_never_by_item_number() {
+    // The survey lists only the items it finds, one per repository for run worktrees, so
+    // the list's numbers move from machine to machine. A `--yes` described as "items 1-6"
+    // can name the configuration on a machine with three items, so every place that says
+    // what `--yes` removes says it by kind.
+    fn names_an_item_number(text: &str) -> bool {
+        ["item ", "items "].iter().any(|word| {
+            text.match_indices(word)
+                .any(|(at, _)| text[at + word.len()..].starts_with(|c: char| c.is_ascii_digit()))
+        })
+    }
+
+    let dir = dir_with_config(NEUTRAL);
+    let help = run_subcommand_args(dir.path(), &["--help"]);
+    assert_eq!(help.status.code(), Some(0), "`afkd --help` exits 0");
+    let help = String::from_utf8_lossy(&help.stdout);
+    let rows: Vec<&str> = help.lines().filter(|line| line.contains("--yes")).collect();
+    let [row] = rows[..] else {
+        panic!("`afkd --help` has one `--yes` row, found {rows:?}");
+    };
+    assert!(
+        row.contains("every item but your config") && !names_an_item_number(row),
+        "the help's `--yes` row says what it removes by kind, not by the survey's \
+         per-machine numbers: {row:?}"
+    );
+
+    for (line, text) in CLI_MD.lines().enumerate() {
+        if text.contains("`--yes`") {
+            assert!(
+                !names_an_item_number(text),
+                "docs/cli.md:{}: a `--yes` passage names an item number, which varies per \
+                 machine: {text:?}",
+                line + 1
+            );
+        }
+    }
+    let paragraph = CLI_MD
+        .split("\n\n")
+        .map(|paragraph| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|paragraph| paragraph.contains("Pass `--yes`"))
+        .expect("docs/cli.md says what `--yes` removes in a \"Pass `--yes`\" paragraph");
+    let table_row = CLI_MD
+        .lines()
+        .find(|line| line.starts_with("| `--yes`, `--config`, `--dry-run` |"))
+        .expect("docs/cli.md's options table has a `--yes`, `--config`, `--dry-run` row");
+    for (place, text) in [
+        ("paragraph", paragraph.as_str()),
+        ("options row", table_row),
+    ] {
+        assert!(
+            text.contains("every item but your configuration") && !names_an_item_number(text),
+            "docs/cli.md's self-uninstall {place} says what `--yes` removes by kind: {text:?}"
+        );
+    }
+}
+
+#[test]
 fn llms_txt_lists_every_command_the_help_screen_lists() {
     // An agent with no network works from `llms.txt` alone, so its command list has to
     // hold every command the binary has, and nothing else. The binary's `--help` is the

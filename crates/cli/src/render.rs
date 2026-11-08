@@ -218,7 +218,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "--yes, --config",
-            "With self-uninstall: remove items 1-6 without asking; --config takes your config too.",
+            "With self-uninstall: remove every item but your config without asking; --config adds it.",
         ),
         (
             "--dry-run",

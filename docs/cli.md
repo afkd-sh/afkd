@@ -1177,8 +1177,8 @@ Remove run worktrees and afkd/run/ branches in /srv/shop? [Y/n]
 ```
 
 Without a terminal it prints the same list and removes nothing, then exits `2`. Pass
-`--yes` to remove items 1 to 6 and keep your configuration; `--yes --config` removes that
-too. `--config` on a terminal makes yes the configuration's default instead. `--dry-run`
+`--yes` to remove every item but your configuration; `--yes --config` removes that too.
+`--config` on a terminal makes yes the configuration's default instead. `--dry-run`
 lists what `--yes` would remove and changes nothing.
 
 **It stops the daemon first**, after the questions and before the first removal. It sends
@@ -1458,7 +1458,7 @@ Windows Terminal) and square ends elsewhere, eight columns in all.
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
-| `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes items 1 to 6 without asking, `--config` adds your configuration, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
+| `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes every item but your configuration without asking, `--config` adds the configuration too, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
 | `-V`, `--version` | anywhere | Prints the bare version string and exits `0`. |
 
