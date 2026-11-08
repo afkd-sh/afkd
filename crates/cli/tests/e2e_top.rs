@@ -803,7 +803,9 @@ fn top_draws_the_footer_as_five_key_badges() {
 /// colour, as `truecolor` or `24bit`, makes a live `afkd top` paint the `▶ Busy` state cell in
 /// the night look's accent blue `#7aa2f7` instead of the terminal-defined ANSI cyan, and mark
 /// the running row with the one-cell `◆` text mark in that blue instead of the 🔷 emoji. No
-/// file asks for it: the client reads its depth off the terminal alone.
+/// file asks for it: the client reads its depth off the terminal alone. The `?` legend then
+/// explains those marks as drawn: its executing note is the `◆` in the accent and its failed
+/// note the `◇` in the alarm red, with no emoji diamond left on the screen.
 ///
 /// The absence sweep is what makes it a *move*: no cell on the frame carries ANSI cyan, so the
 /// accent is out of the 16-colour palette rather than a second spelling of it. And the
@@ -816,6 +818,8 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     const ACCENT: vt100::Color = vt100::Color::Rgb(0x7a, 0xa2, 0xf7);
     /// ANSI cyan (SGR 36), the accent at the 16-colour depth, which must appear nowhere here.
     const ANSI_CYAN: vt100::Color = vt100::Color::Idx(6);
+    /// The TUI's alarm at 24-bit depth: the night look's `#f7768e`.
+    const ALARM: vt100::Color = vt100::Color::Rgb(0xf7, 0x76, 0x8e);
 
     for colorterm in ["truecolor", "24bit"] {
         // `NO_COLOR` is set empty rather than left to the ambient environment: the convention
@@ -870,6 +874,58 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
                  under COLORTERM={colorterm}"
             );
         }
+
+        // The legend explains the marks the board draws: each mark note's glyph, the first
+        // painted cell left of its label, is the list's text mark in the list's hue.
+        tui.send(b"?");
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains("Failed runs or crashed")),
+            "the `?` legend opens under COLORTERM={colorterm}; last screen:\n{}",
+            tui.screen()
+        );
+        for (label, want) in [
+            ("Executing now", ("◆", ACCENT)),
+            ("Failed runs or crashed", ("◇", ALARM)),
+        ] {
+            let screen = tui.screen();
+            let row = screen
+                .lines()
+                .position(|line| line.contains(label))
+                .expect("the legend row is on screen") as u16;
+            let cells = tui.row_cells(row);
+            let at = (0..cells.len())
+                .find(|&x| {
+                    cells[x..]
+                        .iter()
+                        .take(label.len())
+                        .map(|(c, _)| c.as_str())
+                        .collect::<String>()
+                        == label
+                })
+                .expect("the label's cells spell it");
+            let (glyph, fg) = cells[..at]
+                .iter()
+                .rev()
+                .find(|(c, _)| !c.trim().is_empty())
+                .expect("the note draws a glyph before its label");
+            assert_eq!(
+                (glyph.as_str(), *fg),
+                want,
+                "the {label:?} note's glyph under COLORTERM={colorterm}; last screen:\n{screen}"
+            );
+        }
+        let screen = tui.screen();
+        assert!(
+            !screen.contains('🔷') && !screen.contains('🔸'),
+            "the 24-bit legend explains no emoji diamond under COLORTERM={colorterm}; \
+             last screen:\n{screen}"
+        );
+        tui.send(b"?");
+        assert!(
+            tui.wait_until(BUDGET, |s| !s.contains("Executing now")),
+            "the `?` legend closes under COLORTERM={colorterm}; last screen:\n{}",
+            tui.screen()
+        );
 
         tui.send(b"q");
         let client = tui.wait_exit(BUDGET);

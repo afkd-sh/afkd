@@ -9,6 +9,9 @@
 
 use unicode_width::UnicodeWidthStr;
 
+use crate::layout::Mark;
+use crate::palette::Palette;
+
 /// One footer or legend entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hint {
@@ -24,12 +27,15 @@ pub enum Hint {
         live: bool,
     },
     /// A legend row in the key column that is not a key (the 🪦 orphan marker), never
-    /// whitened.
+    /// whitened, and hued only as the mark it explains.
     Note {
         /// The marker glyph, never whitened.
         glyph: String,
         /// The explanation label, rendered in the base tone.
         label: String,
+        /// The row mark the glyph explains, whose hue the painters give it at 24-bit; `None`
+        /// for a glyph no row mark draws (the 🪦 and 🕸️ reconcile markers).
+        mark: Option<Mark>,
     },
     /// Free prose, never whitened, and glued to its neighbour: its own connector spacing
     /// lives inside the string, so no wrap breaks beside it.
@@ -64,6 +70,16 @@ impl Hint {
         Self::Note {
             glyph: glyph.into(),
             label: label.into(),
+            mark: None,
+        }
+    }
+
+    /// A legend row explaining a list row's `mark`, drawn as the list draws it at `depth`.
+    pub(crate) fn mark_note(mark: Mark, depth: Palette, label: impl Into<String>) -> Self {
+        Self::Note {
+            glyph: mark.glyph(depth).to_owned(),
+            label: label.into(),
+            mark: Some(mark),
         }
     }
 
@@ -139,9 +155,9 @@ pub(crate) fn hint_width(h: &Hint) -> usize {
         Hint::Key {
             keys: lead, label, ..
         }
-        | Hint::Note { glyph: lead, label } => {
-            UnicodeWidthStr::width(lead.as_str()) + 1 + UnicodeWidthStr::width(label.as_str())
-        }
+        | Hint::Note {
+            glyph: lead, label, ..
+        } => UnicodeWidthStr::width(lead.as_str()) + 1 + UnicodeWidthStr::width(label.as_str()),
         Hint::Bare(s) => UnicodeWidthStr::width(s.as_str()),
         Hint::Break => 0,
     }
@@ -448,7 +464,7 @@ pub(crate) fn render_text(hints: &[Hint]) -> String {
                 out.push(' ');
                 out.push_str(label);
             }
-            Hint::Note { glyph, label } => {
+            Hint::Note { glyph, label, .. } => {
                 out.push_str(glyph);
                 out.push(' ');
                 out.push_str(label);
@@ -694,7 +710,10 @@ mod tests {
             ("help, tree", run(Pane::Tree), true, keys),
             ("help, log", run(Pane::Log), true, keys),
         ] {
-            out.push((name.to_owned(), crate::help::help_lines(&view, flat, keys)));
+            out.push((
+                name.to_owned(),
+                crate::help::help_lines(&view, flat, Palette::Ansi, keys),
+            ));
         }
         out
     }

@@ -2,14 +2,17 @@
 //! [`Hint`]s the footers use.
 
 use crate::keys::{act, Keys};
+use crate::layout::Mark;
 use crate::legend::Hint;
 use crate::model::{Pane, ViewMode};
+use crate::palette::Palette;
 
 /// The active-key legend for the current base `view`, one [`Hint`] per binding. Every glyph
 /// comes from the effective keymap through [`Keys`], so a rebind shows here and in the
 /// footer at once, and an unbound action, or one a drain refuses, drops its row. The sigil
-/// rows are [`Hint::Note`]s: they explain glyphs, not keys.
-pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hint> {
+/// rows are [`Hint::Note`]s: they explain glyphs, not keys. The executing and failed notes
+/// carry their row [`Mark`], so each reads the glyph the list draws for it at `depth`.
+pub(crate) fn help_lines(view: &ViewMode, flat: bool, depth: Palette, keys: Keys<'_>) -> Vec<Hint> {
     match view {
         ViewMode::List => {
             // Flat view has no group headers, so the group-fold rows are dropped rather than
@@ -73,9 +76,14 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             rows.push(Hint::bare(""));
             rows.push(Hint::note("🪦", "Orphan (removed from config)"));
             rows.push(Hint::note("🕸️", "Stale (new config; restart to adopt)"));
-            rows.push(Hint::note("🔷", "Executing now (on_start/on_run/on_stop)"));
-            rows.push(Hint::note(
-                "🔸",
+            rows.push(Hint::mark_note(
+                Mark::Executing,
+                depth,
+                "Executing now (on_start/on_run/on_stop)",
+            ));
+            rows.push(Hint::mark_note(
+                Mark::Troubled,
+                depth,
                 "Failed runs or crashed (clears on restart)",
             ));
             rows
@@ -184,7 +192,8 @@ mod tests {
     /// pairs read in parallel; key cells join tightly (`g/G`) while labels keep their spaced
     /// ` / `; the 🕸️ note names the *operation* that adopts a staged recipe, never a key.
     /// Below the pressable keys the list carries one blank separator, then the four sigil
-    /// notes — glyph explanations, aligned but never whitened.
+    /// notes — glyph explanations, aligned but never whitened. The two mark notes read the
+    /// emoji below 24-bit, under `NO_COLOR` too, and the list's text marks at 24-bit.
     #[test]
     fn every_legend_reads_its_golden() {
         const SIGILS: &str = "
@@ -192,6 +201,11 @@ mod tests {
 🕸️ Stale (new config; restart to adopt)
 🔷 Executing now (on_start/on_run/on_stop)
 🔸 Failed runs or crashed (clears on restart)";
+        const NIGHT_SIGILS: &str = "
+🪦 Orphan (removed from config)
+🕸️ Stale (new config; restart to adopt)
+◆ Executing now (on_start/on_run/on_stop)
+◇ Failed runs or crashed (clears on restart)";
         let grouped = "\
 k/↑  j/↓ Move selection
 g/G First / last
@@ -267,37 +281,40 @@ q Quit
 i/Esc Back to list
 q Quit
 ? Close help";
-        let goldens = [
-            format!("{grouped}{SIGILS}"),
-            format!("{flat}{SIGILS}"),
-            log.to_owned(),
-            tree.to_owned(),
-            info.to_owned(),
-        ];
-        for ((what, view, is_flat), want) in legends().into_iter().zip(goldens) {
-            let rows = help_lines(&view, is_flat, stock());
-            assert_eq!(rendered(&rows), want, "the {what} legend");
-            // Every row is a pressable key, bar the list's blank separator and its notes.
-            let kinds: String = rows
-                .iter()
-                .map(|h| match h {
-                    Hint::Key { .. } => 'k',
-                    Hint::Bare(b) if b.is_empty() => '_',
-                    Hint::Note { .. } => 'n',
-                    _ => '?',
-                })
-                .collect();
-            let keys = kinds.trim_end_matches(['_', 'n']).len();
-            let tail = if matches!(view, ViewMode::List) {
-                "_nnnn"
-            } else {
-                ""
-            };
-            assert_eq!(
-                kinds,
-                format!("{}{tail}", "k".repeat(keys)),
-                "the {what} rows"
-            );
+        for depth in [Palette::Ansi, Palette::Plain, Palette::Rgb] {
+            let sigils = if depth.night() { NIGHT_SIGILS } else { SIGILS };
+            let goldens = [
+                format!("{grouped}{sigils}"),
+                format!("{flat}{sigils}"),
+                log.to_owned(),
+                tree.to_owned(),
+                info.to_owned(),
+            ];
+            for ((what, view, is_flat), want) in legends().into_iter().zip(goldens) {
+                let rows = help_lines(&view, is_flat, depth, stock());
+                assert_eq!(rendered(&rows), want, "the {what} legend at {depth:?}");
+                // Every row is a pressable key, bar the list's blank separator and its notes.
+                let kinds: String = rows
+                    .iter()
+                    .map(|h| match h {
+                        Hint::Key { .. } => 'k',
+                        Hint::Bare(b) if b.is_empty() => '_',
+                        Hint::Note { .. } => 'n',
+                        _ => '?',
+                    })
+                    .collect();
+                let keys = kinds.trim_end_matches(['_', 'n']).len();
+                let tail = if matches!(view, ViewMode::List) {
+                    "_nnnn"
+                } else {
+                    ""
+                };
+                assert_eq!(
+                    kinds,
+                    format!("{}{tail}", "k".repeat(keys)),
+                    "the {what} rows at {depth:?}"
+                );
+            }
         }
     }
 
@@ -309,7 +326,7 @@ q Quit
     #[test]
     fn the_list_legend_names_every_overview_queue_and_global_action() {
         use afkd_lang::Scope;
-        let legend = help_lines(&ViewMode::List, false, stock());
+        let legend = help_lines(&ViewMode::List, false, Palette::Ansi, stock());
         let names = |key: &str| {
             legend.iter().any(|h| match h {
                 Hint::Key { keys, .. } => {
@@ -350,16 +367,18 @@ q Quit
             .filter_map(|&action| stock().primary(action))
             .collect();
         assert_eq!(refused, ["Ctrl+R"], "the drain refuses the reload alone");
-        for (what, view, flat) in legends() {
-            let want: Vec<Hint> = help_lines(&view, flat, stock())
-                .into_iter()
-                .filter(|h| !matches!(h, Hint::Key { keys, .. } if refused.contains(keys)))
-                .collect();
-            assert_eq!(
-                help_lines(&view, flat, stock().quitting(true)),
-                want,
-                "the drained {what} legend"
-            );
+        for depth in [Palette::Ansi, Palette::Plain, Palette::Rgb] {
+            for (what, view, flat) in legends() {
+                let want: Vec<Hint> = help_lines(&view, flat, depth, stock())
+                    .into_iter()
+                    .filter(|h| !matches!(h, Hint::Key { keys, .. } if refused.contains(keys)))
+                    .collect();
+                assert_eq!(
+                    help_lines(&view, flat, depth, stock().quitting(true)),
+                    want,
+                    "the drained {what} legend at {depth:?}"
+                );
+            }
         }
     }
 }

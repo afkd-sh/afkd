@@ -879,7 +879,7 @@ fn skew_style(palette: Palette) -> Style {
 /// Renders one footer row of [`Hint`]s into a styled `Line`, joined by the wrapper's own
 /// [`legend::gap`] rule. A live key's span whitens ([`Hue::Bright`], or bold under
 /// `NO_COLOR`); a key the selection cannot take recedes, its key and label muted together.
-/// Those are the footer's only two style axes.
+/// Those are the footer's only two style axes; a note's glyph wears [`note_glyph_style`].
 fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
     let bright_style = palette.hue(Hue::Bright).map_or_else(
         || base.add_modifier(Modifier::BOLD),
@@ -902,8 +902,11 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
                 spans.push(Span::styled(keys.clone(), keys_style));
                 spans.push(Span::styled(format!(" {label}"), label_style));
             }
-            Hint::Note { glyph, label } => {
-                spans.push(Span::styled(glyph.clone(), base));
+            Hint::Note { glyph, label, mark } => {
+                spans.push(Span::styled(
+                    glyph.clone(),
+                    note_glyph_style(*mark, base, palette),
+                ));
                 spans.push(Span::styled(format!(" {label}"), base));
             }
             Hint::Bare(s) => spans.push(Span::styled(s.clone(), base)),
@@ -1876,6 +1879,7 @@ fn render_overlays(
         let hints = help_lines(
             model.ui.view(),
             model.is_flat(),
+            palette,
             keys.quitting(model.is_quitting()),
         );
         let lines = help_overlay_lines(&hints, palette);
@@ -1937,7 +1941,7 @@ fn fanout_confirm_modal<'a>(
 }
 
 /// The `?` overlay's lines: each hint one row, its key column padded to the widest. Keys
-/// whiten; the 🪦 note stays plain.
+/// whiten; a mark note's glyph takes its mark's hue at 24-bit; every other note stays plain.
 fn help_overlay_lines(hints: &[Hint], palette: Palette) -> Vec<Line<'static>> {
     let base = Style::default();
     let key_style = palette.hue(Hue::Bright).map_or_else(
@@ -1967,10 +1971,10 @@ fn help_overlay_lines(hints: &[Hint], palette: Palette) -> Vec<Line<'static>> {
                     Span::styled(format!("{:pad$}  {label}", ""), base),
                 ])
             }
-            Hint::Note { glyph, label } => {
+            Hint::Note { glyph, label, mark } => {
                 let pad = cell_w.saturating_sub(UnicodeWidthStr::width(glyph.as_str()));
                 Line::from(vec![
-                    Span::styled(glyph.clone(), base),
+                    Span::styled(glyph.clone(), note_glyph_style(*mark, base, palette)),
                     Span::styled(format!("{:pad$}  {label}", ""), base),
                 ])
             }
@@ -2194,6 +2198,13 @@ fn mark_style(mark: Mark, palette: Palette) -> Style {
         Mark::Troubled | Mark::ExecutingTroubled => fg_style(palette, Hue::Alarm),
         Mark::Stopped => fg_style(palette, Hue::Faint),
     }
+}
+
+/// The style of a [`Hint::Note`]'s glyph over `base`: a note that explains a row mark wears
+/// that mark's [`mark_style`], so the legend and the list read one hue; any other note keeps
+/// `base`.
+fn note_glyph_style(mark: Option<Mark>, base: Style, palette: Palette) -> Style {
+    mark.map_or(base, |m| base.patch(mark_style(m, palette)))
 }
 
 /// Splits a real peek's full-width line so its rightmost `ST` glyph takes the tree's status
@@ -3538,7 +3549,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            let hints = help_lines(&view, false, stock());
+            let hints = help_lines(&view, false, Palette::Ansi, stock());
             let lines = help_overlay_lines(&hints, Palette::Ansi);
             for (h, line) in hints.iter().zip(&lines) {
                 // No bracket glyph renders in any cell.
@@ -8288,6 +8299,80 @@ mod tests {
         ] {
             let x = count_col(y, "ops.io", pick);
             assert_cells(buf, (x, y), 1, text, none, "a zero count");
+        }
+    }
+
+    #[test]
+    fn the_night_legend_explains_the_marks_in_the_list_hues() {
+        // The `?` legend's executing and failed notes, read off a 24-bit render of the night
+        // board with the overlay open, wear the glyph and the hue the list paints for the
+        // same marks. The list's own render is the expectation, so no hue or glyph is spelled
+        // a second time here. Below 24-bit, and under `NO_COLOR`, the notes take no hue.
+        use crate::layout::{card_mark, list_view};
+        use crate::model::ViewMode;
+        use ratatui::backend::TestBackend;
+        let (w, h) = (110u16, 40u16);
+        let board = night_board();
+        let notes = [
+            ("arming_probe", Mark::Executing, "Executing now"),
+            ("夜間_backup", Mark::Troubled, "Failed runs or crashed"),
+        ];
+
+        // 1. The board draws both marks, each on a row the cursor is not on, so neither
+        // wears the bar or the selection's bold.
+        for (name, mark, _) in notes {
+            let card = board
+                .cards
+                .iter()
+                .find(|card| card.name == name)
+                .expect("a night-board card");
+            assert_eq!(card_mark(card), Some(mark), "{name}'s mark");
+        }
+
+        // 2. The list's look of each mark: its glyph and fg in the icon column.
+        let list = render_list_buf(&board, w, h, Palette::Rgb);
+        let list_buf = list.backend().buffer();
+        let looks = notes.map(|(name, ..)| {
+            let y = needle_row(list_buf, w, h, name);
+            (glyph(list_buf, 0, y), cell_fg(list_buf, 0, y))
+        });
+
+        // 3. The same board with `?` open, drawn as a frame is drawn: the list, then the
+        // finisher that lays the overlay and the night ground.
+        let mut help_open = stamped_depth(&board, Palette::Rgb);
+        help_open.apply_intent(UiIntent::HelpToggle);
+        let view = list_view(&help_open, help_open.started, stock());
+        let mut state = TableState::default();
+        state.select(view.selected);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_list(frame, &view, &mut state, help_open.run_state, Palette::Rgb);
+                finish_frame(frame, &help_open, Palette::Rgb, stock());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // The note's glyph sits inside the border and the two-column gutter.
+        let glyph_x = popup_rect(buf, w, h).x + 3;
+        let ground = Color::Rgb(0xc0, 0xca, 0xf5);
+        for ((name, _, label), look) in notes.into_iter().zip(looks) {
+            let y = needle_row(buf, w, h, label);
+            let note = (glyph(buf, glyph_x, y), cell_fg(buf, glyph_x, y));
+            assert_eq!(note, look, "the {label:?} note reads {name}'s mark");
+            assert_ne!(note.1, Some(ground), "the {label:?} note is hued");
+        }
+
+        // 4. Below 24-bit every note of the list's legend paints in the base tone.
+        for depth in [Palette::Ansi, Palette::Plain] {
+            let hints = help_lines(&ViewMode::List, false, depth, stock());
+            for (hint, line) in hints.iter().zip(help_overlay_lines(&hints, depth)) {
+                if matches!(hint, Hint::Note { .. }) {
+                    assert!(
+                        line.spans.iter().all(|s| s.style == Style::default()),
+                        "a {depth:?} note takes no hue: {line:?}"
+                    );
+                }
+            }
         }
     }
 

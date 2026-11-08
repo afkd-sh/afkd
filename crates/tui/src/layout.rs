@@ -1403,6 +1403,15 @@ impl Mark {
             Self::Stopped => "▫",
         }
     }
+
+    /// The mark's glyph at `depth`: its one-cell text at 24-bit, its emoji below.
+    pub(crate) fn glyph(self, depth: Palette) -> &'static str {
+        if depth.night() {
+            self.text()
+        } else {
+            self.emoji()
+        }
+    }
 }
 
 /// The state a card's default icon shows, or `None` for a custom icon, which is drawn
@@ -1431,8 +1440,7 @@ pub(crate) fn card_mark(card: &CardModel) -> Option<Mark> {
 /// as an emoji below.
 pub(crate) fn card_icon(card: &CardModel, depth: Palette) -> &str {
     match card_mark(card) {
-        Some(mark) if depth.night() => mark.text(),
-        Some(mark) => mark.emoji(),
+        Some(mark) => mark.glyph(depth),
         None => &card.icon,
     }
 }
@@ -3782,7 +3790,7 @@ mod tests {
                         })
                         .collect();
                     assert_eq!(glyphs, want, "{ctx}: {}", v.footer_text());
-                    let legend = crate::help::help_lines(m.ui.view(), m.is_flat(), keys);
+                    let legend = crate::help::help_lines(m.ui.view(), m.is_flat(), m.depth(), keys);
                     for glyph in &glyphs {
                         assert!(
                             legend.iter().any(|h| matches!(
