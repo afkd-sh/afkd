@@ -590,6 +590,7 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            faulted_since_arm: false,
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,

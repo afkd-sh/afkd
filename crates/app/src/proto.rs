@@ -719,6 +719,11 @@ pub struct ServiceState {
     /// `[s]`/`[r]` refused. Cleared on the reclaim edge once the abandoned thread joins.
     #[serde(default)]
     pub poisoned: bool,
+    /// Whether the service has failed a run since it last armed, durable so a late attach
+    /// wears the troubled mark. Cleared on the re-arm. A crash is not counted: the badge
+    /// already reads as trouble.
+    #[serde(default)]
+    pub faulted_since_arm: bool,
     /// The completed runs on record, both verdicts: boot-seeded from the run dirs and
     /// extended live, so a fresh attach reads real stats. A counter, never an average.
     #[serde(default)]
@@ -1140,7 +1145,7 @@ mod tests {
         };
         let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox.develop","state":"busy","runs":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_run":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"run_started_ms":1756907000000},{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_run":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"run_started_ms":null}]}"#;
         let reloaded = "config reloaded (1 change(s) applied)";
-        let spawned = r#"{"type":"meta","meta":"spawned","service":{"name":"媒体.ingest.1","state":"starting","trigger_label":"Kanban","trigger_detail":"poll 30s","trigger_fields":[],"confined":false,"busy_ms":0,"group":"媒体","icon":"🈶","description":"","queue":"","queue_priority":"","orphan":false,"stale":false,"is_poller":true,"tokens":0,"cost":0.0,"turns":0,"poisoned":false,"runs_total":0,"run_failures_total":0,"run_time_total_ms":0,"ok_run_time_total_ms":0},"order":["媒体.ingest","媒体.ingest.1","zulu"]}"#;
+        let spawned = r#"{"type":"meta","meta":"spawned","service":{"name":"媒体.ingest.1","state":"starting","trigger_label":"Kanban","trigger_detail":"poll 30s","trigger_fields":[],"confined":false,"busy_ms":0,"group":"媒体","icon":"🈶","description":"","queue":"","queue_priority":"","orphan":false,"stale":false,"is_poller":true,"tokens":0,"cost":0.0,"turns":0,"poisoned":false,"faulted_since_arm":false,"runs_total":0,"run_failures_total":0,"run_time_total_ms":0,"ok_run_time_total_ms":0},"order":["媒体.ingest","媒体.ingest.1","zulu"]}"#;
         for (label, frame, pinned) in [
             (
                 "the drain announcement",
@@ -1635,6 +1640,7 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            faulted_since_arm: false,
             runs_total: 0,
             run_failures_total: 0,
             run_time_total_ms: 0,
@@ -1737,6 +1743,7 @@ mod tests {
             cost: 0.05,
             turns: 3,
             poisoned: false,
+            faulted_since_arm: false,
             runs_total: 41,
             run_failures_total: 3,
             run_time_total_ms: 9_512_000,
@@ -1751,7 +1758,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","description":"","queue":"","queue_priority":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","description":"","queue":"","queue_priority":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"faulted_since_arm":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1764,7 +1771,8 @@ mod tests {
         // Every optional present, as milliseconds: an armed countdown (ADR-0070 §2), the
         // idle-since, a long drain's state age, 1h53m in `stopping`, and the drain as an
         // **age**, which the client back-dates its `Quitting` stamp by. A poisoned entry
-        // round-trips `true` (the reconnect re-seed path).
+        // round-trips `true` (the reconnect re-seed path), and so does a failed run's
+        // troubled mark.
         let present = Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 state: "stopping".into(),
@@ -1772,6 +1780,7 @@ mod tests {
                 last_activity_ms: Some(300_000),
                 state_ms: Some(6_780_000),
                 poisoned: true,
+                faulted_since_arm: true,
                 ..service
             }],
             quitting_ms: Some(11_045),
@@ -1790,7 +1799,10 @@ mod tests {
             line.contains(r#""stale":false,"next_ms":3600000,"last_activity_ms":300000,"state_ms":6780000,"is_poller":false"#),
             "{line}"
         );
-        assert!(line.contains(r#""poisoned":true"#), "{line}");
+        assert!(
+            line.contains(r#""poisoned":true,"faulted_since_arm":true"#),
+            "{line}"
+        );
         assert!(
             line.ends_with(r#""quitting_ms":11045,"uptime_ms":43620000,"lanes":[{"name":"重い.heavy","capacity":1,"held":1,"waiting":1,"declared":2}]}"#),
             "{line}"
@@ -1941,7 +1953,8 @@ mod tests {
         // A bare `{name,state}` service entry from an older daemon still decodes; the
         // seed fields default (empty strings, an empty `trigger_fields` vec so the info view
         // degrades to the flat trigger line, `false`, `busy_ms` `0`, `group` `""`,
-        // `orphan` `false`, the cumulative usage `tokens`/`cost`/`turns` and the run-history
+        // `orphan` `false`, the troubled mark `faulted_since_arm` `false` so the card reads
+        // clean, the cumulative usage `tokens`/`cost`/`turns` and the run-history
         // counters `runs_total`/`run_failures_total`/`run_time_total_ms`/`ok_run_time_total_ms`
         // all `0` — a client then falls back to its own session fold and the info view's
         // `Avg run time`/`Stats` read `n/a`, degraded but not broken) — the additive
@@ -1980,6 +1993,7 @@ mod tests {
                     cost: 0.0,
                     turns: 0,
                     poisoned: false,
+                    faulted_since_arm: false,
                     runs_total: 0,
                     run_failures_total: 0,
                     run_time_total_ms: 0,

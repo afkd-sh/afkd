@@ -922,6 +922,9 @@ impl BroadcastReporter {
         let poison = matches!(&event, Event::ServiceCrashed { poisoned: true, .. });
         // …and lifted on the reclaim, the one route a poisoned service takes to `stopped`.
         let reclaim = matches!(&event, Event::ServicePaused { paused: true, .. });
+        // A failed run's troubled mark is lifted on the re-arm, as the client's own fold
+        // lifts it. Not on the `"armed"` fold, which a finished run also takes.
+        let rearm = matches!(&event, Event::ServiceArmed { .. });
         // A block's lane wait is made durable on the entry, so a late attach reads it.
         let waiting_on = match &event {
             Event::RunQueueWaiting { queue, .. } => Some(Some(queue.clone())),
@@ -992,6 +995,9 @@ impl BroadcastReporter {
                     } else if reclaim {
                         entry.poisoned = false;
                     }
+                    if rearm {
+                        entry.faulted_since_arm = false;
+                    }
                 }
                 // A husk has no config metadata and no run history; its runs count from
                 // here.
@@ -1040,6 +1046,8 @@ impl BroadcastReporter {
                     entry.ok_run_time_total_ms += elapsed_ms;
                 } else {
                     entry.run_failures_total += 1;
+                    // Made durable on the entry, so a late attach wears the troubled mark.
+                    entry.faulted_since_arm = true;
                 }
             }
         }
@@ -2419,6 +2427,7 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            faulted_since_arm: false,
             runs_total: 0,
             run_failures_total: 0,
             run_time_total_ms: 0,
@@ -2986,6 +2995,37 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_run_persists_onto_the_snapshot_until_the_re_arm() {
+        // A run that failed before the client attached crosses as the durable
+        // `faulted_since_arm` bit, so a late attach wears the troubled mark. A later clean run
+        // keeps it, as the client's live fold does, and only the re-arm lifts it.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let attach = || {
+            let mut client = TestClient::connect(&path);
+            client.hello(PROTO_VERSION);
+            attached_snapshot_entry(&mut client, "web").faulted_since_arm
+        };
+        assert!(!attach(), "a service with no run reads clean");
+
+        observer.run_started("web");
+        observer.run_failed(
+            "web",
+            "step `$ false` exited 1 — /srv/デプロイ",
+            Duration::from_millis(40),
+        );
+        assert!(attach(), "the failed run is on the snapshot");
+
+        observer.run_started("web");
+        observer.run_ok("web", Duration::from_millis(25));
+        assert!(attach(), "a later clean run does not lift the mark");
+
+        observer.service_armed("web");
+        assert!(!attach(), "the re-arm lifts the mark");
+        drop(host);
+    }
+
+    #[test]
     fn agent_finished_accumulates_cumulative_usage_into_the_snapshot() {
         // The daemon's per-service cumulative usage (tokens/cost/turns) folds onto the
         // registry entry as each agent run finishes (host `emit`, under the broadcast
@@ -3358,6 +3398,7 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            faulted_since_arm: false,
             runs_total: 0,
             run_failures_total: 0,
             run_time_total_ms: 0,
@@ -3461,6 +3502,7 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            faulted_since_arm: false,
             runs_total: 0,
             run_failures_total: 0,
             run_time_total_ms: 0,
@@ -4624,6 +4666,7 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                faulted_since_arm: false,
                 runs_total: 0,
                 run_failures_total: 0,
                 run_time_total_ms: 0,

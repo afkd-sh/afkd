@@ -1503,6 +1503,9 @@ pub(crate) fn seed_from_snapshot(
             card.badge = badge_from_state(&svc.state);
             // So a reconnect brings a force-abandoned service back poisoned, not re-armable.
             card.poisoned = svc.poisoned;
+            // So a client attaching after a failed run wears the troubled mark until the next
+            // arm, not only one attached at the failure.
+            card.faulted_since_arm = svc.faulted_since_arm;
             // Render-unused since the `~` sigil went; kept plumbed for a poller view.
             card.is_poller = svc.is_poller;
             // The daemon's session totals, re-stamped on every re-attach. The daemon only
@@ -1880,6 +1883,7 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            faulted_since_arm: false,
             runs_total: 0,
             run_failures_total: 0,
             run_time_total_ms: 0,
@@ -3510,6 +3514,116 @@ mod tests {
         assert_eq!(card.queue, "ops.light");
         let since = card.in_flight_since.expect("the run is in flight");
         assert!(model.started.duration_since(since) >= Duration::from_secs(89));
+    }
+
+    /// A model seeded from `services` the way a cold attach to a local daemon seeds it.
+    fn attached(services: &[ServiceState]) -> DashboardModel {
+        seed_from_snapshot(
+            services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            None,
+            0,
+            None,
+            &[],
+        )
+    }
+
+    fn card_named<'m>(model: &'m DashboardModel, name: &str) -> &'m CardModel {
+        model
+            .cards
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("`{name}` has a card"))
+    }
+
+    #[test]
+    fn seed_from_snapshot_seeds_the_troubled_mark_from_the_wire() {
+        // A client attaching after a failed run reads the daemon's `faulted_since_arm`, so
+        // the card wears the troubled mark the live `RunFailed` would have lit. An entry from
+        // an older daemon, with no such key, reads clean.
+        let older: ServiceState =
+            proto::from_line(r#"{"name":"媒体.ingest","state":"armed","group":"媒体"}"#).unwrap();
+        let model = attached(&[
+            ServiceState {
+                name: "lun.broken".into(),
+                faulted_since_arm: true,
+                runs_total: 1,
+                run_failures_total: 1,
+                ..seed_service()
+            },
+            ServiceState {
+                name: "lun.fine".into(),
+                runs_total: 4,
+                ..seed_service()
+            },
+            older,
+        ]);
+        assert!(
+            card_named(&model, "lun.broken").faulted_since_arm,
+            "the failed run since the arm crosses the seed",
+        );
+        assert!(
+            !card_named(&model, "lun.fine").faulted_since_arm,
+            "a service with only clean runs reads clean",
+        );
+        assert!(
+            !card_named(&model, "媒体.ingest").faulted_since_arm,
+            "an older daemon's entry reads clean",
+        );
+    }
+
+    #[test]
+    fn a_re_arm_clears_a_seeded_fault() {
+        // The seeded mark is the live one: the next arm lifts it, and the cumulative failure
+        // count survives the arm.
+        let mut model = attached(&[ServiceState {
+            name: "lun.broken".into(),
+            faulted_since_arm: true,
+            runs_total: 3,
+            run_failures_total: 2,
+            ..seed_service()
+        }]);
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        apply_frame(
+            Frame::Event(Event::ServiceArmed {
+                service: "lun.broken".into(),
+            }),
+            &mut model,
+            &no_sink,
+            &mut sinks,
+        );
+        let card = card_named(&model, "lun.broken");
+        assert!(!card.faulted_since_arm, "the re-arm clears the seeded mark");
+        assert_eq!(card.fail, 2, "the arm keeps the cumulative failures");
+    }
+
+    #[test]
+    fn a_seeded_fault_reads_like_a_live_one() {
+        // The attach seed and the live stream fold one datum: a client that watched the run
+        // fail and one that attached after it hold the same mark.
+        let mut watched = attached(&[seed_service()]);
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        apply_frame(
+            Frame::Event(Event::RunFailed {
+                service: "web".into(),
+                reason: "step `$ false` exited 1 — /srv/デプロイ".into(),
+                elapsed_ms: 40,
+            }),
+            &mut watched,
+            &no_sink,
+            &mut sinks,
+        );
+        let late = attached(&[ServiceState {
+            faulted_since_arm: true,
+            ..seed_service()
+        }]);
+        let (watched, late) = (
+            card_named(&watched, "web").faulted_since_arm,
+            card_named(&late, "web").faulted_since_arm,
+        );
+        assert_eq!(watched, late, "the seed and the live fold agree");
+        assert!(late, "both wear the troubled mark");
     }
 
     #[test]

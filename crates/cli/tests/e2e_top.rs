@@ -983,6 +983,97 @@ fn top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color() {
     detach_and_drain(tui, daemon);
 }
 
+/// A service whose every run fails: a `service(manual)` whose `on_run` is `$ false`.
+const FAILING_MANUAL: &str = "import \"afkd\"; import \"service:manual\"\nbroken :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ false\n  }\n}\n";
+
+/// The troubled mark on a client that attached **after** the failure: a run of
+/// [`FAILING_MANUAL`] fails before any `afkd top` attaches, so no client folds its live
+/// `RunFailed`, and the board still wears 🔸 at the default depth and a `◇` in the alarm red
+/// under a 24-bit terminal. The mark crosses in the attach snapshot, the daemon's own record
+/// of a run failed since the service armed. Both clients attach after the failure and nothing
+/// re-arms between them, so one daemon serves both.
+#[test]
+fn top_wears_the_troubled_mark_after_a_failed_run_it_did_not_watch() {
+    /// The alarm red, `#f7768e`, the troubled `◇` at 24-bit depth.
+    const ALARM: vt100::Color = vt100::Color::Rgb(0xf7, 0x76, 0x8e);
+
+    let dir = dir_with_tree("", &[("grp", FAILING_MANUAL)]);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for_log_count(dir.path(), "loaded:", 1),
+        "the daemon never loaded its config"
+    );
+    let out = run_subcommand_args(dir.path(), &["run", "grp.broken"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the run was accepted; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The daemon has folded the failure before any client attaches.
+    let line = status_line_containing(dir.path(), "grp.broken", "fail 1");
+    assert!(line.contains("fail 1"), "the run failed: {line}");
+
+    for env in [
+        vec![("NO_COLOR", "")],
+        vec![("COLORTERM", "truecolor"), ("NO_COLOR", "")],
+    ] {
+        let tui = spawn_captured_with_env(dir.path(), &["top"], &env);
+        assert!(
+            tui.wait_until(BUDGET, |s| s
+                .lines()
+                .any(|l| l.contains("grp.broken") && l.contains("Idle"))),
+            "the broken row never settled `Idle` under {env:?}; last screen:\n{}",
+            tui.screen()
+        );
+        let cells = (0..40u16)
+            .map(|r| tui.row_cells(r))
+            .find(|cells| {
+                let text: String = cells.iter().map(|(c, _)| c.as_str()).collect();
+                text.contains("grp.broken")
+            })
+            .unwrap_or_else(|| panic!("the broken row is on screen:\n{}", tui.screen()));
+        let (mark, fg) = cells
+            .iter()
+            .find(|(c, _)| !c.trim().is_empty())
+            .expect("the broken row draws its cells");
+        if env.iter().any(|(name, _)| *name == "COLORTERM") {
+            assert_eq!(
+                (mark.as_str(), *fg),
+                ("◇", ALARM),
+                "the row leads with the troubled `◇` in the alarm red; last screen:\n{}",
+                tui.screen()
+            );
+        } else {
+            assert_eq!(
+                mark,
+                "🔸",
+                "the row leads with the troubled 🔸; last screen:\n{}",
+                tui.screen()
+            );
+            assert!(
+                !cells.iter().any(|(c, _)| c.contains('🔹')),
+                "the row draws no clean 🔹; last screen:\n{}",
+                tui.screen()
+            );
+        }
+        tui.send(b"q");
+        assert_eq!(
+            tui.wait_exit(BUDGET).status.code(),
+            Some(0),
+            "the client detaches with exit 0"
+        );
+    }
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A **claim-bearing** poller's whole pre-run window on a real screen.
 ///
 /// A claim-bearing beat takes its lane *before* it polls (so a waiter never holds a claimed

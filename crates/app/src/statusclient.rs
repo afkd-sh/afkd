@@ -302,6 +302,7 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            faulted_since_arm: false,
             runs_total: 0,
             run_failures_total: 0,
             run_time_total_ms: 0,
