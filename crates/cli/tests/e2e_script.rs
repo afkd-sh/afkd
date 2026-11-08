@@ -1843,7 +1843,7 @@ import "std:git"
 import "std:io"
 
 main :: proc(args: List[str]) {
-  stopped := sh([ "git", "rebase", args[0], "main" ])
+  stopped := exec([ "git", "rebase", args[0], "main" ])
   wrote := fs.write_file("notes — メモ.md", "resolved — 日本 ✓\n")
   if wrote != nil { fail(wrote.message) }
   staged := git.add([ "notes — メモ.md" ])

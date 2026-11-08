@@ -447,6 +447,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
             "lang-v2 §2.5: prelude",
             &[
                 "sh",
+                "exec",
                 "sandbox",
                 "len",
                 "delete_key",
@@ -641,11 +642,10 @@ const NON_KEY_TOKENS: &[&str] = &[
     // The one bundled skill (`skills/telegram`), named where the manuals explain skills.
     "telegram",
     // External vocabulary the prose quotes: the sandbox backend, and what a pid namespace
-    // closes (`setsid`, `ps`) and what `exec` keeps.
+    // closes (`setsid`, `ps`).
     "bwrap",
     "setsid",
     "ps",
-    "exec",
 ];
 
 /// Strips fenced code blocks, returning the surviving prose lines as

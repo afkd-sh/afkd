@@ -218,10 +218,9 @@ fn word_role(name: &str, after_dot: bool, rest: &str, next: impl Fn(TokenKind) -
         // after a `.`, a package's own.
         "int" | "float" if after_dot && !next(TokenKind::LParen) => Role::Plain,
         "bool" | "str" | "duration" if !after_dot => Role::Identity,
-        "fs" | "git" | "env" | "int" | "float" | "sh" | "len" | "delete_key" | "has_key"
-        | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values" | "fail" => {
-            Role::Identity
-        }
+        "fs" | "git" | "env" | "int" | "float" | "sh" | "exec" | "len" | "delete_key"
+        | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
+        | "fail" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         name if is_constant_name(name) || is_type_name(name) => Role::Identity,

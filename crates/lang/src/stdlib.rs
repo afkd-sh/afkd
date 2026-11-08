@@ -85,8 +85,10 @@ enum StdTy {
     Values,
     /// `never`: `fail`'s, which never returns.
     Never,
-    /// `sh`'s command: a string or a `List[str]`.
+    /// `sh`'s command, a `str`; a list is `exec`'s.
     Command,
+    /// `exec`'s command: a `List[str]`, the program and its arguments.
+    Argv,
     /// An int or a float. As a return, the int or float the call's `Number` argument is,
     /// or the item type of its `Numbers` argument.
     Number,
@@ -112,6 +114,7 @@ impl StdTy {
             Self::ComparableList => ParamTy::ComparableList,
             Self::Sliceable => ParamTy::Sliceable,
             Self::Command => ParamTy::Command,
+            Self::Argv => ParamTy::Argv,
             Self::Number => ParamTy::Number,
             Self::Numbers => ParamTy::Numbers,
             Self::TypeArg => ParamTy::Type,
@@ -163,6 +166,7 @@ impl StdTy {
             | Self::Same
             | Self::Values
             | Self::Command
+            | Self::Argv
             | Self::Number
             | Self::Numbers
             | Self::TypeArg
@@ -413,7 +417,21 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("env", StdTy::Env, "{ }"),
         ],
         Some(StdTy::ProcessResult),
-        "runs a command, `cmd` a `str` or a `List[str]`",
+        "runs `cmd` in the shell",
+    ),
+    fun(
+        None,
+        "exec",
+        &[
+            pos("argv", StdTy::Argv),
+            named_default("timeout", StdTy::Duration, "10m"),
+            named_default("detached", StdTy::Bool, "false"),
+            named_default("capture", StdTy::Bool, "true"),
+            named_default("cwd", StdTy::Str, "\".\""),
+            named_default("env", StdTy::Env, "{ }"),
+        ],
+        Some(StdTy::ProcessResult),
+        "runs `argv[0]` with each further item as one argument, and no shell",
     ),
     fun(
         None,
@@ -1604,6 +1622,13 @@ mod tests {
         assert_eq!(sh.rets, [Type::ProcessResult]);
         assert!(!sh.params[0].named_only);
         assert!(matches!(sh.params[0].ty, ParamTy::Command));
+        let exec = lookup(None, "exec").unwrap().signature();
+        let timeout = exec.params.iter().find(|p| p.name == "timeout").unwrap();
+        assert!(timeout.named_only);
+        assert_eq!(timeout.presence, Presence::Default);
+        assert_eq!(exec.rets, [Type::ProcessResult]);
+        assert!(!exec.params[0].named_only);
+        assert!(matches!(exec.params[0].ty, ParamTy::Argv));
     }
 
     /// A parameter as `(name, type, named-only, presence)`.

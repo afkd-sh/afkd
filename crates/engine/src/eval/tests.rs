@@ -2391,9 +2391,9 @@ fn sh_returns_a_result() {
 }
 
 #[test]
-fn sh_passes_its_options_alike_in_either_form() {
-    // One fixture of options, each given to both forms: the requests and the contexts
-    // they reach the runner with differ only in the command.
+fn sh_and_exec_pass_their_options_alike() {
+    // One fixture of options, each given to both `sh` and `exec`: the requests and the
+    // contexts they reach the runner with differ only in the command.
     let calls = [
         ("a", "~capture=false, ~timeout=1h"),
         ("b", "~detached=true"),
@@ -2407,7 +2407,7 @@ fn sh_passes_its_options_alike_in_either_form() {
         } else {
             format!(", {opts}")
         };
-        let _ = writeln!(out, "sh(\"{cmd}\"{opts})\nsh([ \"{cmd}\" ]{opts})");
+        let _ = writeln!(out, "sh(\"{cmd}\"{opts})\nexec([ \"{cmd}\" ]{opts})");
         out
     });
     let h = Harness::new(&body, "");
@@ -2480,21 +2480,21 @@ fn sh_passes_its_options_alike_in_either_form() {
 
 #[test]
 fn the_10m_default_bounds_sh_dollar_values_and_git() {
-    // One default for every command path that waits (§14.1): an option-less `sh` in either
-    // form, a `$` value, `git.*` and a `$` statement (which goes through `run`, not
+    // One default for every command path that waits (§14.1): an option-less `sh` or `exec`,
+    // a `$` value, `git.*` and a `$` statement (which goes through `run`, not
     // `run_shell`); a written timeout wins, larger or smaller, and a detached call has none.
     let h = Harness::new(
         r#"_ = sh("make")
-_ = sh([ "make", "lint — 日本" ])
+_ = exec([ "make", "lint — 日本" ])
 _ = $ make check
 _ = git.fetch("origin", "master")
 _ = git.is_merged("HEAD", ~into="master")
 _ = git.push("origin", "HEAD:refs/heads/main")
 _ = git.changed_files("origin/main")
 _ = sh("cargo build", ~timeout=1h)
-_ = sh([ "cargo", "test" ], ~timeout=1m)
+_ = exec([ "cargo", "test" ], ~timeout=1m)
 _ = sh("./serve --port 8080", ~detached=true)
-_ = sh([ "./serve", "--port", "8080" ], ~detached=true)
+_ = exec([ "./serve", "--port", "8080" ], ~detached=true)
 $ cargo build --release"#,
         "",
     );
@@ -2527,7 +2527,7 @@ $ cargo build --release"#,
     // Each value form stopped by the default bound names it: a failed result like any
     // other (§7.9), never a fault, its node `Killed`.
     let h = Harness::new(
-        r#"a := sh([ "sleep", "900" ])
+        r#"a := exec([ "sleep", "900" ])
 b := $ sleep 900
 c := git.fetch("origin", "master")
 if a.error != nil && b.error != nil && c.error != nil {
@@ -2550,10 +2550,10 @@ if a.error != nil && b.error != nil && c.error != nil {
 }
 
 #[test]
-fn sh_list_passes_its_items_and_labels_the_node_quoted() {
+fn exec_passes_its_items_and_labels_the_node_quoted() {
     // The run case checks the words the command got; here, the argv and the node label,
     // the list shell-quoted.
-    let h = Harness::case(run_case!("sh_list_passes_its_items_as_they_are"));
+    let h = Harness::case(run_case!("exec_passes_its_items_as_they_are"));
     assert_eq!(h.run(), Signal::Proceed);
     let shells = h.commands.shells();
     let argv = |items: &[&str]| ShellCommand::Argv(items.iter().map(ToString::to_string).collect());

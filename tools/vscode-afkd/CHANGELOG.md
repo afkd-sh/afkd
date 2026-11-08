@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0
+
+- `exec` paints as the prelude's `support.function.afkd`, as `sh` does.
+
 ## 0.7.0
 
 - The global types are written `List[…]`, `Map[…]` and `Result[…]`, and paint as every

@@ -398,6 +398,7 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         "json",
         "run",
         "sh",
+        "exec",
         "sleep",
         "len",
         "delete_key",

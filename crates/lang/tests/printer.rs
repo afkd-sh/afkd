@@ -2067,18 +2067,18 @@ fn sh_with_options_stays_a_call() {
 }
 
 #[test]
-fn sh_list_form_stays_a_call() {
-    // A list is data, never a `$` line, and an option keeps any call: fmt rewrites only an
-    // option-less plain string.
+fn exec_stays_a_call() {
+    // An `exec` list is data, never a `$` line, and an option keeps any `sh` call: fmt
+    // rewrites only an option-less plain `sh` string.
     let canonical = r##"import "afkd"
 
 ship :: proc(dir: str) -> afkd.Process_Result {
-  r := sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
-  _ = sh([ "make", "lint — 日本" ])
-  r = sh([ "a b", "$HOME", ";ls" ], ~timeout=1h)
+  r := exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
+  _ = exec([ "make", "lint — 日本" ])
+  r = exec([ "a b", "$HOME", ";ls" ], ~timeout=1h)
   r = sh("cargo test", ~timeout=30m)
   _ = sh("make", ~capture=false)
-  sh([ "make" ])
+  exec([ "make" ])
 }
 "##;
     assert_format(canonical, canonical);

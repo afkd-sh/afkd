@@ -346,7 +346,7 @@ and `unknown-model` reads each agent of the loaded config.
 | `line-length` | No line is longer than 100 characters. |
 | `unused-value` | A call's value is used, or dropped on purpose with `_ =`. |
 | `never-runs` | No statement follows one that ends every path. |
-| `sh-duplicates-std` | No `sh` command does what a std call does without a shell. |
+| `sh-duplicates-std` | No `sh` or `exec` command does what a std call does. |
 | `redundant-as` | No `as` renames an import to the name it binds without it. |
 | `scratch-dir-bound` | No sandbox lists the run's scratch dir, which every sandbox binds. |
 | `work-dir-unbound` | A sandboxed service's `work_dir` is under a path its sandbox binds. |

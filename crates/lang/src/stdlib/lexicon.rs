@@ -171,8 +171,11 @@ fn written_param(p: &StdParam) -> String {
     let name = p.name;
     let ty = match p.ty.param() {
         ParamTy::Is(ty) => ty,
-        // A daemon call's service or lane, which a call names as a string.
-        param @ (ParamTy::ServiceName | ParamTy::LaneName) => param.ty(),
+        // A daemon call's service or lane, which a call names as a string, `sh`'s `str` and
+        // `exec`'s `List[str]`.
+        param @ (ParamTy::ServiceName | ParamTy::LaneName | ParamTy::Command | ParamTy::Argv) => {
+            param.ty()
+        }
         _ => {
             return match p.default {
                 Some(value) => format!("{mark}{name} := {value}"),
@@ -278,8 +281,13 @@ mod tests {
         let written_as = |ns, name| written(lookup(ns, name).unwrap());
         assert_eq!(
             written_as(None, "sh"),
-            "sh(cmd, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := \".\", \
+            "sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := \".\", \
              ~env: Map[str] = { }) -> afkd.Process_Result"
+        );
+        assert_eq!(
+            written_as(None, "exec"),
+            "exec(argv: List[str], ~timeout := 10m, ~detached := false, ~capture := true, \
+             ~cwd := \".\", ~env: Map[str] = { }) -> afkd.Process_Result"
         );
         assert_eq!(
             written_as(Some("afkd"), "start"),

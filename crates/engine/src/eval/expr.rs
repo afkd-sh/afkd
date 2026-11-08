@@ -189,6 +189,10 @@ impl Evaluator<'_, '_> {
                 } => self.sh(frame, args, ctx)?,
                 Callee::Std {
                     ns: None,
+                    name: "exec",
+                } => self.exec(frame, args, ctx)?,
+                Callee::Std {
+                    ns: None,
                     name: "len",
                 } => {
                     let [Some(x)] = self.bind(frame, args, ["x"], ctx)? else {

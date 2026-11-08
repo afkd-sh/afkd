@@ -1,6 +1,6 @@
 // case: run
 // spec: 14.1
-// An `sh` list that is empty when it runs has no command to run: the run fails.
+// An `exec` list that is empty when it runs has no command to run: the run fails.
 import "afkd"; import "service:manual"
 
 site :: service(manual) {
@@ -11,5 +11,5 @@ site :: service(manual) {
 }
 
 go :: proc(argv: List[str]) {
-  _ = sh(argv)
+  _ = exec(argv)
 }

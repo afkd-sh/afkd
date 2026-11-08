@@ -913,8 +913,10 @@ pub(crate) enum ParamTy {
     ComparableList,
     /// A list or a string: `slice`'s.
     Sliceable,
-    /// `sh`'s command: a string or a `List[str]`.
+    /// `sh`'s command, a `str`; a list is `exec`'s.
     Command,
+    /// `exec`'s command: a `List[str]`, the program and its arguments.
+    Argv,
     /// An int or a float: `math.abs`'s.
     Number,
     /// A `List[int]` or a `List[float]`: `math.min`'s, `math.max`'s and `math.sum`'s.
@@ -943,12 +945,12 @@ impl ParamTy {
             | Self::Ordered
             | Self::ComparableList
             | Self::Sliceable
-            | Self::Command
             | Self::Number
             | Self::Numbers
             | Self::Type
             | Self::JsonData => Type::Unknown,
-            Self::ServiceName | Self::LaneName => Type::String,
+            Self::ServiceName | Self::LaneName | Self::Command => Type::String,
+            Self::Argv => Type::List(Box::new(Type::String)),
         }
     }
 }

@@ -2056,15 +2056,19 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message names the argument to pass"),
         main_case(
-            "check/sh_command_type",
-            "expected a str or a List[str], found int",
-            "go :: proc() {\n  _ = sh(3)\n}\n",
-        )
-        .bare("the message names the two forms sh takes and what was found"),
+            "check/sh_takes_a_string",
+            "sh takes a string",
+            "go :: proc() {\n  _ = sh([ \"make\", \"test\" ])\n}\n",
+        ),
         main_case(
-            "check/sh_empty_command_list",
+            "check/exec_takes_a_list",
+            "exec takes a List[str]",
+            "go :: proc() {\n  _ = exec(\"make test — 日本\")\n}\n",
+        ),
+        main_case(
+            "check/exec_empty_command_list",
             "the command list is empty",
-            "go :: proc() {\n  _ = sh([], ~timeout=1m)\n}\n",
+            "go :: proc() {\n  _ = exec([], ~timeout=1m)\n}\n",
         ),
         main_case(
             "check/detached_with_a_timeout",

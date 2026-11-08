@@ -196,7 +196,7 @@ hello :: service(manual) {
 }
 ```
 
-On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value can hold spaces, quotes and `;` safely. Everywhere else it is inserted as is: a command built from data passes its values as the items of `sh`'s list form instead (see [`sh`](#sh)).
+On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value can hold spaces, quotes and `;` safely. Everywhere else it is inserted as is: a command built from data passes its values as the items of an `exec` list instead (see [`sh`](#sh)).
 
 Full rules: [literals](../lang-v2.md#26-literals).
 
@@ -331,7 +331,7 @@ deploy :: service(manual) {
     attempt := 1
     target := TARGET
     for _ in 0..<TRIES {
-      if sh([ "./deploy", target ]).error == nil {
+      if exec([ "./deploy", target ]).error == nil {
         return
       }
       attempt += 1
@@ -806,7 +806,7 @@ fetch :: service(manual) {
   on_run proc(run: afkd.Run) {
     got := false
     for mirror in MIRRORS {
-      if sh([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]).error == nil {
+      if exec([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]).error == nil {
         got = true
         break
       }
@@ -1065,11 +1065,11 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: str) -> bool {
-  sh([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]).error == nil
+  exec([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]).error == nil
 }
 
 run_tests :: proc(dir: str) -> bool {
-  sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], ~timeout=20m).error == nil
+  exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], ~timeout=20m).error == nil
 }
 
 retry_with :: proc(step: proc(dir: str) -> bool, dir: str, tries := 3) -> bool {
@@ -1278,7 +1278,7 @@ Full rules: [`$` commands](../lang-v2.md#711--commands).
 
 ### `sh`
 
-`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string or a list of strings. A string goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below. A list is a program and its arguments, `sh([ "docker", "stop", name ])`: each item reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and so is a `$` line; there is no "no limit", so a long command writes its bound. `~detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
+`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string, which goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below. `exec(argv)` takes the same named arguments and a list instead, a program and its arguments, `exec([ "docker", "stop", name ])`: no shell reads any item, and each one reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and so is a `$` line; there is no "no limit", so a long command writes its bound. `~detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
 
 ```afkd
 import "afkd"
@@ -1298,7 +1298,7 @@ ci :: service(manual) {
     if build.error != nil { fail("pnpm build: #{build.error.message}") }
     _ = sh("./serve-preview --port 4321", ~detached=true)
     for name in [ "preview old", "cache;stale" ] {
-      _ = sh([ "docker", "rm", "-f", name ], ~timeout=1m)
+      _ = exec([ "docker", "rm", "-f", name ], ~timeout=1m)
     }
   }
 }
@@ -1823,7 +1823,7 @@ backup :: service(daily) {
 
   on_run proc(run: afkd.Run) {
     parallel(max=2) for name, path in SITES {
-      r := sh(
+      r := exec(
         [ "rsync", "-a", "--delete", "#{path}/", "backup.internal:/backups/#{name}/" ],
         ~timeout=1h,
       )
@@ -1854,7 +1854,7 @@ rollout :: service(manual) {
       $ ./smoke api
     }
     parallel(max=3) for host in HOSTS {
-      if sh([ "./deploy", host ], ~timeout=15m).error != nil {
+      if exec([ "./deploy", host ], ~timeout=15m).error != nil {
         $ ./page-ops #{host} "deploy failed, carrying on"
       }
     }
@@ -1890,7 +1890,7 @@ preview :: service(interval) {
   on_start proc() {
     err := fs.make_dir(CACHE, ~parents=true)
     if err != nil { fail("cannot make #{CACHE}: #{err.message}") }
-    server := sh([ "./serve-preview", "--port", "4321", "--root", CACHE ], ~detached=true)
+    server := exec([ "./serve-preview", "--port", "4321", "--root", CACHE ], ~detached=true)
     if server.error != nil { fail("preview server: #{server.error.message}") }
   }
 

@@ -261,7 +261,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
 | Definition kinds | `sandbox` `queue` `service` |
-| Prelude | `sh` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
+| Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
 
 `sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
@@ -835,11 +835,11 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: str) -> bool {
-  sh([ "make", "-C", dir, "lint" ]).error == nil
+  exec([ "make", "-C", dir, "lint" ]).error == nil
 }
 
 run_tests :: proc(d: str) -> bool {
-  sh([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], ~timeout=30m).error == nil
+  exec([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], ~timeout=30m).error == nil
 }
 
 run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
@@ -1414,7 +1414,7 @@ nightly :: proc() {
     fail("the tests never passed")
   }
   head, _ := split("release notes — リリース")
-  _ = sh([ "git", "tag", "--annotate", "nightly", "--message", head ], ~timeout=1m)
+  _ = exec([ "git", "tag", "--annotate", "nightly", "--message", head ], ~timeout=1m)
 }
 ```
 
@@ -1846,7 +1846,7 @@ A line that starts with `$` runs the rest of the line as a shell command. It is 
 - **The raw rest of the line.** Everything after `$ ` to the end of the line goes to `/bin/sh -c` as written, with no quotes and no escapes. `//`, `/*`, `;`, `#` and `}` there are the shell's, so a `$` command always ends its line, and no code can follow it on that line.
 - **Quoted interpolation.** `#{x}` on a `$` line inserts its value shell-quoted, as exactly one argument, whatever it holds: spaces, a `;`, quotes, line breaks, nothing at all. Shell syntax the command needs, such as globs, pipes and `$VAR`, goes in the line's own text.
 - **Continuation.** A `$` line that ends in `\` continues on the next line, and the `\` and the line break reach the shell as they are. It is still one command in one shell, so a `cd` holds for its continued lines but not for the next `$` line.
-- **`sh` for the rest.** A timeout, `detached`, a per-call `cwd` or `env`, `capture`, and a script over several lines are `sh(…)`'s (§14.2). A command built from data takes its arguments as a list, `sh([ "rm", path ])`, in which each item is exactly one argument. `sh` does not quote: `sh("rm #{path}")` inserts `path` as shell text.
+- **`sh` for the rest.** A timeout, `detached`, a per-call `cwd` or `env`, `capture`, and a script over several lines are `sh(…)`'s (§14.2). A command built from data takes its arguments as a list, `exec([ "rm", path ])`, in which each item is exactly one argument. `sh` does not quote: `sh("rm #{path}")` inserts `path` as shell text.
 - **`afkd fmt`** writes an `sh("…")` call as a `$` value wherever the two run the same command: the call is the whole right side of `:=`, `=` or a one-value `return`, and its one argument is a plain, one-line string with no `#{…}`. `r := sh("cargo test --workspace")` becomes `r := $ cargo test --workspace`. A bare `sh("…")` statement stays as written, since a `$` line would fail the run where the call does not.
 
 ```afkd
@@ -1871,7 +1871,7 @@ deploy :: service(manual) {
       pnpm build
     r := ship("web — ウェブ")
     if r.error != nil { fail("tests: #{r.error.message}") }
-    migrated := sh([ "./migrate.sh", path ], ~timeout=1h)
+    migrated := exec([ "./migrate.sh", path ], ~timeout=1h)
     if migrated.error != nil { fail("migrate: #{migrated.error.message}") }
   }
 }
@@ -1914,7 +1914,7 @@ parallel {
 }
 sites := [ "blog", "web-ui", "日本語サイト" ]
 parallel(max=2) for site in sites {
-  r := sh([ "./deploy.sh", site ], ~timeout=15m)
+  r := exec([ "./deploy.sh", site ], ~timeout=15m)
   if r.error != nil { fail("#{site}: #{r.error.message}") }
 }
 ```
@@ -2518,7 +2518,7 @@ deploy :: service(manual) {
   on_run proc(run: afkd.Run) {
     for t in TARGETS {
       host := t.pick([ t.host ])
-      r := sh([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], ~timeout=30m)
+      r := exec([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], ~timeout=30m)
       if r.error != nil { fail("#{t.host}: #{r.error.message}") }
       t.on_done()
       $ echo #{t.notify ?? "no channel"}
@@ -2690,7 +2690,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
 }
 
 ship :: proc(name: str, target: Target = .staging, ~into: str, ~notes: List[str] = [ ]) {
-  r := sh([ "./ship.sh", name, "#{target}", into ] + notes, ~timeout=30m)
+  r := exec([ "./ship.sh", name, "#{target}", into ] + notes, ~timeout=30m)
   if r.error != nil { fail("ship #{name}: #{r.error.message}") }
 }
 
@@ -2729,7 +2729,7 @@ nightly :: proc() {
 ROOTS :: [ "/srv/blog", "/srv/web ui", "/srv/日本語" ]
 
 build :: proc(root: str) -> afkd.Process_Result {
-  sh([ "make", "-C", root ], ~timeout=30m)
+  exec([ "make", "-C", root ], ~timeout=30m)
 }
 
 build_all :: proc() -> int {
@@ -2774,11 +2774,11 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: str) -> bool {
-  sh([ "make", "-C", dir, "lint" ]).error == nil
+  exec([ "make", "-C", dir, "lint" ]).error == nil
 }
 
 run_tests :: proc(dir: str) -> bool {
-  sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], ~timeout=30m).error == nil
+  exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], ~timeout=30m).error == nil
 }
 
 retry_with :: proc(step: proc(dir: str) -> bool, dir: str, tries := 3) -> bool {
@@ -2829,7 +2829,7 @@ report :: proc(s: afkd.Service, run: afkd.Run, outcome: afkd.Outcome) {
 
 publish :: proc(dir: str) {
   with sandbox(repo_jail) {
-    r := sh([ "./publish.sh", dir ], ~timeout=15m)
+    r := exec([ "./publish.sh", dir ], ~timeout=15m)
     if r.error != nil { fail("publish #{dir}: #{r.error.message}") }
   }
 }
@@ -4738,7 +4738,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 | Package | Binds | Provides | Section |
 | --- | --- | --- | --- |
-| the prelude | nothing: built in | `sh`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
+| the prelude | nothing: built in | `sh`, `exec`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
 | `afkd` | `afkd` | the runtime's types, and the running daemon: its services, itself and its lanes | §2.8, §14.6, §14.7 |
 | `std:fs` | `fs` | files and directories | §14.3 |
 | `std:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
@@ -4768,7 +4768,8 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 | Signature | Does |
 | --- | --- |
-| `sh(cmd, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: Map[str] = { }) -> afkd.Process_Result` | runs a command, `cmd` a `str` or a `List[str]` |
+| `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: Map[str] = { }) -> afkd.Process_Result` | runs `cmd` in the shell |
+| `exec(argv: List[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: Map[str] = { }) -> afkd.Process_Result` | runs `argv[0]` with each further item as one argument, and no shell |
 | `sandbox(s: afkd.Sandbox) -> afkd.Scope` | a withable: confines its block to `s` (§8.2) |
 | `queue(q: afkd.Queue) -> afkd.Scope` | a withable: runs its block on one place of lane `q` (§9.4) |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) |
@@ -4787,23 +4788,27 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `.ok(value) -> Result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) |
 | `.err(error) -> Result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) |
 
-**`sh`** runs `cmd` with `/bin/sh` in a process group of its own, in the current directory, and gives an `afkd.Process_Result` (§2.8):
+**`sh`** runs the string `cmd` with `/bin/sh` in a process group of its own, in the current directory, and gives an `afkd.Process_Result` (§2.8):
 
-- **A string** goes to `/bin/sh -c` as written, so pipes, `&&`, redirects, globs and `$VARS` work. `#{…}` in it is ordinary interpolation and is not quoted; quoting is what a `$` line does (§4.10).
-- **A list** is a program and its arguments: `/bin/sh -c '"$@"' /bin/sh <item> …`. The first item is looked up as the string form looks a program up, on the `PATH`, as a builtin or a function, and each item reaches the program as exactly one argument, byte for byte: a `$`, a `*`, a `;`, a space or `FOO=bar` in one is literal. Items are strings, so a number is written `"#{n}"`. The run's log and tree show a list as its items joined by spaces, each shell-quoted where it needs it.
-- **A missing program** gives `code` `127`, an `error` whose `message` is `exit status 127`, and the shell's `not found` line in `stderr`, in either form.
+- **The string** goes to `/bin/sh -c` as written, so pipes, `&&`, redirects, globs and `$VARS` work. `#{…}` in it is ordinary interpolation and is not quoted; quoting is what a `$` line does (§4.10). A program and its arguments that no shell may read are `exec`'s, below.
+- **A missing program** gives `code` `127`, an `error` whose `message` is `exit status 127`, and the shell's `not found` line in `stderr`.
 - **`timeout`** bounds the call, 10 minutes unless written. When it runs out, the process group gets SIGTERM, then SIGKILL 10 seconds later, and the result has `code` `-1` and an `error` whose `message` is `timed out after 10m`, in the timeout's own spelling. There is no unbounded call: a long command writes its bound, `~timeout=4h`.
 - **`~detached=true`** returns as soon as the command is spawned, with `code` `0` and a `nil` `error`, and the command is never awaited, so it takes no `timeout`.
 - **`~capture=false`** streams the output to the run's log only and leaves `stdout` and `stderr` empty. Otherwise all of the output is captured, with no cap, and it reaches the log too.
 - **`cwd`** resolves against the current directory, and **`env`** overlays variables on those already in effect (§17.4), for this call only.
-- A literal empty list, `sh([ ])`, is a load error, and a list that is empty when the call runs fails the run.
 - A `$` line is `sh` with its defaults, as a statement or as a value (§4.10).
-- **Duplicates.** `sh(…)` whose command a std function covers is a warning: a string with none of `$`, `*`, `?`, `|`, `&&`, `;`, `<`, `>` and a backtick, or a list whose leading items are plain strings, that starts with `git fetch` (`git.fetch`), `git merge-base --is-ancestor` (`git.is_merged`), `mkdir` (`fs.make_dir`), `rmdir` or `rm` with a recursive flag (`fs.remove_dir`), or `rm` (`fs.remove_file`). `sh("rm -f $AFKD_SCRATCH_DIR/*.ok")` does not warn.
+- **Duplicates.** A command a std function covers is a warning: an `sh` string with none of `$`, `*`, `?`, `|`, `&&`, `;`, `<`, `>` and a backtick, or an `exec` list whose leading items are plain strings, that starts with `git fetch` (`git.fetch`), `git merge-base --is-ancestor` (`git.is_merged`), `mkdir` (`fs.make_dir`), `rmdir` or `rm` with a recursive flag (`fs.remove_dir`), or `rm` (`fs.remove_file`). `sh("rm -f $AFKD_SCRATCH_DIR/*.ok")` does not warn.
+
+**`exec`** runs a program and its arguments, `argv`, where no shell reads any item, and gives the same `afkd.Process_Result` as `sh`:
+
+- **Each item is one argument.** afkd hands the items to `/bin/sh -c '"$@"' /bin/sh <item> …` only as positional arguments, to look `argv[0]` up, on the `PATH`, as a builtin or a function, and to enter `cwd`. Each further item reaches the program as exactly one argument, byte for byte: a `$`, a `*`, a `;`, a space or `FOO=bar` in one is literal. Items are strings, so a number is written `"#{n}"`. The run's log and tree show the call as its items joined by spaces, each shell-quoted where it needs it.
+- **Everything else is `sh`'s.** `timeout` and its ladder, `detached`, `capture`, `cwd`, `env`, a missing program's `127` and the duplicates warning read as they do for `sh`.
+- A literal empty list, `exec([ ])`, is a load error, and a list that is empty when the call runs fails the run.
 
 <!-- validate: steps -->
 ```afkd
 name := "café menu; v2 — メニュー"
-copied := sh([ "cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}" ], ~timeout=2m)
+copied := exec([ "cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}" ], ~timeout=2m)
 if copied.error != nil { fail("cp: #{copied.error.message}\n#{copied.stderr}") }
 count := sh("ls drafts | wc -l", ~capture=true, ~cwd="site")
 served := sh("./serve --port 5173", ~detached=true, ~env={ PORT: "5173", LANG: "ja_JP.UTF-8" })
@@ -4839,8 +4844,11 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 
 **Errors**
 
-- `expected a str or a List[str], found int`, for `sh(3)`.
-- `the command list is empty`, for `sh([ ])`. Hint: `name the program as its first item, as in sh([ "make", "test" ])`.
+- `sh takes a string`, for `sh([ "make", "test" ])` or any `List`. Hint: `write exec([ "make", "test" ])`, the call's own arguments under the other name.
+- `expected str, found int`, for `sh(3)`, with the note `parameter cmd of sh takes a str`.
+- `exec takes a List[str]`, for `exec("make test")`. Hint: `write sh("make test")`, the call's own arguments under the other name.
+- `expected List[str], found int`, for `exec(3)`, with the note `parameter argv of exec takes a List[str]`.
+- `the command list is empty`, for `exec([ ])`. Hint: `name the program as its first item, as in exec([ "make", "test" ])`.
 - `~detached=true cannot take a timeout`. Hint: `drop the timeout, or set ~detached=false`.
 - `timeout is named-only` (§3.7), and the other errors of binding an argument.
 - `expected a list, map or str, found int`, for `len(3)`; `expected a list, found str`, for `reverse("abc")` or `unique("abc")`, with no hint; `expected a map, found List[int]`, for `keys([ 1 ])` or `values([ 1 ])`.
@@ -4852,8 +4860,8 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - `missing argument from of slice`, and `to is named-only` for `slice(names, 0, 2)` with the hint `pass it by name: ~to=2` (§3.7).
 - `unknown name "revers"`. Hint: `did you mean "reverse"?`, and the same for each prelude function.
 - `prelude function "sh" is not a value` (§3.7).
-- Warning: `this sh command duplicates fs.make_dir`, and the same for each std function. Hint: `call fs.make_dir(…), which needs no shell`.
-- Fails the run: `sh's command list is empty`, `sh's timeout cannot be negative`, and `int: <x> is outside the 64-bit integer range` (§2.2).
+- Warning: `this sh command duplicates fs.make_dir`, and the same for each std function. Hint: `call fs.make_dir(…), which needs no shell`. For an `exec` list, `this exec command duplicates fs.make_dir`, with the hint `call fs.make_dir(…) instead`.
+- Fails the run: `exec's command list is empty`, `sh's timeout cannot be negative`, `exec's timeout cannot be negative`, and `int: <x> is outside the 64-bit integer range` (§2.2).
 
 ### 14.3 `fs`
 
@@ -6322,7 +6330,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `unused-value` | `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
 | `never-runs` | `code after fail(…) never runs`, and the same after `return`, `break` and `if/else` | §4.7 to §4.9, §4.5 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
-| `sh-duplicates-std` | `this sh command duplicates <function>` | §14.2 |
+| `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
 | `unbundled-skill` | `skill "<name>" is not bundled or provided by an installed plugin` | §7.2 |
 | `unknown-model` | `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written `` | §7.2 |
 | `scratch-dir-bound` | `the run's scratch dir is bound automatically` | §8.1 |
@@ -6471,7 +6479,7 @@ Each run records a tree of what it did, one node per:
 | Node | Labelled |
 | --- | --- |
 | proc call, schema slot or call through a proc value | the proc's identity: `add`, `lib.tidy`, `staging::on_done` (§6.5) |
-| `$` line, `sh(…)` and every `git` call but `git.worktree` | the command, a list's items shell-quoted where they need it |
+| `$` line, `sh(…)`, `exec(…)` and every `git` call but `git.worktree` | the command, an `exec` list's items shell-quoted where they need it |
 | agent call | the agent |
 | `fs.write_file`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` | the operation and its paths: `write_file notes — メモ.md`, `create_dir a/b`, `delete_file missing.txt`, `copy docs backup`, `symlink releases/v2 current` |
 | `time.sleep` | `sleep` and its duration |

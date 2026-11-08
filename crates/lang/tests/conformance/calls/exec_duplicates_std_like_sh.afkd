@@ -1,0 +1,16 @@
+// case: fail
+// spec: 6.6
+import "afkd"
+
+tidy :: proc(dir: str, a: str, b: str, prog: str) {
+  _ = exec(["git", "fetch", "origin", "master"]) // warning: this exec command duplicates git.fetch // hint: call git.fetch(…) instead
+  _ = exec(["rm", "-rf", dir]) // warning: this exec command duplicates fs.remove_dir // hint: call fs.remove_dir(…) instead
+  _ = exec(["mkdir", "-p", "日本"]) // warning: this exec command duplicates fs.make_dir // hint: call fs.make_dir(…) instead
+  _ = exec(["git", "merge-base", "--is-ancestor", a, b]) // warning: this exec command duplicates git.is_merged // hint: call git.is_merged(…) instead
+  // warning-next: this exec command duplicates fs.remove_file // hint: call fs.remove_file(…) instead
+  _ = exec(["rm", "$X/*.ok"])
+  _ = exec(["rm", "#{dir}/x"]) // warning: this exec command duplicates fs.remove_file // hint: call fs.remove_file(…) instead
+  _ = exec(["git fetch"])
+  _ = exec(["echo", "git", "fetch"])
+  _ = exec([prog, "fetch"])
+}

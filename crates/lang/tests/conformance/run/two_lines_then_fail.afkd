@@ -1,13 +1,13 @@
 // case: run
 // spec: 7.10, 7.11, 7
-// Two lines, one from a `$` line and one an `sh` call wrote and the run read back, then
+// Two lines, one from a `$` line and one an `exec` call wrote and the run read back, then
 // a failure: its reason after them, on a line of its own.
 import "afkd"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ echo "Zoë: 日本 🦀"
-    r := sh(["printf", "%s|%s\n", "line two", "from sh ✓"])
-    fail("stopped after #{len(r.stdout)} bytes of sh's stdout ✗")
+    r := exec(["printf", "%s|%s\n", "line two", "from exec ✓"])
+    fail("stopped after #{len(r.stdout)} bytes of exec's stdout ✗")
   }
 }

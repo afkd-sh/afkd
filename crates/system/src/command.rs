@@ -446,7 +446,7 @@ impl CommandRunner for ShellCommandRunner {
 
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
         let args = shell_args(req.cmd.script(), req.cmd.items(), req.cwd.as_deref());
-        // The list form shell-quoted, so the log and the tree read the same line.
+        // An `exec` list shell-quoted, so the log and the tree read the same line.
         let label = req.cmd.label();
         if req.detached {
             let started = std::time::Instant::now();
@@ -1144,7 +1144,7 @@ mod tests {
     #[test]
     fn sh_passes_each_form_to_the_shell_as_written() {
         // (request, extra env, the end — `None` for any non-zero exit, whose code the
-        // host's `/bin/sh` picks — the stdout, what the stderr names). The list form's
+        // host's `/bin/sh` picks — the stdout, what the stderr names). An `exec` list's
         // first item is looked up by the same `/bin/sh`, its builtins included, and each
         // later item is one argument, whatever it holds.
         type Case<'a> = (
@@ -1396,7 +1396,7 @@ mod tests {
         );
     }
 
-    /// `sh`'s list form: `items` as one argument each.
+    /// An `exec` list: `items` as one argument each.
     fn argv(items: &[&str]) -> ShellRequest {
         ShellRequest {
             cmd: ShellCommand::Argv(items.iter().map(ToString::to_string).collect()),
@@ -1411,7 +1411,7 @@ mod tests {
     #[test]
     fn a_list_forms_label_runs_as_the_same_command() {
         // The run tree and the run log show a list as its quoted command line: given back
-        // to the string form, that line does exactly what the list did.
+        // to `sh` as a string, that line does exactly what the list did.
         let dir = TempDir::new().unwrap();
         let (runner, captured) = recording_runner();
         for items in [

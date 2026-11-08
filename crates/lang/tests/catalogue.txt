@@ -1840,15 +1840,21 @@ daemon.afkd:5:3: error: missing argument target of deploy
   deploy()
   ^^^^^^^^
   note: deploy is declared here (daemon.afkd:1)
-== check/sh_command_type ==
-daemon.afkd:2:10: error: expected a str or a List[str], found int
-  _ = sh(3)
-         ^
-== check/sh_empty_command_list ==
-daemon.afkd:2:10: error: the command list is empty
-  _ = sh([], ~timeout=1m)
-         ^^
-  hint: name the program as its first item, as in sh([ "make", "test" ])
+== check/sh_takes_a_string ==
+daemon.afkd:2:10: error: sh takes a string
+  _ = sh([ "make", "test" ])
+         ^^^^^^^^^^^^^^^^^^
+  hint: write exec([ "make", "test" ])
+== check/exec_takes_a_list ==
+daemon.afkd:2:12: error: exec takes a List[str]
+  _ = exec("make test — 日本")
+           ^^^^^^^^^^^^^^^^^^
+  hint: write sh("make test — 日本")
+== check/exec_empty_command_list ==
+daemon.afkd:2:12: error: the command list is empty
+  _ = exec([], ~timeout=1m)
+           ^^
+  hint: name the program as its first item, as in exec([ "make", "test" ])
 == check/detached_with_a_timeout ==
 daemon.afkd:2:50: error: ~detached=true cannot take a timeout
   _ = sh("./server --port 8788", ~detached=true, ~timeout=1m)

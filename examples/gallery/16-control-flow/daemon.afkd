@@ -43,7 +43,7 @@ gated_release :: service(interval) {
           "RELEASE_CHANNEL is unset; set it to stable or beta",
         )
         // The channel is data, so it is one item of the list: never shell syntax.
-        released := sh([ "./scripts/release.sh", channel ], ~timeout=30m)
+        released := exec([ "./scripts/release.sh", channel ], ~timeout=30m)
         if released.error != nil { fail("release: #{released.error.message}") }
       } else {
         // `fail()` with no reason ends the run when the cause is obvious.

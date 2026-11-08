@@ -106,12 +106,13 @@ impl CommandOutcome {
     }
 }
 
-/// An `sh(...)` call's command (lang-v2 §14.1), which `/bin/sh` runs either way.
+/// An `sh(...)` or `exec(...)` call's command (lang-v2 §14.1), which `/bin/sh` runs either
+/// way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellCommand {
     /// A command line, run by `/bin/sh -c` as written.
     Line(String),
-    /// A program and its arguments, run as `/bin/sh -c '"$@"'` with the items as its
+    /// An `exec` program and its arguments, run as `/bin/sh -c '"$@"'` with the items as its
     /// positional arguments, never joined into the command string: each item is one
     /// argument, byte for byte, and nothing in it is shell syntax.
     Argv(Vec<String>),

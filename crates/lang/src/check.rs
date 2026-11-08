@@ -6517,7 +6517,8 @@ impl<'a> Checker<'a> {
                     }
                 }
                 ParamTy::Key => self.map_key(sc, &arg.value),
-                ParamTy::Command => self.command(sc, &arg.value, param, shown, pos),
+                ParamTy::Command => self.command(sc, &arg.value, args, param, shown, pos),
+                ParamTy::Argv => self.argv(sc, &arg.value, args, param, shown, pos),
                 ParamTy::ServiceName | ParamTy::LaneName => {
                     let call = DaemonCall {
                         span,
@@ -6742,7 +6743,7 @@ impl<'a> Checker<'a> {
                 .and_then(|i| bound[i])
         };
         match (f.ns, f.name) {
-            (None, "sh") => {
+            (None, callee @ ("sh" | "exec")) => {
                 if let (Some(detached), Some(timeout)) = (arg("detached"), arg("timeout")) {
                     if literal_bool(&detached.value) == Some(true) {
                         self.push(
@@ -6752,17 +6753,19 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                if let Some(cmd) = arg("cmd") {
-                    if matches!(&strip_parens(&cmd.value).kind, ExprKind::List(items) if items.is_empty())
+                if let Some(argv) = arg("argv") {
+                    if matches!(&strip_parens(&argv.value).kind, ExprKind::List(items) if items.is_empty())
                     {
                         self.push(
                             sc.file,
-                            Diagnostic::error(cmd.value.span, "the command list is empty").hint(
-                                "name the program as its first item, as in sh([ \"make\", \"test\" ])",
+                            Diagnostic::error(argv.value.span, "the command list is empty").hint(
+                                "name the program as its first item, as in exec([ \"make\", \"test\" ])",
                             ),
                         );
                     }
-                    self.sh_duplicate(sc, &cmd.value);
+                }
+                if let Some(cmd) = arg("cmd").or_else(|| arg("argv")) {
+                    self.sh_duplicate(sc, callee, &cmd.value);
                 }
             }
             (Some("afkd"), name @ ("start" | "stop" | "restart" | "run")) => {
@@ -7145,39 +7148,85 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
-    /// `sh`'s command (§14.1): a string, or a `List[str]` whose literal is typed item by
-    /// item.
+    /// `sh`'s command (§14.1): a `str`. A list, as a literal or a value, is `exec`'s.
     fn command(
         &mut self,
         sc: &mut Scope<'a>,
         cmd: &'a Expr,
+        args: &[Arg],
         param: &SigParam,
         callee: &str,
         pos: Pos,
     ) {
-        let argv = Type::List(Box::new(Type::String));
-        if let ExprKind::List(_) = strip_parens(cmd).kind {
-            self.expect(sc, cmd, &argv, pos, Why::Param { param, callee });
+        if is_nil(cmd) {
+            self.expect(sc, cmd, &Type::String, pos, Why::Param { param, callee });
             return;
         }
-        let ty = self.expr(sc, cmd, None, pos);
-        if ty.fits(&Type::String) || ty.fits(&argv) {
+        let ty = self.expr(sc, cmd, Some(&Type::String), pos);
+        if matches!(strip_parens(cmd).kind, ExprKind::List(_)) || matches!(ty, Type::List(_)) {
+            self.other_form(sc, cmd, args, callee, "a string", "exec");
             return;
         }
-        let mut diag = Diagnostic::error(
-            cmd.span,
-            format!("expected a str or a List[str], found {ty}"),
-        );
-        if ty.is_optional() {
-            diag = diag.hint(self.nil_use_hint(sc, cmd));
+        if !ty.fits(&Type::String) {
+            self.mismatch(sc, cmd, &Type::String, &ty, &Why::Param { param, callee });
         }
-        self.push(sc.file, diag);
     }
 
-    /// §14.1, §18.3: an `sh` command a std function covers.
-    fn sh_duplicate(&mut self, sc: &Scope<'a>, cmd: &Expr) {
+    /// `exec`'s command (§14.1): a `List[str]`, whose literal is typed item by item. A string
+    /// is `sh`'s.
+    fn argv(
+        &mut self,
+        sc: &mut Scope<'a>,
+        cmd: &'a Expr,
+        args: &[Arg],
+        param: &SigParam,
+        callee: &str,
+        pos: Pos,
+    ) {
+        let strings = Type::List(Box::new(Type::String));
+        if is_nil(cmd) || matches!(strip_parens(cmd).kind, ExprKind::List(_)) {
+            self.expect(sc, cmd, &strings, pos, Why::Param { param, callee });
+            return;
+        }
+        let ty = self.expr(sc, cmd, Some(&strings), pos);
+        if ty.fits(&strings) {
+            return;
+        }
+        if ty.fits(&Type::String) {
+            self.other_form(sc, cmd, args, callee, "a List[str]", "sh");
+            return;
+        }
+        self.mismatch(sc, cmd, &strings, &ty, &Why::Param { param, callee });
+    }
+
+    /// `{callee} takes {takes}` at `cmd`, the command a call of `sh` or `exec` passes in the
+    /// other's form, with the hint that writes the call's arguments as a call of `other`.
+    fn other_form(
+        &mut self,
+        sc: &Scope<'a>,
+        cmd: &Expr,
+        args: &[Arg],
+        callee: &str,
+        takes: &str,
+        other: &str,
+    ) {
+        let written = match (args.first(), args.last()) {
+            (Some(first), Some(last)) => {
+                snippet(self.text(sc.file, Span::new(first.span.start, last.span.end)))
+            }
+            _ => String::new(),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(cmd.span, format!("{callee} takes {takes}"))
+                .hint(format!("write {other}({written})")),
+        );
+    }
+
+    /// §14.1, §18.3: an `sh` or `exec` command a std function covers.
+    fn sh_duplicate(&mut self, sc: &Scope<'a>, callee: &str, cmd: &Expr) {
         let std = match &strip_parens(cmd).kind {
-            ExprKind::Str(lit) => {
+            ExprKind::Str(lit) if callee == "sh" => {
                 // An interpolation stands for one word the shell does not see as syntax.
                 let text: String = lit
                     .parts
@@ -7194,7 +7243,7 @@ impl<'a> Checker<'a> {
             }
             // Every item is one argument, so nothing in it is shell syntax; one that is not
             // a plain literal stands for a word.
-            ExprKind::List(items) => {
+            ExprKind::List(items) if callee == "exec" => {
                 let words: Vec<String> = items
                     .iter()
                     .map(|item| match &strip_parens(item).kind {
@@ -7209,14 +7258,20 @@ impl<'a> Checker<'a> {
         let Some(std) = std else {
             return;
         };
+        // An `exec` call runs no shell either, so its hint does not offer to save one.
+        let hint = if callee == "exec" {
+            format!("call {std}(…) instead")
+        } else {
+            format!("call {std}(…), which needs no shell")
+        };
         self.push(
             sc.file,
             Diagnostic::warning(
                 Lint::ShDuplicatesStd,
                 cmd.span,
-                format!("this sh command duplicates {std}"),
+                format!("this {callee} command duplicates {std}"),
             )
-            .hint(format!("call {std}(…), which needs no shell")),
+            .hint(hint),
         );
     }
 

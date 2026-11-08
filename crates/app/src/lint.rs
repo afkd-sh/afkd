@@ -83,7 +83,7 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     load_rule(
         Lint::ShDuplicatesStd,
-        "No `sh` command does what a std call does without a shell.",
+        "No `sh` or `exec` command does what a std call does.",
     ),
     load_rule(
         Lint::RedundantAs,

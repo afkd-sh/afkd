@@ -67,7 +67,7 @@ pub enum Lint {
     UnusedValue,
     /// A statement after one that ends every path.
     NeverRuns,
-    /// An `sh` command that does what a std call does.
+    /// An `sh` or `exec` command that does what a std call does.
     ShDuplicatesStd,
     /// An `as` that renames an import to the name it binds anyway.
     RedundantAs,

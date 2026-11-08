@@ -543,7 +543,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
-    /// `None`, that `sh`, `len` and `delete_key` aside.
+    /// `None`, that `sh`, `exec`, `len` and `delete_key` aside.
     pub(super) fn std(
         &self,
         frame: &mut Frame,

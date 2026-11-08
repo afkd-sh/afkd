@@ -508,14 +508,14 @@ if site.error != nil {
   fail("pnpm build: #{site.error.message}")
 }
 archive := "/home/you/builds/app #{run.id}"
-copied := sh([ "cp", "target/release/app", archive ], ~timeout=1m)
+copied := exec([ "cp", "target/release/app", archive ], ~timeout=1m)
 if copied.error != nil {
   fail("cp: #{copied.stderr}")
 }
 ```
 
 - **A string** goes to the shell as written. Unlike a `$` line, `#{x}` in it is not quoted: it inserts shell text.
-- **A list** is a program and its arguments, `sh([ "cp", from, to ])`. Each item reaches the program as exactly one argument, so it is the form to use for a command built from data, like the archive path with its space above.
+- **`exec`** takes a list instead: a program and its arguments, `exec([ "cp", from, to ])`, with the same options and result, and no shell reads any item. Each item reaches the program as exactly one argument, so it is the call to use for a command built from data, like the archive path with its space above.
 - **`sh` never fails the run by itself**, even as a statement on its own. Read its result, or drop it on purpose with `_ = sh(…)`.
 
 Full rules: [prelude](reference.md#142-prelude).
@@ -569,7 +569,7 @@ nightly :: service(daily) {
       pnpm install --frozen-lockfile && \
       pnpm build
     archive := "/home/you/builds/app #{run.id}"
-    copied := sh([ "cp", "target/release/app", archive ], ~timeout=1m)
+    copied := exec([ "cp", "target/release/app", archive ], ~timeout=1m)
     if copied.error != nil {
       fail("cp: #{copied.stderr}")
     }
@@ -1789,7 +1789,7 @@ Full rules: [`parallel`](reference.md#411-parallel).
 parts := [ "api", "web", "docs — ドキュメント" ]
 parallel(max=2) for part in parts {
   with git.worktree("HEAD") {
-    r := sh([ "make", "-C", part, "test" ], ~timeout=20m)
+    r := exec([ "make", "-C", part, "test" ], ~timeout=20m)
     if r.error != nil {
       fail("#{part}: #{r.error.message}")
     }
@@ -2991,7 +2991,7 @@ production :: Target {
 }
 
 deploy_target :: proc(t: Target) {
-  r := sh([ "./deploy.sh", t.host, "#{t.retries}" ], ~timeout=30m)
+  r := exec([ "./deploy.sh", t.host, "#{t.retries}" ], ~timeout=30m)
   if r.error != nil {
     fail("#{t.host}: #{r.error.message}")
   }
@@ -3111,7 +3111,7 @@ TEAMS :: { api: "backend", shop: "payments — 決済" }
 MUTED :: [ "docs" ]
 
 check_site :: proc(site: Site) -> bool {
-  r := sh([ "curl", "-fsS", "--max-time", "10", "-o", "/dev/null", site.url ], ~timeout=30s)
+  r := exec([ "curl", "-fsS", "--max-time", "10", "-o", "/dev/null", site.url ], ~timeout=30s)
   r.error == nil
 }
 

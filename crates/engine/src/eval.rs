@@ -875,25 +875,58 @@ impl Evaluator<'_, '_> {
         )?;
         let cmd = match cmd {
             Some(Val::Str(line)) => ShellCommand::Line(line),
-            Some(Val::List(items)) if items.is_empty() => {
-                return Err(frame.fault("sh's command list is empty"))
-            }
-            Some(Val::List(items)) => ShellCommand::Argv(
-                items
-                    .into_iter()
-                    .map(|item| match item {
-                        Val::Str(item) => Ok(item),
-                        other => Err(frame.fault(expected("cmd", "a List[str]", &other))),
-                    })
-                    .collect::<Result<_, _>>()?,
-            ),
-            _ => return Err(frame.fault("sh takes its command as a str or a List[str]")),
+            _ => return Err(frame.fault("sh takes its command as a str")),
         };
+        self.command(
+            frame,
+            "sh",
+            cmd,
+            [timeout, detached, capture, cwd, env],
+            ctx,
+        )
+    }
+
+    /// `exec(argv, ~timeout, ~detached, ~capture, ~cwd, ~env)` (§14.1): `sh`'s `Cmd` node
+    /// and result, for a program and its arguments that no shell reads.
+    fn exec(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
+        let [cmd, timeout, detached, capture, cwd, env] = self.bind(
+            frame,
+            args,
+            ["argv", "timeout", "detached", "capture", "cwd", "env"],
+            ctx,
+        )?;
+        let cmd = match cmd {
+            Some(Val::List(items)) if items.is_empty() => {
+                return Err(frame.fault("exec's command list is empty"))
+            }
+            Some(Val::List(items)) => ShellCommand::Argv(argv_items(frame, items)?),
+            _ => return Err(frame.fault("exec takes its command as a List[str]")),
+        };
+        self.command(
+            frame,
+            "exec",
+            cmd,
+            [timeout, detached, capture, cwd, env],
+            ctx,
+        )
+    }
+
+    /// Runs `cmd`, the command of a call of `callee`, `sh` or `exec`, under the call's
+    /// `~timeout`, `~detached`, `~capture`, `~cwd` and `~env` values, as an
+    /// `afkd.Process_Result`.
+    fn command(
+        &self,
+        frame: &Frame,
+        callee: &str,
+        cmd: ShellCommand,
+        [timeout, detached, capture, cwd, env]: [Option<Val>; 5],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
         let timeout = match timeout {
             None => None,
             Some(Val::Duration(ms)) => {
                 Some(Duration::from_millis(u64::try_from(ms).map_err(|_| {
-                    frame.fault("sh's timeout cannot be negative")
+                    frame.fault(format!("{callee}'s timeout cannot be negative"))
                 })?))
             }
             Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
@@ -1117,6 +1150,17 @@ fn vars(frame: &Frame, value: Option<Val>, what: &str) -> Result<BTreeMap<String
         Some(other) => return Err(frame.fault(expected(what, "a map", &other))),
     }
     Ok(vars)
+}
+
+/// `exec`'s `argv` items, strings each of which the checker has typed.
+fn argv_items(frame: &Frame, items: Vec<Val>) -> Result<Vec<String>, Fault> {
+    items
+        .into_iter()
+        .map(|item| match item {
+            Val::Str(item) => Ok(item),
+            other => Err(frame.fault(expected("argv", "a List[str]", &other))),
+        })
+        .collect()
 }
 
 /// `what` given a value of the wrong kind, which the checker rules out.
