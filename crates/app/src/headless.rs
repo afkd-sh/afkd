@@ -2291,10 +2291,10 @@ mod tests {
         // edit names `changed`, never "0 changes"; a hot reload inserts but never arms, so
         // an add is the bare count like every other verdict. The two all-zero routes say
         // different things: the fast path swapped nothing ("no changes"), while the applied
-        // arm swapped the config-of-record for an edit no service reaches — a `top { … }`
-        // block, a `bind` endpoint — so "no changes" would deny a live edit. A lane put back
-        // to its declared capacity is not a service verdict: it trails as its own clause, and
-        // stands alone when no service moved, on either arm.
+        // arm swapped the config-of-record for an edit no service reaches, such as a `bind`
+        // endpoint, so "no changes" would deny a live edit. A lane put back to its declared
+        // capacity is not a service verdict: it trails as its own clause, and stands alone
+        // when no service moved, on either arm.
         let rows: &[([usize; 6], bool, &str)] = &[
             ([0, 1, 0, 0, 0, 0], true, "Config reloaded · 1 changed"),
             ([0, 0, 0, 0, 0, 0], false, "Config reloaded · no changes"),

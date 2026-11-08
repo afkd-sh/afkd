@@ -285,7 +285,7 @@ pub fn load_script(
     configload::strict_script(path.as_ref(), providers)
 }
 
-/// Stamps `problem` with the `path:line` of `key` in a wiring-layer block (`bind`, `top`),
+/// Stamps `problem` with the `path:line` of `key` in the wiring-layer `bind { }` block,
 /// falling back to the block's own line when the key is absent.
 pub(crate) fn setting_stamp(
     config_path: &Path,
