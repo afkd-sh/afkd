@@ -9,7 +9,7 @@ use std::fs;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use afkd_engine::log::{stdio_sink, JsonSink, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
@@ -19,13 +19,24 @@ use crate::paths::{DAEMON_LOG_FILENAME, DAEMON_LOG_OLD_FILENAME};
 use crate::LogFormat;
 
 /// The `daemon.log` destination behind a mutex, writable from every daemon thread. The
-/// stream is not recorded: it is one interleaved transcript.
+/// stream is not recorded: it is one interleaved transcript. A panicking thread never waits on
+/// the writer, so the panic hook's record cannot block on a guard its own thread holds.
 struct FileSink(Mutex<Box<dyn Write + Send>>);
 
 impl LogSink for FileSink {
     fn write_line(&self, _stream: LogStream, line: &[u8]) {
+        // A panic hook runs before unwinding, so a panic inside a write still holds the guard:
+        // skip a held writer rather than wait on it, and leave the record to the journal.
+        let mut writer = if std::thread::panicking() {
+            match self.0.try_lock() {
+                Ok(writer) => writer,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            }
+        } else {
+            lock(&self.0)
+        };
         // Best-effort; flushed per line, since the daemon may be killed between events.
-        let mut writer = lock(&self.0);
         let _ = writer.write_all(line);
         let _ = writer.flush();
     }
@@ -409,6 +420,137 @@ mod tests {
         assert_eq!(
             String::from_utf8_lossy(&lock(&out)),
             later.concat(),
+            "the later lines reach the writer"
+        );
+    }
+
+    /// Set in the child process that
+    /// [`a_panic_inside_a_daemon_log_write_reaches_the_journal_without_deadlocking`] re-runs
+    /// itself as.
+    const PANIC_HOOK_CHILD: &str = "AFKD_TEST_DAEMONLOG_PANIC_HOOK_CHILD";
+
+    #[test]
+    fn a_panic_inside_a_daemon_log_write_reaches_the_journal_without_deadlocking() {
+        if std::env::var_os(PANIC_HOOK_CHILD).is_some() {
+            panic_hook_child();
+            return;
+        }
+        // Re-run this test alone in a child process: a thread stuck inside a panic hook holds
+        // std's hook lock, and libtest takes the hook once its tests are done, so a deadlock
+        // would hang the whole test binary. The child is killed at the deadline instead.
+        let name = concat!(
+            module_path!(),
+            "::a_panic_inside_a_daemon_log_write_reaches_the_journal_without_deadlocking"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(PANIC_HOOK_CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if std::time::Instant::now() > deadline {
+                child.kill().unwrap();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let output = child.wait_with_output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            status.is_some_and(|status| status.success()),
+            "the child failed or hung ({status:?}):\n{text}"
+        );
+        assert!(text.contains("1 passed"), "the child ran the test:\n{text}");
+    }
+
+    /// The child's half: a panic hook in the shape `headless::run` installs writes through a
+    /// [`DaemonLog`] whose file writer panics on its first write, with the writer's guard held.
+    fn panic_hook_child() {
+        type Hook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+        const WORKER: &str = "daemonlog-panic-hook";
+
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let journal = RecordingSink::shared();
+        let file = FileSink(Mutex::new(Box::new(PanicsOnFirstWrite {
+            panicked: false,
+            out: Arc::clone(&out),
+        })));
+        let log = Arc::new(DaemonLog::over(
+            Some(Arc::new(file) as Arc<dyn LogSink>),
+            Arc::clone(&journal) as Arc<dyn LogSink>,
+            LogFormat::Console,
+            fixed(),
+        ));
+
+        // Forward only the worker's panic to the log, so the assertions below still print.
+        let previous: Arc<Hook> = Arc::new(std::panic::take_hook());
+        let (hook_log, hook_previous) = (Arc::clone(&log), Arc::clone(&previous));
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some(WORKER) {
+                hook_log.panic(&info.to_string());
+            } else {
+                hook_previous(info);
+            }
+        }));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_log = Arc::clone(&log);
+        let worker = std::thread::Builder::new()
+            .name(WORKER.to_owned())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    worker_log.started("0.0.0", 4242, Path::new("/srv/部署 🚀/daemon.afkd"));
+                }));
+                let _ = tx.send(result.is_err());
+            })
+            .unwrap();
+
+        // Fail before touching the hook again: while the worker is stuck inside the hook,
+        // `take_hook` would never return.
+        let caught = rx.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(
+            caught,
+            Ok(true),
+            "the panic hook deadlocked on the daemon.log writer"
+        );
+        drop(std::panic::take_hook());
+        std::panic::set_hook(
+            Arc::into_inner(previous).expect("the test hook held the only other clone"),
+        );
+        worker.join().unwrap();
+
+        // The journal carries the interrupted record and the hook's own.
+        let text = journal.text();
+        assert!(
+            text.contains("started: version=0.0.0 pid=4242 config=/srv/部署 🚀/daemon.afkd"),
+            "the interrupted record reaches the journal: {text}"
+        );
+        assert!(
+            text.contains("panic: panicked at")
+                && text.contains("the daemon.log writer panicked mid-record"),
+            "the hook's record reaches the journal: {text}"
+        );
+
+        // A later line still reaches the file writer; the interrupted and hook records do not.
+        log.accept("tcp", "recovered", Some("修复 🚨"));
+        log.exit("graceful", 0);
+        assert_eq!(
+            String::from_utf8_lossy(&lock(&out)),
+            "260626 17:42:09.123 accept tcp: recovered (修复 🚨)\n\
+             260626 17:42:09.123 exited: reason=graceful code=0\n",
             "the later lines reach the writer"
         );
     }
