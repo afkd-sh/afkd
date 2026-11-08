@@ -292,20 +292,12 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
 }
 
 /// A setting the lowering renames (§20.2) faults under the key the config wrote: a trigger's
-/// `match` and `secret`, a claude agent's `allow` and `deny`. The lowered key it is stored
-/// under is never a word of the headline.
+/// `match` and `secret`. The lowered key it is stored under is never a word of the headline.
 #[test]
 fn a_lowering_error_names_a_renamed_key_as_written() {
     const FSWATCH: &str = "import \"afkd\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: afkd.Run, changes: List[str]) {\n    $ true\n  }\n}\n";
     const WEBHOOK: &str = "import \"afkd\"; import \"service:webhook\"\n\ndeploy :: service(webhook) {\n  secret \"@{run:x}-0123456789abcdef0123456789abcdef\"\n  on_run proc(run: afkd.Run, request: webhook.Request) {\n    $ true\n  }\n}\n";
-    const ALLOW: &str = "import \"agent:claude\"\n\nreview :: claude.agent(\n  ~allow=[\"Bash(git log:*)\", \"Read(@{run:x}/**)\"],\n)\n";
-    let deny = ALLOW.replace("allow", "deny");
-    for (text, written, lowered) in [
-        (FSWATCH, "match", "glob"),
-        (WEBHOOK, "secret", "id"),
-        (ALLOW, "allow", "allowed_tools"),
-        (&deny, "deny", "disallowed_tools"),
-    ] {
+    for (text, written, lowered) in [(FSWATCH, "match", "glob"), (WEBHOOK, "secret", "id")] {
         let (_dir, outcome) = load(&[("daemon.afkd", text)]);
         let (errors, warnings) = headlines(&outcome);
         let [error] = errors.as_slice() else {

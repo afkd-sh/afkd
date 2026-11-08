@@ -38,7 +38,7 @@ builder :: claude.agent(
   ~effort=.high,
   ~permission_mode=.bypass_permissions,
   ~skills=[ "@test/kanban/kanban" ],
-  ~tools=[ "Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ],
+  ~allow=[ "Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ],
 )
 
 // Gates each phase, review-only. Commits stay denied even under bypass_permissions.
@@ -48,7 +48,7 @@ critic :: claude.agent(
   ~effort=.high,
   ~permission_mode=.bypass_permissions,
   ~skills=[ "@test/kanban/kanban" ],
-  ~tools=[ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ],
+  ~allow=[ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ],
   ~deny=GIT_WRITES,
 )
 
@@ -224,7 +224,7 @@ discusser :: claude.agent(
   ~effort=.high,
   ~permission_mode=.bypass_permissions,
   ~skills=[ "@test/kanban/kanban" ],
-  ~tools=[ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch" ],
+  ~allow=[ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch" ],
   ~deny=GIT_WRITES,
   ~session=.per_claim,
 )

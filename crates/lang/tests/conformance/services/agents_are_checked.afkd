@@ -7,7 +7,7 @@ import "@test/kanban"
 CARD :: "card"
 
 coder :: codex.agent(
-  ~tools=[ "Bash" ], // error: codex.agent has no parameter "tools" // note: tools is a parameter of claude.agent // hint: remove it, or call claude.agent(…)
+  ~allow=[ "Bash" ], // error: codex.agent has no parameter "allow" // note: allow is a parameter of claude.agent // hint: remove it, or call claude.agent(…)
   ~modle="gpt-5.1-codex", // error: codex.agent has no parameter "modle" // hint: did you mean "model"?
   ~effort=.max, // error: codex.Effort has no member "max" // hint: its members are .minimal, .low, .medium, .high and .xhigh
   ~timeout="4h", // error: expected duration, found str // note: parameter timeout of codex.agent takes a duration // hint: write 4h without quotes

@@ -230,7 +230,7 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "unbundled-skill",
             tree: entry(main(&format!(
-                "editor :: claude.agent(~skills=[ \"house-style\" ], ~tools=[ \"Bash\" ])\n\n{}",
+                "editor :: claude.agent(~skills=[ \"house-style\" ], ~allow=[ \"Bash\" ])\n\n{}",
                 manual("    $ true\n")
             ))),
             headline: "daemon.afkd:3:34: warning: unbundled-skill: skill \"house-style\" is not \
@@ -260,7 +260,7 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "unknown-model",
             tree: entry(main(&format!(
-                "critic :: claude.agent(~model=\"claude-sonnet-6\", ~tools=[ \"Read\" ])\n\n{}",
+                "critic :: claude.agent(~model=\"claude-sonnet-6\", ~allow=[ \"Read\" ])\n\n{}",
                 manual("    _ = critic(\"レビュー — review ✓\")\n")
             ))),
             headline: "daemon.afkd:3:31: warning: unknown-model: unrecognized model \

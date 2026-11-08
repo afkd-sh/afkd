@@ -2875,7 +2875,7 @@ builder :: claude.agent(
   ~model="opus",
   ~effort=.high,
   ~permission_mode=.bypass_permissions,
-  ~tools=[ "Bash", "Edit", "Read", "Write" ],
+  ~allow=[ "Bash", "Edit", "Read", "Write" ],
 )
 
 reviewer :: codex.agent(~timeout=20m, ~model="gpt-5.1-codex", ~effort=.high)
@@ -2902,7 +2902,7 @@ pick :: proc(model: str) -> str {
 - `a constant must be known at load: a call is not`, for an argument such as `sh("cat model.txt").stdout` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.6). A local made with `:=` takes either.
 - `claude.agent(…) makes an agent only as the value of a declaration or a local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
 - `a local agent cannot keep a conversation`, at a local's `session` other than `.fresh`. Hint, the local declared as a constant: `declare it with ::, as in writer :: claude.agent(~model="opus", ~session=.shared)`, with `claude.agent(…)` for a call over several lines.
-- Fails the run, for a local's argument known only when the call runs: `timeout must be longer than 0s`.
+- Fails the run, for a local's argument known only when the call runs: `timeout must be longer than 0s`, and the refusals of `allow` and `deny` in §7.2, without their hints, a plugin kind named by its install name and kind, as in `@local/echoer.deep takes no rules in ~deny`.
 - `agent "<name>" is not lower_snake` (§1.5).
 
 ### 7.2 Agent settings
@@ -2918,17 +2918,20 @@ The call's arguments are the agent's settings, each named-only:
 | `effort` | `claude` | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh` or `.max` | the vendor's | |
 | `effort` | `codex` | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high` or `.xhigh` | the vendor's | |
 | `permission_mode` | `claude` | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual` or `.plan` | none passed | |
-| `tools` | `claude` | `List[str]` | none passed | the tools the agent has |
-| `allow` | `claude` | `List[str]` | none passed | permission rules, passed as written |
-| `deny` | `claude` | `List[str]` | none passed | permission rules; a deny wins over an allow |
+| `allow` | `claude` | `List[str]` | every tool | tool names and permission rules: what the agent has and may use |
+| `deny` | `claude` | `List[str]` | none passed | tool names and rules it may never use; wins over `allow` in every mode, `.bypass_permissions` included |
 
 - **An argument is the kind's.** An argument the agent's kind does not take is an error. A plugin kind takes the settings its manifest declares, beside the three every kind has, and one the manifest marks `required` must be passed; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
 - **By name.** Every argument is named-only, so a positional one is §3.7's argument error.
 - **A call overrides three.** A call to the agent may pass `timeout`, on every kind, and `model` and `effort`, on `claude` and `codex`, for that one call (§7.3). The others are the agent's alone.
 - **Enums.** A setting of words takes a member, written as an expression writes one: `~effort=.high`, `~session=.shared`, `~permission_mode=.bypass_permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `~effort=THOROUGH`, with `THOROUGH :: claude.Effort.high`. `session`, `permission_mode` and a plugin's word settings take their members only.
-- **Lists** are written as lists, `~tools=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
+- **Lists** are written as lists, `~allow=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
+- **Own tools.** An item of `allow` or `deny` is a tool's name, `"Edit"`, or a rule in Claude's grammar, `"Bash(make *)"`, whose tool is the text before its `(`. afkd splits `allow` itself: each item's tool goes to `--tools` once, however many rules name it, and the item as written to `--allowed-tools`, so `[ "Read", "Bash(make *)" ]` gives the agent Read and a Bash that runs make and nothing else. With no `allow` the agent has every tool of its kind, and `~allow=[ ]` gives it none. `deny` goes to `--disallowed-tools` as written, and a call it matches is refused whatever `allow` says, so `~allow=[ "Bash" ], ~deny=[ "Bash(glab *)" ]` runs every command but `glab`.
+- **A rule needs a mode that refuses.** An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in every permission mode but `.bypass_permissions`, which runs anything. Under it a rule in `allow` bounds nothing, so the two are an error together; a name in `allow` and anything in `deny` are not.
+- **A bare name in `deny` takes the tool away**, so one whose tool `allow` also gives, by name or by a rule, is an error. A rule in `deny` takes a part of a tool and is never one.
+- **Rules are claude's.** A plugin kind whose manifest declares `allow` or `deny` takes tool names in them, and a rule is an error. `tools`, `allowed_tools` and `disallowed_tools` are no parameters of an agent, and given a list of strings each is refused with the list written into `~allow` or `~deny`.
 - **Skills** are relative paths, each resolved first hit wins through four tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, an installed plugin's skills under its install name (`@local/inbox/triage`), and the skills bundled into afkd. `afkd lint` reports a name that afkd does not bundle and no installed plugin provides (`unbundled-skill`), and `afkd doctor` looks in the first two tiers as well.
-- **Permissions are not the boundary.** `tools`, `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a sandbox.
+- **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a sandbox.
 
 ```afkd
 import "agent:claude"
@@ -2941,15 +2944,19 @@ critic :: claude.agent(
   ~effort=.medium,
   ~permission_mode=.plan,
   ~skills=[ "@local/inbox/triage" ],
-  ~tools=[ "Bash", "Read", "Grep" ],
-  ~allow=[ "Bash(cargo test *)", "Bash(git diff *)" ],
+  ~allow=[ "Read", "Grep", "Bash(cargo test *)", "Bash(git diff *)" ],
   ~deny=GIT_WRITES,
 )
 ```
 
 **Errors**
 
-- `claude.agent has no parameter "<name>"`. Hint: `did you mean "model"?`, or `its parameters are …` when nothing is near. A parameter of the other compiled-in kind gets the note `tools is a parameter of claude.agent`, hint `remove it, or call claude.agent(…)`. For a plugin kind the hint lists its parameters, as in `its parameters are timeout, skills, session and tier`.
+- `claude.agent has no parameter "<name>"`. Hint: `did you mean "model"?`, or `its parameters are …` when nothing is near. A parameter of the other compiled-in kind gets the note `allow is a parameter of claude.agent`, hint `remove it, or call claude.agent(…)`. For a plugin kind the hint lists its parameters, as in `its parameters are timeout, skills, session and tier`.
+- `an agent's own tools go in allow`, for `tools` given a list of strings. Hint: `write ~allow=[ "Read", "Grep" ]`, the list as written, or `[ … ]` for one over several lines. Given any other value, `tools` is a parameter the call has not.
+- `claude.agent has no parameter "allowed_tools"`, given a list of strings. Hint: `write ~allow=[ "Bash(git *)" ]`. `disallowed_tools` the same, hint `write ~deny=[ "Bash(rm *)" ]`.
+- `under .bypass_permissions the rule "Bash(make *)" refuses nothing`, at each rule in `allow`. Hint: `drop ~permission_mode=.bypass_permissions, write "Bash" alone, or put what is refused in ~deny`.
+- `~deny takes away Bash, which ~allow gives`, at the name in `deny`. Hint: `drop "Bash" from ~allow`, which names each item of `allow` that gives the tool, as in `drop "Bash(make *)" and "Bash(git diff *)" from ~allow`.
+- `echoer.deep_agent takes no rules in ~allow`, or `in ~deny`, at a rule given a plugin kind. Hint: `write the tool's name alone: "Bash"`.
 - `model is named-only`, for a positional argument a setting takes, as in `claude.agent("sonnet")`. Hint: `pass it by name: ~model="sonnet"`. One no setting takes, such as `claude.agent([ 1 ])`, is `claude.agent takes 0 positional arguments` (§3.7).
 - `missing argument budget of kanban.fast_agent`, for a setting the manifest marks `required`.
 - `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh`, or `did you mean .high?`. A `session` or `permission_mode` member names its enum by its members: `enum { fresh, per_claim, shared } has no member "none"`.
@@ -3011,7 +3018,7 @@ _ = builder("Summarise what changed for the changelog")
 - `missing argument prompt of critic`, for a call with no prompt.
 - `prompt is positional`, for `critic(~prompt="…")`. Hint: `pass it in its place`.
 - `expected str, found int`, for a prompt of another type, with the note `parameter prompt of critic takes a str`. Hint: `write "3"`.
-- `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model and effort` when nothing is near, as for `tools` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
+- `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model and effort` when nothing is near, as for `allow` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
 - `model is named-only`, for a second positional argument of a setting's type, as in `critic("a", "b")`. Hint: `pass it by name: ~model="b"`, or `~timeout=5m` for `critic("a", 5m)`. One no setting takes, `critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model and effort, and none takes a List[int]` (§3.7).
 - `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh` (§7.2).
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of critic takes a claude.Effort`.

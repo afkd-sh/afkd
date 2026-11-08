@@ -518,7 +518,6 @@ pub fn agent(kind: &str) -> Option<Schema> {
                     "plan",
                 ]),
             ),
-            Key::new("tools", strings()),
             Key::new("allow", strings()),
             Key::new("deny", strings()),
         ],
@@ -532,6 +531,99 @@ pub fn agent(kind: &str) -> Option<Schema> {
         _ => return None,
     };
     Some(worker_common().with(&Schema::new(own)))
+}
+
+/// The tool an item of an agent's `allow` or `deny` names when it is a rule, the text
+/// before its first `(`: `Bash` of `"Bash(make *)"`; `None` for a tool's bare name (§9.1).
+/// What a rule matches is its kind's own grammar, which afkd does not read.
+#[must_use]
+pub fn rule_tool(item: &str) -> Option<&str> {
+    item.split_once('(').map(|(tool, _)| tool)
+}
+
+/// The tool item `item` of an agent's `allow` or `deny` gives or takes away: a rule's
+/// tool, or the bare name itself (§9.1).
+#[must_use]
+pub fn item_tool(item: &str) -> &str {
+    rule_tool(item).unwrap_or(item)
+}
+
+/// What a `tools` given a list of strings is refused with, where `~allow` takes the list
+/// (§9.1).
+pub(crate) const TOOLS_GO_IN_ALLOW: &str = "an agent's own tools go in allow";
+
+/// A refusal of an agent's own tools (§9.1), at item `at` of its `allow` or `deny`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolFault<T> {
+    /// The item it is reported at.
+    pub at: T,
+    /// What is wrong.
+    pub message: String,
+    /// The fix.
+    pub hint: String,
+}
+
+/// The refusals of an agent's own tools (§9.1): `allow` and `deny` each item at its place,
+/// as far as they are known. A kind that takes no rules, `rules` false, refuses a rule in
+/// either list, named `kind` as written; an allow rule under `bypass` refuses nothing; and
+/// a bare name in `deny` takes away a tool `allow` gives. A rule in `deny` takes away a part
+/// of a tool, whatever `allow` says.
+pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
+    kind: &str,
+    rules: bool,
+    allow: &[(T, S)],
+    deny: &[(T, S)],
+    bypass: bool,
+) -> Vec<ToolFault<T>> {
+    let mut faults = Vec::new();
+    for (list, items) in [("allow", allow), ("deny", deny)] {
+        for (at, item) in items {
+            let (at, item) = (*at, item.as_ref());
+            let Some(tool) = rule_tool(item) else {
+                continue;
+            };
+            if !rules {
+                faults.push(ToolFault {
+                    at,
+                    message: format!("{kind} takes no rules in ~{list}"),
+                    hint: format!("write the tool's name alone: \"{tool}\""),
+                });
+            } else if bypass && list == "allow" {
+                faults.push(ToolFault {
+                    at,
+                    message: format!(
+                        "under .bypass_permissions the rule \"{item}\" refuses nothing"
+                    ),
+                    hint: format!(
+                        "drop ~permission_mode=.bypass_permissions, write \"{tool}\" alone, or \
+                         put what is refused in ~deny"
+                    ),
+                });
+            }
+        }
+    }
+    for (at, item) in deny {
+        let (at, item) = (*at, item.as_ref());
+        if rule_tool(item).is_some() {
+            continue;
+        }
+        let given: Vec<String> = allow
+            .iter()
+            .map(|(_, given)| given.as_ref())
+            .filter(|given| item_tool(given) == item)
+            .map(|given| format!("\"{given}\""))
+            .collect();
+        if given.is_empty() {
+            continue;
+        }
+        let given: Vec<&str> = given.iter().map(String::as_str).collect();
+        faults.push(ToolFault {
+            at,
+            message: format!("~deny takes away {item}, which ~allow gives"),
+            hint: format!("drop {} from ~allow", crate::resolve::and_list(&given)),
+        });
+    }
+    faults
 }
 
 /// The keys every service has, whatever its trigger kind (§12.1): `on_run` passed
@@ -2041,6 +2133,24 @@ mod tests {
     }
 
     #[test]
+    fn an_agents_tool_item_names_its_tool() {
+        for (item, rule, tool) in [
+            ("Edit", None, "Edit"),
+            ("Bash(make *)", Some("Bash"), "Bash"),
+            ("Bash(echo \"a (b)\")", Some("Bash"), "Bash"),
+            ("mcp__linear__get_issue", None, "mcp__linear__get_issue"),
+            (
+                "WebFetch(domain:日本.example)",
+                Some("WebFetch"),
+                "WebFetch",
+            ),
+        ] {
+            assert_eq!(rule_tool(item), rule, "{item}");
+            assert_eq!(item_tool(item), tool, "{item}");
+        }
+    }
+
+    #[test]
     fn agent_effort_sets_follow_the_kind() {
         let effort = |kind: &str| agent(kind).unwrap().key("effort").unwrap().ty.clone();
         assert_eq!(
@@ -2051,7 +2161,8 @@ mod tests {
             effort("codex"),
             ValueType::words(&["minimal", "low", "medium", "high", "xhigh"])
         );
-        assert!(agent("codex").unwrap().key("tools").is_none());
+        assert!(agent("codex").unwrap().key("allow").is_none());
+        assert!(agent("claude").unwrap().key("tools").is_none());
         assert!(agent("kanban").is_none());
         // afkd's common keys come first.
         let claude = agent("claude").unwrap();

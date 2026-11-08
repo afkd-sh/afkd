@@ -344,7 +344,7 @@ An **agent** is a named, pre-tuned worker with a deadline, made by a call that n
 kind — `claude` and `codex` are compiled in, each imported from its agent package,
 `import "agent:claude"`, and a plugin can add more (§9) — whose named arguments are its
 settings: `reviewer :: claude.agent(~model="opus", ~effort=.high)`. A word is written as an
-enum's member, `.high`, and a list as a list, `~tools=[ "Bash", "Read" ]`.
+enum's member, `.high`, and a list as a list, `~allow=[ "Bash", "Read" ]`.
 
 | Argument          | Kinds         | Value                                     | Default      |
 |-------------------|---------------|-------------------------------------------|--------------|
@@ -355,9 +355,8 @@ enum's member, `.high`, and a list as a list, `~tools=[ "Bash", "Read" ]`.
 | `effort`          | claude        | `.low` to `.max` (a `claude.Effort`)      | the vendor's |
 | `effort`          | codex         | `.minimal` to `.xhigh` (a `codex.Effort`) | the vendor's |
 | `permission_mode` | claude        | one of six modes (below)                  | none         |
-| `tools`           | claude        | `List[str]`: the tool universe            | none         |
-| `allow`           | claude        | `List[str]`: rules enabling a tool        | none         |
-| `deny`            | claude        | `List[str]`: rules blocking one; wins     | none         |
+| `allow`           | claude        | `List[str]`: tools it has and may use     | every tool   |
+| `deny`            | claude        | `List[str]`: tools it may never use; wins | none         |
 
 `claude.Effort` is `.low`, `.medium`, `.high`, `.xhigh` or `.max`, and `codex.Effort`
 `.minimal`, `.low`, `.medium`, `.high` or `.xhigh`: enums a local, a field or a parameter can
@@ -434,9 +433,14 @@ to a proc, store it, compare it with `==`; it does not interpolate. Calls on one
 conversation take turns, so two `parallel` branches may share one. No plugin worker kind
 has sessions yet, so `acme.session(…)` is a load error.
 
-**Permissions are not the boundary.** `tools`, `allow` and `deny` carry Claude permission
-rules such as `"Bash(git *)"`; afkd forwards them verbatim and never parses the grammar.
-They shape what the agent *intends*; the sandbox (§5) bounds what it can *reach*, and
+**Permissions are not the boundary.** An agent's own tools are what `allow` gives and
+`deny` takes away, each item a tool's name, `"Edit"`, or a Claude permission rule such as
+`"Bash(git *)"`, whose tool is the text before its `(`; afkd never parses the rest. Each
+`allow` item's tool is loaded (`--tools`) and the item runs without asking
+(`--allowed-tools`), so `[ "Read", "Bash(make *)" ]` gives a Bash that runs make alone, and
+`deny` (`--disallowed-tools`) wins in every mode. A rule in `allow` beside
+`.bypass_permissions` is a load error, since that mode runs anything. They shape what the
+agent *intends*; the sandbox (§5) bounds what it can *reach*, and
 `~permission_mode=.bypass_permissions` widens nothing about a sandbox. Unset, afkd emits no
 permission flag at all and the vendor CLI's own default stands — afkd sets no floor of
 its own. A codex agent has no permission keys (codex has no per-tool rule grammar), and

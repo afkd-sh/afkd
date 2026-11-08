@@ -2002,7 +2002,7 @@ daemon.afkd:6:12: error: claude.session_open is now claude.session
 daemon.afkd:5:11: error: an agent is made by a call: claude.agent(…)
 finder :: agent(claude) -> List[Bad_File] {
           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write finder :: claude.agent[List[Bad_File]](~model="sonnet", ~effort=.high, ~tools=[ "Read", "Grep" ], ~skills=[ "review — 日本" ])
+  hint: write finder :: claude.agent[List[Bad_File]](~model="sonnet", ~effort=.high, ~allow=[ "Read", "Grep" ], ~skills=[ "review — 日本" ])
 == check/agent_call_outside_a_declaration ==
 daemon.afkd:8:16: error: claude.agent(…) makes an agent only as the value of a declaration or a local
   return count(claude.agent(~model=model))
@@ -2176,11 +2176,36 @@ daemon.afkd:2:3: error: unknown setting "lanes" for queue
   ^^^^^
   hint: its settings are capacity
 == settings/setting_of_the_other_kind ==
-daemon.afkd:3:50: error: codex.agent has no parameter "tools"
-reviewer :: codex.agent(~model="gpt-5.1-codex", ~tools=[ "Bash" ])
+daemon.afkd:3:50: error: codex.agent has no parameter "allow"
+reviewer :: codex.agent(~model="gpt-5.1-codex", ~allow=[ "Bash" ])
                                                  ^^^^^
-  note: tools is a parameter of claude.agent
+  note: allow is a parameter of claude.agent
   hint: remove it, or call claude.agent(…)
+== settings/tools_go_in_allow ==
+daemon.afkd:3:42: error: an agent's own tools go in allow
+reviewer :: claude.agent(~model="opus", ~tools=[ "Read", "Bash(cargo test *)" ])
+                                         ^^^^^
+  hint: write ~allow=[ "Read", "Bash(cargo test *)" ]
+== settings/disallowed_tools_go_in_deny ==
+daemon.afkd:4:4: error: claude.agent has no parameter "disallowed_tools"
+  ~disallowed_tools=[ "Bash(git push *)", "WebFetch" ],
+   ^^^^^^^^^^^^^^^^
+  hint: write ~deny=[ "Bash(git push *)", "WebFetch" ]
+== settings/allow_rule_under_bypass ==
+daemon.afkd:5:20: error: under .bypass_permissions the rule "Bash(make — 日本 *)" refuses nothing
+  ~allow=[ "Read", "Bash(make — 日本 *)" ],
+                   ^^^^^^^^^^^^^^^^^^^^^
+  hint: drop ~permission_mode=.bypass_permissions, write "Bash" alone, or put what is refused in ~deny
+== settings/deny_takes_away_an_allowed_tool ==
+daemon.afkd:5:11: error: ~deny takes away Bash, which ~allow gives
+  ~deny=[ "Bash" ],
+          ^^^^^^
+  hint: drop "Bash(make *)" and "Bash(git diff *)" from ~allow
+== settings/rule_on_a_kind_without_rules ==
+daemon.afkd:3:46: error: scribe.deep_agent takes no rules in ~allow
+writer :: scribe.deep_agent(~allow=[ "Read", "Bash(make *)" ])
+                                             ^^^^^^^^^^^^^^
+  hint: write the tool's name alone: "Bash"
 == settings/slot_needs_proc ==
 daemon.afkd:3:3: error: slot "on_run" needs proc and its parameters
   on_run {

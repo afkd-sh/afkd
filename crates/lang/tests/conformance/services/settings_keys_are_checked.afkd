@@ -63,7 +63,7 @@ poller :: service(interval) {
 
 tuned :: claude.agent(
   ~model=opus, // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: did you mean "open" (daemon.afkd:17)?
-  ~tools=[ Bash, "Read" ], // error: unknown name "Bash" // hint: did you mean "hash"? add import "std:hash"
+  ~allow=[ Bash, "Read" ], // error: unknown name "Bash" // hint: did you mean "hash"? add import "std:hash"
   ~effort="high", // error: expected claude.Effort, found str // note: parameter effort of claude.agent takes a claude.Effort // hint: write .high
 )
 

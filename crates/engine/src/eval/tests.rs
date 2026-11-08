@@ -4017,6 +4017,24 @@ fn a_local_agent_whose_timeout_is_no_time_fails_the_run_when_it_is_made() {
     assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
 }
 
+#[test]
+fn a_local_agent_whose_allow_rule_refuses_nothing_fails_the_run_when_it_is_made() {
+    // The rule is known only when the run makes the agent, so the checker cannot see it;
+    // the made agent fails with the words the checker would have used.
+    let h = Harness::new(
+        "rules := [ \"Read\", \"Bash(make — 日本 *)\" ]\nwriter := claude.agent(~permission_mode=.bypass_permissions, ~allow=rules)\nwriter(\"never sent\")",
+        "",
+    );
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "writer := claude.agent",
+            "under .bypass_permissions the rule \"Bash(make — 日本 *)\" refuses nothing"
+        )
+    );
+    assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
+}
+
 /// The claude agent `coder` and the codex agent `reviewer` with a model and an effort each,
 /// and `ask`, which calls an agent it is passed with settings of its own, then without.
 const TUNED: &str = "\ncoder :: claude.agent(~model=\"sonnet\", ~effort=.medium, ~timeout=20m)\n\nreviewer :: codex.agent(~model=\"gpt-5.1-codex\", ~effort=.low)\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\", ~model=\"claude-opus-5 — 日本 ✓\", ~effort=.max)\n  a(\"again\")\n}\n";

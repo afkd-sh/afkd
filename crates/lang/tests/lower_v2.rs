@@ -440,7 +440,7 @@ fn the_before_after_program_lowers() {
         ]
     );
     assert_eq!(
-        after.agents[1].settings.list("disallowed_tools"),
+        after.agents[1].settings.list("deny"),
         ["Edit", "Write", "Bash(git push *)"]
     );
 
@@ -542,7 +542,10 @@ fn a_wide_program_lowers() {
             None
         ]
     );
-    assert_eq!(after.agents[0].settings.list("allowed_tools"), ["Read"]);
+    assert_eq!(
+        after.agents[0].settings.list("allow"),
+        ["Read", "Bash", "Edit", "Grep"]
+    );
     assert_eq!(after.agents[0].skills, ["code/review", "git/commit"]);
     // The trigger keys §20.2 renames, and a jitter range as `lo..hi`.
     let setting = |name: &str, key: &str| {
@@ -825,12 +828,8 @@ counter :: claude.agent[int](
             scalar("effort", 8, "high"),
             scalar("permission_mode", 9, "bypassPermissions"),
             scalar("session", 10, "shared"),
-            list("allowed_tools", 11, &["Read", "Grep"]),
-            list(
-                "disallowed_tools",
-                12,
-                &["Bash(git push:*)", "Bash(git commit:*)"]
-            ),
+            list("allow", 11, &["Read", "Grep"]),
+            list("deny", 12, &["Bash(git push:*)", "Bash(git commit:*)"]),
         ])
     );
     assert_eq!(

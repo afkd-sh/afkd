@@ -21,7 +21,7 @@ finder :: claude.agent[List[Bad_File]](
   ~effort=THOROUGH,
   ~session=.shared,
   ~permission_mode=.bypass_permissions,
-  ~tools=[ "Bash", "Read" ],
+  ~allow=[ "Bash", "Read" ],
   ~deny=GIT_WRITES,
   ~skills=[ ],
 )

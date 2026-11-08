@@ -62,7 +62,7 @@ struct Header {
     sandbox_net: Vec<(String, String)>,
     sandbox_read_write: Vec<(String, Vec<String>)>,
     sandbox_read_only: Vec<(String, Vec<String>)>,
-    agent_tools: Vec<(String, Vec<String>)>,
+    agent_allow: Vec<(String, Vec<String>)>,
     env: Vec<String>,
     message: Option<String>,
     span: Option<Span>,
@@ -93,7 +93,7 @@ fn parse_header(source: &str, case: &str) -> Header {
     let mut sandbox_net = Vec::new();
     let mut sandbox_read_write = Vec::new();
     let mut sandbox_read_only = Vec::new();
-    let mut agent_tools = Vec::new();
+    let mut agent_allow = Vec::new();
     let mut env = Vec::new();
     let mut message = None;
     let mut span = None;
@@ -145,8 +145,8 @@ fn parse_header(source: &str, case: &str) -> Header {
                 sandbox_read_only
                     .push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
             }
-            "agent-tools" => {
-                agent_tools.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
+            "agent-allow" => {
+                agent_allow.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
             }
             "env" => env = tokens,
             // The message is the rest of the line verbatim: it holds quotes and spaces.
@@ -168,7 +168,7 @@ fn parse_header(source: &str, case: &str) -> Header {
         sandbox_net,
         sandbox_read_write,
         sandbox_read_only,
-        agent_tools,
+        agent_allow,
         env,
         message,
         span,
@@ -327,16 +327,16 @@ fn run_valid_case(entry: &Path, header: &Header, name: &str) {
     for (sandbox, paths) in &header.sandbox_read_only {
         assert_paths(&config, sandbox, "read_only", paths, name);
     }
-    for (agent, tools) in &header.agent_tools {
+    for (agent, allow) in &header.agent_allow {
         let a = config
             .agents
             .iter()
             .find(|a| &a.name == agent)
-            .unwrap_or_else(|| panic!("{name}: `agent-tools` names undefined agent `{agent}`"));
+            .unwrap_or_else(|| panic!("{name}: `agent-allow` names undefined agent `{agent}`"));
         assert_eq!(
-            &a.settings.list("tools"),
-            tools,
-            "{name}: agent `{agent}` tools differ"
+            &a.settings.list("allow"),
+            allow,
+            "{name}: agent `{agent}` allow differs"
         );
     }
     if !header.env.is_empty() {

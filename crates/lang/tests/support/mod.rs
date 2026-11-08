@@ -1197,7 +1197,8 @@ pub(crate) fn assert_check(
 /// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
 /// - `@test/scribe`, a provider of workers only: its main kind `scribe` (a `model`
 ///   string), made by `scribe.agent(…)`, whose reply declares `verdict`, `score` (an int)
-///   and `tags` (a `List[str]`), and `deep` (a `tier`, `small` or `large`), made by
+///   and `tags` (a `List[str]`), and `deep` (a `tier`, `small` or `large`, and its own
+///   tools by name in `allow` and `deny`, each a `List[str]`), made by
 ///   `scribe.deep_agent(…)`, whose reply declares none;
 /// - `@acme/kanban`, a provider that declares nothing, whose leaf clashes with
 ///   `@test/kanban`'s;
@@ -1348,8 +1349,8 @@ impl TestSchemas {
             workers: BTreeMap::new(),
             ..PluginSchema::default()
         };
-        let worker = |key: Key| KindSchema {
-            settings: Schema::new(vec![key]),
+        let worker = |keys: Vec<Key>| KindSchema {
+            settings: Schema::new(keys),
             claims: false,
             ..KindSchema::default()
         };
@@ -1359,7 +1360,7 @@ impl TestSchemas {
                 ("score".into(), int),
                 ("tags".into(), ValueType::list(string())),
             ]),
-            ..worker(Key::new("model", string()))
+            ..worker(vec![Key::new("model", string())])
         };
         let scribe = PluginSchema {
             main: Some("scribe".into()),
@@ -1367,7 +1368,11 @@ impl TestSchemas {
                 ("scribe".into(), scribe_kind),
                 (
                     "deep".into(),
-                    worker(Key::new("tier", ValueType::words(&["small", "large"]))),
+                    worker(vec![
+                        Key::new("tier", ValueType::words(&["small", "large"])),
+                        Key::new("allow", ValueType::list(string())),
+                        Key::new("deny", ValueType::list(string())),
+                    ]),
                 ),
             ]),
             ..PluginSchema::default()

@@ -5,7 +5,7 @@
 //@ services: 1
 //@ triggers: interval
 //@ agents: builder critic
-//@ agent-tools: builder Read Edit Bash Grep Glob
+//@ agent-allow: builder Read Edit Grep Glob Bash(git:*) Bash(cargo:*)
 
 import "afkd"
 import "agent:claude"
@@ -15,8 +15,7 @@ builder :: claude.agent(
   ~timeout=30m,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Read", "Edit", "Bash", "Grep", "Glob" ],
-  ~allow=[ "Bash(git *)", "Bash(cargo *)" ],
+  ~allow=[ "Read", "Edit", "Grep", "Glob", "Bash(git:*)", "Bash(cargo:*)" ],
 )
 
 critic :: claude.agent(

@@ -8,10 +8,9 @@ builder :: claude.agent(
   ~timeout=4h,
   ~model="opus",
   ~effort=.high,
-  ~permission_mode=.bypass_permissions,
+  ~permission_mode=.dont_ask,
   ~skills=[ "@test/kanban/kanban" ],
-  ~tools=[ "Bash", "Edit", "Read", "Write" ],
-  ~allow=[ "Bash(cargo test *)", "Bash(git diff *)" ],
+  ~allow=[ "Edit", "Read", "Write", "Bash(cargo test *)", "Bash(git diff *)" ],
   ~deny=[ "Bash(git push *)" ],
   ~session=.shared,
 )

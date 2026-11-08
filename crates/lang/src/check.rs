@@ -39,6 +39,7 @@ use crate::resolve::{
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
+    TOOLS_GO_IN_ALLOW,
 };
 use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
@@ -6414,26 +6415,37 @@ impl<'a> Checker<'a> {
                 Some(name) => match params.iter().position(|p| p.name == name.name) {
                     None => {
                         named = true;
+                        // An agent's own tools under a name the call does not take (§9.1):
+                        // a list of them is written into the parameter that takes it.
+                        let moved = AGENT_TOOLS_MOVED.iter().find(|(from, to)| {
+                            words == Words::Agent && *from == name.name && spellings.contains(to)
+                        });
+                        if let Some(&(from, to)) = moved {
+                            let strings = Type::List(Box::new(Type::String));
+                            let ty = if empty_collection(&arg.value).is_some() {
+                                self.expr(sc, &arg.value, Some(&strings), VALUE)
+                            } else {
+                                self.unbound_arg(sc, arg, words)
+                            };
+                            let diag = if ty == strings {
+                                let text = self.text(sc.file, arg.value.span);
+                                let value = if text.contains('\n') { "[ … ]" } else { text };
+                                let message = if from == "tools" {
+                                    TOOLS_GO_IN_ALLOW.to_owned()
+                                } else {
+                                    format!("{shown} has no parameter \"{from}\"")
+                                };
+                                Diagnostic::error(name.span, message)
+                                    .hint(format!("write ~{to}={value}"))
+                            } else {
+                                no_parameter(sig, shown, name, None, &spellings)
+                            };
+                            self.push(sc.file, diag);
+                            continue;
+                        }
                         let near = nearest(&name.name, &spellings);
                         misspelt.extend(near.and_then(|n| spellings.iter().position(|s| *s == n)));
-                        let mut diag = Diagnostic::error(
-                            name.span,
-                            format!("{shown} has no parameter \"{}\"", name.name),
-                        );
-                        // A setting of the other compiled-in agent kind (§9.2), or one
-                        // a plugin kind's agent is not called with (§9.3).
-                        let other = sig.other.as_ref().filter(|o| o.params.contains(&name.name));
-                        if let Some(other) = other {
-                            diag = diag.note(format!("{} is {}", name.name, other.whose));
-                        }
-                        diag = match (other.and_then(|o| o.hint.as_ref()), near) {
-                            (Some(hint), _) => diag.hint(hint),
-                            (_, Some(near)) => diag.hint(format!("did you mean \"{near}\"?")),
-                            _ if spellings.is_empty() => {
-                                diag.hint(format!("{shown} takes no arguments"))
-                            }
-                            _ => diag.hint(format!("its parameters are {}", and_list(&spellings))),
-                        };
+                        let diag = no_parameter(sig, shown, name, near, &spellings);
                         self.push(sc.file, diag);
                         None
                     }
@@ -7721,6 +7733,41 @@ fn value_sig(sig: &ProcSig) -> Signature {
         rets: sig.rets.clone(),
         at: None,
         other: None,
+    }
+}
+
+/// The names an agent's own tools are not passed under, each with the parameter that takes
+/// them (§9.1).
+const AGENT_TOOLS_MOVED: [(&str, &str); 3] = [
+    ("tools", "allow"),
+    ("allowed_tools", "allow"),
+    ("disallowed_tools", "deny"),
+];
+
+/// `{shown} has no parameter "…"` at named argument `name` of a call to `sig`, which spells
+/// its parameters `spellings`, with the one `near` it is nearest to.
+fn no_parameter(
+    sig: &Signature,
+    shown: &str,
+    name: &Ident,
+    near: Option<&str>,
+    spellings: &[&str],
+) -> Diagnostic {
+    let mut diag = Diagnostic::error(
+        name.span,
+        format!("{shown} has no parameter \"{}\"", name.name),
+    );
+    // A setting of the other compiled-in agent kind (§9.2), or one a plugin kind's agent is
+    // not called with (§9.3).
+    let other = sig.other.as_ref().filter(|o| o.params.contains(&name.name));
+    if let Some(other) = other {
+        diag = diag.note(format!("{} is {}", name.name, other.whose));
+    }
+    match (other.and_then(|o| o.hint.as_ref()), near) {
+        (Some(hint), _) => diag.hint(hint),
+        (_, Some(near)) => diag.hint(format!("did you mean \"{near}\"?")),
+        _ if spellings.is_empty() => diag.hint(format!("{shown} takes no arguments")),
+        _ => diag.hint(format!("its parameters are {}", and_list(spellings))),
     }
 }
 

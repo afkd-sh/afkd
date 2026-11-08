@@ -8,7 +8,7 @@ import "agent:claude"; import "agent:codex"
 
 positional :: claude.agent("sonnet") // error: model is named-only // hint: pass it by name: ~model="sonnet"
 misspelt :: claude.agent(~modle="sonnet") // error: claude.agent has no parameter "modle" // hint: did you mean "model"?
-other :: codex.agent(~tools=[ "Bash" ]) // error: codex.agent has no parameter "tools" // note: tools is a parameter of claude.agent // hint: remove it, or call claude.agent(…)
+other :: codex.agent(~allow=[ "Bash" ]) // error: codex.agent has no parameter "allow" // note: allow is a parameter of claude.agent // hint: remove it, or call claude.agent(…)
 unquoted :: claude.agent(~model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
 lone :: claude.agent(~skills="review") // error: expected List[str], found str // note: parameter skills of claude.agent takes a List[str] // hint: write [ "review" ] // warning: skill "review" is not bundled or provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
 instant :: claude.agent(~timeout=0s) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m

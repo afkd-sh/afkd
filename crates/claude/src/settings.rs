@@ -56,15 +56,14 @@ const ALLOWED_KEYS: &[&str] = &[
     "model",
     "effort",
     "permission_mode",
-    "tools",
-    "allowed_tools",
-    "disallowed_tools",
+    "allow",
+    "deny",
     "session",
 ];
 
-/// The keys a `worker claude { … }` block may write more than once: the tool-permission
-/// lists, which concatenate in source order.
-const REPEATABLE_KEYS: &[&str] = &["tools", "allowed_tools", "disallowed_tools"];
+/// The keys a settings tree may hold more than once: the tool-permission lists, which
+/// concatenate in source order.
+const REPEATABLE_KEYS: &[&str] = &["allow", "deny"];
 
 /// The keys this worker reads as a duration: none. Declared rather than omitted, since
 /// the seam is declaration-driven.
@@ -80,17 +79,16 @@ pub struct ClaudeAgentConfig {
     pub effort: Option<String>,
     /// Permission mode, one of `PERMISSION_MODES`.
     pub permission_mode: Option<String>,
-    /// The tool universe the agent loads at all (`--tools`), so a removed tool is never seen.
-    /// Scoping, not confinement: Claude enforces it on itself, and the OS sandbox remains the
-    /// security boundary.
-    pub tools: Vec<String>,
-    /// Permission rules that auto-approve a tool (`--allowed-tools`), forwarded verbatim.
-    /// Under `-p` there is no human to answer a prompt, so these are what actually enable a
-    /// capability; a tool matching neither list stalls or is denied per `permission_mode`.
-    pub allowed_tools: Vec<String>,
-    /// Permission rules that block a tool (`--disallowed-tools`), forwarded verbatim; deny
-    /// wins over allow.
-    pub disallowed_tools: Vec<String>,
+    /// The tools the agent has and may use, each a tool's name (`Edit`) or a rule on one
+    /// (`Bash(make *)`), or `None` for every tool. Each item's tool is loaded (`--tools`), so
+    /// a tool no item names is never seen, and the item itself runs without asking
+    /// (`--allowed-tools`): under `-p` nobody can answer a prompt, so a call no item allows
+    /// is refused in every mode but `bypassPermissions`. Scoping, not confinement: Claude
+    /// enforces it on itself, and the OS sandbox remains the security boundary.
+    pub allow: Option<Vec<String>>,
+    /// What the agent may never do, tool names and rules (`--disallowed-tools`), forwarded
+    /// verbatim; it wins over `allow` in every mode, `bypassPermissions` included.
+    pub deny: Vec<String>,
     /// The session key naming a resumable conversation, or `None` for a cold session per
     /// run. An `@{run:thread}` in it resolves per run against the claimed unit. The worker
     /// folds it into a deterministic id, so afkd keeps no key→id map.
@@ -116,10 +114,10 @@ pub fn validate(agent: &Agent) -> Result<ClaudeAgentConfig, SettingsError> {
             &PERMISSION_MODES,
             "is not a recognized permission mode",
         )?,
-        // The rule grammar is Claude's to interpret, so the lists forward verbatim.
-        tools: s.list("tools"),
-        allowed_tools: s.list("allowed_tools"),
-        disallowed_tools: s.list("disallowed_tools"),
+        // The rule grammar is Claude's to interpret, so the lists forward verbatim. An empty
+        // `allow` is written, and gives no tools.
+        allow: s.has("allow").then(|| s.list("allow")),
+        deny: s.list("deny"),
         // Forwarded verbatim; its `@{run:thread}` resolves at run time.
         session: s.opt_scalar("session").map(str::to_owned),
     })
@@ -250,23 +248,37 @@ mod tests {
             // order, silently — the shared accessor every generic list key reads.
             (
                 vec![
-                    list("tools", &["Read", "Edit", "Bash"], 6),
-                    list("allowed_tools", &["Bash(git *)", "Read"], 8),
+                    list("allow", &["Bash(git *)", "Read"], 8),
                     scalar("model", "opus"),
-                    list("allowed_tools", &["Edit(src/**)", "Bash(cargo test *)"], 10),
-                    scalar("disallowed_tools", "Bash(rm *)"),
-                    list("disallowed_tools", &["WebFetch", "WebSearch"], 12),
+                    list("allow", &["Edit(src/**)", "Bash(cargo test *)"], 10),
+                    scalar("deny", "Bash(rm *)"),
+                    list("deny", &["WebFetch", "WebSearch"], 12),
                 ],
                 ClaudeAgentConfig {
                     model: Some("opus".into()),
-                    tools: owned(&["Read", "Edit", "Bash"]),
-                    allowed_tools: owned(&[
+                    allow: Some(owned(&[
                         "Bash(git *)",
                         "Read",
                         "Edit(src/**)",
                         "Bash(cargo test *)",
-                    ]),
-                    disallowed_tools: owned(&["Bash(rm *)", "WebFetch", "WebSearch"]),
+                    ])),
+                    deny: owned(&["Bash(rm *)", "WebFetch", "WebSearch"]),
+                    ..ClaudeAgentConfig::default()
+                },
+            ),
+            // An empty `allow` is written, and gives no tools; an unset one, every tool.
+            (
+                vec![list("allow", &[], 6), list("deny", &["Bash(rm *)"], 7)],
+                ClaudeAgentConfig {
+                    allow: Some(Vec::new()),
+                    deny: owned(&["Bash(rm *)"]),
+                    ..ClaudeAgentConfig::default()
+                },
+            ),
+            (
+                vec![list("deny", &["Bash(rm *)"], 7)],
+                ClaudeAgentConfig {
+                    deny: owned(&["Bash(rm *)"]),
                     ..ClaudeAgentConfig::default()
                 },
             ),
@@ -302,14 +314,17 @@ mod tests {
             unknown(scalar("timeout", "30m")),
             unknown(scalar("max_turns", "12")),
             unknown(scalar("worker", "claude")),
+            unknown(list("tools", &["Read"], 8)),
+            unknown(list("allowed_tools", &["Read"], 8)),
+            unknown(list("disallowed_tools", &["Read"], 8)),
             // `model` is single-valued, so a second line is a load error naming the
             // line to delete — found by cardinality among tool lists that legally
             // repeat, rather than an agent silently running the first model.
             (
                 vec![
-                    list("allowed_tools", &["Bash(git *)", "Read"], 7),
+                    list("allow", &["Bash(git *)", "Read"], 7),
                     at_line(scalar("model", "opus"), 8),
-                    list("allowed_tools", &["Edit(src/**)"], 9),
+                    list("allow", &["Edit(src/**)"], 9),
                     scalar("effort", "high"),
                     at_line(scalar("model", "sonnet"), 11),
                 ],

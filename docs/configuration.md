@@ -73,7 +73,7 @@ builder :: claude.agent(
   ~effort=.high,
   ~permission_mode=.bypass_permissions,
   ~skills=[ "code/review" ],
-  ~tools=[ "Bash", "Edit", "Read", "Write" ],
+  ~allow=[ "Bash", "Edit", "Read", "Write" ],
 )
 
 reviewer :: codex.agent(~timeout=20m, ~model="gpt-5.1-codex", ~effort=.high)
@@ -90,9 +90,8 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 | `effort`          | claude         | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh`, `.max` | the vendor's    |
 | `effort`          | codex          | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high`, `.xhigh` | the vendor's |
 | `permission_mode` | claude         | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual`, `.plan` | none emitted |
-| `tools`           | claude         | `List[str]`: the tool universe the agent loads        | none emitted            |
-| `allow`           | claude         | `List[str]`: permission rules that enable a tool      | none emitted            |
-| `deny`            | claude         | `List[str]`: permission rules that block a tool       | none emitted            |
+| `allow`           | claude         | `List[str]`: tool names and rules the agent has and may use | every tool        |
+| `deny`            | claude         | `List[str]`: tool names and rules it may never use    | none emitted            |
 
 Every setting is passed by name. A word is written as an enum's member, `~effort=.high`,
 and a list as a list. An argument not valid for the agent's kind is an error with a
@@ -109,13 +108,25 @@ passes claude its own spelling. `model` is free text — an unrecognized model i
 `afkd lint` finding and is forwarded verbatim, so a brand-new model works before afkd learns
 its name.
 
-`tools`, `allow` and `deny` carry Claude permission rules such as `"Bash(git *)"`; afkd
-forwards them verbatim and never parses the rule grammar, and a deny wins over an allow.
-They **scope** what a tool may do; they are **not** the security boundary. OS confinement
-([Sandboxes](#sandboxes)) is the boundary, and `.bypass_permissions` widens nothing about a
-sandbox: permissions shape what the agent intends, the sandbox bounds what it can reach.
+An agent's own tools are what `allow` gives and `deny` takes away. Each item is a tool's
+name, `"Edit"`, or a Claude permission rule such as `"Bash(git *)"`, whose tool is the text
+before its `(`; afkd never parses the rest of the rule grammar. afkd splits `allow` into
+claude's two flags: each item's tool goes to `--tools`, once however many rules name it, so
+a tool no item names is never loaded, and the item as written goes to `--allowed-tools`, so
+`[ "Read", "Bash(make *)" ]` gives a Bash that runs make and nothing else. `deny` goes to
+`--disallowed-tools` as written, and wins over `allow` in every mode, `.bypass_permissions`
+included: `~allow=[ "Bash" ], ~deny=[ "Bash(glab *)" ]` runs every command but glab. With
+no `allow` the agent has every tool; `~allow=[ ]` gives it none.
 
-**Unset means afkd emits nothing, and that is deliberate.** With none of the three keys and
+An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in
+every mode but `.bypass_permissions`, which runs anything. A rule in `allow` beside
+`.bypass_permissions` would bound nothing, so the pair is a load error; so is a bare name in
+`deny` whose tool `allow` gives. They **scope** what a tool may do; they are **not** the
+security boundary. OS confinement ([Sandboxes](#sandboxes)) is the boundary, and
+`.bypass_permissions` widens nothing about a sandbox: permissions shape what the agent
+intends, the sandbox bounds what it can reach.
+
+**Unset means afkd emits nothing, and that is deliberate.** With neither list and
 no `permission_mode`, afkd passes no permission flag at all, so the vendor CLI's own
 default stands. afkd states no floor of its own and will not invent one: a rule afkd
 authored would look like a boundary while not being one. The agent's authority is yours to
@@ -138,8 +149,8 @@ critic :: claude.agent(
   ~model="opus",
   ~effort=.high,
   ~permission_mode=.dont_ask,
-  ~allow=[ "Bash(cargo test *)", "Read" ],
-  ~deny=[ "Edit", "Write" ] + GIT_WRITES,
+  ~allow=[ "Read", "Grep", "Bash" ],
+  ~deny=GIT_WRITES,
 )
 ```
 
@@ -147,8 +158,8 @@ critic :: claude.agent(
 
 `codex` runs OpenAI's `codex` CLI non-interactively (`codex exec`). Its `effort` levels are
 codex's own, `codex.Effort` — `.minimal` is legal, `.max` is not — and it has no
-tool-permission settings at all: codex has no per-tool rule grammar, so `tools`, `allow`,
-`deny` and `permission_mode` are unknown arguments on it. Codex's own sandbox and approval switches are not exposed either:
+tool-permission settings at all: codex has no per-tool rule grammar, so `allow`, `deny` and
+`permission_mode` are unknown arguments on it. Codex's own sandbox and approval switches are not exposed either:
 afkd fixes them open and lets OS confinement be the single boundary.
 
 Skills reach a codex agent through a per-run config home: afkd stages the agent's resolved
@@ -1367,7 +1378,7 @@ prompt. afkd writes `task.md` under a header naming the item's source and markin
 below its `---` rule as data rather than instruction. **That is legibility, not a defence**:
 a model can still be talked around it, and afkd neither filters nor refuses hostile text.
 What bounds the blast radius is what you scope the run with — a sandbox for OS confinement,
-and the `tools`, `allow` and `deny` the agent's job needs. afkd sets no floor of its own
+and the `allow` and `deny` the agent's job needs. afkd sets no floor of its own
 under either ([ADR-0081](adr/0081-untrusted-work-item-text.md)).
 
 #### A kind can come from a plugin

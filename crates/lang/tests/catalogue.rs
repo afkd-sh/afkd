@@ -2381,9 +2381,35 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "settings/setting_of_the_other_kind",
-            "codex.agent has no parameter \"tools\"",
-            "import \"agent:codex\"\n\nreviewer :: codex.agent(~model=\"gpt-5.1-codex\", ~tools=[ \"Bash\" ])\n",
+            "codex.agent has no parameter \"allow\"",
+            "import \"agent:codex\"\n\nreviewer :: codex.agent(~model=\"gpt-5.1-codex\", ~allow=[ \"Bash\" ])\n",
         ),
+        main_case(
+            "settings/tools_go_in_allow",
+            "an agent's own tools go in allow",
+            "import \"agent:claude\"\n\nreviewer :: claude.agent(~model=\"opus\", ~tools=[ \"Read\", \"Bash(cargo test *)\" ])\n",
+        ),
+        main_case(
+            "settings/disallowed_tools_go_in_deny",
+            "claude.agent has no parameter \"disallowed_tools\"",
+            "import \"agent:claude\"\n\nreviewer :: claude.agent(\n  ~disallowed_tools=[ \"Bash(git push *)\", \"WebFetch\" ],\n)\n",
+        ),
+        main_case(
+            "settings/allow_rule_under_bypass",
+            "refuses nothing",
+            "import \"agent:claude\"\n\nbuilder :: claude.agent(\n  ~permission_mode=.bypass_permissions,\n  ~allow=[ \"Read\", \"Bash(make — 日本 *)\" ],\n)\n",
+        ),
+        main_case(
+            "settings/deny_takes_away_an_allowed_tool",
+            "~deny takes away Bash",
+            "import \"agent:claude\"\n\nbuilder :: claude.agent(\n  ~allow=[ \"Bash(make *)\", \"Read\", \"Bash(git diff *)\" ],\n  ~deny=[ \"Bash\" ],\n)\n",
+        ),
+        main_case(
+            "settings/rule_on_a_kind_without_rules",
+            "takes no rules in ~allow",
+            "import \"@test/scribe\"\n\nwriter :: scribe.deep_agent(~allow=[ \"Read\", \"Bash(make *)\" ])\n",
+        )
+        .installed(&[("@test/scribe", Provider)]),
         main_case(
             "settings/slot_needs_proc",
             "needs proc and its parameters",
@@ -2973,7 +2999,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 395;
+const SITES: usize = 397;
 
 #[test]
 fn the_catalogue_covers_every_site() {

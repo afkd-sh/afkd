@@ -7,7 +7,7 @@ REPOS :: [ "blog", "api" ]
 reviewer :: claude.agent(
   ~effort=.high,
   ~skills=[ ],
-  ~tools=[ "Bash", "Read" ],
+  ~allow=[ "Bash", "Read" ],
   ~deny=REPOS,
 )
 

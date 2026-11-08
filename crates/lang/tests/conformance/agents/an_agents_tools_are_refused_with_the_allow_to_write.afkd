@@ -1,0 +1,55 @@
+// case: fail
+// spec: 9.1
+// An agent's own tools go in `~allow` and `~deny`: `tools`, `allowed_tools` and
+// `disallowed_tools` given a list of strings are refused with the list written in its place,
+// and given anything else are a parameter the call has not. An allow rule under
+// `.bypass_permissions` refuses nothing, a bare name in `~deny` takes away a tool `~allow`
+// gives, and a kind whose own tools take no rules refuses one in either list.
+import "afkd"; import "service:manual"; import "agent:claude"
+
+import "@test/scribe"
+
+READS :: [ "Read", "Grep" ]
+
+loaded :: claude.agent(~tools=[ "Read", "Grep" ]) // error: an agent's own tools go in allow // hint: write ~allow=[ "Read", "Grep" ]
+constant :: claude.agent(~tools=READS) // error: an agent's own tools go in allow // hint: write ~allow=READS
+emptied :: claude.agent(~tools=[ ]) // error: an agent's own tools go in allow // hint: write ~allow=[ ]
+counted :: claude.agent(~tools=5) // error: claude.agent has no parameter "tools" // hint: its parameters are timeout, skills, session, model, effort, permission_mode, allow and deny
+allowed :: claude.agent(~allowed_tools=[ "Bash(git *)" ]) // error: claude.agent has no parameter "allowed_tools" // hint: write ~allow=[ "Bash(git *)" ]
+disallowed :: claude.agent(~disallowed_tools=[ "Bash(rm *)", "WebFetch" ]) // error: claude.agent has no parameter "disallowed_tools" // hint: write ~deny=[ "Bash(rm *)", "WebFetch" ]
+wrapped :: claude.agent(
+  ~tools=[ // error: an agent's own tools go in allow // hint: write ~allow=[ … ]
+    "Read",
+    "Grep",
+  ],
+)
+
+bypassed :: claude.agent(
+  ~permission_mode=.bypass_permissions,
+  ~allow=[
+    "Read",
+    "Bash(make *)", // error: under .bypass_permissions the rule "Bash(make *)" refuses nothing // hint: drop ~permission_mode=.bypass_permissions, write "Bash" alone, or put what is refused in ~deny
+    "Edit(src/**)", // error: under .bypass_permissions the rule "Edit(src/**)" refuses nothing // hint: drop ~permission_mode=.bypass_permissions, write "Edit" alone, or put what is refused in ~deny
+  ],
+)
+
+taken :: claude.agent(
+  ~allow=[ "Read", "Bash" ],
+  ~deny=[ "Bash" ], // error: ~deny takes away Bash, which ~allow gives // hint: drop "Bash" from ~allow
+)
+taken_rules :: claude.agent(
+  ~allow=[ "Bash(make *)", "Read", "Bash(git diff *)" ],
+  ~deny=[ "WebFetch", "Bash" ], // error: ~deny takes away Bash, which ~allow gives // hint: drop "Bash(make *)" and "Bash(git diff *)" from ~allow
+)
+
+deep_allow :: scribe.deep_agent(~allow=[ "Read", "Bash(make *)" ]) // error: scribe.deep_agent takes no rules in ~allow // hint: write the tool's name alone: "Bash"
+deep_deny :: scribe.deep_agent(~deny=[ "Bash(rm *)" ]) // error: scribe.deep_agent takes no rules in ~deny // hint: write the tool's name alone: "Bash"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    writer := claude.agent(~tools=[ "Edit" ]) // error: an agent's own tools go in allow // hint: write ~allow=[ "Edit" ]
+    reader := claude.agent(~permission_mode=.bypass_permissions, ~allow=[ "Read(docs/**)" ]) // error: under .bypass_permissions the rule "Read(docs/**)" refuses nothing // hint: drop ~permission_mode=.bypass_permissions, write "Read" alone, or put what is refused in ~deny
+    _ = writer("write it")
+    _ = reader("read it")
+  }
+}

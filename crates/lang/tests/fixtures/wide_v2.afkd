@@ -25,8 +25,7 @@ planner :: claude.agent(
   ~model="opus",
   ~effort=.xhigh,
   ~permission_mode=.accept_edits,
-  ~allow=[ "Read" ],
-  ~tools=[ "Bash", "Edit", "Grep" ],
+  ~allow=[ "Read", "Bash", "Edit", "Grep" ],
   ~skills=[ "code/review", "git/commit" ],
 )
 

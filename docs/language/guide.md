@@ -589,11 +589,11 @@ fixer :: claude.agent(
   ~timeout=1h,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Bash", "Edit", "Read" ],
+  ~allow=[ "Bash", "Edit", "Read" ],
 )
 ```
 
-`name :: claude.agent(…)` makes one, and the kind comes from an import, `import "agent:claude"`. `codex` works the same way, `codex.agent(…)` from `agent:codex`. Every setting is a named argument: `timeout` is the deadline of one call, an hour unless written, and `model`, `permission_mode` and `tools` are passed to claude. A word is written as an enum's member, `.accept_edits`, and a list as a list. An argument the kind does not take is a load error.
+`name :: claude.agent(…)` makes one, and the kind comes from an import, `import "agent:claude"`. `codex` works the same way, `codex.agent(…)` from `agent:codex`. Every setting is a named argument: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A word is written as an enum's member, `.accept_edits`, and a list as a list. An argument the kind does not take is a load error.
 
 Made with `:=` inside code instead, an agent is a local, made each time that code runs, so its settings can be values the run picked:
 
@@ -728,7 +728,7 @@ fixer :: claude.agent(
   ~timeout=1h,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Bash", "Edit", "Read" ],
+  ~allow=[ "Bash", "Edit", "Read" ],
 )
 
 nightly :: service(daily) {
@@ -1011,7 +1011,7 @@ fixer :: claude.agent(
   ~timeout=1h,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Bash", "Edit", "Read" ],
+  ~allow=[ "Bash", "Edit", "Read" ],
 )
 
 run_tests :: proc(run: afkd.Run) -> bool {
@@ -1244,7 +1244,7 @@ fixer :: claude.agent(
   ~timeout=1h,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Bash", "Edit", "Read" ],
+  ~allow=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
@@ -1463,7 +1463,7 @@ fixer :: claude.agent(
   ~timeout=1h,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Bash", "Edit", "Read" ],
+  ~allow=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
@@ -1637,7 +1637,7 @@ fixer :: claude.agent(
   ~timeout=1h,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Bash", "Edit", "Read" ],
+  ~allow=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
@@ -1873,7 +1873,7 @@ fixer :: claude.agent(
   ~timeout=1h,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Bash", "Edit", "Read" ],
+  ~allow=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
@@ -2156,7 +2156,7 @@ fixer :: claude.agent(
   ~timeout=1h,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Bash", "Edit", "Read" ],
+  ~allow=[ "Bash", "Edit", "Read" ],
 )
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
@@ -2427,7 +2427,7 @@ fixer :: claude.agent(
   ~timeout=1h,
   ~model="sonnet",
   ~permission_mode=.accept_edits,
-  ~tools=[ "Bash", "Edit", "Read" ],
+  ~allow=[ "Bash", "Edit", "Read" ],
 )
 
 fix :: proc(check: Check, run: afkd.Run) {

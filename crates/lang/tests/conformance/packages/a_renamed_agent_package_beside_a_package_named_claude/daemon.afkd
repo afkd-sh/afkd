@@ -5,7 +5,7 @@ import "claude"
 
 reviewer :: claude_agent.agent(
   ~model="opus",
-  ~tools=[ "Read" ],
+  ~allow=[ "Read" ],
 )
 
 ask :: proc(a: claude_agent.Agent) -> Result[str, claude_agent.Error] {

@@ -97,13 +97,15 @@ welcome :: service(interval) {
 //   // afkd binary; run `afkd unpack-skills` to write a copy of the whole set into
 //   // ~/.config/afkd/skills when you want to inspect or modify them.
 //
-//   // Tool permissions - three optional lists that scope what THIS agent may do,
-//   // forwarded to claude verbatim. These are SCOPING, not confinement: the sandbox
-//   // stays the security boundary. Unattended, `allow` is what actually ENABLES a
-//   // capability, so reason about it together with `permission_mode`.
-//   ~tools=[ "Read", "Edit", "Bash", "Grep", "Glob" ], // the loaded tool universe
-//   ~allow=[ "Bash(git *)", "Bash(cargo *)" ],         // auto-approved
-//   ~deny=[ "Bash(rm *)", "WebFetch" ],                // blocked (deny wins)
+//   // Tool permissions - two optional lists that scope what THIS agent may do.
+//   // These are SCOPING, not confinement: the sandbox stays the security boundary.
+//   // `allow` is what the agent has and may use: a tool's name gives all of it, and
+//   // a rule such as "Bash(git *)" gives the tool for what the rule matches alone.
+//   // Unattended, nobody answers a prompt, so a call no item allows is refused, in
+//   // every mode but bypass_permissions, which takes no rule in `allow`. With no `allow` the
+//   // agent has every tool. `deny` is what it may never do, in every mode.
+//   ~allow=[ "Read", "Edit", "Grep", "Glob", "Bash(git *)", "Bash(cargo *)" ],
+//   ~deny=[ "Bash(rm *)", "WebFetch" ],
 // )
 //
 // reviewer :: codex.agent(~model="gpt-5.1-codex", ~effort=.high)

@@ -152,15 +152,8 @@ mod tests {
                 scalar("permission_mode", "Read"),
                 "unknown setting `permission_mode`",
             ),
-            (scalar("tools", "Read"), "unknown setting `tools`"),
-            (
-                scalar("allowed_tools", "Read"),
-                "unknown setting `allowed_tools`",
-            ),
-            (
-                scalar("disallowed_tools", "Read"),
-                "unknown setting `disallowed_tools`",
-            ),
+            (scalar("allow", "Read"), "unknown setting `allow`"),
+            (scalar("deny", "Read"), "unknown setting `deny`"),
             (scalar("modle", "gpt-5.1-codex"), "did you mean `model`"),
         ];
         for (entry, problem) in cases {

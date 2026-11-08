@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use afkd_lang::schema::item_tool;
+
 use crate::settings::ClaudeAgentConfig;
 
 /// Whether a session launch resumes an existing conversation or creates one under a
@@ -98,10 +100,24 @@ pub(crate) fn build_args(
         args.push(schema.to_owned());
     }
 
-    // Each is variadic; an empty list omits the flag. Entries forward verbatim.
-    push_list_flag(&mut args, "--tools", &cfg.tools);
-    push_list_flag(&mut args, "--allowed-tools", &cfg.allowed_tools);
-    push_list_flag(&mut args, "--disallowed-tools", &cfg.disallowed_tools);
+    // `allow` splits in two: each item's tool is loaded, once however many rules name it,
+    // and the item runs without asking. An empty `allow` loads no tool, which the CLI spells
+    // `""`; an unset one leaves every tool loaded. Each flag is variadic, and an empty list
+    // omits it.
+    if let Some(allow) = &cfg.allow {
+        let mut tools: Vec<String> = Vec::new();
+        for tool in allow.iter().map(|item| item_tool(item)) {
+            if !tools.iter().any(|seen| seen == tool) {
+                tools.push(tool.to_owned());
+            }
+        }
+        if tools.is_empty() {
+            tools.push(String::new());
+        }
+        push_list_flag(&mut args, "--tools", &tools);
+        push_list_flag(&mut args, "--allowed-tools", allow);
+    }
+    push_list_flag(&mut args, "--disallowed-tools", &cfg.deny);
 
     // Among the options before `--`; only the mint carries the `-n` label.
     if let Some(session) = session {
@@ -178,10 +194,18 @@ mod tests {
             id: "22222222-2222-2222-2222-222222222222".into(),
             name: "groom-card-42".into(),
         };
-        let tooled = ClaudeAgentConfig {
-            tools: owned(&["Read", "Edit", "Bash"]),
-            allowed_tools: owned(&["Bash(git *)", "Bash(cargo *)"]),
-            disallowed_tools: owned(&["Bash(rm *)", "WebFetch"]),
+        let allowing = |allow: &[&str], deny: &[&str]| ClaudeAgentConfig {
+            allow: Some(owned(allow)),
+            deny: owned(deny),
+            ..ClaudeAgentConfig::default()
+        };
+        let names = allowing(&["Read", "Grep", "Edit"], &[]);
+        let rule = allowing(&["Read", "Bash(make *)"], &[]);
+        let two_rules = allowing(&["Bash(git diff *)", "Read", "Bash(git log *)"], &[]);
+        let denied = allowing(&["Read", "Bash"], &["Bash(glab *)", "WebFetch"]);
+        let none = allowing(&[], &[]);
+        let only_denied = ClaudeAgentConfig {
+            deny: owned(&["Bash(rm *)"]),
             ..ClaudeAgentConfig::default()
         };
         let tuned = ClaudeAgentConfig {
@@ -230,9 +254,9 @@ mod tests {
                     "do the thing",
                 ],
             ),
-            // The three lists forward verbatim, the `Bash(git *)` rule grammar included.
+            // A name is loaded and runs without asking.
             (
-                &tooled,
+                &names,
                 &[],
                 None,
                 None,
@@ -240,17 +264,91 @@ mod tests {
                 vec![
                     "--tools",
                     "Read",
+                    "Grep",
                     "Edit",
+                    "--allowed-tools",
+                    "Read",
+                    "Grep",
+                    "Edit",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // A rule loads its tool and runs only what it matches, verbatim.
+            (
+                &rule,
+                &[],
+                None,
+                None,
+                PromptDelivery::Positional,
+                vec![
+                    "--tools",
+                    "Read",
                     "Bash",
                     "--allowed-tools",
-                    "Bash(git *)",
-                    "Bash(cargo *)",
+                    "Read",
+                    "Bash(make *)",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // Two rules on one tool load it once, where the first names it.
+            (
+                &two_rules,
+                &[],
+                None,
+                None,
+                PromptDelivery::Positional,
+                vec![
+                    "--tools",
+                    "Bash",
+                    "Read",
+                    "--allowed-tools",
+                    "Bash(git diff *)",
+                    "Read",
+                    "Bash(git log *)",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // `deny` forwards verbatim beside `allow`, its rule grammar included.
+            (
+                &denied,
+                &[],
+                None,
+                None,
+                PromptDelivery::Positional,
+                vec![
+                    "--tools",
+                    "Read",
+                    "Bash",
+                    "--allowed-tools",
+                    "Read",
+                    "Bash",
                     "--disallowed-tools",
-                    "Bash(rm *)",
+                    "Bash(glab *)",
                     "WebFetch",
                     "--",
                     "do the thing",
                 ],
+            ),
+            // An empty `allow` loads no tool, and allows nothing.
+            (
+                &none,
+                &[],
+                None,
+                None,
+                PromptDelivery::Positional,
+                vec!["--tools", "", "--", "do the thing"],
+            ),
+            // No `allow` leaves every tool loaded, `deny` still refusing its part.
+            (
+                &only_denied,
+                &[],
+                None,
+                None,
+                PromptDelivery::Positional,
+                vec!["--disallowed-tools", "Bash(rm *)", "--", "do the thing"],
             ),
             // ADR-0017 Revision §2: a staged plugin dir under scratch.
             (
@@ -383,9 +481,8 @@ mod tests {
             model: Some("opus".into()),
             effort: Some("high".into()),
             permission_mode: Some("bypassPermissions".into()),
-            tools: owned(&["Bash", "Edit", "Read", "Write"]),
-            allowed_tools: owned(&["Bash(git *)"]),
-            disallowed_tools: owned(&["WebFetch"]),
+            allow: Some(owned(&["Bash", "Edit", "Read", "Write"])),
+            deny: owned(&["Bash(git push *)", "WebFetch"]),
             session: Some("develop-@{run:thread}".into()),
         };
         let create = SessionArgs {

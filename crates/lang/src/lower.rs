@@ -18,7 +18,7 @@ use crate::model::{
     DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
 };
 use crate::package::MAIN;
-use crate::schema::AGENT_KINDS;
+use crate::schema::{self, AGENT_KINDS};
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 use crate::Value;
 
@@ -49,9 +49,6 @@ const SCRATCH_BIND: &str = "@{run:scratch_dir}";
 
 /// The key a `per_claim` session is kept under: the claimed item's thread (§9.4).
 const CLAIM_SESSION: &str = "@{run:thread}";
-
-/// Claude's v1 key names for v2's (§20.2).
-const CLAUDE_KEYS: [(&str, &str); 2] = [("allow", "allowed_tools"), ("deny", "disallowed_tools")];
 
 /// Claude's `permission_mode` spellings for v2's words; `auto`, `manual` and `plan` are
 /// the same in both. No other claude key takes these words, so the table applies to
@@ -113,7 +110,7 @@ const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 /// `Err` holds every construct the model cannot hold, not only the first.
 pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     let mut lowering = Lowering::default();
-    let reserved: Vec<String> = crate::schema::service_reserved()
+    let reserved: Vec<String> = schema::service_reserved()
         .names()
         .into_iter()
         .map(str::to_owned)
@@ -219,7 +216,7 @@ pub fn agent_for_call(
         }
     }
     let tree = if agent.worker_kind == "claude" {
-        lowering.tree(&agent.file, &others, &claude_key, &claude_word)
+        lowering.tree(&agent.file, &others, &|key| key.to_owned(), &claude_word)
     } else {
         lowering.tree(&agent.file, &others, &|key| key.to_owned(), &|word| {
             word.to_owned()
@@ -644,6 +641,7 @@ impl Lowering {
                 _ => {}
             }
         }
+        self.agent_tools(&origin.file, &worker_kind, claude, &agent.settings);
         let others = ir::Settings {
             entries: agent
                 .settings
@@ -654,7 +652,7 @@ impl Lowering {
                 .collect(),
         };
         let settings = if claude {
-            self.tree(&origin.file, &others, &claude_key, &claude_word)
+            self.tree(&origin.file, &others, &|key| key.to_owned(), &claude_word)
         } else {
             self.tree(&origin.file, &others, &|key| key.to_owned(), &|word| {
                 word.to_owned()
@@ -681,6 +679,45 @@ impl Lowering {
             settings,
             plugin_settings,
             reply: agent.reply.clone(),
+        }
+    }
+
+    /// The refusals of the own tools an agent of kind `kind` is given in `allow` and taken in
+    /// `deny` (§9.1), which the checker reports where it knows the values: what a local agent
+    /// is made with at run time fails its run with the same words.
+    fn agent_tools(&mut self, file: &Path, kind: &str, claude: bool, settings: &ir::Settings) {
+        let setting = |key: &str| settings.entries.iter().find(|setting| setting.key == key);
+        let items = |key: &str| -> Vec<(usize, &str)> {
+            let Some(setting) = setting(key) else {
+                return Vec::new();
+            };
+            let ir::SettingValue::Value(Value::List(items)) = &setting.value else {
+                return Vec::new();
+            };
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    Value::Str(item) => Some((setting.line, item.as_str())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let bypass = claude
+            && setting("permission_mode").is_some_and(|mode| match &mode.value {
+                ir::SettingValue::Word(word) | ir::SettingValue::Value(Value::Str(word)) => {
+                    word == "bypass_permissions"
+                }
+                _ => false,
+            });
+        let faults = schema::tool_faults(kind, claude, &items("allow"), &items("deny"), bypass);
+        for fault in faults {
+            self.error(
+                At {
+                    file,
+                    line: fault.at,
+                },
+                fault.message,
+            );
         }
     }
 
@@ -956,14 +993,6 @@ fn hook_list() -> String {
     format!("{} and {last}", rest.join(", "))
 }
 
-fn claude_key(key: &str) -> String {
-    CLAUDE_KEYS
-        .iter()
-        .find(|(v2, _)| *v2 == key)
-        .map_or(key, |(_, v1)| v1)
-        .to_owned()
-}
-
 fn claude_word(word: &str) -> String {
     CLAUDE_PERMISSION_MODES
         .iter()
@@ -1034,14 +1063,14 @@ mod tests {
     #[test]
     fn an_agent_made_at_run_time_lowers_as_one_written_at_load() {
         // `writer := claude.agent(~model=m, ~effort=e, ~allow=a, ~timeout=5m,
-        // ~permission_mode=.bypass_permissions)` with `m`, `e` and `a` known when it runs,
+        // ~permission_mode=.dont_ask)` with `m`, `e` and `a` known when it runs,
         // and a plugin kind's alike: each lowers to the agent written with those values.
         use ir::SettingValue::{Value as Val, Word};
         let text = |t: &str| Value::Str(t.into());
         let claude = Kind::Builtin("claude".into());
         let known = vec![
             set("timeout", Val(Value::Duration(300_000))),
-            set("permission_mode", Word("bypass_permissions".into())),
+            set("permission_mode", Word("dont_ask".into())),
         ];
         let made = ir::MadeAgent {
             base: agent_of(&claude, known.clone()),
@@ -1073,8 +1102,8 @@ mod tests {
         let read = |key: &str| lowered.settings.opt_scalar(key);
         assert_eq!(read("model"), Some("claude-sonnet-5 — 日本 ✓"));
         assert_eq!(read("effort"), Some("high"));
-        assert_eq!(read("allowed_tools"), Some("Bash(git status:*)"));
-        assert_eq!(read("permission_mode"), Some("bypassPermissions"));
+        assert_eq!(read("allow"), Some("Bash(git status:*)"));
+        assert_eq!(read("permission_mode"), Some("dontAsk"));
 
         let scribe = Kind::Plugin {
             install: "@test/scribe".into(),
@@ -1103,6 +1132,90 @@ mod tests {
                 ("model".to_owned(), Val(text("scribe-2"))),
             ]
         );
+    }
+
+    #[test]
+    fn own_tools_a_local_agent_is_made_with_at_run_time_are_judged_as_written() {
+        // `writer := claude.agent(~allow=a, ~deny=d, ~permission_mode=p)` with `a`, `d` and
+        // `p` known when it runs: what the checker refuses at load fails the made agent with
+        // its words, a plugin kind named by its key.
+        use ir::SettingValue::Word;
+        let list = |items: &[&str]| {
+            Value::List(
+                items
+                    .iter()
+                    .map(|item| Value::Str((*item).into()))
+                    .collect(),
+            )
+        };
+        let claude = Kind::Builtin("claude".into());
+        let scribe = Kind::Plugin {
+            install: "@test/scribe".into(),
+            kind: "deep".into(),
+        };
+        let made = |kind: &Kind, mode: &str, allow: &[&str], deny: &[&str]| {
+            let made = ir::MadeAgent {
+                base: agent_of(kind, vec![set("permission_mode", Word(mode.into()))]),
+                args: vec![made_arg("allow", false), made_arg("deny", false)],
+            };
+            lower_agent(&made.with_values(vec![list(allow), list(deny)]))
+        };
+        for (kind, mode, allow, deny, refused) in [
+            (
+                &claude,
+                "bypass_permissions",
+                &["Read", "Bash(make *)"][..],
+                &[][..],
+                Some("under .bypass_permissions the rule \"Bash(make *)\" refuses nothing"),
+            ),
+            (
+                &claude,
+                "dont_ask",
+                &["Read", "Bash(make *)", "Bash(git diff *)"],
+                &["Bash"],
+                Some("~deny takes away Bash, which ~allow gives"),
+            ),
+            (
+                &scribe,
+                "dont_ask",
+                &["Read"],
+                &["Bash(rm *)"],
+                Some("@test/scribe.deep takes no rules in ~deny"),
+            ),
+            (
+                &claude,
+                "bypass_permissions",
+                &["Read", "Bash"],
+                &["Bash(glab *)", "WebFetch"],
+                None,
+            ),
+            (
+                &claude,
+                "dont_ask",
+                &["Bash(make *)"],
+                &["Bash(rm *)"],
+                None,
+            ),
+        ] {
+            match (made(kind, mode, allow, deny), refused) {
+                (Err(message), Some(refused)) => assert_eq!(message, refused),
+                (Ok(_), None) => {}
+                (got, want) => panic!("{allow:?} {deny:?} under {mode}: {got:?}, not {want:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_allow_is_written_and_an_unset_one_is_not() {
+        // `~allow=[ ]` gives the agent no tools, where no `~allow` gives it every tool, so
+        // the worker reads the two apart.
+        let claude = Kind::Builtin("claude".into());
+        let empty = ir::SettingValue::Value(Value::List(Vec::new()));
+        let lowered = Lowering::default().agent(&agent_of(&claude, vec![set("allow", empty)]));
+        assert!(lowered.settings.has("allow"), "{:?}", lowered.settings);
+        assert_eq!(lowered.settings.list("allow"), [] as [String; 0]);
+        let unset = Lowering::default().agent(&agent_of(&claude, Vec::new()));
+        assert!(!unset.settings.has("allow"), "{:?}", unset.settings);
     }
 
     #[test]
@@ -1314,10 +1427,7 @@ mod tests {
     }
 
     #[test]
-    fn claudes_spellings_are_one_table() {
-        assert_eq!(claude_key("allow"), "allowed_tools");
-        assert_eq!(claude_key("deny"), "disallowed_tools");
-        assert_eq!(claude_key("tools"), "tools");
+    fn claudes_permission_modes_are_one_table() {
         assert_eq!(claude_word("bypass_permissions"), "bypassPermissions");
         assert_eq!(claude_word("accept_edits"), "acceptEdits");
         assert_eq!(claude_word("dont_ask"), "dontAsk");

@@ -694,11 +694,11 @@ fn an_agents_call_prints_as_any_call_does() {
 quick :: claude.agent(
   ~model="haiku",
 )
-reviewer :: claude.agent(~model="opus — 日本", ~timeout=20m, ~effort=.high, ~permission_mode=.bypass_permissions, ~tools=[ "Read", "Grep", "Bash(cargo test:*)" ])
+reviewer :: claude.agent(~model="opus — 日本", ~timeout=20m, ~effort=.high, ~permission_mode=.dont_ask, ~allow=[ "Read", "Grep", "Bash(cargo test:*)" ])
 critic :: claude.agent(
   ~model="opus",
   // reads the diff, never writes it
-  ~tools=[ "Read" ], ~effort=.max,
+  ~allow=[ "Read" ], ~effort=.max,
 )
 "#,
         r#"import "agent:claude"
@@ -708,13 +708,13 @@ reviewer :: claude.agent(
   ~model="opus — 日本",
   ~timeout=20m,
   ~effort=.high,
-  ~permission_mode=.bypass_permissions,
-  ~tools=[ "Read", "Grep", "Bash(cargo test:*)" ],
+  ~permission_mode=.dont_ask,
+  ~allow=[ "Read", "Grep", "Bash(cargo test:*)" ],
 )
 critic :: claude.agent(
   ~model="opus",
   // reads the diff, never writes it
-  ~tools=[ "Read" ],
+  ~allow=[ "Read" ],
   ~effort=.max,
 )
 "#,

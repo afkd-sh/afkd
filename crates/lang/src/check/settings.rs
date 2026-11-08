@@ -470,6 +470,27 @@ fn is_member(expr: &Expr, member: &str) -> bool {
     matches!(&expr.unparen().kind, ExprKind::EnumValue(m) if m.name == member)
 }
 
+/// Two list arguments written `a` and `b` as one, their items in order, or `…` when either
+/// is not written inline.
+fn joined_lists(a: &str, b: &str) -> String {
+    let items = |list: &str| {
+        list.strip_prefix('[')
+            .and_then(|list| list.strip_suffix(']'))
+            .map(|items| items.trim().to_owned())
+    };
+    match (items(a), items(b)) {
+        (Some(a), Some(b)) => {
+            let both: Vec<String> = [a, b].into_iter().filter(|i| !i.is_empty()).collect();
+            if both.is_empty() {
+                "[ ]".to_owned()
+            } else {
+                format!("[ {} ]", both.join(", "))
+            }
+        }
+        _ => "…".to_owned(),
+    }
+}
+
 /// The parameters of the call that makes an agent of `found` (§9.2): each of the kind's
 /// settings, named-only, in its schema's order, with the type its key takes, required
 /// when the key is. A compiled-in kind's `effort` takes the kind's `Effort`, any other
@@ -747,6 +768,7 @@ impl<'a> Checker<'a> {
         let bound = self.in_code(sc, Site::Setting, Code::None, |this, sc| {
             this.bind(sc, def.span, &sig, def.args(), shown, Words::Agent)
         });
+        self.agent_tools(sc, shown, &found, &sig, &bound.args);
         for (param, arg) in sig.params.iter().zip(bound.args) {
             let Some(arg) = arg else {
                 continue;
@@ -824,6 +846,62 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The refusals of the own tools an agent of `found`, made by a call to `shown`, is given
+    /// in `allow` and taken in `deny` (§9.1), its arguments `args` bound to `sig`'s
+    /// parameters: each item known at load is judged at its place.
+    fn agent_tools(
+        &mut self,
+        sc: &Scope<'a>,
+        shown: &str,
+        found: &FoundKind,
+        sig: &Signature,
+        args: &[Option<&'a ast::Arg>],
+    ) {
+        let arg = |name: &str| {
+            let at = sig.params.iter().position(|param| param.name == name)?;
+            args[at].map(|arg| &arg.value)
+        };
+        let items = |list: &str| -> Vec<(Span, String)> {
+            let Some(value) = arg(list) else {
+                return Vec::new();
+            };
+            let known = |value: Option<Value>| match value {
+                Some(Value::Str(item)) => Some(item),
+                _ => None,
+            };
+            match &value.unparen().kind {
+                ExprKind::List(items) => items
+                    .iter()
+                    .filter_map(|item| Some((item.span, known(self.load_value(sc, item))?)))
+                    .collect(),
+                // A constant that holds the list, judged at its name.
+                _ => match self.load_value(sc, value) {
+                    Some(Value::List(items)) => items
+                        .into_iter()
+                        .filter_map(|item| Some((value.span, known(Some(item))?)))
+                        .collect(),
+                    _ => Vec::new(),
+                },
+            }
+        };
+        let (allow, deny) = (items("allow"), items("deny"));
+        if allow.is_empty() && deny.is_empty() {
+            return;
+        }
+        let claude = matches!(&found.kind, ir::Kind::Builtin(kind) if kind == "claude");
+        let bypass = claude
+            && arg("permission_mode").is_some_and(|mode| {
+                is_member(mode, "bypass_permissions")
+                    || self.load_value(sc, mode) == Some(Value::Str("bypass_permissions".into()))
+            });
+        for fault in schema::tool_faults(shown, claude, &allow, &deny, bypass) {
+            self.push(
+                sc.file,
+                Diagnostic::error(fault.at, fault.message).hint(fault.hint),
+            );
+        }
+    }
+
     /// The parts of `value`, through parentheses, when it is a call that makes an agent
     /// (§9.1): its leaf, not a local, binds an agent package, or a provider plugin that
     /// declares no action of the member's name, or names an agent package the file does not
@@ -877,6 +955,7 @@ impl<'a> Checker<'a> {
         let shown = self.text(sc.file, made.callee);
         let sig = agent_params(&found);
         let bound = self.bind(sc, call.span, &sig, made.args, shown, Words::Agent);
+        self.agent_tools(sc, shown, &found, &sig, &bound.args);
         for (param, arg) in sig.params.iter().zip(bound.args) {
             let Some(arg) = arg else {
                 continue;
@@ -973,17 +1052,31 @@ impl<'a> Checker<'a> {
             .map(|ret| format!("[{}]", self.text(file, ret.span)))
             .unwrap_or_default();
         let settings = found.as_ref().map(|found| &found.schema.settings);
-        let args: Vec<String> = def
-            .body
+        // A body's `tools` is a kind's own tools, which its call gives in `allow`.
+        let takes_allow = settings.is_some_and(|schema| schema.key("allow").is_some());
+        let mut written: Vec<(&str, String)> = Vec::new();
+        for setting in def.body.iter().flat_map(|body| &body.settings) {
+            let (key, tools) = match setting.key.name.as_str() {
+                "tools" if takes_allow => ("allow", true),
+                key => (key, false),
+            };
+            let ty = settings
+                .and_then(|schema| schema.key(key))
+                .map(|key| &key.ty);
+            let value = self.setting_as_arg(file, &setting.value, ty);
+            match written
+                .iter_mut()
+                .find(|(k, _)| *k == key && key == "allow")
+            {
+                // One `~allow` holds both lists, the tools first.
+                Some((_, first)) if tools => *first = joined_lists(&value, first),
+                Some((_, first)) => *first = joined_lists(first, &value),
+                None => written.push((key, value)),
+            }
+        }
+        let args: Vec<String> = written
             .iter()
-            .flat_map(|body| &body.settings)
-            .map(|setting| {
-                let ty = settings
-                    .and_then(|schema| schema.key(&setting.key.name))
-                    .map(|key| &key.ty);
-                let value = self.setting_as_arg(file, &setting.value, ty);
-                format!("~{}={value}", setting.key.name)
-            })
+            .map(|(key, value)| format!("~{key}={value}"))
             .collect();
         self.push(
             file,
@@ -2298,7 +2391,6 @@ mod tests {
                     true,
                     Optional
                 ),
-                ("tools", strings.clone(), true, Optional),
                 ("allow", strings.clone(), true, Optional),
                 ("deny", strings.clone(), true, Optional),
             ]

@@ -1340,7 +1340,7 @@ An agent is a named, pre-tuned worker with a deadline: a coding agent you call w
 
 ### Making an agent
 
-`name :: claude.agent(...)` makes one. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "agent:claude"` gives `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `tools`, `allow` and `deny` for claude. A word is an enum's member, `~effort=.high`, and a list is a list, `~tools=[ "Bash", "Read" ]`. An argument the kind does not take is a load error.
+`name :: claude.agent(...)` makes one. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "agent:claude"` gives `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A word is an enum's member, `~effort=.high`, and a list is a list, `~allow=[ "Bash", "Read" ]`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. An argument the kind does not take is a load error.
 
 ```afkd
 import "afkd"
@@ -1353,8 +1353,8 @@ builder :: claude.agent(
   ~model="opus",
   ~effort=.high,
   ~permission_mode=.bypass_permissions,
-  ~tools=[ "Bash", "Edit", "Read", "Write" ],
-  ~allow=[ "Bash(cargo:*)" ],
+  ~allow=[ "Bash", "Edit", "Read", "Write" ],
+  ~deny=[ "Bash(git push *)" ],
 )
 
 reviewer :: codex.agent(~timeout=20m, ~model="gpt-5.1-codex", ~effort=.high)

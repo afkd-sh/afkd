@@ -25,13 +25,13 @@ coder :: claude.agent(
   ~effort=.medium,
   ~permission_mode=.accept_edits,
   ~skills=[ "telegram" ], // skill names, here a bundled one (default: none)
-  // Tool permissions: three optional lists that scope what THIS agent may do, each
-  // forwarded to a `claude` flag verbatim. They are SCOPING, not confinement: the
-  // sandbox stays the security boundary. Unattended, `allow` is what actually
-  // ENABLES a capability, so reason about it together with `permission_mode`.
-  ~tools=[ "Read", "Edit", "Bash", "Grep", "Glob" ], // the loaded universe
-  ~allow=[ "Bash(git *)", "Bash(cargo *)" ], // auto-approved
-  ~deny=[ "Bash(rm *)", "WebFetch" ], // blocked (deny wins)
+  // Tool permissions: two optional lists that scope what THIS agent may do. They are
+  // SCOPING, not confinement: the sandbox stays the security boundary. `allow` is what
+  // the agent has and may use, a tool's name for all of it and a rule for what the
+  // rule matches alone. Unattended, a call no item allows is refused. `deny` is what
+  // it may never do, in every permission mode.
+  ~allow=[ "Read", "Edit", "Grep", "Glob", "Bash(git *)", "Bash(cargo *)" ],
+  ~deny=[ "Bash(git push *)", "WebFetch" ],
 )
 
 // The same worker for a strict read-only review. A call sets its own timeout, model
