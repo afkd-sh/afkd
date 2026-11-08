@@ -344,10 +344,9 @@ mod tests {
     /// ADR-0074's prose convention, walked over **every** variant: each
     /// `card_message`/`fix_note` opens on a capital or on a literal the reader wrote (a
     /// backticked identifier, a path, an `@{…}` reference, a digit), ends without a
-    /// period, and carries no contraction. Errors and warnings render in the *same*
-    /// aligned card, so this is the error half of one convention — its warning twin is
-    /// `warning::tests::every_warning_variant_words_its_card_to_the_prose_convention`,
-    /// and both call the one predicate in [`crate::report`].
+    /// period, and carries no contraction. The walk covers the `validate` card's error
+    /// cells only, and it is the one caller of [`crate::report::assert_card_prose`]
+    /// outside that predicate's own test.
     ///
     /// A new variant with no wording cannot slip past: `card_message` and `fix_note` are
     /// exhaustive matches on `self`, so an unworded variant fails to **compile** long

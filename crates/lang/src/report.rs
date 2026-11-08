@@ -100,7 +100,7 @@ pub struct ImportEdge {
 }
 
 /// Covers the seam this module owns: how a [`Finding`] locates itself, and the
-/// card-prose guard both catalogue walks call.
+/// card-prose guard the error catalogue's prose walk calls.
 #[cfg(test)]
 mod tests {
     use super::*;
