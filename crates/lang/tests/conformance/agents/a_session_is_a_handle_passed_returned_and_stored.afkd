@@ -30,7 +30,7 @@ site :: service(manual) {
     keyed := open(coder, "card-#{run.id}")
     both := [chat, keyed]
     by_name := { first: chat, second: keyed }
-    pair := Pair{ chat: chat, label: "naïve" }
+    pair := Pair{ chat, label: "naïve" }
     maybe: claude.Session? = nil
     maybe = chat
     r := pair.chat("plan")

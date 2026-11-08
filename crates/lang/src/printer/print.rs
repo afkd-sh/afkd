@@ -992,10 +992,14 @@ impl<'s> Printer<'s> {
                     fields
                         .iter()
                         .map(|field| {
-                            let doc = Doc::Concat(vec![
-                                Doc::text(format!("{}: ", field.name.name)),
-                                p.expr(&field.value),
-                            ]);
+                            let doc = if field.short {
+                                Doc::text(field.name.name.clone())
+                            } else {
+                                Doc::Concat(vec![
+                                    Doc::text(format!("{}: ", field.name.name)),
+                                    p.expr(&field.value),
+                                ])
+                            };
                             p.list_item(&field.trivia, doc)
                         })
                         .collect()

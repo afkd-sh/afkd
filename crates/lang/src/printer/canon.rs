@@ -2,9 +2,9 @@
 //! spellings lang-v2 leaves to it (§8.1, §2.6, §7.11, §4.3, §7.6). A default drops a type
 //! its value already gives, an identifier map key loses its quotes, an `sh("…")` assigned
 //! whole becomes the `$` value that runs the same command, a setting's list of one
-//! becomes its item, a named argument `~x=x` becomes `~x`, and a `return` that ends a
-//! proc's body becomes the value it returns, each only where the result reads back the
-//! same.
+//! becomes its item, a named argument `~x=x` becomes `~x`, a struct field `x: x` becomes
+//! `x`, and a `return` that ends a proc's body becomes the value it returns, each only
+//! where the result reads back the same.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -18,7 +18,7 @@ use crate::ast::{
 };
 use crate::diag::Span;
 use crate::lexer::{is_identifier, Keyword};
-use crate::parser::MATCH;
+use crate::parser::{type_like, MATCH};
 
 /// Sorts the imports, std packages first, then packages and plugins, each by path, and
 /// settles every spelling in a package file. Returns where each `return` it dropped was
@@ -290,9 +290,19 @@ impl Canon {
                     self.expr(&mut entry.value);
                 }
             }
-            ExprKind::StructLit { fields, .. } => {
-                for field in fields {
+            ExprKind::StructLit { name, fields } => {
+                // A `{` after a name that is not type-like opens a literal only on a written
+                // first field, so that one keeps its value.
+                let alone_first = name
+                    .segments
+                    .last()
+                    .is_some_and(|last| type_like(&last.name));
+                for (i, field) in fields.iter_mut().enumerate() {
                     self.expr(&mut field.value);
+                    // `x: x` fills the field from the name in scope, which `x` alone says.
+                    field.short = (i > 0 || alone_first)
+                        && field.value.trivia.is_empty()
+                        && matches!(&field.value.kind, ExprKind::Name(value) if *value == field.name.name);
                 }
             }
             ExprKind::Paren(inner) => self.expr(inner),

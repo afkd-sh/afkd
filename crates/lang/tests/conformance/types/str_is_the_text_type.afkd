@@ -64,7 +64,7 @@ site :: service(manual) {
     label: str = greet("Zoë 🦀", nil)
     labels: Map[str] = { en: "build", ja: "ビルド" }
     string := len(label)
-    note := Note{ title: "夜間 ✓", string: string, tags: labels }
+    note := Note{ title: "夜間 ✓", string, tags: labels }
     lane: Result[int, str] = lane_of("ops 🚦")
     text: Result[str, fs.Error] = notes("notes ünï.md")
     names: Result[List[str], json.Error] = json.decode(text ?? "[]", List[str])

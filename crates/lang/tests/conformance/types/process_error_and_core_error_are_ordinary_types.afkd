@@ -44,7 +44,7 @@ site :: service(manual) {
       .ok(_) => { }
       .err(err) => second = err
     }
-    failures := Failures{ build: built.error, run: nil, review: review, second: second }
+    failures := Failures{ build: built.error, run: nil, review, second }
     e := first([ built.error, tested.error ])
     if e != nil { fail(why(e)) }
     if failures.review != nil || failures.second != nil { fail("an agent failed") }

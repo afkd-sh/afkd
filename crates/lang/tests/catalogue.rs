@@ -377,6 +377,11 @@ fn cases() -> Vec<Case> {
             "Config :: struct { pause: duration }\n\ndeploy :: proc(~pause := 5s) {\n  $ echo #{pause}\n}\n\ngo :: proc(cfg: Config) {\n  deploy(~cfg.pause)\n}\n",
         ),
         main_case(
+            "parser/field_alone_takes_a_name",
+            "a field alone takes a plain name",
+            "Check :: struct { name: str, ok: bool }\nRun_Result :: struct { name: str }\n\nrun_check :: proc(r: Run_Result) -> Check {\n  Check{ r.name, ok: true }\n}\n",
+        ),
+        main_case(
             "parser/named_argument_needs_tilde",
             "named argument needs ~",
             "deploy :: proc(~pause := 5s) {\n  $ echo #{pause}\n}\n\ngo :: proc() {\n  deploy(pause=1m)\n}\n",
@@ -954,6 +959,11 @@ fn cases() -> Vec<Case> {
             "resolve/tilde_name_not_declared",
             "\"pause\" is not declared",
             "deploy :: proc(~pause := 5s) {\n  $ echo #{pause}\n}\n\ngo :: proc() {\n  deploy(~pause)\n}\n",
+        ),
+        main_case(
+            "resolve/field_name_not_declared",
+            "\"name\" is not declared",
+            "Check :: struct { name: str, ok: bool }\n\nrun_check :: proc() -> Check {\n  Check{ name, ok: true }\n}\n",
         ),
         main_case(
             "resolve/discard_declared",
@@ -2959,7 +2969,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 394;
+const SITES: usize = 395;
 
 #[test]
 fn the_catalogue_covers_every_site() {

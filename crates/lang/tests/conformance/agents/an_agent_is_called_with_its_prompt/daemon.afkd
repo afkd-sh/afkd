@@ -44,7 +44,7 @@ site :: service(manual) {
       $ echo "#{r ?? ""}"
     }
     chat := claude.session(coder)
-    crew := Crew{ critic: coder, chat: chat }
+    crew := Crew{ critic: coder, chat }
     c := crew.critic("from a field")
     turn := crew.chat("from a field's session")
     more := chat("and now?")

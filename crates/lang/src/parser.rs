@@ -1628,10 +1628,13 @@ impl<'s> Parser<'s> {
                 _ => return false,
             }
         }
+        let TokenKind::Ident(last) = &self.tokens[i].kind else {
+            return false;
+        };
         let name_end = self.tokens[i].span.end;
         let brace = i + 1;
         !self.src[name_end..self.tokens[brace].span.start].contains('\n')
-            && !self.struct_lit_at(brace, name_end)
+            && !self.struct_lit_at(brace, name_end, last)
     }
 
     /// `QName { body }`, an instance of a schema (§5.11), at the schema's name.
@@ -3233,41 +3236,79 @@ impl<'s> Parser<'s> {
         result
     }
 
-    /// Whether the `{` here, after `expr`, opens a struct literal (see the module docs).
+    /// Whether the `{` here, after `expr`, opens a struct literal (see the module docs):
+    /// as [`struct_lit_at`](Self::struct_lit_at) reads it, or any name after the `{` when
+    /// `expr`'s last segment is type-like, since a type's name is never a value whose block
+    /// could follow.
     fn at_struct_lit(&self, expr: &Expr) -> bool {
         if qname_len(expr).is_none() {
             return false;
         }
+        let last = match &expr.kind {
+            ExprKind::Name(name) => name,
+            ExprKind::Field {
+                member: Member::Name(member),
+                ..
+            } => &member.name,
+            _ => return false,
+        };
         let at = self.index(0);
         let brace = self.tokens[at].span;
         if self.src[expr.span.end..brace.start].contains('\n') {
             return false;
         }
-        self.struct_lit_at(at, expr.span.end)
+        self.struct_lit_at(at, expr.span.end, last)
+            || type_like(last)
+                && matches!(self.tokens[self.inside_brace(at)].kind, TokenKind::Ident(_))
     }
 
-    /// Whether the `{` at token `brace`, on the line of a name ending at `name_end`,
-    /// opens a struct literal by what follows it: `IDENT :` that is not a typed local,
-    /// or a `}` when the `{` touches the name.
-    fn struct_lit_at(&self, brace: usize, name_end: usize) -> bool {
-        let mut i = brace + 1;
-        while self.tokens[i].kind == TokenKind::Newline {
-            i += 1;
-        }
+    /// Whether the `{` at token `brace`, on the line of a name ending at `name_end` whose
+    /// last segment is `last`, opens a struct literal by what follows it: `IDENT :` that
+    /// is not a typed local; a name followed by `,` or `}`, a field written alone, when
+    /// `last` is type-like; or a `}` when the `{` touches the name.
+    fn struct_lit_at(&self, brace: usize, name_end: usize, last: &str) -> bool {
+        let i = self.inside_brace(brace);
         match (
             &self.tokens[i].kind,
             self.tokens.get(i + 1).map(|t| &t.kind),
         ) {
             (TokenKind::Ident(_), Some(TokenKind::Colon)) => !self.typed_local_at(i),
+            (TokenKind::Ident(_), Some(TokenKind::Comma | TokenKind::RBrace)) => type_like(last),
             (TokenKind::RBrace, _) => self.tokens[brace].span.start == name_end,
             _ => false,
         }
     }
 
-    /// `field: value` in a struct literal. A `:` or value that fails to parse is skipped
-    /// and an `Error` value stands in, so the field keeps its place and the literal is
-    /// not also missing it.
+    /// The index of the first token after the `{` at token `brace`, past line breaks.
+    fn inside_brace(&self, brace: usize) -> usize {
+        let mut i = brace + 1;
+        while self.tokens[i].kind == TokenKind::Newline {
+            i += 1;
+        }
+        i
+    }
+
+    /// `field: value`, or `field` alone, which fills the field from the name in scope
+    /// (§5.8), in a struct literal. A `:` or value that fails to parse is skipped and an
+    /// `Error` value stands in, so the field keeps its place and the literal is not also
+    /// missing it.
     fn field_init(&mut self) -> PResult<FieldInit> {
+        match (self.peek_kind(), self.nth(1)) {
+            (TokenKind::Ident(_), TokenKind::Comma | TokenKind::RBrace) => {
+                let name = self.ident("a field name")?;
+                return Ok(FieldInit {
+                    span: name.span,
+                    value: Expr::new(ExprKind::Name(name.name.clone()), name.span),
+                    name,
+                    short: true,
+                    trivia: Trivia::NONE,
+                });
+            }
+            (TokenKind::Ident(_), TokenKind::Dot | TokenKind::LParen | TokenKind::LBracket) => {
+                return self.field_alone()
+            }
+            _ => {}
+        }
         let name = self.ident("a field name")?;
         let value = self.item_part(
             &TokenKind::RBrace,
@@ -3281,6 +3322,31 @@ impl<'s> Parser<'s> {
             span: self.since(name.span.start),
             name,
             value,
+            short: false,
+            trivia: Trivia::NONE,
+        })
+    }
+
+    /// A field written alone whose value is more than a plain name, `a.name` or `f()`:
+    /// reported, and read on as `name: a.name` when it ends in a member's name. Any other
+    /// value has no name to fill and is dropped.
+    fn field_alone(&mut self) -> PResult<FieldInit> {
+        let value = self.expr()?;
+        let span = value.span;
+        let (name, _) = plain_name(&value);
+        let named = name.as_deref().unwrap_or("name");
+        self.diags.push(
+            Diagnostic::error(span, "a field alone takes a plain name")
+                .hint(format!("write {named}: {}", self.shown(&value))),
+        );
+        let Some(name) = name else {
+            return Err(Bail);
+        };
+        Ok(FieldInit {
+            name: Ident { name, span },
+            value,
+            short: false,
+            span,
             trivia: Trivia::NONE,
         })
     }
@@ -3588,11 +3654,12 @@ impl<'s> Parser<'s> {
         // A named argument without its `~` is the spelling §3.7 retired; it is reported and
         // bound by its name, as if the `~` were there.
         if let Some(name) = &name {
-            let shown = &self.src[value.span.start..value.span.end];
-            let shown = if shown.contains('\n') { "…" } else { shown };
             self.diags.push(
-                Diagnostic::error(name.span, "named argument needs ~")
-                    .hint(format!("write ~{}={shown}", name.name)),
+                Diagnostic::error(name.span, "named argument needs ~").hint(format!(
+                    "write ~{}={}",
+                    name.name,
+                    self.shown(&value)
+                )),
             );
         }
         Ok(Arg {
@@ -3625,21 +3692,12 @@ impl<'s> Parser<'s> {
         }
         let value = self.expr()?;
         let span = self.since(start);
-        let shown = &self.src[value.span.start..value.span.end];
-        let shown = if shown.contains('\n') { "…" } else { shown };
-        let (name, short) = match &value.kind {
-            ExprKind::Name(name) => (Some(name.clone()), true),
-            ExprKind::Field {
-                member: Member::Name(member),
-                ..
-            } => (Some(member.name.clone()), false),
-            _ => (None, false),
-        };
+        let (name, short) = plain_name(&value);
         if !short {
             let named = name.as_deref().unwrap_or("name");
             self.diags.push(
                 Diagnostic::error(span, "`~` alone takes a plain name")
-                    .hint(format!("write ~{named}={shown}")),
+                    .hint(format!("write ~{named}={}", self.shown(&value))),
             );
         }
         let Some(name) = name else {
@@ -3656,6 +3714,16 @@ impl<'s> Parser<'s> {
             span,
             trivia: Trivia::NONE,
         })
+    }
+
+    /// `expr`'s source as a hint writes it, `…` for one written over lines.
+    fn shown(&self, expr: &Expr) -> &str {
+        let shown = &self.src[expr.span.start..expr.span.end];
+        if shown.contains('\n') {
+            "…"
+        } else {
+            shown
+        }
     }
 
     /// An argument's value: an expression, or a type where its tokens read as a type up
@@ -4048,6 +4116,28 @@ fn qname_len(expr: &Expr) -> Option<usize> {
             }
             _ => return None,
         }
+    }
+}
+
+/// Whether `name` reads as a type's (§1.5): an ASCII capital first and an ASCII lower-case
+/// letter in it, `Repo` or `Http_Request`, and never a constant's `MAX` or `N` or a value's
+/// `name`.
+pub(crate) fn type_like(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
+        && name.bytes().any(|b| b.is_ascii_lowercase())
+}
+
+/// The name `value` fills when written alone, a `~name` argument or a struct field, and
+/// whether it is that name itself: `name` gives `name` and is plain; `a.name` gives `name`
+/// and is not; any other value gives none.
+fn plain_name(value: &Expr) -> (Option<String>, bool) {
+    match &value.kind {
+        ExprKind::Name(name) => (Some(name.clone()), true),
+        ExprKind::Field {
+            member: Member::Name(member),
+            ..
+        } => (Some(member.name.clone()), false),
+        _ => (None, false),
     }
 }
 

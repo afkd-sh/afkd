@@ -107,3 +107,48 @@ site [site] = -
 "#,
     );
 }
+
+#[test]
+fn a_bare_name_fills_its_field() {
+    // A name after the `{` of a type-like name opens a literal, so a field may be written
+    // alone first; after a value, or a constant's all-capital name, the `{` is a block's, and
+    // after `::` a setting line keeps it an instance.
+    let src = r#"X :: Check{ name, ok: true, log }
+Y :: shared.Repo{ path }
+site :: Target {
+  host "日本"
+}
+p :: proc(name: str, ok: bool, log: str, n: int, paths: List[str]) {
+  c := Check{ log, name, ok: false }
+  spaced := Check {
+    ok,
+    log: "café — カフェ",
+    name,
+  }
+  if ok { stop() }
+  if n == MAX { stop() }
+  for path in paths { stop() }
+  if c == Check{ name, ok, log } { stop() }
+}
+"#;
+    assert_text(&parse_diagnostics(src), "");
+    assert_text(
+        &tree(src),
+        r#"X :: Check{name, ok: true, log}
+Y :: shared.Repo{path}
+site :: Target
+  host "日本"
+p :: proc(name: str, ok: bool, log: str, n: int, paths: List[str])
+  c := Check{log, name, ok: false}
+  spaced := Check{ok, log: "café — カフェ", name}
+  if ok
+    stop()
+  if (n == MAX)
+    stop()
+  for path in paths
+    stop()
+  if (c == Check{name, ok, log})
+    stop()
+"#,
+    );
+}

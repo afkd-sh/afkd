@@ -30,7 +30,7 @@ heavy :: queue {
 web :: service(manual) {
   queue heavy
   on_run proc(run: afkd.Run) {
-    $ echo "起動 — #{plain.ran(ops.Ran{ run: run, label: "ウェブ" })}"
+    $ echo "起動 — #{plain.ran(ops.Ran{ run, label: "ウェブ" })}"
   }
 }
 

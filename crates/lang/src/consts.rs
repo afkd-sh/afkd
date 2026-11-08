@@ -22,8 +22,8 @@ use crate::lexer::is_identifier;
 use crate::package::FileId;
 use crate::parser::{result_member, MAX_DEPTH};
 use crate::resolve::{
-    flatten, identity, member_key, member_span, reads, self_outside, slot_identity, type_not_value,
-    unknown_run, Resolver, Target,
+    flatten, identity, member_key, member_span, not_declared, reads, self_outside,
+    short_field_hint, slot_identity, type_not_value, unknown_run, Resolver, Target,
 };
 use crate::stdlib;
 use crate::suggest::nearest;
@@ -1205,7 +1205,18 @@ impl<'p> Resolver<'p, '_> {
         let mut written = Vec::with_capacity(fields.len());
         let mut whole = true;
         for field in fields {
-            match self.eval(cx, &field.value) {
+            let value = match &field.value.kind {
+                // A field alone names something declared, as it does in code (§5.8).
+                ExprKind::Name(name)
+                    if field.short && !cx.local && !self.declared(cx.file, name) =>
+                {
+                    let diag = not_declared(field.value.span, name, short_field_hint);
+                    self.push(cx.file, diag);
+                    None
+                }
+                _ => self.eval(cx, &field.value),
+            };
+            match value {
                 Some(value) => written.push((field.name.name.clone(), value)),
                 None => whole = false,
             }

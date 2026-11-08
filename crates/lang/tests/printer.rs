@@ -1210,6 +1210,59 @@ fn fmt_writes_a_named_argument_of_its_own_name_alone() {
     assert_format(before, after);
 }
 
+#[test]
+fn fmt_writes_a_field_of_its_own_name_alone() {
+    // `x: x` fills the field from the `x` in scope, which `x` alone says (§5.8); a value that
+    // is any other name, or the name in parentheses, is kept as written, and so is a map's
+    // key. A literal of a type that is not type-like keeps its first field written, since
+    // `T{ name` would not open one.
+    let before = r#"Check :: struct { name: str, ok: bool, log: str }
+
+T :: struct { name: str, ok: bool }
+
+run_check :: proc(name: str, other: str) -> List[Check] {
+  log := "名前 — 日本 ✓\nsecond line"
+  ok := true
+  t := T{ name: name, ok: ok }
+  m := { name: name, log: log }
+  [
+    Check{ name: name, ok: log == "", log: log },
+    Check{ name: other, ok: ok, log: (log) },
+    Check{
+      // the one it ran — 最後 ✓
+      name : name,
+      ok,
+      log:log,
+    },
+    shared.Check{ log: log, ok: t.ok, name: m["name"] },
+  ]
+}
+"#;
+    let after = r#"Check :: struct { name: str, ok: bool, log: str }
+
+T :: struct { name: str, ok: bool }
+
+run_check :: proc(name: str, other: str) -> List[Check] {
+  log := "名前 — 日本 ✓\nsecond line"
+  ok := true
+  t := T{ name: name, ok }
+  m := { name: name, log: log }
+  [
+    Check{ name, ok: log == "", log },
+    Check{ name: other, ok, log: (log) },
+    Check{
+      // the one it ran — 最後 ✓
+      name,
+      ok,
+      log,
+    },
+    shared.Check{ log, ok: t.ok, name: m["name"] },
+  ]
+}
+"#;
+    assert_format(before, after);
+}
+
 // --- Wrapping ------------------------------------------------------------------------
 
 /// A sentence cut to `columns` characters, between quotes.
@@ -2384,7 +2437,7 @@ route :: proc(s: str) -> int {
 }
 
 make_repo :: proc(name: str) -> Repo {
-  return Repo{ name: name, stars: 0 }
+  return Repo{ name, stars: 0 }
 }
 
 pick_lane :: proc() -> Lane {
@@ -2472,7 +2525,7 @@ route :: proc(s: str) -> int {
 }
 
 make_repo :: proc(name: str) -> Repo {
-  Repo{ name: name, stars: 0 }
+  Repo{ name, stars: 0 }
 }
 
 pick_lane :: proc() -> Lane {

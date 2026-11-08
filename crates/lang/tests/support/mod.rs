@@ -580,7 +580,13 @@ fn expr(e: &Expr) -> String {
         ExprKind::StructLit { name, fields } => {
             let fields: Vec<String> = fields
                 .iter()
-                .map(|field| format!("{}: {}", field.name.name, expr(&field.value)))
+                .map(|field| {
+                    if field.short {
+                        field.name.name.clone()
+                    } else {
+                        format!("{}: {}", field.name.name, expr(&field.value))
+                    }
+                })
                 .collect();
             format!("{}{{{}}}", qname(name), fields.join(", "))
         }

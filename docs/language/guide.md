@@ -1106,6 +1106,10 @@ with_more_time :: proc(check: Check, extra: duration) -> Check {
   longer
 }
 
+quick :: proc(name: str, cmd: str) -> Check {
+  Check{ name, cmd, timeout: 5m }
+}
+
 nightly :: service(daily) {
   at "02:00"
 
@@ -1120,6 +1124,7 @@ nightly :: service(daily) {
 ```
 
 - `Check{ field: value, … }` builds one. Every field is set, since a struct field has no default: a value many literals share belongs in a constant.
+- `Check{ name, cmd, timeout: 5m }` fills `name` and `cmd` from the parameters of those names: a field alone is `name: name`, and `afkd fmt` writes it so.
 - `check.cmd` reads a field.
 - A struct is a type like any other: a parameter, a return value, a list item.
 - Assigning a struct copies it. `with_more_time` changes its own copy, `longer`, and `TESTS` stays as it was. A constant never changes at all.

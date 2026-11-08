@@ -694,11 +694,12 @@ struct_decl = identifier '::' 'struct' '{' field { ',' field } [ ',' ] '}'
 field       = identifier ':' type
 struct_lit  = qualified_name '{' [ inits ] '}'
 inits       = init { ',' init } [ ',' ]
-init        = identifier ':' expr
+init        = identifier [ ':' expr ]
 ```
 
 - A struct is a record type: `Name :: struct { field: type, … }`, with at least one field. Its name is `Ada_Case`, its fields `lower_snake`, and its fields follow the comma rules of lists (§1.7).
 - A literal is `Name{ field: value, … }`. Every field is required, a `T?` field included, which takes `nil` when it holds nothing; there are no defaults. A value shared by many literals belongs in a constant: `branch: MASTER`.
+- **A field alone** is filled from the name in scope: `path` is `path: path`, the local or parameter `path`, typed as any field value is. Bare and written fields mix in any order, `Repo{ path, branch: MASTER, checks }`. Only a plain name has the short form, so `Repo{ cfg.path }` and `Repo{ pick() }` are errors. A constant is `UPPER_SNAKE` and a field `lower_snake` (§1.5), so a field alone never names a constant. A `{` opens a literal whose first field is written alone only after a type's name, a capital first and a lower-case letter in it, as `Repo` or `Http_Request`, so a struct named `T` writes its first field as `field: value`. `afkd fmt` writes `path: path` as `path`, and keeps every other `field: value` as written. A map's keys and a schema instance's body keep their forms (§2.3, §5.5).
 - A struct type goes wherever a type does: a parameter, a return value, a list or map item, another struct's field, a `T?`.
 - `repo.path` reads a field. On a local or a parameter, `repo.branch = "main"` changes that copy only (§2.12). A constant of a struct type is immutable.
 - `==` and `!=` compare every field. A struct compares only when all its fields do, so one holding a proc value, an `afkd.Process_Result` or an `afkd.Run` does not compare. An enum whose members carry values compares the same way, member and values, only when every place's type does (§2.4).
@@ -730,6 +731,11 @@ nightly_branch :: proc() -> Repo {
   copy.branch = "nightly/#{AFKD_REPO.branch}"
   copy
 }
+
+local_repo :: proc(path: str) -> Repo {
+  branch := "main"
+  Repo{ path, checks: [ "cargo test --workspace" ], branch }
+}
 ```
 
 **Errors**
@@ -740,6 +746,8 @@ nightly_branch :: proc() -> Repo {
 - `Repo is missing field "checks"`, or `fields "branch" and "checks"`. Hint: `add checks: … to the literal; struct fields have no defaults`.
 - `Repo has no field "<field>"`. Hint: `did you mean "path"?`, or `its fields are path, branch and checks`.
 - `field "<field>" is set twice`, with a note at the first. Hint: `remove one of them`.
+- `a field alone takes a plain name`, for `Repo{ cfg.path }` or `Repo{ pick() }`. Hint: `write path: cfg.path`, or `write name: pick()`. A value with no name of its own, `pick()`, fills no field, so the literal is also missing one.
+- `"<name>" is not declared`, for a field alone with nothing of its name in scope, a constant's value included, where no local is. Hint: `give it a value: path: …`. A field alone that is no field of the struct is `Repo has no field "<field>"`, as a written one is.
 - `expected Repo, found Map[str]`, for a map where the struct goes. Hint: `build a Repo with Repo{ … }`.
 - `struct "Repo" is a type, not a value`. Hint: `build one with Repo{ … }`.
 - `int is not a struct`, for a literal of a type that is not one. Hint: `a literal Name{ field: value } builds a struct, declared with Name :: struct { … }`.
@@ -1140,7 +1148,7 @@ route :: proc(name: str) {
     .err(e) => io.println("✗ #{e} — 日本")
   }
   fallback := lane_of(name) ?? 0
-  pending := Lookup{ name: name, lane: .err("not looked up yet") }
+  pending := Lookup{ name, lane: .err("not looked up yet") }
   io.println("#{fallback} #{pending.name}")
 }
 ```

@@ -518,6 +518,11 @@ verify :: proc(repo: Repo) {
   }
 }
 
+nightly_repo :: proc(path: str) -> Repo {
+  branch := "nightly"
+  Repo{ path, branch, checks: [ "cargo test" ] }
+}
+
 nightly :: service(daily) {
   at "02:30"
 
@@ -529,7 +534,7 @@ nightly :: service(daily) {
 }
 ```
 
-`APP` still reads `main` afterwards: `release` is a copy.
+`APP` still reads `main` afterwards: `release` is a copy. A field filled from a local or parameter of its own name is written alone, as `nightly_repo` writes `Repo{ path, branch, checks: … }`.
 
 Full rules: [structs](../lang-v2.md#58-structs).
 

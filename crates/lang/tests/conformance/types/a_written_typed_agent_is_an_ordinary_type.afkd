@@ -95,7 +95,7 @@ site :: service(manual) {
     for each in agents {
       $ echo "#{review(each)}"
     }
-    crew := Crew{ finder: finder, count: count }
+    crew := Crew{ finder, count }
     maybe: claude.Agent[List[Bad_File]]? = nil
     if maybe != nil {
       $ echo "#{review(maybe)}"

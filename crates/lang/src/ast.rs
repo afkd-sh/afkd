@@ -1460,13 +1460,15 @@ pub struct MapEntry {
     pub trivia: Trivia,
 }
 
-/// `field: value` in a struct literal.
+/// `field: value`, or `field` alone, in a struct literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldInit {
     /// The field's name.
     pub name: Ident,
     /// Its value.
     pub value: Expr,
+    /// Whether it is `name` alone, whose `value` is that name.
+    pub short: bool,
     /// From the name to the value's end.
     pub span: Span,
     /// Its comments and the blank lines before it.

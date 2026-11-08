@@ -1570,7 +1570,7 @@ impl<'p> Resolver<'p, '_> {
                 let local = !self.hidden.is_empty();
                 for arg in def.args() {
                     if arg.short {
-                        self.short_arg(w, &arg.value);
+                        self.short_name(w, &arg.value, short_arg_hint);
                     } else {
                         self.walk_expr(w, &arg.value, ENUM);
                     }
@@ -2371,7 +2371,11 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::StructLit { name, fields } => {
                 self.check_type_name(w.file, name, TypeUse::Literal);
                 for field in fields {
-                    self.walk_expr(w, &field.value, VALUE);
+                    if field.short {
+                        self.short_name(w, &field.value, short_field_hint);
+                    } else {
+                        self.walk_expr(w, &field.value, VALUE);
+                    }
                 }
             }
             ExprKind::Paren(inner) => self.walk_expr(w, inner, VALUE),
@@ -2431,7 +2435,7 @@ impl<'p> Resolver<'p, '_> {
                         continue;
                     }
                     if arg.short {
-                        self.short_arg(w, &arg.value);
+                        self.short_name(w, &arg.value, short_arg_hint);
                         continue;
                     }
                     let pos = if enums { ENUM } else { VALUE };
@@ -2441,29 +2445,31 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Resolves `value`, the name of a `~name` argument alone (§3.7), which passes that name
-    /// in scope, never a bare word of the callee's: reported as not declared when it names
-    /// nothing, else walked as any value is. Not in code the checker reports as a slot
-    /// missing its parentheses, as [`unbound`](Self::unbound) is not.
-    fn short_arg(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
+    /// Resolves `value`, the name of a `~name` argument alone (§3.7) or a struct field alone
+    /// (§5.8), which passes that name in scope, never a bare word of the callee's: reported
+    /// as not declared, with the fix `hint` writes for the name, when it names nothing, else
+    /// walked as any value is. Not in code the checker reports as a slot missing its
+    /// parentheses, as [`unbound`](Self::unbound) is not.
+    fn short_name(&mut self, w: &mut Walk<'p>, value: &'p Expr, hint: fn(&str) -> String) {
         let ExprKind::Name(name) = &value.kind else {
             return self.walk_expr(w, value, VALUE);
         };
-        let declared = name == "_"
-            || w.local(name).is_some()
-            || self.lookup(w.file, name).is_some()
-            || self.files[&w.file].std.is_gone(name)
+        let declared = w.local(name).is_some()
+            || self.declared(w.file, name)
             || self.hidden_local(name).is_some();
         if declared {
             return self.walk_expr(w, value, VALUE);
         }
         if w.at != In::Bare {
-            self.push(
-                w.file,
-                Diagnostic::error(value.span, format!("\"{name}\" is not declared"))
-                    .hint(format!("pass a value: ~{name}=…")),
-            );
+            self.push(w.file, not_declared(value.span, name, hint));
         }
+    }
+
+    /// Whether `name`, outside any local, names something in `file`: `_`, which reports
+    /// itself, a top-level or imported name, or a name a gone import binds, whose import
+    /// reports it.
+    pub(crate) fn declared(&self, file: FileId, name: &str) -> bool {
+        name == "_" || self.lookup(file, name).is_some() || self.files[&file].std.is_gone(name)
     }
 
     /// Resolves the name `name` at `span` in the walk, reporting it when it is `_` or
@@ -3406,6 +3412,22 @@ pub(crate) fn and_list(items: &[&str]) -> String {
         [one] => one.to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// `"name" is not declared` at `span`, a name written alone that names nothing, with the fix
+/// `hint` writes for it.
+pub(crate) fn not_declared(span: Span, name: &str, hint: fn(&str) -> String) -> Diagnostic {
+    Diagnostic::error(span, format!("\"{name}\" is not declared")).hint(hint(name))
+}
+
+/// The fix for a `~name` argument alone (§3.7) that names nothing.
+fn short_arg_hint(name: &str) -> String {
+    format!("pass a value: ~{name}=…")
+}
+
+/// The fix for a struct field alone (§5.8) that names nothing.
+pub(crate) fn short_field_hint(name: &str) -> String {
+    format!("give it a value: {name}: …")
 }
 
 /// `unknown name "run"` at `span`, in code or in what is read at load (§14.7).

@@ -172,6 +172,11 @@ daemon.afkd:8:10: error: `~` alone takes a plain name
   deploy(~cfg.pause)
          ^^^^^^^^^^
   hint: write ~pause=cfg.pause
+== parser/field_alone_takes_a_name ==
+daemon.afkd:5:10: error: a field alone takes a plain name
+  Check{ r.name, ok: true }
+         ^^^^^^
+  hint: write name: r.name
 == parser/named_argument_needs_tilde ==
 daemon.afkd:6:10: error: named argument needs ~
   deploy(pause=1m)
@@ -747,6 +752,11 @@ daemon.afkd:6:11: error: "pause" is not declared
   deploy(~pause)
           ^^^^^
   hint: pass a value: ~pause=…
+== resolve/field_name_not_declared ==
+daemon.afkd:4:10: error: "name" is not declared
+  Check{ name, ok: true }
+         ^^^^
+  hint: give it a value: name: …
 == resolve/discard_declared ==
 daemon.afkd:1:1: error: "_" discards a value and declares nothing
 _ :: 1
