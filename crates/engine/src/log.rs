@@ -6,10 +6,11 @@
 
 use std::fmt::Write as _;
 use std::io::Write;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use crate::logclock::LogClock;
 use crate::logtext::{is_format_char, sanitize_console_bytes};
+use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceSink};
 
 /// Which standard stream a captured line belongs to.
@@ -239,16 +240,13 @@ impl JsonlTraceSink {
 
     /// Arms this run's file target: `open` is called once, on the first emitted event.
     pub fn install(&self, open: TraceOpen) {
-        *self.current.lock().unwrap_or_else(PoisonError::into_inner) =
-            TraceDest::Pending { open, began: false };
+        *lock(&self.current) = TraceDest::Pending { open, began: false };
     }
 
     /// Records that this run's body has begun; on an unopened file it waits for the lazy
     /// open. An idle sink drops it.
     pub fn run_began(&self) {
-        let Ok(mut dest) = self.current.lock() else {
-            return;
-        };
+        let mut dest = lock(&self.current);
         match &mut *dest {
             TraceDest::Pending { began, .. } => *began = true,
             TraceDest::Open(writer) => write_jsonl_line(writer, RUN_BEGAN.to_owned()),
@@ -258,9 +256,7 @@ impl JsonlTraceSink {
 
     /// Records that this run's body has returned; only an open file takes it.
     pub fn run_ended(&self, ok: bool, elapsed_ms: u64) {
-        let Ok(mut dest) = self.current.lock() else {
-            return;
-        };
+        let mut dest = lock(&self.current);
         if let TraceDest::Open(writer) = &mut *dest {
             write_jsonl_line(writer, render_run_ended(ok, elapsed_ms));
         }
@@ -268,7 +264,7 @@ impl JsonlTraceSink {
 
     /// Detaches this run's destination, so later events drop until the next `install`.
     pub fn clear(&self) {
-        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = TraceDest::Idle;
+        *lock(&self.current) = TraceDest::Idle;
     }
 }
 
@@ -280,9 +276,7 @@ impl Default for JsonlTraceSink {
 
 impl TraceSink for JsonlTraceSink {
     fn emit(&self, ev: TraceEvent) {
-        let Ok(mut dest) = self.current.lock() else {
-            return;
-        };
+        let mut dest = lock(&self.current);
         // A failed create leaves `Idle`, so every later event this run drops with no retry
         // storm.
         if matches!(&*dest, TraceDest::Pending { .. }) {
@@ -507,11 +501,10 @@ impl LogSink for RunFile {
     fn write_line(&self, _stream: LogStream, line: &[u8]) {
         // The stream is not recorded: a run's log is the interleaved transcript. Flushed per
         // line, since a run may be killed.
-        if let Ok(mut guard) = self.0.lock() {
-            if let Some(writer) = guard.as_mut() {
-                let _ = writer.write_all(line);
-                let _ = writer.flush();
-            }
+        let mut guard = lock(&self.0);
+        if let Some(writer) = guard.as_mut() {
+            let _ = writer.write_all(line);
+            let _ = writer.flush();
         }
     }
 }
@@ -562,12 +555,12 @@ impl RunFileTee {
 
     /// Points the tee at this run's file `writer` until [`clear`](Self::clear).
     pub fn install(&self, writer: Box<dyn Write + Send>) {
-        *self.file.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(writer);
+        *lock(&self.file.0) = Some(writer);
     }
 
     /// Drops the current run's file writer, so lines fan only to the primary sink again.
     pub fn clear(&self) {
-        *self.file.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *lock(&self.file.0) = None;
     }
 }
 
@@ -713,6 +706,7 @@ mod tests {
     use crate::logclock::StampTime;
     use crate::testutil::RecordingSink;
     use crate::trace::{TraceHandle, TraceNode};
+    use std::panic::AssertUnwindSafe;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::{AtomicU16, Ordering};
     use std::sync::Mutex;
@@ -986,6 +980,18 @@ mod tests {
         }
     }
 
+    /// A `Write` sink that panics inside every write, standing in for a run's writer
+    /// that panics while the sink holds its lock.
+    struct PanickingWriter;
+    impl Write for PanickingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            panic!("the writer panics mid-write");
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// A tee over `rec` whose file branch stamps against the fixed clock — the
     /// production shape (the tee IS the service sink).
     fn tee_over(rec: &Arc<RecordingSink>) -> RunFileTee {
@@ -1056,6 +1062,48 @@ mod tests {
                 b"[svc] [RUN] step\n".to_vec(),
                 b"[svc] [OK] step\n".to_vec()
             ]
+        );
+    }
+
+    /// A writer that panics inside one run's write poisons the run file's lock. The next
+    /// run's `run.log` is still written: both the tee's records and the child lines through
+    /// `file_sink`, which share the one `RunFile`, stamped and in write order, while the
+    /// primary still sees only the records.
+    #[test]
+    fn a_panic_in_one_runs_log_writer_leaves_the_next_runs_log_written() {
+        let rec = RecordingSink::shared();
+        let tee = tee_over(&rec);
+
+        tee.install(Box::new(PanickingWriter));
+        let first = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            tee.write_line(LogStream::Stderr, b"[svc] [RUN] step\n");
+        }));
+        assert!(first.is_err(), "run 1's writer panicked");
+        assert!(tee.file.0.is_poisoned(), "run 1's panic poisoned the lock");
+        tee.clear();
+
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
+        tee.write_line(LogStream::Stderr, "[svc] [OK] 部署 🚀\n".as_bytes());
+        tee.file_sink()
+            .write_line(LogStream::Stdout, b"[svc] hello\n");
+
+        assert_eq!(
+            String::from_utf8(buf.lock().unwrap().clone()).unwrap(),
+            "260626 17:42:09.123 [svc] [OK] 部署 🚀\n\
+             260626 17:42:09.123 [svc] hello\n",
+            "run 2's run.log holds its record and its child line"
+        );
+        assert_eq!(
+            rec.lines()
+                .iter()
+                .map(|(_, l)| l.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                b"[svc] [RUN] step\n".to_vec(),
+                "[svc] [OK] 部署 🚀\n".as_bytes().to_vec()
+            ],
+            "the primary saw both runs' records and no child line"
         );
     }
 
@@ -1312,6 +1360,83 @@ mod tests {
             lines[2],
             "{\"ev\":\"ended\",\"outcome\":\"failed\",\"elapsed_ms\":7}"
         );
+    }
+
+    /// A panic while the sink holds its lock, in run 1's writer or in its opener, poisons
+    /// the lock. The next run's `trace.jsonl` still carries its whole record: `began`, the
+    /// node's `opened` and `closed`, and `ended`, from one lazy open.
+    #[test]
+    fn a_panic_in_one_runs_trace_writer_leaves_the_next_runs_trace_written() {
+        let rows: [(&str, TraceOpen); 2] = [
+            (
+                "writer",
+                Box::new(|| Some(Box::new(PanickingWriter) as Box<dyn Write + Send>)),
+            ),
+            ("opener", Box::new(|| panic!("the opener panics"))),
+        ];
+        let opened = || TraceEvent::Opened {
+            node: TraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Cmd,
+                label: "printf '部署 🚀\nstep 2'".into(),
+                detail: String::new(),
+            },
+            at: fixed(),
+        };
+        for (source, open) in rows {
+            let sink = JsonlTraceSink::new();
+            sink.install(open);
+            sink.run_began();
+            let first = std::panic::catch_unwind(AssertUnwindSafe(|| sink.emit(opened())));
+            assert!(first.is_err(), "{source}: run 1 panicked");
+            assert!(
+                sink.current.is_poisoned(),
+                "{source}: run 1's panic poisoned the lock"
+            );
+            sink.clear();
+
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let calls = Arc::new(AtomicUsize::new(0));
+            sink.install(counting_factory(&buf, &calls));
+            sink.run_began();
+            sink.emit(opened());
+            sink.emit(TraceEvent::Closed {
+                id: 1,
+                status: NodeStatus::Ok,
+                elapsed_ms: 4,
+                out: Some(OutSize::Lines(2)),
+                cost: None,
+                turns: None,
+                tokens: None,
+            });
+            sink.run_ended(true, 3012);
+
+            let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+            let lines: Vec<&str> = written.lines().collect();
+            assert_eq!(lines.len(), 4, "{source}: {written}");
+            assert_eq!(lines[0], "{\"ev\":\"began\"}", "{source}");
+            assert!(
+                lines[1].starts_with("{\"ev\":\"opened\",\"id\":1,"),
+                "{source}: {}",
+                lines[1]
+            );
+            assert!(
+                lines[1].contains("部署 🚀\\nstep 2"),
+                "{source}: {}",
+                lines[1]
+            );
+            assert!(
+                lines[2].starts_with("{\"ev\":\"closed\",\"id\":1,"),
+                "{source}: {}",
+                lines[2]
+            );
+            assert_eq!(
+                lines[3], "{\"ev\":\"ended\",\"outcome\":\"ok\",\"elapsed_ms\":3012}",
+                "{source}"
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 1, "{source}: one lazy open");
+        }
     }
 
     /// The file opener a dir-minting seam hands [`RunFileLog::open`]: each name lands
