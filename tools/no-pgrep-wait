@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+# no-pgrep-wait — refuse a Bash call in an afkd run that runs pgrep or pkill with -f.
+#
+# An agent that starts a check detached and waits for it with `pgrep -f PATTERN` waits forever:
+# the Bash tool runs the loop in a shell whose own command line holds the pattern, so pgrep
+# always finds a match. A run allows one Bash call up to an hour, the critic's whole deadline,
+# so one such loop costs the attempt. This hook, which .claude/settings.json runs before every
+# Bash call of a session started in the repo, refuses the call instead, and its message points
+# at the rule in docs/agents/00-conventions.md: checks run in the foreground, and a detached
+# process is waited on by its pid file or the EXIT= line in its log.
+#
+# It acts only inside an afkd run, where AFKD_SCRATCH_DIR is set; any other session, such as a
+# person's own, has every call let through. Only pgrep or pkill in command position counts,
+# with `-f` in any short flag group or `--full`: quoted text and heredoc bodies are not
+# commands, so a grep for the pattern or a commit message that names the rule passes. The
+# command a wrapper runs (`timeout 5 pgrep -f x`), the string a shell runs with -c, and a
+# `$(…)` or backtick substitution, inside double quotes too, count.
+#
+# The pending call is read as JSON on stdin, as Claude Code hands a PreToolUse hook its
+# payload. Exit 2 with the reason on stderr refuses it; exit 0 lets it through. Input that is
+# not a JSON object is a fault of the hook's own: a line on stderr and exit 1, which Claude
+# Code reports without refusing the call.
+#
+# Stdlib only.
+
+import json
+import os
+import sys
+
+REASON = (
+    "the command runs pgrep or pkill with -f (--full), which matches the command line of the "
+    "shell running this very wait, so the loop never ends and holds the Bash call until its "
+    "hour runs out; run tools/gate, tools/bcx and check:browser in the foreground with "
+    "timeout: 3600000, and wait on or stop a detached process by its pid file or the EXIT= "
+    "line in its log, as Building and testing in docs/agents/00-conventions.md says"
+)
+
+# The commands that match a process by its command line.
+MATCHERS = {"pgrep", "pkill"}
+
+# Commands that run the command named later on their line.
+WRAPPERS = {
+    "nohup", "exec", "sudo", "env", "setsid", "nice", "timeout", "command", "xargs", "watch",
+    "stdbuf",
+}
+
+# Shells whose -c string is a command line of its own.
+SHELLS = {"sh", "bash", "zsh", "dash"}
+
+# Reserved words after which the next word is a command.
+PREFIXES = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "time"}
+
+# pgrep and pkill's short options that take a value: the rest of their group is that value.
+VALUED = set("dgGPstuUFrq")
+
+# Operators, longest first, as the scanner tries them.
+OPERATORS = [
+    ("<<<", "redir"), ("<<-", "heredoc"), ("<<", "heredoc"), (">>", "redir"), (">&", "redir"),
+    ("<&", "redir"), ("&&", "op"), ("||", "op"), (";;", "op"), ("|&", "op"), ("$(", "op"),
+    ("<", "redir"), (">", "redir"), (";", "op"), ("&", "op"), ("|", "op"), ("(", "op"),
+    (")", "op"), ("`", "op"),
+]
+
+
+def quote_end(text, i):
+    """The index of the `"` closing a double-quoted string whose text starts at i, or the end."""
+    n = len(text)
+    while i < n and text[i] != '"':
+        if text[i] == "\\":
+            i += 2
+        elif text.startswith("$(", i):
+            i = substitution_end(text, i + 2) + 1
+        elif text[i] == "`":
+            i = backtick_end(text, i + 1) + 1
+        else:
+            i += 1
+    return min(i, n)
+
+
+def backtick_end(text, i):
+    """The index of the backtick closing a span whose text starts at i, or the end."""
+    n = len(text)
+    while i < n and text[i] != "`":
+        i += 2 if text[i] == "\\" else 1
+    return min(i, n)
+
+
+def substitution_end(text, i):
+    """The index of the `)` closing a `$(` whose text starts at i, or the end.
+
+    Parentheses nest, and quotes and backticks inside it are spans of their own.
+    """
+    n, depth = len(text), 0
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            close = text.find("'", i + 1)
+            i = n if close < 0 else close + 1
+            continue
+        if c == '"':
+            i = quote_end(text, i + 1) + 1
+            continue
+        if c == "`":
+            i = backtick_end(text, i + 1) + 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            if depth == 0:
+                return i
+            depth -= 1
+        i += 1
+    return n
+
+
+def tokens(text):
+    """Yields a command line's ("word", text) and ("op"/"redir"/"heredoc", text) tokens.
+
+    Quotes are removed from words; a newline outside quotes is an "op"; a `#` comment and a
+    heredoc body yield nothing. A `$(…)` or backtick span inside double quotes yields its
+    command text as ("subst", text). An unterminated quote runs to the end and never raises.
+    """
+    i, n = 0, len(text)
+    word, in_word = [], False
+    heredocs, want_delimiter = [], False
+
+    def end_word():
+        nonlocal word, in_word, want_delimiter
+        if not in_word:
+            return None
+        value = "".join(word)
+        word, in_word = [], False
+        if want_delimiter:
+            heredocs.append(value)
+            want_delimiter = False
+        return ("word", value)
+
+    while i < n:
+        c = text[i]
+        if c == "'":
+            in_word = True
+            close = text.find("'", i + 1)
+            close = n if close < 0 else close
+            word.append(text[i + 1:close])
+            i = close + 1
+        elif c == '"':
+            in_word = True
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    if text[i + 1] != "\n":
+                        word.append(text[i + 1])
+                    i += 2
+                elif text.startswith("$(", i):
+                    # A substitution runs inside double quotes as it does outside them.
+                    close = substitution_end(text, i + 2)
+                    yield ("subst", text[i + 2:close])
+                    i = close + 1
+                elif text[i] == "`":
+                    close = backtick_end(text, i + 1)
+                    yield ("subst", text[i + 1:close])
+                    i = close + 1
+                else:
+                    word.append(text[i])
+                    i += 1
+            i += 1
+        elif c == "\\":
+            if i + 1 < n and text[i + 1] != "\n":
+                in_word = True
+                word.append(text[i + 1])
+            i += 2
+        elif c in " \t":
+            token = end_word()
+            if token:
+                yield token
+            i += 1
+        elif c == "\n":
+            token = end_word()
+            if token:
+                yield token
+            yield ("op", "\n")
+            i += 1
+            # A heredoc's body starts on the line after its operator and ends on its delimiter.
+            for delimiter in heredocs:
+                while i < n:
+                    line_end = text.find("\n", i)
+                    line_end = n if line_end < 0 else line_end
+                    line = text[i:line_end]
+                    i = line_end + 1
+                    if line.strip() == delimiter:
+                        break
+            heredocs = []
+        elif c == "#" and not in_word:
+            line_end = text.find("\n", i)
+            i = n if line_end < 0 else line_end
+        else:
+            for operator, kind in OPERATORS:
+                if text.startswith(operator, i):
+                    token = end_word()
+                    if token:
+                        yield token
+                    yield (kind, "(" if operator == "$(" else operator)
+                    want_delimiter = kind == "heredoc"
+                    i += len(operator)
+                    break
+            else:
+                in_word = True
+                word.append(c)
+                i += 1
+    token = end_word()
+    if token:
+        yield token
+
+
+def commands(text):
+    """Yields each simple command as its words, a word after a redirection left out.
+
+    The commands of a substitution inside double quotes come before the command it is in.
+    """
+    words, redirected = [], False
+    for kind, value in tokens(text):
+        if kind == "subst":
+            yield from commands(value)
+        elif kind == "word":
+            if redirected:
+                redirected = False
+            else:
+                words.append(value)
+        elif kind in ("redir", "heredoc"):
+            redirected = True
+        else:
+            if words:
+                yield words
+            words, redirected = [], False
+    if words:
+        yield words
+
+
+def short_group(arg):
+    """Tells whether an argument is a group of short options, such as `-af`."""
+    return arg.startswith("-") and not arg.startswith("--")
+
+
+def has_full_flag(args):
+    """Tells whether pgrep or pkill's arguments hold -f in a short group, or --full."""
+    for arg in args:
+        if arg == "--":
+            return False
+        if arg == "--full":
+            return True
+        if short_group(arg):
+            for letter in arg[1:]:
+                if letter == "f":
+                    return True
+                if letter in VALUED:
+                    break
+    return False
+
+
+def basename(word):
+    return word.rsplit("/", 1)[-1]
+
+
+def assignment(word):
+    """Tells whether a word is a `NAME=value` set before a command."""
+    name, equals, _ = word.partition("=")
+    return bool(equals) and name.replace("_", "a").isalnum()
+
+
+def full_match_wait(text):
+    """Tells whether a command line runs pgrep or pkill with -f in command position."""
+    for words in commands(text):
+        rest = list(words)
+        while rest and (rest[0] in PREFIXES or assignment(rest[0])):
+            rest.pop(0)
+        if rest and basename(rest[0]) in WRAPPERS:
+            later = [k for k, word in enumerate(rest) if basename(word) in MATCHERS | SHELLS]
+            rest = rest[later[0]:] if later else []
+        if not rest:
+            continue
+        name = basename(rest[0])
+        if name in SHELLS:
+            for k, word in enumerate(rest[1:-1], start=1):
+                if word == "-c" or (short_group(word) and "c" in word):
+                    if full_match_wait(rest[k + 1]):
+                        return True
+                    break
+        elif name in MATCHERS and has_full_flag(rest[1:]):
+            return True
+    return False
+
+
+def main():
+    stdin = sys.stdin.buffer.read()
+    if not os.environ.get("AFKD_SCRATCH_DIR"):
+        return 0
+    try:
+        call = json.loads(stdin)
+    except (json.JSONDecodeError, UnicodeDecodeError) as err:
+        print(f"no-pgrep-wait: the hook input is not JSON: {err}", file=sys.stderr)
+        return 1
+    if not isinstance(call, dict):
+        print("no-pgrep-wait: the hook input is not a JSON object", file=sys.stderr)
+        return 1
+
+    tool_input = call.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if call.get("tool_name") != "Bash" or not isinstance(command, str):
+        return 0
+    if full_match_wait(command):
+        print(f"Refused: {REASON}.", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
