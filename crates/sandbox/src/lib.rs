@@ -522,7 +522,8 @@ fn bind_run_paths(
 }
 
 /// Forces the structural dirs read-write in the composed grant, overriding the meet even
-/// where it made them invisible, then forces the read-only carve-outs inside them. The
+/// where it made them invisible, then forces the read-only carve-outs inside them, then
+/// adds each read-only path the grant does not name exactly. The
 /// carve-outs come after, and the grant sorts ancestor before descendant, so a backend
 /// binding in order with later-bind-wins renders each one a read-only island in its
 /// read-write parent: a confined agent cannot write what afkd runs unconfined. Which
@@ -537,6 +538,11 @@ fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
     // After the read-write dirs, so each carve-out wins for its exact path.
     for carveout in &dirs.read_only_carveouts {
         fs.insert(carveout.clone(), FsMode::ReadOnly);
+    }
+    // Only where nothing else names the exact path, so a path the policy or a structural
+    // dir already grants keeps its mode.
+    for path in &dirs.read_only_paths {
+        fs.entry(path.clone()).or_insert(FsMode::ReadOnly);
     }
 }
 
@@ -824,6 +830,41 @@ mod tests {
                 dirs(None, &["/store"], &["/store/locked"], &[]),
                 NetworkMode::Off,
                 vec![("/store", Rw), ("/store/locked", Ro)],
+            ),
+            // §9.8: the program serving an agent's tools, bound read-only where nothing
+            // names its exact path: an island under a read-write dir, beside a policy's
+            // read-only root, and its own mode kept where a grant names it exactly.
+            (
+                "a read-only path is an island under a read-write dir",
+                vec![net("off")],
+                dirs(Some("/work"), &["/tmp/afkd-tools-x"], &[], &[])
+                    .with_read_only_paths(vec![PathBuf::from("/work/bin/afkd")]),
+                NetworkMode::Off,
+                vec![
+                    ("/tmp/afkd-tools-x", Rw),
+                    ("/work", Rw),
+                    ("/work/bin/afkd", Ro),
+                ],
+            ),
+            (
+                "a read-only path the policy does not reach is added",
+                vec![ro("/usr")],
+                work()
+                    .with_read_only_paths(vec![PathBuf::from("/home/u/.local/bin/デプロイ afkd")]),
+                NetworkMode::Off,
+                vec![
+                    ("/home/u/.local/bin/デプロイ afkd", Ro),
+                    ("/usr", Ro),
+                    ("/work", Rw),
+                ],
+            ),
+            (
+                "a read-only path a grant names exactly keeps the grant's mode",
+                vec![rw("/opt/afkd")],
+                dirs(Some("/work"), &[], &[], &[])
+                    .with_read_only_paths(vec![PathBuf::from("/opt/afkd"), PathBuf::from("/work")]),
+                NetworkMode::Off,
+                vec![("/opt/afkd", Rw), ("/work", Rw)],
             ),
             // §4.3: a deferred `@{run:KEY}` path binds against the run context per level,
             // before the meet.

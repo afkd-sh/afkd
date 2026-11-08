@@ -57,6 +57,7 @@ use crate::sandbox::SandboxStack;
 use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken};
+use crate::tools::{ToolConnection, ToolHost, ToolListener, ToolMount};
 use crate::wallclock::{CivilTime, UnixClock, UnixTime, WallClock, Weekday};
 use crate::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
@@ -1795,12 +1796,14 @@ impl SignalSource for ScriptedSignals {
     }
 }
 
-/// A [`ProcessGroups`] double recording whether `kill_all` was called and the
-/// run tokens `kill_group`/`kill_group_now` were asked to cut short.
+/// A [`ProcessGroups`] double recording whether `kill_all` was called, the run tokens
+/// `kill_group`/`kill_group_now` were asked to cut short and the ones `terminate_group` was
+/// asked to stop.
 #[derive(Debug, Default)]
 pub struct MockProcessGroups {
     kills: AtomicUsize,
     killed_groups: Mutex<Vec<String>>,
+    terminated_groups: Mutex<Vec<String>>,
     /// The services [`ProcessGroups::keeps_detached_alive`] answers `true` for.
     detached: HashSet<String>,
 }
@@ -1832,6 +1835,11 @@ impl MockProcessGroups {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    /// The run tokens `terminate_group` was called with, in order.
+    pub fn terminated_groups(&self) -> Vec<String> {
+        lock(&self.terminated_groups).clone()
+    }
 }
 
 impl ProcessGroups for MockProcessGroups {
@@ -1852,7 +1860,9 @@ impl ProcessGroups for MockProcessGroups {
             .push(token.to_owned());
     }
 
-    fn terminate_group(&self, _token: &str, _grace: Duration) {}
+    fn terminate_group(&self, token: &str, _grace: Duration) {
+        lock(&self.terminated_groups).push(token.to_owned());
+    }
 
     fn kill_all(&self) {
         self.kills.fetch_add(1, Ordering::SeqCst);
@@ -2646,6 +2656,7 @@ pub fn send_stmt(agent: &str, prompt: &str) -> ir::Stmt {
         })),
         prompt: Box::new(ir::Expr::Value(Value::Str(prompt.to_owned()))),
         settings: Vec::new(),
+        tools: None,
     }))
 }
 
@@ -2687,5 +2698,112 @@ pub fn agent(name: &str) -> Agent {
         settings: SettingsTree::default(),
         plugin_settings: Vec::new(),
         reply: None,
+        tools: Vec::new(),
+    }
+}
+
+/// A [`ToolHost`] double: each open hands out a listener whose first accept is one
+/// connection reading the scripted lines, then none, and every connection writes into one
+/// shared recording. It counts its opens.
+#[derive(Debug, Default)]
+pub struct FakeToolHost {
+    /// The lines each connection reads, one a line.
+    script: Vec<String>,
+    /// What every connection wrote, in order.
+    written: Arc<Mutex<Vec<u8>>>,
+    opens: AtomicUsize,
+}
+
+impl FakeToolHost {
+    /// A host whose every connection reads `script`, one JSON-RPC message a line.
+    #[must_use]
+    pub fn new<S: Into<String>>(script: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            script: script.into_iter().map(Into::into).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// How many servers were opened.
+    pub fn opens(&self) -> usize {
+        self.opens.load(Ordering::SeqCst)
+    }
+
+    /// Every line the connections wrote, in order.
+    pub fn answers(&self) -> Vec<String> {
+        String::from_utf8_lossy(&lock(&self.written))
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Waits up to `bound` for a written line holding `needle`: whether one came.
+    pub fn wait_for(&self, needle: &str, bound: Duration) -> bool {
+        let deadline = Instant::now() + bound;
+        loop {
+            if self.answers().iter().any(|line| line.contains(needle)) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl ToolHost for FakeToolHost {
+    fn open(&self) -> Result<Box<dyn ToolListener>, String> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        let mut text = self.script.join("\n");
+        text.push('\n');
+        Ok(Box::new(FakeToolListener {
+            connection: Mutex::new(Some(text)),
+            written: Arc::clone(&self.written),
+        }))
+    }
+}
+
+/// The listener a [`FakeToolHost`] opens.
+struct FakeToolListener {
+    /// The lines of its one connection, until it is accepted.
+    connection: Mutex<Option<String>>,
+    written: Arc<Mutex<Vec<u8>>>,
+}
+
+impl ToolListener for FakeToolListener {
+    fn mount(&self) -> ToolMount {
+        ToolMount {
+            command: PathBuf::from("/usr/local/bin/afkd"),
+            args: vec!["tool-proxy".to_owned(), "/tmp/afkd-tools-fake/s".to_owned()],
+            dir: PathBuf::from("/tmp/afkd-tools-fake"),
+            read_only: vec![PathBuf::from("/usr/local/bin/afkd")],
+        }
+    }
+
+    fn accept(&self, wait: Duration) -> io::Result<Option<ToolConnection>> {
+        let Some(text) = lock(&self.connection).take() else {
+            std::thread::sleep(wait);
+            return Ok(None);
+        };
+        Ok(Some(ToolConnection {
+            lines: Box::new(io::Cursor::new(text.into_bytes())),
+            answers: Box::new(SharedWriter(Arc::clone(&self.written))),
+            close: Box::new(|| {}),
+        }))
+    }
+}
+
+/// A writer appending to a shared buffer.
+struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        lock(&self.0).extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }

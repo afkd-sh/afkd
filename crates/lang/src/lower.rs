@@ -399,13 +399,14 @@ impl Lowering {
             Value::Int(_) | Value::Float(_) | Value::Bool(_) => value.interp_text()?,
             Value::Duration(_) => value.to_string(),
             // No schema type admits a struct, an enum's member that carries values, an
-            // instance or a proc, so none reaches a setting.
+            // instance or a proc, bound or not, so none reaches a setting.
             Value::List(_)
             | Value::Map(_)
             | Value::Struct { .. }
             | Value::Member { .. }
             | Value::Instance(_)
-            | Value::Proc(_) => {
+            | Value::Proc(_)
+            | Value::Bound(_) => {
                 self.error(
                     at,
                     format!("{key}: a nested list or map has no v1 spelling"),
@@ -679,6 +680,7 @@ impl Lowering {
             settings,
             plugin_settings,
             reply: agent.reply.clone(),
+            tools: agent.tools.clone(),
         }
     }
 
@@ -1057,6 +1059,7 @@ mod tests {
             kind: kind.clone(),
             settings: ir::Settings { entries },
             reply: None,
+            tools: Vec::new(),
         }
     }
 
@@ -1079,6 +1082,7 @@ mod tests {
                 made_arg("effort", true),
                 made_arg("allow", false),
             ],
+            tools: None,
         };
         let allowed = Value::List(vec![text("Bash(git status:*)")]);
         let values = vec![
@@ -1112,6 +1116,7 @@ mod tests {
         let made = ir::MadeAgent {
             base: agent_of(&scribe, vec![set("label", Val(text("ünï")))]),
             args: vec![made_arg("tier", true), made_arg("model", false)],
+            tools: None,
         };
         let lowered = lower_agent(&made.with_values(vec![text("large"), text("scribe-2")]))
             .expect("the made agent lowers");
@@ -1157,6 +1162,7 @@ mod tests {
             let made = ir::MadeAgent {
                 base: agent_of(kind, vec![set("permission_mode", Word(mode.into()))]),
                 args: vec![made_arg("allow", false), made_arg("deny", false)],
+                tools: None,
             };
             lower_agent(&made.with_values(vec![list(allow), list(deny)]))
         };

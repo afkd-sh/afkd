@@ -53,8 +53,8 @@ Every run writes a `run.log` — the same narration the console prints — and a
 `~/.local/state/afkd/runs/<service>/<run>/` when the run fails, or always with
 `keep_runs always`. While a daemon is up, `afkd top` attaches a dashboard to it over a
 socket, locally or across the network.
-[`examples/gallery/`](examples/gallery/) holds **25 focused, single-feature
-configs** (`02`–`29`), one lesson per trigger and construct, each a directory
+[`examples/gallery/`](examples/gallery/) holds **26 focused, single-feature
+configs** (`02`–`30`), one lesson per trigger and construct, each a directory
 whose `daemon.afkd` is a whole config you can run as it stands.
 
 ## What a config looks like
@@ -216,7 +216,7 @@ Test.
 House rules: `rustfmt.toml` wraps at 100 columns, `unreachable_pub` is warned in
 the workspace lints and denied by clippy's `-D warnings`, and `--locked` is
 everywhere because `Cargo.lock` is committed. There are
-**270+ test files across the workspace**, most of them colocated `#[cfg(test)]`
+**290+ test files across the workspace**, most of them colocated `#[cfg(test)]`
 modules rather than integration tests.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)

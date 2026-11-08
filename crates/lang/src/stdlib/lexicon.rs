@@ -137,9 +137,14 @@ fn section<'a>(
 /// `fs.read_file(path: str) -> Result[str, fs.Error]`. A function that returns nothing,
 /// or never returns, writes no arrow; one whose type is taken from its collection writes
 /// `List[T]`, one that returns the number it was given writes `int or float`, one that
-/// returns a value of the type it was given writes `T`, and an agent's session, which
-/// replies as the agent it was given does, writes `[T]` on both.
+/// returns a value of the type it was given writes `T`, an agent's session, which replies
+/// as the agent it was given does, writes `[T]` on both, and `bind`, which sets parameters
+/// of its proc by name, writes `~param=value, …` and a `proc(…)`.
 fn written(f: &StdFn) -> String {
+    // `bind` sets any of its proc's parameters by name.
+    if f.binds_a_proc() {
+        return format!("{}(p, ~param=value, …) -> proc(…)", qualified(f));
+    }
     let params: Vec<String> = f.params.iter().map(written_param).collect();
     let mut text = format!("{}({})", qualified(f), params.join(", "));
     if matches!(f.ret, Some(StdTy::Same | StdTy::Values)) {

@@ -1,7 +1,7 @@
 //! Calls at load (lang-v2 §5.2): what a constant's value calls, run as the constant is
 //! evaluated, and what a setting or a parameter's default calls (§5.3, §6.2), run as it is
-//! walked, before the checker and the IR exist. The prelude's `len`, `contains` and
-//! `has_key` give the value the engine's evaluator would. A top-level proc runs over its
+//! walked, before the checker and the IR exist. The prelude's `len`, `contains`, `has_key`
+//! and `bind` give the value the engine's evaluator would. A top-level proc runs over its
 //! syntax tree once a static scan of its body, and of every proc it calls, finds that it only
 //! computes. It may fail, and it is bounded by the load's steps, by how deep it nests, and by
 //! a value's bounds. What the checker or the resolver reports stops it without a message, so
@@ -22,7 +22,7 @@ use crate::stdlib::{self, os_platform};
 
 use super::{
     apply_binary, apply_unary, enum_member, measure, nests_deeper, std_enum_member, value_too_deep,
-    value_too_large, Bound, Cx, Entries, Node, OpFault, ProcRef, Size, State, Value,
+    value_too_large, Bound, BoundProc, Cx, Entries, Node, OpFault, ProcRef, Size, State, Value,
 };
 
 /// The prelude functions a constant, a setting or a parameter's default calls at load
@@ -57,8 +57,8 @@ impl ProcAt<'_> {
 enum Callee<'p> {
     /// A member it builds, by name: `.ok(…)`, `.failed(…)`, `Status.failed(…)` (§5.2).
     Member(String),
-    /// A function that runs at load: `len`, `contains`, `has_key`, `fail`, `env.get`,
-    /// `os.platform` or `os.hostname`.
+    /// A function that runs at load: `len`, `contains`, `has_key`, `fail`, `bind`,
+    /// `env.get`, `os.platform` or `os.hostname`.
     Builtin(&'static str),
     /// A top-level proc.
     Proc(ProcAt<'p>),
@@ -140,7 +140,7 @@ struct Frame<'p> {
     file: FileId,
     scopes: Vec<HashMap<&'p str, Local>>,
     /// It evaluates a parameter's default, where nothing is called but `env.get`, procs,
-    /// `len`, `contains` and `has_key` (§6.2).
+    /// `bind`, `len`, `contains` and `has_key` (§6.2).
     default: bool,
 }
 
@@ -388,7 +388,7 @@ impl<'p> Resolver<'p, '_> {
         match &expr.kind {
             ExprKind::Call { callee, args } => match self.callee(file, &|_| false, callee) {
                 Callee::Proc(_) => self.record_load_call(file, owner, expr.span, callee, args),
-                Callee::Builtin(name) if BUILTINS.contains(&name) => {
+                Callee::Builtin(name) if BUILTINS.contains(&name) || name == "bind" => {
                     self.record_load_call(file, owner, expr.span, callee, args);
                 }
                 _ => {
@@ -458,6 +458,7 @@ impl<'p> Resolver<'p, '_> {
         let found = self.callee(cx.file, &|_| false, callee);
         match found {
             Callee::Proc(_) => {}
+            Callee::Builtin("bind") => return self.load_bind(cx, args),
             Callee::Builtin(name) if BUILTINS.contains(&name) => {}
             _ if cx.setting => {
                 if let Some(name) = self.local_proc(cx.file, callee) {
@@ -571,7 +572,9 @@ impl<'p> Resolver<'p, '_> {
         let shown = self.text(file, root.span);
         let members: Vec<&Member> = members.iter().map(|(member, _)| *member).collect();
         match (self.lookup(file, name), members.as_slice()) {
-            (Some(Target::Prelude(p)), []) if BUILTINS.contains(&p) || p == "fail" => {
+            (Some(Target::Prelude(p)), [])
+                if BUILTINS.contains(&p) || p == "fail" || p == "bind" =>
+            {
                 Callee::Builtin(p)
             }
             (Some(Target::Prelude(p)), []) => Callee::Reaches(p.to_owned()),
@@ -1487,10 +1490,12 @@ impl<'p> Resolver<'p, '_> {
         args: &'p [Arg],
     ) -> Flow<Vec<Value>> {
         let found = self.callee(frame.file, &|name| frame.get(name).is_some(), callee);
-        // A parameter's default calls nothing but `env.get`, procs, `len`, `contains` and
-        // `has_key` (§6.2), which the checker reports.
+        // A parameter's default calls nothing but `env.get`, procs, `bind`, `len`,
+        // `contains` and `has_key` (§6.2), which the checker reports.
         let at_load = match found {
-            Callee::Builtin(name) => name == "env.get" || BUILTINS.contains(&name),
+            Callee::Builtin(name) => {
+                name == "env.get" || name == "bind" || BUILTINS.contains(&name)
+            }
             Callee::Member(_) | Callee::Proc(_) => true,
             Callee::Reaches(_) | Callee::Open => false,
         };
@@ -1542,6 +1547,19 @@ impl<'p> Resolver<'p, '_> {
                 }
                 builtin(name, &values).ok_or(Stop::Stuck)?
             }
+            Callee::Builtin("bind") => {
+                let (first, rest) = args.split_first().ok_or(Stop::Stuck)?;
+                let proc = self.run_bound_proc(frame, &first.value)?;
+                let mut values = Vec::with_capacity(rest.len());
+                for arg in rest {
+                    let name = arg.name.as_ref().ok_or(Stop::Stuck)?;
+                    values.push((name.name.clone(), self.run_expr(frame, &arg.value)?));
+                }
+                Value::Bound(Box::new(BoundProc {
+                    proc,
+                    values: Entries::first_wins(values),
+                }))
+            }
             Callee::Proc(proc) => {
                 let mut passed = Vec::with_capacity(args.len());
                 for arg in args {
@@ -1554,6 +1572,35 @@ impl<'p> Resolver<'p, '_> {
             Callee::Builtin(_) | Callee::Reaches(_) | Callee::Open => return Err(Stop::Stuck),
         };
         Ok(vec![value])
+    }
+
+    /// The top-level proc `expr`, `bind`'s first argument in `frame`, names directly, by its
+    /// identity (§8.6); anything else is the checker's.
+    fn run_bound_proc(&self, frame: &Frame<'p>, expr: &'p Expr) -> Flow<ProcRef> {
+        let (root, members) = flatten(expr.unparen());
+        let ExprKind::Name(name) = &root.kind else {
+            return Err(Stop::Stuck);
+        };
+        if frame.get(name).is_some() {
+            return Err(Stop::Stuck);
+        }
+        let (pkg, decl) = match (self.lookup(frame.file, name), members.as_slice()) {
+            (Some(Target::Decl { pkg, decl }), []) => (pkg, decl),
+            (Some(Target::Package(pkg)), [(member, _)]) => {
+                let top = self.tables[pkg].get(member_key(member).as_str());
+                (pkg, top.ok_or(Stop::Stuck)?.decl)
+            }
+            _ => return Err(Stop::Stuck),
+        };
+        match (&decl.value, self.top_file(pkg, decl)) {
+            (DeclValue::Proc(proc), Some(file)) => Ok(ProcRef::Named(self.proc_identity(ProcAt {
+                pkg,
+                file,
+                decl,
+                proc,
+            }))),
+            _ => Err(Stop::Stuck),
+        }
     }
 
     /// Binds `name` to `value` in the innermost scope, measured and paid for.

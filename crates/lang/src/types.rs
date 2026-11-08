@@ -929,6 +929,8 @@ pub(crate) enum ParamTy {
     ServiceName,
     /// A daemon call's queue lane, named by its identity as a string (§14.4).
     LaneName,
+    /// An agent's `~tools`, a list of procs written in place (§9.8).
+    Tools,
 }
 
 impl ParamTy {
@@ -948,7 +950,8 @@ impl ParamTy {
             | Self::Number
             | Self::Numbers
             | Self::Type
-            | Self::JsonData => Type::Unknown,
+            | Self::JsonData
+            | Self::Tools => Type::Unknown,
             Self::ServiceName | Self::LaneName | Self::Command => Type::String,
             Self::Argv => Type::List(Box::new(Type::String)),
         }

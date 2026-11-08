@@ -17,9 +17,9 @@ writer :: scribe.agent(~model="scribe-2")
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     _ = critic("p", ~modle="opus") // error: critic has no parameter "modle" // hint: did you mean "model"?
-    _ = critic("p", ~allow=[ "Bash" ]) // error: critic has no parameter "allow" // hint: its parameters are prompt, timeout, model and effort
+    _ = critic("p", ~allow=[ "Bash" ]) // error: critic has no parameter "allow" // hint: its parameters are prompt, timeout, model, effort and tools
     chat := claude.session(critic)
-    _ = chat("p", ~skills=[ "review" ]) // error: chat has no parameter "skills" // hint: its parameters are prompt, timeout, model and effort
+    _ = chat("p", ~skills=[ "review" ]) // error: chat has no parameter "skills" // hint: its parameters are prompt, timeout, model, effort and tools
     _ = writer("p", ~effort=.high) // error: writer has no parameter "effort" // note: effort is a setting of claude and codex // hint: its parameters are prompt and timeout
     _ = writer("p", ~model="scribe-3") // error: writer has no parameter "model" // hint: its parameters are prompt and timeout
     _ = reviewer("p", ~effort=.max) // error: codex.Effort has no member "max" // hint: its members are .minimal, .low, .medium, .high and .xhigh

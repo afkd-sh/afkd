@@ -15,7 +15,7 @@ use crate::context::{RunContext, RunToken};
 use crate::trace::{NodeKind, NodeStatus};
 
 /// How long a cancelled branch's processes have between SIGTERM and SIGKILL (§7.7).
-const CANCEL_GRACE: Duration = Duration::from_secs(10);
+pub(super) const CANCEL_GRACE: Duration = Duration::from_secs(10);
 
 /// One branch, before it starts.
 enum Branch<'b> {

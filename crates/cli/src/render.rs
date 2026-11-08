@@ -158,6 +158,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "Render a past run's tree from its trace.jsonl (offline; no daemon).",
         ),
         (
+            "tool-proxy SOCKET",
+            "The bridge afkd starts for an agent's tools; not run by hand.",
+        ),
+        (
             "fmt [PATH...]",
             "Format .afkd files in place (a directory recursively; - for stdin).",
         ),
@@ -603,6 +607,11 @@ pub(crate) const SELF_UNINSTALL_USAGE: &str =
 /// The `afkd trace` usage line, for a missing run; the caller exits 2.
 pub(crate) fn trace_usage() {
     eprintln!("afkd: trace needs a run: a trace.jsonl path, a run dir, or <service>/<run>");
+}
+
+/// The usage line for `tool-proxy` given no socket; the caller exits 2.
+pub(crate) fn tool_proxy_usage() {
+    eprintln!("afkd: tool-proxy needs the socket of the tool server afkd opened for an agent");
 }
 
 /// The usage line for a control verb given no service; the caller exits 2.

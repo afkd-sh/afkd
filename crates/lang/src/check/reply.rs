@@ -14,7 +14,7 @@ use crate::reply::{
     member_lines, ReplyEnum, ReplyShape, ReplyStruct, Shape, ShapeField, ShapeMember,
 };
 use crate::resolve::TypeArg;
-use crate::types::{with_article as a, AgentKind, EnumType, Type};
+use crate::types::{show_types, with_article as a, AgentKind, EnumType, Type};
 
 /// How a reply's error names what must be JSON data.
 const REPLY_LEAD: &str = "a reply is";
@@ -283,6 +283,85 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The input and the answer of tool `tool`, at `at` (§9.8): a struct named after it of
+    /// `params`, each a parameter the agent sets with its type and its `@param` text, and
+    /// the shape of what it returns, `rets`. Each is JSON data, as a reply is (§7.4); a part
+    /// that is not is an error at `at`, and a part already reported is none.
+    pub(super) fn tool_shapes(
+        &self,
+        at: Span,
+        tool: &str,
+        params: &[(&str, Type, Option<String>)],
+        rets: &[Type],
+    ) -> Result<(ReplyShape, Option<ReplyShape>), Vec<Diagnostic>> {
+        let mut faults = Vec::new();
+        let mut known = true;
+        let mut defs = Defs::default();
+        // The struct of the parameters names no type of the program, so no type finds it.
+        let def = defs.def(tool);
+        defs.structs.push((
+            Type::Unknown,
+            ReplyStruct {
+                name: tool.to_owned(),
+                def,
+                fields: Vec::new(),
+                description: None,
+            },
+        ));
+        let mut fields = Vec::with_capacity(params.len());
+        for (name, ty, description) in params {
+            match self.shape(ty, &mut defs) {
+                Ok(shape) => fields.push(ShapeField {
+                    name: (*name).to_owned(),
+                    shape,
+                    description: description.clone(),
+                }),
+                Err(Misfit::Data(misfit)) => {
+                    let what = no_json_form(misfit, ty, false);
+                    faults.push(
+                        Diagnostic::error(at, format!("tool {tool} takes {name}{what}")).hint(
+                            format!(
+                                "a tool's parameters are {JSON_DATA}; bind({tool}, ~{name}) \
+                                 sets it for the agent"
+                            ),
+                        ),
+                    );
+                }
+                Err(Misfit::Unknown) => known = false,
+            }
+        }
+        defs.structs[0].1.fields = fields;
+        let input = defs.into_reply(&Type::Unknown, Shape::Struct(0));
+        let returns = match rets {
+            [] => None,
+            [ty] => {
+                let mut defs = Defs::default();
+                match self.shape(ty, &mut defs) {
+                    Ok(root) => Some(defs.into_reply(ty, root)),
+                    Err(Misfit::Data(misfit)) => {
+                        let what = no_json_form(misfit, ty, true);
+                        faults.push(returns_no_data(at, tool, &what));
+                        None
+                    }
+                    Err(Misfit::Unknown) => {
+                        known = false;
+                        None
+                    }
+                }
+            }
+            several => {
+                let what = format!(" {}, which has no JSON form", show_types(several));
+                faults.push(returns_no_data(at, tool, &what));
+                None
+            }
+        };
+        if faults.is_empty() && known {
+            Ok((input, returns))
+        } else {
+            Err(faults)
+        }
+    }
+
     /// Checks each `[T]` written in type `ty`, in `file` (§9.3): only a claude or codex
     /// agent or session type has a reply type, and it is JSON data.
     pub(super) fn reply_types(&mut self, file: FileId, ty: &ast::Type) {
@@ -462,6 +541,32 @@ impl<'a> Checker<'a> {
         defs.enums[i].1.members = shaped;
         Ok(Shape::Tagged(i))
     }
+}
+
+/// What JSON data is, as an error's hint says it.
+const JSON_DATA: &str =
+    "JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them";
+
+/// How a tool's error ends where type `ty` is not JSON data, after the parameter it is, or
+/// after `returns` when `returned`: `, a claude.Agent, which has no JSON form` for a
+/// parameter of the whole type, ` a claude.Agent, …` for a return, and for the struct field
+/// or member's value `misfit` names `, and Row.when is a duration, …` after a parameter or
+/// ` Row, and Row.when is a duration, …` after `returns`.
+fn no_json_form(misfit: Option<(String, Type)>, ty: &Type, returned: bool) -> String {
+    match (misfit, returned) {
+        (Some((at, part)), false) => format!(", and {at} is {}, which has no JSON form", a(&part)),
+        (Some((at, part)), true) => {
+            format!(" {ty}, and {at} is {}, which has no JSON form", a(&part))
+        }
+        (None, false) => format!(", {}, which has no JSON form", a(ty)),
+        (None, true) => format!(" {}, which has no JSON form", a(ty)),
+    }
+}
+
+/// The error for tool `tool`, at `at`, that returns what is not JSON data, `what`.
+fn returns_no_data(at: Span, tool: &str, what: &str) -> Diagnostic {
+    Diagnostic::error(at, format!("tool {tool} returns{what}"))
+        .hint(format!("a tool returns {JSON_DATA}"))
 }
 
 /// The error for type `ty`, at `span`, that is not JSON data where `lead` says it must be,

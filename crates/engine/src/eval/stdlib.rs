@@ -909,7 +909,7 @@ impl Evaluator<'_, '_> {
             (Some(kind @ ("claude" | "codex")), "session") => {
                 let [agent, key] = self.bind(frame, args, ["agent", "key"], ctx)?;
                 let (agent, made) = match agent {
-                    Some(Val::Made(made)) => (made.name.clone(), Some(made)),
+                    Some(Val::Made(made)) => (made.agent.name.clone(), Some(made)),
                     agent => (def(frame, agent, DefKind::Agent)?, None),
                 };
                 let key = match key {

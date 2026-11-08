@@ -93,6 +93,9 @@ pub(crate) enum Route {
     /// Renders a finished run's tree from its `trace.jsonl`, offline: a path, a run directory
     /// or a `<service>/<run>`. `None` is a usage refusal.
     Trace(Option<String>),
+    /// The bridge an agent's CLI starts to reach the procs it was given as tools, over the
+    /// tool server's socket; `None` is a usage refusal.
+    ToolProxy(Option<String>),
     /// Sends one operator verb to a running daemon and reports what it did.
     Control {
         /// Which verb was typed; `stop --abandon` arrives as [`ControlVerb::Abandon`].
@@ -164,6 +167,7 @@ enum Command {
     Uninstall,
     SelfUninstall,
     Trace,
+    ToolProxy,
     /// One of the five control verbs; `stop --abandon` is [`ControlVerb::Abandon`].
     Control(ControlVerb),
     /// Not a [`ControlVerb`]: that enum is service-shaped, and a reload is global.
@@ -189,6 +193,7 @@ fn command_word(word: &str) -> Option<Command> {
         "update" => Command::Update,
         "uninstall" => Command::Uninstall,
         "trace" => Command::Trace,
+        "tool-proxy" => Command::ToolProxy,
         "start" => Command::Control(ControlVerb::Start),
         "stop" => Command::Control(ControlVerb::Stop),
         "restart" => Command::Control(ControlVerb::Restart),
@@ -544,6 +549,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(Command::Update) => Ok(Route::Update(positional)),
         Some(Command::Uninstall) => Ok(Route::Uninstall(positional)),
         Some(Command::Trace) => Ok(Route::Trace(positional)),
+        Some(Command::ToolProxy) => Ok(Route::ToolProxy(positional)),
         // A missing service is `None` here and a usage line in `main`.
         Some(Command::Control(verb)) => Ok(Route::Control {
             verb,
@@ -674,6 +680,7 @@ mod tests {
             "update",
             "uninstall",
             "trace",
+            "tool-proxy",
             "start",
             "stop",
             "restart",
@@ -932,6 +939,12 @@ mod tests {
                 &["trace", "run/trace.jsonl"],
                 Route::Trace(owned(Some("run/trace.jsonl"))),
             ),
+            // The bridge afkd starts for an agent's tools takes the socket it reaches.
+            (&["tool-proxy"], Route::ToolProxy(None)),
+            (
+                &["tool-proxy", "/tmp/afkd-tools-x 日本/s"],
+                Route::ToolProxy(owned(Some("/tmp/afkd-tools-x 日本/s"))),
+            ),
             // The control verbs (ADR-0079 §2a) take the service as their positional — a
             // missing one crosses as `None` for `main`'s usage line — and `stop --abandon` is
             // the fifth (ADR-0083 §1.4), its flag position-free like every flag.
@@ -1186,6 +1199,8 @@ mod tests {
             (&["self-uninstall", "daemon.afkd"], refused(&["daemon.afkd"])),
             (&["stop", "a", "b"], refused(&["b"])),
             (&["trace", "a", "b"], refused(&["b"])),
+            (&["tool-proxy", "a", "b"], refused(&["b"])),
+            (&["@orion", "tool-proxy", "a"], refused(&["@orion"])),
             (&["lint", "a", "b"], refused(&["b"])),
             (&["queue", "ops.heavy", "3", "extra"], refused(&["extra"])),
             // Each command's own flags are refused beside any other command, or none.

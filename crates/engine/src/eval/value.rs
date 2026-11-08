@@ -13,6 +13,7 @@ use afkd_lang::ir::DefRef;
 use afkd_lang::parser::{ERR_MEMBER, OK_MEMBER};
 use afkd_lang::{Agent, Entries, Float, Value};
 
+use super::tools::LiveTool;
 use crate::daemoncall::Daemon;
 
 /// A value at run time. `Clone` is the deep copy §5.6 asks for: reading a local
@@ -44,9 +45,9 @@ pub(crate) enum Val {
     Handle(Box<Handle>),
     /// A definition, by identity: `self`, a service, an agent.
     Def(DefRef),
-    /// An agent a local's call made when its code ran (§9.1), with the settings it was
-    /// made with: two are `==` when they are one agent made alike.
-    Made(Arc<Agent>),
+    /// An agent a local's call made when its code ran (§9.1), with the settings and the
+    /// tools it was made with: two are `==` when they are one agent made alike.
+    Made(Arc<MadeVal>),
     /// An instance of a schema (§5.11), fixed at load: copies are copies of one value.
     Instance(Box<Instance>),
     /// A conversation with an agent (§9.5): copies name the same one.
@@ -57,6 +58,8 @@ pub(crate) enum Val {
     Time(Box<Time>),
     /// A proc (§8.1), by identity: code, not data.
     Proc(String),
+    /// A proc with some of its parameters set (§8.6): code, and the values `bind` copied.
+    Bound(Box<BoundVal>),
     /// What a proc with no `-> T` and `delete_key` return.
     Unit,
     /// `nil`: a `T?` that holds nothing (§5.7).
@@ -73,6 +76,25 @@ pub(crate) struct MemberVal {
     pub(crate) name: String,
     /// The values it carries, in order.
     pub(crate) values: Vec<Val>,
+}
+
+/// An agent a local's call made (§9.1): the agent, lowered as a declared one is, and the
+/// tools it calls, its `~tools` (§9.8).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MadeVal {
+    /// The agent.
+    pub(crate) agent: Arc<Agent>,
+    /// Its tools, each proc with the values its `bind` copied.
+    pub(crate) tools: Vec<LiveTool>,
+}
+
+/// A proc with some of its parameters set (§8.6).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoundVal {
+    /// The proc's identity.
+    pub(crate) proc: String,
+    /// Each parameter set, by name, to the copy of the value it was bound to.
+    pub(crate) values: BTreeMap<String, Val>,
 }
 
 /// An `afkd.Process_Result` (§5.4).
@@ -154,7 +176,7 @@ pub(crate) struct Session {
     pub(crate) key: String,
     /// The agent, when a local's call made it as its code ran (§9.1); `None` for a
     /// declared one.
-    pub(crate) made: Option<Arc<Agent>>,
+    pub(crate) made: Option<Arc<MadeVal>>,
 }
 
 impl PartialEq for Session {
@@ -256,13 +278,24 @@ impl Val {
             // The IR builder names every local proc, so this never runs; a call through
             // it is an unknown proc.
             Value::Proc(ProcRef::Local(..)) => Self::Proc(String::new()),
+            Value::Bound(bound) => Self::Bound(Box::new(BoundVal {
+                proc: match &bound.proc {
+                    ProcRef::Named(identity) => identity.clone(),
+                    ProcRef::Local(..) => String::new(),
+                },
+                values: bound
+                    .values
+                    .iter()
+                    .map(|(name, value)| (name.clone(), Self::from_value(value)))
+                    .collect(),
+            })),
         }
     }
 
     /// The load-time form of a value that holds only data, for the operators lang
     /// shares; `None` for a result, a reply, a definition, a session, a reading of the
-    /// clock, a proc or nothing. A handle is the map of its `id`, its `key` and the fields
-    /// its plugin sent.
+    /// clock, a proc, bound or not, or nothing. A handle is the map of its `id`, its `key`
+    /// and the fields its plugin sent.
     pub(crate) fn to_data(&self) -> Option<Value> {
         Some(match self {
             Self::Int(v) => Value::Int(*v),
@@ -311,6 +344,7 @@ impl Val {
             | Self::Daemon(_)
             | Self::Time(_)
             | Self::Proc(_)
+            | Self::Bound(_)
             | Self::Unit
             | Self::Values(_) => return None,
         })
@@ -355,7 +389,7 @@ impl Val {
             Self::Session(_) => "a session",
             Self::Daemon(_) => "a daemon",
             Self::Time(_) => "a time",
-            Self::Proc(_) => "a proc",
+            Self::Proc(_) | Self::Bound(_) => "a proc",
             Self::Unit => "nothing",
             Self::Nil => "nil",
             Self::Values(_) => "several values",

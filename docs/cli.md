@@ -37,6 +37,7 @@ run; this page is the reference.
 | `afkd uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root. |
 | `afkd self-uninstall` | nothing | Removes everything afkd left on this machine, asking per item, and keeps your configuration unless told otherwise. |
 | `afkd trace [PATH]` | a run to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
+| `afkd tool-proxy SOCKET` | the socket of a tool server | The bridge afkd starts for an agent given procs as tools: its CLI runs it as an MCP server. Not one you run by hand. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
 | `afkd restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |
@@ -64,7 +65,8 @@ none at all means the current directory.
 The three plugin verbs take the one positional too, and are the only commands whose
 positional is neither a config file nor a service: `install` takes a **required**
 source, `uninstall` a **required** plugin name, and `update` an optional one — omit it
-and every installed plugin is swept.
+and every installed plugin is swept. `tool-proxy` takes one **required** positional, the
+socket of the tool server afkd opened for an agent.
 
 Every command word is reserved, so a config file that happens to share one of
 their names is spelled with a path: `afkd ./stop` runs a file called `stop`,
@@ -1263,6 +1265,23 @@ that, open the same run in `afkd top`.
 Given no argument at all it prints a usage line and exits `2` — it has to be told
 which run. A target that resolves to nothing exits `1`.
 
+### `afkd tool-proxy SOCKET` — the bridge to an agent's tools
+
+An agent given procs, `claude.agent(~tools=[ run_check ])`, reaches them through a tool
+server the process running it opens for that one call: a socket in a fresh private
+directory under `$TMPDIR`. The agent's CLI reaches the server the way it reaches any stdio
+MCP server, by starting a program and speaking to its stdin and stdout, and the program
+afkd names is itself:
+
+```sh
+afkd tool-proxy /tmp/afkd-tools-Hq2x7c/s
+```
+
+It copies the CLI's lines to the socket and the server's answers back, and exits when the
+server closes. It reads no config and asks no daemon. A socket nothing listens on exits
+`1`, `afkd: cannot reach the tool server at <path>: <why>`; no socket at all prints a
+usage line and exits `2`.
+
 ### `afkd fmt [PATH...]` — format config files
 
 Rewrites `.afkd` files in the one canonical style the language has — the alignment,
@@ -1452,7 +1471,7 @@ Windows Terminal) and square ends elsewhere, eight columns in all.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `trace`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees, `lint`, which reads this host's config files, and `self-uninstall` say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees, `lint`, which reads this host's config files, and `self-uninstall` say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
 | `--log-format console\|json` | the bare run, `afkd validate`, `afkd doctor` and `afkd lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
 | `--install FILE` | alone | Copies a `.afkd` file into the daemon's config folder and hands it to a running daemon: [`afkd --install FILE`](#afkd---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
@@ -1573,8 +1592,8 @@ prints that transcript where you can see it.
 | Code | Meaning |
 |---|---|
 | `0` | Success — a script whose `main` returned, a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, or a run that drained gracefully. |
-| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a rule broken, or an unexpected fault escaped. |
-| `2` | Usage error — a script after an option, an unknown switch or one given a value it does not take, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
+| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a tool server could not be reached, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a rule broken, or an unexpected fault escaped. |
+| `2` | Usage error — a script after an option, an unknown switch or one given a value it does not take, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a `tool-proxy` with no socket, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain, or a script stopped by `Ctrl-C`. |
 

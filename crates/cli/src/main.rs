@@ -119,6 +119,7 @@ fn run() -> Result<Outcome> {
         Route::Update(name) => Ok(update_mode(name.as_deref())),
         Route::Uninstall(name) => Ok(uninstall_mode(name)),
         Route::Trace(arg) => Ok(trace_mode(arg)),
+        Route::ToolProxy(socket) => Ok(tool_proxy_mode(socket)),
         Route::Control {
             verb,
             service,
@@ -371,6 +372,26 @@ fn trace_mode(arg: Option<String>) -> Outcome {
         }
         Err(err) => {
             render::fault("afkd", err);
+            Outcome::Failure
+        }
+    }
+}
+
+/// The `afkd tool-proxy SOCKET` mode: the bridge an agent's CLI starts as its MCP server,
+/// moving its stdin to the tool server at `socket` and the answers to its stdout until the
+/// server closes.
+fn tool_proxy_mode(socket: Option<String>) -> Outcome {
+    let Some(socket) = socket else {
+        render::tool_proxy_usage();
+        return Outcome::Usage;
+    };
+    match afkd_app::tool_proxy(Path::new(&socket), io::stdin(), io::stdout()) {
+        Ok(()) => Outcome::Success,
+        Err(err) => {
+            render::fault(
+                "afkd",
+                format!("cannot reach the tool server at {socket}: {err}"),
+            );
             Outcome::Failure
         }
     }

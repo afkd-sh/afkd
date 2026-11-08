@@ -35,6 +35,7 @@ use crate::http::UreqHttp;
 use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
 use crate::subprocess::ChildProcessGroups;
+use crate::tools::SocketToolHost;
 use crate::wallclock::SystemWallClock;
 use crate::worktree::GitWorktrees;
 
@@ -82,6 +83,8 @@ pub struct ServiceRunner {
     host: SystemHost,
     /// Sends the `http` calls' requests, through the daemon's environment's proxy.
     http: UreqHttp,
+    /// Opens the server of the procs a send hands its agent as tools, one per send.
+    tools: SocketToolHost,
     workflows: Vec<Workflow>,
     agents: Vec<Agent>,
     /// The run body; `init`/`cleanup` reach [`StepsRunner::run_body`] directly.
@@ -149,6 +152,7 @@ impl std::fmt::Debug for ServiceRunner {
             .field("unix_clock", &self.unix_clock)
             .field("host", &self.host)
             .field("http", &self.http)
+            .field("tools", &self.tools)
             .field("workflows", &self.workflows)
             .field("agents", &self.agents)
             .field("on_trigger", &self.on_trigger)
@@ -201,6 +205,7 @@ impl ServiceRunner {
             unix_clock: SystemWallClock,
             host: SystemHost,
             http: UreqHttp::from_env(),
+            tools: SocketToolHost,
             workflows,
             agents,
             on_trigger,
@@ -484,6 +489,7 @@ impl ServiceRunner {
         .with_queues(&declared)
         .with_lanes(&self.queues, priority)
         .with_plugin_calls(&*self.plugin_calls)
+        .with_tools(&self.tools)
         .run(body, ctx);
         if let Some(sink) = sink {
             let elapsed = self.clock.now().saturating_duration_since(started);
@@ -635,6 +641,7 @@ mod tests {
             settings: SettingsTree::default(),
             plugin_settings: Vec::new(),
             reply: None,
+            tools: Vec::new(),
         }
     }
 

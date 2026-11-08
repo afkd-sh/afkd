@@ -1,0 +1,114 @@
+// case: check
+// spec: 9.8, 9.1, 9.3
+// `~tools` takes procs: a claude or codex agent's, declared or local, and a call's, which
+// takes the agent's place for that call. Each proc is described, each parameter the agent
+// sets has an `@param` and each value returned an `@return`, and every one of them is JSON
+// data: a str, int, float, bool, enum, enum carrying values, struct, recursive struct, List,
+// Map or optional, nested, and a named-only parameter with a default or without. A `bind`
+// sets a parameter the agent never sees, which needs neither an `@param` nor a JSON form.
+// An empty `~tools` gives no tools, and takes the agent's away for a call.
+import "afkd"; import "std:io"
+import "agent:claude"; import "agent:codex"
+import "service:manual"
+import "@test/kanban"
+
+/// How sure a finding is.
+Level :: enum { low, high }
+
+/// Where a build stands.
+Build :: enum {
+  queued,
+  /// Running, with how many jobs are left.
+  running(int),
+  failed(str, int),
+}
+
+/// A directory and what it holds — 日本語 included.
+Tree :: struct { name: str, kids: List[Tree], note: str? }
+
+/// One check's outcome.
+Check :: struct { name: str, ok: bool, log: str }
+
+GREETING :: "hello — こんにちは"
+
+/// Runs one make target and says whether it passed, with its output.
+/// @param name The make target, such as lint or test.
+/// @return Whether it passed, and what it printed.
+run_check :: proc(name: str) -> Check {
+  r := exec([ "make", name ], ~timeout=10m)
+  Check{ name, ok: r.error == nil, log: r.stdout + r.stderr }
+}
+
+/// Files a finding about the code.
+///   It is kept until the next run.
+/// @param path Where, from the repo root.
+/// @param line Which line, 1-based.
+/// @param score How bad, from 0.0 to 1.0.
+/// @param fixed Whether it is fixed already.
+/// @param level How sure the finder is.
+/// @param build The build it was seen in.
+/// @param tree The directory it sits in.
+/// @param counts How often each author touched it,
+///   by their handle.
+/// @param tags Labels, if any.
+/// @param reviewer Who looks at it next; nobody by default.
+/// @param urgent Whether it jumps the queue.
+/// @return The finding's id.
+file_finding :: proc(
+  path: str,
+  line: int,
+  score: float,
+  fixed: bool,
+  level: Level,
+  build: Build,
+  tree: Tree,
+  counts: Map[List[int]],
+  tags: List[str]?,
+  ~reviewer: str? = nil,
+  ~urgent: bool,
+) -> str {
+  "#{path}:#{line}"
+}
+
+/// Posts a comment on a card.
+/// @param text The comment, in markdown.
+comment :: proc(card: kanban.Card, text: str) {
+  io.println("#{card.title}: #{text}")
+}
+
+/// Says a line to the log.
+/// @param text What to say.
+say :: proc(text: str) {
+  io.println(text)
+}
+
+fixer :: claude.agent(~model="opus", ~tools=[ run_check, file_finding ])
+greeter :: codex.agent(~tools=[ bind(say, ~text=GREETING) ])
+bare :: claude.agent(~tools=[ ])
+
+ci :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    /// Lists what a directory holds.
+    /// @param dir The directory, from the repo root.
+    /// @return Each entry's name.
+    list_dir :: proc(dir: str) -> List[str] {
+      [ dir ]
+    }
+    local := codex.agent(~model="gpt-5.1-codex", ~tools=[ run_check, list_dir ])
+    _ = local("Run the checks.")
+    _ = fixer("Make every check pass.", ~tools=[ list_dir ])
+    _ = fixer("Say what you changed.", ~tools=[ ])
+    _ = bare("Summarise the repo.")
+    chat := claude.session(fixer)
+    _ = chat("Go on.", ~tools=[ run_check ])
+    _ = greeter("Greet the team.")
+  }
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    creator := claude.agent(~allow=[ "Read" ])
+    _ = creator("Groom «#{card.title}».", ~tools=[ bind(comment, ~card) ])
+  }
+}

@@ -15,7 +15,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 
 **Part 2: Structuring the work**
 
-5. [Procs](#5-procs): [declaring a proc](#51-declaring-a-proc), [parameters](#52-parameters), [returning several values](#53-returning-several-values), [a proc and its run](#54-a-proc-and-its-run), [the whole config](#55-the-whole-config)
+5. [Procs](#5-procs): [declaring a proc](#51-declaring-a-proc), [parameters](#52-parameters), [returning several values](#53-returning-several-values), [a proc and its run](#54-a-proc-and-its-run), [setting some parameters](#55-setting-some-parameters-bind), [procs as an agent's tools](#56-procs-as-an-agents-tools), [the whole config](#57-the-whole-config)
 6. [Structs](#6-structs): [declaring a struct](#61-declaring-a-struct), [building and reading one](#62-building-and-reading-one), [optional fields](#63-optional-fields), [a list of structs](#64-a-list-of-structs), [the whole config](#65-the-whole-config)
 7. [Sandboxes](#7-sandboxes): [declaring a sandbox](#71-declaring-a-sandbox), [what it protects](#72-what-it-protects), [confining a service](#73-confining-a-service), [confining a block](#74-confining-a-block), [the whole config](#75-the-whole-config)
 8. [Scopes with `with`](#8-scopes-with-with): [`git.worktree`](#81-a-throwaway-worktree-gitworktree), [`env.vars`](#82-environment-variables-envvars), [nesting and teardown](#83-nesting-and-when-teardown-runs), [the whole config](#84-the-whole-config)
@@ -994,7 +994,87 @@ A named proc is also a value, which can be passed to another proc or kept in a s
 
 Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](reference.md#143-fs), [slots](reference.md#103-slots), [procs as values](reference.md#64-procs-as-values).
 
-### 5.5 The whole config
+### 5.5 Setting some parameters: `bind`
+
+<!-- validate: decl -->
+```afkd
+REPO :: "/home/you/src/app"
+
+check :: proc(run: afkd.Run, name: str, args: List[str]) -> bool {
+  r := exec([ "cargo" ] + args, ~timeout=30m)
+  if r.error != nil {
+    err := fs.write_file("#{run.scratch_dir}/#{name}.log", r.stdout + r.stderr)
+    if err != nil {
+      fail("cannot keep the #{name} output: #{err.message}")
+    }
+  }
+  r.error == nil
+}
+
+twice :: proc(step: proc(name: str, args: List[str]) -> bool, name: str, args: List[str]) -> bool {
+  step(name, args) || step(name, args)
+}
+
+nightly :: service(daily) {
+  at "02:00"
+
+  work_dir REPO
+
+  on_run proc(run: afkd.Run) {
+    step := bind(check, ~run)
+    if !twice(step, "tests", [ "test", "--workspace" ]) {
+      fail("the tests failed twice; their output is in tests.log")
+    }
+  }
+}
+```
+
+- **`bind` sets some of a proc's parameters.** `bind(check, ~run)` is `check` with its `run` set: a `proc(name: str, args: List[str]) -> bool`, which `twice` calls as it calls any proc value of that type, and never sees the run.
+- **Each parameter it sets is named.** It is written with `~`, as a named argument is, and `~run` alone passes the `run` in scope. The parameters left are the value's, in order.
+- **The values are copies.** `bind` evaluates them when it runs, so a local changed after it does not change what the bound proc gets.
+
+Full rules: [`bind`](reference.md#66-bind).
+
+### 5.6 Procs as an agent's tools
+
+<!-- validate: decl -->
+```afkd
+REPO :: "/home/you/src/app"
+
+Check :: struct { name: str, ok: bool, log: str }
+
+/// Runs one cargo command and says whether it passed, with its output.
+/// @param name The cargo command, such as test or clippy.
+/// @return Whether it passed, and what it printed.
+run_check :: proc(name: str) -> Check {
+  r := exec([ "cargo", name ], ~timeout=30m)
+  Check{ name, ok: r.error == nil, log: r.stdout + r.stderr }
+}
+
+fixer :: claude.agent(~timeout=1h, ~model="sonnet", ~allow=[ "Edit", "Read" ], ~tools=[ run_check ])
+
+repair :: service(manual) {
+  work_dir REPO
+
+  on_run proc(run: afkd.Run) {
+    match fixer("Make cargo test and cargo clippy pass. Run each check with run_check.") {
+      .ok(_) => { }
+      .err(e) => fail("fixer: #{e.message}")
+    }
+  }
+}
+```
+
+- **`~tools` hands the agent procs.** `fixer` may call `run_check` whenever it likes, with the arguments it picks, and reads what it returns. The agent decides, and your own code does the work: `fixer` has no `Bash`, yet it runs the checks.
+- **A tool says what it takes and gives.** The `///` lines above the proc are the tool's description, `@param name …` says what a parameter is, and `@return …` what the proc returns. The agent reads them, so a proc in `~tools` must have all three, and its parameters and return must be JSON data: strings, numbers, booleans, enums, structs, and lists, maps or optionals of them.
+- **A tool call runs as your code.** `run_check` runs in `repair`'s `work_dir`, with its environment and sandbox, as if `on_run` had called it. A call that fails hands the agent its message, and the agent goes on.
+- **A `bind` hides a parameter.** `~tools=[ bind(comment, ~card) ]` hands the agent a tool of `comment`'s other parameters, and the card it comments on is yours to set.
+
+afkd serves the tools from the process that runs the agent, the daemon or a script, for as long as the call lasts, so two agents never reach each other's.
+
+Full rules: [procs as tools](reference.md#76-procs-as-tools), [a proc's description](reference.md#12-comments).
+
+### 5.7 The whole config
 
 Chapter 4's config with its steps in procs. A second service, `verify`, runs the same tests when you ask, and both services call `run_tests`.
 

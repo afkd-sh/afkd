@@ -66,6 +66,8 @@ pub struct SpawnSpec {
     granted_dirs: Vec<PathBuf>,
     /// Subpaths of a granted dir forced read-only.
     read_only_carveouts: Vec<PathBuf>,
+    /// Paths bound read-only where the composed grant names nothing at that exact path.
+    read_only_paths: Vec<PathBuf>,
     /// Environment variables set on top of the inherited environment.
     env: BTreeMap<String, String>,
     /// The run context a deferred `@{run:KEY}` policy path late-binds against, built from
@@ -85,6 +87,7 @@ impl std::fmt::Debug for SpawnSpec {
             .field("cwd", &self.cwd)
             .field("granted_dirs", &self.granted_dirs)
             .field("read_only_carveouts", &self.read_only_carveouts)
+            .field("read_only_paths", &self.read_only_paths)
             .field("context", &self.context)
             .field("stdio", &self.stdio)
             .finish_non_exhaustive()
@@ -101,6 +104,7 @@ impl SpawnSpec {
             cwd: None,
             granted_dirs: Vec::new(),
             read_only_carveouts: Vec::new(),
+            read_only_paths: Vec::new(),
             env: BTreeMap::new(),
             context: BTreeMap::new(),
             stdio: SpawnStdio::Inherit,
@@ -146,6 +150,14 @@ impl SpawnSpec {
         self
     }
 
+    /// Adds the paths a confining backend binds read-only where its grant names nothing at
+    /// that exact path, such as the program serving an agent's tools.
+    #[must_use]
+    pub fn read_only_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.read_only_paths = paths;
+        self
+    }
+
     /// Adds the given environment variables to the child.
     #[must_use]
     pub fn envs<I, K, V>(mut self, vars: I) -> Self
@@ -184,6 +196,7 @@ impl SpawnSpec {
         let working_dir = self.cwd.as_ref().map(std::path::absolute).transpose()?;
         Ok(SpawnDirs::new(working_dir, absolute(&self.granted_dirs)?)
             .with_carveouts(absolute(&self.read_only_carveouts)?)
+            .with_read_only_paths(absolute(&self.read_only_paths)?)
             .with_context(self.context.clone()))
     }
 
@@ -822,6 +835,7 @@ mod tests {
             .read_only_carveouts(vec![PathBuf::from(
                 "./.afkd/worktrees/wörker/261018-073511/.git/hooks",
             )])
+            .read_only_paths(vec![PathBuf::from("./target/debug/afkd")])
             .sandbox_context(BTreeMap::from([(
                 "scratch_dir".to_owned(),
                 scratch.to_owned(),
@@ -850,6 +864,7 @@ mod tests {
             cwd.clone(),
             cwd.join(".afkd/worktrees/wörker/261018-073511"),
             cwd.join(".afkd/worktrees/wörker/261018-073511/.git/hooks"),
+            cwd.join("target/debug/afkd"),
             PathBuf::from(scratch),
         ];
         // Where the scratch path sorts against the cwd depends on the host.

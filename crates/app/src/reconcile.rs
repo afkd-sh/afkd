@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use afkd_engine::sync::lock;
 use afkd_lang::ast::DefKind;
-use afkd_lang::consts::{Instance, ProcRef};
+use afkd_lang::consts::{BoundProc, Instance, ProcRef};
 use afkd_lang::ir;
 use afkd_lang::{
     Agent, Config, RunsDirSetting, Sandbox, Service, SettingsSchema, StripSpans, Value, Workflow,
@@ -330,10 +330,11 @@ fn expr_refs<'a>(
 ) {
     match expr {
         ir::Expr::Value(value) => value_refs(value, config, refs, seen_workflows),
-        ir::Expr::Def(def) => def_ref(def, refs),
+        ir::Expr::Def(def) => def_ref(def, config, refs, seen_workflows),
         // A local's agent, made as its code runs, is reached as a declared one is.
         ir::Expr::Agent(made) => {
-            let ir::MadeAgent { base, args } = &**made;
+            let ir::MadeAgent { base, args, tools } = &**made;
+            tool_item_refs(tools.as_ref(), config, refs, seen_workflows);
             push_unique(&mut refs.agents, &base.origin.identity);
             push_unique(&mut refs.used_agents, &base.origin.identity);
             for ir::MadeArg {
@@ -397,6 +398,7 @@ fn expr_refs<'a>(
             let rest = match opened_agent(callee, args) {
                 Some(identity) => {
                     push_unique(&mut refs.agents, identity);
+                    agent_tool_refs(identity, config, refs, seen_workflows);
                     &args[1..]
                 }
                 None => args,
@@ -409,7 +411,9 @@ fn expr_refs<'a>(
             agent,
             prompt,
             settings,
+            tools,
         } => {
+            tool_item_refs(tools.as_ref(), config, refs, seen_workflows);
             expr_refs(agent, config, refs, seen_workflows);
             expr_refs(prompt, config, refs, seen_workflows);
             for ir::MadeArg {
@@ -488,8 +492,8 @@ fn part_refs<'a>(
     }
 }
 
-/// Walks a value known at load for the procs it holds, in a list, map, struct, enum member
-/// or instance.
+/// Walks a value known at load for the procs it holds, in a list, map, struct, enum member,
+/// instance or bound proc.
 #[expect(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
@@ -536,6 +540,15 @@ fn value_refs<'a>(
                 reach_workflow(identity, config, refs, seen_workflows);
             }
         }
+        Value::Bound(bound) => {
+            let BoundProc { proc, values } = &**bound;
+            if let ProcRef::Named(identity) = proc {
+                reach_workflow(identity, config, refs, seen_workflows);
+            }
+            for item in values.values() {
+                value_refs(item, config, refs, seen_workflows);
+            }
+        }
         // A scalar names nothing, and the IR builder names every local proc, so a built
         // program holds none.
         Value::Proc(ProcRef::Local(_, _))
@@ -568,17 +581,49 @@ fn opened_agent<'a>(callee: &ir::Callee, args: &'a [ir::Arg]) -> Option<&'a str>
     }
 }
 
-/// Records a definition named in code. A queue or service reference is daemon control, which
-/// no effective def closes over.
-fn def_ref(def: &ir::DefRef, refs: &mut ReachableRefs) {
+/// Records a definition named in code, and an agent's tools reach their procs (§9.8). A queue
+/// or service reference is daemon control, which no effective def closes over.
+fn def_ref<'a>(
+    def: &ir::DefRef,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
     let ir::DefRef { kind, identity } = def;
     match kind {
         DefKind::Agent => {
             push_unique(&mut refs.agents, identity);
             push_unique(&mut refs.used_agents, identity);
+            agent_tool_refs(identity, config, refs, seen_workflows);
         }
         DefKind::Sandbox => push_unique(&mut refs.sandboxes, identity),
         DefKind::Queue | DefKind::Service => {}
+    }
+}
+
+/// Walks the procs agent `identity` calls as tools (§9.8), each with the values a `bind` set.
+fn agent_tool_refs<'a>(
+    identity: &str,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    let tools = config.agents.iter().filter(|agent| agent.name == identity);
+    for tool in tools.flat_map(|agent| &agent.tools) {
+        value_refs(&tool.proc, config, refs, seen_workflows);
+    }
+}
+
+/// Walks the procs of `tools`, a `~tools` written in code (§9.8).
+fn tool_item_refs<'a>(
+    tools: Option<&'a ir::ToolList>,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    // A tool's definition names nothing: only its proc reaches code.
+    for item in tools.into_iter().flat_map(|tools| &tools.items) {
+        expr_refs(&item.proc, config, refs, seen_workflows);
     }
 }
 
@@ -860,6 +905,36 @@ mod tests {
         let def = effective_def(&config, service);
         let agents: Vec<&str> = def.agents.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(agents, both);
+    }
+
+    /// §9.8: a proc an agent may call as a tool is reached, so the drift snapshot closes
+    /// over it: a declared agent's, a local agent's and a call's, a bound one's included,
+    /// and the procs a tool proc calls in turn.
+    #[test]
+    fn a_proc_an_agent_calls_as_a_tool_is_reached() {
+        let config = load_src(&format!(
+            "{}; import \"agent:claude\"; import \"std:io\"\n\n\
+             /// Lints.\n/// @return Whether it passed.\n\
+             lint :: proc() -> bool {{\n  return deep()\n}}\n\n\
+             deep :: proc() -> bool {{\n  return true\n}}\n\n\
+             /// Tests one target — 日本.\n/// @param name The target.\n\
+             /// @return Whether it passed.\n\
+             test :: proc(name: str) -> bool {{\n  return name == \"all\"\n}}\n\n\
+             /// Says a word.\n/// @param word The word.\n\
+             say :: proc(card: str, word: str) {{\n  io.println(card + word)\n}}\n\n\
+             unused :: proc() {{\n  io.println(\"never\")\n}}\n\n\
+             coder :: claude.agent(~tools=[ lint ])\n\n\
+             nightly :: service(interval) {{\n  every 1h\n  \
+             on_run proc(run: afkd.Run) {{\n    \
+             _ = coder(\"one line\")\n    \
+             local := claude.agent(~tools=[ test ])\n    \
+             _ = local(\"another\", ~tools=[ bind(say, ~card=\"c-1\") ])\n  }}\n}}\n",
+            crate::testconfig::kind_imports("interval")
+        ));
+        let service = &config.services[0];
+        let def = effective_def(&config, service);
+        let procs: Vec<&str> = def.workflows.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(procs, ["deep", "lint", "say", "test"]);
     }
 
     /// §9.3: a proc called only for a setting a call to an agent sets for itself is

@@ -1,0 +1,29 @@
+// case: fail
+// spec: 8.6
+// `bind`'s first argument names a proc, positionally: not a value of a proc type, whose
+// type keeps no parameter names, nor anything else. Every other argument sets a parameter
+// of the proc by name, with `~`, once, to a value of its type. A named-only parameter left
+// unset makes it no proc value.
+import "afkd"; import "service:manual"
+
+comment :: proc(card: str, text: str) -> str { "#{card}: #{text}" }
+
+notify :: proc(text: str, ~via: str) -> str { "#{via}: #{text}" }
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    check: proc(card: str, text: str) -> str = comment
+    card := "c-1 — 日本"
+    a := bind(3) // error: bind's first argument is a proc, and 3 is an int // hint: name a proc declared with ::, as in bind(comment, ~card)
+    b := bind(check, ~card) // error: bind's first argument is a proc, and check is a proc(card: str, text: str) -> str value // hint: a proc value's type keeps no parameter names
+    c := bind(comment, ~crad="x") // error: comment has no parameter "crad" // hint: did you mean "card"?
+    d := bind(comment, ~card, ~card="y") // error: bind sets card twice // note: the first is here // hint: drop one ~card
+    e := bind(comment, card) // error: bind sets each parameter by name, with ~ // hint: write ~card
+    f := bind(comment, "ünï", "y", "z") // error: bind sets each parameter by name, with ~ // hint: write ~card="ünï" // error: bind sets each parameter by name, with ~ // hint: write ~text="y" // error: bind sets each parameter by name, with ~ // hint: its parameters are card and text
+    g := bind(comment, card=card) // error: named argument needs ~
+    h := bind(comment, ~text=5) // error: expected str, found int // note: parameter text of comment
+    i := bind(notify, ~text="hi") // error: bind(notify, ~text="hi") is not a value: its parameter ~via is named-only // hint: set it too: bind(notify, …, ~via=…)
+    j := bind() // error: missing argument p of bind
+    k := bind(~p=comment) // error: p is positional // hint: pass it in its place
+  }
+}

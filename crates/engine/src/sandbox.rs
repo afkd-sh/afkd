@@ -24,6 +24,10 @@ pub struct SpawnDirs {
     /// read-write dirs, ancestor before descendant, so a backend where a later bind wins
     /// renders the island read-only. Which subpaths, and why, is the worktree adapter's call.
     pub read_only_carveouts: Vec<PathBuf>,
+    /// Paths bound read-only where the composed grant holds nothing at that exact path,
+    /// such as a file a confined agent runs but the policy does not name. One under a
+    /// read-write dir is a read-only island in it.
+    pub read_only_paths: Vec<PathBuf>,
     /// The run context a deferred `@{run:KEY}` sandbox path late-binds against at spawn,
     /// built from the `RunContext` rather than the child env so a user's
     /// `AFKD_SCRATCH_DIR` cannot move the boundary. Empty means no deferral.
@@ -39,6 +43,7 @@ impl SpawnDirs {
             working_dir,
             granted_dirs,
             read_only_carveouts: Vec::new(),
+            read_only_paths: Vec::new(),
             context: BTreeMap::new(),
         }
     }
@@ -47,6 +52,13 @@ impl SpawnDirs {
     #[must_use]
     pub fn with_carveouts(mut self, read_only_carveouts: Vec<PathBuf>) -> Self {
         self.read_only_carveouts = read_only_carveouts;
+        self
+    }
+
+    /// A copy of these dirs with `read_only_paths` set.
+    #[must_use]
+    pub fn with_read_only_paths(mut self, read_only_paths: Vec<PathBuf>) -> Self {
+        self.read_only_paths = read_only_paths;
         self
     }
 
@@ -210,6 +222,13 @@ mod tests {
         let only_context = base.clone().with_context(context.clone());
         assert_eq!(only_context.context, context);
         assert_eq!(only_context.read_only_carveouts, [] as [PathBuf; 0]);
+
+        // The read-only paths ride beside the carve-outs, neither replacing the other.
+        let exe = vec![PathBuf::from("/home/u/.local/bin/afkd")];
+        let served = both.clone().with_read_only_paths(exe.clone());
+        assert_eq!(served.read_only_paths, exe);
+        assert_eq!(served.read_only_carveouts, carveouts);
+        assert_eq!(both.read_only_paths, [] as [PathBuf; 0]);
 
         // The source is untouched: these are copies, not in-place mutation.
         assert_eq!(base.read_only_carveouts, [] as [PathBuf; 0]);

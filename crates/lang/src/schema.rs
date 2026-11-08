@@ -549,7 +549,7 @@ pub fn item_tool(item: &str) -> &str {
 }
 
 /// What a `tools` given a list of strings is refused with, where `~allow` takes the list
-/// (§9.1).
+/// (§9.1): `~tools` takes procs (§9.8).
 pub(crate) const TOOLS_GO_IN_ALLOW: &str = "an agent's own tools go in allow";
 
 /// A refusal of an agent's own tools (§9.1), at item `at` of its `allow` or `deny`.

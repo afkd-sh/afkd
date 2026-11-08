@@ -1840,6 +1840,138 @@ daemon.afkd:5:3: error: missing argument target of deploy
   deploy()
   ^^^^^^^^
   note: deploy is declared here (daemon.afkd:1)
+== check/doc_tag_names_no_parameter ==
+daemon.afkd:2:1: error: @param "nmae" names no parameter of run_check
+/// @param nmae The target.
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: did you mean "name"?
+== check/doc_tag_written_twice ==
+daemon.afkd:3:1: error: @param "name" is written twice for run_check
+/// @param name Again.
+^^^^^^^^^^^^^^^^^^^^^^
+  hint: keep one
+== check/doc_return_on_nothing ==
+daemon.afkd:2:1: error: @return on greet, which returns nothing
+/// @return Nothing.
+^^^^^^^^^^^^^^^^^^^^
+  hint: drop the @return line, or declare what it returns: -> T
+== check/doc_tag_unknown ==
+daemon.afkd:2:1: error: unknown tag @returns on count
+/// @returns The count.
+^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write @return
+== check/doc_tag_without_text ==
+daemon.afkd:2:1: error: @param on tick needs a parameter's name and its text
+/// @param
+^^^^^^^^^^
+  hint: write /// @param name <what it is>
+== check/bind_takes_a_proc ==
+daemon.afkd:2:13: error: bind's first argument is a proc, and 3 is an int
+  f := bind(3)
+            ^
+  hint: name a proc declared with ::, as in bind(comment, ~card)
+== check/bind_takes_a_named_proc ==
+daemon.afkd:5:13: error: bind's first argument is a proc, and check is a proc(text: str) -> str value
+  f := bind(check, ~text="日本")
+            ^^^^^
+  hint: name a proc declared with ::, as in bind(comment, ~card): a proc value's type keeps no parameter names
+== check/bind_without_a_proc ==
+daemon.afkd:2:8: error: missing argument p of bind
+  f := bind()
+       ^^^^^^
+  hint: name a proc declared with ::, as in bind(comment, ~card)
+== check/bind_proc_by_name ==
+daemon.afkd:4:14: error: p is positional
+  f := bind(~p=shout)
+             ^
+  hint: pass it in its place
+== check/bind_sets_by_name ==
+daemon.afkd:5:22: error: bind sets each parameter by name, with ~
+  f := bind(comment, card)
+                     ^^^^
+  hint: write ~card
+== check/bind_sets_twice ==
+daemon.afkd:4:34: error: bind sets card twice
+  f := bind(comment, ~card="a", ~card="ü")
+                                 ^^^^
+  note: the first is here (daemon.afkd:4)
+  hint: drop one ~card
+== check/bind_leaves_a_named_only_parameter ==
+daemon.afkd:4:8: error: bind(notify, ~text="hi") is not a value: its parameter ~via is named-only
+  f := bind(notify, ~text="hi")
+       ^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: set it too: bind(notify, …, ~via=…)
+== check/tools_strings_go_in_allow ==
+daemon.afkd:5:24: error: an agent's own tools go in allow
+fixer :: claude.agent(~tools=READS)
+                       ^^^^^
+  hint: write ~allow=READS
+== check/tools_written_in_place ==
+daemon.afkd:3:30: error: ~tools is a list of procs written in place
+fixer :: claude.agent(~tools=5)
+                             ^
+  hint: write ~tools=[ run_check, … ]
+== check/tools_listed_strings_go_in_allow ==
+daemon.afkd:3:24: error: an agent's own tools go in allow
+fixer :: claude.agent(~tools=[ "Read", "Grep — 日本" ])
+                       ^^^^^
+  hint: write ~allow=[ "Read", "Grep — 日本" ]
+== check/tools_string_among_procs ==
+daemon.afkd:8:43: error: an agent's own tools go in allow
+fixer :: claude.agent(~tools=[ run_check, "Read" ])
+                                          ^^^^^^
+  hint: write ~allow=[ "Read" ]
+== check/tools_take_procs ==
+daemon.afkd:3:32: error: ~tools takes procs, and 7 is an int
+fixer :: claude.agent(~tools=[ 7 ])
+                               ^
+  hint: name a proc, as in ~tools=[ run_check ], or bind(…) one
+== check/tools_take_no_std_function ==
+daemon.afkd:4:32: error: ~tools takes procs, and int.to_str is a std function
+fixer :: claude.agent(~tools=[ int.to_str ])
+                               ^^^^^^^^^^
+  hint: name a proc, as in ~tools=[ run_check ], or bind(…) one
+== check/tools_take_procs_by_name ==
+daemon.afkd:10:34: error: ~tools takes procs by name, and check is a proc(name: str) -> bool value
+  fixer := claude.agent(~tools=[ check ])
+                                 ^^^^^
+  hint: name the proc in the list, or bind(…) it there: a tool's name and description come from its declaration
+== check/tools_share_no_name ==
+daemon.afkd:8:43: error: ~tools holds two tools named run_check
+fixer :: claude.agent(~tools=[ run_check, run_check ])
+                                          ^^^^^^^^^
+  hint: a tool is known by its proc's name: keep one
+== check/tool_has_a_description ==
+daemon.afkd:7:32: error: tool run_check has no /// description
+fixer :: claude.agent(~tools=[ run_check ])
+                               ^^^^^^^^^
+  hint: describe it in /// lines directly above run_check :: proc(…)
+== check/tool_has_each_param ==
+daemon.afkd:7:32: error: tool run_check has no @param for name
+fixer :: claude.agent(~tools=[ run_check ])
+                               ^^^^^^^^^
+  hint: add /// @param name <what it is> above run_check
+== check/tool_has_its_return ==
+daemon.afkd:7:32: error: tool run_check returns bool and has no @return
+fixer :: claude.agent(~tools=[ run_check ])
+                               ^^^^^^^^^
+  hint: add /// @return <what it gives> above run_check
+== check/tool_takes_json_data ==
+daemon.afkd:9:32: error: tool file_row takes row, and Row.when is a duration, which has no JSON form
+fixer :: claude.agent(~tools=[ file_row ])
+                               ^^^^^^^^
+  hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; bind(file_row, ~row) sets it for the agent
+== check/tool_returns_json_data ==
+daemon.afkd:10:32: error: tool split returns (str, str), which has no JSON form
+fixer :: claude.agent(~tools=[ split ])
+                               ^^^^^
+  hint: a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
+== check/plugin_kind_takes_no_tools ==
+daemon.afkd:8:44: error: scribe.agent takes no ~tools
+writer :: scribe.agent(~model="scribe-2", ~tools=[ run_check ])
+                                           ^^^^^
+  note: only a claude or codex agent calls procs as tools
+  hint: drop ~tools, or make the agent with claude.agent(…) or codex.agent(…)
 == check/sh_takes_a_string ==
 daemon.afkd:2:10: error: sh takes a string
   _ = sh([ "make", "test" ])

@@ -9,13 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
-use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg};
+use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg, ToolList};
 use afkd_lang::{Agent, ReplyShape, Value};
 
 use super::frame::Frame;
 use super::json;
 use super::node::Flow;
-use super::value::{dollars, outcome, CallError, Val};
+use super::tools::{LiveTool, ToolCalls};
+use super::value::{dollars, outcome, CallError, MadeVal, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, Usage};
 use crate::context::RunContext;
 use crate::narrate;
@@ -40,6 +41,7 @@ impl Evaluator<'_, '_> {
         agent: &Expr,
         prompt: &Expr,
         settings: &[MadeArg],
+        tools: Option<&ToolList>,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
         let (identity, made, session) = match self.eval(frame, agent, ctx)? {
@@ -47,7 +49,7 @@ impl Evaluator<'_, '_> {
                 kind: DefKind::Agent,
                 identity,
             }) => (identity, None, None),
-            Val::Made(made) => (made.name.clone(), Some(made), None),
+            Val::Made(made) => (made.agent.name.clone(), Some(made), None),
             Val::Session(session) => (session.agent.clone(), session.made.clone(), Some(*session)),
             other => {
                 let wanted = "an agent or a session";
@@ -55,11 +57,20 @@ impl Evaluator<'_, '_> {
             }
         };
         let prompt = self.text(frame, prompt, ctx)?;
+        let declared = || self.seams.agents.iter().find(|a| a.name == identity);
+        let (values, tools) = self.args_and_tools(frame, settings, tools, ctx)?;
+        // The call's tools take the place of the agent's for this call (§9.8).
+        let tools = match (tools, &made) {
+            (Some(tools), _) => tools,
+            (None, Some(made)) => made.tools.clone(),
+            (None, None) => declared()
+                .map(|agent| agent.tools.iter().filter_map(LiveTool::declared).collect())
+                .unwrap_or_default(),
+        };
+        let made = made.map(|made| Arc::clone(&made.agent));
         let made = if settings.is_empty() {
             made
         } else {
-            let values = self.setting_values(frame, settings, ctx)?;
-            let declared = || self.seams.agents.iter().find(|a| a.name == identity);
             // An unknown agent is `run_agent`'s to report.
             match made.as_deref().or_else(declared) {
                 Some(base) => Some(Arc::new(
@@ -70,9 +81,11 @@ impl Evaluator<'_, '_> {
             }
         };
         let made = made.as_ref();
+        let tools =
+            (!tools.is_empty()).then_some((tools.as_slice(), self as &(dyn ToolCalls + Sync)));
         let key = session.map(|session| session.key);
         let sent = match &key {
-            None => self.seams.send(&identity, prompt, None, made, ctx),
+            None => self.seams.send(&identity, prompt, None, made, tools, ctx),
             Some(key) => {
                 let gate = self.gate(&identity, key);
                 let _turn = lock(&gate);
@@ -80,7 +93,7 @@ impl Evaluator<'_, '_> {
                     return Err(frame.fault("stopped"));
                 }
                 self.seams
-                    .send(&identity, prompt, Some(key.clone()), made, ctx)
+                    .send(&identity, prompt, Some(key.clone()), made, tools, ctx)
             }
         };
         self.fold_usage(sent.usage);
@@ -113,18 +126,61 @@ impl Evaluator<'_, '_> {
     }
 
     /// The call that makes a local agent (§9.1): each argument known only now evaluated
-    /// and set over the agent's base, then lowered as a declared agent is. A `timeout`
-    /// not above `0s`, or a value the agent cannot hold, fails the run.
+    /// and set over the agent's base, then lowered as a declared agent is, and its tools,
+    /// each proc evaluated now (§9.8). A `timeout` not above `0s`, or a value the agent
+    /// cannot hold, fails the run.
     pub(super) fn make_agent(
         &self,
         frame: &mut Frame,
         made: &MadeAgent,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let values = self.setting_values(frame, &made.args, ctx)?;
+        let (values, tools) = self.args_and_tools(frame, &made.args, made.tools.as_ref(), ctx)?;
         let agent = afkd_lang::lower_agent(&made.with_values(values))
             .map_err(|message| frame.fault(message))?;
-        Ok(Val::Made(Arc::new(agent)))
+        Ok(Val::Made(Arc::new(MadeVal {
+            agent: Arc::new(agent),
+            tools: tools.unwrap_or_default(),
+        })))
+    }
+
+    /// The values of `args` and the tools of `tools`, a call's arguments known only when
+    /// it runs, each evaluated in source order: `tools` after the `at` of `args` that stand
+    /// before it.
+    fn args_and_tools(
+        &self,
+        frame: &mut Frame,
+        args: &[MadeArg],
+        tools: Option<&ToolList>,
+        ctx: &RunContext,
+    ) -> Result<(Vec<Value>, Option<Vec<LiveTool>>), Fault> {
+        let at = tools.map_or(args.len(), |tools| tools.at.min(args.len()));
+        let (before, after) = args.split_at(at);
+        let mut values = self.setting_values(frame, before, ctx)?;
+        let tools = match tools {
+            Some(tools) => Some(self.live_tools(frame, tools, ctx)?),
+            None => None,
+        };
+        values.extend(self.setting_values(frame, after, ctx)?);
+        Ok((values, tools))
+    }
+
+    /// The tools of `tools`, a `~tools` (§9.8), each proc evaluated, a `bind`'s values
+    /// copied now.
+    fn live_tools(
+        &self,
+        frame: &mut Frame,
+        tools: &ToolList,
+        ctx: &RunContext,
+    ) -> Result<Vec<LiveTool>, Fault> {
+        let mut live = Vec::with_capacity(tools.items.len());
+        for item in &tools.items {
+            let proc = self.eval(frame, &item.proc, ctx)?;
+            let what = format!("tool {}", item.def.name);
+            let fault = frame.fault(expected(&what, "a proc", &proc));
+            live.push(LiveTool::new(item.def.clone(), proc).ok_or(fault)?);
+        }
+        Ok(live)
     }
 
     /// The values of `args`, settings known only when their call runs, in order. A value
@@ -303,6 +359,9 @@ fn prompt_token(prompt: &str) -> String {
     format!("  prompt={snippet}...")
 }
 
+/// The procs a send's agent may call as tools (lang-v2 §9.8), and what runs a call of one.
+pub(crate) type Tools<'t> = (&'t [LiveTool], &'t (dyn ToolCalls + Sync));
+
 /// How the agent a send named ended, for its result (lang-v2 §9.3).
 pub(crate) enum AgentEnd {
     /// The worker was never handed the task, and why: an unknown agent.
@@ -335,13 +394,15 @@ impl Interpreter<'_> {
     /// conversation key of a send on a session value (§9.5), `None` for a plain send;
     /// `made` the agent when a local's call made it as its code ran (§9.1), or the one a
     /// call runs with its own `timeout`, `model` or `effort` (§9.3), `None` for a declared
-    /// one as it is declared.
+    /// one as it is declared; `tools` the procs it may call in this send (§9.8), with what
+    /// runs a call of one, `None` for none.
     pub(crate) fn send(
         &self,
         agent: &str,
         prompt: String,
         session: Option<String>,
         made: Option<&Arc<Agent>>,
+        tools: Option<Tools<'_>>,
         ctx: &RunContext,
     ) -> Sent {
         let node = (
@@ -351,7 +412,7 @@ impl Interpreter<'_> {
         );
         let mut end = AgentEnd::NotRun(String::new());
         let (flow, elapsed) = self.traced(Some(node), ctx, |ctx| {
-            let (flow, ended) = self.run_agent(agent, prompt, session, made, ctx);
+            let (flow, ended) = self.run_agent(agent, prompt, session, made, tools, ctx);
             end = ended;
             flow
         });
@@ -373,13 +434,17 @@ impl Interpreter<'_> {
     /// `session` when a send on a session value names one: the send's [`Flow`], and how
     /// the agent ended, for the send to read its reply from. An agent a local's call
     /// `made`, or a call set settings of, runs as it was made, its settings on the task and
-    /// its deadline its own.
+    /// its deadline its own. With `tools`, the procs it may call (§9.8), the send opens a
+    /// server of its own for them, which the agent's CLI reaches through the task and which
+    /// closes when the agent ends; a server that cannot open ends the send without running
+    /// the agent.
     fn run_agent(
         &self,
         name: &str,
         prompt: String,
         session: Option<String>,
         made: Option<&Arc<Agent>>,
+        tools: Option<Tools<'_>>,
         ctx: &RunContext,
     ) -> (Flow, AgentEnd) {
         // Breadcrumb for an attached observer.
@@ -391,6 +456,20 @@ impl Interpreter<'_> {
             )));
             return (flow, AgentEnd::NotRun("unknown agent".to_owned()));
         };
+        let server = match tools {
+            None => None,
+            Some(tools) => match self.tools.open() {
+                Ok(listener) => Some((listener, tools)),
+                Err(why) => {
+                    let why = format!("cannot serve its tools: {why}");
+                    let flow = Flow::of(Signal::Fault(format!(
+                        "agent '{name}' did not finish its run: {why}"
+                    )));
+                    return (flow, AgentEnd::NotRun(why));
+                }
+            },
+        };
+        let mount = server.as_ref().map(|(listener, _)| listener.mount());
         // The start and result lines share one label, so the reader pairs them.
         let label = format!("run_agent: {name}{}", prompt_token(&prompt));
         let skill_staging_dir = prepare_skills(
@@ -404,14 +483,22 @@ impl Interpreter<'_> {
         // agent can commit past teardown; its read-only carve-outs keep a confined agent
         // from planting a hook to escape. The scratch dir is not granted: a sandbox reaches
         // it only by naming `@{run:scratch_dir}`, and the staged skills inherit that.
-        let granted = ctx.backing_store.read_write.clone();
+        // A confined agent reaches its tool server's socket read-write and the program it
+        // starts read-only.
+        let mut granted = ctx.backing_store.read_write.clone();
+        granted.extend(mount.iter().map(|mount| mount.dir.clone()));
         let carveouts = ctx.backing_store.read_only.clone();
+        let read_only_paths = mount
+            .as_ref()
+            .map(|mount| mount.read_only.clone())
+            .unwrap_or_default();
         let task = WorkerTask {
             run_token: ctx.run_token.as_str().to_owned(),
             extra_env: ctx.extra_env.clone(),
             granted_dirs: granted,
             scratch_dir: Some(ctx.scratch_dir.clone()),
             read_only_carveouts: carveouts,
+            read_only_paths,
             skill_staging_dir,
             sandbox: ctx.sandbox.clone(),
             // The run-context map, so `@{run:scratch_dir}` late-binds at the agent spawn as
@@ -438,6 +525,7 @@ impl Interpreter<'_> {
             session,
             reply: agent.reply.clone(),
             made: made.cloned(),
+            tools: mount,
             ..WorkerTask::new(
                 &agent.name,
                 &agent.worker_kind,
@@ -448,9 +536,13 @@ impl Interpreter<'_> {
         // The span is measured through the `Clock` seam, so a fake clock is deterministic.
         Self::narrate(ctx, "RUN", &label);
         let start = self.clock.now();
-        let outcome = self
-            .run_within_deadline(&task, agent.timeout, ctx.run_token.as_str())
-            .map_err(|err| err.to_string());
+        let outcome = match &server {
+            None => self.run_within_deadline(&task, agent.timeout, ctx.run_token.as_str()),
+            Some((listener, tools)) => {
+                self.run_serving(&task, agent.timeout, &**listener, *tools, ctx)
+            }
+        }
+        .map_err(|err| err.to_string());
         let dur = self.clock.now().saturating_duration_since(start);
         let value = match &outcome {
             Ok(RunOutcome::Finished { text, .. }) => Some(decode(text, agent.reply.as_ref())),
@@ -587,7 +679,7 @@ impl Interpreter<'_> {
     /// Runs a [`Worker`](crate::worker::Worker) against `task`, bounded by the agent's
     /// `timeout`. The scope joins the worker thread before returning, so a child killed on
     /// the deadline is always reaped.
-    fn run_within_deadline(
+    pub(super) fn run_within_deadline(
         &self,
         task: &WorkerTask,
         timeout: Duration,
@@ -700,7 +792,7 @@ mod tests {
         }));
         let sent = p
             .interp_with(&SlowWorker)
-            .send("slow", "fix it".into(), None, None, &c);
+            .send("slow", "fix it".into(), None, None, None, &c);
         assert!(
             matches!(
                 sent.end,
@@ -746,7 +838,9 @@ mod tests {
         // The checker resolves the name at load, so this backstop is unreachable from a
         // loaded config but still pinned: the worker is never handed a task.
         let p = Parts::new();
-        let sent = p.interp().send("ghost", "hi".into(), None, None, &ctx());
+        let sent = p
+            .interp()
+            .send("ghost", "hi".into(), None, None, None, &ctx());
         assert!(matches!(&sent.end, AgentEnd::NotRun(why) if why == "unknown agent"));
         assert!(sent.blank_fields.is_empty());
     }
@@ -770,9 +864,9 @@ mod tests {
         let subdirs = HashMap::from([("test-worker".to_owned(), PathBuf::from("stage"))]);
         p.skill_prep = SkillPrep::new(vec![PathBuf::from("/skills-root")], subdirs);
         let worker = CapturingWorker::new();
-        let sent = p
-            .interp_with(&worker)
-            .send("reviewer", "review".into(), None, None, &ctx());
+        let sent =
+            p.interp_with(&worker)
+                .send("reviewer", "review".into(), None, None, None, &ctx());
         assert!(matches!(sent.end, AgentEnd::Ran { outcome: Ok(_), .. }));
 
         // Staged FLAT under <scratch>/<subdir>/skills/<flat>, NOT under the working dir.
@@ -831,7 +925,7 @@ mod tests {
             node: None,
         });
         p.interp_with(&worker)
-            .send("planner", "plan".into(), None, None, &c.with_node(7));
+            .send("planner", "plan".into(), None, None, None, &c.with_node(7));
         let agent_node = lock(&rec.0)
             .iter()
             .find_map(|e| match e {
@@ -952,7 +1046,7 @@ mod tests {
             p.agents.push(agent("coder"));
             p.worker.push(outcome);
             let lines = p.narrated(|interp, c| {
-                interp.send("coder", prompt.into(), None, None, c);
+                interp.send("coder", prompt.into(), None, None, None, c);
             });
             assert_eq!(
                 lines,

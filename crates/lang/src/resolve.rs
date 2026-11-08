@@ -30,7 +30,7 @@ use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::Type;
 
 /// The prelude words (§14.1), its functions.
-pub(crate) const PRELUDE: [&str; 17] = [
+pub(crate) const PRELUDE: [&str; 18] = [
     "sh",
     "exec",
     "sandbox",
@@ -48,6 +48,7 @@ pub(crate) const PRELUDE: [&str; 17] = [
     "int",
     "float",
     "fail",
+    "bind",
 ];
 
 /// The boolean literals, which a did-you-mean for an unknown name offers (§2.6).
@@ -55,7 +56,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 37] = [
+const RESERVED: [&str; 38] = [
     "package",
     "import",
     "proc",
@@ -93,6 +94,7 @@ const RESERVED: [&str; 37] = [
     "int",
     "float",
     "fail",
+    "bind",
 ];
 
 /// Whether a bare word in a type position names a primitive type (§5.1).
@@ -215,6 +217,8 @@ pub(crate) struct LocalDefs<'p> {
 #[derive(Debug)]
 pub(crate) struct LocalDef<'p> {
     pub(crate) decl: &'p ast::Decl,
+    /// Its comments: its statement's, as a local declaration keeps none of its own.
+    pub(crate) trivia: &'p ast::Trivia,
     pub(crate) file: FileId,
     pub(crate) pkg: &'p str,
     /// A constant's value, when it evaluated.
@@ -466,6 +470,8 @@ impl Role {
 /// A local definition (§4.4), as the code walk registered it.
 pub(crate) struct LocalSite<'p> {
     pub(crate) decl: &'p ast::Decl,
+    /// Its statement's comments.
+    pub(crate) trivia: &'p ast::Trivia,
     pub(crate) file: FileId,
     pub(crate) pkg: &'p str,
     /// Its block's scope, an index into [`Resolver::scopes`].
@@ -2051,11 +2057,11 @@ impl<'p> Resolver<'p, '_> {
     /// registered first, so every statement of the block sees them.
     fn walk_block(&mut self, w: &mut Walk<'p>, block: &'p Block) {
         let outer = self.scope;
-        let decls: Vec<&'p ast::Decl> = block
+        let decls: Vec<(&'p ast::Decl, &'p ast::Trivia)> = block
             .stmts
             .iter()
             .filter_map(|stmt| match &stmt.kind {
-                StmtKind::Decl(decl) => Some(&**decl),
+                StmtKind::Decl(decl) => Some((&**decl, &stmt.trivia)),
                 _ => None,
             })
             .collect();
@@ -2067,8 +2073,8 @@ impl<'p> Resolver<'p, '_> {
             });
             let scope = self.scopes.len() - 1;
             self.scope = Some(scope);
-            for decl in decls {
-                self.register_local(w, scope, decl);
+            for (decl, trivia) in decls {
+                self.register_local(w, scope, decl, trivia);
             }
         }
         w.frames.push(Vec::new());
@@ -2079,10 +2085,17 @@ impl<'p> Resolver<'p, '_> {
         self.scope = outer;
     }
 
-    /// Registers local definition `decl` in `scope`, after the §2.4, §2.5, §4.4 and §7.2
-    /// checks. What stays top level, a `_` or a reserved word, and a second one of a
-    /// name in the block are reported and not registered.
-    fn register_local(&mut self, w: &Walk<'p>, scope: usize, decl: &'p ast::Decl) {
+    /// Registers local definition `decl`, whose statement's comments are `trivia`, in
+    /// `scope`, after the §2.4, §2.5, §4.4 and §7.2 checks. What stays top level, a `_` or
+    /// a reserved word, and a second one of a name in the block are reported and not
+    /// registered.
+    fn register_local(
+        &mut self,
+        w: &Walk<'p>,
+        scope: usize,
+        decl: &'p ast::Decl,
+        trivia: &'p ast::Trivia,
+    ) {
         let (file, ident) = (w.file, &decl.name);
         let name = ident.name.as_str();
         if let DeclValue::Def(Definition {
@@ -2167,6 +2180,7 @@ impl<'p> Resolver<'p, '_> {
         }
         self.locals.push(LocalSite {
             decl,
+            trivia,
             file,
             pkg: w.pkg,
             scope,
@@ -3227,6 +3241,7 @@ impl<'p> Resolver<'p, '_> {
                 let (value, size) = memo.take_local(id).unzip();
                 let def = LocalDef {
                     decl: site.decl,
+                    trivia: site.trivia,
                     file: site.file,
                     pkg: site.pkg,
                     value,

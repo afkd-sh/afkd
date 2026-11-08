@@ -19,7 +19,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Failures](#failures): [`fail`](#fail), [checking a failure](#checking-a-failure), [reading a file](#reading-a-file)
 3. **Shell, agents and scopes**
    - [Shell](#shell): [shell lines](#shell-lines), [quoted interpolation](#quoted-interpolation), [`sh`](#sh), [command results](#command-results)
-   - [Agents](#agents): [making an agent](#making-an-agent), [calling an agent](#calling-an-agent), [results and spend](#results-and-spend), [sessions](#sessions)
+   - [Agents](#agents): [making an agent](#making-an-agent), [calling an agent](#calling-an-agent), [results and spend](#results-and-spend), [sessions](#sessions), [procs as tools](#procs-as-tools)
    - [Sandboxes and scopes](#sandboxes-and-scopes): [sandboxes](#sandboxes), [`with`](#with), [worktrees](#worktrees), [env overlays](#env-overlays), [teardown](#teardown)
    - [Parallel](#parallel): [branches](#branches), [`max`](#max), [fail-fast](#fail-fast)
 4. **Services and the daemon**
@@ -1102,7 +1102,9 @@ release :: service(manual) {
 
 A proc with a named-only parameter is not a value, and neither are `sh`, the standard library, plugin actions or agents: call those. Proc values never compare or interpolate. In the run tree, a call through a value shows the proc it ran.
 
-Full rules: [signature](../lang-v2.md#81-signature), [calling](../lang-v2.md#82-calling).
+`bind` sets some of a proc's parameters and gives a proc value of the rest, so a proc that needs more than a type passes still goes where a value of that type does: with `report :: proc(run: afkd.Run, name: str)`, `run_all("/srv/app", bind(report, ~run))` passes a `proc(name: str)`. The values are copied when `bind` runs, never the variables.
+
+Full rules: [signature](../lang-v2.md#81-signature), [calling](../lang-v2.md#82-calling), [`bind`](../lang-v2.md#86-bind).
 
 ## Failures
 
@@ -1584,6 +1586,47 @@ change :: service(manual) {
 ```
 
 Full rules: [sessions](../lang-v2.md#94-sessions) and [session values](../lang-v2.md#95-session-values).
+
+### Procs as tools
+
+`~tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and sandbox of the code that called the agent. A proc's `///` lines are the tool's description, `@param <name> <text>` describes a parameter and `@return <text>` the value, and its parameters and return are JSON data. `bind` sets a parameter the agent should not see.
+
+```afkd
+import "afkd"
+import "agent:claude"
+import "service:manual"
+import "std:io"
+
+/// Runs one make target and says whether it passed.
+/// @param target The make target, such as lint or test.
+/// @return Whether it passed.
+make :: proc(target: str) -> bool {
+  exec([ "make", target ], ~timeout=10m).error == nil
+}
+
+/// Notes a finding in the run's report.
+/// @param text The finding, in a sentence.
+note :: proc(report: str, text: str) {
+  $ printf '%s\n' #{text} >> #{report}
+}
+
+fix :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    fixer := claude.agent[str](
+      ~allow=[ "Read", "Edit" ],
+      ~tools=[ make, bind(note, ~report="#{run.scratch_dir}/report.md") ],
+    )
+    match fixer("Make lint and test pass; note anything you could not fix.") {
+      .ok(summary) => io.println(summary)
+      .err(e) => fail("fixer: #{e.message}")
+    }
+  }
+}
+```
+
+afkd serves the tools from the process that runs the agent, the daemon or a script, one server per call, so two agents at once never reach each other's. A proc that fails answers the agent with its message, and the agent goes on.
+
+Full rules: [procs as tools](reference.md#76-procs-as-tools) and [`bind`](reference.md#66-bind).
 
 ## Sandboxes and scopes
 

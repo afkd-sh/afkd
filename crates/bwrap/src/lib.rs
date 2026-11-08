@@ -368,6 +368,19 @@ mod tests {
                 true,
                 &["--bind", "--ro-bind", "--ro-bind"],
             ),
+            // A file binds as a dir does: the program serving an agent's tools, read-only
+            // beside the read-write dir its socket is in.
+            (
+                "a file bound read-only beside a socket dir",
+                NetworkMode::Off,
+                &[
+                    ("/home/u/.local/bin/afkd", Ro),
+                    ("/tmp/afkd-tools-Xy12", Rw),
+                    ("/usr", Ro),
+                ],
+                true,
+                &["--ro-bind", "--bind", "--ro-bind"],
+            ),
         ];
         for &(label, network, fs, unshares_net, flags) in cases {
             let plan = BwrapConfiner

@@ -103,6 +103,8 @@ afkd [@host[:port]] runs [SERVICE]        list a daemon's run corpus, newest fir
                                           <svc>/<run> pair feeds afkd trace
 afkd trace <svc>/<run>                    render a run's tree offline from its
                                           trace.jsonl, ended or still running
+afkd tool-proxy SOCKET                    the bridge afkd starts for an agent's ~tools: the
+                                          stdio MCP server its CLI runs; not run by hand
 afkd [@host] start|stop|restart|run SERVICE
                                           send one operator verb to a daemon and report what it
                                           did
@@ -357,12 +359,20 @@ enum's member, `.high`, and a list as a list, `~allow=[ "Bash", "Read" ]`.
 | `permission_mode` | claude        | one of six modes (below)                  | none         |
 | `allow`           | claude        | `List[str]`: built-ins it has and may use | every tool   |
 | `deny`            | claude        | `List[str]`: tools it may never use; wins | none         |
+| `tools`           | claude, codex | procs it may call, listed in place        | none         |
 
 `claude.Effort` is `.low`, `.medium`, `.high`, `.xhigh` or `.max`, and `codex.Effort`
 `.minimal`, `.low`, `.medium`, `.high` or `.xhigh`: enums a local, a field or a parameter can
 hold, `effort: claude.Effort = .high`. `permission_mode` is `.accept_edits`, `.auto`,
 `.bypass_permissions`, `.dont_ask`, `.manual` or `.plan`, written in snake case; afkd passes
 claude its own spelling.
+
+`~tools=[ run_check, bind(comment, ~card) ]` hands the agent procs it may call: each proc's
+`///` lines are its description, `@param <name> <text>` describes a parameter and `@return
+<text>` what it gives, and its parameters and return are JSON data. The process that runs
+the agent serves them, script or daemon, one server per call, as `mcp__afkd__<name>`: a call
+runs as the caller's code, in its work dir, env and sandbox, and a failing one answers the
+agent with its message.
 
 An argument not valid for the kind is an error with a did-you-mean, and every argument is
 passed by name. The old `name :: agent(claude) { … }` form is a load error whose hint
@@ -1619,7 +1629,7 @@ needs the checkout — there is no public copy of it to fetch.
   protocols, and the control wire. Web: `https://afkd.sh/docs/plugins`.
 - `docs/glossary.md` — the one canonical word per concept, and the pairs it is worth not
   confusing. Web: `https://afkd.sh/docs/glossary`.
-- `examples/gallery/` — 25 focused lessons, each isolating one feature. Web: an index at
+- `examples/gallery/` — 26 focused lessons, each isolating one feature. Web: an index at
   `https://afkd.sh/docs/gallery` and one page per lesson beneath it — e.g.
   `https://afkd.sh/docs/gallery/02-interval-job` for the simplest scheduled job.
 - `docs/adr/` — the design decisions behind every construct. **Needs the checkout.**

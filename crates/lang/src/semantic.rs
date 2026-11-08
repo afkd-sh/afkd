@@ -136,6 +136,8 @@ impl StripSpans for Agent {
             plugin_settings: _,
             // Not a span: a type, with no line.
             reply: _,
+            // Not a span: each tool's shapes and texts, and its proc by identity.
+            tools: _,
         } = self;
         *line = 0;
         *file = PathBuf::new();

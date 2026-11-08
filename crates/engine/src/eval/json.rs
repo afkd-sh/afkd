@@ -304,6 +304,55 @@ pub(super) fn decode(text: &str, shape: &ReplyShape) -> Result<Val, Misfit> {
         })
 }
 
+/// A tool call's `arguments` (§9.8), the object an agent sent, read as the parameters of
+/// `input`, the struct of those the tool takes: each key a parameter, its value read as the
+/// parameter's type as `json.decode` reads a struct's field, all or nothing. A parameter
+/// `required` marks must be there, unless it is a `T?`; one it does not is left out, for the
+/// call to give its default. No arguments at all, or `null`, are an empty object.
+pub(super) fn arguments(
+    arguments: &Value,
+    input: &ReplyShape,
+    required: &[bool],
+) -> Result<BTreeMap<String, Val>, String> {
+    let Shape::Struct(root) = input.root else {
+        return Err(format!("{} takes no arguments", input.shown));
+    };
+    let declared = &input.structs[root];
+    let empty = Map::new();
+    let members = match arguments {
+        Value::Object(members) => members,
+        Value::Null => &empty,
+        other => return Err(format!("the arguments are {}, not an object", kind(other))),
+    };
+    let mut at = Vec::new();
+    if let Some(extra) = members
+        .keys()
+        .find(|key| !declared.fields.iter().any(|field| field.name == **key))
+    {
+        at.push(Step::Key(extra.clone()));
+        return Err(format!(
+            "{} is not a parameter of {}",
+            shown(&at, &[]),
+            declared.name
+        ));
+    }
+    let typed = Typed { shape: input };
+    let mut values = BTreeMap::new();
+    for (field, required) in declared.fields.iter().zip(required) {
+        let value = members.get(&field.name);
+        if value.is_none() && !required {
+            continue;
+        }
+        at.push(Step::Key(field.name.clone()));
+        values.insert(
+            field.name.clone(),
+            typed.decode(value, &field.shape, &mut at)?,
+        );
+        at.pop();
+    }
+    Ok(values)
+}
+
 /// A walk of a reply's value against its shape.
 struct Typed<'s> {
     shape: &'s ReplyShape,

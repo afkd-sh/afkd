@@ -1,0 +1,51 @@
+// case: check
+// spec: 8.6, 8.1
+// `bind(p, ~name=value, …)` is a proc value of `p`'s signature less the parameters it
+// sets, in order: called directly, passed for a proc parameter, held in a struct field,
+// returned, and in a constant when every value is known at load. `~name` alone passes the
+// local of that name. It may set positional and named-only parameters, a proc with a
+// named-only one included once that one is set, a local proc's and another package's.
+import "afkd"; import "service:manual"
+import "deploy"
+
+Card :: struct { id: str, title: str }
+
+Hook :: struct { name: str, run: proc(text: str) -> str }
+
+comment :: proc(card: Card, text: str) -> str {
+  "#{card.id}: #{text}"
+}
+
+notify :: proc(text: str, ~via: str, ~loud := false) -> str {
+  if loud { return "#{via}! #{text}" }
+  "#{via}: #{text}"
+}
+
+apply :: proc(f: proc(text: str) -> str, text: str) -> str {
+  f(text)
+}
+
+pick :: proc(card: Card) -> proc(text: str) -> str {
+  bind(comment, ~card)
+}
+
+THE_CARD :: Card{ id: "c-1", title: "naïve — 素朴" }
+GREETING :: bind(comment, ~card=THE_CARD)
+PAGER :: bind(notify, ~via="pager", ~loud=true)
+HOOKS :: [ Hook{ name: "pager", run: PAGER }, Hook{ name: "web", run: bind(deploy.ship, ~target="web") } ]
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    card := Card{ id: "c-2", title: "日本 ✓" }
+    f := bind(comment, ~card)
+    g: proc(text: str) -> str = bind(notify, ~via="mail", ~loud=false)
+    label :: proc(n: int, unit: str) -> str { "#{n} #{unit}" }
+    h := bind(label, ~unit="files")
+    whole := bind(comment)
+    $ echo "#{f("hello")} #{apply(g, "ünï")} #{GREETING("hi")} #{h(3)} #{pick(card)("x")}"
+    $ echo "#{whole(card, "all")} #{len(HOOKS)}"
+    for hook in HOOKS {
+      $ echo "#{hook.name}: #{hook.run("go")}"
+    }
+  }
+}

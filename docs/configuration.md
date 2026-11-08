@@ -92,14 +92,17 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 | `permission_mode` | claude         | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual`, `.plan` | none emitted |
 | `allow`           | claude         | `List[str]`: built-in tools and rules it has and may use | every tool           |
 | `deny`            | claude         | `List[str]`: tool names and rules it may never use    | none emitted            |
+| `tools`           | claude, codex  | a list of procs, written in place: the agent's tools  | none                    |
 
-Every setting is passed by name. A word is written as an enum's member, `~effort=.high`,
-and a list as a list. An argument not valid for the agent's kind is an error with a
-did-you-mean. `claude` and `codex` are compiled in, each imported from its agent package,
-`import "agent:claude"` and `import "agent:codex"`; a plugin providing a worker kind makes
-agents of it in the files that import it, as `leaf.agent(…)` for the plugin's main kind or
-`leaf.kind_agent(…)` for another, with the settings its manifest declares beside afkd's
-three.
+Every setting is passed by name. A word is written as an enum's member, `~effort=.high`, and
+a list as a list. `tools` hands the agent procs it may call, each a described proc of JSON
+data whose `///` lines say what it does and what its parameters are (see [procs as
+tools](language/reference.md#76-procs-as-tools)). An argument not valid for the agent's kind
+is an error with a did-you-mean. `claude` and `codex` are compiled in, each imported from
+its agent package, `import "agent:claude"` and `import "agent:codex"`; a plugin providing a
+worker kind makes agents of it in the files that import it, as `leaf.agent(…)` for the
+plugin's main kind or `leaf.kind_agent(…)` for another, with the settings its manifest
+declares beside afkd's three.
 
 ### `claude.agent(…)`
 
@@ -1677,7 +1680,7 @@ a call whose value is never used, an `as` that renames nothing, and a service a 
 - [Concepts](concepts.md) — the words the language is built out of, and how they fit.
 - [CLI reference](cli.md) — every command, flag and exit code.
 - [Writing an afkd plugin](plugins.md) — the manifest, the protocols and the control wire.
-- [`examples/gallery/`](../examples/gallery/) — twenty-five focused,
+- [`examples/gallery/`](../examples/gallery/) — twenty-six focused,
   single-feature lessons, one per trigger and construct.
 - [Architecture Decision Records](adr/README.md) — the design rationale behind
   each construct.

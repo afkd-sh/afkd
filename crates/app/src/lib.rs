@@ -107,6 +107,8 @@ pub use afkd_lang;
 // Re-exported so the binary reaches the readiness types through this one façade.
 pub use afkd_system::cgroup::MemoryCeilings;
 pub use afkd_system::{ProbeFinding, ProbeOutcome, ReadinessReport};
+// Re-exported so `afkd tool-proxy`, the bridge to an agent's tools, runs through this façade.
+pub use afkd_system::tools::proxy as tool_proxy;
 
 mod bootstrap;
 
@@ -1928,6 +1930,10 @@ mod tests {
         ExpectedConfig {
             entry: "gallery/29-queue-priority/daemon.afkd",
             kinds: &["interval", "fswatch", "manual"],
+        },
+        ExpectedConfig {
+            entry: "gallery/30-procs-as-tools/daemon.afkd",
+            kinds: &["manual"],
         },
     ];
 
@@ -4273,6 +4279,7 @@ role = "worker"
             }]),
             plugin_settings: Vec::new(),
             reply: None,
+            tools: Vec::new(),
         };
         let mut errors = Vec::new();
         collect_claim_refs(&agent.settings, &agent, "daily", &mut errors);

@@ -69,6 +69,7 @@ mod tests {
             settings: SettingsTree::from_entries(entries),
             plugin_settings: Vec::new(),
             reply: None,
+            tools: Vec::new(),
         }
     }
 

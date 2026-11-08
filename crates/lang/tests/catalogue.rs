@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the fourteen sources, so a new one cannot land without its case.
+//! diagnostic sites in the sixteen sources, so a new one cannot land without its case.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -2056,6 +2056,137 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message names the argument to pass"),
         main_case(
+            "check/doc_tag_names_no_parameter",
+            "@param \"nmae\" names no parameter of run_check",
+            "/// Runs one make target — 日本.\n/// @param nmae The target.\nrun_check :: proc(name: str) { }\n",
+        ),
+        main_case(
+            "check/doc_tag_written_twice",
+            "@param \"name\" is written twice for run_check",
+            "/// Runs one make target.\n/// @param name The target.\n/// @param name Again.\nrun_check :: proc(name: str) { }\n",
+        ),
+        main_case(
+            "check/doc_return_on_nothing",
+            "@return on greet, which returns nothing",
+            "/// Says hello.\n/// @return Nothing.\ngreet :: proc() { }\n",
+        ),
+        main_case(
+            "check/doc_tag_unknown",
+            "unknown tag @returns on count",
+            "/// Counts.\n/// @returns The count.\ncount :: proc() -> int { 3 }\n",
+        ),
+        main_case(
+            "check/doc_tag_without_text",
+            "@param on tick needs a parameter's name and its text",
+            "/// Ticks.\n/// @param\ntick :: proc(n: int) { }\n",
+        ),
+        main_case(
+            "check/bind_takes_a_proc",
+            "bind's first argument is a proc, and 3 is an int",
+            "go :: proc() {\n  f := bind(3)\n}\n",
+        ),
+        main_case(
+            "check/bind_takes_a_named_proc",
+            "bind's first argument is a proc, and check is a proc(text: str) -> str value",
+            "shout :: proc(text: str) -> str { text }\n\ngo :: proc() {\n  check := shout\n  f := bind(check, ~text=\"日本\")\n}\n",
+        ),
+        main_case(
+            "check/bind_without_a_proc",
+            "missing argument p of bind",
+            "go :: proc() {\n  f := bind()\n}\n",
+        ),
+        main_case(
+            "check/bind_proc_by_name",
+            "p is positional",
+            "shout :: proc(text: str) -> str { text }\n\ngo :: proc() {\n  f := bind(~p=shout)\n}\n",
+        ),
+        main_case(
+            "check/bind_sets_by_name",
+            "bind sets each parameter by name, with ~",
+            "comment :: proc(card: str, text: str) -> str { text }\n\ngo :: proc() {\n  card := \"c-1\"\n  f := bind(comment, card)\n}\n",
+        ),
+        main_case(
+            "check/bind_sets_twice",
+            "bind sets card twice",
+            "comment :: proc(card: str, text: str) -> str { text }\n\ngo :: proc() {\n  f := bind(comment, ~card=\"a\", ~card=\"ü\")\n}\n",
+        ),
+        main_case(
+            "check/bind_leaves_a_named_only_parameter",
+            "is not a value: its parameter ~via is named-only",
+            "notify :: proc(text: str, ~via: str) -> str { text }\n\ngo :: proc() {\n  f := bind(notify, ~text=\"hi\")\n}\n",
+        ),
+        main_case(
+            "check/tools_strings_go_in_allow",
+            "an agent's own tools go in allow",
+            "import \"agent:claude\"\n\nREADS :: [ \"Read\", \"Grep\" ]\n\nfixer :: claude.agent(~tools=READS)\n",
+        ),
+        main_case(
+            "check/tools_written_in_place",
+            "~tools is a list of procs written in place",
+            "import \"agent:claude\"\n\nfixer :: claude.agent(~tools=5)\n",
+        ),
+        main_case(
+            "check/tools_listed_strings_go_in_allow",
+            "an agent's own tools go in allow",
+            "import \"agent:claude\"\n\nfixer :: claude.agent(~tools=[ \"Read\", \"Grep — 日本\" ])\n",
+        ),
+        main_case(
+            "check/tools_string_among_procs",
+            "an agent's own tools go in allow",
+            "import \"agent:claude\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: claude.agent(~tools=[ run_check, \"Read\" ])\n",
+        ),
+        main_case(
+            "check/tools_take_procs",
+            "~tools takes procs, and 7 is an int",
+            "import \"agent:claude\"\n\nfixer :: claude.agent(~tools=[ 7 ])\n",
+        ),
+        main_case(
+            "check/tools_take_no_std_function",
+            "~tools takes procs, and int.to_str is a std function",
+            "import \"std:int\"\nimport \"agent:claude\"\n\nfixer :: claude.agent(~tools=[ int.to_str ])\n",
+        ),
+        main_case(
+            "check/tools_take_procs_by_name",
+            "~tools takes procs by name, and check is a proc(name: str) -> bool value",
+            "import \"agent:claude\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\ngo :: proc() {\n  check := run_check\n  fixer := claude.agent(~tools=[ check ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
+        ),
+        main_case(
+            "check/tools_share_no_name",
+            "~tools holds two tools named run_check",
+            "import \"agent:claude\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: claude.agent(~tools=[ run_check, run_check ])\n",
+        ),
+        main_case(
+            "check/tool_has_a_description",
+            "tool run_check has no /// description",
+            "import \"agent:claude\"\n\n/// @param name The make target.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: claude.agent(~tools=[ run_check ])\n",
+        ),
+        main_case(
+            "check/tool_has_each_param",
+            "tool run_check has no @param for name",
+            "import \"agent:claude\"\n\n/// Runs one make target — 日本.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: claude.agent(~tools=[ run_check ])\n",
+        ),
+        main_case(
+            "check/tool_has_its_return",
+            "tool run_check returns bool and has no @return",
+            "import \"agent:claude\"\n\n/// Runs one make target.\n/// @param name The make target.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: claude.agent(~tools=[ run_check ])\n",
+        ),
+        main_case(
+            "check/tool_takes_json_data",
+            "tool file_row takes row, and Row.when is a duration, which has no JSON form",
+            "import \"agent:claude\"\n\nRow :: struct { name: str, when: duration }\n\n/// Files a row.\n/// @param row The row — 行.\nfile_row :: proc(row: Row) { }\n\nfixer :: claude.agent(~tools=[ file_row ])\n",
+        ),
+        main_case(
+            "check/tool_returns_json_data",
+            "tool split returns (str, str), which has no JSON form",
+            "import \"agent:claude\"\n\n/// Splits a line.\n/// @param line The line — 行.\n/// @return Its halves.\nsplit :: proc(line: str) -> (str, str) {\n  return line, line\n}\n\nfixer :: claude.agent(~tools=[ split ])\n",
+        ),
+        main_case(
+            "check/plugin_kind_takes_no_tools",
+            "scribe.agent takes no ~tools",
+            "import \"@test/scribe\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nwriter :: scribe.agent(~model=\"scribe-2\", ~tools=[ run_check ])\n",
+        )
+        .installed(&[("@test/scribe", Provider)]),
+        main_case(
             "check/sh_takes_a_string",
             "sh takes a string",
             "go :: proc() {\n  _ = sh([ \"make\", \"test\" ])\n}\n",
@@ -2982,7 +3113,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the thirteen in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the sixteen in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -2999,7 +3130,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 397;
+const SITES: usize = 418;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -3013,9 +3144,11 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/consts.rs"),
         include_str!("../src/consts/run.rs"),
         include_str!("../src/check.rs"),
+        include_str!("../src/check/bound.rs"),
         include_str!("../src/check/members.rs"),
         include_str!("../src/check/reply.rs"),
         include_str!("../src/check/settings.rs"),
+        include_str!("../src/check/tools.rs"),
         include_str!("../src/check/value.rs"),
         include_str!("../src/schema.rs"),
     ];

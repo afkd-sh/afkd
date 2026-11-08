@@ -14,14 +14,14 @@ use std::ptr;
 use super::{
     Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, MadeAgent, MadeArg,
     MatchArm, Origin, ParallelBody, Param, Part, Pattern, PluginConfig, Proc, Program, Queue,
-    Sandbox, Service, Setting, SettingValue, Settings, Stmt, StmtKind,
+    Sandbox, Service, Setting, SettingValue, Settings, Stmt, StmtKind, ToolItem, ToolList,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
     StrPart,
 };
 use crate::check::{built_result, find_kind, CheckOptions, Checked, FoundKind};
-use crate::consts::{self, apply_binary, apply_unary, Entries, OpFault, ProcRef, Value};
+use crate::consts::{self, apply_binary, apply_unary, BoundProc, Entries, OpFault, ProcRef, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
@@ -32,6 +32,7 @@ use crate::resolve::{
 };
 use crate::schema::{self, listed_scratch, Schema, Timing, ValueType};
 use crate::stdlib;
+use crate::tool::{Tool, ToolDef};
 use crate::types::EFFORT;
 
 /// Builds the IR of `program`, which `resolved` resolved and `checked` checked with
@@ -78,6 +79,8 @@ pub fn build<'p>(
         decode_shapes: &checked.decode_shapes,
         encode_shapes: &checked.encode_shapes,
         member_calls: &checked.member_calls,
+        tools: &checked.tools,
+        tool_lists: &checked.tool_lists,
         diags: Vec::new(),
         out: Program {
             script: program.script,
@@ -128,6 +131,10 @@ struct Builder<'a> {
     encode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
     /// The callee of each member build, by file and span, with the member's name.
     member_calls: &'a HashMap<(FileId, Span), String>,
+    /// The tool each item of an agent's `~tools` is, by the item's file and span.
+    tools: &'a HashMap<(FileId, Span), ToolDef>,
+    /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
+    tool_lists: &'a HashSet<(FileId, Span)>,
     diags: Vec<FileDiagnostic>,
     out: Program,
     /// Every identity given out: the top level's, and each hoisted one's (§4.4).
@@ -313,6 +320,17 @@ fn name_local_procs(hoisted: &Hoisted, file: FileId, value: Value) -> Option<Val
     Some(match value {
         Value::Proc(ProcRef::Local(_, at)) => {
             Value::Proc(ProcRef::Named(hoisted.get(file, at)?.to_owned()))
+        }
+        Value::Bound(bound) => {
+            let BoundProc { proc, values } = *bound;
+            let proc = match proc {
+                ProcRef::Local(_, at) => ProcRef::Named(hoisted.get(file, at)?.to_owned()),
+                named @ ProcRef::Named(_) => named,
+            };
+            Value::Bound(Box::new(BoundProc {
+                proc,
+                values: name_entries(hoisted, file, values)?,
+            }))
         }
         Value::List(items) => Value::List(
             items
@@ -542,9 +560,9 @@ impl<'a> Builder<'a> {
                 let Some(FoundKind { kind, schema }) = self.kind(file, decl, def) else {
                     return;
                 };
-                let settings = match &def.call {
+                let (settings, tools) = match &def.call {
                     Some(_) => self.agent_args(cx, def.args(), &schema.settings),
-                    None => self.settings(cx, body, &schema.settings),
+                    None => (self.settings(cx, body, &schema.settings), Vec::new()),
                 };
                 let reply = self.agent_replies.get(&(file, decl.name.span)).cloned();
                 self.out.agents.push(Agent {
@@ -552,6 +570,7 @@ impl<'a> Builder<'a> {
                     kind,
                     settings,
                     reply,
+                    tools,
                 });
             }
             DefKind::Service => {
@@ -625,13 +644,34 @@ impl<'a> Builder<'a> {
     /// The settings the arguments `args` of the call that makes an agent give it (§9.2),
     /// each folded at load and shaped by its key in `schema` as a body's value is: an enum
     /// member is its word, and a list of them a list of words.
-    fn agent_args(&mut self, cx: &mut Cx<'_>, args: &[ast::Arg], schema: &Schema) -> Settings {
+    fn agent_args(
+        &mut self,
+        cx: &mut Cx<'_>,
+        args: &[ast::Arg],
+        schema: &Schema,
+    ) -> (Settings, Vec<Tool>) {
         let mut entries = Vec::new();
+        let mut tools = Vec::new();
         for arg in args {
             let Some(name) = &arg.name else {
                 self.fault(cx.file, arg.span, "an agent's settings are passed by name");
                 continue;
             };
+            if self.tool_lists.contains(&(cx.file, name.span)) {
+                tools = self
+                    .tool_items(cx, &arg.value)
+                    .into_iter()
+                    .filter_map(|(def, item)| {
+                        let value = self.fold(cx, item);
+                        let Some(proc) = name_local_procs(&self.hoisted, cx.file, value) else {
+                            self.not_known(cx.file, item.span);
+                            return None;
+                        };
+                        Some(Tool { def, proc })
+                    })
+                    .collect();
+                continue;
+            }
             let line = self.line(cx.file, name.span);
             let Some(key) = schema.key(&name.name) else {
                 let shown = &name.name;
@@ -645,7 +685,49 @@ impl<'a> Builder<'a> {
                 line,
             });
         }
-        Settings { entries }
+        (Settings { entries }, tools)
+    }
+
+    /// The items of `value`, an agent's `~tools` (§9.8), a list written in place, each with
+    /// the tool the checker found it is.
+    fn tool_items<'e>(
+        &mut self,
+        cx: &Cx<'_>,
+        value: &'e ast::Expr,
+    ) -> Vec<(ToolDef, &'e ast::Expr)> {
+        let ExprKind::List(items) = &value.unparen().kind else {
+            self.fault(
+                cx.file,
+                value.span,
+                "~tools is a list of procs written in place",
+            );
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter_map(|item| {
+                let found = self.tools.get(&(cx.file, item.span));
+                if found.is_none() {
+                    self.fault(cx.file, item.span, "an item of ~tools that is no tool");
+                }
+                Some((found?.clone(), item))
+            })
+            .collect()
+    }
+
+    /// The tools of `value`, the `~tools` of a local's call that makes an agent or of a
+    /// call to one, each proc evaluated as the call runs (§9.8), after the `at` arguments
+    /// before it that are evaluated then too.
+    fn made_tools(&mut self, cx: &mut Cx<'_>, value: &ast::Expr, at: usize) -> ToolList {
+        let items = self
+            .tool_items(cx, value)
+            .into_iter()
+            .map(|(def, item)| ToolItem {
+                def,
+                proc: self.expr(cx, item, VALUE),
+            })
+            .collect();
+        ToolList { at, items }
     }
 
     /// `setting`, shaped by its key in `schema`; `None` for a key it has not, reported.
@@ -952,6 +1034,25 @@ impl<'a> Builder<'a> {
             ExprKind::Call { .. } if self.resolved.load_calls.contains_key(&(file, expr.span)) => {
                 self.resolved.load_calls[&(file, expr.span)].clone()
             }
+            // A `bind` of load-time values is one (§8.6), as an agent's `~tools` holds it.
+            ExprKind::Call { callee, args } if self.is_bind(cx, callee) => {
+                let (first, rest) = args.split_first()?;
+                let Value::Proc(proc) = self.fold_value(cx, &first.value)? else {
+                    self.not_known(file, first.value.span);
+                    return None;
+                };
+                let values: Vec<Option<(String, Value)>> = rest
+                    .iter()
+                    .map(|arg| {
+                        let value = self.fold_value(cx, &arg.value);
+                        Some((arg.name.as_ref()?.name.clone(), value?))
+                    })
+                    .collect();
+                Value::Bound(Box::new(BoundProc {
+                    proc,
+                    values: Entries::first_wins(values.into_iter().collect::<Option<_>>()?),
+                }))
+            }
             ExprKind::Call { callee, args }
                 if self.member_calls.contains_key(&(file, callee.span)) =>
             {
@@ -1244,11 +1345,16 @@ impl<'a> Builder<'a> {
         self.taken.insert(identity.clone());
         let mut entries = Vec::new();
         let mut args = Vec::new();
+        let mut tools = None;
         for arg in made.args {
             let Some(key_name) = &arg.name else {
                 self.fault(file, arg.span, "an agent's settings are passed by name");
                 continue;
             };
+            if self.tool_lists.contains(&(file, key_name.span)) {
+                tools = Some(self.made_tools(cx, &arg.value, args.len()));
+                continue;
+            }
             let line = self.line(file, key_name.span);
             let Some(key) = schema.settings.key(&key_name.name) else {
                 let shown = &key_name.name;
@@ -1279,15 +1385,20 @@ impl<'a> Builder<'a> {
             kind,
             settings: Settings { entries },
             reply: self.agent_replies.get(&(file, name.span)).cloned(),
+            tools: Vec::new(),
         };
         self.out.agents.push(agent.clone());
-        if args.is_empty() {
+        if args.is_empty() && tools.is_none() {
             Expr::Def(DefRef {
                 kind: DefKind::Agent,
                 identity,
             })
         } else {
-            Expr::Agent(Box::new(MadeAgent { base: agent, args }))
+            Expr::Agent(Box::new(MadeAgent {
+                base: agent,
+                args,
+                tools,
+            }))
         }
     }
 
@@ -1863,22 +1974,28 @@ impl<'a> Builder<'a> {
             if let Some(prompt) = args.iter().find(|arg| arg.name.is_none()) {
                 let agent = Box::new(self.expr(cx, callee, VALUE));
                 let prompt = Box::new(self.expr(cx, &prompt.value, VALUE));
-                let settings = args
-                    .iter()
-                    .filter_map(|arg| {
-                        let name = arg.name.as_ref()?;
-                        Some(MadeArg {
-                            key: name.name.clone(),
-                            line: self.line(cx.file, name.span),
-                            value: self.expr(cx, &arg.value, VALUE),
-                            word: name.name == EFFORT,
-                        })
-                    })
-                    .collect();
+                let mut settings = Vec::new();
+                let mut tools = None;
+                for arg in args {
+                    let Some(name) = &arg.name else {
+                        continue;
+                    };
+                    if self.tool_lists.contains(&(cx.file, name.span)) {
+                        tools = Some(self.made_tools(cx, &arg.value, settings.len()));
+                        continue;
+                    }
+                    settings.push(MadeArg {
+                        key: name.name.clone(),
+                        line: self.line(cx.file, name.span),
+                        value: self.expr(cx, &arg.value, VALUE),
+                        word: name.name == EFFORT,
+                    });
+                }
                 return Expr::Send {
                     agent,
                     prompt,
                     settings,
+                    tools,
                 };
             }
         }
@@ -1951,6 +2068,17 @@ impl<'a> Builder<'a> {
             ExprKind::Name(name) if cx.is_top(name) && member.name == "get" => matches!(
                 self.lookup(cx.file, name, base.span),
                 Some(Target::Std("env"))
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether `callee` is the prelude's `bind` (§8.6).
+    fn is_bind(&self, cx: &Cx<'_>, callee: &ast::Expr) -> bool {
+        match &callee.kind {
+            ExprKind::Name(name) if cx.is_top(name) => matches!(
+                self.lookup(cx.file, name, callee.span),
+                Some(Target::Prelude("bind"))
             ),
             _ => false,
         }

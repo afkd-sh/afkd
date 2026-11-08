@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use crate::ast::{AssignOp, BinaryOp, DefKind, UnaryOp};
 use crate::consts::Value;
 use crate::reply::ReplyShape;
+use crate::tool::{Tool, ToolDef};
 
 pub use build::build;
 
@@ -104,6 +105,9 @@ pub struct Agent {
     /// The shape of its reply, declared in brackets, `claude.agent[T](…)` (§9.3); `None` for
     /// text.
     pub reply: Option<ReplyShape>,
+    /// The procs it calls as tools, its `~tools` (§9.8): known at load for an agent declared
+    /// with `::`; empty for a local's, whose [`MadeAgent`] gives them as its call runs.
+    pub tools: Vec<Tool>,
 }
 
 /// An agent a local's call makes when its code runs, `writer := claude.agent(~model=m)`
@@ -115,6 +119,8 @@ pub struct MadeAgent {
     pub base: Agent,
     /// The arguments known only when the call runs, in source order.
     pub args: Vec<MadeArg>,
+    /// Its `~tools` (§9.8), evaluated each time the call runs; `None` when it has none.
+    pub tools: Option<ToolList>,
 }
 
 impl MadeAgent {
@@ -158,6 +164,27 @@ impl MadeArg {
             line: self.line,
         }
     }
+}
+
+/// A `~tools` written in a local's call that makes an agent, or in a call to one (§9.8):
+/// its items, and its place among the call's other arguments evaluated as it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolList {
+    /// How many of those arguments stand before it in the source, so that it is evaluated
+    /// in its place among them.
+    pub at: usize,
+    /// Its items, in source order.
+    pub items: Vec<ToolItem>,
+}
+
+/// An item of a `~tools` written in a local's call that makes an agent, or in a call to one
+/// (§9.8): the tool, and the proc it calls, evaluated as the call runs, a proc or a `bind`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolItem {
+    /// The tool.
+    pub def: ToolDef,
+    /// The proc it calls.
+    pub proc: Expr,
 }
 
 /// `name :: service(kind) { … }` (§12).
@@ -667,6 +694,9 @@ pub enum Expr {
         /// The settings the call sets for itself, `timeout`, `model` or `effort`, in source
         /// order, evaluated each time it runs.
         settings: Vec<MadeArg>,
+        /// The tools the call gives the agent in place of its own, `~tools` (§9.8), evaluated
+        /// each time it runs; `None` when it gives none.
+        tools: Option<ToolList>,
     },
     /// A `$` command as a value (§7.11): each `#{…}` quoted as one shell word, its
     /// outcome an `afkd.Process_Result`.
@@ -714,6 +744,9 @@ impl Expr {
             Self::Agent(made) => {
                 for arg in &mut made.args {
                     arg.value.strip_lines();
+                }
+                for item in made.tools.iter_mut().flat_map(|tools| &mut tools.items) {
+                    item.proc.strip_lines();
                 }
             }
             Self::EnvGet(inner) | Self::Ok(inner) | Self::Err(inner) => inner.strip_lines(),
@@ -766,11 +799,15 @@ impl Expr {
                 agent,
                 prompt,
                 settings,
+                tools,
             } => {
                 agent.strip_lines();
                 prompt.strip_lines();
                 for setting in settings {
                     setting.value.strip_lines();
+                }
+                for item in tools.iter_mut().flat_map(|tools| &mut tools.items) {
+                    item.proc.strip_lines();
                 }
             }
             Self::Fail(reason) => {

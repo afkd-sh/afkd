@@ -158,24 +158,64 @@ impl ReplyShape {
             REPLY_KEY.to_owned(),
             self.position(&self.root, form),
         )]);
-        let structs = self.structs.iter().map(|s| {
-            let fields = s
-                .fields
-                .iter()
-                .map(|field| {
-                    let mut property = self.position(&field.shape, form);
-                    if let Some(text) = &field.description {
-                        describe(&mut property, text);
-                    }
-                    (field.name.clone(), property)
-                })
-                .collect();
-            let mut def = object(fields);
-            if let Some(text) = &s.description {
-                describe(&mut def, text);
-            }
-            (s.def.clone(), def)
+        let defs = self.defs(form, None);
+        if !defs.is_empty() {
+            root["$defs"] = Json::Object(defs);
+        }
+        root
+    }
+
+    /// The JSON schema of a tool's input (lang-v2 §9.8), when this shape's root is the
+    /// struct of the parameters the agent sets: an object of its fields, each written as a
+    /// struct's field is in the open form of [`schema`](Self::schema), listing as required
+    /// those `required` marks, in order, and allowing no other property. The other structs
+    /// and enums it names are its `$defs` entries. `None` when the root is no struct.
+    #[must_use]
+    pub fn input_schema(&self, required: &[bool]) -> Option<Json> {
+        let Shape::Struct(root) = self.root else {
+            return None;
+        };
+        let fields = &self.structs[root].fields;
+        let properties: Map<String, Json> = fields
+            .iter()
+            .map(|field| (field.name.clone(), self.property(field, SchemaForm::Open)))
+            .collect();
+        let required: Vec<&str> = fields
+            .iter()
+            .zip(required)
+            .filter(|(_, required)| **required)
+            .map(|(field, _)| field.name.as_str())
+            .collect();
+        let mut schema = json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
         });
+        let defs = self.defs(SchemaForm::Open, Some(root));
+        if !defs.is_empty() {
+            schema["$defs"] = Json::Object(defs);
+        }
+        Some(schema)
+    }
+
+    /// The `$defs` entries of the structs and enums the shape names, in `form`, but for
+    /// struct `skip`.
+    fn defs(&self, form: SchemaForm, skip: Option<usize>) -> Map<String, Json> {
+        let structs = (self.structs.iter().enumerate())
+            .filter(|(i, _)| Some(*i) != skip)
+            .map(|(_, s)| {
+                let fields = s
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), self.property(field, form)))
+                    .collect();
+                let mut def = object(fields);
+                if let Some(text) = &s.description {
+                    describe(&mut def, text);
+                }
+                (s.def.clone(), def)
+            });
         let enums = self.enums.iter().map(|e| {
             let mut def = json!({"anyOf": self.members(e, form)});
             if let Some(text) = &e.description {
@@ -183,11 +223,16 @@ impl ReplyShape {
             }
             (e.def.clone(), def)
         });
-        let defs: Map<String, Json> = structs.chain(enums).collect();
-        if !defs.is_empty() {
-            root["$defs"] = Json::Object(defs);
+        structs.chain(enums).collect()
+    }
+
+    /// The schema of struct field `field`, in `form`, with its description.
+    fn property(&self, field: &ShapeField, form: SchemaForm) -> Json {
+        let mut property = self.position(&field.shape, form);
+        if let Some(text) = &field.description {
+            describe(&mut property, text);
         }
-        root
+        property
     }
 
     /// The cases of the `anyOf` enum `e` is: its members that carry nothing as one, then

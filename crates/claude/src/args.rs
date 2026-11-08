@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use afkd_engine::mcp;
+use afkd_engine::tools::ToolMount;
 use afkd_lang::schema::item_tool;
 
 use crate::settings::ClaudeAgentConfig;
@@ -47,7 +49,12 @@ pub(crate) enum PromptDelivery {
 /// Builds the `claude` argument vector for a run. There is no `--max-turns` flag, so the
 /// turn bound is the result subtype plus the engine's deadline. The session flags sit
 /// among the options before `--`; only a create carries the `-n` label. `schema` is the
-/// JSON schema of a typed agent's reply, as `--json-schema` takes it.
+/// JSON schema of a typed agent's reply, as `--json-schema` takes it, and `tools` the server
+/// of the procs the agent may call (lang-v2 §9.8).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per launch fact the worker decides"
+)]
 pub(crate) fn build_args(
     cfg: &ClaudeAgentConfig,
     prompt: &str,
@@ -55,6 +62,7 @@ pub(crate) fn build_args(
     skill_staging_dir: Option<&Path>,
     session: Option<&SessionArgs>,
     schema: Option<&str>,
+    tools: Option<&ToolMount>,
     delivery: PromptDelivery,
 ) -> Vec<String> {
     // One JSON event per line, streamed live into the log; the CLI rejects
@@ -100,10 +108,18 @@ pub(crate) fn build_args(
         args.push(schema.to_owned());
     }
 
+    // The server of the agent's procs, inline beside any MCP servers the CLI loads itself.
+    if let Some(mount) = tools {
+        args.push("--mcp-config".to_owned());
+        args.push(mcp_config(mount));
+    }
+
     // `allow` splits in two: each item's tool is loaded, once however many rules name it,
     // and the item runs without asking. An empty `allow` loads no built-in tool, which the CLI
     // spells `""`; an unset one leaves every tool loaded. MCP tools stay loaded either way.
-    // Each flag is variadic, and an empty list omits it.
+    // Each flag is variadic, and an empty list omits it. The agent's procs run without
+    // asking in every permission mode, whatever `allow` says; `deny` still takes them.
+    let served = tools.map(|_| format!("mcp__{}", mcp::SERVER));
     if let Some(allow) = &cfg.allow {
         let mut tools: Vec<String> = Vec::new();
         for tool in allow.iter().map(|item| item_tool(item)) {
@@ -115,7 +131,10 @@ pub(crate) fn build_args(
             tools.push(String::new());
         }
         push_list_flag(&mut args, "--tools", &tools);
-        push_list_flag(&mut args, "--allowed-tools", allow);
+        let allowed: Vec<String> = allow.iter().cloned().chain(served).collect();
+        push_list_flag(&mut args, "--allowed-tools", &allowed);
+    } else if let Some(served) = served {
+        push_list_flag(&mut args, "--allowed-tools", &[served]);
     }
     push_list_flag(&mut args, "--disallowed-tools", &cfg.deny);
 
@@ -151,6 +170,21 @@ pub(crate) fn build_args(
         args.push(prompt.to_owned());
     }
     args
+}
+
+/// The `--mcp-config` JSON naming the stdio server `mount` starts, under
+/// [`mcp::SERVER`].
+fn mcp_config(mount: &ToolMount) -> String {
+    serde_json::json!({
+        "mcpServers": {
+            mcp::SERVER: {
+                "type": "stdio",
+                "command": mount.command.to_string_lossy(),
+                "args": mount.args,
+            },
+        },
+    })
+    .to_string()
 }
 
 /// Appends a variadic `<flag> <value…>` group, or nothing when the list is empty.
@@ -410,7 +444,16 @@ mod tests {
         ];
         for (cfg, dirs, plugin, session, delivery, tail) in cases {
             let dirs: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
-            let args = build_args(cfg, "do the thing", &dirs, plugin, session, None, delivery);
+            let args = build_args(
+                cfg,
+                "do the thing",
+                &dirs,
+                plugin,
+                session,
+                None,
+                None,
+                delivery,
+            );
             let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
             assert_eq!(args, expected);
         }
@@ -435,6 +478,7 @@ mod tests {
             None,
             None,
             Some(schema),
+            None,
             PromptDelivery::Positional,
         );
         let tail = [
@@ -456,6 +500,7 @@ mod tests {
             None,
             None,
             Some(schema),
+            None,
             PromptDelivery::Streamed,
         );
         let tail = [
@@ -470,6 +515,80 @@ mod tests {
         ];
         let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
         assert_eq!(streamed, expected, "streamed");
+    }
+
+    /// The server of an agent's procs (lang-v2 §9.8) rides as one inline `--mcp-config`
+    /// among the options, its path and arguments verbatim, and its tools are allowed without
+    /// a prompt: alone when `allow` is unset, last in the group when it is set, and under any
+    /// permission mode, `deny` still beside it.
+    #[test]
+    fn a_tool_server_rides_inline_with_its_tools_allowed() {
+        const HEAD: [&str; 4] = ["-p", "--output-format", "stream-json", "--verbose"];
+        let mount = ToolMount {
+            command: "/home/åsa/.local/bin/afkd v2".into(),
+            args: vec!["tool-proxy".into(), "/tmp/afkd-tools-日本/s".into()],
+            dir: "/tmp/afkd-tools-日本".into(),
+            read_only: vec!["/home/åsa/.local/bin/afkd v2".into()],
+        };
+        let config = r#"{"mcpServers":{"afkd":{"args":["tool-proxy","/tmp/afkd-tools-日本/s"],"command":"/home/åsa/.local/bin/afkd v2","type":"stdio"}}}"#;
+        let planned = ClaudeAgentConfig {
+            permission_mode: Some("plan".into()),
+            allow: Some(owned(&["Read", "Bash(make *)"])),
+            deny: owned(&["WebFetch"]),
+            ..ClaudeAgentConfig::default()
+        };
+        let cases: [(&ClaudeAgentConfig, Vec<&str>); 2] = [
+            (
+                &ClaudeAgentConfig::default(),
+                vec![
+                    "--mcp-config",
+                    config,
+                    "--allowed-tools",
+                    "mcp__afkd",
+                    "--add-dir",
+                    "/scratch/run1",
+                    "--",
+                    "fix the build",
+                ],
+            ),
+            (
+                &planned,
+                vec![
+                    "--permission-mode",
+                    "plan",
+                    "--mcp-config",
+                    config,
+                    "--tools",
+                    "Read",
+                    "Bash",
+                    "--allowed-tools",
+                    "Read",
+                    "Bash(make *)",
+                    "mcp__afkd",
+                    "--disallowed-tools",
+                    "WebFetch",
+                    "--add-dir",
+                    "/scratch/run1",
+                    "--",
+                    "fix the build",
+                ],
+            ),
+        ];
+        let dirs = vec![std::path::PathBuf::from("/scratch/run1")];
+        for (cfg, tail) in cases {
+            let args = build_args(
+                cfg,
+                "fix the build",
+                &dirs,
+                None,
+                None,
+                None,
+                Some(&mount),
+                PromptDelivery::Positional,
+            );
+            let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
+            assert_eq!(args, expected);
+        }
     }
 
     /// No launch narrows the settings files the CLI reads, so a session reads the project
@@ -500,6 +619,7 @@ mod tests {
                 Some(plugin),
                 Some(&create),
                 Some(r#"{"type":"object"}"#),
+                None,
                 delivery,
             );
             for flag in ["--bare", "--settings", "--setting-sources"] {

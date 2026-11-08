@@ -25,6 +25,8 @@ jiff = "0.2.29"
 nix = { version = "0.31", features = ["signal", "process", "fs", "hostname"] }
 notify = "8"
 signal-hook = "0.4"
+# The private directory each send's tool server puts its socket in (lang-v2 §9.8).
+tempfile.workspace = true
 # `std:http`'s client (lang-v2 §14.17).
 ureq.workspace = true
 
@@ -32,4 +34,3 @@ ureq.workspace = true
 afkd-engine = { workspace = true, features = ["testutil"] }
 # A loopback port held bound but never listening, for `http`'s refused-connect test.
 nix = { version = "0.31", features = ["net"] }
-tempfile.workspace = true

@@ -43,8 +43,8 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 **Part 2: declarations and definitions**
 
 5. [Declarations and constants](#5-declarations-and-constants): [declarations](#51-declarations), [constants](#52-constants), [settings bodies](#53-settings-bodies), [schemas](#54-schemas), [schema instances](#55-schema-instances), [local definitions](#56-local-definitions)
-6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing)
-7. [Agents and replies](#7-agents-and-replies): [making an agent](#71-making-an-agent), [agent settings](#72-agent-settings), [calling an agent](#73-calling-an-agent), [results and spend](#74-results-and-spend), [sessions](#75-sessions)
+6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing), [`bind`](#66-bind)
+7. [Agents and replies](#7-agents-and-replies): [making an agent](#71-making-an-agent), [agent settings](#72-agent-settings), [calling an agent](#73-calling-an-agent), [results and spend](#74-results-and-spend), [sessions](#75-sessions), [procs as tools](#76-procs-as-tools)
 8. [Sandboxes](#8-sandboxes): [declaring a sandbox](#81-declaring-a-sandbox), [applying a sandbox](#82-applying-a-sandbox)
 9. [Queues](#9-queues): [declaring a queue](#91-declaring-a-queue), [joining a queue](#92-joining-a-queue), [capacity at run time](#93-capacity-at-run-time), [a block on a lane](#94-a-block-on-a-lane)
 10. [Services](#10-services): [declaring a service](#101-declaring-a-service), [service settings](#102-service-settings), [slots](#103-slots), [lifecycle](#104-lifecycle), [kept runs](#105-kept-runs), [instances](#106-instances), [`self` and service values](#107-self-and-service-values)
@@ -114,7 +114,8 @@ block_comment = '/*' { block_comment | any character } '*/'
 - `/* … */` is a block comment. Block comments nest, so commenting out code that already holds one works.
 - Neither is a comment inside a string, or on the part of a `$` line that belongs to the shell (§4.10). There, `//` and `/*` are the text the shell gets.
 - `#` does not start a comment. It appears only in `#{…}` interpolation (§1.8), in a first-line `#!` (§1.1), and as shell text on a `$` line.
-- `///` lines directly above a struct, an enum, a struct field or an enum's member are its description, which the JSON schema a typed agent is handed carries (§7.4). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A `////` line is a plain comment, and so is `///` above anything else. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
+- `///` lines directly above a struct, an enum, a struct field or an enum's member are its description, which the JSON schema a typed agent is handed carries (§7.4). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A `////` line is a plain comment, and so is `///` above anything else but a proc. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
+- `///` lines directly above a proc, top-level or local, are its description, read the same way, and in them a line that starts with `@` and a word of ASCII letters, then a space or the end of the line, is a tag, as Javadoc writes one: `@param <name> <text>` says what a parameter is, and `@return <text>` what the proc returns. A line after a tag that is no tag continues it, and the lines before the first tag, less the empty lines that end them, are the proc's description, so `/// @local/inbox/triage` is text. The checker holds every proc's tags to its signature, below, and an agent is handed a proc in its `~tools` with its description and tags (§7.6). A struct's, enum's, field's or member's `///` text takes no tags.
 
 ```afkd
 // The nightly build. A line comment runs to the end of the line.
@@ -137,10 +138,28 @@ nightly :: service(daily) {
 }
 ```
 
+<!-- validate: decl -->
+```afkd
+/// Runs one make target and says whether it passed — 日本 ✓.
+///
+/// @param name The make target, such as lint or test.
+/// @param dir Where to run it,
+///   relative to the work dir.
+/// @return Whether it passed.
+run_check :: proc(name: str, dir := ".") -> bool {
+  exec([ "make", "-C", dir, name ]).error == nil
+}
+```
+
 **Errors**
 
 - `unterminated block comment`, at a `/*` that no `*/` closes. Hint: ``close it with `*/`; block comments nest, so every `/*` needs one``.
 - `` `#` does not start a comment ``. Hint: ``use `//` ``.
+- `@param "nmae" names no parameter of run_check`, at the tag's line, as each tag error is. Hint: `did you mean "name"?`, else `its parameters are name and dir`, and for a proc without any, `run_check takes no parameters: drop the @param line`.
+- `@param "name" is written twice for run_check`, and `@return is written twice for run_check`. Hint: `keep one`.
+- `@return on greet, which returns nothing`. Hint: `drop the @return line, or declare what it returns: -> T`.
+- `unknown tag @returns on run_check`. Hint: `write @return`, the nearest tag, else `a proc's /// lines take @param <name> <text> and @return <text>`.
+- `@param on run_check needs a parameter's name and its text`, and `@return on run_check needs its text`. Hint: `write /// @param name <what it is>`, and `write /// @return <what it gives>`.
 
 ### 1.3 Statements and separators
 
@@ -261,7 +280,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
 | Definition kinds | `sandbox` `queue` `service` |
-| Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
+| Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `bind` |
 
 `sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
@@ -2205,7 +2224,7 @@ constant = identifier '::' expr
 
 A constant names a value that is known at load.
 
-- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Four kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); `len`, `contains` and `has_key` (§3.3); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc, `len`, `contains` and `has_key` are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
+- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Five kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); `len`, `contains` and `has_key` (§3.3); a `bind` of load-time values (§6.6); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc, `len`, `contains`, `has_key` and `bind` are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `str?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `str`.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
 - **No cycles.** A constant that depends on itself, directly, through other constants or through a proc it calls, is an error that names the chain, each proc on it too. A proc's reads count whatever branch would run.
@@ -2214,7 +2233,7 @@ A constant names a value that is known at load.
 
 **Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
-- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, and the calls `env.get(…)`, `os.platform()`, `os.hostname()`, `len`, `contains` and `has_key`. `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
+- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, and the calls `env.get(…)`, `os.platform()`, `os.hostname()`, `len`, `contains`, `has_key` and `bind`. `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
 - **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and the other prelude functions, every other std function, `time.now()` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
@@ -2666,7 +2685,7 @@ log :: proc(text: str) {
 - **Positional.** Parameters are passed by position, and a call may pass a defaulted one by position too.
 - **Defaults last.** Among the positional parameters, those with a default come after those without.
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `~pause=1s`, with the `~` too, never by position, and `~pause` alone passes the `pause` in scope (§3.7). Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
-- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), or a call of a top-level proc, `len`, `contains` or `has_key`, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
+- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), a `bind` of these (§6.6), or a call of a top-level proc, `len`, `contains` or `has_key`, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body: the proc may assign it, and only its own copy changes (§2.12).
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
@@ -2759,8 +2778,9 @@ A named proc is a value of its signature's proc type (§2.7) wherever a value of
 - `x := run_tests` gives `x` the proc's type.
 - **Positional defaults count.** A proc with defaulted positional parameters is a value of its full signature: `retry` of §6.2, without its `~pause`, would be a `proc(cmd: str, tries: int) -> bool`. A call through the value passes every argument, by position.
 - **Named-only parameters do not.** A proc with a `~` parameter is a value of no proc type, and using it as one is an error.
+- **Bound procs.** `bind(p, ~name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `bind(comment, ~card)` is a `proc(text: str) -> str`.
 - **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
-- **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it.
+- **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it. A bound proc carries the values bound and nothing else (§6.6).
 - **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), with positional arguments only (§3.7). For the call graph, it reaches every proc of the value's type that the program uses as a value anywhere, in any package, so a cycle closed through a value is the recursion error.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
 
@@ -2819,6 +2839,7 @@ A proc has no context of its own: it runs in the one its caller set up.
 - **No `self`.** `self` is lexical to a service's own slots (§10.7). A proc that needs the service takes it as a parameter, `s: afkd.Service`, and a proc that needs run data takes `run: afkd.Run`.
 - **No run by itself.** A proc that takes an `afkd.Run` is called from a slot that has one (§10.3).
 - **Tracing.** Each call is a node of the run's tree, named `pkg.proc`, or the plain name in package main, with its duration and outcome. A local proc's node carries its hidden identity (§5.6), a schema slot's `<instance>::<slot>` (§5.5), and a call through a proc value the name of the proc it holds.
+- **A tool call is its caller's.** A proc an agent calls as a tool (§7.6) runs in the context of the call that sent to the agent: its work dir, env, sandbox and scopes, and its node is under the agent's.
 
 <!-- validate: decl -->
 ```afkd
@@ -2840,6 +2861,59 @@ publish :: proc(dir: str) {
 - `self is valid only in a service's own slots`, in a proc. Hint: `a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self` (§10.7).
 - `proc "<name>" takes an afkd.Run, and on_start has no run` (§10.3).
 - `unknown name "run"`, for run data a proc did not take as a parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run`.
+
+### 6.6 `bind`
+
+`bind(p, ~name=value, …)` sets some of proc `p`'s parameters and gives a proc value of the rest. With `comment :: proc(card: Card, text: str) -> str`, `f := bind(comment, ~card)` is a `proc(text: str) -> str`, and `f("hello")` calls `comment(card, "hello")`.
+
+- **`p` is a proc, by its name.** A top-level proc, an imported one (`deploy.ship`) or a local proc in scope (§5.6). `bind` sets parameters by the names `p`'s declaration writes, and a proc type keeps no names (§2.7), so a value of a proc type, a parameter, a local or a field, is refused, and so is anything that is no proc.
+- **Each parameter by name.** Every other argument sets one of `p`'s parameters, positional or named-only, with `~`, to a value of its type: `~text="hi"`, or `~card` alone for the `card` in scope (§3.7). Each is set once, in any order.
+- **The rest is the value's type.** The value is a `proc(…)` of the parameters left unset, in order, and of `p`'s return types. A positional parameter with a default counts, as it does for `p` itself (§6.4), and `bind(p)`, which sets nothing, is `p`'s value. A named-only parameter left unset makes it no proc value, as a `~` parameter makes `p` none (§6.4).
+- **Copies, not variables.** The values are evaluated when `bind` runs, left to right, and copied (§2.12): a later assignment to `card` does not reach `f`. A bound proc carries the values bound and nothing else, so a proc value is still no closure (§6.4).
+- **Wherever a proc value goes.** An argument, a return value, a local, a list or map item, a struct field. A `bind` whose values are all known at load is known at load itself, so a constant or a parameter's default may hold one: `PAGER :: bind(notify, ~via="pager", ~loud=true)`.
+- **Calls through it.** A call runs `p` with the values bound and the call's arguments, by position, in the caller's context, and its node is named after `p` (§6.5). `bind(p, …)` uses `p` as a value of the type it gives, so a call through a value of that type reaches `p`, and a cycle closed that way is the recursion error (§6.3).
+
+<!-- validate: decl -->
+```afkd
+Card :: struct { id: str, title: str }
+
+comment :: proc(card: Card, text: str) -> str {
+  "#{card.id}: #{text}"
+}
+
+notify :: proc(text: str, ~via: str, ~loud := false) -> str {
+  if loud { return "#{via}! #{text}" }
+  "#{via}: #{text}"
+}
+
+PAGER :: bind(notify, ~via="pager", ~loud=true)
+
+announce :: proc(say: proc(text: str) -> str, text: str) {
+  $ echo #{say(text)}
+}
+
+claimed :: proc(card: Card) {
+  f := bind(comment, ~card)
+  card = Card{ id: "other", title: "日本 ✓" }
+  announce(f, "claimed")
+  announce(PAGER, "up — 起動")
+}
+```
+
+`announce(f, "claimed")` prints the `id` of the card `claimed` was passed: the assignment after the `bind` does not reach `f`.
+
+**Errors**
+
+- `bind's first argument is a proc, and 3 is an int`. Hint: `name a proc declared with ::, as in bind(comment, ~card)`. For a value of a proc type, `bind's first argument is a proc, and check is a proc(dir: str) -> bool value`, whose hint adds `: a proc value's type keeps no parameter names`.
+- `missing argument p of bind`, for `bind()`, with the same hint; and `p is positional`, for `bind(~p=comment)`. Hint: `pass it in its place`.
+- `comment has no parameter "crad"`. Hint: `did you mean "card"?`, else `its parameters are card and text`.
+- `bind sets card twice`, with a note at the first. Hint: `drop one ~card`.
+- `bind sets each parameter by name, with ~`, for `bind(comment, card)`. Hint: `write ~card`, the parameter in the argument's place, or `write ~card="c-1"` for a value that is not its name; past the last positional parameter, `its parameters are card and text`.
+- `named argument needs ~`, for `bind(comment, card=c)` (§3.7).
+- `expected str, found int`, for `bind(comment, ~text=5)`, with the note `parameter text of comment is declared here`.
+- `bind(notify, ~text="hi") is not a value: its parameter ~via is named-only`. Hint: `set it too: bind(notify, …, ~via=…)`.
+- `recursive call: count -> count`, for a call through `bind(count, ~n=n + 1)` inside `count` (§6.3).
+- `prelude function "bind" is not a value` (§3.7).
 
 ## 7. Agents and replies
 
@@ -2920,17 +2994,18 @@ The call's arguments are the agent's settings, each named-only:
 | `permission_mode` | `claude` | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual` or `.plan` | none passed | |
 | `allow` | `claude` | `List[str]` | every tool | tool names and permission rules: the built-in tools the agent has, and what it may use |
 | `deny` | `claude` | `List[str]` | none passed | tool names and rules it may never use; wins over `allow` in every mode, `.bypass_permissions` included |
+| `tools` | `claude`, `codex` | a list of procs, written in place | none | the procs the agent may call as tools (§7.6) |
 
 - **An argument is the kind's.** An argument the agent's kind does not take is an error. A plugin kind takes the settings its manifest declares, beside the three every kind has, and one the manifest marks `required` must be passed; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
 - **By name.** Every argument is named-only, so a positional one is §3.7's argument error.
-- **A call overrides three.** A call to the agent may pass `timeout`, on every kind, and `model` and `effort`, on `claude` and `codex`, for that one call (§7.3). The others are the agent's alone.
+- **A call overrides four.** A call to the agent may pass `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, for that one call (§7.3). The others are the agent's alone.
 - **Enums.** A setting of words takes a member, written as an expression writes one: `~effort=.high`, `~session=.shared`, `~permission_mode=.bypass_permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `~effort=THOROUGH`, with `THOROUGH :: claude.Effort.high`. `session`, `permission_mode` and a plugin's word settings take their members only.
 - **Lists** are written as lists, `~allow=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
 - **Own tools.** An item of `allow` or `deny` is a tool's name, `"Edit"`, or a rule in Claude's grammar, `"Bash(make *)"`, whose tool is the text before its `(`. afkd splits `allow` itself: each item's tool goes to `--tools` once, however many rules name it, and the item as written to `--allowed-tools`, so `[ "Read", "Bash(make *)" ]` gives the agent Read and a Bash that runs make and nothing else. With no `allow` the agent has every tool of its kind, and `~allow=[ ]` gives it no built-in tool. `deny` goes to `--disallowed-tools` as written, and a call it matches is refused whatever `allow` says, so `~allow=[ "Bash" ], ~deny=[ "Bash(glab *)" ]` runs every command but `glab`.
 - **`allow` bounds built-in tools only.** `--tools` restricts claude's built-in tools and leaves MCP tools alone, so an MCP tool, one a `.mcp.json` in the work dir configures, stays loaded whatever `allow` names. An `allow` rule bounds it only under a mode that refuses, where a call to it no item gives is refused; under `.bypass_permissions` the agent may call it. `~deny=[ "mcp__*" ]` takes every MCP tool away, in every mode.
 - **A rule needs a mode that refuses.** An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in every permission mode but `.bypass_permissions`, which runs anything. Under it a rule in `allow` bounds nothing, so the two are an error together; a name in `allow` and anything in `deny` are not.
 - **A bare name in `deny` takes the tool away**, so one whose tool `allow` also gives, by name or by a rule, is an error. A rule in `deny` takes a part of a tool and is never one.
-- **Rules are claude's.** A plugin kind whose manifest declares `allow` or `deny` takes tool names in them, and a rule is an error. `tools`, `allowed_tools` and `disallowed_tools` are no parameters of an agent, and given a list of strings each is refused with the list written into `~allow` or `~deny`.
+- **Rules are claude's.** A plugin kind whose manifest declares `allow` or `deny` takes tool names in them, and a rule is an error. `allowed_tools` and `disallowed_tools` are no parameters of an agent, and `tools` takes procs (§7.6): given a list of strings, each is refused with the list written into `~allow` or `~deny`.
 - **Skills** are relative paths, each resolved first hit wins through four tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, an installed plugin's skills under its install name (`@local/inbox/triage`), and the skills bundled into afkd. `afkd lint` reports a name that afkd does not bundle and no installed plugin provides (`unbundled-skill`), and `afkd doctor` looks in the first two tiers as well.
 - **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a sandbox.
 
@@ -2953,7 +3028,7 @@ critic :: claude.agent(
 **Errors**
 
 - `claude.agent has no parameter "<name>"`. Hint: `did you mean "model"?`, or `its parameters are …` when nothing is near. A parameter of the other compiled-in kind gets the note `allow is a parameter of claude.agent`, hint `remove it, or call claude.agent(…)`. For a plugin kind the hint lists its parameters, as in `its parameters are timeout, skills, session and tier`.
-- `an agent's own tools go in allow`, for `tools` given a list of strings. Hint: `write ~allow=[ "Read", "Grep" ]`, the list as written, or `[ … ]` for one over several lines. Given any other value, `tools` is a parameter the call has not.
+- `an agent's own tools go in allow`, for `tools` given a list of strings on a claude agent, or on a plugin kind whose manifest declares `allow`. Hint: `write ~allow=[ "Read", "Grep" ]`, the list as written, or `[ … ]` for one over several lines. Any other value is §7.6's.
 - `claude.agent has no parameter "allowed_tools"`, given a list of strings. Hint: `write ~allow=[ "Bash(git *)" ]`. `disallowed_tools` the same, hint `write ~deny=[ "Bash(rm *)" ]`.
 - `under .bypass_permissions the rule "Bash(make *)" refuses nothing`, at each rule in `allow`. Hint: `drop ~permission_mode=.bypass_permissions, write "Bash" alone, or put what is refused in ~deny`.
 - `~deny takes away Bash, which ~allow gives`, at the name in `deny`. Hint: `drop "Bash" from ~allow`, which names each item of `allow` that gives the tool, as in `drop "Bash(make *)" and "Bash(git diff *)" from ~allow`.
@@ -2978,7 +3053,7 @@ call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 `critic(prompt)` runs the agent once on `prompt`, a `str`, and returns a `Result[T, claude.Error]`, `Result[T, codex.Error]` for codex: `.ok` of its reply, a `T` for an agent made `claude.agent[T](…)` and the final message as a `str` otherwise, or `.err` of why it failed (§7.4).
 
 - **The prompt** is the first argument, passed by position. No prompt, a named one or a prompt of another type is §3.7's argument error, naming the agent as the call writes it.
-- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model` and `effort`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, ~model="opus", ~effort=.high, ~timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again. Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
+- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, ~model="opus", ~effort=.high, ~timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again, so `~tools=[ ]` takes the agent's tools away for one call (§7.6). Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
 - **Known when it runs.** A setting's value may be any expression of its type, a parameter or a local included. One §7.2 refuses is an error where load knows it, as a `timeout` of `0s` written in, and fails the run when the call runs otherwise, as a local agent's does (§7.1).
 - The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`c.critic(prompt)`), or a session (§7.5).
 - A prompt over several lines is a backtick string inside the parentheses (§1.8). Its closing fence stands alone on its line, so the `)` follows on the next, at the statement's indent, and `afkd fmt` prints it so.
@@ -3019,10 +3094,11 @@ _ = builder("Summarise what changed for the changelog")
 - `missing argument prompt of critic`, for a call with no prompt.
 - `prompt is positional`, for `critic(~prompt="…")`. Hint: `pass it in its place`.
 - `expected str, found int`, for a prompt of another type, with the note `parameter prompt of critic takes a str`. Hint: `write "3"`.
-- `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model and effort` when nothing is near, as for `allow` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
-- `model is named-only`, for a second positional argument of a setting's type, as in `critic("a", "b")`. Hint: `pass it by name: ~model="b"`, or `~timeout=5m` for `critic("a", 5m)`. One no setting takes, `critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model and effort, and none takes a List[int]` (§3.7).
+- `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model, effort and tools` when nothing is near, as for `allow` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
+- `model is named-only`, for a second positional argument of a setting's type, as in `critic("a", "b")`. Hint: `pass it by name: ~model="b"`, or `~timeout=5m` for `critic("a", 5m)`. One no setting takes, `critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model, effort and tools, and none takes a List[int]` (§3.7).
 - `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh` (§7.2).
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of critic takes a claude.Effort`.
+- `writer takes no ~tools`, for `~tools` at a call to an agent of a plugin kind (§7.6).
 - `timeout must be longer than 0s`, for a `timeout` of `0s` or below known at load. Hint: `write a duration above 0s, such as 30m`.
 - Fails the run, for a `timeout` known only when the call runs: `timeout must be longer than 0s`.
 - `local "notes" is not callable`, for a value that is neither an agent nor a session, with §3.7's note. For a `T?`, `cannot call maybe, a claude.Session?, which may be nil`, with the check-or-fallback hint of §2.6.
@@ -3241,6 +3317,104 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 - `cannot interpolate a claude.Session`. Hint: `#{…} takes a str, int, float, duration, bool, time.Time or enum value`.
 - Warning: `the claude.Session that claude.session returns is never used`. Hint: `use it, as in a condition or an assignment, or drop it with _ = claude.session(…)`.
 - Fails the run: `claude.session: the key is empty`.
+
+### 7.6 Procs as tools
+
+```text
+tools_arg = '~tools' '=' '[' [ tool { ',' tool } [ ',' ] ] ']'
+tool      = proc_name | 'bind' '(' proc_name { ',' named_arg } ')'   (§6.6)
+```
+
+An agent calls the procs it is given: `~tools` hands a claude or codex agent a list of procs, and the agent decides when to call one, with the arguments it picks, and reads what it returns. The config's own code does the work, typed as every other call is.
+
+```afkd
+import "afkd"
+import "agent:claude"
+import "service:manual"
+import "std:io"
+
+Check :: struct { name: str, ok: bool, log: str }
+
+/// Runs one make target and says whether it passed, with its output.
+/// @param name The make target, such as lint or test.
+/// @return Whether it passed, and what it printed.
+run_check :: proc(name: str) -> Check {
+  r := exec([ "make", name ], ~timeout=10m)
+  Check{ name, ok: r.error == nil, log: r.stdout + r.stderr }
+}
+
+fixer :: claude.agent(~model="opus", ~allow=[ "Read", "Edit" ], ~tools=[ run_check ])
+
+fix_ci :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    match fixer("Make every check in the Makefile pass, and say what you changed.") {
+      .ok(changes) => io.println(changes)
+      .err(e) => fail("no fix: #{e.message}")
+    }
+  }
+}
+```
+
+- **What it takes.** `~tools` is a list written in place, each item a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.6), or a `bind` of one (§6.6). A proc with a named-only parameter is taken too, though it is no proc value (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `~tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `~tools` is that setting, of the manifest's type, as any other it declares (§7.2).
+- **A tool's name** is its proc's, as declared: `run_check`, and `ship` for `deploy.ship`. Two tools of one name in one list are an error.
+- **Its description** is the proc's description (§1.2), then a blank line and `Returns: ` with its `@return` text, for a proc that returns a value.
+- **Its input** is a JSON object of the proc's parameters, in order, but those a `bind` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its `@param` text, joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
+- **Its result** is the proc's value, written as `json.encode` writes it (§14.10). A proc that returns nothing answers with nothing.
+- **A tool is described.** A proc in `~tools` has a description, an `@param` for each parameter the agent sets and an `@return` when it returns a value, and each of those parameters and its return type is JSON data, as a reply's type is (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `List`, `Map` or `T?` of them. A proc that returns several values has no JSON form. A parameter a `bind` sets needs neither an `@param` nor a JSON form, so `bind(comment, ~card)` hands the agent a tool of `text` alone, whatever type `card` has.
+- **Naming a proc there is no call.** The agent decides whether to call it, so naming it in `~tools` is neither a call of the proc nor a use of it as a value for §6.3's recursion rule: a tool may make an agent with itself among its tools.
+- **When it is known.** A declared agent's tools are known at load: each proc, and each `bind`'s values, which are load-time values (§6.6). A local agent's and a call's are evaluated as the call runs, each `bind`'s values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, ~tools=[ bind(comment, ~card) ])`.
+
+```afkd
+import "afkd"
+import "agent:claude"
+import "@acme/kanban"
+
+/// Posts a comment on the card.
+/// @param text The comment, in markdown.
+comment :: proc(card: kanban.Card, text: str) {
+  err := kanban.comment(card, text)
+  if err != nil { fail("kanban.comment: #{err.message}") }
+}
+
+creator :: claude.agent(~model="sonnet", ~session=.per_claim)
+
+groom :: service(kanban) {
+  board     "Engineering — エンジニアリング"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Up for Grabs"
+
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    _ = creator(
+      "Groom «#{card.title}», and comment what is missing.",
+      ~tools=[ bind(comment, ~card) ],
+    )
+  }
+}
+```
+
+At run time:
+
+- **The process that runs the agent serves its tools.** The daemon serves a service's, and a script run with `afkd FILE` serves its own, with no daemon. Each call to an agent with tools opens a tool server of its own, which lives as long as the call, so two scripts, two services or two agents running at once never reach each other's procs. The agent's CLI reaches it as an MCP server named `afkd`, through `afkd tool-proxy` (see [the CLI](../cli.md)), so `run_check` is `mcp__afkd__run_check` to the agent.
+- **It reaches the agent in its sandbox.** The server is a socket in a private directory, not a port, and a confined agent is given that directory and the afkd binary, so an agent in a `network off` sandbox (§8) still calls its tools.
+- **Without a prompt.** The agent may call every tool without asking, whatever its `~allow` and `~permission_mode` say. `~deny` still wins, in every mode (§7.2).
+- **A tool call runs as the caller's code.** The proc runs in the context of the call that sent to the agent, as §6.5 says: the same work dir, env and sandbox, inside the same `with` scopes. Its node is under the agent's in the run tree. It may call an agent of its own, so an agent can start a subagent.
+- **A failing tool answers with why.** A proc that fails, whether by `fail`, a fault or a timeout of its own, such as a command's `~timeout` it fails on, answers the agent with the failure's message, `<file>:<line>: <message>`, as a tool error, and the agent's call goes on. The run does not fail by it.
+- **The agent's timeout bounds its tools.** When the agent's call ends, for any reason, the tool calls still running are stopped and their processes terminated before the send returns. A tool that sends to the conversation calling it (§7.5) waits until that call's timeout ends it.
+
+**Errors**
+
+- `~tools is a list of procs written in place`, for any other value, a constant or local holding a list included. Hint: `write ~tools=[ run_check, … ]`.
+- `an agent's own tools go in allow`, for a list of strings on a claude agent, reported once at `~tools`, or at each string among procs. Hint: `write ~allow=[ "Read", "Grep" ]` (§7.2).
+- `~tools takes procs, and 7 is an int`, for an item that is no proc, a string on codex or at a call among them, and `~tools takes procs, and int.to_str is a std function`. Hint: `name a proc, as in ~tools=[ run_check ], or bind(…) one`.
+- `~tools takes procs by name, and check is a proc(name: str) -> bool value`, for a local, parameter or field of a proc type. Hint: `name the proc in the list, or bind(…) it there: a tool's name and description come from its declaration`.
+- `~tools holds two tools named run_check`. Hint: `a tool is known by its proc's name: keep one`.
+- `tool run_check has no /// description`. Hint: `describe it in /// lines directly above run_check :: proc(…)`.
+- `tool run_check has no @param for name`. Hint: `add /// @param name <what it is> above run_check`.
+- `tool run_check returns Check and has no @return`. Hint: `add /// @return <what it gives> above run_check`.
+- `tool ask takes agent, a claude.Agent, which has no JSON form`, and `tool file_row takes row, and Row.when is a duration, which has no JSON form`. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; bind(ask, ~agent) sets it for the agent`.
+- `tool helper returns a claude.Agent, which has no JSON form`, and `tool split returns (str, str), which has no JSON form`. Hint: `a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
+- `scribe.deep_agent takes no ~tools`, for an agent of a plugin kind whose manifest declares no setting `tools`, and `writer takes no ~tools` for a call to one, with the note `only a claude or codex agent calls procs as tools`. Hint: `drop ~tools, or make the agent with claude.agent(…) or codex.agent(…)`.
 
 ## 8. Sandboxes
 
@@ -4793,6 +4967,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) |
 | `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ |
 | `fail(reason := "failed")` | ends the run with a fault (§4.9); its type is `never` |
+| `bind(p, ~param=value, …) -> proc(…)` | a proc value of `p` with each parameter written after it set to a copy of its value (§6.6) |
 | `.ok(value) -> Result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) |
 | `.err(error) -> Result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) |
 

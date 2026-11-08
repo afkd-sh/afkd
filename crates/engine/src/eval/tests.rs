@@ -55,14 +55,16 @@ use crate::skills::SkillPrep;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::StopToken;
 use crate::testutil::{
-    FakeClock, FakeHost, FakeHttp, FakeUnixClock, MockCommands, MockFs, MockProcessGroups,
-    MockWorktrees, RecordingReporter, RecordingWorker, Tick,
+    FakeClock, FakeHost, FakeHttp, FakeToolHost, FakeUnixClock, MockCommands, MockFs,
+    MockProcessGroups, MockWorktrees, RecordingReporter, RecordingWorker, Tick,
 };
+use crate::tools::ToolHost;
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
 use crate::wallclock::UnixTime;
-use crate::worker::{RunOutcome, WorkerError, WorkerTask};
+use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 
 use super::frame::Frame;
+use super::tools::{LiveTool, ToolCalls as _};
 use super::{Evaluator, Fault, Interpreter, Val};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
@@ -548,8 +550,29 @@ impl Harness {
         commands: &'a (dyn CommandRunner + Sync),
         process: &'a (dyn ProcessGroups + Sync),
     ) -> Interpreter<'a> {
+        self.interp_of(&self.worker, commands, process)
+    }
+
+    /// [`Self::interp`] with `worker` running the agents, serving their tools on `tools`.
+    fn interp_serving<'a>(
+        &'a self,
+        worker: &'a (dyn Worker + Sync),
+        tools: &'a (dyn ToolHost + Sync),
+    ) -> Interpreter<'a> {
+        self.interp_of(worker, &self.commands, &self.process)
+            .with_tools(tools)
+    }
+
+    /// The interpreter over `worker`, `commands`, `process` and the rest of this harness's
+    /// doubles.
+    fn interp_of<'a>(
+        &'a self,
+        worker: &'a (dyn Worker + Sync),
+        commands: &'a (dyn CommandRunner + Sync),
+        process: &'a (dyn ProcessGroups + Sync),
+    ) -> Interpreter<'a> {
         let interp = Interpreter::new(
-            &self.worker,
+            worker,
             commands,
             &self.fs,
             &self.worktrees,
@@ -828,6 +851,707 @@ fn proc_values_run_as_their_own_calls_from_every_position() {
         3,
         "{calls:?}"
     );
+}
+
+/// A proc whose parameters a `bind` sets: positional ones with and without a default, and
+/// named-only ones with and without one.
+const BOUND_POST: &str = r#"
+Card :: struct { id: str, title: str }
+
+post :: proc(card: Card, text: str, tries := 2, ~via: str, ~loud := false) {
+  $ echo #{card.id} #{text} #{tries} #{via} #{loud}
+}
+
+PAGER :: bind(post, ~card=Card{ id: "c-0", title: "定数" }, ~via="pager", ~loud=true)
+"#;
+
+#[test]
+fn a_bound_proc_fills_each_parameter_from_its_values_then_the_call() {
+    // Each parameter takes what `bind` set, else the call's next positional argument;
+    // a named-only one is always set, as it is no proc value otherwise (§8.6). The values
+    // are copies taken at the `bind`, so the reassigned `card` reaches neither call.
+    let h = Harness::new(
+        r#"card := Card{ id: "c-1", title: "日本 ✓" }
+mail := bind(post, ~card, ~via="mail", ~loud=false)
+later := bind(post, ~text="later — 後で", ~tries=7, ~via="chat", ~loud=true)
+card = Card{ id: "changed", title: "after" }
+mail("hello", 3)
+later(card)
+PAGER("up", 1)"#,
+        BOUND_POST,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'c-1' 'hello' '3' 'mail' 'false'",
+            "echo 'changed' 'later — 後で' '7' 'chat' 'true'",
+            "echo 'c-0' 'up' '1' 'pager' 'true'",
+        ]
+    );
+    // A call through a bound proc is its proc's call node (§8.5).
+    assert_eq!(h.calls(), ["post", "post", "post"]);
+}
+
+#[test]
+fn a_bound_proc_is_named_after_its_proc_from_every_position() {
+    // The run case's calls: direct, through a parameter, from a constant, from a constant a
+    // proc built at load, from a struct field, and a local proc bound by its hidden
+    // identity.
+    let h = Harness::case(run_case!("a_bound_proc_carries_the_values_bound"));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.calls(),
+        [
+            "comment",
+            "apply",
+            "comment",
+            "comment",
+            "notify",
+            "notify",
+            "site::label"
+        ]
+    );
+}
+
+// --- §9.8: procs as tools --------------------------------------------------------------
+
+/// Tool procs of every way a call ends: one returning a struct that takes a defaulted
+/// positional and a defaulted named-only parameter, one that fails, one whose bound card the
+/// agent never sees, one that waits on a `$` line, and one that fails on a command's timeout.
+const TOOL_PROCS: &str = r#"
+Row :: struct { name: str, count: int }
+
+/// Files a row and echoes it.
+/// @param row The row.
+/// @param tag A tag for it.
+/// @param loud Whether to shout it.
+/// @return The row, counted once more.
+file_row :: proc(row: Row, tag := "none", ~loud := false) -> Row {
+  $ echo #{row.name} #{tag} #{loud}
+  Row{ name: row.name, count: row.count + 1 }
+}
+
+/// Refuses, always.
+/// @param why What to say.
+refuse :: proc(why: str) {
+  fail("no make: #{why}")
+}
+
+/// Says a word about a card.
+/// @param word The word.
+say :: proc(card: str, word: str) {
+  $ echo #{card} #{word}
+}
+
+/// Waits on the slow check.
+/// @return Done.
+slow :: proc() -> str {
+  $ sleep 900
+  "done"
+}
+
+/// Runs a check under a short timeout.
+/// @return What it printed.
+bounded :: proc() -> str {
+  r := exec([ "sleep", "900" ], ~timeout=1s)
+  if r.error != nil {
+    fail("check ran too long: #{r.error.message}")
+  }
+  r.stdout
+}
+
+fixer :: claude.agent(~tools=[ file_row, refuse, bind(say, ~card="c-1 — 日本"), slow, bounded ])
+"#;
+
+impl Harness {
+    /// The tool named `name` that agent `agent` is declared with, as a send hands it over.
+    #[track_caller]
+    fn tool(&self, agent: &str, name: &str) -> LiveTool {
+        let agent = self.config.agents.iter().find(|a| a.name == agent);
+        let tool = agent
+            .expect("the agent")
+            .tools
+            .iter()
+            .find(|tool| tool.def.name == name);
+        LiveTool::declared(tool.expect("the tool")).expect("a proc")
+    }
+}
+
+/// `note` and `wait`, which each echo their word and give a model and a deadline, and the
+/// described `say`, to bind in a `~tools` between them.
+const NOTED: &str = r#"
+note :: proc(word: str) -> str {
+  $ echo #{word}
+  word
+}
+
+wait :: proc(word: str) -> duration {
+  $ echo #{word}
+  5m
+}
+
+/// Says a word about a card.
+/// @param word The word.
+say :: proc(card: str, word: str) {
+  $ echo #{card} #{word}
+}
+
+fixer :: claude.agent(~model="sonnet")
+"#;
+
+#[test]
+fn a_tools_bind_values_are_evaluated_in_its_place_among_the_settings() {
+    // A `~tools` written between a call's other settings evaluates its `bind`s' values
+    // there, as every argument list reads: after what precedes it, before what follows,
+    // at a send and at the call that makes a local agent alike.
+    let h = Harness::new(
+        "fixer(\"one\", ~model=note(\"model\"), ~tools=[ bind(say, ~card=note(\"card — 日本\")) ], ~timeout=wait(\"timeout\"))\nlocal := claude.agent(~model=note(\"made model\"), ~tools=[ bind(say, ~card=note(\"made card\")) ], ~timeout=wait(\"made timeout\"))\nlocal(\"two\")",
+        NOTED,
+    );
+    for _ in 0..2 {
+        h.worker.push(RunOutcome::finished());
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'model'",
+            "echo 'card — 日本'",
+            "echo 'timeout'",
+            "echo 'made model'",
+            "echo 'made card'",
+            "echo 'made timeout'",
+        ]
+    );
+}
+
+#[test]
+fn a_tool_call_runs_its_proc_on_the_arguments_the_agent_sent() {
+    // Each argument is read as its parameter's type, a named-only one left out takes its
+    // default, and the value goes back as `json.encode` writes it; a bound value fills its
+    // parameter, and a proc that returns nothing answers with none.
+    let h = Harness::new("$ echo ready", TOOL_PROCS);
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+        spent: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    let file_row = h.tool("fixer", "file_row");
+    let row = serde_json::json!({"name": "日本 ✓", "count": 2});
+    assert_eq!(
+        evaluator.call(
+            &file_row,
+            &serde_json::json!({"row": row, "tag": "t-1"}),
+            &ctx
+        ),
+        Ok(Some(r#"{"name":"日本 ✓","count":3}"#.to_owned()))
+    );
+    assert_eq!(
+        evaluator.call(
+            &file_row,
+            &serde_json::json!({"row": row, "tag": "t-2", "loud": true}),
+            &ctx
+        ),
+        Ok(Some(r#"{"name":"日本 ✓","count":3}"#.to_owned()))
+    );
+    let say = h.tool("fixer", "say");
+    assert_eq!(
+        evaluator.call(&say, &serde_json::json!({"word": "hi"}), &ctx),
+        Ok(None)
+    );
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '日本 ✓' 't-1' 'false'",
+            "echo '日本 ✓' 't-2' 'true'",
+            "echo 'c-1 — 日本' 'hi'",
+        ]
+    );
+    // Each call is its proc's node, under the node of the call that runs it.
+    assert_eq!(h.calls(), ["file_row", "file_row", "say"]);
+}
+
+#[test]
+fn arguments_that_do_not_fit_answer_the_agent_and_run_nothing() {
+    // All or nothing, as `json.decode` reads a struct: an extra key, a value of the wrong
+    // type, a missing required parameter and arguments that are no object.
+    let h = Harness::new("$ echo ready", TOOL_PROCS);
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+        spent: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    let file_row = h.tool("fixer", "file_row");
+    let row = serde_json::json!({"name": "a", "count": 1});
+    let say = h.tool("fixer", "say");
+    for (tool, arguments, why) in [
+        (
+            &file_row,
+            serde_json::json!({"row": row, "tag": "t", "extra": 1}),
+            "extra is not a parameter of file_row",
+        ),
+        (
+            &file_row,
+            serde_json::json!({"row": {"name": 5, "count": 1}, "tag": "t"}),
+            "row.name is a number, not a string",
+        ),
+        (
+            &file_row,
+            serde_json::json!({"row": row}),
+            "tag is missing, not a string",
+        ),
+        (
+            &say,
+            serde_json::json!({"word": "w", "card": "c-2"}),
+            "card is not a parameter of say",
+        ),
+        (
+            &say,
+            serde_json::json!(["w"]),
+            "the arguments are an array, not an object",
+        ),
+    ] {
+        let name = &tool.def.name;
+        assert_eq!(
+            evaluator.call(tool, &arguments, &ctx),
+            Err(format!("the arguments do not fit {name}: {why}")),
+            "{arguments}"
+        );
+    }
+    assert_eq!(h.commands.seen(), [] as [String; 0], "no proc ran");
+}
+
+#[test]
+fn a_failing_tool_proc_answers_with_its_reason_and_the_run_goes_on() {
+    // A fault in the proc is the agent's tool error, the run's fault reason word for word;
+    // its node closes failed, and the next tool call runs as the first would have.
+    let h = Harness::new("$ echo ready", TOOL_PROCS);
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+        spent: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    let refuse = h.tool("fixer", "refuse");
+    assert_eq!(
+        evaluator.call(&refuse, &serde_json::json!({"why": "lint — 赤"}), &ctx),
+        Err(format!("{}: no make: lint — 赤", h.at("fail(\"no make")))
+    );
+    assert_eq!(h.closed("refuse").0, NodeStatus::Failed);
+    let say = h.tool("fixer", "say");
+    assert_eq!(
+        evaluator.call(&say, &serde_json::json!({"word": "after"}), &ctx),
+        Ok(None)
+    );
+    assert_eq!(h.commands.seen(), ["echo 'c-1 — 日本' 'after'"]);
+}
+
+#[test]
+fn a_tool_proc_past_its_own_timeout_answers_with_the_timeout() {
+    // A `$` line past its timeout fails the proc, and so does a proc that fails on a
+    // command's timeout: each is a tool error naming the timeout, its command's node closes
+    // killed, and another tool call after it still runs.
+    let h = Harness::new("$ echo ready", TOOL_PROCS);
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+        spent: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    h.commands.push(CommandStatus::timed_out());
+    let slow = h.tool("fixer", "slow");
+    let called = evaluator.call(&slow, &serde_json::json!({}), &ctx);
+    assert_eq!(
+        called,
+        Err(format!(
+            "{}: command failed: sleep 900 (timed out after 10m)",
+            h.at("$ sleep 900")
+        ))
+    );
+    assert_eq!(h.closed("sleep 900").0, NodeStatus::Killed);
+    assert_eq!(h.closed("slow").0, NodeStatus::Failed);
+
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::TimedOut,
+        elapsed: Duration::from_secs(1),
+        ..ShellOutcome::ok()
+    });
+    let bounded = h.tool("fixer", "bounded");
+    assert_eq!(
+        evaluator.call(&bounded, &serde_json::Value::Null, &ctx),
+        Err(format!(
+            "{}: check ran too long: timed out after 1s",
+            h.at("fail(\"check ran too long")
+        ))
+    );
+    let say = h.tool("fixer", "say");
+    assert_eq!(
+        evaluator.call(&say, &serde_json::json!({"word": "still"}), &ctx),
+        Ok(None)
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["sleep 900", "echo 'c-1 — 日本' 'still'"]
+    );
+}
+
+/// The lines an agent's CLI sends a tool server before it calls `name` with `arguments`.
+fn calling(name: &str, arguments: &serde_json::Value) -> Vec<String> {
+    vec![
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_owned(),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        })
+        .to_string(),
+    ]
+}
+
+/// How long a stand-in agent waits for what it waits on before it gives up.
+const STAND_IN_BOUND: Duration = Duration::from_secs(10);
+
+/// An agent's stand-in that calls its tools: given a tool server, it waits until `until`
+/// holds for the number of servers it has been given so far, then holds on `hold` more,
+/// and finishes with `text`; given none, it finishes at once.
+struct ToolCallingWorker {
+    until: Box<dyn Fn(usize) -> bool + Send + Sync>,
+    hold: Duration,
+    text: &'static str,
+    served: Mutex<usize>,
+    tasks: Mutex<Vec<WorkerTask>>,
+}
+
+impl ToolCallingWorker {
+    fn new(until: impl Fn(usize) -> bool + Send + Sync + 'static, text: &'static str) -> Self {
+        Self {
+            until: Box::new(until),
+            hold: Duration::ZERO,
+            text,
+            served: Mutex::new(0),
+            tasks: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn tasks(&self) -> Vec<WorkerTask> {
+        self.tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Worker for ToolCallingWorker {
+    fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+        self.tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(task.clone());
+        let mut text = self.text;
+        if task.tools.is_some() {
+            let served = {
+                let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
+                *served += 1;
+                *served
+            };
+            let deadline = Instant::now() + STAND_IN_BOUND;
+            while !(self.until)(served) {
+                if Instant::now() >= deadline {
+                    text = "the stand-in never saw what it waits on";
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(self.hold);
+        }
+        Ok(finished(None, None, text, None))
+    }
+}
+
+impl Harness {
+    /// Runs `site`'s `on_run` with `worker` running its agents and `tools` serving their
+    /// tools.
+    fn run_serving(&self, worker: &(dyn Worker + Sync), tools: &(dyn ToolHost + Sync)) -> Signal {
+        self.interp_serving(worker, tools)
+            .run(
+                &Self::slot(self.service("site").on_trigger.as_ref()),
+                &self.ctx(),
+            )
+            .outcome
+    }
+}
+
+/// Tool procs that show where they run, wait an hour, refuse, and lint and test.
+const SERVED: &str = r#"
+/// Shows where it runs.
+/// @return What it printed.
+locate :: proc() -> str {
+  $ pwd
+  exec([ "pwd" ]).stdout
+}
+
+/// Waits an hour.
+/// @return Done.
+hold :: proc() -> str {
+  time.sleep(1h)
+  "done"
+}
+
+/// Refuses, always.
+/// @param why What to say.
+refuse :: proc(why: str) {
+  fail("no make: #{why}")
+}
+
+/// Lints.
+lint :: proc() {
+  $ echo lint
+}
+
+/// Tests.
+test :: proc() {
+  $ echo test
+}
+
+jail :: sandbox {
+  network off
+  read_only [ "/usr" ]
+}
+
+locator :: claude.agent(~tools=[ locate ])
+waiter :: claude.agent(~timeout=1s, ~tools=[ hold ])
+refuser :: claude.agent(~tools=[ refuse ])
+checker :: claude.agent(~tools=[ lint ])
+"#;
+
+#[test]
+fn a_tool_proc_runs_in_the_callers_work_dir_env_and_sandbox() {
+    // The tool call runs in the context of the send that made it: the run's work dir, the
+    // env the code set around the send, and the sandbox it stands in, which confines the
+    // agent too. The agent reaches the server through the task.
+    let h = Harness::new(
+        r#"with sandbox(jail) {
+  with env.vars({ TOOL_ENV: "東京" }) {
+    match locator("where are you?") {
+      .ok(v) => $ echo #{v}
+      .err(e) => fail(e.message)
+    }
+  }
+}
+$ echo after"#,
+        SERVED,
+    );
+    let host = Arc::new(FakeToolHost::new(calling("locate", &serde_json::json!({}))));
+    let seen = Arc::clone(&host);
+    let worker =
+        ToolCallingWorker::new(move |_| seen.wait_for(r#""id":1"#, Duration::ZERO), "here");
+    assert_eq!(h.run_serving(&worker, &*host), Signal::Proceed);
+
+    let jail = h.policy("jail");
+    assert_eq!(h.commands.seen(), ["pwd", "echo 'here'", "echo after"]);
+    assert_eq!(
+        h.commands.sandbox_stacks(),
+        [vec![jail.clone()], vec![jail.clone()], vec![]],
+        "the tool's command stands in the jail the send stands in"
+    );
+    let shells = h.commands.shells();
+    assert_eq!(shells.len(), 1, "{shells:?}");
+    assert_eq!(shells[0].working_dir, PathBuf::from("/work"));
+    assert_eq!(
+        shells[0].extra_env.get("TOOL_ENV").map(String::as_str),
+        Some("東京")
+    );
+    let task = &worker.tasks()[0];
+    assert_eq!(task.sandbox.0, [jail]);
+    assert_eq!(
+        task.extra_env.get("TOOL_ENV").map(String::as_str),
+        Some("東京")
+    );
+    let mount = task
+        .tools
+        .as_ref()
+        .expect("the agent is handed its tool server");
+    assert_eq!(mount.args, ["tool-proxy", "/tmp/afkd-tools-fake/s"]);
+    assert!(
+        task.granted_dirs
+            .contains(&PathBuf::from("/tmp/afkd-tools-fake")),
+        "{:?}",
+        task.granted_dirs
+    );
+    assert_eq!(task.read_only_paths, [PathBuf::from("/usr/local/bin/afkd")]);
+    // The tool call is its proc's node, under the send's.
+    let (agent, ..) = h.node("locator");
+    assert_eq!(h.node("locate").1, Some(agent));
+}
+
+#[test]
+fn the_agents_timeout_stops_its_tool_calls() {
+    // The agent runs past its 1s timeout while its tool call waits an hour: the send is cut
+    // short, the agent's group killed, and the tool call stopped, its group terminated,
+    // before the send returns.
+    let h = Harness::new(
+        r#"match waiter("wait") {
+  .ok(v) => $ echo #{v}
+  .err(e) => $ echo #{e.message}
+}"#,
+        SERVED,
+    );
+    let host = FakeToolHost::new(calling("hold", &serde_json::json!({})));
+    let trace = Arc::clone(&h.trace);
+    let mut worker = ToolCallingWorker::new(
+        move |_| {
+            lock_events(&trace)
+                .iter()
+                .any(|ev| matches!(ev, TraceEvent::Opened { node, .. } if node.label == "hold"))
+        },
+        "too late",
+    );
+    worker.hold = Duration::from_secs(3);
+    let started = Instant::now();
+    assert_eq!(h.run_serving(&worker, &host), Signal::Proceed);
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the send ended on its deadline, not the tool's: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(h.closed("waiter").0, NodeStatus::Killed);
+    assert_eq!(h.closed("hold").0, NodeStatus::Failed);
+    assert_eq!(h.process.killed_groups(), ["run1"]);
+    assert_eq!(h.process.terminated_groups(), ["run1+1"]);
+    assert_eq!(h.commands.seen(), ["echo 'timed out after 1s'"]);
+}
+
+#[test]
+fn a_failing_tool_proc_leaves_the_agents_call_going() {
+    // The proc's fault answers the agent's call with `isError` and its reason, and the
+    // agent goes on to finish: the send is `.ok`, and the run is not failed.
+    let h = Harness::new(
+        r#"match refuser("make it pass") {
+  .ok(v) => $ echo #{v}
+  .err(e) => fail(e.message)
+}"#,
+        SERVED,
+    );
+    let host = Arc::new(FakeToolHost::new(calling(
+        "refuse",
+        &serde_json::json!({"why": "lint — 赤"}),
+    )));
+    let seen = Arc::clone(&host);
+    let worker = ToolCallingWorker::new(
+        move |_| seen.wait_for(r#""isError":true"#, Duration::ZERO),
+        "fixed it anyway",
+    );
+    assert_eq!(h.run_serving(&worker, &*host), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'fixed it anyway'"]);
+    let answers = host.answers();
+    let result: serde_json::Value = answers
+        .iter()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON"))
+        .find(|answer| answer["id"] == 1)
+        .expect("the tool call's answer");
+    assert_eq!(
+        result["result"],
+        serde_json::json!({
+            "content": [{
+                "type": "text",
+                "text": format!("{}: no make: lint — 赤", h.at("fail(\"no make")),
+            }],
+            "isError": true,
+        })
+    );
+    assert_eq!(h.closed("refuse").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_calls_tools_replace_the_agents() {
+    // A call's `~tools` stand in for the agent's in that call alone, and `~tools=[ ]` takes
+    // them away: no server is opened for it.
+    let h = Harness::new(
+        r#"checker("one", ~tools=[ test ])
+checker("two")
+checker("three", ~tools=[ ])"#,
+        SERVED,
+    );
+    let host = Arc::new(FakeToolHost::new([
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":"list","method":"tools/list"}"#,
+    ]));
+    let seen = Arc::clone(&host);
+    let worker = ToolCallingWorker::new(
+        move |served| {
+            seen.answers()
+                .iter()
+                .filter(|line| line.contains(r#""id":"list""#))
+                .count()
+                >= served
+        },
+        "done",
+    );
+    assert_eq!(h.run_serving(&worker, &*host), Signal::Proceed);
+    assert_eq!(host.opens(), 2);
+    let listed: Vec<Vec<String>> = host
+        .answers()
+        .iter()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON"))
+        .filter(|answer| answer["id"] == "list")
+        .map(|answer| {
+            answer["result"]["tools"]
+                .as_array()
+                .expect("a list of tools")
+                .iter()
+                .map(|tool| tool["name"].as_str().expect("a name").to_owned())
+                .collect()
+        })
+        .collect();
+    assert_eq!(listed, [vec!["test".to_owned()], vec!["lint".to_owned()]]);
+    let tasks = worker.tasks();
+    assert_eq!(
+        tasks
+            .iter()
+            .map(|task| task.tools.is_some())
+            .collect::<Vec<_>>(),
+        [true, true, false]
+    );
+}
+
+#[test]
+fn a_send_whose_tools_cannot_be_served_answers_why() {
+    // A process that serves no tools runs no agent that has some: the send is `.err`.
+    let h = Harness::new(
+        r#"match checker("one") {
+  .ok(v) => $ echo #{v}
+  .err(e) => $ echo #{e.message}
+}"#,
+        SERVED,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'cannot serve its tools: this process serves no tools'"]
+    );
+    assert!(h.worker.tasks().is_empty(), "the agent never ran");
+}
+
+/// The events `trace` recorded so far.
+fn lock_events(trace: &RecordingTrace) -> MutexGuard<'_, Vec<TraceEvent>> {
+    trace.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What the checker keeps out of every program, built or run by hand: each row ends in

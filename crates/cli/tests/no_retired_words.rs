@@ -52,9 +52,10 @@
 //! ([`GONE_PACKAGE_LINES`]).
 //!
 //! So are the retired tool settings: no manual page and no `.afkd` file writes
-//! `allowed_tools`, `disallowed_tools` or `~tools=`, whose lists an agent's `~allow` and
-//! `~deny` took over (§9.1), but for the case that pins their errors ([`GONE_TOOL_CASE`]) and
-//! the manual's lines that quote them ([`GONE_TOOL_LINES`]).
+//! `allowed_tools`, `disallowed_tools` or a `~tools=` list of strings, whose lists an agent's
+//! `~allow` and `~deny` took over (§9.1), since `~tools` takes procs (§9.8), but for the case
+//! that pins their errors ([`GONE_TOOL_CASE`]), the manual's lines that quote them and the
+//! case of a plugin kind's own setting `tools` ([`GONE_TOOL_LINES`]).
 //!
 //! So are the small-letter container types: no manual page, no `.afkd` file and no plugin
 //! manifest writes `list[`, `map[` or `result[`, which `List[T]`, `Map[T]` and
@@ -193,21 +194,25 @@ const GONE_PACKAGE_LINES: &[(&str, &str)] = &[
 /// and `~deny` takes away (§9.1).
 const GONE_TOOL_SETTINGS: &[&str] = &["allowed_tools", "disallowed_tools"];
 
-/// The retired tool universe as a call writes it, matched anywhere: `tools` is no parameter
-/// of an agent, and its list goes in `~allow` (§9.1).
-const GONE_TOOLS_ARGUMENT: &str = "~tools=";
+/// The retired tool universe as a call writes it, a `~tools` list whose first item is a
+/// string, matched anywhere, with or without the space `afkd fmt` writes after `[`: an
+/// agent's own tools go in `~allow` (§9.1), and `~tools` takes procs (§9.8).
+const GONE_TOOLS_ARGUMENT: &str = "~tools=[ \"";
 
 /// The one `.afkd` file that writes a retired tool setting: the case that pins their errors,
 /// which must still pin one of each.
 const GONE_TOOL_CASE: &str =
     "crates/lang/tests/conformance/agents/an_agents_tools_are_refused_with_the_allow_to_write.afkd";
 
-/// The manual's lines that write a retired tool setting, the errors that refuse it, as
-/// `(path, fragment)`: each is allowed in its own file only, and must still be there.
+/// The lines that write a retired tool setting on purpose, as `(path, fragment)`: the
+/// manual's errors that refuse it, and the case whose plugin kind declares a setting `tools`
+/// of its own, which takes strings (§9.8). Each is allowed in its own file only, and must
+/// still be there.
 const GONE_TOOL_LINES: &[(&str, &str)] = &[
     (
         "docs/language/reference.md",
-        "`tools`, `allowed_tools` and `disallowed_tools` are no parameters of an agent",
+        "`allowed_tools` and `disallowed_tools` are no parameters of an agent, and `tools` takes \
+         procs",
     ),
     (
         "docs/language/reference.md",
@@ -215,8 +220,13 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
     ),
     (
         "docs/lang-v2.md",
-        "- **The retired names.** `tools`, `allowed_tools` and `disallowed_tools` are no \
-         parameters of an agent.",
+        "- **The retired names.** `allowed_tools` and `disallowed_tools` are no parameters of \
+         an agent, and `tools` takes procs (9.8).",
+    ),
+    (
+        "crates/lang/tests/conformance/agents/a_plugin_kinds_own_tools_key_is_a_setting/\
+         daemon.afkd",
+        "shadow.agent(~tools=[ \"web\"",
     ),
 ];
 
@@ -1212,7 +1222,10 @@ fn strconv_is_found_whole_on_a_page_and_in_a_config() {
 /// their order, then [`GONE_TOOLS_ARGUMENT`].
 fn gone_tool_settings(line: &str) -> Vec<&'static str> {
     let mut found = whole(&scanned(line), GONE_TOOL_SETTINGS);
-    if line.contains(GONE_TOOLS_ARGUMENT) {
+    if line
+        .replace("~tools=[\"", GONE_TOOLS_ARGUMENT)
+        .contains(GONE_TOOLS_ARGUMENT)
+    {
         found.push(GONE_TOOLS_ARGUMENT);
     }
     found
@@ -1344,9 +1357,11 @@ fn the_old_tool_settings_are_found_on_a_page_and_in_a_config() {
             ),
         ]
     );
-    let config = "a :: claude.agent(~tools=READS)\nb :: claude.agent(~allow=TOOLS)\n\
+    let config = "a :: claude.agent(~tools=[\"Read\"])\nb :: claude.agent(~allow=TOOLS)\n\
                   // tools \"Read\" in a body, ~tools alone and tools= are not the argument\n\
-                  c :: claude.agent(~deny=[ \"Bash\" ]) // was ~disallowed_tools\n";
+                  c :: claude.agent(~deny=[ \"Bash\" ]) // was ~disallowed_tools\n\
+                  d :: claude.agent(~tools=[ run_check ], ~allow=[ \"Read\" ])\n\
+                  e :: claude.agent(~tools=[ ])\n";
     assert_eq!(
         gone_tool_lines("x/y.afkd", Surface::Afkd, config)
             .iter()
@@ -1355,8 +1370,8 @@ fn the_old_tool_settings_are_found_on_a_page_and_in_a_config() {
         [1, 4]
     );
     assert_eq!(
-        gone_tool_settings("~allowed_tools=[ ], ~disallowed_tools=[ ], ~tools=[ ]"),
-        ["allowed_tools", "disallowed_tools", "~tools="]
+        gone_tool_settings("~allowed_tools=[ ], ~disallowed_tools=[ ], ~tools=[ \"Read\" ]"),
+        ["allowed_tools", "disallowed_tools", GONE_TOOLS_ARGUMENT]
     );
     // The spec's migration guide and decisions name the settings on purpose, and are not read.
     let spec = "## 9. Agents\n\nNo allowed_tools here.\n\n## 20. Migration guide\n\n\

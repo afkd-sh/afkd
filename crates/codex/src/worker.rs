@@ -243,8 +243,15 @@ impl Worker for CodexWorker {
         // Codex mints its own ids and has no `--session-id`, so a resume needs a remembered
         // one; a miss just cold-starts.
         let resume = store_key.as_deref().and_then(|key| self.store.get(key));
-        let mk_args =
-            |resume: Option<&str>| build_args(cfg, &task.prompt, resume, schema_file.as_deref());
+        let mk_args = |resume: Option<&str>| {
+            build_args(
+                cfg,
+                &task.prompt,
+                resume,
+                task.tools.as_ref(),
+                schema_file.as_deref(),
+            )
+        };
 
         // A resume whose conversation was pruned respawns once, cold.
         let collected = match &resume {
@@ -371,6 +378,8 @@ impl CodexWorker {
             .granted_dirs(task.granted_dirs.clone())
             // Read-only carve-outs, so a confined agent cannot plant a sandbox-escape hook.
             .read_only_carveouts(task.read_only_carveouts.clone())
+            // What the agent's tool server runs, which a confined agent must reach.
+            .read_only_paths(task.read_only_paths.clone())
             // The run's throwaway home, before the task's own `env`, which therefore still wins.
             .envs(home.map(|home| {
                 (

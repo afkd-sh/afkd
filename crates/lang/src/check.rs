@@ -21,6 +21,7 @@ use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
 use crate::csv;
 use crate::diag::{Diagnostic, Lint, Severity, Span};
+use crate::doc::ProcDoc;
 use crate::endpoint::daemon_endpoint;
 use crate::frames::{Frames, Named};
 use crate::ir;
@@ -43,6 +44,7 @@ use crate::schema::{
 };
 use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
+use crate::tool::{ToolDef, TOOLS};
 use crate::types::{
     agent_field, agent_fields, builtin_field, failure_field, kind_text, show_types,
     with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcSig,
@@ -54,9 +56,11 @@ use settings::call_sig;
 pub(crate) use settings::{find_kind, FoundKind, RETIRED_AGENT_FORM};
 use value::{Gives, Joined, Want};
 
+mod bound;
 mod members;
 mod reply;
 mod settings;
+mod tools;
 mod value;
 
 /// What [`check`] returns: the type errors of the program.
@@ -94,6 +98,13 @@ pub struct Checked {
     /// the member's name: what tells the IR builder, which has no types, `Build.failed(…)`
     /// from a call of a package's proc.
     pub(crate) member_calls: HashMap<(FileId, Span), String>,
+    /// The tool each item of an agent's `~tools` is (§9.8), by the item's file and span:
+    /// what the IR builder hands the engine to serve it by.
+    pub(crate) tools: HashMap<(FileId, Span), ToolDef>,
+    /// Each `~tools` argument taken as an agent's procs (§9.8), by its file and name's span:
+    /// what tells the IR builder, which has no kinds, `~tools` from a plugin kind's own
+    /// setting `tools`.
+    pub(crate) tool_lists: HashSet<(FileId, Span)>,
 }
 
 /// What [`check`] needs besides the program.
@@ -210,6 +221,8 @@ type FieldKey = *const ast::SchemaField;
 /// Where a declaration is: its file and its package.
 struct DeclSite<'a> {
     decl: &'a ast::Decl,
+    /// Its comments: a local one's statement's.
+    trivia: &'a ast::Trivia,
     file: FileId,
     pkg: &'a str,
 }
@@ -343,6 +356,10 @@ struct Checker<'a> {
     encode_shapes: HashMap<(FileId, Span), ReplyShape>,
     /// The callee of each member build, by file and span, with the member's name.
     member_calls: HashMap<(FileId, Span), String>,
+    /// The tool each item of an agent's `~tools` is, by the item's file and span.
+    tools: HashMap<(FileId, Span), ToolDef>,
+    /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
+    tool_lists: HashSet<(FileId, Span)>,
     edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
@@ -595,6 +612,9 @@ enum Words {
     Action,
     /// The call that makes an agent, whose enum settings take their words (§9.2).
     Agent,
+    /// A call to an agent or a session with its prompt (§9.3), whose words the resolver
+    /// reports, as a proc's.
+    Send,
 }
 
 impl Words {
@@ -606,7 +626,7 @@ impl Words {
             // The resolver reports a proc's or prelude function's word. A plugin's is bound
             // to no parameter, which is reported already, or is an enum's word, which `bind`
             // reports with its `.word` spelling.
-            (Self::Resolver, _)
+            (Self::Resolver | Self::Send, _)
             | (Self::Action | Self::Agent, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
             (Self::Action, Some(_)) => {
                 Some("only an enum parameter of a plugin action or withable takes a bare word")
@@ -772,6 +792,8 @@ impl<'a> Checker<'a> {
             decode_shapes: HashMap::new(),
             encode_shapes: HashMap::new(),
             member_calls: HashMap::new(),
+            tools: HashMap::new(),
+            tool_lists: HashSet::new(),
             edges: Vec::new(),
             slots: Vec::new(),
             calls: Vec::new(),
@@ -798,6 +820,7 @@ impl<'a> Checker<'a> {
                     if let Item::Decl(decl) = item {
                         let site = DeclSite {
                             decl,
+                            trivia: &decl.trivia,
                             file: file.id,
                             pkg: pkg.as_str(),
                         };
@@ -809,6 +832,7 @@ impl<'a> Checker<'a> {
         for local in resolved.locals.defs.values() {
             let site = DeclSite {
                 decl: local.decl,
+                trivia: local.trivia,
                 file: local.file,
                 pkg: local.pkg,
             };
@@ -1669,10 +1693,21 @@ impl<'a> Checker<'a> {
             return Type::Unknown;
         }
         let sig = self.proc_type(decl);
-        if !self.proc_values.iter().any(|(k, _)| *k == key(decl)) {
-            self.proc_values.push((key(decl), Arc::clone(&sig)));
-        }
+        self.used_as_value(decl, &sig);
         Type::Proc(sig)
+    }
+
+    /// Records proc `decl` as used as a value of type `sig` (§8.1), which a call through a
+    /// value of that type reaches (§8.2). A proc is used as a value of its own type, and as
+    /// one of each type `bind` gives of it (§8.6).
+    fn used_as_value(&mut self, decl: &'a ast::Decl, sig: &Arc<ProcSig>) {
+        if !self
+            .proc_values
+            .iter()
+            .any(|(k, of)| *k == key(decl) && of.same(sig))
+        {
+            self.proc_values.push((key(decl), Arc::clone(sig)));
+        }
     }
 
     /// Reports proc `proc`, read at `span` as a value or a slot's code, when a `~`
@@ -1858,6 +1893,7 @@ impl<'a> Checker<'a> {
         {
             self.written_type_faults(sc.file, ty);
         }
+        self.doc_tags(sc.file, decl, proc);
         let sig = self.proc_sig(decl);
         let code = Code::Proc {
             decl,
@@ -1931,6 +1967,23 @@ impl<'a> Checker<'a> {
             .hint(hint)
         };
         self.push(sc.file, diag);
+    }
+
+    /// The tags of proc `decl`'s `///` lines (§2.2), declared in `file`: each as written,
+    /// against the parameters it declares and whether it returns a value.
+    fn doc_tags(&mut self, file: FileId, decl: &'a ast::Decl, proc: &Proc) {
+        let Some(site) = self.sites.get(&key(decl)) else {
+            return;
+        };
+        let name = &decl.name.name;
+        let params: Vec<&str> = proc.params.iter().map(|p| p.name.name.as_str()).collect();
+        let doc = ProcDoc::read(site.trivia, name);
+        for fault in doc.faults(name, &params, !proc.rets.is_empty()) {
+            self.push(
+                file,
+                Diagnostic::error(fault.span, fault.message).hint(fault.hint),
+            );
+        }
     }
 
     /// Proc `decl`'s signature, built once: each parameter's type is its annotation,
@@ -5466,6 +5519,9 @@ impl<'a> Checker<'a> {
             }
             Site::Code | Site::Setting => {}
         }
+        if self.is_bind(sc, callee) {
+            return vec![self.bind_call(sc, expr, args)];
+        }
         if let Some((ok, _)) = built_result(expr) {
             return vec![self.result_call(sc, expr, ok, args, None, None)];
         }
@@ -5561,7 +5617,7 @@ impl<'a> Checker<'a> {
             Callee::Agent(sig, found) => {
                 self.agent_calls.insert((sc.file, callee.span));
                 agent = found;
-                (sig, None, Words::Resolver)
+                (sig, None, Words::Send)
             }
             Callee::Open => {
                 for arg in args {
@@ -5646,14 +5702,16 @@ impl<'a> Checker<'a> {
 
     /// Whether `callee` runs at load where a constant or a parameter's default calls it
     /// (§5.2): a top-level proc, by its name or through its package, or the prelude's
-    /// `len`, `contains` or `has_key`.
+    /// `len`, `contains`, `has_key` or `bind`.
     fn load_callee(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
         let (root, members) = flatten(callee);
         let ExprKind::Name(name) = &root.kind else {
             return false;
         };
         let decl = match (self.lookup(sc.file, name, root.span), members.as_slice()) {
-            (Some(Target::Prelude(p)), []) => return matches!(p, "len" | "contains" | "has_key"),
+            (Some(Target::Prelude(p)), []) => {
+                return matches!(p, "len" | "contains" | "has_key" | "bind")
+            }
             (Some(Target::Decl { decl, .. }), []) => decl,
             (Some(Target::Package(pkg)), [(member, _)]) => {
                 let names = &self.resolved.packages[pkg].names;
@@ -6422,25 +6480,35 @@ impl<'a> Checker<'a> {
                         });
                         if let Some(&(from, to)) = moved {
                             let strings = Type::List(Box::new(Type::String));
-                            let ty = if empty_collection(&arg.value).is_some() {
+                            let empty = empty_collection(&arg.value).is_some();
+                            let ty = if empty {
                                 self.expr(sc, &arg.value, Some(&strings), VALUE)
                             } else {
                                 self.unbound_arg(sc, arg, words)
                             };
-                            let diag = if ty == strings {
+                            // An empty `~tools` names no tool of its own (§9.8).
+                            let diag = if ty == strings && !(empty && from == TOOLS) {
                                 let text = self.text(sc.file, arg.value.span);
                                 let value = if text.contains('\n') { "[ … ]" } else { text };
-                                let message = if from == "tools" {
+                                let message = if from == TOOLS {
                                     TOOLS_GO_IN_ALLOW.to_owned()
                                 } else {
                                     format!("{shown} has no parameter \"{from}\"")
                                 };
                                 Diagnostic::error(name.span, message)
                                     .hint(format!("write ~{to}={value}"))
+                            } else if from == TOOLS {
+                                takes_no_tools(shown, name.span)
                             } else {
                                 no_parameter(sig, shown, name, None, &spellings)
                             };
                             self.push(sc.file, diag);
+                            continue;
+                        }
+                        // A plugin kind's agent calls no procs as tools (§9.8).
+                        if name.name == TOOLS && matches!(words, Words::Agent | Words::Send) {
+                            self.unbound_arg(sc, arg, words);
+                            self.push(sc.file, takes_no_tools(shown, name.span));
                             continue;
                         }
                         let near = nearest(&name.name, &spellings);
@@ -6541,6 +6609,10 @@ impl<'a> Checker<'a> {
                 }
                 ParamTy::Type => follows = Some(self.type_argument(sc, arg, shown)),
                 ParamTy::JsonData => follows = Some(self.expr(sc, &arg.value, None, pos)),
+                ParamTy::Tools => {
+                    let allow = spellings.contains(&"allow");
+                    self.tool_items(sc, arg, allow);
+                }
                 ParamTy::AnyList if has_item && is_empty_literal(&arg.value) => {
                     deferred = Some(arg);
                 }
@@ -7412,6 +7484,8 @@ impl<'a> Checker<'a> {
             decode_shapes: self.decode_shapes,
             encode_shapes: self.encode_shapes,
             member_calls: self.member_calls,
+            tools: self.tools,
+            tool_lists: self.tool_lists,
         }
     }
 }
@@ -7744,6 +7818,14 @@ const AGENT_TOOLS_MOVED: [(&str, &str); 3] = [
     ("disallowed_tools", "deny"),
 ];
 
+/// The error for `~tools`, at `span`, given to an agent of a plugin's kind, or to a call to
+/// one, written `shown` (§9.8).
+fn takes_no_tools(shown: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(span, format!("{shown} takes no ~tools"))
+        .note("only a claude or codex agent calls procs as tools")
+        .hint("drop ~tools, or make the agent with claude.agent(…) or codex.agent(…)")
+}
+
 /// `{shown} has no parameter "…"` at named argument `name` of a call to `sig`, which spells
 /// its parameters `spellings`, with the one `near` it is nearest to.
 fn no_parameter(
@@ -7789,9 +7871,11 @@ fn past_positional(
         ExprKind::EnumValue(m) => Some(m.name.as_str()),
         _ => None,
     };
-    let takes = |p: &SigParam| match member {
-        Some(m) => matches!(p.ty.ty().non_nil(), Type::Enum(e) if e.has(m)),
-        None => ty.fits(&p.ty.ty()),
+    let takes = |p: &SigParam| match (member, &p.ty) {
+        // `~tools` takes a list of procs (§9.8).
+        (None, ParamTy::Tools) => matches!(ty, Type::List(item) if matches!(**item, Type::Proc(_))),
+        (Some(m), _) => matches!(p.ty.ty().non_nil(), Type::Enum(e) if e.has(m)),
+        (None, _) => ty.fits(&p.ty.ty()),
     };
     if let Some(p) = named_only.iter().find(|p| takes(p)) {
         let p = &p.name;

@@ -100,6 +100,10 @@ enum StdTy {
     Decoded,
     /// A value that is JSON data (§7.4): `json.encode`'s `value`.
     JsonData,
+    /// A proc named directly, whose parameters the call sets by name: `bind`'s `p`.
+    Proc,
+    /// A proc value of the call's `Proc` argument, less the parameters the call sets.
+    Bound,
 }
 
 impl StdTy {
@@ -171,7 +175,9 @@ impl StdTy {
             | Self::Numbers
             | Self::TypeArg
             | Self::Decoded
-            | Self::JsonData => Type::Unknown,
+            | Self::JsonData
+            | Self::Proc
+            | Self::Bound => Type::Unknown,
         }
     }
 }
@@ -309,6 +315,12 @@ impl StdFn {
     /// Whether it takes a value that must be JSON data (§7.4): `json.encode` (§14.10).
     pub(crate) fn takes_json_data(&self) -> bool {
         self.params.iter().any(|p| matches!(p.ty, StdTy::JsonData))
+    }
+
+    /// Whether it gives a proc value of the proc it is passed, less the parameters it sets:
+    /// `bind` (§6.6).
+    pub(crate) fn binds_a_proc(&self) -> bool {
+        matches!(self.ret, Some(StdTy::Bound))
     }
 
     /// Whether it returns the int or float its number argument is, or its list of numbers
@@ -543,6 +555,13 @@ static FUNCTIONS: &[StdFn] = &[
         &[default("reason", StdTy::Str, "\"failed\"")],
         Some(StdTy::Never),
         "ends the run with a fault (§4.9); it never returns",
+    ),
+    fun(
+        None,
+        "bind",
+        &[pos("p", StdTy::Proc)],
+        Some(StdTy::Bound),
+        "a proc value of `p` with each parameter written after it set to a copy of its value (§6.6)",
     ),
     // §14.2
     StdFn {

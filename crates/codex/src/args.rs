@@ -4,24 +4,29 @@
 
 use std::path::Path;
 
+use afkd_engine::mcp;
+use afkd_engine::tools::ToolMount;
+
 use crate::settings::CodexAgentConfig;
 
 /// Builds the `codex` argument vector for a run, continuing thread `resume` when `Some`:
 /// `codex exec [resume <id>] --json --sandbox danger-full-access -c approval_policy=never
-/// --skip-git-repo-check [--output-schema <file>] [--model <m>]
-/// [-c model_reasoning_effort=<e>] -- <prompt>`, where `schema_file` holds a typed agent's
-/// reply schema.
+/// --skip-git-repo-check [-c mcp_servers.afkd.command=<c> -c mcp_servers.afkd.args=<a>]
+/// [--output-schema <file>] [--model <m>] [-c model_reasoning_effort=<e>] -- <prompt>`,
+/// where `tools` is the server of the procs the agent may call (lang-v2 §9.8) and
+/// `schema_file` holds a typed agent's reply schema.
 ///
 /// `--json` on every run guarantees the `thread.started` line the worker records and
 /// tells a resume miss by. The posture flags hand codex's own sandbox and approvals to
 /// afkd: `exec` defaults to a read-only sandbox that would stop every edit, nobody can
 /// answer an approval prompt, and codex refuses to run outside a git repository. The OS
 /// sandbox stays the boundary, and with no `--add-dir` analogue it is the agent's only
-/// reach limit.
+/// reach limit. With no approvals, the agent calls its procs without a prompt.
 pub(crate) fn build_args(
     cfg: &CodexAgentConfig,
     prompt: &str,
     resume: Option<&str>,
+    tools: Option<&ToolMount>,
     schema_file: Option<&Path>,
 ) -> Vec<String> {
     let mut args = vec!["exec".to_owned()];
@@ -38,6 +43,20 @@ pub(crate) fn build_args(
     args.push("-c".to_owned());
     args.push("approval_policy=never".to_owned());
     args.push("--skip-git-repo-check".to_owned());
+
+    // The server of the agent's procs, as config overrides whose values are TOML: a JSON
+    // string or array of strings reads the same in TOML.
+    if let Some(mount) = tools {
+        let command = serde_json::Value::from(mount.command.to_string_lossy());
+        let server = format!("mcp_servers.{}", mcp::SERVER);
+        args.push("-c".to_owned());
+        args.push(format!("{server}.command={command}"));
+        args.push("-c".to_owned());
+        args.push(format!(
+            "{server}.args={}",
+            serde_json::Value::from(mount.args.clone())
+        ));
+    }
 
     // A typed reply: the final message is JSON that fits the schema in the file.
     if let Some(file) = schema_file {
@@ -140,7 +159,7 @@ mod tests {
             expected.extend(POSTURE);
             expected.extend(flags);
             expected.extend(["--", prompt]);
-            assert_eq!(build_args(&cfg, prompt, resume, None), expected);
+            assert_eq!(build_args(&cfg, prompt, resume, None, None), expected);
         }
     }
 
@@ -174,8 +193,48 @@ mod tests {
                 "--",
                 "find all invalid files",
             ]);
-            let args = build_args(&cfg, "find all invalid files", resume, Some(file));
+            let args = build_args(&cfg, "find all invalid files", resume, None, Some(file));
             assert_eq!(args, expected, "resume {resume:?}");
         }
+    }
+
+    /// The server of an agent's procs rides as two config overrides after the posture, its
+    /// path and arguments TOML strings that keep a space, quotes and wide text whole.
+    #[test]
+    fn a_tool_server_rides_as_two_config_overrides() {
+        let cfg = CodexAgentConfig {
+            model: Some("gpt-5.1-codex".into()),
+            effort: None,
+            session: None,
+        };
+        let mount = ToolMount {
+            command: "/home/åsa/bin/afkd \"v2\"".into(),
+            args: vec!["tool-proxy".into(), "/tmp/afkd-tools-日本 x/s".into()],
+            dir: "/tmp/afkd-tools-日本 x".into(),
+            read_only: Vec::new(),
+        };
+        let file = Path::new("/scratch/run1/codex-home/reply-schema-00ab.json");
+        assert_eq!(
+            build_args(&cfg, "fix the build", None, Some(&mount), Some(file)),
+            [
+                "exec",
+                "--json",
+                "--sandbox",
+                "danger-full-access",
+                "-c",
+                "approval_policy=never",
+                "--skip-git-repo-check",
+                "-c",
+                r#"mcp_servers.afkd.command="/home/åsa/bin/afkd \"v2\"""#,
+                "-c",
+                r#"mcp_servers.afkd.args=["tool-proxy","/tmp/afkd-tools-日本 x/s"]"#,
+                "--output-schema",
+                "/scratch/run1/codex-home/reply-schema-00ab.json",
+                "--model",
+                "gpt-5.1-codex",
+                "--",
+                "fix the build",
+            ]
+        );
     }
 }

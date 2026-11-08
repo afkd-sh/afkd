@@ -3,8 +3,8 @@
 //!
 //! This crate has no `std::process`, no real filesystem/git and no signal handling:
 //! everything that touches the outside world is a trait in a seam module ([`command`],
-//! [`filesystem`], [`worktree`], [`clock`], [`interrupt`], [`process`], [`step`]), and
-//! everything timing-related goes through a [`clock::Clock`] the tests fake. The
+//! [`filesystem`], [`worktree`], [`clock`], [`interrupt`], [`process`], [`step`], [`tools`]),
+//! and everything timing-related goes through a [`clock::Clock`] the tests fake. The
 //! dependency arrow points *into* this crate, so effectful code cannot leak back in.
 
 #![deny(clippy::expect_used)]
@@ -35,6 +35,7 @@ pub mod jitter;
 pub mod log;
 pub mod logclock;
 pub mod logtext;
+pub mod mcp;
 pub mod narrate;
 pub mod payload;
 pub mod process;
@@ -54,6 +55,7 @@ pub mod skills;
 pub mod step;
 pub mod supervisor;
 pub mod sync;
+pub mod tools;
 pub mod trace;
 pub mod trigger;
 pub mod wallclock;

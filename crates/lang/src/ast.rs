@@ -1543,6 +1543,14 @@ pub struct Comment {
     pub blank_lines: u32,
 }
 
+/// The text of `///` line `comment`: the comment without the `///`, one space after it and
+/// its trailing blanks (lang-v2 §2.2).
+pub(crate) fn doc_text(comment: &Comment) -> &str {
+    let line = &comment.text["///".len()..];
+    let line = line.strip_prefix(' ').unwrap_or(line);
+    line.trim_end_matches([' ', '\t'])
+}
+
 /// The comments and blank lines the parser keeps on a node, for `afkd fmt`. A node
 /// without any holds nothing, so an ordinary tree allocates none of it.
 ///
@@ -1605,13 +1613,23 @@ impl Trivia {
         self.0.is_none()
     }
 
-    /// The description the leading comments give the node (lang-v2 §2.2): the last run
-    /// of `///` line comments, with no blank line inside it or between it and the node.
-    /// Each line is its comment without the `///`, one space after it and its trailing
-    /// blanks, and the lines are joined with `\n`. `None` where no such run leads it.
+    /// The description the leading comments give the node (lang-v2 §2.2): the
+    /// [`doc_lines`](Self::doc_lines), each written as [`doc_text`] writes it and joined
+    /// with `\n`. `None` where no such run leads it.
     pub(crate) fn description(&self) -> Option<String> {
-        if self.blank_lines() > 0 {
+        let run = self.doc_lines();
+        if run.is_empty() {
             return None;
+        }
+        let lines: Vec<&str> = run.iter().map(doc_text).collect();
+        Some(lines.join("\n"))
+    }
+
+    /// The last run of `///` line comments leading the node, with no blank line inside it
+    /// or between it and the node (lang-v2 §2.2); empty where no such run leads it.
+    pub(crate) fn doc_lines(&self) -> &[Comment] {
+        if self.blank_lines() > 0 {
+            return &[];
         }
         let leading = self.leading();
         let mut first = leading.len();
@@ -1626,19 +1644,7 @@ impl Trivia {
                 break;
             }
         }
-        let run = &leading[first..];
-        if run.is_empty() {
-            return None;
-        }
-        let lines: Vec<&str> = run
-            .iter()
-            .map(|comment| {
-                let line = &comment.text["///".len()..];
-                let line = line.strip_prefix(' ').unwrap_or(line);
-                line.trim_end_matches([' ', '\t'])
-            })
-            .collect();
-        Some(lines.join("\n"))
+        &leading[first..]
     }
 
     /// Appends a run of leading comments, growing the list once.

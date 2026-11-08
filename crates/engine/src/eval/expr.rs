@@ -133,7 +133,7 @@ impl Evaluator<'_, '_> {
                     },
                 },
                 Val::Def(def) if name == "name" => Val::Str(def.identity),
-                Val::Made(agent) if name == "name" => Val::Str(agent.name.clone()),
+                Val::Made(made) if name == "name" => Val::Str(made.agent.name.clone()),
                 Val::Instance(instance) => match instance.fields.get(name) {
                     Some(value) => Val::from_value(value),
                     None => return Err(frame.fault(missing_key(name))),
@@ -145,7 +145,7 @@ impl Evaluator<'_, '_> {
                             kind: DefKind::Agent,
                             identity,
                         }) => self.spent(identity, None, name),
-                        Val::Made(agent) => self.spent(&agent.name, None, name),
+                        Val::Made(made) => self.spent(&made.agent.name, None, name),
                         Val::Session(session) => {
                             self.spent(&session.agent, Some(&session.key), name)
                         }
@@ -211,6 +211,10 @@ impl Evaluator<'_, '_> {
                     ns: None,
                     name: "delete_key",
                 } => self.delete_key(frame, args, ctx)?,
+                Callee::Std {
+                    ns: None,
+                    name: "bind",
+                } => self.bind_proc(frame, args, ctx)?,
                 Callee::Std { ns, name } => self.std(frame, *ns, name, args, ctx)?,
                 Callee::Plugin { install, action } => {
                     self.plugin_action(frame, install, action, args, ctx)?
@@ -236,6 +240,7 @@ impl Evaluator<'_, '_> {
                 // of it would, its node under its own identity (§8.5).
                 Callee::Value(value) => match self.eval(frame, value, ctx)? {
                     Val::Proc(identity) => self.call_proc(frame, &identity, args, ctx)?,
+                    Val::Bound(bound) => self.call_bound(frame, &bound, args, ctx)?,
                     other => {
                         return Err(frame.fault(format!("{} is not callable", other.describe())))
                     }
@@ -264,7 +269,8 @@ impl Evaluator<'_, '_> {
                 agent,
                 prompt,
                 settings,
-            } => self.send(frame, agent, prompt, settings, ctx)?,
+                tools,
+            } => self.send(frame, agent, prompt, settings, tools.as_ref(), ctx)?,
             Expr::Shell(parts) => Val::Result(Box::new(self.dollar_value(frame, parts, ctx)?)),
             Expr::Fail(reason) => return Err(self.fail(frame, reason.as_deref(), ctx)),
         };

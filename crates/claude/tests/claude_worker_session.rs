@@ -317,6 +317,7 @@ printf '%s\n' '{SUCCESS_ENVELOPE}'"#,
         }]),
         plugin_settings: Vec::new(),
         reply: None,
+        tools: Vec::new(),
     };
     let task = WorkerTask {
         run_token: "run-made".into(),

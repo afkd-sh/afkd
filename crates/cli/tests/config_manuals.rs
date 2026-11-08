@@ -391,6 +391,9 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
         let agent = schema::agent(kind).expect("a compiled-in agent kind has a schema");
         rows.push((format!("schema::agent({kind:?})"), names(&agent)));
     }
+    // The compiled-in kinds' one parameter that is no setting: the procs an agent calls as
+    // tools, which no schema holds, since a proc is not data (lang-v2 §9.8).
+    rows.push(("lang-v2 §9.8: tools".to_owned(), words(&["tools"])));
     rows.push((
         "schema::service_reserved()".to_owned(),
         names(&schema::service_reserved()),
@@ -462,6 +465,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
                 "int",
                 "float",
                 "fail",
+                "bind",
             ],
         ),
     ] {

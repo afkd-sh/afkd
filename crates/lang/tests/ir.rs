@@ -2,14 +2,16 @@
 //! and evaluated at load, code with every name resolved, and a program with any error
 //! giving its errors instead.
 
+use std::fs;
 use std::path::Path;
 
 use afkd_lang::ast::{BinaryOp, DefKind};
+use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
 use afkd_lang::ir::{
     Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, Pattern, PluginConfig, Program,
-    Setting, SettingValue, Settings, StmtKind,
+    Setting, SettingValue, Settings, Stmt, StmtKind,
 };
-use afkd_lang::{Float, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
+use afkd_lang::{Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 use support::{build_ir, companion, config_dir, provider};
 
 mod support;
@@ -71,11 +73,29 @@ fn service<'p>(program: &'p Program, identity: &str) -> &'p Settings {
 
 /// The single statement of code slot `key` of `settings`.
 #[track_caller]
-fn slot<'s>(settings: &'s Settings, key: &str) -> &'s [afkd_lang::ir::Stmt] {
+fn slot<'s>(settings: &'s Settings, key: &str) -> &'s [Stmt] {
     match settings.get(key) {
         Some(SettingValue::Code(code)) => &code.body.stmts,
         other => panic!("{key} is not a code slot: {other:?}"),
     }
+}
+
+/// The settings a made agent's call sets over it as it runs, by key, from `stmt`, the
+/// local it is made for; it carries no list of tools.
+#[track_caller]
+fn made_args(stmt: &Stmt) -> Vec<(&str, &Expr)> {
+    let StmtKind::Let {
+        value: Expr::Agent(made),
+        ..
+    } = &stmt.kind
+    else {
+        panic!("a made agent: {stmt:?}");
+    };
+    assert_eq!(made.tools, None, "{stmt:?}");
+    made.args
+        .iter()
+        .map(|arg| (arg.key.as_str(), &arg.value))
+        .collect()
 }
 
 #[test]
@@ -124,6 +144,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
             agent: Box::new(Expr::Def(builder)),
             prompt: Box::new(Expr::Value(text("Implement the next item in TODO.md."))),
             settings: vec![],
+            tools: None,
         }
     );
     let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();
@@ -1967,4 +1988,51 @@ fn a_settings_file_reads_bare_and_lone_lists_as_its_bracketed_ones() {
         read("token env.get(\"WEB_UI_TOKEN\") ?? \"\"\npanels runs\n").get("panels"),
         Some(&SettingValue::List(vec![SettingValue::Word("runs".into())]))
     );
+}
+
+#[test]
+fn a_plugin_kinds_own_tools_key_lowers_as_a_setting() {
+    const CASE: &str = "tests/conformance/agents/a_plugin_kinds_own_tools_key_is_a_setting";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(CASE);
+    let read = |path: &str| {
+        fs::read_to_string(root.join(path)).unwrap_or_else(|err| panic!("{path}: {err}"))
+    };
+    let shadow = StandIn {
+        install: "@acme/shadow".into(),
+        shape: PluginShape::Provider,
+        manifest: read("plugins/@acme/shadow/afkd-plugin.toml"),
+        skills: Vec::new(),
+    };
+    let plugins = Plugins::new(&[shadow], &[]).unwrap_or_else(|err| panic!("{err}"));
+    let (found, program) = build_tree(
+        &[(ENTRY_FILE.into(), read("daemon.afkd"))],
+        &plugins,
+        &|_| None,
+    );
+    let Some(program) = program else {
+        panic!("expected a clean build, got:\n{found:#?}");
+    };
+    let scout = program
+        .agents
+        .iter()
+        .find(|a| a.origin.identity == "scout")
+        .expect("the scout agent");
+    let strings = vec![text("web"), text("maps — 日本")];
+    assert_eq!(
+        scout.settings.get("tools"),
+        Some(&SettingValue::Value(Value::List(strings)))
+    );
+    assert!(scout.tools.is_empty(), "scout has no procs as tools");
+    // A local agent's `~tools` is set over the agent as the call runs, as any other
+    // setting written in code is, and is no list of tools.
+    let local = &slot(service(&program, "survey"), "on_run")[0];
+    let list = Expr::List(vec![Expr::Value(text("web"))]);
+    assert_eq!(made_args(local), [("tools", &list)]);
+    let ask = program
+        .procs
+        .iter()
+        .find(|p| p.origin.identity == "ask")
+        .expect("the ask proc");
+    let names = Expr::Local("names".into());
+    assert_eq!(made_args(&ask.code.body.stmts[0]), [("tools", &names)]);
 }

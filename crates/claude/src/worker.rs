@@ -332,6 +332,7 @@ impl Worker for ClaudeWorker {
                 task.skill_staging_dir.as_deref(),
                 session,
                 schema.as_deref(),
+                task.tools.as_ref(),
                 delivery,
             )
         };
@@ -436,6 +437,8 @@ impl ClaudeWorker {
             .granted_dirs(task.granted_dirs.clone())
             // Read-only carve-outs, so a confined agent cannot plant a sandbox-escape hook.
             .read_only_carveouts(task.read_only_carveouts.clone())
+            // What the agent's tool server runs, which a confined agent must reach.
+            .read_only_paths(task.read_only_paths.clone())
             // Before the task's own `env`, which therefore still wins.
             .envs([DISABLE_BACKGROUND_TASKS_ENV, BASH_MAX_TIMEOUT_ENV])
             .envs(task.extra_env.clone())

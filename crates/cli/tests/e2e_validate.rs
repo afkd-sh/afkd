@@ -612,7 +612,7 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
         ("hint: pass it by name: ~timeout=5m", 1),
         ("error: reviewer takes 1 positional argument", 1),
         (
-            "hint: its named-only parameters are timeout, model and effort, and none takes a \
+            "hint: its named-only parameters are timeout, model, effort and tools, and none takes a \
              List[int]",
             1,
         ),
@@ -661,7 +661,7 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
         ),
         ("error: reviewer takes 1 positional argument", 1),
         (
-            "hint: its named-only parameters are timeout, model and effort, and none takes a \
+            "hint: its named-only parameters are timeout, model, effort and tools, and none takes a \
              List",
             1,
         ),

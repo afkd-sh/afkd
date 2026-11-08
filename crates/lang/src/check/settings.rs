@@ -30,6 +30,7 @@ use crate::schema::{
 };
 use crate::settings::{SettingsEntry, SettingsTree};
 use crate::suggest::nearest;
+use crate::tool::TOOLS;
 use crate::triggers::{self, WEEKDAY_TOKENS};
 use crate::types::{
     article, kind_text, show_types, AgentKind, EnumType, OtherKind, ParamTy, Presence, ProcSig,
@@ -494,8 +495,9 @@ fn joined_lists(a: &str, b: &str) -> String {
 /// The parameters of the call that makes an agent of `found` (§9.2): each of the kind's
 /// settings, named-only, in its schema's order, with the type its key takes, required
 /// when the key is. A compiled-in kind's `effort` takes the kind's `Effort`, any other
-/// enum key an enum of its words. The one place an agent's arguments are built, so a
-/// call to one that overrides a setting takes the same names and types.
+/// enum key an enum of its words, and it takes `tools` last (§9.8). The one place an
+/// agent's arguments are built, so a call to one that overrides a setting takes the same
+/// names and types.
 pub(super) fn agent_params(found: &FoundKind) -> Signature {
     let builtin = match &found.kind {
         ir::Kind::Builtin(kind) => Some(kind.as_str()),
@@ -527,7 +529,16 @@ pub(super) fn agent_params(found: &FoundKind) -> Signature {
                 at: None,
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    // A compiled-in kind calls procs as tools (§9.8): no setting, as a proc is not data.
+    let tools = builtin.map(|_| SigParam {
+        name: TOOLS.to_owned(),
+        ty: ParamTy::Tools,
+        named_only: true,
+        presence: Presence::Default,
+        at: None,
+    });
+    let params = params.into_iter().chain(tools).collect();
     // A compiled-in kind notes the parameters the other one has.
     let other = builtin
         .and_then(|kind| AGENT_KINDS.into_iter().find(|k| *k != kind))
@@ -551,8 +562,8 @@ pub(super) fn agent_params(found: &FoundKind) -> Signature {
 }
 
 /// The settings a call to an agent of a compiled-in kind sets for itself, over the agent's,
-/// for that call alone (§9.3).
-const CALL_SETTINGS: [&str; 3] = ["timeout", "model", EFFORT];
+/// for that call alone (§9.3), and the tools it calls in that call (§9.8).
+const CALL_SETTINGS: [&str; 4] = ["timeout", "model", EFFORT, TOOLS];
 
 /// The settings a call to an agent of a plugin's kind sets for itself (§9.3).
 const PLUGIN_CALL_SETTINGS: [&str; 1] = ["timeout"];
@@ -2393,9 +2404,14 @@ mod tests {
                 ),
                 ("allow", strings.clone(), true, Optional),
                 ("deny", strings.clone(), true, Optional),
+                ("tools", Type::Unknown.to_string(), true, Default),
             ]
             .map(|(name, ty, named, presence)| (name.to_owned(), ty, named, presence)),
-            "claude.agent's arguments, in its schema's order"
+            "claude.agent's arguments, in its schema's order, then the procs it calls"
+        );
+        assert!(
+            matches!(claude.params.last().map(|p| &p.ty), Some(ParamTy::Tools)),
+            "claude.agent takes procs as ~tools"
         );
         let other = claude.other.expect("claude notes codex's parameters");
         assert_eq!(other.whose, "a parameter of codex.agent");
@@ -2410,6 +2426,10 @@ mod tests {
             effort.map(|p| p.ty.ty().to_string()).as_deref(),
             Some("codex.Effort"),
             "codex's effort is its own enum"
+        );
+        assert!(
+            matches!(codex.params.last().map(|p| &p.ty), Some(ParamTy::Tools)),
+            "codex.agent takes procs as ~tools"
         );
         assert_eq!(
             codex.other.map(|o| o.whose).as_deref(),

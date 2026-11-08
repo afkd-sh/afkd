@@ -1,0 +1,72 @@
+// 30 — Procs as an agent's tools: the agent decides, your code does
+//
+// `~tools` hands an agent procs it may call. The agent picks when to call one, and with
+// what arguments, and reads what it returns; the proc runs as this config's own code, in
+// the service's work dir, environment and sandbox, typed like every other call. So the
+// fixer below runs the checks without a `Bash` tool of its own, and only the ways the
+// procs allow.
+//
+// A proc is a tool by its signature and its `///` lines:
+//
+//   * the tool's name is the proc's, and its description the `///` text above it;
+//   * `@param <name> <text>` says what a parameter is, and `@return <text>` what the
+//     proc gives back;
+//   * its parameters and its return are JSON data: str, int, float, bool, an enum, a
+//     struct, or a list, map or optional of them.
+//
+// `afkd validate` refuses a tool with no description, a parameter with no `@param` and a
+// value with no `@return`. `bind(p, ~name=value)` sets a parameter the agent should not
+// see: here the report file, which is the run's to choose.
+//
+// The process that runs the agent serves its tools, the daemon here or `afkd FILE` for a
+// script, one server per call, so two agents never reach each other's. A proc that fails
+// answers the agent with its message, and the agent goes on. A tool may call an agent of
+// its own: `ask_explorer` starts a read-only subagent.
+
+import "afkd"
+import "agent:claude"
+import "service:manual"
+import "std:io"
+
+Check :: struct { name: str, ok: bool, log: str }
+
+/// Runs one make target and says whether it passed, with its output.
+/// @param target The make target, such as lint or test.
+/// @return Whether it passed, and what it printed.
+run_check :: proc(target: str) -> Check {
+  r := exec([ "make", target ], ~timeout=10m)
+  Check{ name: target, ok: r.error == nil, log: r.stdout + r.stderr }
+}
+
+/// Asks a read-only agent a question about the repo.
+/// @param question What to find out, in a sentence.
+/// @return The answer, or why there is none.
+ask_explorer :: proc(question: str) -> str {
+  explorer := claude.agent[str](~model="sonnet", ~allow=[ "Read", "Grep" ])
+  match explorer(question) {
+    .ok(answer) => answer
+    .err(e) => "the explorer gave no answer: #{e.message}"
+  }
+}
+
+/// Adds one line to the report.
+/// @param line What to report, in a sentence.
+report :: proc(file: str, line: str) {
+  $ printf '%s\n' #{line} >> #{file}
+}
+
+fix_ci :: service(manual) {
+  work_dir "/path/to/repo"
+
+  on_run proc(run: afkd.Run) {
+    fixer := claude.agent[str](
+      ~model="opus",
+      ~allow=[ "Read", "Edit" ],
+      ~tools=[ run_check, ask_explorer, bind(report, ~file="#{run.scratch_dir}/report.md") ],
+    )
+    match fixer("Make every check in the Makefile pass, and report each change you make.") {
+      .ok(summary) => io.println(summary)
+      .err(e) => fail("no fix: #{e.message}")
+    }
+  }
+}

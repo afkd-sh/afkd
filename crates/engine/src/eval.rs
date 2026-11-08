@@ -29,6 +29,7 @@ use crate::signal::Signal;
 use crate::skills::SkillPrep;
 use crate::step::{Body, RunFacts};
 use crate::sync::lock;
+use crate::tools::{NoToolHost, ToolHost};
 use crate::trace::{NodeKind, NodeStatus};
 use crate::wallclock::UnixClock;
 use crate::worker::Worker;
@@ -39,7 +40,7 @@ use frame::{located, Frame, PathStep};
 use node::{add_opt, Flow};
 use scope::sandbox_node;
 use stdlib::{bound, captured, SH_TIMEOUT};
-use value::{CallResult, Val};
+use value::{BoundVal, CallResult, Val};
 
 mod agent;
 mod csv;
@@ -61,6 +62,7 @@ mod scope;
 mod slot;
 mod stdlib;
 mod str;
+mod tools;
 mod value;
 
 #[cfg(test)]
@@ -114,6 +116,8 @@ pub struct Interpreter<'a> {
     lane_priority: QueuePriority,
     /// Runs a plugin action no trigger child in the context serves, in a child of its own.
     plugin_calls: &'a (dyn PluginCalls + Sync),
+    /// Opens the server of the procs a send hands its agent as tools (lang-v2 §9.8).
+    tools: &'a (dyn ToolHost + Sync),
 }
 
 impl std::fmt::Debug for Interpreter<'_> {
@@ -169,6 +173,7 @@ impl<'a> Interpreter<'a> {
             lanes: None,
             lane_priority: QueuePriority::Normal,
             plugin_calls: &NoPluginCalls,
+            tools: &NoToolHost,
         }
     }
 
@@ -193,6 +198,14 @@ impl<'a> Interpreter<'a> {
     #[must_use]
     pub fn with_plugin_calls(mut self, plugin_calls: &'a (dyn PluginCalls + Sync)) -> Self {
         self.plugin_calls = plugin_calls;
+        self
+    }
+
+    /// This interpreter with `tools` as the seam a send opens its agent's tool server
+    /// through.
+    #[must_use]
+    pub fn with_tools(mut self, tools: &'a (dyn ToolHost + Sync)) -> Self {
+        self.tools = tools;
         self
     }
 
@@ -801,6 +814,45 @@ impl Evaluator<'_, '_> {
         if let Some((ns, name)) = consts::std_proc(identity) {
             return self.std(frame, Some(ns), name, args, ctx);
         }
+        let (positional, named) = self.call_args(frame, args, ctx)?;
+        self.call_proc_with(frame, identity, BTreeMap::new(), positional, named, ctx)
+    }
+
+    /// A call's arguments, evaluated left to right in `frame`: the positional ones in
+    /// order, and the named ones by name.
+    fn call_args(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<(Vec<Val>, BTreeMap<String, Val>), Fault> {
+        let mut positional = Vec::new();
+        let mut named = BTreeMap::new();
+        for arg in args {
+            let value = self.eval(frame, &arg.value, ctx)?;
+            match &arg.name {
+                Some(name) => {
+                    named.insert(name.clone(), value);
+                }
+                None => positional.push(value),
+            }
+        }
+        Ok((positional, named))
+    }
+
+    /// A call of proc `identity`, as [`call_proc`](Self::call_proc) makes it, with its
+    /// arguments evaluated: each parameter takes its value from `bound`, what `bind` set
+    /// (§8.6), else a named-only one from `named`, else the next of `positional` or the one
+    /// `named` gives it, else its default.
+    fn call_proc_with(
+        &self,
+        frame: &Frame,
+        identity: &str,
+        mut bound: BTreeMap<String, Val>,
+        positional: Vec<Val>,
+        mut named: BTreeMap<String, Val>,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
         let code = self
             .seams
             .procs
@@ -808,26 +860,15 @@ impl Evaluator<'_, '_> {
             .find(|workflow| workflow.name == identity)
             .map(|workflow| &workflow.code)
             .ok_or_else(|| frame.fault(format!("unknown proc {identity}")))?;
-        let mut positional = Vec::new();
-        let mut named = BTreeMap::new();
-        for arg in args {
-            let value = self.eval(frame, &arg.value, ctx)?;
-            match &arg.name {
-                Some(name) => {
-                    named.insert(name.as_str(), value);
-                }
-                None => positional.push(value),
-            }
-        }
         let mut positional = positional.into_iter();
         let mut callee = Frame::new(code.file.clone(), code.line);
         for param in &code.params {
-            let passed = if param.named_only {
-                named.remove(param.name.as_str())
+            let passed = if let Some(value) = bound.remove(&param.name) {
+                Some(value)
+            } else if param.named_only {
+                named.remove(&param.name)
             } else {
-                positional
-                    .next()
-                    .or_else(|| named.remove(param.name.as_str()))
+                positional.next().or_else(|| named.remove(&param.name))
             };
             let value = match (passed, &param.default) {
                 (Some(value), _) => value,
@@ -862,6 +903,33 @@ impl Evaluator<'_, '_> {
             Ctl::Return(Some(value)) => value,
             Ctl::Return(None) | Ctl::Next | Ctl::Break => Val::Unit,
         })
+    }
+
+    /// `bind(p, ~name=value, …)` (§8.6): proc `p` with each value evaluated now, left to
+    /// right, and copied, so a later change to a local it read does not reach it.
+    fn bind_proc(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
+        let (positional, values) = self.call_args(frame, args, ctx)?;
+        match positional.as_slice() {
+            [Val::Proc(proc)] => Ok(Val::Bound(Box::new(BoundVal {
+                proc: proc.clone(),
+                values,
+            }))),
+            _ => Err(frame.fault("bind takes a proc and the parameters it sets by name")),
+        }
+    }
+
+    /// A call through bound proc `bound` (§8.6): the proc it holds, with the values it
+    /// was bound to and the call's arguments, its node under the proc's own identity.
+    fn call_bound(
+        &self,
+        frame: &mut Frame,
+        bound: &BoundVal,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let (positional, named) = self.call_args(frame, args, ctx)?;
+        let values = bound.values.clone();
+        self.call_proc_with(frame, &bound.proc, values, positional, named, ctx)
     }
 
     /// `sh(cmd, ~timeout, ~detached, ~capture, ~cwd, ~env)` (§14.1): a `Cmd` node

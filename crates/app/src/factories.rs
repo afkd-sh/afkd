@@ -870,6 +870,7 @@ mod tests {
             settings: SettingsTree::default(),
             plugin_settings: Vec::new(),
             reply: None,
+            tools: Vec::new(),
         }
     }
 

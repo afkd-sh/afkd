@@ -1,0 +1,830 @@
+//! End-to-end tests for procs as an agent's tools (lang-v2 §9.8), through the real binary.
+//!
+//! A fake `claude` leads the child's `PATH`. Given the prompt `calls NAME`, it reads the
+//! JSON-RPC lines of `NAME.calls` in its working directory and pipes them, after the
+//! `initialize` and `tools/list` an MCP client opens with, into the tool server its
+//! `--mcp-config` names, through the very bridge the real CLI would start, `afkd
+//! tool-proxy`. What the server answers lands in `NAME.log`, and its argv in `NAME.args`
+//! as one line of `[word]` cells. A line `#pause S` sleeps before the calls, and `#hold S`
+//! keeps the bridge's input open S seconds after them. Any other prompt is answered
+//! `inner said <prompt>`, the agent a tool's proc makes of its own.
+//!
+//! Each test runs a script with `afkd FILE` under a temp `HOME` with no daemon, or a
+//! service under the daemon, or both, and reads the answers back.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use common::*;
+use serde_json::{json, Value as Json};
+use tempfile::TempDir;
+
+mod common;
+
+/// A bounded budget for every wait, so a wedged run fails the test rather than hanging it.
+const BUDGET: Duration = Duration::from_secs(30);
+
+/// What a service's run writes once its sends are done.
+const DONE: &str = "done.marker";
+
+/// The fake `claude` the module doc describes.
+const STUB: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "afkd-stub-claude 0.0.0"; exit 0; fi
+config=''; prev=''; prompt=''
+for a in "$@"; do
+  if [ "$prev" = "--mcp-config" ]; then config="$a"; fi
+  prev="$a"; prompt="$a"
+done
+case "$prompt" in
+  'calls '*)
+    name=${prompt#calls }
+    line=''
+    for a in "$@"; do line="$line[$a]"; done
+    printf '%s\n' "$line" > "$name.args"
+    command=$(printf '%s' "$config" | sed -n 's/.*"command":"\([^"]*\)".*/\1/p')
+    socket=$(printf '%s' "$config" | sed -n 's/.*"args":\["tool-proxy","\([^"]*\)"\].*/\1/p')
+    pause=$(sed -n 's/^#pause //p' "$name.calls")
+    hold=$(sed -n 's/^#hold //p' "$name.calls")
+    {
+      if [ -n "$pause" ]; then sleep "$pause"; fi
+      printf '%s\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"stub","version":"0"}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":"list","method":"tools/list"}'
+      grep -v '^#' "$name.calls"
+      if [ -n "$hold" ]; then sleep "$hold"; fi
+    } | "$command" tool-proxy "$socket" > "$name.log"
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1}'
+    ;;
+  *)
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"inner said %s","num_turns":1}\n' "$prompt"
+    ;;
+esac
+"#;
+
+/// Where a run happens: a temp `HOME` with a `TMPDIR` in it, the fake CLI's dir, and a work
+/// dir the agents and tools run in.
+struct Place {
+    home: TempDir,
+    stubs: TempDir,
+    work: PathBuf,
+}
+
+impl Place {
+    fn new() -> Self {
+        let home = TempDir::new().expect("a temp HOME");
+        std::fs::create_dir(home.path().join("tmp")).expect("mk TMPDIR");
+        let stubs = TempDir::new().expect("a dir for the fake CLI");
+        write_executable(&stubs.path().join("claude"), STUB);
+        let work = home.path().join("作業 ✓");
+        std::fs::create_dir(&work).expect("mk the work dir");
+        let work = work.canonicalize().expect("the work dir's real path");
+        Self { home, stubs, work }
+    }
+
+    /// The child's `PATH`, the fake CLI first.
+    fn path(&self) -> String {
+        let host = std::env::var("PATH").unwrap_or_default();
+        format!("{}:{host}", self.stubs.path().display())
+    }
+
+    /// Writes the calls the fake agent makes for the prompt `calls NAME`: each request
+    /// one line, after the directives.
+    fn calls(&self, name: &str, directives: &[&str], requests: &[Json]) {
+        let mut text = String::new();
+        for line in directives {
+            text.push_str(line);
+            text.push('\n');
+        }
+        for request in requests {
+            text.push_str(&request.to_string());
+            text.push('\n');
+        }
+        std::fs::write(self.work.join(format!("{name}.calls")), text).expect("write the calls");
+    }
+
+    /// Writes the script `name` into the work dir, its placeholders filled.
+    fn script(&self, name: &str, source: &str) -> PathBuf {
+        let path = self.work.join(name);
+        std::fs::write(&path, self.fill(source)).expect("write the script");
+        path
+    }
+
+    /// `source` with `@WORK@`, `@STUBS@` and `@OUTSIDE@` replaced.
+    fn fill(&self, source: &str) -> String {
+        source
+            .replace("@WORK@", &self.work.display().to_string())
+            .replace("@STUBS@", &self.stubs.path().display().to_string())
+            .replace("@OUTSIDE@", &self.outside().display().to_string())
+    }
+
+    /// A dir no sandbox here binds.
+    fn outside(&self) -> PathBuf {
+        self.home.path().join("outside")
+    }
+
+    /// `afkd FILE` in the work dir, under this place's `HOME`, with no daemon.
+    fn command(&self, script: &Path) -> Command {
+        let mut cmd = Command::new(bin_path());
+        clear_layout_env(&mut cmd)
+            .current_dir(&self.work)
+            .env("HOME", self.home.path())
+            .env("TMPDIR", self.home.path().join("tmp"))
+            .env("PATH", self.path())
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    /// Runs `script` to its end, within the budget.
+    fn run(&self, script: &Path) -> Output {
+        let child = self.command(script).spawn().expect("spawn afkd FILE");
+        finish(child, BUDGET)
+    }
+
+    /// Runs `config` as the daemon's until every `marker` is in the work dir.
+    fn serve(&self, config: &str, markers: &[&str]) -> Output {
+        let config_path = daemon_afkd(self.home.path());
+        std::fs::create_dir_all(config_path.parent().expect("a parent")).expect("mk config dir");
+        std::fs::write(&config_path, self.fill(config)).expect("write the config");
+        let path = self.path();
+        let child = spawn_headless_with_env(self.home.path(), &[], &[("PATH", &path)]);
+        let appeared = markers
+            .iter()
+            .all(|marker| wait_for(&self.work.join(marker), BUDGET));
+        signal_child(&child, libc::SIGINT);
+        let out = wait_or_kill(child, Duration::from_secs(10));
+        assert!(
+            appeared,
+            "the runs never finished; stderr=\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    }
+
+    /// What the tool server answered the fake agent's `calls NAME`, one JSON value a line.
+    fn answers(&self, name: &str) -> Vec<Json> {
+        let path = self.work.join(format!("{name}.log"));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("no answers at {}: {err}", path.display()));
+        text.lines()
+            .map(|line| serde_json::from_str(line).expect("each answer is JSON"))
+            .collect()
+    }
+
+    /// The `[word]` cells of the fake agent's argv for `calls NAME`.
+    fn argv(&self, name: &str) -> String {
+        std::fs::read_to_string(self.work.join(format!("{name}.args"))).expect("the argv")
+    }
+}
+
+/// Waits for `child` to exit within `budget`, else kills it, and collects its output.
+fn finish(mut child: Child, budget: Duration) -> Output {
+    let deadline = Instant::now() + budget;
+    while child.try_wait().expect("poll the child").is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().expect("collect the output")
+}
+
+/// The answer to request `id`.
+#[track_caller]
+fn answer(answers: &[Json], id: impl Into<Json>) -> &Json {
+    let id = id.into();
+    answers
+        .iter()
+        .find(|answer| answer["id"] == id)
+        .unwrap_or_else(|| panic!("no answer to {id}: {answers:#?}"))
+}
+
+/// The text a tool call's answer holds, and whether it is a tool error.
+#[track_caller]
+fn called(answers: &[Json], id: i64) -> (String, bool) {
+    let result = &answer(answers, id)["result"];
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a text answer to {id}: {result}"))
+        .to_owned();
+    (text, result["isError"] == true)
+}
+
+/// A `tools/call` request `id` of tool `name` with `arguments`.
+fn call(id: i64, name: &str, arguments: &Json) -> Json {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+}
+
+/// `<file>:<line>` of the first line of `path` holding `needle`, as a fault names it.
+#[track_caller]
+fn at(file: &str, path: &Path, needle: &str) -> String {
+    let text = std::fs::read_to_string(path).expect("read the source");
+    let line = text
+        .lines()
+        .position(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("no line holds {needle:?}"));
+    format!("{file}:{}", line + 1)
+}
+
+/// The procs the served agent is given: a check returning a struct, a refusal, a question
+/// for an agent of its own, and a comment on a card a `bind` sets.
+const PROCS: &str = r##"
+Check :: struct { name: str, ok: bool, log: str }
+
+/// Runs one check and says whether it passed — 日本 ✓.
+/// @param name The check to run, such as lint.
+/// @return Whether it passed, and what it printed.
+run_check :: proc(name: str) -> Check {
+  r := exec([ "printf", "checked %s", name ])
+  Check{ name, ok: r.error == nil, log: r.stdout }
+}
+
+/// Refuses, always.
+/// @param why What to say.
+refuse :: proc(why: str) {
+  fail("no make: #{why}")
+}
+
+/// Asks an agent of its own.
+/// @param question What to ask it.
+/// @return Its answer.
+ask :: proc(question: str) -> str {
+  inner := claude.agent[str](~timeout=1m)
+  match inner(question) {
+    .ok(v) => v
+    .err(e) => "inner failed: #{e.message}"
+  }
+}
+
+/// Says a word about the card.
+/// @param text What to say about it.
+/// @return The card, and the text.
+comment :: proc(card: str, text: str) -> str {
+  "#{card}: #{text}"
+}
+"##;
+
+/// The body that makes the served agent, binds the card into its tools, changes the card,
+/// and calls the agent: its calls are `NAME`'s.
+const SERVED_BODY: &str = r#"card := "card-1 — 日本"
+fixer := claude.agent[str](
+  ~allow=[ "Read" ],
+  ~permission_mode=.plan,
+  ~timeout=1m,
+  ~tools=[ run_check, refuse, ask, bind(comment, ~card) ],
+)
+card = "changed"
+match fixer("calls NAME") {
+  .ok(v) => io.println("agent said #{v}, card is #{card}")
+  .err(e) => fail(e.message)
+}"#;
+
+/// The calls the served agent makes.
+fn served_calls(place: &Place, name: &str) {
+    place.calls(
+        name,
+        &[],
+        &[
+            call(1, "run_check", &json!({"name": "lint"})),
+            call(2, "refuse", &json!({"why": "red — 赤"})),
+            call(3, "ask", &json!({"question": "hello — 日本?"})),
+            call(4, "comment", &json!({"text": "hi"})),
+        ],
+    );
+}
+
+/// `body` indented as a block's statements are.
+fn indented(body: &str, depth: usize) -> String {
+    let pad = "  ".repeat(depth);
+    body.lines().fold(String::new(), |mut out, line| {
+        let _ = writeln!(out, "{pad}{line}");
+        out
+    })
+}
+
+/// A script whose `main` runs `body`, with `decls` beside it.
+fn script(decls: &str, body: &str) -> String {
+    format!(
+        "import \"afkd\"; import \"agent:claude\"; import \"std:io\"; import \"std:env\"\n{decls}\nmain :: proc() {{\n{}}}\n",
+        indented(body, 1)
+    )
+}
+
+/// A service named `name` that runs `body` once in the work dir, then writes its marker,
+/// with `settings` among its own.
+fn service(name: &str, settings: &str, body: &str) -> String {
+    format!(
+        "{name} :: service(interval) {{\n  every     100ms\n  work_dir  \"@WORK@\"\n  keep_runs always\n{settings}\n  on_run proc(run: afkd.Run) {{\n    if sh(\"test ! -f {name}.{DONE}\").error == nil {{\n{}      $ touch {name}.{DONE}\n    }}\n  }}\n}}\n",
+        indented(body, 3)
+    )
+}
+
+/// The imports a daemon config of services and agents takes.
+const DAEMON_IMPORTS: &str =
+    "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"; import \"std:io\"\n";
+
+/// Asserts what the served agent's `calls NAME` got back: each tool's description, its
+/// parameters' texts and its `@return` text in the list, a bound parameter left out; the
+/// check's struct as `json.encode` writes it; the refusal's reason as a tool error; the
+/// inner agent's answer; and the bound card as it was when `bind` ran.
+#[track_caller]
+fn assert_served(place: &Place, name: &str, file: &str, source: &Path) {
+    let answers = place.answers(name);
+    assert_eq!(
+        answer(&answers, 0)["result"]["serverInfo"]["name"],
+        "afkd",
+        "{answers:#?}"
+    );
+    let tools = answer(&answers, "list")["result"]["tools"]
+        .as_array()
+        .expect("a list of tools")
+        .clone();
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(
+        names,
+        ["run_check", "refuse", "ask", "comment"],
+        "every tool, in order"
+    );
+    assert_eq!(
+        tools[0],
+        json!({
+            "name": "run_check",
+            "description": "Runs one check and says whether it passed — 日本 ✓.\n\nReturns: Whether it passed, and what it printed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "The check to run, such as lint."},
+                },
+                "required": ["name"],
+                "additionalProperties": false,
+            },
+        }),
+        "a tool's description, @param and @return texts"
+    );
+    assert_eq!(
+        tools[1]["description"], "Refuses, always.",
+        "no Returns line for a proc that returns nothing"
+    );
+    assert_eq!(
+        tools[3]["inputSchema"]["properties"],
+        json!({"text": {"type": "string", "description": "What to say about it."}}),
+        "the bound card is not the agent's to give"
+    );
+    assert_eq!(
+        called(&answers, 1),
+        (
+            r#"{"name":"lint","ok":true,"log":"checked lint"}"#.to_owned(),
+            false
+        ),
+        "the check's struct, as json.encode writes it"
+    );
+    assert_eq!(
+        called(&answers, 2),
+        (
+            format!("{}: no make: red — 赤", at(file, source, "fail(\"no make")),
+            true
+        ),
+        "the refusal's reason, as a tool error"
+    );
+    assert_eq!(
+        called(&answers, 3),
+        (r#""inner said hello — 日本?""#.to_owned(), false),
+        "the answer of the agent the proc made"
+    );
+    assert_eq!(
+        called(&answers, 4),
+        (r#""card-1 — 日本: hi""#.to_owned(), false),
+        "the card as it was when bind ran"
+    );
+    // The agent may call every tool without a prompt, whatever its `~allow` and mode say.
+    let argv = place.argv(name);
+    assert!(argv.contains("[--permission-mode][plan]"), "{argv}");
+    assert!(argv.contains("[--mcp-config][{\"mcpServers\""), "{argv}");
+    assert!(
+        argv.contains("[--allowed-tools][Read][mcp__afkd]"),
+        "{argv}"
+    );
+}
+
+#[test]
+fn a_script_serves_its_tools_with_no_daemon() {
+    let place = Place::new();
+    served_calls(&place, "served");
+    let source = place.script(
+        "served.afkd",
+        &script(PROCS, &SERVED_BODY.replace("NAME", "served")),
+    );
+    let out = place.run(&source);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout=\n{stdout}\nstderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("agent said done, card is changed"),
+        "the script goes on past its failing tool: {stdout}"
+    );
+    assert_served(&place, "served", &source.display().to_string(), &source);
+    // The server's private directory goes with the send.
+    let left: Vec<String> = std::fs::read_dir(place.home.path().join("tmp"))
+        .expect("TMPDIR")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("afkd-tools-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_service_serves_its_tools() {
+    let place = Place::new();
+    served_calls(&place, "served");
+    let config = format!(
+        "{DAEMON_IMPORTS}{PROCS}\n{}",
+        service("worker", "", &SERVED_BODY.replace("NAME", "served"))
+    );
+    place.serve(&config, &["worker.done.marker"]);
+    let source = daemon_afkd(place.home.path());
+    assert_served(&place, "served", &source.display().to_string(), &source);
+}
+
+/// A tool `whoami` answering `word`.
+fn whoami(word: &str) -> String {
+    format!("/// Says whose tools these are.\n/// @return Whose.\nwhoami :: proc() -> str {{\n  \"{word}\"\n}}\n")
+}
+
+/// The calls of an agent that waits a moment, so the other one's server is open too, then
+/// asks `whoami`.
+fn whoami_calls(place: &Place, name: &str) {
+    place.calls(name, &["#pause 0.5"], &[call(1, "whoami", &json!({}))]);
+}
+
+#[test]
+fn two_scripts_at_once_each_reach_only_their_own_tools() {
+    let place = Place::new();
+    let body = |name: &str| {
+        format!(
+            "asker := claude.agent[str](~timeout=1m, ~tools=[ whoami ])\nmatch asker(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
+        )
+    };
+    let mut children = Vec::new();
+    for word in ["first — 一", "second — 二"] {
+        let name = if word.starts_with("first") {
+            "first"
+        } else {
+            "second"
+        };
+        whoami_calls(&place, name);
+        let source = place.script(&format!("{name}.afkd"), &script(&whoami(word), &body(name)));
+        children.push((word, name, place.command(&source).spawn().expect("spawn")));
+    }
+    for (word, name, child) in children {
+        let out = finish(child, BUDGET);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let answers = place.answers(name);
+        assert_eq!(
+            called(&answers, 1),
+            (format!("\"{word}\""), false),
+            "{name}"
+        );
+    }
+    let socket = |name: &str| {
+        let argv = place.argv(name);
+        let start = argv.find("afkd-tools-").expect("a socket path");
+        argv[start..start + 18].to_owned()
+    };
+    assert_ne!(socket("first"), socket("second"), "two servers");
+}
+
+#[test]
+fn two_services_at_once_each_reach_only_their_own_tools() {
+    let place = Place::new();
+    let mut config = DAEMON_IMPORTS.to_owned();
+    for (service_name, word) in [("one", "first — 一"), ("two", "second — 二")] {
+        whoami_calls(&place, service_name);
+        let tool = whoami(word).replace("whoami", &format!("whoami_{service_name}"));
+        config.push_str(&tool);
+        config.push_str(&service(
+            service_name,
+            "",
+            &format!(
+                "asker := claude.agent[str](~timeout=1m, ~tools=[ whoami_{service_name} ])\nmatch asker(\"calls {service_name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
+            ),
+        ));
+    }
+    // Each fake agent calls `whoami`; the service's own tool is the only one it can reach.
+    for name in ["one", "two"] {
+        place.calls(
+            name,
+            &["#pause 0.5"],
+            &[
+                call(1, &format!("whoami_{name}"), &json!({})),
+                call(2, "whoami_one", &json!({})),
+                call(3, "whoami_two", &json!({})),
+            ],
+        );
+    }
+    place.serve(&config, &["one.done.marker", "two.done.marker"]);
+    let one = place.answers("one");
+    assert_eq!(called(&one, 1), ("\"first — 一\"".to_owned(), false));
+    assert_eq!(
+        answer(&one, 3)["error"]["message"],
+        "afkd serves no tool whoami_two",
+        "{one:#?}"
+    );
+    let two = place.answers("two");
+    assert_eq!(called(&two, 1), ("\"second — 二\"".to_owned(), false));
+    assert_eq!(
+        answer(&two, 2)["error"]["message"],
+        "afkd serves no tool whoami_one",
+        "{two:#?}"
+    );
+}
+
+/// The procs a sandboxed agent is given: one that answers, one that writes outside the
+/// jail, and one that writes inside it.
+const JAILED_PROCS: &str = r#"
+/// Answers.
+/// @return A word.
+answer :: proc() -> str {
+  "from inside — 内"
+}
+
+/// Writes outside the jail.
+write_outside :: proc() {
+  $ touch "@OUTSIDE@/x"
+}
+
+/// Writes in the work dir.
+write_inside :: proc() {
+  $ touch "@WORK@/y"
+}
+
+jail :: sandbox {
+  network    off
+  read_only  [ "/usr", "/etc", "@STUBS@" ]
+  read_write [ "@WORK@" ]
+}
+"#;
+
+/// Asserts what the jailed agent's `calls NAME` got back: the answer, a write outside the
+/// jail refused, as the proc runs in the agent's sandbox, and one inside it done.
+#[track_caller]
+fn assert_jailed(place: &Place, name: &str) {
+    let answers = place.answers(name);
+    assert_eq!(
+        called(&answers, 1),
+        ("\"from inside — 内\"".to_owned(), false),
+        "the jailed agent reaches its tool"
+    );
+    let (refused, is_error) = called(&answers, 2);
+    assert!(is_error, "{refused}");
+    assert!(refused.contains("command failed: touch"), "{refused}");
+    assert!(
+        !place.outside().join("x").exists(),
+        "nothing was written outside"
+    );
+    assert_eq!(
+        answer(&answers, 3)["result"],
+        json!({"content": [], "isError": false}),
+        "a write inside the jail is done"
+    );
+    assert!(place.work.join("y").exists(), "the inside write landed");
+    std::fs::remove_file(place.work.join("y")).expect("clear the inside write");
+}
+
+#[test]
+fn a_sandboxed_agent_with_network_off_reaches_its_tools() {
+    if !sandbox_confinement_usable() {
+        eprintln!(
+            "SKIP e2e_agent_procs sandbox: `bwrap` and unprivileged user namespaces are not \
+             usable here, so no confined agent can run."
+        );
+        return;
+    }
+    let place = Place::new();
+    std::fs::create_dir(place.outside()).expect("mk the outside dir");
+    let requests = [
+        call(1, "answer", &json!({})),
+        call(2, "write_outside", &json!({})),
+        call(3, "write_inside", &json!({})),
+    ];
+    place.calls("script", &[], &requests);
+    place.calls("service", &[], &requests);
+    let agent = |name: &str| {
+        format!(
+            "jailed := claude.agent[str](~timeout=1m, ~tools=[ answer, write_outside, write_inside ])\nmatch jailed(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
+        )
+    };
+
+    let source = place.script(
+        "jailed.afkd",
+        &script(
+            JAILED_PROCS,
+            &format!(
+                "with sandbox(jail) {{\n{}}}\nio.println(\"left the jail\")",
+                indented(&agent("script"), 1)
+            ),
+        ),
+    );
+    let out = place.run(&source);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_jailed(&place, "script");
+
+    let config = format!(
+        "{DAEMON_IMPORTS}{JAILED_PROCS}\n{}",
+        service("worker", "  sandbox   jail", &agent("service"))
+    );
+    place.serve(&config, &["worker.done.marker"]);
+    assert_jailed(&place, "service");
+}
+
+/// A tool that prints its working directory and `TOOL_ENV`.
+const WHERE: &str = r#"
+/// Says where it runs.
+/// @return Its working directory and TOOL_ENV.
+where_am_i :: proc() -> str {
+  exec([ "sh", "-c", "pwd; printf %s \"$TOOL_ENV\"" ]).stdout
+}
+"#;
+
+#[test]
+fn a_tool_proc_runs_in_the_callers_work_dir_and_env() {
+    let place = Place::new();
+    let agent = |name: &str| {
+        format!(
+            "placed := claude.agent[str](~timeout=1m, ~tools=[ where_am_i ])\nmatch placed(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
+        )
+    };
+    place.calls("script", &[], &[call(1, "where_am_i", &json!({}))]);
+    place.calls("service", &[], &[call(1, "where_am_i", &json!({}))]);
+
+    let source = place.script(
+        "placed.afkd",
+        &script(
+            WHERE,
+            &format!(
+                "with env.vars({{ TOOL_ENV: \"東京-script\" }}) {{\n{}}}",
+                indented(&agent("script"), 1)
+            ),
+        ),
+    );
+    let out = place.run(&source);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let work = place.work.display().to_string();
+    assert_eq!(
+        called(&place.answers("script"), 1),
+        (json!(format!("{work}\n東京-script")).to_string(), false)
+    );
+
+    let config = format!(
+        "{DAEMON_IMPORTS}{WHERE}\n{}",
+        service(
+            "worker",
+            "  env {\n    TOOL_ENV: \"東京-service\",\n  }",
+            &agent("service")
+        )
+    );
+    place.serve(&config, &["worker.done.marker"]);
+    assert_eq!(
+        called(&place.answers("service"), 1),
+        (json!(format!("{work}\n東京-service")).to_string(), false)
+    );
+}
+
+#[test]
+fn a_tool_proc_past_its_own_timeout_answers_with_its_message() {
+    let place = Place::new();
+    let procs = r#"
+/// Runs a check that takes too long.
+/// @return What it printed.
+bounded :: proc() -> str {
+  r := exec([ "sleep", "5" ], ~timeout=300ms)
+  if r.error != nil {
+    fail("check ran too long: #{r.error.message}")
+  }
+  r.stdout
+}
+
+/// Answers.
+/// @return A word.
+quick :: proc() -> str {
+  "still here"
+}
+"#;
+    place.calls(
+        "bounded",
+        &[],
+        &[call(1, "bounded", &json!({})), call(2, "quick", &json!({}))],
+    );
+    let source = place.script(
+        "bounded.afkd",
+        &script(
+            procs,
+            "checker := claude.agent[str](~timeout=1m, ~tools=[ bounded, quick ])\nmatch checker(\"calls bounded\") {\n  .ok(v) => io.println(\"agent said #{v}\")\n  .err(e) => fail(e.message)\n}",
+        ),
+    );
+    let out = place.run(&source);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("agent said done"), "{stdout}");
+    let answers = place.answers("bounded");
+    assert_eq!(
+        called(&answers, 1),
+        (
+            format!(
+                "{}: check ran too long: timed out after 300ms",
+                at(
+                    &source.display().to_string(),
+                    &source,
+                    "fail(\"check ran too long"
+                )
+            ),
+            true
+        )
+    );
+    assert_eq!(called(&answers, 2), ("\"still here\"".to_owned(), false));
+}
+
+#[test]
+fn the_agents_timeout_stops_a_running_tool() {
+    let place = Place::new();
+    let procs = r#"
+/// Holds on a minute.
+/// @return Never.
+hold :: proc() -> str {
+  exec([ "sh", "-c", "echo $$ > hold.pid; exec sleep 60" ]).stdout
+}
+"#;
+    place.calls("hold", &["#hold 60"], &[call(1, "hold", &json!({}))]);
+    let source = place.script(
+        "hold.afkd",
+        &script(
+            procs,
+            "waiter := claude.agent[str](~timeout=3s, ~tools=[ hold ])\nmatch waiter(\"calls hold\") {\n  .ok(v) => io.println(v)\n  .err(e) => io.println(\"agent: #{e.message}\")\n}",
+        ),
+    );
+    let started = Instant::now();
+    let out = place.run(&source);
+    let took = started.elapsed();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        took < Duration::from_secs(20),
+        "the script ends on the agent's deadline, not the tool's: {took:?}"
+    );
+    assert!(stdout.contains("agent: timed out after 3s"), "{stdout}");
+    let pid: i32 = std::fs::read_to_string(place.work.join("hold.pid"))
+        .expect("the tool's command started")
+        .trim()
+        .parse()
+        .expect("a pid");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while proc_live(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "the tool's command {pid} outlived the agent"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

@@ -1,0 +1,4 @@
+
+ship :: proc(text: str, target: str) -> str {
+  "#{target}: #{text}"
+}

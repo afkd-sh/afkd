@@ -12,6 +12,7 @@ use thiserror::Error;
 use crate::inbox::Inbox;
 use crate::log::CapturedOutput;
 use crate::sandbox::SandboxStack;
+use crate::tools::ToolMount;
 use crate::trace::TraceHandle;
 
 /// One unit of work handed to a [`Worker`]: the agent, the resolved prompt and the
@@ -47,6 +48,9 @@ pub struct WorkerTask {
     /// Subpaths of a `granted_dir` forced back to read-only, such as a worktree store's
     /// escape vectors.
     pub read_only_carveouts: Vec<PathBuf>,
+    /// Paths a confining backend binds read-only where the policy grants nothing at that
+    /// exact path, such as the program that serves the agent's tools.
+    pub read_only_paths: Vec<PathBuf>,
     /// Where the engine staged this agent's skills under scratch, or `None`. A skills-aware
     /// provider points its CLI at it; the engine names no plugin layout or launch flag.
     pub skill_staging_dir: Option<PathBuf>,
@@ -87,6 +91,9 @@ pub struct WorkerTask {
     /// which the provider reads in place of the ones it was built with for
     /// [`agent_name`](Self::agent_name). `None` for a declared agent as it is declared.
     pub made: Option<Arc<Agent>>,
+    /// The server of the procs the agent may call as tools in this run (lang-v2 §9.8), as
+    /// its CLI starts it; `None` for an agent given none.
+    pub tools: Option<ToolMount>,
 }
 
 impl std::fmt::Debug for WorkerTask {
@@ -102,6 +109,7 @@ impl std::fmt::Debug for WorkerTask {
             .field("granted_dirs", &self.granted_dirs)
             .field("scratch_dir", &self.scratch_dir)
             .field("read_only_carveouts", &self.read_only_carveouts)
+            .field("read_only_paths", &self.read_only_paths)
             .field("skill_staging_dir", &self.skill_staging_dir)
             .field("sandbox", &self.sandbox)
             .field("sandbox_context", &self.sandbox_context)
@@ -114,6 +122,7 @@ impl std::fmt::Debug for WorkerTask {
             .field("session", &self.session)
             .field("reply", &self.reply)
             .field("made", &self.made)
+            .field("tools", &self.tools)
             .finish()
     }
 }
@@ -137,6 +146,7 @@ impl WorkerTask {
             granted_dirs: Vec::new(),
             scratch_dir: None,
             read_only_carveouts: Vec::new(),
+            read_only_paths: Vec::new(),
             skill_staging_dir: None,
             sandbox: SandboxStack::default(),
             sandbox_context: BTreeMap::new(),
@@ -149,6 +159,7 @@ impl WorkerTask {
             session: None,
             reply: None,
             made: None,
+            tools: None,
         }
     }
 

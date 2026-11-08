@@ -17,8 +17,8 @@ site :: service(manual) {
     ping([ ]) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a List
     ping({ }) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a Map
     ping(([ ])) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a List
-    _ = reviewer("review — 差分 ✓", [ ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model and effort, and none takes a List
-    _ = reviewer("x", { }) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model and effort, and none takes a Map
+    _ = reviewer("review — 差分 ✓", [ ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes a List
+    _ = reviewer("x", { }) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes a Map
     tag("deploy — 配備", [ ]) // error: labels is named-only // hint: pass it by name: ~labels=[ ]
     tag("deploy", { }) // error: env is named-only // hint: pass it by name: ~env={ }
   }

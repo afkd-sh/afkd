@@ -72,6 +72,9 @@ pub enum Value {
     Instance(Box<Instance>),
     /// A proc (§8.1): code, not data.
     Proc(ProcRef),
+    /// A proc with some of its parameters set (§8.6), `bind(comment, ~text="hi")`: code,
+    /// and the values it was bound to.
+    Bound(Box<BoundProc>),
     /// `nil`: a `T?` that holds nothing (§5.7).
     Nil,
 }
@@ -85,6 +88,16 @@ pub enum ProcRef {
     /// A local proc a local constant holds, by its file and where its name starts. The
     /// IR builder names it, so a built program never holds one.
     Local(FileId, usize),
+}
+
+/// What a [`Value::Bound`] is: the proc, and each parameter `bind` set, by name, to a copy
+/// of its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundProc {
+    /// The proc.
+    pub proc: ProcRef,
+    /// The parameters set, in byte-wise name order.
+    pub values: Entries,
 }
 
 /// The identity a [`ProcRef::Named`] holds for the std function `name` of namespace `ns`
@@ -139,6 +152,7 @@ impl Value {
             | Self::Member { .. }
             | Self::Instance(_)
             | Self::Proc(_)
+            | Self::Bound(_)
             | Self::Nil => None,
         }
     }
@@ -209,7 +223,8 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 
 /// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
 /// `Repo{ branch: "main", path: "/srv" }`, `.failed("red", 101)`, an instance by its name,
-/// `staging`, and a proc by its identity, `lint`.
+/// `staging`, a proc by its identity, `lint`, and a bound one as its `bind`,
+/// `bind(comment, ~text="hi")`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -250,10 +265,25 @@ impl fmt::Display for Value {
                 f.write_str(")")
             }
             Self::Instance(instance) => f.write_str(&instance.identity),
-            Self::Proc(ProcRef::Named(identity)) => f.write_str(identity),
-            Self::Proc(ProcRef::Local(..)) => f.write_str("<local proc>"),
+            Self::Proc(proc) => proc_text(proc, f),
+            Self::Bound(bound) => {
+                f.write_str("bind(")?;
+                proc_text(&bound.proc, f)?;
+                for (name, value) in &bound.values {
+                    write!(f, ", ~{name}={value}")?;
+                }
+                f.write_str(")")
+            }
             Self::Nil => f.write_str("nil"),
         }
+    }
+}
+
+/// A proc by its identity, `lint`.
+fn proc_text(proc: &ProcRef, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match proc {
+        ProcRef::Named(identity) => f.write_str(identity),
+        ProcRef::Local(..) => f.write_str("<local proc>"),
     }
 }
 
@@ -1452,6 +1482,17 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// Whether `callee` is the prelude's `bind` (§8.6).
+    fn is_bind(&mut self, cx: Cx, callee: &Expr) -> bool {
+        match &callee.kind {
+            ExprKind::Name(name) if name != "_" => matches!(
+                self.lookup_at(cx.file, name, callee.span),
+                Some(Target::Prelude("bind"))
+            ),
+            _ => false,
+        }
+    }
+
     /// `env.get(name)` (§14.6): the variable, read as it is evaluated, which in a
     /// constant is at load; `nil` when it is unset.
     fn env_get(&mut self, cx: Cx, args: &'p [Arg]) -> Option<Value> {
@@ -1481,7 +1522,10 @@ impl<'p> Resolver<'p, '_> {
             setting: false,
         };
         match &expr.kind {
-            ExprKind::Call { callee, args } if self.is_env_get(cx, callee) => {
+            // A `bind` of load-time values is one too (§8.6), which a `~tools` takes (§9.8).
+            ExprKind::Call { callee, args }
+                if self.is_env_get(cx, callee) || self.is_bind(cx, callee) =>
+            {
                 for arg in args {
                     self.agent_arg(file, local, &arg.value);
                 }
@@ -1609,15 +1653,75 @@ impl<'p> Resolver<'p, '_> {
             }
             // A `~` parameter makes it no value, which the checker reports.
             DeclValue::Proc(proc) if proc.params.iter().any(|p| p.named_only.is_some()) => None,
-            DeclValue::Proc(_) => Some(Value::Proc(match self.local_id(cx.file, decl) {
-                Some(_) => ProcRef::Local(cx.file, decl.name.span.start),
-                None => ProcRef::Named(
-                    self.main_identity(decl)
-                        .unwrap_or_else(|| identity(pkg, &decl.name.name)),
-                ),
-            })),
+            DeclValue::Proc(_) => Some(Value::Proc(self.proc_ref(cx.file, pkg, decl))),
             DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
                 self.push(cx.file, type_not_value(span, written, &decl.value));
+                None
+            }
+        }
+    }
+
+    /// Proc `decl` of `pkg`, read in `file`, as a value holds it: a local one by where it
+    /// is, which the IR builder names.
+    fn proc_ref(&self, file: FileId, pkg: &str, decl: &'p ast::Decl) -> ProcRef {
+        match self.local_id(file, decl) {
+            Some(_) => ProcRef::Local(file, decl.name.span.start),
+            None => ProcRef::Named(
+                self.main_identity(decl)
+                    .unwrap_or_else(|| identity(pkg, &decl.name.name)),
+            ),
+        }
+    }
+
+    /// `bind(p, ~name=value, …)` in `cx` (§8.6): proc `p`, which the call names directly,
+    /// with each value evaluated as a constant's is. `None` for a call the checker reports.
+    fn load_bind(&mut self, cx: Cx, args: &'p [Arg]) -> Option<Value> {
+        let (first, rest) = args.split_first()?;
+        let proc = self.bound_proc(cx, &first.value);
+        // Every value is evaluated, so every name in them resolves.
+        let values: Vec<Option<(String, Value)>> = rest
+            .iter()
+            .map(|arg| {
+                let value = self.eval(cx, &arg.value);
+                Some((arg.name.as_ref()?.name.clone(), value?))
+            })
+            .collect();
+        if first.name.is_some() {
+            return None;
+        }
+        let values = values.into_iter().collect::<Option<Vec<_>>>()?;
+        Some(Value::Bound(Box::new(BoundProc {
+            proc: proc?,
+            values: Entries::first_wins(values),
+        })))
+    }
+
+    /// The proc `expr`, `bind`'s first argument, names: a proc of the file's package, local
+    /// or top-level, or another package's. Anything else is evaluated, so its names
+    /// resolve, and is `None`, which the checker reports.
+    fn bound_proc(&mut self, cx: Cx, expr: &'p Expr) -> Option<ProcRef> {
+        let (root, members) = flatten(expr.unparen());
+        let found = match (&root.kind, members.as_slice()) {
+            (ExprKind::Name(name), []) => match self.lookup_at(cx.file, name, root.span) {
+                Some(Target::Decl { pkg, decl }) => Some((pkg, decl)),
+                _ => None,
+            },
+            (ExprKind::Name(name), [(member, _)]) => {
+                match self.lookup_at(cx.file, name, root.span) {
+                    Some(Target::Package(pkg)) => self.tables[pkg]
+                        .get(member_key(member).as_str())
+                        .map(|top| (pkg, top.decl)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        match found {
+            Some((pkg, decl)) if matches!(decl.value, DeclValue::Proc(_)) => {
+                Some(self.proc_ref(cx.file, pkg, decl))
+            }
+            _ => {
+                self.eval(cx, expr);
                 None
             }
         }
@@ -2131,6 +2235,10 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
                     .sum::<usize>()
         }
         Value::Proc(ProcRef::Named(identity)) => identity.len(),
+        Value::Bound(bound) => match &bound.proc {
+            ProcRef::Named(identity) => identity.len(),
+            ProcRef::Local(..) => 0,
+        },
         _ => 0,
     };
     if let Some(over) = size.over() {
@@ -2145,6 +2253,7 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
             fields: entries, ..
         } => entries,
         Value::Instance(instance) => &instance.fields,
+        Value::Bound(bound) => &bound.values,
         _ => return Ok(()),
     };
     entries.iter().try_for_each(|(key, item)| {
@@ -2154,8 +2263,8 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
 }
 
 /// Whether `value` nests deeper than `levels`, a value that holds no other being one
-/// level and each list, map, struct or instance one more than its deepest item. Looks
-/// at most `levels + 1` deep, however deep `value` is.
+/// level and each list, map, struct, instance or bound proc one more than its deepest
+/// item. Looks at most `levels + 1` deep, however deep `value` is.
 fn nests_deeper(value: &Value, levels: usize) -> bool {
     let Some(inner) = levels.checked_sub(1) else {
         return true;
@@ -2168,6 +2277,7 @@ fn nests_deeper(value: &Value, levels: usize) -> bool {
             fields: entries, ..
         } => entries.values().any(deeper),
         Value::Instance(instance) => instance.fields.values().any(deeper),
+        Value::Bound(bound) => bound.values.values().any(deeper),
         _ => false,
     }
 }

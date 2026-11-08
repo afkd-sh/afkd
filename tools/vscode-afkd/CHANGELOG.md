@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0
+
+- `bind` paints as the prelude's `support.function.afkd`, as `sh` does.
+
 ## 0.8.0
 
 - `exec` paints as the prelude's `support.function.afkd`, as `sh` does.
