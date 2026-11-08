@@ -30,6 +30,7 @@ coder :: claude.agent(
   // the agent has and may use, a tool's name for all of it and a rule for what the
   // rule matches alone. Unattended, a call no item allows is refused. `deny` is what
   // it may never do, in every permission mode.
+  // MCP tools stay loaded whatever `allow` names; `deny` "mcp__*" takes them away.
   ~allow=[ "Read", "Edit", "Grep", "Glob", "Bash(git *)", "Bash(cargo *)" ],
   ~deny=[ "Bash(git push *)", "WebFetch" ],
 )

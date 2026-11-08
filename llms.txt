@@ -355,7 +355,7 @@ enum's member, `.high`, and a list as a list, `~allow=[ "Bash", "Read" ]`.
 | `effort`          | claude        | `.low` to `.max` (a `claude.Effort`)      | the vendor's |
 | `effort`          | codex         | `.minimal` to `.xhigh` (a `codex.Effort`) | the vendor's |
 | `permission_mode` | claude        | one of six modes (below)                  | none         |
-| `allow`           | claude        | `List[str]`: tools it has and may use     | every tool   |
+| `allow`           | claude        | `List[str]`: built-ins it has and may use | every tool   |
 | `deny`            | claude        | `List[str]`: tools it may never use; wins | none         |
 
 `claude.Effort` is `.low`, `.medium`, `.high`, `.xhigh` or `.max`, and `codex.Effort`
@@ -438,7 +438,9 @@ has sessions yet, so `acme.session(…)` is a load error.
 `"Bash(git *)"`, whose tool is the text before its `(`; afkd never parses the rest. Each
 `allow` item's tool is loaded (`--tools`) and the item runs without asking
 (`--allowed-tools`), so `[ "Read", "Bash(make *)" ]` gives a Bash that runs make alone, and
-`deny` (`--disallowed-tools`) wins in every mode. A rule in `allow` beside
+`deny` (`--disallowed-tools`) wins in every mode. `--tools` bounds claude's built-in tools
+alone: an MCP tool stays loaded whatever `allow` names, is refused unasked only under a mode
+that refuses, and `~deny=[ "mcp__*" ]` takes them all away. A rule in `allow` beside
 `.bypass_permissions` is a load error, since that mode runs anything. They shape what the
 agent *intends*; the sandbox (§5) bounds what it can *reach*, and
 `~permission_mode=.bypass_permissions` widens nothing about a sandbox. Unset, afkd emits no

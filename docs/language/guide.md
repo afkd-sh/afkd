@@ -593,7 +593,7 @@ fixer :: claude.agent(
 )
 ```
 
-`name :: claude.agent(…)` makes one, and the kind comes from an import, `import "agent:claude"`. `codex` works the same way, `codex.agent(…)` from `agent:codex`. Every setting is a named argument: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A word is written as an enum's member, `.accept_edits`, and a list as a list. An argument the kind does not take is a load error.
+`name :: claude.agent(…)` makes one, and the kind comes from an import, `import "agent:claude"`. `codex` works the same way, `codex.agent(…)` from `agent:codex`. Every setting is a named argument: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the built-in tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A word is written as an enum's member, `.accept_edits`, and a list as a list. An argument the kind does not take is a load error.
 
 Made with `:=` inside code instead, an agent is a local, made each time that code runs, so its settings can be values the run picked:
 

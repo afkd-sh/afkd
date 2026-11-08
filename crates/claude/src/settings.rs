@@ -79,12 +79,14 @@ pub struct ClaudeAgentConfig {
     pub effort: Option<String>,
     /// Permission mode, one of `PERMISSION_MODES`.
     pub permission_mode: Option<String>,
-    /// The tools the agent has and may use, each a tool's name (`Edit`) or a rule on one
-    /// (`Bash(make *)`), or `None` for every tool. Each item's tool is loaded (`--tools`), so
-    /// a tool no item names is never seen, and the item itself runs without asking
-    /// (`--allowed-tools`): under `-p` nobody can answer a prompt, so a call no item allows
-    /// is refused in every mode but `bypassPermissions`. Scoping, not confinement: Claude
-    /// enforces it on itself, and the OS sandbox remains the security boundary.
+    /// The built-in tools the agent has, and what it may use, each a tool's name (`Edit`) or a
+    /// rule on one (`Bash(make *)`), or `None` for every tool. Each item's tool is loaded
+    /// (`--tools`), so a built-in tool no item names is never seen; `--tools` leaves MCP tools
+    /// loaded, and only `deny` (`mcp__*`) or a mode that refuses bounds them. The item itself
+    /// runs without asking (`--allowed-tools`): under `-p` nobody can answer a prompt, so a
+    /// call no item allows is refused in every mode but `bypassPermissions`. Scoping, not
+    /// confinement: Claude enforces it on itself, and the OS sandbox remains the security
+    /// boundary.
     pub allow: Option<Vec<String>>,
     /// What the agent may never do, tool names and rules (`--disallowed-tools`), forwarded
     /// verbatim; it wins over `allow` in every mode, `bypassPermissions` included.

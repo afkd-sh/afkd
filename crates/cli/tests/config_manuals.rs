@@ -3854,6 +3854,201 @@ fn no_doc_writes_string_as_a_type() {
     );
 }
 
+/// The phrases that say a tool no `allow` item names is not there at all, matched
+/// case-insensitively.
+const UNNAMED_TOOL_PROMISES: &[&str] = &[
+    "never loaded",
+    "never seen",
+    "gives it none",
+    "loads no tool",
+    "no tools at all",
+];
+
+/// What ties a passage to an agent's tool lists, matched case-insensitively.
+const TOOL_LIST_ANCHORS: &[&str] = &["`allow`", "~allow", "--tools"];
+
+/// Every passage of `text` that makes an [`UNNAMED_TOOL_PROMISES`] promise about the tool
+/// lists without saying MCP tools are outside it, as `(1-based first line, phrase)`. In a
+/// page a passage ends at a blank line, and a bullet, table row or heading is one of its own;
+/// in Rust (`rust`) only comments count, and a code line or an empty comment line ends one.
+fn unbounded_tool_promises(text: &str, rust: bool) -> Vec<(usize, &'static str)> {
+    let mut passages: Vec<(usize, Vec<&str>)> = Vec::new();
+    let mut open = false;
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        let body = if rust {
+            trimmed
+                .strip_prefix("//")
+                .map(|rest| rest.trim_start_matches(['/', '!']).trim())
+        } else {
+            Some(trimmed.trim_end())
+        };
+        let Some(body) = body.filter(|body| !body.is_empty()) else {
+            open = false;
+            continue;
+        };
+        let starts_own = !rust && ["- ", "* ", "| ", "#"].iter().any(|p| body.starts_with(p));
+        match passages.last_mut() {
+            Some((_, lines)) if open && !starts_own => lines.push(body),
+            _ => passages.push((idx + 1, vec![body])),
+        }
+        open = true;
+    }
+    let mut hits = Vec::new();
+    for (first, lines) in passages {
+        let passage = lines.join(" ").to_lowercase();
+        if passage.contains("mcp") || !TOOL_LIST_ANCHORS.iter().any(|a| passage.contains(a)) {
+            continue;
+        }
+        hits.extend(
+            UNNAMED_TOOL_PROMISES
+                .iter()
+                .filter(|phrase| passage.contains(*phrase))
+                .map(|phrase| (first, *phrase)),
+        );
+    }
+    hits
+}
+
+/// The blank-line-split paragraph of `doc` that contains `needle`, its lines joined by one
+/// space each.
+fn paragraph_with(doc: &str, needle: &str) -> String {
+    doc.split("\n\n")
+        .find(|para| para.contains(needle))
+        .unwrap_or_else(|| panic!("no paragraph holds {needle:?}"))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn no_page_says_allow_unloads_mcp_tools() {
+    // afkd turns each `allow` item's tool into `--tools`, and claude's `--tools` bounds its
+    // built-in tools alone: an MCP tool stays loaded whatever it names. A page or a
+    // `crates/claude` comment that says a tool no item names is never loaded promises a bound
+    // the launch does not give, unless the passage says MCP tools are outside it.
+    let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
+    let mut swept: Vec<(String, String, bool)> = swept_docs()
+        .into_iter()
+        .map(|(rel, text)| (rel, text, false))
+        .collect();
+    for path in sweepable_tree(&root) {
+        let rel = path
+            .strip_prefix(&root)
+            .expect("the walk stays under the root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.starts_with("crates/claude/src/") && path.extension().is_some_and(|ext| ext == "rs")
+        {
+            let text = std::fs::read_to_string(&path).expect("a crates/claude source reads");
+            swept.push((rel, text, true));
+        }
+    }
+    assert!(
+        swept.iter().any(|(rel, ..)| rel == "llms.txt")
+            && swept
+                .iter()
+                .any(|(rel, ..)| rel == "crates/claude/src/settings.rs"),
+        "the sweep must reach llms.txt and crates/claude"
+    );
+    let offenders: Vec<String> = swept
+        .iter()
+        .flat_map(|(rel, text, rust)| {
+            unbounded_tool_promises(text, *rust)
+                .into_iter()
+                .map(move |(line, phrase)| format!("{rel}:{line}: {phrase}"))
+        })
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "a passage says a tool no `allow` item names is not there, but `--tools` bounds \
+         built-in tools only; say that MCP tools stay loaded (`~deny=[ \"mcp__*\" ]`):\n  {}",
+        offenders.join("\n  ")
+    );
+
+    // The reference §7.2 says the bound and the way to take MCP tools away, and lang-v2 §9.1
+    // says the same.
+    for (doc, heading) in [
+        (REFERENCE_MD, "### 7.2 Agent settings"),
+        (LANG_V2_MD, "### 9.1 Settings"),
+    ] {
+        let text = doc_section(doc, heading);
+        for needle in ["built-in tools only", "`~deny=[ \"mcp__*\" ]`"] {
+            assert!(text.contains(needle), "{heading} lacks {needle:?}");
+        }
+        let line_with = |start: &str| {
+            text.lines()
+                .find(|line| line.starts_with(start))
+                .unwrap_or_else(|| panic!("{heading} has no line opening {start:?}"))
+        };
+        assert!(
+            line_with("| `allow` |").contains("built-in tools"),
+            "{heading}: the `allow` row must say it bounds built-in tools"
+        );
+        assert!(
+            line_with("- **Own tools.**").contains("no built-in tool"),
+            "{heading}: the Own tools bullet must say `~allow=[ ]` leaves no built-in tool"
+        );
+    }
+    let own_tools = [
+        (CONFIGURATION_MD, "An agent's own tools are"),
+        (LLMS_TXT, "**Permissions are not the boundary.**"),
+    ];
+    for (doc, needle) in own_tools {
+        let text = paragraph_with(doc, needle);
+        for wanted in ["MCP", "`~deny=[ \"mcp__*\" ]`"] {
+            assert!(
+                text.contains(wanted),
+                "the {needle:?} paragraph lacks {wanted:?}"
+            );
+        }
+    }
+
+    // Non-vacuity: a promise wrapped over lines is found at its passage's first line, in any
+    // case; naming MCP, losing the anchor or splitting bullets clears it; in Rust only
+    // comments count, and the qualified wording escapes the phrase.
+    let page = "With `allow` set, a tool no item names\nis never loaded.\n";
+    assert_eq!(unbounded_tool_promises(page, false), [(1, "never loaded")]);
+    let named = "With `allow` set, a tool no item names\nis never loaded; MCP tools stay.\n";
+    assert_eq!(unbounded_tool_promises(named, false), []);
+    assert_eq!(
+        unbounded_tool_promises("the daemon never loaded its config\n", false),
+        []
+    );
+    let bullets = "- `allow` names tools.\n- A reader never seen before.\n";
+    assert_eq!(unbounded_tool_promises(bullets, false), []);
+    assert_eq!(
+        unbounded_tool_promises("Text.\n\n`~allow=[ ]` Gives It None.\n", false),
+        [(3, "gives it none")]
+    );
+    let doc = "/// Each item's tool is loaded (`--tools`), so\n\
+               /// a tool no item names is never seen.\n\
+               fn f() {}\n";
+    assert_eq!(unbounded_tool_promises(doc, true), [(1, "never seen")]);
+    let doc_mcp = "/// Each item's tool is loaded (`--tools`), so\n\
+                   /// a tool no item names is never seen, MCP tools aside.\n\
+                   fn f() {}\n";
+    assert_eq!(unbounded_tool_promises(doc_mcp, true), []);
+    assert_eq!(
+        unbounded_tool_promises("let s = \"`allow` loads no tool\";\n", true),
+        []
+    );
+    assert_eq!(
+        unbounded_tool_promises(
+            "// An empty `allow` loads no tool, and allows nothing.\n",
+            true
+        ),
+        [(1, "loads no tool")]
+    );
+    assert_eq!(
+        unbounded_tool_promises(
+            "// An empty `allow` loads no built-in tool, and allows nothing.\n",
+            true
+        ),
+        []
+    );
+}
+
 #[test]
 fn no_secrets_and_no_stray_home_paths() {
     // Every credential value in a snippet is the placeholder. Still

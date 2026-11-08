@@ -101,9 +101,9 @@ pub(crate) fn build_args(
     }
 
     // `allow` splits in two: each item's tool is loaded, once however many rules name it,
-    // and the item runs without asking. An empty `allow` loads no tool, which the CLI spells
-    // `""`; an unset one leaves every tool loaded. Each flag is variadic, and an empty list
-    // omits it.
+    // and the item runs without asking. An empty `allow` loads no built-in tool, which the CLI
+    // spells `""`; an unset one leaves every tool loaded. MCP tools stay loaded either way.
+    // Each flag is variadic, and an empty list omits it.
     if let Some(allow) = &cfg.allow {
         let mut tools: Vec<String> = Vec::new();
         for tool in allow.iter().map(|item| item_tool(item)) {
@@ -332,7 +332,7 @@ mod tests {
                     "do the thing",
                 ],
             ),
-            // An empty `allow` loads no tool, and allows nothing.
+            // An empty `allow` loads no built-in tool, and allows nothing.
             (
                 &none,
                 &[],

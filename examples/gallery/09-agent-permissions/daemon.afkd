@@ -6,6 +6,7 @@
 //   allow   what it has and may use: a tool's name gives all of it, and a rule such
 //           as "Bash(git *)" gives the tool for what the rule matches alone
 //   deny    what it may never do, names and rules, whatever allow gives
+//   MCP tools stay loaded whatever allow names; deny "mcp__*" takes them away
 // With no `allow` the agent has every tool. Unattended, nobody answers a prompt, so a
 // call no item allows is refused in every permission mode but bypass_permissions,
 // which takes no rule in `allow`. `deny` holds in every mode.

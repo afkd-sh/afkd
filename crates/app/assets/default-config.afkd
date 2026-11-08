@@ -104,6 +104,7 @@ welcome :: service(interval) {
 //   // Unattended, nobody answers a prompt, so a call no item allows is refused, in
 //   // every mode but bypass_permissions, which takes no rule in `allow`. With no `allow` the
 //   // agent has every tool. `deny` is what it may never do, in every mode.
+//   // MCP tools stay loaded whatever `allow` names; `deny` "mcp__*" takes them away.
 //   ~allow=[ "Read", "Edit", "Grep", "Glob", "Bash(git *)", "Bash(cargo *)" ],
 //   ~deny=[ "Bash(rm *)", "WebFetch" ],
 // )

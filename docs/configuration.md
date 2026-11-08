@@ -90,7 +90,7 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 | `effort`          | claude         | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh`, `.max` | the vendor's    |
 | `effort`          | codex          | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high`, `.xhigh` | the vendor's |
 | `permission_mode` | claude         | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual`, `.plan` | none emitted |
-| `allow`           | claude         | `List[str]`: tool names and rules the agent has and may use | every tool        |
+| `allow`           | claude         | `List[str]`: built-in tools and rules it has and may use | every tool           |
 | `deny`            | claude         | `List[str]`: tool names and rules it may never use    | none emitted            |
 
 Every setting is passed by name. A word is written as an enum's member, `~effort=.high`,
@@ -112,11 +112,15 @@ An agent's own tools are what `allow` gives and `deny` takes away. Each item is 
 name, `"Edit"`, or a Claude permission rule such as `"Bash(git *)"`, whose tool is the text
 before its `(`; afkd never parses the rest of the rule grammar. afkd splits `allow` into
 claude's two flags: each item's tool goes to `--tools`, once however many rules name it, so
-a tool no item names is never loaded, and the item as written goes to `--allowed-tools`, so
-`[ "Read", "Bash(make *)" ]` gives a Bash that runs make and nothing else. `deny` goes to
-`--disallowed-tools` as written, and wins over `allow` in every mode, `.bypass_permissions`
-included: `~allow=[ "Bash" ], ~deny=[ "Bash(glab *)" ]` runs every command but glab. With
-no `allow` the agent has every tool; `~allow=[ ]` gives it none.
+a built-in tool no item names is never loaded, and the item as written goes to
+`--allowed-tools`, so `[ "Read", "Bash(make *)" ]` gives a Bash that runs make and nothing
+else. `--tools` bounds claude's built-in tools alone: an MCP tool, one a `.mcp.json` in the
+work dir configures, stays loaded whatever `allow` names. Under a mode that refuses, a call
+to one no `allow` item gives is refused like any other; under `.bypass_permissions` the
+agent may call it. `deny` goes to `--disallowed-tools` as written, and wins over `allow` in
+every mode, `.bypass_permissions` included: `~allow=[ "Bash" ], ~deny=[ "Bash(glab *)" ]`
+runs every command but glab, and `~deny=[ "mcp__*" ]` takes every MCP tool away. With no
+`allow` the agent has every tool; `~allow=[ ]` gives it no built-in tool.
 
 An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in
 every mode but `.bypass_permissions`, which runs anything. A rule in `allow` beside
