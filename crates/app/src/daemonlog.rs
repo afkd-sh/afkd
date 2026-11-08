@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use afkd_engine::log::{stdio_sink, JsonSink, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
+use afkd_engine::sync::lock;
 
 use crate::paths::{DAEMON_LOG_FILENAME, DAEMON_LOG_OLD_FILENAME};
 use crate::LogFormat;
@@ -24,10 +25,9 @@ struct FileSink(Mutex<Box<dyn Write + Send>>);
 impl LogSink for FileSink {
     fn write_line(&self, _stream: LogStream, line: &[u8]) {
         // Best-effort; flushed per line, since the daemon may be killed between events.
-        if let Ok(mut writer) = self.0.lock() {
-            let _ = writer.write_all(line);
-            let _ = writer.flush();
-        }
+        let mut writer = lock(&self.0);
+        let _ = writer.write_all(line);
+        let _ = writer.flush();
     }
 }
 
@@ -361,5 +361,55 @@ mod tests {
         log.event("kept");
         log.exit("graceful", 0);
         assert!(not_a_dir.is_file(), "still a plain file");
+    }
+
+    /// A `daemon.log` writer that panics on its first write, then records what it is given.
+    struct PanicsOnFirstWrite {
+        panicked: bool,
+        out: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Write for PanicsOnFirstWrite {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.panicked {
+                self.panicked = true;
+                panic!("the daemon.log writer panicked mid-record");
+            }
+            lock(&self.out).extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_panic_inside_a_write_does_not_silence_the_later_lines() {
+        // The panic poisons the writer's lock; the transcript still carries every record after
+        // it, byte for byte.
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let sink = FileSink(Mutex::new(Box::new(PanicsOnFirstWrite {
+            panicked: false,
+            out: Arc::clone(&out),
+        })));
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sink.write_line(LogStream::Stdout, b"260626 17:42:09.123 started\n");
+        }));
+        assert!(first.is_err(), "the first write panicked");
+        assert!(sink.0.is_poisoned(), "…while it held the writer");
+
+        let later = [
+            "260626 17:42:10.004 accept tcp: 修复 🚨 recovered\n",
+            "260626 17:42:11.500 exited: reason=graceful code=0\n",
+        ];
+        for line in later {
+            sink.write_line(LogStream::Stdout, line.as_bytes());
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&lock(&out)),
+            later.concat(),
+            "the later lines reach the writer"
+        );
     }
 }

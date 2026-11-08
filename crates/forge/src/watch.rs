@@ -283,8 +283,8 @@ impl CommentWatcher {
         spec: WatchSpec<'_>,
     ) -> Self {
         {
-            // `lock`, not best-effort: a skipped cursor would re-deliver comments, which is
-            // worse than a missing line in a scratch file.
+            // Seed the cursor even past a poisoned lock: a skipped seed would re-deliver the
+            // thread the claim already read.
             let mut cursor = lock(&spec.memory.cursor);
             if cursor.seen.is_empty() {
                 cursor
@@ -306,9 +306,7 @@ impl CommentWatcher {
 
     /// Re-appends everything already delivered on this unit to the attempt's brief.
     fn restore_history(&self) {
-        let Ok(history) = self.memory.history.lock() else {
-            return;
-        };
+        let history = lock(&self.memory.history);
         for message in history.iter() {
             append_to_brief(&self.brief, message);
         }
@@ -363,9 +361,7 @@ impl CommentWatcher {
         );
         // Record before delivering: the inbox hands this to one agent, and the brief carries
         // it to every later agent and attempt. On a sweep it is the only carrier.
-        if let Ok(mut history) = self.memory.history.lock() {
-            history.push(message.clone());
-        }
+        lock(&self.memory.history).push(message.clone());
         append_to_brief(&self.brief, &message);
         vec![message]
     }
@@ -426,7 +422,7 @@ mod tests {
     impl UnitWatcher for Scripted {
         fn poll(&mut self) -> Vec<String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            let mut polls = self.polls.lock().unwrap();
+            let mut polls = lock(&self.polls);
             if polls.is_empty() {
                 Vec::new()
             } else {
@@ -789,6 +785,43 @@ mod tests {
         assert!(round_two.poll().is_empty(), "not polled a second time");
         assert!(round_two.sweep().is_empty(), "nor swept a second time");
 
+        let brief = std::fs::read_to_string(second.path().join(crate::TASK_FILE)).unwrap();
+        assert!(
+            brief.contains("max_backoff") && brief.contains(AFTER_ROUND),
+            "round 2's brief carries what round 1's sweep found:\n{brief}"
+        );
+    }
+
+    /// A panic while the claim's history is held poisons it, and the history still records
+    /// what round 1 delivers and restores it into round 2's brief.
+    #[test]
+    fn a_poisoned_history_still_records_and_restores_a_delivered_comment() {
+        let thread = Thread::claimed();
+        let memory = ClaimMemory::default();
+        let history = Arc::clone(&memory.history);
+        std::thread::spawn(move || {
+            let _held = lock(&history);
+            panic!("a panic while the history is held");
+        })
+        .join()
+        .expect_err("the poisoning thread panicked");
+        assert!(memory.history.is_poisoned(), "the history is poisoned");
+
+        let first = scratch_with_brief();
+        let mut round_one = comment_watcher(&thread, &["c1"], &memory, first.path());
+        thread.say("c2", "robin", LATE, 200);
+        assert_eq!(round_one.sweep().len(), 1, "round 1's sweep found it");
+
+        let delivered = lock(&memory.history).clone();
+        assert_eq!(delivered.len(), 1, "{delivered:?}");
+        assert!(
+            delivered[0].contains(LATE.trim_end()),
+            "the history carries the comment verbatim:\n{}",
+            delivered[0]
+        );
+
+        let second = scratch_with_brief();
+        let _round_two = comment_watcher(&thread, &["c1"], &memory, second.path());
         let brief = std::fs::read_to_string(second.path().join(crate::TASK_FILE)).unwrap();
         assert!(
             brief.contains("max_backoff") && brief.contains(AFTER_ROUND),
