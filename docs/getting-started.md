@@ -114,18 +114,17 @@ CPU ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · Mem ▄▄▄▄▄▄▄▄
 Service      State                 Trigger            Last Activity   Next Run
 🔹 welcome   ● Idle                Every 1h                            59m 53s
 
-s start    r restart    o output      g/G first/last  / find    Ctrl+R reload
-x stop     + widen      i info        v grouped                 ? help
-t run now  - narrow     Enter peek    b busy ○                  q quit
+ t  run now    o  output    Enter  peek    x  stop    ?  help
 ```
 
 `Last Activity` is blank because this service has not run yet — the `interval`
 is the gap *between* runs, so the first heartbeat is an hour away. The header
 counts tokens and dollars across every agent the daemon has run.
 
-`q` detaches; the daemon keeps running. The footer is the whole keyboard: `s`/`x`
-start and stop a service, `t` runs one now, `o` opens its run view (the log and
-the collapsible run tree), and `?` lists the rest.
+`q` detaches; the daemon keeps running. The footer shows the five keys reached for
+most: `t` runs the selected service now, `o` opens its run view (the log and the
+collapsible run tree), `Enter` peeks at it, `x` stops it, and `?` lists every key,
+among them `s`, which starts it again.
 
 The board does not have to be on this machine: a daemon configured to listen is
 named by an `@host[:port]` target, so `afkd @orion top` watches the one on

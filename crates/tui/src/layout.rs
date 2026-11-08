@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use crate::keys::{act, Keys};
-use crate::legend::{Hint, HELP_LABEL};
+use crate::legend::{BadgeEnds, Hint, ListFooter, HELP_LABEL};
 use crate::model::{
     Badge, CardModel, DashboardModel, Filter, HostLoad, RunState, VisibleRow, PACKAGE_SEP,
     PEEK_EMPTY,
@@ -574,7 +574,7 @@ pub(crate) const CHIP_LEFT_CAP: &str = "\u{E0B6}";
 pub(crate) const CHIP_RIGHT_CAP: &str = "\u{E0B4}";
 
 /// A square chip end: one blank cell the shell paints in the chip colour.
-const CHIP_SQUARE_CAP: &str = " ";
+pub(crate) const CHIP_SQUARE_CAP: &str = " ";
 
 /// The eighths ladder all four lanes draw on. A zero reading draws `▁`, never a blank, so a
 /// blank cell means only one thing: no history yet.
@@ -899,7 +899,7 @@ pub struct ListView {
     /// The selected index over `rows`, clamped; `None` only when `rows` is empty.
     pub selected: Option<usize>,
     /// The selection-aware footer, or the filter prompt while filtering.
-    pub footer: Vec<Hint>,
+    pub footer: ListFooter,
 }
 
 /// Lays the dashboard out into a neutral [`ListView`] at `now`.
@@ -1867,240 +1867,107 @@ pub(crate) fn format_elapsed(d: Duration) -> String {
 }
 
 /// The selection-aware footer, highest precedence first: the filter prompt while typing,
-/// then a live flash, then the contextual keys for the selected row, which name neither the
-/// selection nor its state, since the row carries both. The operator keys are state-gated:
-/// always printed, dimmed rather than omitted, so the block under the operator's eyes does
-/// not reflow as the card moves. Every glyph comes from `keys`, so a rebind moves it and an
-/// unbound action drops it. Quitting owns no branch: the header reports the drain, and the
-/// refused keys drop out through `keys`. [`Hint::Break`] seams cut the contextual footer
-/// into the column grid's categories.
+/// then a live flash, then the five contextual keys, `t run now`, `o output`, `Enter peek`,
+/// `x stop` and `? help`, which name neither the selection nor its state, since the row
+/// carries both. Every key is always printed, dimmed rather than omitted when the selection
+/// cannot take it, so the footer does not change shape as the cursor moves. Every other key
+/// is in the `?` overlay. Every glyph comes from `keys`, so a rebind moves it and an unbound
+/// action drops it. Quitting owns no branch: the header reports the drain, and none of the
+/// five is a key the drain refuses. The keys are drawn as badges closed by [`badge_ends`],
+/// under the [`lens_affordance`] while a lens hides rows.
 fn footer(
     model: &DashboardModel,
     rows: &[Row],
     selected: Option<usize>,
     now: Instant,
     keys: Keys<'_>,
-) -> Vec<Hint> {
+) -> ListFooter {
     // While typing, the prompt owns the footer; its glyph is the `filter` key itself.
     if let Filter::Typing(needle) = model.ui.filter() {
         let slash = keys.primary(act::LIST_FILTER).unwrap_or_default();
-        return vec![Hint::bare(format!("{slash} filter: {needle}_"))];
+        return ListFooter::Prose(vec![Hint::bare(format!("{slash} filter: {needle}_"))]);
     }
     // Before the contextual build, so expiry reverts to the very same footer.
     if let Some(msg) = model.flash_message(now) {
-        return crate::legend::flash_footer(&msg);
+        return ListFooter::Prose(crate::legend::flash_footer(&msg));
     }
-    // An active filter adds a glued ` · /needle (esc)` affordance, both glyphs from the
-    // keymap; the clear key is lowercased, the affordance being prose.
-    let affordance = match model.ui.filter() {
-        Filter::Active(needle) => {
-            let slash = keys.primary(act::LIST_FILTER).unwrap_or_default();
-            // An unbound clear key drops its whole parenthetical.
-            let clear = match keys.primary(act::LIST_FILTER_CLEAR) {
-                Some(key) => format!(" ({})", key.to_lowercase()),
-                None => String::new(),
-            };
-            Some(Hint::bare(format!(" · {slash}{needle}{clear}")))
-        }
-        _ => None,
-    };
-    // The busy lens's state rides its own key cell, the glyph in the label. On a board
-    // lensed to zero rows it is the only thing naming the key that undoes it.
-    let busy = keys.hint(
-        act::LIST_FILTER_BUSY,
-        if model.is_busy_only() {
-            "busy ●"
-        } else {
-            "busy ○"
-        },
-    );
-    match selected.and_then(|i| rows.get(i)) {
-        // A group header: the operator keys that fan out, the collapse toggle and the
-        // globals. It names nothing; the selection bar carries that.
-        Some(Row {
-            kind: RowKind::Group { collapsed, .. },
-            ..
-        }) => {
-            // The verb flips with state, as `s`/`x` do.
-            let collapse = if *collapsed {
-                keys.hint_pair(act::LIST_PEEK, act::LIST_GROUP_EXPAND, "expand")
-            } else {
-                keys.hint_pair(act::LIST_PEEK, act::LIST_GROUP_COLLAPSE, "collapse")
-            };
-            // Each operator key is live when any member can take it. The lane keys act on a
-            // card, and a header is not one, so they are always dim here.
-            let mut hints = control_hints(&model.selected_targets(), false, false, keys);
-            // The same seams as the service arm, minus inspect.
-            hints.push(Hint::Break);
-            hints.extend(collapse);
-            hints.extend(
-                [
-                    keys.hint_pair(act::LIST_COLLAPSE_ALL, act::LIST_EXPAND_ALL, "fold all"),
-                    // A header only exists in grouped view, so the hint always says `flat`.
-                    keys.hint(act::LIST_VIEW, "flat"),
-                    keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
-                    busy,
-                    keys.hint(act::LIST_FILTER, "find"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            push_tail(&mut hints, keys, affordance);
-            hints
-        }
-        Some(Row {
-            kind: RowKind::Service { .. },
-            ..
-        }) => {
-            // The copies the row's keys reach: one card, or every live copy of a family, each
-            // cell live when any of them can take its key. A poisoned crash refuses `s`, read
-            // off the same flag the dispatch gate reads; the lane keys need a lane.
-            let poisoned = model.selected_card().is_some_and(|c| c.poisoned);
-            let on_a_lane = model.selected_card().is_some_and(|c| !c.queue.is_empty());
-            let mut hints = control_hints(&model.selected_targets(), poisoned, on_a_lane, keys);
-            // Seams: act on this service, inspect it, move around, the daemon.
-            hints.push(Hint::Break);
-            hints.extend(
-                [
-                    keys.hint(act::LIST_OUTPUT, "output"),
-                    keys.hint(act::LIST_INFO, "info"),
-                    // `Enter`/`Space` opens the activity peek; directional keys stay group nav.
-                    keys.hint(act::LIST_PEEK, "peek"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            hints.push(Hint::Break);
-            hints.extend(
-                [
-                    keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
-                    // The hint names the view the key switches to, a destination rather than a
-                    // state.
-                    keys.hint(
-                        act::LIST_VIEW,
-                        if model.is_flat() { "grouped" } else { "flat" },
-                    ),
-                    busy,
-                    keys.hint(act::LIST_FILTER, "find"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            push_tail(&mut hints, keys, affordance);
-            hints
-        }
-        // A queue lane row is not a card: only the lane verbs work there, so they lead.
-        Some(Row {
-            kind: RowKind::Queue { .. },
-            ..
-        }) => {
-            let mut hints: Vec<Hint> = [
-                keys.hint(act::QUEUE_ROW_NARROW, "narrow"),
-                keys.hint(act::QUEUE_ROW_WIDEN, "widen"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            hints.push(Hint::Break);
-            hints.extend(
-                [
-                    keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
-                    // A lane row exists in both views, so the label is state-keyed.
-                    keys.hint(
-                        act::LIST_VIEW,
-                        if model.is_flat() { "grouped" } else { "flat" },
-                    ),
-                    busy,
-                    keys.hint(act::LIST_FILTER, "find"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            push_tail(&mut hints, keys, affordance);
-            hints
-        }
-        // No selection: only the global keys. The cursor skips peek, spacer and `Queues`
-        // header rows, so they fall back here too.
-        None
-        | Some(Row {
-            kind: RowKind::Peek { .. } | RowKind::Spacer | RowKind::QueuesHeader,
-            ..
-        }) => {
-            // As on the service arm, minus the actions category.
-            let mut hints: Vec<Hint> = [
-                keys.hint(act::LIST_OUTPUT, "output"),
-                keys.hint(act::LIST_INFO, "info"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            hints.push(Hint::Break);
-            hints.extend(
-                [
-                    keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
-                    busy,
-                    keys.hint(act::LIST_FILTER, "find"),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            push_tail(&mut hints, keys, affordance);
-            hints
-        }
-    }
-}
-
-/// The globals closing every contextual footer arm, then the filter `affordance`.
-fn push_tail(hints: &mut Vec<Hint>, keys: Keys<'_>, affordance: Option<Hint>) {
-    hints.push(Hint::Break);
-    hints.extend(
-        [
-            keys.hint(act::RELOAD, "reload"),
-            keys.hint(act::HELP, HELP_LABEL),
-            keys.hint(act::QUIT, "quit"),
-        ]
-        .into_iter()
-        .flatten(),
-    );
-    hints.extend(affordance);
-}
-
-/// The operator cells for the selected `targets`, in `s x t r` order, then the lane pair.
-/// Every cell is always emitted and dimmed when no target can take it, folding the same
-/// gates the dispatch reads, poison included, so the advertised key and the fan-out cannot
-/// drift. `x` reads `force-stop` when a target is `Stopping`, since the press then can only
-/// force. A poisoned card adds a note saying why `s` and `r` are dim and what lifts the
-/// gate. The lane keys are live whenever the card is on a lane.
-fn control_hints(
-    targets: &[&CardModel],
-    poisoned: bool,
-    on_a_lane: bool,
-    keys: Keys<'_>,
-) -> Vec<Hint> {
+    // The copies the row's keys reach: one card, or every live copy of a family or every
+    // member of a group, each key live when any of them can take it, folding the same gates
+    // the dispatch reads, so the advertised key and the fan-out cannot drift.
+    let targets = model.selected_targets();
     let any = |pred: fn(&CardModel) -> bool| targets.iter().any(|c| pred(c));
-    let mut hints = Vec::new();
-    hints.extend(keys.hint_gated(
-        act::LIST_START,
-        "start",
-        any(|c| c.badge.can_start() && !c.poisoned),
-    ));
-    hints.extend(if any(|c| matches!(c.badge, Badge::Stopping)) {
+    let kind = selected.and_then(|i| rows.get(i)).map(|r| &r.kind);
+    // `Enter` peeks at a service and toggles a group, so its verb flips there, as `x`'s does.
+    let peek = match kind {
+        Some(RowKind::Group { collapsed, .. }) => keys.hint(
+            act::LIST_PEEK,
+            if *collapsed { "expand" } else { "collapse" },
+        ),
+        Some(RowKind::Service { .. }) => keys.hint(act::LIST_PEEK, "peek"),
+        _ => keys.hint_gated(act::LIST_PEEK, "peek", false),
+    };
+    // `x` reads `force-stop` when a target is `Stopping`, since the press then can only force.
+    let stop = if any(|c| matches!(c.badge, Badge::Stopping)) {
         keys.hint_gated(act::LIST_STOP, "force-stop", true)
     } else {
         keys.hint_gated(act::LIST_STOP, "stop", any(|c| c.badge.can_stop()))
-    });
-    if poisoned {
-        hints.push(Hint::note("✕", crate::model::POISON_RECOVERY));
+    };
+    let hints: Vec<Hint> = [
+        keys.hint_gated(act::LIST_RUN, "run now", any(|c| c.badge.can_run())),
+        // The run view opens on a service row only.
+        keys.hint_gated(
+            act::LIST_OUTPUT,
+            "output",
+            matches!(kind, Some(RowKind::Service { .. })),
+        ),
+        peek,
+        stop,
+        keys.hint(act::HELP, HELP_LABEL),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    ListFooter::Badges {
+        keys: hints,
+        ends: badge_ends(model),
+        affordance: lens_affordance(model, keys),
     }
-    hints.extend(keys.hint_gated(act::LIST_RUN, "run now", any(|c| c.badge.can_run())));
-    hints.extend(keys.hint_gated(
-        act::LIST_RESTART,
-        "restart",
-        any(|c| !c.poisoned && !matches!(c.badge, Badge::Stopping)),
-    ));
-    hints.extend(keys.hint_gated(act::LIST_QUEUE_WIDEN, "widen", on_a_lane));
-    hints.extend(keys.hint_gated(act::LIST_QUEUE_NARROW, "narrow", on_a_lane));
-    hints
+}
+
+/// How the footer's key badges close their keys, from the depth and the caps the shell
+/// stamped, as the load strip's [`load_chips`] reads them: round caps at 24-bit on a terminal
+/// that draws them, a blank cell elsewhere in colour, and no ends under `NO_COLOR`, where a
+/// badge is the key and its label alone.
+fn badge_ends(model: &DashboardModel) -> BadgeEnds {
+    match model.depth() {
+        Palette::Plain => BadgeEnds::Bare,
+        Palette::Rgb if model.round_caps() => BadgeEnds::Round,
+        Palette::Ansi | Palette::Rgb => BadgeEnds::Blank,
+    }
+}
+
+/// The lenses hiding rows, each as its state then the key that clears it, lowercased and in
+/// parentheses, the affordance being prose: `/dép (esc)` for a confirmed filter, `busy only
+/// (b)` for the busy lens, joined by ` · `. `None` while neither is on. On a board lensed to
+/// zero rows it is the only thing naming the key that undoes the lens. An unbound clear key
+/// drops its parenthetical.
+fn lens_affordance(model: &DashboardModel, keys: Keys<'_>) -> Option<String> {
+    let cleared_by = |action| match keys.primary(action) {
+        Some(key) => format!(" ({})", key.to_lowercase()),
+        None => String::new(),
+    };
+    let mut lenses = Vec::new();
+    if let Filter::Active(needle) = model.ui.filter() {
+        let slash = keys.primary(act::LIST_FILTER).unwrap_or_default();
+        lenses.push(format!(
+            "{slash}{needle}{}",
+            cleared_by(act::LIST_FILTER_CLEAR)
+        ));
+    }
+    if model.is_busy_only() {
+        lenses.push(format!("busy only{}", cleared_by(act::LIST_FILTER_BUSY)));
+    }
+    (!lenses.is_empty()).then(|| lenses.join(" · "))
 }
 
 /// A token count by magnitude: `942`, `12.3k`, `2.3M`.
@@ -2140,12 +2007,13 @@ pub(crate) fn format_bytes(n: u64) -> String {
 impl ListView {
     /// The footer as plain text, for the tests.
     fn footer_text(&self) -> String {
-        crate::legend::render_text(&self.footer)
+        crate::legend::render_text(&self.footer.hints())
     }
 
     /// The footer's key cells as `("keys label", live)`, in order.
     fn footer_cells(&self) -> Vec<(String, bool)> {
         self.footer
+            .hints()
             .iter()
             .filter_map(|h| match h {
                 Hint::Key { live, .. } => {
@@ -2167,11 +2035,9 @@ impl ListView {
 
 #[cfg(test)]
 mod tests {
-    use afkd_lang::Scope;
-
     use super::*;
     use crate::event::ServiceEvent;
-    use crate::keys::testkit::{stock, total_rebind};
+    use crate::keys::testkit::stock;
     use crate::model::testkit::queue_board;
     use crate::model::CardModel;
     use crate::notice::Notice;
@@ -3843,15 +3709,12 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_and_the_legend_name_the_same_view_lens_and_queue_keys() {
-        // Parity: the contextual footer and the `?` legend read the view flag, the busy lens
-        // and the lane keys through the **same** `Keys` table, so — under the stock keymap and
-        // a rebind alike, on both boards, lens off and on, on every footer arm — they name the
-        // same glyph, the glyph taken from the table rather than written out. The view cell
-        // names the view the key switches *to*; the lens cell reports its state (`●` on, `○`
-        // off, never both) as the last movement cell before `/ find`, even on the empty board
-        // a lens or needle leaves; the lane cells are always present on a selection and live
-        // only when the selection names a lane — never on a header, which is not a card.
+    fn the_footer_keys_are_the_legends_keys() {
+        // Parity: the contextual footer and the `?` legend read the five keys through the
+        // **same** `Keys` table, so — on both boards, lens off and on, on every footer arm —
+        // the footer's keys are `t`, `o`, `Enter`, `x`, `?` in that order, each the glyph the
+        // table gives its action rather than one written out, and each one a key the legend
+        // names on a row of its own.
         use crate::keys::act;
         use crate::model::UiIntent;
         // The lane is left off the no-selection board: its `Queues` row is never filtered, so
@@ -3869,97 +3732,73 @@ mod tests {
             m.cards[4].badge = Badge::Crashed;
             m
         };
-        let rebound = afkd_lang::Keymap::rebound(&[
-            (Scope::Overview, "view", &["F"]),
-            (Scope::Overview, "filter_busy", &["Y"]),
-            (Scope::Overview, "queue_widen", &["W"]),
-            (Scope::Overview, "queue_narrow", &["N"]),
-        ]);
-        for keymap in [afkd_lang::Keymap::default(), rebound] {
-            let keys = Keys::from(&keymap);
-            let glyph = |action| keys.primary(action).expect("bound");
-            let (view_key, lens) = (glyph(act::LIST_VIEW), glyph(act::LIST_FILTER_BUSY));
-            let (widen, narrow) = (glyph(act::LIST_QUEUE_WIDEN), glyph(act::LIST_QUEUE_NARROW));
-            for flat in [false, true] {
-                for lensed in [false, true] {
-                    for (arm, name, on_lane) in [
-                        ("a group header", Some("lunchbox"), false),
-                        ("a card on a lane", Some("lunchbox.refine"), true),
-                        ("a card on no lane", Some("lunchbox.promo"), false),
-                        ("no selection", None, false),
-                    ] {
-                        let mut m = board(name.is_some());
-                        if flat {
-                            m.apply_intent(UiIntent::ViewToggle);
-                        }
-                        if lensed {
-                            m.apply_intent(UiIntent::FilterBusyToggle);
-                        }
-                        match name {
-                            Some(name) if !try_select(&mut m, name) => continue,
-                            Some(_) => {}
-                            None => {
-                                m.apply_intent(UiIntent::FilterBegin);
-                                for c in "zzz".chars() {
-                                    m.apply_intent(UiIntent::FilterPush(c));
-                                }
-                                m.apply_intent(UiIntent::FilterConfirm);
-                                assert_eq!(view(&m, m.started).rows, [] as [Row; 0]);
+        let keys = stock();
+        let want: Vec<String> = [
+            act::LIST_RUN,
+            act::LIST_OUTPUT,
+            act::LIST_PEEK,
+            act::LIST_STOP,
+            act::HELP,
+        ]
+        .map(|action| keys.primary(action).expect("bound"))
+        .to_vec();
+        assert_eq!(want, ["t", "o", "Enter", "x", "?"]);
+        for flat in [false, true] {
+            for lensed in [false, true] {
+                for (arm, name) in [
+                    ("a group header", Some("lunchbox")),
+                    ("a card on a lane", Some("lunchbox.refine")),
+                    ("a card on no lane", Some("lunchbox.promo")),
+                    ("no selection", None),
+                ] {
+                    let mut m = board(name.is_some());
+                    if flat {
+                        m.apply_intent(UiIntent::ViewToggle);
+                    }
+                    if lensed {
+                        m.apply_intent(UiIntent::FilterBusyToggle);
+                    }
+                    match name {
+                        Some(name) if !try_select(&mut m, name) => continue,
+                        Some(_) => {}
+                        None => {
+                            m.apply_intent(UiIntent::FilterBegin);
+                            for c in "zzz".chars() {
+                                m.apply_intent(UiIntent::FilterPush(c));
                             }
+                            m.apply_intent(UiIntent::FilterConfirm);
+                            assert_eq!(view(&m, m.started).rows, [] as [Row; 0]);
                         }
-                        let ctx = format!("{arm}, flat={flat}, lensed={lensed}, {view_key}");
-                        let v = list_view(&m, m.started, keys);
-                        let footer = v.footer_text();
-                        let legend = crate::legend::render_text(&crate::help::help_lines(
-                            m.ui.view(),
-                            m.is_flat(),
-                            keys,
-                        ));
-                        let (state, other) = if lensed {
-                            ("●", "○")
-                        } else {
-                            ("○", "●")
-                        };
-                        let lens_cell = format!("{lens} busy {state}");
-                        assert_eq!(v.footer_cell(&lens_cell), Some(true), "{ctx}: {footer}");
-                        assert_eq!(v.footer_cell(&format!("{lens} busy {other}")), None);
-                        let (at_lens, at_find) = (footer.find(&lens_cell), footer.find("/ find"));
-                        assert!(at_lens < at_find && at_find.is_some(), "{ctx}: {footer}");
+                    }
+                    let ctx = format!("{arm}, flat={flat}, lensed={lensed}");
+                    let v = list_view(&m, m.started, keys);
+                    let glyphs: Vec<String> = v
+                        .footer
+                        .hints()
+                        .iter()
+                        .filter_map(|h| match h {
+                            Hint::Key { keys, .. } => Some(keys.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(glyphs, want, "{ctx}: {}", v.footer_text());
+                    let legend = crate::help::help_lines(m.ui.view(), m.is_flat(), keys);
+                    for glyph in &glyphs {
                         assert!(
-                            legend.contains(&format!("{lens} Show only busy or crashed services"))
+                            legend.iter().any(|h| matches!(
+                                h,
+                                Hint::Key { keys, .. } if keys.split('/').any(|k| k == glyph)
+                            )),
+                            "{ctx}: the legend names {glyph:?}"
                         );
-
-                        let (to, legend_to) = if flat {
-                            ("grouped", "Grouped view")
-                        } else {
-                            ("flat", "Flat view (no group headers)")
-                        };
-                        assert!(legend.contains(&format!("{view_key} {legend_to}")), "{ctx}");
-                        if name.is_some() {
-                            assert_eq!(
-                                v.footer_cell(&format!("{view_key} {to}")),
-                                Some(true),
-                                "{ctx}"
-                            );
-                            for cell in [format!("{widen} widen"), format!("{narrow} narrow")] {
-                                assert_eq!(v.footer_cell(&cell), Some(on_lane), "{ctx}: {cell}");
-                            }
-                        }
-                        for (key, row) in [
-                            (&widen, "Widen the service's queue lane"),
-                            (&narrow, "Narrow the service's queue lane"),
-                        ] {
-                            assert!(legend.contains(&format!("{key} {row}")), "{ctx}: {row}");
-                        }
                     }
                 }
             }
         }
 
-        // The drain never swallows a view toggle: a quitting board keeps the lens beside the
-        // verbs a quit still serves per service (ADR-0026, 2026-10-07), and lensing it shows
-        // exactly what has not settled `Stopped` — a `Stopping` service, a `Busy` one, and the
-        // `Crashed` alarm.
+        // The drain never swallows a view toggle: a quitting board keeps the five keys and
+        // the lens beside them (ADR-0026, 2026-10-07), and lensing it shows exactly what has
+        // not settled `Stopped` — a `Stopping` service, a `Busy` one, and the `Crashed` alarm.
         let mut m = crate::model::testkit::ambiguous_leaves();
         m.apply_intent(UiIntent::GroupExpandAll);
         for (card, badge) in m.cards.iter_mut().zip([
@@ -3975,83 +3814,91 @@ mod tests {
         m.apply_intent(UiIntent::FilterBusyToggle);
         select_named(&mut m, "lunchbox.refine");
         let v = view(&m, m.started);
-        for cell in ["b busy ●", "s start", "t run now", "r restart"] {
+        for cell in [
+            "t run now",
+            "o output",
+            "Enter peek",
+            "x force-stop",
+            "? help",
+        ] {
             assert!(v.footer_cell(cell).is_some(), "{cell}: {}", v.footer_text());
         }
+        assert!(
+            v.footer_text().ends_with(" · busy only (b)"),
+            "{}",
+            v.footer_text()
+        );
         let names: Vec<&str> = service_rows(&v).iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["lunchbox.refine", "internal.refine", "standalone"]);
     }
 
     #[test]
     fn the_group_footer_folds_its_members_gates() {
-        // ADR-0064: a group header prints the same four operator cells as a service row, each
-        // live when **any** member could take it — the per-service gates folded over the
-        // members, poison included, so a key never fans out into an empty batch — and one `x`
-        // cell, reading `force-stop` once a member is wedged. Then its own collapse toggle (the
-        // verb reflecting the state) and the globals; the service-only keys are another arm's.
-        // (case, s1's badge and poison, s2's → s, x, t, r live, the `x` cell).
+        // ADR-0064: a group header prints the same five keys as a service row, `t` and `x`
+        // each live when **any** member could take it — the per-service gates folded over the
+        // members, so a key never fans out into an empty batch — and `x` reading `force-stop`
+        // once a member is wedged. `Enter` toggles the group there, so its verb reflects the
+        // fold, and `o` is dim, since the run view opens on a service.
+        // (case, s1's badge and poison, s2's → t, x live, the `x` cell).
         let cases = [
             (
                 "every member starting",
                 (Badge::Starting, false),
                 (Badge::Starting, false),
-                [false, true, false, true],
+                [false, true],
                 "x stop",
             ),
             (
                 "an idle and a stopped member",
                 (Badge::Idle, false),
                 (Badge::Stopped, false),
-                [true, true, true, true],
+                [true, true],
                 "x stop",
             ),
             (
                 "every member force-abandoned",
                 (Badge::Crashed, true),
                 (Badge::Crashed, true),
-                [false, false, false, false],
-                "x stop",
-            ),
-            (
-                "one of them re-armable",
-                (Badge::Crashed, true),
-                (Badge::Crashed, false),
-                [true, false, false, true],
+                [false, false],
                 "x stop",
             ),
             (
                 "a wedged member beside an idle one",
                 (Badge::Stopping, false),
                 (Badge::Idle, false),
-                [false, true, true, true],
+                [true, true],
                 "x force-stop",
             ),
         ];
-        for (case, s1, s2, live, stop) in cases {
+        for (case, s1, s2, [run, stop_live], stop) in cases {
             let mut m = grouped();
             for (card, (badge, poisoned)) in [(0, s1), (2, s2)] {
                 (m.cards[card].badge, m.cards[card].poisoned) = (badge, poisoned);
             }
             m.apply_intent(crate::model::UiIntent::SelectFirst);
-            let v = view(&m, m.started);
-            let cells: Vec<(String, bool)> = v.footer_cells().into_iter().take(4).collect();
-            let want: Vec<(String, bool)> = ["s start", stop, "t run now", "r restart"]
-                .into_iter()
-                .zip(live)
-                .map(|(cell, live)| (cell.to_owned(), live))
-                .collect();
-            assert_eq!(cells, want, "{case}");
+            let want: Vec<(String, bool)> = [
+                ("t run now", run),
+                ("o output", false),
+                ("Enter collapse", true),
+                (stop, stop_live),
+                ("? help", true),
+            ]
+            .map(|(cell, live)| (cell.to_owned(), live))
+            .to_vec();
+            assert_eq!(view(&m, m.started).footer_cells(), want, "{case}");
         }
 
         let mut m = grouped();
         m.apply_intent(crate::model::UiIntent::SelectFirst);
         assert_eq!(
             view(&m, m.started).footer_text(),
-            "s start  x stop  t run now  r restart  + widen  - narrow  Enter/h collapse  \
-             H/L fold all  v flat  g/G first/last  b busy ○  / find  Ctrl+R reload  ? help  q quit"
+            "t run now  o output  Enter collapse  x stop  ? help"
         );
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
-        assert!(view(&m, m.started).footer_text().contains("Enter/l expand"));
+        assert_eq!(
+            view(&m, m.started).footer_text(),
+            "t run now  o output  Enter expand  x stop  ? help"
+        );
     }
 
     #[test]
@@ -4732,17 +4579,16 @@ mod tests {
                 );
 
                 // Structurally: the very first hint is a key — and it is the *same* key on
-                // every badge. The actions category is four fixed cells now, so no leading
-                // seam marker precedes it and the arm's opening cell is a constant.
-                let want = if badge.can_start() {
-                    Hint::key("s", "start")
+                // every badge. The five keys are fixed, so the opening cell is a constant.
+                let want = if badge.can_run() {
+                    Hint::key("t", "run now")
                 } else {
-                    Hint::dim_key("s", "start")
+                    Hint::dim_key("t", "run now")
                 };
                 assert_eq!(
-                    v.footer.first(),
+                    v.footer.hints().first(),
                     Some(&want),
-                    "{leg}: the footer opens on `s start`, weighted by the gate: {:?}",
+                    "{leg}: the footer opens on `t run now`, weighted by the gate: {:?}",
                     v.footer_cells()
                 );
 
@@ -4782,12 +4628,12 @@ mod tests {
         let mut m = grouped_open();
         for path in ["afkd", "backup", "selfdev"] {
             let v = select_named(&mut m, path);
-            // The group arm's four operator cells are fixed too, so its opening hint is the
-            // same constant — dim here, since a header's members are all `Starting`.
+            // The group arm's five keys are fixed too, so its opening hint is the same
+            // constant — live here, since a header's members are all parked `Idle`.
             assert_eq!(
-                v.footer.first(),
-                Some(&Hint::dim_key("s", "start")),
-                "{path}: the footer opens on `s start`: {:?}",
+                v.footer.hints().first(),
+                Some(&Hint::key("t", "run now")),
+                "{path}: the footer opens on `t run now`: {:?}",
                 v.footer_cells()
             );
             let ft = v.footer_text();
@@ -4813,31 +4659,15 @@ mod tests {
         }
     }
 
-    /// The footer's action category — everything before the first seam — as `(cell, live)`;
-    /// the poisoned card's `✕` note rides there too but is a `Note`, not a key, so it is
-    /// skipped.
-    fn action_cells(v: &ListView) -> Vec<(String, bool)> {
-        v.footer
-            .iter()
-            .take_while(|h| !matches!(h, Hint::Break))
-            .filter_map(|h| match h {
-                Hint::Key { live, .. } => {
-                    Some((crate::legend::render_text(std::slice::from_ref(h)), *live))
-                }
-                Hint::Note { .. } => None,
-                other => panic!("the actions category is keys and the ✕ note, got {other:?}"),
-            })
-            .collect()
-    }
-
     #[test]
     fn the_service_footer_lives_exactly_the_keys_its_state_can_take() {
-        // The selected-service footer prints the same six action cells in the same `s x t r +
-        // -` order whatever the card's state — `x` reading `force-stop` on a wedged `Stopping`
-        // card, the one relabel — so the block never reflows under the operator; only the
-        // weights move, and they are the dispatch gates `crates/app` folds for real. A
-        // force-abandoned crash refuses a re-arm, so it dims `s`/`r` too and explains itself
-        // with the shared recovery note.
+        // The selected-service footer prints the same five keys in the same order whatever
+        // the card's state — `x` reading `force-stop` on a wedged `Stopping` card, the one
+        // relabel — so the footer never reflows under the operator; only the weights move,
+        // and `t`'s and `x`'s are the dispatch gates `crates/app` folds for real. `o`, `Enter`
+        // and `?` reach a service in any state. A force-abandoned crash carries no note: the
+        // keys its poison refuses are in the `?` overlay, and the info view's `Recovery` row
+        // says what lifts it.
         type Event = fn(String) -> ServiceEvent;
         let armed: Event = |service| ServiceEvent::Armed { service };
         let queued: Event = |service| ServiceEvent::Queued {
@@ -4862,41 +4692,20 @@ mod tests {
             poisoned: true,
         };
         let orphaned: Event = |service| ServiceEvent::Orphaned { service };
-        // (case, the events folded onto the selected card → s, x, t, r live).
-        let cases: [(&str, &[Event], [bool; 4]); 10] = [
-            (
-                "starting, its init still running",
-                &[],
-                [false, true, false, true],
-            ),
-            ("idle", &[armed], [false, true, true, true]),
-            (
-                "a settled orphan",
-                &[armed, orphaned],
-                [false, true, true, true],
-            ),
-            ("queued on a lane", &[queued], [false, true, false, true]),
-            (
-                "checking its board",
-                &[checking],
-                [false, true, false, true],
-            ),
-            ("busy", &[armed, ran], [false, true, false, true]),
-            (
-                "a wedged drain",
-                &[armed, stopping],
-                [false, true, false, false],
-            ),
-            ("stopped", &[stopped], [true, false, false, true]),
-            ("crashed", &[crashed], [true, false, false, true]),
-            (
-                "force-abandoned",
-                &[abandoned],
-                [false, false, false, false],
-            ),
+        // (case, the events folded onto the selected card → t, x live).
+        let cases: [(&str, &[Event], [bool; 2]); 10] = [
+            ("starting, its init still running", &[], [false, true]),
+            ("idle", &[armed], [true, true]),
+            ("a settled orphan", &[armed, orphaned], [true, true]),
+            ("queued on a lane", &[queued], [false, true]),
+            ("checking its board", &[checking], [false, true]),
+            ("busy", &[armed, ran], [false, true]),
+            ("a wedged drain", &[armed, stopping], [false, true]),
+            ("stopped", &[stopped], [false, false]),
+            ("crashed", &[crashed], [false, false]),
+            ("force-abandoned", &[abandoned], [false, false]),
         ];
-        let note = format!("✕ {}", crate::model::POISON_RECOVERY);
-        for (case, events, live) in cases {
+        for (case, events, [run, stop_live]) in cases {
             let mut m = model();
             for event in events {
                 m.apply(event("deploy_stage".into()), m.started);
@@ -4907,24 +4716,23 @@ mod tests {
             } else {
                 "x stop"
             };
-            let lane = events.contains(&queued);
             let want: Vec<(String, bool)> = [
-                "s start",
-                stop,
-                "t run now",
-                "r restart",
-                "+ widen",
-                "- narrow",
+                ("t run now", run),
+                ("o output", true),
+                ("Enter peek", true),
+                (stop, stop_live),
+                ("? help", true),
             ]
-            .into_iter()
-            .zip(live.into_iter().chain([lane, lane]))
             .map(|(cell, live)| (cell.to_owned(), live))
-            .collect();
-            assert_eq!(action_cells(&v), want, "{case}");
-            assert_eq!(
-                v.footer_text().contains(&note),
-                *events == [abandoned],
-                "{case}"
+            .to_vec();
+            assert_eq!(v.footer_cells(), want, "{case}");
+            assert!(
+                v.footer
+                    .hints()
+                    .iter()
+                    .all(|h| matches!(h, Hint::Key { .. })),
+                "{case}: the footer is the five keys and nothing else: {:?}",
+                v.footer
             );
         }
 
@@ -4934,52 +4742,78 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectDown);
         assert_eq!(view(&m, m.started).footer_cell("t run now"), Some(true));
 
-        // The whole arm, on an idle card: the actions, then movement and the views (no
-        // half-page key on the short list), then the globals — bracket-free, one key a cell.
+        // The whole footer, on an idle card: bracket-free, one key a cell.
         let mut m = model();
         m.apply(armed("deploy_stage".into()), m.started);
         assert_eq!(
             view(&m, m.started).footer_text(),
-            "s start  x stop  t run now  r restart  + widen  - narrow  o output  i info  \
-             Enter peek  g/G first/last  v flat  b busy ○  / find  Ctrl+R reload  ? help  q quit"
+            "t run now  o output  Enter peek  x stop  ? help"
         );
     }
 
     #[test]
-    fn poisoned_recovery_wording_is_shared_across_footer_and_info_view() {
-        // Parity: the footer note and the info-view `Recovery` row explain the same poisoned
-        // dead-end, so they must render byte-identical text — not two hand-copied literals
-        // that can drift. Fold one poisoned `Crashed` fixture, pull the value each surface
-        // emits, and assert they match (and match the shared source of truth). `crate::parity`
-        // proves the same for the trace surfaces.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Crashed {
-                service: "deploy_stage".into(),
-                reason: "force-stopped; thread abandoned".into(),
-                poisoned: true,
-            },
-            m.started,
-        );
-        // The footer note's label (the `✕`-glyph `Hint::Note` the selected-service branch adds).
-        let footer = view(&m, m.started).footer;
-        let footer_note = footer
-            .iter()
-            .find_map(|h| match h {
-                Hint::Note { glyph, label } if glyph == "✕" => Some(label.clone()),
-                _ => None,
-            })
-            .expect("poisoned footer carries a ✕ recovery note");
-        // The info view's `Recovery` row value for the same card.
-        m.apply_intent(crate::model::UiIntent::InfoToggle);
-        let info = crate::infoview::info_view(&m, m.started, stock()).unwrap();
-        let info_row = info
-            .rows()
-            .find(|(l, _)| l == "Recovery")
-            .map(|(_, v)| v.clone())
-            .expect("poisoned info view carries a Recovery row");
-        assert_eq!(footer_note, info_row, "the two surfaces must not drift");
-        assert_eq!(footer_note, crate::model::POISON_RECOVERY);
+    fn the_lens_affordance_names_each_lens_on() {
+        // A lens hides rows, and the footer says so: each lens that is on closes the footer as
+        // its state and the key that clears it, glued on after the five keys, so a board
+        // lensed down to nothing still names the key that undoes it. With neither lens on the
+        // footer is the five keys alone. Over a non-ASCII needle matching a non-ASCII name, on
+        // the stock keymap.
+        use crate::model::UiIntent;
+        // `t` is dim: a `Busy` card cannot take a run.
+        let keys = "t run now  o output  Enter peek  x stop  ? help";
+        for (filter, busy, tail) in [
+            (false, false, None),
+            (true, false, Some(" · /stäub (esc)")),
+            (false, true, Some(" · busy only (b)")),
+            (true, true, Some(" · /stäub (esc) · busy only (b)")),
+        ] {
+            let mut m = DashboardModel::seed(
+                "lunchbox.conf",
+                Instant::now(),
+                vec![CardModel::seed(
+                    "lunchbox.stäubchen-north",
+                    "Every 5m",
+                    false,
+                )],
+            );
+            // Busy, so the busy lens keeps the row.
+            m.cards[0].badge = Badge::Busy;
+            m.select_initial();
+            if filter {
+                m.apply_intent(UiIntent::FilterBegin);
+                for c in "stäub".chars() {
+                    m.apply_intent(UiIntent::FilterPush(c));
+                }
+                m.apply_intent(UiIntent::FilterConfirm);
+            }
+            if busy {
+                m.apply_intent(UiIntent::FilterBusyToggle);
+            }
+            let v = view(&m, m.started);
+            // The lenses keep the service and the selection on it.
+            assert_eq!(
+                v.footer_cell("Enter peek"),
+                Some(true),
+                "filter={filter}, busy={busy}: the service row is selected"
+            );
+            let hints = v.footer.hints();
+            let bares: Vec<&Hint> = hints
+                .iter()
+                .filter(|h| matches!(h, Hint::Bare(_)))
+                .collect();
+            match tail {
+                None => assert_eq!(bares, [] as [&Hint; 0], "no lens, no affordance"),
+                Some(tail) => {
+                    assert_eq!(hints.last(), Some(&Hint::bare(tail)), "{tail}");
+                    assert_eq!(bares.len(), 1, "one affordance: {:?}", v.footer);
+                }
+            }
+            assert_eq!(
+                v.footer_text(),
+                format!("{keys}{}", tail.unwrap_or_default()),
+                "filter={filter}, busy={busy}"
+            );
+        }
     }
 
     #[test]
@@ -4998,94 +4832,25 @@ mod tests {
         let empty = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
         let ev = view(&empty, empty.started);
         assert_eq!(ev.selected, None);
-        assert!(ev.footer_text().contains("q quit"));
-        // ADR-0030/ADR-0068: the no-selection footer also advertises `[o] output` and `[i] info`.
-        assert!(
-            ev.footer_text().contains("o output"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            ev.footer_text().contains("i info"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        // The selection-requiring keys are omitted entirely — not printed dim, and not in
-        // the retired `(…)` parenthetical form either: start, stop and restart all need a
-        // selection, and this arm composes no actions category at all (a *different* rule
-        // from the state gate, which dims a cell the selected row cannot take right now).
-        assert!(
-            !ev.footer_text().contains("(s) start"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            !ev.footer_text().contains("(x) stop"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            !ev.footer_text().contains("(r) restart"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            !ev.footer_text().contains("s start"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            !ev.footer_text().contains("x stop"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            !ev.footer_text().contains("r restart"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            !ev.footer_text().contains("(s)"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            !ev.footer_text().contains("(x)"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            !ev.footer_text().contains("(r)"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        // Still shows the global keys, with clean spacing (no doubled-gap run).
-        assert!(
-            ev.footer_text().contains("Ctrl+R reload"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            ev.footer_text().contains("/ find"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            ev.footer_text().contains("? help"),
-            "got {:?}",
-            ev.footer_text()
-        );
-        // The no-selection footer whitens its keys structurally — no bracket survives.
-        assert!(
-            !ev.footer_text().contains('['),
-            "no bracket in the footer: {:?}",
-            ev.footer_text()
-        );
-        assert!(
-            !ev.footer_text().contains("    "),
-            "no four-space gap: {:?}",
-            ev.footer_text()
-        );
+        // With nothing selected the four keys that act on a service are printed dim, holding
+        // their places, so the footer has the shape it has on a row; only `? help` is live.
+        // `o` is dim too: the run view opens on a service, and there is none.
+        let want: Vec<(String, bool)> = [
+            ("t run now", false),
+            ("o output", false),
+            ("Enter peek", false),
+            ("x stop", false),
+            ("? help", true),
+        ]
+        .map(|(cell, live)| (cell.to_owned(), live))
+        .to_vec();
+        assert_eq!(ev.footer_cells(), want);
+        // The no-selection footer whitens its keys structurally — no bracket survives, and
+        // the spacing is clean (no doubled-gap run).
+        let ft = ev.footer_text();
+        assert_eq!(ft, "t run now  o output  Enter peek  x stop  ? help");
+        assert!(!ft.contains('['), "no bracket in the footer: {ft:?}");
+        assert!(!ft.contains("    "), "no four-space gap: {ft:?}");
     }
 
     #[test]
@@ -5216,7 +4981,7 @@ mod tests {
         // (re-glyphing the badge moves the header with it), the capitalized `Quitting`, and a
         // `(n busy)` count of the runs a forced shutdown would interrupt — a `Stopping` card
         // whose run is still live included — omitted outright at zero. The footer keeps its
-        // contextual legend and restates none of it: its one `busy` is the lens key.
+        // five keys and restates none of it.
         type Event = fn(String) -> ServiceEvent;
         let armed: Event = |service| ServiceEvent::Armed { service };
         let ran: Event = |service| ServiceEvent::RunStarted { service };
@@ -5255,14 +5020,9 @@ mod tests {
                 "{case}"
             );
             let footer = v.footer_text();
-            for prose in ["Quitting", "draining", "busy)", "in-flight"] {
+            for prose in ["Quitting", "draining", "busy", "in-flight"] {
                 assert!(!footer.contains(prose), "{case}: {prose:?} in {footer}");
             }
-            assert_eq!(
-                footer.matches("busy").count(),
-                1,
-                "{case}: only the lens cell"
-            );
         }
         let m = model();
         assert_eq!(
@@ -5370,27 +5130,19 @@ mod tests {
 
     #[test]
     fn quitting_footer_is_the_contextual_footer_minus_refused() {
-        // The "cannot advertise a refused key, cannot hide a live one" proof, computed
-        // rather than hand-listed. Over `total_rebind` every action owns a unique glyph, so
-        // each rendered key cell can be attributed to its action: the quitting footer must be
-        // the ordinary footer with exactly the `REFUSED_WHILE_QUITTING` cells removed.
-        //
-        // Only the `Key` cells are compared, deliberately: `is_quitting()` independently
-        // suppresses the row's own `(orphan)`/`(stale)` markers, which is a different
-        // surface.
-        let km = total_rebind();
-        let refused: Vec<String> = crate::keys::REFUSED_WHILE_QUITTING
-            .iter()
-            .map(|&a| {
-                Keys::from(&km)
-                    .primary(a)
-                    .expect("a total rebind binds every action")
-            })
-            .collect();
-        // A key cell survives the drain iff none of its `/`-joined glyphs names a refused
-        // action (a pair cell drops whole when either half is refused).
-        let survives = |cell: &str| !cell.split('/').any(|g| refused.iter().any(|r| r == g));
-
+        // The "cannot advertise a refused key, cannot hide a live one" proof: the drain
+        // refuses none of the five keys, so the quitting footer is the ordinary footer, cell
+        // for cell, on every cursor position and both filter branches.
+        use crate::keys::{act, refused_while_quitting};
+        for action in [
+            act::LIST_RUN,
+            act::LIST_OUTPUT,
+            act::LIST_PEEK,
+            act::LIST_STOP,
+            act::HELP,
+        ] {
+            assert!(!refused_while_quitting(action), "{action:?} is refused");
+        }
         let mut m = draining();
         m.begin_quitting(m.started);
         // Every cursor position the drain footer can describe, plus the filter branches.
@@ -5411,61 +5163,25 @@ mod tests {
                 // `footer()` directly, so the *same* model (same rows, same cursor) is
                 // rendered under both bits — the only difference is the suppression under
                 // test.
-                let rows = list_view(&m, m.started, Keys::from(&km)).rows;
+                let rows = list_view(&m, m.started, stock()).rows;
                 let cursor = (!rows.is_empty()).then(|| m.selected_index());
-                let cells = |quitting: bool| -> Vec<(String, String)> {
-                    footer(
-                        &m,
-                        &rows,
-                        cursor,
-                        m.started,
-                        Keys::from(&km).quitting(quitting),
-                    )
-                    .into_iter()
-                    .filter_map(|h| match h {
-                        Hint::Key { keys, label, .. } => Some((keys, label)),
-                        _ => None,
-                    })
-                    .collect()
+                let at = |quitting: bool| {
+                    footer(&m, &rows, cursor, m.started, stock().quitting(quitting))
                 };
-                let plain = cells(false);
-                let drained = cells(true);
-                let expected: Vec<_> = plain
-                    .iter()
-                    .filter(|(cell, _)| survives(cell))
-                    .cloned()
-                    .collect();
                 assert_eq!(
-                    drained, expected,
-                    "row {row} (filter {needle:?}): the drained footer is the contextual \
-                     footer minus exactly the refused cells"
+                    at(true),
+                    at(false),
+                    "row {row} (filter {needle:?}): the drained footer is the contextual footer"
                 );
                 m.apply_intent(crate::model::UiIntent::FilterClear);
             }
         }
-        // Sanity, twofold: the fixture really does exercise the suppression (so an all-empty
-        // diff can never pass this vacuously), and `list_view` derives the bit from the model
-        // — the drained footer is what a caller handing in a plain `Keys` actually gets.
+        // `list_view` derives the bit from the model, and the drained footer is the operator's
+        // five keys — never a drain report, which is the header's alone.
         m.apply_intent(crate::model::UiIntent::SelectFirst);
         m.apply_intent(crate::model::UiIntent::SelectDown);
-        let rows = list_view(&m, m.started, Keys::from(&km)).rows;
-        let cursor = Some(m.selected_index());
-        let plain = footer(
-            &m,
-            &rows,
-            cursor,
-            m.started,
-            Keys::from(&km).quitting(false),
-        );
-        let drained = list_view(&m, m.started, Keys::from(&km)).footer;
-        assert!(
-            drained.len() < plain.len(),
-            "the fixture must lose hints to the drain: {drained:?} vs {plain:?}"
-        );
-        // And on the stock keymap the drained legend is the operator's whole contextual
-        // footer bar the reload — never a drain report, which is the header's alone.
         let stock_footer = view(&m, m.started).footer_text();
-        assert!(stock_footer.starts_with("s start"), "{stock_footer}");
+        assert!(stock_footer.starts_with("t run now"), "{stock_footer}");
         for gone in ["reload", "Ctrl+R", "Quitting", "draining"] {
             assert!(!stock_footer.contains(gone), "{gone:?} in {stock_footer}");
         }
@@ -5502,7 +5218,7 @@ mod tests {
         // with the active needle and the key that clears it.
         let expired = view(&m, m.started + crate::model::FLASH_TIMEOUT).footer_text();
         assert!(
-            expired.starts_with("s start") && expired.contains("/dep") && expired.contains("(esc)"),
+            expired.starts_with("t run now") && expired.ends_with(" · /dep (esc)"),
             "{expired:?}"
         );
 
@@ -9056,11 +8772,11 @@ mod tests {
     }
 
     #[test]
-    fn queue_footer_offers_the_two_lane_verbs_and_nothing_that_is_inert_there() {
-        // The footer half: a lane row's footer advertises exactly what works there — the two
-        // lane verbs, then movement/view, then the globals. No operator key (`s`/`x`/`t`/`r`),
-        // no inspect key (`o`/`i`/`Enter`), and no lane name: the selection bar says which row
-        // it describes.
+    fn a_lane_row_dims_every_key_but_help() {
+        // The footer half: a lane row is not a card, so none of the four keys that act on
+        // a service can take it. They stay printed, dim, so the footer keeps its shape as
+        // the cursor crosses into the `Queues` section, and only `? help` is live. No lane
+        // name either: the selection bar says which row it describes.
         let mut m = queue_board();
         // Onto `ops.gpu`, the lane whose name a footer naming its selection could not hide
         // inside a label (unlike `wide`, which lives inside the word `widen`).
@@ -9069,20 +8785,18 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectUp);
         assert_eq!(m.selected_queue().map(|(l, _)| l), Some("ops.gpu"));
         let v = view(&m, m.started);
-        let cells = v.footer_cells();
-        assert_eq!(
-            cells.first(),
-            Some(&("h narrow".to_owned(), true)),
-            "the arm opens on the narrow verb: {cells:?}"
-        );
-        assert!(
-            cells.iter().any(|(c, live)| c == "l widen" && *live),
-            "…and offers the widen verb: {cells:?}"
-        );
+        let want: Vec<(String, bool)> = [
+            ("t run now", false),
+            ("o output", false),
+            ("Enter peek", false),
+            ("x stop", false),
+            ("? help", true),
+        ]
+        .map(|(cell, live)| (cell.to_owned(), live))
+        .to_vec();
+        assert_eq!(v.footer_cells(), want);
         let ft = v.footer_text();
-        for absent in [
-            "start", "stop", "run now", "restart", "output", "info", "peek", "Queues", "ops.",
-        ] {
+        for absent in ["Queues", "ops."] {
             assert!(
                 !ft.contains(absent),
                 "the lane footer names {absent:?}: {ft:?}"
@@ -9094,40 +8808,12 @@ mod tests {
             !ft.contains(QUEUE_LANE_GLYPH),
             "the lane footer draws the lane glyph: {ft:?}"
         );
-        // It keeps what it shares with every other arm: movement, the view toggle keyed to
-        // the view it would switch **to** (a lane row exists in both, so the label is
-        // state-keyed — the fixture parks grouped, so it offers `flat`), the lens and the find.
-        for cell in ["g/G first/last", "v flat", "b busy ○", "/ find", "q quit"] {
-            assert!(
-                cells.iter().any(|(c, live)| c == cell && *live),
-                "the lane footer keeps {cell:?}: {cells:?}"
-            );
-        }
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        let v = view(&m, m.started);
-        assert!(
-            v.footer_cells().iter().any(|(c, _)| c == "v grouped"),
-            "the view hint names the destination in the other view too: {:?}",
-            v.footer_cells()
-        );
 
-        // The drain half, under ADR-0026's 2026-10-07 amendment: a quit serves a lane
-        // capacity change — a lane whose services' band has not been reached still runs work — so
-        // neither lane verb is in `REFUSED_WHILE_QUITTING` and the arm keeps both cells.
-        let mut m = queue_board();
-        m.apply_intent(crate::model::UiIntent::SelectLast);
-        // The drain bit is the **model's** — `list_view` re-derives it from the run state, so
-        // a footer built against a quitting model can never advertise a refused key.
+        // The drain half: a quit refuses none of the five, so a quitting board's lane row
+        // shows the same footer. The drain bit is the **model's** — `list_view` re-derives it
+        // from the run state, so a footer built against a quitting model can never advertise a
+        // refused key.
         m.begin_quitting(m.started);
-        let v = view(&m, m.started);
-        let cells = v.footer_cells();
-        for kept in ["h narrow", "l widen"] {
-            assert!(
-                cells.iter().any(|(c, _)| c == kept),
-                "a drain keeps {kept:?}: {cells:?}"
-            );
-        }
-        // …beside the rest of the arm.
-        assert!(cells.iter().any(|(c, _)| c == "q quit"), "{cells:?}");
+        assert_eq!(view(&m, m.started).footer_cells(), want);
     }
 }

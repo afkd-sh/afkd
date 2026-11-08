@@ -422,9 +422,9 @@ pub(crate) mod testkit {
     ///   surviving literal — in any cell, present or future — fails.
     /// - [`Hint::Bare`] / [`Hint::Note`] labels are free prose (a drain count, a user's
     ///   filter needle, a selected service's name, "Stale (new config…)"), so a char sweep
-    ///   is unwritable. Instead the two known prose-embedded default glyphs — the `(esc)`
-    ///   affordance and the filter prompt's `/` — are asserted gone. **A new prose-embedded
-    ///   key needs a new pattern here.**
+    ///   is unwritable. Instead the three known prose-embedded default glyphs — the `(esc)`
+    ///   and `(b)` lens affordances and the filter prompt's `/` — are asserted gone. **A new
+    ///   prose-embedded key needs a new pattern here.**
     pub(crate) fn assert_no_literal_key_survives(hints: &[Hint]) {
         for hint in hints {
             match hint {
@@ -439,7 +439,7 @@ pub(crate) mod testkit {
                     }
                 }
                 Hint::Bare(label) | Hint::Note { label, .. } => {
-                    for pattern in ["(esc)", "/ filter:", " · /"] {
+                    for pattern in ["(esc)", "only (b)", "/ filter:", " · /"] {
                         assert!(
                             !label.contains(pattern),
                             "prose {label:?} still embeds the hardcoded key {pattern:?}"

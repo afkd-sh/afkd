@@ -40,7 +40,7 @@ use crate::layout::{
     LoadPart, LoadSpan, Mark, Row, RowKind, UsageRanges, COLUMN_ORDER, TREE_BODY_BAR,
     TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
 };
-use crate::legend::{self, Hint};
+use crate::legend::{self, BadgeEnds, Hint, ListFooter};
 use crate::logview::{log_view, LogView};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, Pane, RunState, UiIntent};
 use crate::notice::Verb;
@@ -972,18 +972,18 @@ fn render_list(
     // is capped against, so the table keeps its body floor.
     let rule = rule_line(area.width, palette);
     let rule_rows = u16::from(rule.is_some());
-    // The footer wraps to as many lines as it needs, capped to keep the table's body floor.
-    let footer_rows = footer_rows(
+    let footer = list_footer_lines(
         &view.footer,
         area.width,
         area.height.saturating_sub(rule_rows),
+        palette,
     );
 
     let chunks = Layout::vertical([
         Constraint::Length(LIST_TITLE_ROWS),
         Constraint::Min(0),
         Constraint::Length(rule_rows),
-        Constraint::Length(footer_rows.len() as u16),
+        Constraint::Length(footer.len() as u16),
     ])
     .split(area);
 
@@ -1046,7 +1046,93 @@ fn render_list(
     if let Some(rule) = rule {
         frame.render_widget(Paragraph::new(rule), chunks[2]);
     }
-    render_footer(frame, &footer_rows, chunks[3], palette);
+    frame.render_widget(Paragraph::new(footer), chunks[3]);
+}
+
+/// The list footer's painted lines, the one source of its height for drawing and the tests.
+/// Prose wraps as every footer does ([`footer_rows`]). The keys fit the width on one row of
+/// badges ([`legend::fit_badges`]), under the lens affordance in the footer's dim base while a
+/// lens is on. Both are capped to keep the table's body floor, so at one row the affordance
+/// outranks the badges: it names the key that undoes a lens, and `?` is not lost behind it.
+fn list_footer_lines(
+    footer: &ListFooter,
+    width: u16,
+    term_h: u16,
+    palette: Palette,
+) -> Vec<Line<'static>> {
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    match footer {
+        ListFooter::Prose(hints) => footer_rows(hints, width, term_h)
+            .iter()
+            .map(|row| hint_line(row, dim, palette))
+            .collect(),
+        ListFooter::Badges {
+            keys,
+            ends,
+            affordance,
+        } => {
+            let mut lines: Vec<Line<'static>> = affordance
+                .iter()
+                .map(|a| Line::styled(a.clone(), dim))
+                .collect();
+            let fitted = legend::fit_badges(keys, usize::from(width), *ends);
+            lines.push(badge_line(&fitted, *ends, palette));
+            lines.truncate(footer_cap(term_h));
+            lines
+        }
+    }
+}
+
+/// Paints one row of key badges, [`legend::BADGE_GAP`] apart: each key between its `ends`,
+/// a space, then its label. At 24-bit the key is bold text on the rule tone, its round caps
+/// in that tone or its blank ends on it, and the label muted. At 16 colours the key and its
+/// blank ends are one reversed block, and under `NO_COLOR` the key is bold; the label takes
+/// the footer's dim base at both. A key the selection cannot take changes only its key, faint
+/// and not bold, so its badge keeps its shape. A hint that is not a key paints as prose.
+fn badge_line(row: &[Hint], ends: BadgeEnds, palette: Palette) -> Line<'static> {
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let [left, right] = ends.caps().unwrap_or(["", ""]);
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (i, hint) in row.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" ".repeat(legend::BADGE_GAP)));
+        }
+        let Hint::Key { keys, label, live } = hint else {
+            spans.extend(hint_line(std::slice::from_ref(hint), dim, palette).spans);
+            continue;
+        };
+        if let Some(badge) = palette.night_hue(Night::Rule) {
+            let key = if *live {
+                night_style(palette, Night::Text).add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(palette, Hue::Faint)
+            };
+            let cap = match ends {
+                BadgeEnds::Round => Style::default().fg(badge),
+                BadgeEnds::Blank | BadgeEnds::Bare => Style::default().bg(badge),
+            };
+            spans.extend([
+                Span::styled(left, cap),
+                Span::styled(keys.clone(), key.bg(badge)),
+                Span::styled(right, cap),
+                Span::raw(" "),
+                Span::styled(label.clone(), night_style(palette, Night::Muted)),
+            ]);
+        } else {
+            let key = match (palette.on(), *live) {
+                (true, true) => Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                (true, false) => fg_style(palette, Hue::Faint).add_modifier(Modifier::REVERSED),
+                (false, true) => dim.add_modifier(Modifier::BOLD),
+                (false, false) => dim,
+            };
+            spans.extend([
+                Span::styled(format!("{left}{keys}{right}"), key),
+                Span::raw(" "),
+                Span::styled(label.clone(), dim),
+            ]);
+        }
+    }
+    Line::from(spans)
 }
 
 /// Renders a view's wrapped footer `rows` into `area`.
@@ -2322,50 +2408,28 @@ const TITLE_ROWS: u16 = 2;
 const LIST_TITLE_ROWS: u16 = TITLE_ROWS + 1;
 
 /// The footer rows the shell renders, the one source of footer geometry for drawing and the
-/// viewport stamps. A categorised footer takes the column grid's shortest fitting rung; failing
-/// that, the grid with its dim cells shed; failing that, the hotkeys hidden. An uncategorised
-/// footer wraps flat. Capped so the body keeps its [`FOOTER_BODY_FLOOR`].
+/// viewport stamps. A categorised footer takes the column grid's shortest fitting rung;
+/// failing that, the hotkeys hidden behind the help key. An uncategorised footer wraps flat.
+/// Capped so the body keeps its [`FOOTER_BODY_FLOOR`].
 fn footer_rows(footer: &[Hint], width: u16, term_h: u16) -> Vec<Vec<Hint>> {
-    let cap = term_h.saturating_sub(TITLE_ROWS + FOOTER_BODY_FLOOR).max(1) as usize;
+    let cap = footer_cap(term_h);
     // A narrow or short terminal hides the hotkeys, never a wide one.
     if let Some(grid) = legend::grid_rows(footer, width as usize).filter(|rows| rows.len() <= cap) {
         return grid;
     }
-    // The `cap` filter is load-bearing: a short terminal must still reach the hide, since the
-    // shed grid is no shorter.
-    if let Some(grid) = legend::grid_rows(&legend::shed_dim(footer), width as usize)
-        .filter(|rows| rows.len() <= cap)
-    {
-        return grid;
-    }
-    // The hide runs on the original footer: its help cell is live regardless.
+    // The hide is one row at most, so it always fits the cap.
     if let Some(rows) = legend::hidden_rows(footer) {
-        return shed_hidden(rows, cap);
+        return rows;
     }
     let mut rows = legend::wrap_hints(footer, width as usize);
     rows.truncate(cap);
     rows
 }
 
-/// Sheds the hidden-hotkey footer to `cap` rows: notes go first, bottom-up, then help. The way
-/// into the hotkeys outranks why a key is missing; only a filter header outranks it.
-fn shed_hidden(mut rows: Vec<Vec<Hint>>, cap: usize) -> Vec<Vec<Hint>> {
-    while rows.len() > cap {
-        let note = rows
-            .iter()
-            .rposition(|row| matches!(row.first(), Some(Hint::Note { .. })));
-        let help = rows
-            .iter()
-            .rposition(|row| matches!(row.first(), Some(Hint::Key { .. })));
-        match note.or(help) {
-            Some(at) => {
-                rows.remove(at);
-            }
-            // Only header rows left.
-            None => rows.truncate(cap),
-        }
-    }
-    rows
+/// The most rows a footer takes on a `term_h`-row terminal: what the title band and the body's
+/// [`FOOTER_BODY_FLOOR`] leave, and always one.
+fn footer_cap(term_h: u16) -> usize {
+    usize::from(term_h.saturating_sub(TITLE_ROWS + FOOTER_BODY_FLOOR).max(1))
 }
 
 /// The height of a title-pinned body, for the render tests' log viewport.
@@ -3496,46 +3560,17 @@ mod tests {
     }
 
     #[test]
-    fn hint_line_never_whitens_the_affordance() {
-        // A contextual legend footer with an active filter carries dynamic text — the
-        // ` · /needle (esc)` affordance, a glued `Bare`. Only the keys (`x`, `q`) whiten; the
-        // needle never does — no brackets either. The fixture is filtered on a non-ASCII
-        // needle over the production wide-glyph, non-ASCII name, so the styling is read over
-        // the shapes that actually ship.
-        use crate::event::ServiceEvent;
-        use crate::layout::list_view;
-        use crate::model::{CardModel, DashboardModel, UiIntent};
-        let mut m = DashboardModel::seed(
-            "lunchbox.conf",
-            Instant::now(),
-            vec![CardModel::seed(
-                "lunchbox.stäubchen-north",
-                "every 5m",
-                false,
-            )],
-        );
-        // Make the one service busy (so `x stop` is live) and confirm a filter matching it.
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "lunchbox.stäubchen-north".into(),
-            },
-            m.started,
-        );
-        m.apply_intent(UiIntent::FilterBegin);
-        for c in "stäubchen".chars() {
-            m.apply_intent(UiIntent::FilterPush(c));
-        }
-        m.apply_intent(UiIntent::FilterConfirm);
-        let v = list_view(&m, m.started, stock());
-        assert!(
-            legend::render_text(&v.footer).contains("(esc)"),
-            "the affordance is present: {:?}",
-            v.footer
-        );
-
-        // `hint_line` paints a *row*, never the raw footer: the row builders own the category
-        // seams, so read the flat row the shell would hand it at a fitting width.
-        let row = legend::wrap_hints(&v.footer, 200).remove(0);
+    fn hint_line_paints_two_axes() {
+        // `hint_line` paints the run and info footers, a flash and the filter prompt. The row
+        // holds every kind of cell it meets: a key the selection cannot take, live ones, and
+        // a glued `Bare` carrying dynamic text, a non-ASCII needle and its clearing key. Only
+        // the live keys (`x`, `?`) whiten; the needle never does, and no bracket renders.
+        let row = vec![
+            Hint::dim_key("t", "run now"),
+            Hint::key("x", "stop"),
+            Hint::key("?", "help"),
+            Hint::bare(" · /stäubchen (esc)"),
+        ];
         let dim = Style::default().add_modifier(Modifier::DIM);
         let line = hint_line(&row, dim, Palette::Ansi);
         let white: Vec<String> = line
@@ -3550,8 +3585,8 @@ mod tests {
             "the stop key whitens: {white:?}"
         );
         assert!(
-            white.contains(&"q".to_owned()),
-            "the quit key whitens: {white:?}"
+            white.contains(&"?".to_owned()),
+            "the help key whitens: {white:?}"
         );
         // …but no dynamic text does: the needle riding the affordance never whitens.
         for w in &white {
@@ -3564,8 +3599,8 @@ mod tests {
         // and receding an unavailable one. So every fg is `White`, `DarkGray` or nothing at
         // all (the dim base) — and each of the two is pinned to the cell kind that owns it,
         // walking the row's hints alongside the spans it produced. Read off the rendered line
-        // rather than asserted about the source. A `Busy` card carries `s start` and
-        // `t run now` dim, so both axes are live in this one fixture.
+        // rather than asserted about the source. The row carries `t run now` dim, so both
+        // axes are live in this one fixture.
         for span in &line.spans {
             assert!(
                 matches!(span.style.fg, None | Some(Color::White | Color::DarkGray)),
@@ -3622,14 +3657,13 @@ mod tests {
         }
         assert_eq!(spans.next(), None, "every span is accounted for");
         assert_eq!(
-            recessed, 4,
-            "the Busy fixture recedes `s start`, `t run now` and the two lane-less queue \
-             cells, so the dim axis is exercised"
+            recessed, 1,
+            "the row recedes `t run now`, so the dim axis is exercised"
         );
         // No bracket glyph renders anywhere, and the spans reproduce the bracket-free footer.
         let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
         assert!(!joined.contains('['), "no bracket renders: {joined:?}");
-        assert_eq!(joined, legend::render_text(&v.footer));
+        assert_eq!(joined, legend::render_text(&row));
 
         // Under `NO_COLOR` the whole line reads unhued, and nothing asks for a colour on
         // either path: a live key degrades to the BOLD baseline, and the recede to "the key is
@@ -3665,9 +3699,8 @@ mod tests {
         );
     }
 
-    /// The one-service model with its service armed to `Idle`, so the contextual footer
-    /// advertises the full legend (the idle service's `t run now`/`r restart` plus every
-    /// global key) — the long legend the wrap tests exercise.
+    /// The one-service model with its service armed to `Idle`, the board the info footer
+    /// opens over.
     fn idle_service_model() -> DashboardModel {
         use crate::event::ServiceEvent;
         let mut m = one_service_model();
@@ -3678,14 +3711,6 @@ mod tests {
             m.started,
         );
         m
-    }
-
-    /// The contextual list footer for the armed one-service model — the long legend the
-    /// wrap tests exercise.
-    fn contextual_footer() -> Vec<Hint> {
-        use crate::layout::list_view;
-        let m = idle_service_model();
-        list_view(&m, m.started, stock()).footer
     }
 
     /// The **uncategorised** info-view footer (`i/Esc back`, `? help`, `q quit`) — the one
@@ -3704,7 +3729,7 @@ mod tests {
         // `FOOTER_BODY_FLOOR` rows are left for the body. A categorised footer this narrow is
         // under the ceiling, so it hides its hotkeys — one row at 20×8, comfortably inside the
         // cap of `8 - TITLE_ROWS - 3 = 3`.
-        let footer = contextual_footer();
+        let footer = treeview::split_footer(Pane::Log, false, None, stock());
         assert_eq!(
             footer_rows(&footer, 20, 8)
                 .iter()
@@ -3713,9 +3738,8 @@ mod tests {
             ["? help"],
             "the hide shape fits under the cap",
         );
-        // The cap never falls below one row, even on a 1-cell-tall terminal — and on a list
-        // selection, which carries no header, the row it keeps is `? help` (`shed_hidden`'s
-        // ranking).
+        // The cap never falls below one row, even on a 1-cell-tall terminal, and the row it
+        // keeps is `? help`.
         assert_eq!(
             footer_rows(&footer, 20, 1)
                 .iter()
@@ -3764,8 +3788,7 @@ mod tests {
         m
     }
 
-    /// The rows of a rendered footer that carry a hotkey — the ladder's rung, read past the
-    /// header and note rows.
+    /// The rows of a rendered footer that carry a hotkey — the ladder's rung.
     fn hotkey_rows(rows: &[Vec<Hint>]) -> usize {
         rows.iter()
             .filter(|row| row.iter().any(|h| matches!(h, Hint::Key { .. })))
@@ -3774,30 +3797,26 @@ mod tests {
 
     #[test]
     fn footer_rows_walks_the_ladder_then_hides() {
-        // Column by column from 240 down to 20 on the service arm: every width is a rung of
-        // the grid ladder, the **shed** grid, or the hide shape — never a flat wrap, never a
-        // fourth hotkey row — and the rung count only ever *falls* as the terminal narrows.
-        // The ladder's **order** is pinned, not just its membership: the full grid wherever it
-        // fits, else the shed grid wherever *that* fits, else the hide. Above the arm's 66-col
-        // narrowest (shed) rung every hint the flat wrap paints is still on screen; below it
-        // exactly one key is, and it is `? help`.
-        let footer = contextual_footer();
-        let shed = legend::shed_dim(&footer);
+        // Column by column from 240 down to 20 on the log pane's footer: every width is a rung
+        // of the grid ladder or the hide shape — never a flat wrap, never a fourth hotkey row —
+        // and the rung count only ever *falls* as the terminal narrows. The ladder's **order**
+        // is pinned, not just its membership: the grid wherever it fits, else the hide. Above
+        // the footer's 55-col narrowest rung every hint the flat wrap paints is still on
+        // screen; below it exactly one key is, and it is `? help`.
+        let footer = treeview::split_footer(Pane::Log, false, None, stock());
         let h = 24u16;
         let mut rung = 0usize;
         for w in (20u16..=240).rev() {
             let rows = footer_rows(&footer, w, h);
             let grid = legend::grid_rows(&footer, w as usize);
-            let shed_grid = legend::grid_rows(&shed, w as usize);
             let want = grid
                 .clone()
-                .or_else(|| shed_grid.clone())
                 .or_else(|| legend::hidden_rows(&footer))
-                .expect("the list arm is categorised, so it always has a shape");
+                .expect("the run footer is categorised, so it always has a shape");
             assert_eq!(rows, want, "at {w} the footer takes the ladder's next rung");
             let painted = hotkey_rows(&rows);
             assert!(painted <= 3, "the ceiling holds at {w}: {rows:?}");
-            if grid.is_some() || shed_grid.is_some() {
+            if grid.is_some() {
                 assert!(
                     painted >= rung,
                     "the rung never grows as the terminal widens: {painted} at {w}",
@@ -3810,24 +3829,18 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             let keys = [
-                "x stop",
-                "t run now",
-                "r restart",
-                "o output",
-                "i info",
-                "Enter peek",
-                "g/G first/last",
-                "v grouped",
-                "b busy ○",
-                "/ find",
-                "Ctrl+R reload",
+                "k/j or ↑↓ scroll",
+                "Ctrl+U/D ½page",
+                "PgUp/PgDn page",
+                "g/G top/bot",
+                "f follow ○",
+                "Tab tree",
+                "s scope",
+                "o/Esc back",
                 "? help",
                 "q quit",
             ];
-            // 66 is the **shed** rung's edge — the full grid's is 77 — and the key list
-            // below is exactly what a shed `Idle` footer keeps: `s start` is the only cell
-            // this fixture sheds, so every one of these survives all the way down to 66.
-            if w >= 66 {
+            if w >= 55 {
                 for key in keys {
                     assert!(text.contains(key), "{key:?} survives at {w}: {text:?}");
                 }
@@ -3847,23 +3860,30 @@ mod tests {
     #[test]
     fn a_badge_change_moves_no_footer_string() {
         // Observed differentially on a real backend: at 80×24 walk one service through `Stopped →
-        // Starting → Idle → Busy` and the footer's three rows are **byte-identical** every frame —
-        // only the styles move. A badge that painted a shape of its own, or a `Starting` that
-        // dropped the actions column, would slide the remaining columns left. The fixture is the
-        // wide-glyph, namespace-qualified, non-ASCII name, so the row above the footer is a
-        // realistic width too.
+        // Starting → Idle → Busy` and the footer row is **byte-identical** every frame — only
+        // the styles move. A badge that dropped a key it cannot take would slide the keys right
+        // of it left. The fixture is the wide-glyph, namespace-qualified, non-ASCII name, so the
+        // row above the footer is a realistic width too.
+        type CellLook = (Color, Modifier);
         let (w, h) = (80u16, 24u16);
         let mut m = idle_unicode_model();
-        let mut frames: Vec<(Badge, Vec<String>, Vec<Option<Color>>)> = Vec::new();
+        let mut frames: Vec<(Badge, String, Vec<CellLook>)> = Vec::new();
         for badge in [Badge::Stopped, Badge::Starting, Badge::Idle, Badge::Busy] {
             m.cards[0].badge = badge;
             let terminal = render_list_buf(&m, w, h, Palette::Ansi);
             let buf = terminal.backend().buffer();
-            let text: Vec<String> = (h - 3..h).map(|y| row_text(buf, y, w)).collect();
-            // The `s start` cell's seven painted columns — the axis that *should* move.
-            let (sx, sy) = find_painted(buf, w, h, "s start").expect("`s start` is painted");
-            let styles: Vec<Option<Color>> = (0..7).map(|dx| cell_fg(buf, sx + dx, sy)).collect();
-            frames.push((badge, text, styles));
+            // The `t run now` badge's eleven cells, its reversed ` t ` block, the space and the
+            // label: the axis that *should* move.
+            let (tx, ty) =
+                find_painted(buf, w, h, " t  run now").expect("the `t run now` badge is painted");
+            let styles: Vec<CellLook> = (0..11)
+                .map(|dx| {
+                    buf.cell((tx + dx, ty))
+                        .map(|c| (c.fg, c.modifier))
+                        .expect("a cell")
+                })
+                .collect();
+            frames.push((badge, row_text(buf, h - 1, w), styles));
         }
         let (_, first_text, _) = &frames[0];
         for (badge, text, _) in &frames {
@@ -3872,66 +3892,275 @@ mod tests {
                 "{badge:?} repaints the same footer strings"
             );
         }
-        // …and the weight is what tracks the state: `s start` is live on the `Stopped` frame
-        // and receded on the other three, key **and** label.
+        // …and the key's weight is what tracks the state: `t` is a bold reversed block on the
+        // `Idle` frame and a dark gray one, not bold, on the other three. The label does not
+        // move.
         for (badge, _, styles) in &frames {
-            let want: Vec<Option<Color>> = if matches!(badge, Badge::Stopped) {
-                // `s` whitens; the ` start` label keeps the terminal default over the DIM base.
-                let mut want = vec![Some(Color::Reset); 7];
-                want[0] = Some(Color::White);
-                want
+            let key = if matches!(badge, Badge::Idle) {
+                (Color::Reset, Modifier::REVERSED | Modifier::BOLD)
             } else {
-                vec![Some(Color::DarkGray); 7]
+                (Color::DarkGray, Modifier::REVERSED)
             };
-            assert_eq!(*styles, want, "{badge:?} weights `s start`");
+            let mut want = vec![key; 3];
+            want.push((Color::Reset, Modifier::empty()));
+            want.extend([(Color::Reset, Modifier::DIM); 7]);
+            assert_eq!(*styles, want, "{badge:?} weights the `t` key alone");
         }
         assert_ne!(
-            frames[0].2, frames[1].2,
-            "the styles are what differ between Stopped and Starting"
+            frames[1].2, frames[2].2,
+            "the styles are what differ between Starting and Idle"
         );
+    }
+
+    /// The idle service's five footer badges, as `(key, label)`.
+    const FOOTER_BADGES: [(&str, &str); 5] = [
+        ("t", "run now"),
+        ("o", "output"),
+        ("Enter", "peek"),
+        ("x", "stop"),
+        ("?", "help"),
+    ];
+
+    /// The columns one footer badge takes.
+    struct BadgeColumns {
+        /// The left end, empty with no ends.
+        left: Range<u16>,
+        /// The key.
+        key: Range<u16>,
+        /// The right end, empty with no ends.
+        right: Range<u16>,
+        /// The label, after the space.
+        label: Range<u16>,
+    }
+
+    /// The columns of each badge in a row of `badges` drawn from column 0 with `end` cells
+    /// either side of each key.
+    fn badge_columns(badges: &[(&str, &str)], end: u16) -> Vec<BadgeColumns> {
+        let mut x = 0u16;
+        let mut out = Vec::new();
+        for (key, label) in badges {
+            let take = |x: &mut u16, n: usize| {
+                let start = *x;
+                *x += n as u16;
+                start..*x
+            };
+            let left = take(&mut x, usize::from(end));
+            let key = take(&mut x, key.len());
+            let right = take(&mut x, usize::from(end));
+            x += 1;
+            let label = take(&mut x, label.len());
+            x += legend::BADGE_GAP as u16;
+            out.push(BadgeColumns {
+                left,
+                key,
+                right,
+                label,
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn the_list_footer_draws_five_badges_on_each_palette() {
+        // Read off the bottom row of a real render at 100×24, cell by cell, over the
+        // wide-glyph, non-ASCII service, idle and then busy, so `t run now` is live and then
+        // dim. A dim key changes its key cells alone: the row's text is the same either way.
+        const RULE: Color = Color::from_u32(0x0029_2e42);
+        const TEXT: Color = Color::from_u32(0x00c0_caf5);
+        const MUTED: Color = Color::from_u32(0x0073_7aa2);
+        const FAINT: Color = Color::from_u32(0x0056_5f89);
+        let (w, h) = (100u16, 24u16);
+        // The gap is three cells to the next badge, which opens on its own blank end.
+        let square = " t  run now    o  output    Enter  peek    x  stop    ?  help";
+        let legs = [
+            (
+                "24-bit, round caps",
+                Palette::Rgb,
+                true,
+                "\u{E0B6}t\u{E0B4} run now   \u{E0B6}o\u{E0B4} output   \u{E0B6}Enter\u{E0B4} peek   \
+                 \u{E0B6}x\u{E0B4} stop   \u{E0B6}?\u{E0B4} help",
+                1,
+            ),
+            ("24-bit, square ends", Palette::Rgb, false, square, 1),
+            ("16 colours", Palette::Ansi, false, square, 1),
+            (
+                "NO_COLOR",
+                Palette::Plain,
+                false,
+                "t run now   o output   Enter peek   x stop   ? help",
+                0,
+            ),
+        ];
+        for (leg, palette, round, text, end) in legs {
+            for badge in [Badge::Idle, Badge::Busy] {
+                let mut model = idle_unicode_model();
+                model.cards[0].badge = badge;
+                model.set_round_caps(round);
+                let terminal = render_list_buf(&model, w, h, palette);
+                let buf = terminal.backend().buffer();
+                assert_eq!(row_text(buf, h - 1, w).trim_end(), text, "{leg}, {badge:?}");
+                let cell = |x: u16| buf.cell((x, h - 1)).expect("an in-grid cell");
+                for (i, columns) in badge_columns(&FOOTER_BADGES, end).into_iter().enumerate() {
+                    let BadgeColumns {
+                        left,
+                        key,
+                        right,
+                        label,
+                    } = columns;
+                    let live = i != 0 || badge == Badge::Idle;
+                    let ctx = format!("{leg}, {badge:?}, {:?}", FOOTER_BADGES[i]);
+                    for x in left.chain(right) {
+                        let got = cell(x);
+                        match (palette, round) {
+                            (Palette::Rgb, true) => assert_eq!(got.fg, RULE, "{ctx}: cap fg"),
+                            (Palette::Rgb, false) => assert_eq!(got.bg, RULE, "{ctx}: end bg"),
+                            _ => assert_eq!(
+                                (got.fg, got.bg, got.modifier),
+                                (cell(key.start).fg, Color::Reset, cell(key.start).modifier),
+                                "{ctx}: the blank ends are the key's own block"
+                            ),
+                        }
+                    }
+                    for x in key {
+                        let got = cell(x);
+                        let want = match (palette, live) {
+                            (Palette::Rgb, true) => (TEXT, RULE, Modifier::BOLD),
+                            (Palette::Rgb, false) => (FAINT, RULE, Modifier::empty()),
+                            (Palette::Ansi, true) => (
+                                Color::Reset,
+                                Color::Reset,
+                                Modifier::REVERSED | Modifier::BOLD,
+                            ),
+                            (Palette::Ansi, false) => {
+                                (Color::DarkGray, Color::Reset, Modifier::REVERSED)
+                            }
+                            (Palette::Plain, true) => {
+                                (Color::Reset, Color::Reset, Modifier::DIM | Modifier::BOLD)
+                            }
+                            (Palette::Plain, false) => (Color::Reset, Color::Reset, Modifier::DIM),
+                        };
+                        assert_eq!((got.fg, got.bg, got.modifier), want, "{ctx}: key cell {x}");
+                    }
+                    for x in label {
+                        let got = cell(x);
+                        let want = if palette == Palette::Rgb {
+                            (MUTED, Color::Reset, Modifier::empty())
+                        } else {
+                            (Color::Reset, Color::Reset, Modifier::DIM)
+                        };
+                        assert_eq!(
+                            (got.fg, got.bg, got.modifier),
+                            want,
+                            "{ctx}: label cell {x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_terminal_drops_badges_and_keeps_help() {
+        // On a real backend at each width the drop order turns at: the rightmost key that is
+        // not `? help` goes first, `x`, then `Enter`, then `o`, then `t`, and `? help` stays.
+        // The square ends measure as the round caps do, so the 24-bit board turns at the same
+        // widths as the 16-colour one.
+        let m = idle_unicode_model();
+        for palette in [Palette::Ansi, Palette::Rgb] {
+            for (w, keep) in [
+                (61u16, &[0, 1, 2, 3, 4][..]),
+                (60, &[0, 1, 2, 4]),
+                (49, &[0, 1, 4]),
+                (34, &[0, 4]),
+                (21, &[4]),
+            ] {
+                let terminal = render_list_buf(&m, w, 24, palette);
+                let buf = terminal.backend().buffer();
+                let want = keep
+                    .iter()
+                    .map(|&i| {
+                        let (key, label) = FOOTER_BADGES[i];
+                        format!(" {key}  {label}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("   ");
+                assert_eq!(
+                    row_text(buf, 23, w).trim_end(),
+                    want,
+                    "{palette:?} at {w} columns"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_lens_affordance_rides_a_row_above_the_badges() {
+        // A filter and the busy lens both on: the row above the badges names each lens and
+        // the key that clears it, in the footer's dim base and no colour on any palette. On a
+        // terminal so short the footer gets one row, the affordance takes it.
+        use crate::event::ServiceEvent;
+        use crate::layout::list_view;
+        let mut m = idle_unicode_model();
+        m.apply(
+            ServiceEvent::RunStarted {
+                service: "lunchbox.stäubchen-north".into(),
+            },
+            m.started,
+        );
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "stäub".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        m.apply_intent(UiIntent::FilterConfirm);
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        let affordance = "/stäub (esc) · busy only (b)";
+        let w = 100u16;
+        for palette in [Palette::Rgb, Palette::Ansi, Palette::Plain] {
+            let terminal = render_list_buf(&m, w, 24, palette);
+            let buf = terminal.backend().buffer();
+            assert_eq!(row_text(buf, 22, w).trim_end(), affordance, "{palette:?}");
+            assert!(
+                row_text(buf, 23, w).contains("run now"),
+                "{palette:?}: the badges sit under it"
+            );
+            let ground = if palette == Palette::Rgb {
+                Color::from_u32(0x00c0_caf5)
+            } else {
+                Color::Reset
+            };
+            for x in 0..UnicodeWidthStr::width(affordance) as u16 {
+                let c = buf.cell((x, 22)).expect("an in-grid cell");
+                assert_eq!(
+                    (c.fg, c.bg, c.modifier),
+                    (ground, Color::Reset, Modifier::DIM),
+                    "{palette:?}: affordance cell {x}"
+                );
+            }
+
+            // Two title rows and the body floor of three leave one row of a six-row terminal.
+            let short = list_footer_lines(&list_view(&m, m.started, stock()).footer, w, 6, palette);
+            let text: Vec<String> = short
+                .iter()
+                .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+                .collect();
+            assert_eq!(
+                text,
+                [affordance],
+                "{palette:?}: the affordance outranks the badges"
+            );
+        }
     }
 
     #[test]
     fn the_footer_never_paints_more_than_three_hotkey_rows() {
-        // The ceiling and the body floor together, over every arm that reaches a categorised
-        // footer × the widths and heights an operator can actually produce: at most three rows
-        // of hotkeys, and never more rows than the cap leaves.
-        let mut footers: Vec<Vec<Hint>> = vec![contextual_footer()];
-        for badge in [
-            Badge::Idle,
-            Badge::Busy,
-            Badge::Starting,
-            Badge::Stopping,
-            Badge::Stopped,
-            Badge::Crashed,
-            Badge::Queued,
-            Badge::Checking,
-        ] {
-            let mut m = idle_service_model();
-            m.cards[0].badge = badge;
-            footers.push(list_view(&m, m.started, stock()).footer);
-        }
-        let mut poisoned = idle_service_model();
-        poisoned.cards[0].badge = Badge::Crashed;
-        poisoned.cards[0].poisoned = true;
-        footers.push(list_view(&poisoned, poisoned.started, stock()).footer);
-        let mut grouped = multi_service_model();
-        for card in &mut grouped.cards {
-            card.group = "web.conf".to_owned();
-            card.badge = Badge::Idle;
-        }
-        grouped.apply_intent(UiIntent::ViewToggle);
-        grouped.select_initial(); // the group header row
-        footers.push(list_view(&grouped, grouped.started, stock()).footer);
-        let mut unmatched = idle_service_model();
-        unmatched.apply_intent(UiIntent::FilterBegin);
-        for c in "zzz".chars() {
-            unmatched.apply_intent(UiIntent::FilterPush(c));
-        }
-        unmatched.apply_intent(UiIntent::FilterConfirm);
-        footers.push(list_view(&unmatched, unmatched.started, stock()).footer);
-        for focus in [Pane::Tree, Pane::Log] {
-            footers.push(treeview::split_footer(focus, true, None, stock()));
+        // The ceiling and the body floor together, over every categorised footer × the widths
+        // and heights an operator can actually produce: at most three rows of hotkeys, and
+        // never more rows than the cap leaves.
+        let mut footers: Vec<Vec<Hint>> = Vec::new();
+        for following in [false, true] {
+            for focus in [Pane::Tree, Pane::Log] {
+                footers.push(treeview::split_footer(focus, following, None, stock()));
+            }
         }
         for footer in &footers {
             for h in [6u16, 7, 8, 24, 40] {
@@ -3952,207 +4181,38 @@ mod tests {
     }
 
     #[test]
-    fn the_poisoned_note_survives_the_hide_then_sheds_first() {
-        // A poisoned `Crashed` card keeps its ✕ recovery line when the hotkeys go, above
-        // `? help` — at 44 columns, one under the *shed* poisoned arm's 45-col rung (its four
-        // operator cells are all dim, so shedding them leaves exactly the footer a
-        // build-time gate would produce). When the body-floor cap forces a cut the ranking inverts
-        // the paint order: the note goes first, and on a list selection — which carries no
-        // header — `? help` is last standing.
-        let mut m = idle_service_model();
-        m.cards[0].badge = Badge::Crashed;
-        m.cards[0].poisoned = true;
-        let footer = list_view(&m, m.started, stock()).footer;
-        assert_eq!(legend::grid_rows(&footer, 44), None, "44 is under the rung");
-        assert_eq!(
-            legend::grid_rows(&legend::shed_dim(&footer), 44),
-            None,
-            "…and under the shed rung, so the hide is what is under test",
-        );
-        let text = |h: u16| {
-            footer_rows(&footer, 44, h)
-                .iter()
-                .map(|r| legend::render_text(r))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            text(24),
-            [
-                "✕ force-abandoned; its thread has not finished yet",
-                "? help",
-            ],
-        );
-        assert_eq!(text(6), ["? help"], "the note sheds first");
-        // The note paints in the footer's calm base and carries neither of its two style axes —
-        // it is not a key to whiten, nor an unavailable one to recede — on either palette.
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let row = &footer_rows(&footer, 44, 24)[0];
-        for palette in [Palette::Ansi, Palette::Plain] {
-            let line = hint_line(row, dim, palette);
-            let joined: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-            assert_eq!(joined, "✕ force-abandoned; its thread has not finished yet");
-            assert!(
-                line.spans.iter().all(|s| s.style == dim),
-                "{palette:?}: the note is styled apart: {:?}",
-                line.spans
-            );
-        }
-    }
-
-    #[test]
-    fn the_list_footer_paints_its_columns_on_a_real_grid() {
-        // Observed on a real `TestBackend`, not asserted about the pure rows: the whole footer
-        // band is the grid — no header row above it — every cell of a category starts on the
-        // same **screen** column, and the category seam is 4 cells against the 2 inside a
-        // spilled one.
-        let (w, h) = (80u16, 24u16);
-        let m = idle_unicode_model();
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let painted: Vec<String> = (h - 3..h).map(|y| row_text(buf, y, w)).collect();
-        assert_eq!(
-            painted.iter().map(|r| r.trim_end()).collect::<Vec<_>>(),
-            [
-                "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
-                "x stop     + widen      i info        v grouped                 ? help",
-                "t run now  - narrow     Enter peek    b busy ○                  q quit",
-            ],
-        );
-        // The rails, read off the buffer: each column's cells begin at one screen column.
-        // The movement category is four cells against a three-row rung, so `/ find` sits in a
-        // sibling column of its own — one cell tall, so its rail is read from row 0 alone. The
-        // actions category is six, which fills two whole columns and spills nothing.
-        for column in [
-            ["s start", "x stop", "t run now"],
-            ["r restart", "+ widen", "- narrow"],
-            ["o output", "i info", "Enter peek"],
-            ["g/G first/last", "v grouped", "b busy ○"],
-            ["Ctrl+R reload", "? help", "q quit"],
-        ] {
-            // Counted in **characters**, not bytes: the lens cell's `○` is three bytes wide
-            // and one column, so a byte offset would read the rails right of it as skewed.
-            let rails: Vec<Option<usize>> = column
-                .iter()
-                .zip(&painted[..])
-                .map(|(cell, row)| row.find(cell).map(|at| row[..at].chars().count()))
-                .collect();
-            assert_eq!(
-                rails
-                    .iter()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .len(),
-                1,
-                "the column {column:?} keeps one rail: {rails:?} in {painted:?}",
-            );
-        }
-        // The seam between two categories is 4 cells wide; a spill inside a category is the
-        // ordinary 2 — on both the categories that spill.
-        let widest = &painted[0];
-        assert!(
-            widest.contains("s start    r restart"),
-            "the spilled actions column sits at the 2-cell gap: {widest:?}"
-        );
-        assert!(
-            widest.contains("g/G first/last  / find"),
-            "the spilled movement column sits at the same 2-cell gap: {widest:?}"
-        );
-        assert!(
-            widest.contains("r restart    o output"),
-            "the actions cell pads to its column, then the 4-cell seam: {widest:?}"
-        );
-        assert!(
-            widest.contains("/ find    Ctrl+R reload"),
-            "the widest cell of a column is followed by the bare seam: {widest:?}"
-        );
-    }
-
-    #[test]
     fn a_short_terminal_hides_the_hotkeys() {
         // A terminal too short for the width's rung hides the hotkeys rather than truncating a
-        // flat wrap mid-legend. The 80-col rung is 3 rows, so `h = 7` (a cap of 2) is the first
-        // height that cannot hold it — the precondition is computed off that cap rather than
-        // typed out, so a rung change cannot make this vacuous. The shed rung busts the cap
-        // too (shedding cells never shortens the grid), which is why the *short* leg still
-        // reaches the hide.
-        let footer = contextual_footer();
+        // flat wrap mid-legend. The tree pane's 80-col rung is 3 rows, so `h = 7` (a cap of 2)
+        // is the first height that cannot hold it — the precondition is computed off that cap
+        // rather than typed out, so a rung change cannot make this vacuous.
+        let footer = treeview::split_footer(Pane::Tree, false, None, stock());
         let (w, h) = (80u16, 7u16);
         let cap = (h - TITLE_ROWS - FOOTER_BODY_FLOOR).max(1) as usize;
-        for (name, footer) in [
-            ("full", footer.clone()),
-            ("shed", legend::shed_dim(&footer)),
-        ] {
-            assert!(
-                legend::grid_rows(&footer, w as usize).is_some_and(|rows| rows.len() > cap),
-                "the {name} 80-col rung wants more rows than this terminal's cap of {cap}",
-            );
-        }
+        assert!(
+            legend::grid_rows(&footer, w as usize).is_some_and(|rows| rows.len() > cap),
+            "the 80-col rung wants more rows than this terminal's cap of {cap}",
+        );
         assert_eq!(
             footer_rows(&footer, w, h),
-            legend::hidden_rows(&footer).expect("the list footer is categorised"),
+            legend::hidden_rows(&footer).expect("the run footer is categorised"),
         );
         // The ladder helps the short terminal for free: widen the same 7-row terminal past the
-        // arm's one-row band and it takes that rung instead of hiding.
-        let wide = footer_rows(&footer, 168, h);
+        // footer's one-row band and it takes that rung instead of hiding.
+        let wide = footer_rows(&footer, 129, h);
         assert_eq!(
             wide,
-            legend::grid_rows(&footer, 168).expect("the service footer grids at 168"),
+            legend::grid_rows(&footer, 129).expect("the tree footer grids at 129"),
         );
         assert_eq!(wide.len(), 1, "one hotkey row and nothing else: {wide:?}");
-    }
-
-    #[test]
-    fn a_wide_terminal_gives_the_list_back_the_rows_the_footer_drops() {
-        // The rows the footer gives up go to the body, observed on a real backend rather than
-        // asserted about `footer_rows`: seventeen services (more than even the widest band can
-        // paint, so the count is the viewport's and never the fixture's) at h = 20, across the
-        // service arm's three bands. The footer steps 3 → 2 → 1 rows and the list paints one
-        // more service at each step.
-        use crate::event::ServiceEvent;
-        use crate::model::{CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            (0..17)
-                .map(|i| CardModel::seed(format!("svc{i:02}"), "manual", false))
-                .collect(),
-        );
-        m.select_initial();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "svc00".into(),
-            },
-            m.started,
-        );
-        let h = 20u16;
-        let mut seen: Vec<(usize, usize)> = Vec::new();
-        for w in [80u16, 105, 168] {
-            let footer = list_view(&m, m.started, stock()).footer;
-            let terminal = render_list_buf(&m, w, h, Palette::Plain);
-            let whole = whole_buf(terminal.backend().buffer(), w, h);
-            let painted = (0..17)
-                .filter(|i| whole.contains(&format!("svc{i:02}")))
-                .count();
-            seen.push((footer_rows(&footer, w, h).len(), painted));
-        }
-        assert_eq!(
-            seen,
-            [(3, 13), (2, 14), (1, 15)],
-            "each row the footer sheds becomes a service row",
-        );
-        // The invariant is the **+1 step**, not the absolute counts: each of those is one
-        // lower than before ADR-0080 because the list's band grew a row for the host-load
-        // strip (`LIST_TITLE_ROWS`). Re-baselined rather than bought back by raising `h`,
-        // which would hide that geometry change from the one test measuring the list's body
-        // budget.
     }
 
     #[test]
     fn the_run_footer_takes_the_grid_header_less_on_both_panes() {
         // The run view's footer grids on either shown pane, with the nav category
         // spilling into a sibling column — and, with no `· maximized` tag (ADR-0076),
-        // it composes no `Hint::bare` at all, so it contributes **no** grid header row. Every
-        // painted row carries a hotkey; the confirmed filter's needle is the surviving example
-        // of that header row (`the_confirmed_filter_needle_is_the_grids_header_row`).
+        // it composes no `Hint::bare` at all, so it contributes **no** header row. Every
+        // painted row carries a hotkey.
         let (w, h) = (80u16, 24u16);
         for focus in [Pane::Tree, Pane::Log] {
             let footer = treeview::split_footer(focus, true, None, stock());
@@ -5026,9 +5086,9 @@ mod tests {
             Some("3m 45s"),
             "the Last Activity cell shows the bare silence age: {text:?}"
         );
-        // The lowercase `busy …` composite is gone from the age cell: the only `busy ` left on
-        // screen is the footer's own `b busy ○` lens cell, a key hint and not an elapsed.
-        assert_eq!(text.matches("busy ").count(), 1, "{text:?}");
+        // The lowercase `busy …` composite is gone from the age cell: no `busy ` is left on
+        // screen.
+        assert_eq!(text.matches("busy ").count(), 0, "{text:?}");
         for (name, want, glyph, fg) in [
             ("svc", "▶ Busy 5m 25s", "▶", Color::Cyan),
             ("arming", "◌ Starting 1m 2s", "◌", Color::Yellow),
@@ -5269,7 +5329,7 @@ mod tests {
     /// name as un-clipped on a neighbouring surface's strength.
     fn body_rows(m: &DashboardModel, now: Instant, w: u16, h: u16) -> Vec<String> {
         let view = list_view(m, now, stock());
-        let footer_h = footer_rows(&view.footer, w, h).len() as u16;
+        let footer_h = list_footer_lines(&view.footer, w, h, Palette::Plain).len() as u16;
         let terminal = render_list_buf_at(m, now, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         (LIST_TITLE_ROWS + 1..h.saturating_sub(footer_h))
@@ -8152,7 +8212,7 @@ mod tests {
 
         // 6. A `─` rule under the strip and one above the footer, each the full width, and
         // one blank row between the services and the `Queues`.
-        let footer_h = footer_rows(&view.footer, w, h - 1).len() as u16;
+        let footer_h = list_footer_lines(&view.footer, w, h - 1, Palette::Rgb).len() as u16;
         for y in [2, h - 1 - footer_h] {
             for x in 0..w {
                 assert_eq!(glyph(buf, x, y), "─", "row {y} is a rule at column {x}");
@@ -9590,11 +9650,13 @@ mod tests {
         );
         // The footer band is flush to column 0 and pinned to the bottom: its top row opens on
         // the **first live key's** leading glyph (read off the view's own hints, so a keymap
-        // change moves the assertion), and the terminal's last row is the grid's bottom row,
-        // verbatim (read off `footer_rows`, so a rung change cannot make this vacuous).
-        let footer = list_view(&m, m.started, stock()).footer;
-        let footer_lines = footer_rows(&footer, w, h);
+        // change moves the assertion), and the terminal's last row is the footer's bottom
+        // line, verbatim (read off `list_footer_lines`, so a fit change cannot make this
+        // vacuous).
+        let footer = list_view(&stamped_depth(&m, Palette::Plain), m.started, stock()).footer;
+        let footer_lines = list_footer_lines(&footer, w, h, Palette::Plain);
         let first_key = footer
+            .hints()
             .iter()
             .find_map(|h| match h {
                 Hint::Key { keys, .. } => keys.chars().next(),
@@ -9608,7 +9670,12 @@ mod tests {
         );
         let bottom = footer_lines
             .last()
-            .map(|row| legend::render_text(row))
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
             .expect("a footer row");
         assert_eq!(row_text(buf, h - 1, w).trim_end(), bottom, "the last row");
         // No `>` cursor marker anywhere: selection is carried by the row's bar alone, which
@@ -11143,7 +11210,7 @@ mod tests {
             list.flash(notice.clone(), t0);
             assert_eq!(
                 list_view(&list, t0, stock()).footer,
-                want,
+                ListFooter::Prose(want.clone()),
                 "list: {notice:?}"
             );
 
@@ -12455,7 +12522,7 @@ mod tests {
     fn state_cells(m: &DashboardModel, now: Instant, w: u16) -> Vec<String> {
         let h = 14;
         let view = list_view(m, now, stock());
-        let footer_h = footer_rows(&view.footer, w, h).len() as u16;
+        let footer_h = list_footer_lines(&view.footer, w, h, Palette::Plain).len() as u16;
         let terminal = render_list_buf_at(m, now, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let x = header_x(buf, w, Column::State.label()).expect("the State header") as u16;
@@ -12486,6 +12553,8 @@ mod tests {
                 "",
                 "Queue    Usage              Capacity   Held   Waiting",
                 "🧵  se…   ▮▮                 2          2      0",
+                "",
+                "",
             ]
         );
         let mut grouped = flat.clone();
@@ -12642,6 +12711,7 @@ mod tests {
         let live = |m: &DashboardModel, label: &str| {
             list_view(m, m.started, stock())
                 .footer
+                .hints()
                 .iter()
                 .find_map(|h| match h {
                     Hint::Key { label: l, live, .. } if l == label => Some(*live),
@@ -12653,9 +12723,9 @@ mod tests {
         m.apply_intent(UiIntent::SelectDown);
         assert_eq!(m.selected_card().unwrap().name, "selfdev.develop");
         assert!(live(&m, "run now"));
-        assert!(live(&m, "stop") && live(&m, "restart") && !live(&m, "start"));
+        assert!(live(&m, "stop"));
         m.cards[3].badge = Badge::Busy;
         m.regroup_families();
-        assert!(!live(&m, "run now"));
+        assert!(!live(&m, "run now") && live(&m, "stop"));
     }
 }

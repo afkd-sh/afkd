@@ -3,7 +3,9 @@
 //! structurally with no `[…]` delimiter. The one footer wrap ([`wrap_hints`]) and the
 //! column grid ([`grid_rows`]) live here too: a footer with [`Hint::Break`] seams lays each
 //! category down a column, at the fewest rows that fit, and a terminal too narrow for
-//! [`GRID_ROWS`] hides the hotkeys ([`hidden_rows`]) rather than reflowing further.
+//! [`GRID_ROWS`] hides the hotkeys ([`hidden_rows`]) rather than reflowing further. The run
+//! view's footer is the one categorised footer. The list's is a [`ListFooter`] of key badges,
+//! which a narrow terminal drops from the right ([`fit_badges`]).
 
 use unicode_width::UnicodeWidthStr;
 
@@ -238,57 +240,19 @@ const CATEGORY_GUTTER: usize = 4;
 /// one cell carrying it.
 pub(crate) const HELP_LABEL: &str = "help";
 
-/// A categorised footer split into its non-cell parts and its cells, the one decomposition
-/// [`grid_rows`] and [`hidden_rows`] share.
-struct FooterParts {
-    /// The header row: the trailing `Bare` affordance, its leading ` · ` shed.
-    header: Option<String>,
-    /// The [`Hint::Note`] rows, in source order.
-    notes: Vec<Hint>,
-    /// The remaining hints, seams retained.
-    cells: Vec<Hint>,
-}
-
-/// Splits a footer into its parts; `None` for an uncategorised footer, with no seam.
-fn decompose(hints: &[Hint]) -> Option<FooterParts> {
+/// The categories of a categorised footer: its hints split on their seams. `None` for an
+/// uncategorised footer, with no seam. The one decomposition [`grid_rows`] and
+/// [`hidden_rows`] share.
+fn categories_of(hints: &[Hint]) -> Option<Vec<&[Hint]>> {
     if !hints.iter().any(|h| matches!(h, Hint::Break)) {
         return None;
     }
-    // Lift the notes first, so a mid-list note cannot hide the trailing affordance.
-    let notes: Vec<Hint> = hints
-        .iter()
-        .filter(|h| matches!(h, Hint::Note { .. }))
-        .cloned()
-        .collect();
-    let mut cells: Vec<Hint> = hints
-        .iter()
-        .filter(|h| !matches!(h, Hint::Note { .. }))
-        .cloned()
-        .collect();
-    // The affordance is the header row and nothing precedes it, so it sheds its leading
-    // ` · ` connector.
-    let header = match cells.last() {
-        Some(Hint::Bare(s)) => {
-            let header = s.strip_prefix(" · ").unwrap_or(s).to_owned();
-            cells.pop();
-            Some(header)
-        }
-        _ => None,
-    };
-    Some(FooterParts {
-        header,
-        notes,
-        cells,
-    })
-}
-
-/// The categories of a decomposed footer: the cells split on their seams. Free rather than
-/// inherent, so the caller can move the other [`FooterParts`] fields out meanwhile.
-fn categories_of(cells: &[Hint]) -> Vec<&[Hint]> {
-    cells
-        .split(|h| matches!(h, Hint::Break))
-        .filter(|c| !c.is_empty())
-        .collect()
+    Some(
+        hints
+            .split(|h| matches!(h, Hint::Break))
+            .filter(|c| !c.is_empty())
+            .collect(),
+    )
 }
 
 /// One rung of the ladder: the grid laid out at `rows` rows, and its rendered width.
@@ -339,66 +303,134 @@ fn grid_shape(categories: &[&[Hint]], rows: usize) -> (Vec<Vec<Hint>>, usize) {
 
 /// Lays a footer with category seams out as a column grid: each category runs down a column,
 /// at the fewest rows in `1..=natural` that fit `width`, so the shape holds still within a
-/// width band. A trailing `Bare` affordance is the header row and each note its own row;
-/// only the grid block is measured, so a long filter needle never flips the shape. `None`
-/// with no seam, no cells, or no rung that fits.
+/// width band. `None` with no seam, no cells, or no rung that fits.
 pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> {
-    let FooterParts {
-        header,
-        notes,
-        cells,
-    } = decompose(hints)?;
-    let categories = categories_of(&cells);
+    let categories = categories_of(hints)?;
     let natural = categories.iter().map(|c| c.len()).max()?.min(GRID_ROWS);
     // Take the first rung that fits rather than trusting monotonicity, so a chunking edge
     // case cannot pick a wrong one.
-    for rows in 1..=natural {
-        let (block, total) = grid_shape(&categories, rows);
-        if total <= width {
-            let mut out: Vec<Vec<Hint>> = header.map(|h| vec![Hint::bare(h)]).into_iter().collect();
-            out.extend(block);
-            out.extend(notes.into_iter().map(|n| vec![n]));
-            return Some(out);
-        }
-    }
-    None
+    (1..=natural)
+        .map(|rows| grid_shape(&categories, rows))
+        .find(|(_, total)| *total <= width)
+        .map(|(block, _)| block)
 }
 
 /// The categorised footer with its hotkeys hidden, for a terminal too narrow or short for
-/// any rung: the header row, then each note, then the help hint alone, so the way into the
-/// hotkeys is never lost. `None` for an uncategorised footer.
+/// any rung: the help hint alone, so the way into the hotkeys is never lost. No rows when
+/// help is unbound, and `None` for an uncategorised footer.
 pub(crate) fn hidden_rows(hints: &[Hint]) -> Option<Vec<Vec<Hint>>> {
-    let FooterParts {
-        header,
-        notes,
-        cells,
-    } = decompose(hints)?;
-    let mut out: Vec<Vec<Hint>> = header.map(|h| vec![Hint::bare(h)]).into_iter().collect();
-    out.extend(notes.into_iter().map(|n| vec![n]));
-    // Searched among the cells, so a `Bare` carrying the word never passes for the key.
-    out.extend(
-        cells
-            .into_iter()
-            .find(|h| matches!(h, Hint::Key { label, .. } if label == HELP_LABEL))
-            .map(|help| vec![help]),
-    );
-    Some(out)
-}
-
-/// The footer with its unavailable key cells dropped: the rung between the full grid and
-/// the hide, so a narrow terminal sheds the cells it cannot press before the ones it can.
-pub(crate) fn shed_dim(hints: &[Hint]) -> Vec<Hint> {
-    hints
-        .iter()
-        .filter(|h| !matches!(h, Hint::Key { live: false, .. }))
-        .cloned()
-        .collect()
+    let help = categories_of(hints)?
+        .into_iter()
+        .flatten()
+        .find(|h| matches!(h, Hint::Key { label, .. } if label == HELP_LABEL))
+        .map(|help| vec![help.clone()]);
+    Some(help.into_iter().collect())
 }
 
 /// The footer a live flash composes: its line as one [`Hint::bare`], replacing the view's
 /// footer. The one composer every view calls.
 pub(crate) fn flash_footer(message: &str) -> Vec<Hint> {
     vec![Hint::bare(message)]
+}
+
+/// The list view's footer: prose that owns the line, or the contextual keys drawn as badges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListFooter {
+    /// The filter prompt while typing, or a live flash.
+    Prose(Vec<Hint>),
+    /// The contextual keys, each drawn as a badge closed by `ends`.
+    Badges {
+        /// The keys in painted order, dim ones included. [`fit_badges`] drops from the right
+        /// of these on a narrow terminal.
+        keys: Vec<Hint>,
+        /// How each badge closes its key.
+        ends: BadgeEnds,
+        /// The lenses hiding rows, on a row of their own above the badges, or `None` while
+        /// neither is on.
+        affordance: Option<String>,
+    },
+}
+
+impl ListFooter {
+    /// The footer as one flat hint row: the prose, or the keys then the affordance glued on
+    /// behind a ` · `, for the tests that read its text and cells.
+    #[cfg(test)]
+    pub(crate) fn hints(&self) -> Vec<Hint> {
+        match self {
+            Self::Prose(hints) => hints.clone(),
+            Self::Badges {
+                keys, affordance, ..
+            } => keys
+                .iter()
+                .cloned()
+                .chain(affordance.iter().map(|a| Hint::bare(format!(" · {a}"))))
+                .collect(),
+        }
+    }
+}
+
+/// How a footer key badge closes its key: the cells either side of it, which the layout
+/// measures and the shell paints. The ends follow the load chips': round caps where the
+/// terminal draws them, a blank cell of the same width elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeEnds {
+    /// [`CHIP_LEFT_CAP`](crate::layout::CHIP_LEFT_CAP) and
+    /// [`CHIP_RIGHT_CAP`](crate::layout::CHIP_RIGHT_CAP), in the badge colour.
+    Round,
+    /// One blank cell either side, painted on the badge.
+    Blank,
+    /// No ends: the key alone, under `NO_COLOR`.
+    Bare,
+}
+
+impl BadgeEnds {
+    /// The glyphs that open and close a key, or `None` for [`BadgeEnds::Bare`].
+    pub(crate) fn caps(self) -> Option<[&'static str; 2]> {
+        use crate::layout::{CHIP_LEFT_CAP, CHIP_RIGHT_CAP, CHIP_SQUARE_CAP};
+        match self {
+            Self::Round => Some([CHIP_LEFT_CAP, CHIP_RIGHT_CAP]),
+            Self::Blank => Some([CHIP_SQUARE_CAP, CHIP_SQUARE_CAP]),
+            Self::Bare => None,
+        }
+    }
+
+    /// The cells both ends take, measured over the glyphs [`caps`](Self::caps) draws.
+    fn cells(self) -> usize {
+        self.caps().map_or(0, |caps| {
+            caps.iter().map(|cap| UnicodeWidthStr::width(*cap)).sum()
+        })
+    }
+}
+
+/// The spaces between two key badges.
+pub(crate) const BADGE_GAP: usize = 3;
+
+/// The drawn width of one badge: its key between its `ends`, a space, then its label. A hint
+/// that is not a key measures as [`hint_width`] does.
+fn badge_width(hint: &Hint, ends: BadgeEnds) -> usize {
+    match hint {
+        Hint::Key { .. } => hint_width(hint) + ends.cells(),
+        _ => hint_width(hint),
+    }
+}
+
+/// The badges that fit `width`: while the row is wider and holds more than one, the rightmost
+/// key that is not the help key goes, so `? help` is dropped last of all and the way into
+/// every key stays on screen. A lone badge too wide for `width` is kept for the caller to clip.
+pub(crate) fn fit_badges(keys: &[Hint], width: usize, ends: BadgeEnds) -> Vec<Hint> {
+    let row_width = |keys: &[Hint]| {
+        keys.iter().map(|h| badge_width(h, ends)).sum::<usize>()
+            + BADGE_GAP * keys.len().saturating_sub(1)
+    };
+    let is_help = |h: &Hint| matches!(h, Hint::Key { label, .. } if label == HELP_LABEL);
+    let mut kept = keys.to_vec();
+    while kept.len() > 1 && row_width(&kept) > width {
+        let Some(last) = kept.iter().rposition(|h| !is_help(h)) else {
+            break;
+        };
+        kept.remove(last);
+    }
+    kept
 }
 
 /// A footer rendered to plain text, as the shell paints it minus styling, for the tests.
@@ -461,16 +493,11 @@ mod tests {
         m.cards[0].badge = Badge::Idle;
         m.select_initial();
         mutate(&mut m);
-        crate::layout::list_view(&m, m.started, keys).footer
+        crate::layout::list_view(&m, m.started, keys).footer.hints()
     }
 
-    /// The production **group-header** footer: a two-member group, one member idle so every
-    /// fan-out operator key is live, selected on its header row.
-    fn group_footer() -> Vec<Hint> {
-        group_footer_in(stock(), false)
-    }
-
-    /// [`group_footer`] against an arbitrary keymap, folded or open.
+    /// The production **group-header** footer against `keys`: a two-member group, one member
+    /// idle so every fan-out operator key is live, selected on its header row, folded or open.
     fn group_footer_in(keys: Keys<'_>, folded: bool) -> Vec<Hint> {
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -491,50 +518,12 @@ mod tests {
         if folded {
             m.apply_intent(UiIntent::ToggleCollapse);
         }
-        crate::layout::list_view(&m, m.started, keys).footer
+        crate::layout::list_view(&m, m.started, keys).footer.hints()
     }
 
-    /// The production **no-selection** footer: a needle no service matches, so the list has
-    /// no rows to select and the footer keeps only what needs none.
-    fn no_selection_footer() -> Vec<Hint> {
-        list_footer(|m| {
-            m.apply_intent(UiIntent::FilterBegin);
-            for c in "zzz".chars() {
-                m.apply_intent(UiIntent::FilterPush(c));
-            }
-            m.apply_intent(UiIntent::FilterConfirm);
-        })
-    }
-
-    /// The production **filtered-service** footer: a needle that matches, so the selection
-    /// survives and the ` · /needle (esc)` affordance rides the header row.
-    fn filtered_footer() -> Vec<Hint> {
-        list_footer(|m| {
-            m.apply_intent(UiIntent::FilterBegin);
-            for c in "stäub".chars() {
-                m.apply_intent(UiIntent::FilterPush(c));
-            }
-            m.apply_intent(UiIntent::FilterConfirm);
-        })
-    }
-
-    /// The production **poisoned-`Crashed`** footer: neither `s` nor `r` is live, and the ✕
-    /// recovery note rides its own full-width row.
-    fn poisoned_footer() -> Vec<Hint> {
-        list_footer(|m| {
-            m.cards[0].badge = Badge::Crashed;
-            m.cards[0].poisoned = true;
-        })
-    }
-
-    /// The production **queue-lane** footer: a service on a lane, so the board grows its
-    /// `Queues` section, with the cursor stepped onto the lane row (`G` — the lane rows are
-    /// the last thing on the board).
-    fn queue_footer() -> Vec<Hint> {
-        queue_footer_in(stock())
-    }
-
-    /// [`queue_footer`] against an arbitrary keymap.
+    /// The production **queue-lane** footer against `keys`: a service on a lane, so the board
+    /// grows its `Queues` section, with the cursor stepped onto the lane row (`G` — the lane
+    /// rows are the last thing on the board).
     fn queue_footer_in(keys: Keys<'_>) -> Vec<Hint> {
         let mut m = DashboardModel::seed(
             "lunchbox.conf",
@@ -551,59 +540,15 @@ mod tests {
         crate::model::testkit::set_lane(&mut m, "ops.gpu", 3, 0, 0);
         m.select_initial();
         m.apply_intent(UiIntent::SelectLast);
-        crate::layout::list_view(&m, m.started, keys).footer
+        crate::layout::list_view(&m, m.started, keys).footer.hints()
     }
 
-    /// The service arm's band edges — **one** set for every badge but `Stopping`, which is
-    /// the whole point of the fixed four-cell actions category: the cells and their widths do
-    /// not move with the state, so neither do the rungs. Named so the equality is visible
-    /// in [`bands`] rather than buried in eight repeated literals; asserted directly by
-    /// `every_badge_shares_one_service_band`.
-    const SERVICE_BAND: [usize; 3] = [77, 105, 168];
-
-    /// Every arm that reaches a categorised footer, with its measured **band edges**: the
-    /// widths at which the 3-, 2- and 1-row rung first fits. One table, so a label change
-    /// re-baselines every rung test in one edit — and so a drifting label fails loudly rather
-    /// than silently re-shaping a footer.
+    /// Every footer that is categorised, the run view's split footer on each pane, with its
+    /// measured **band edges**: the widths at which the 3-, 2- and 1-row rung first fits. One
+    /// table, so a label change re-baselines every rung test in one edit — and so a drifting
+    /// label fails loudly rather than silently re-shaping a footer.
     fn bands() -> Vec<(String, Vec<Hint>, [usize; 3])> {
-        let mut arms = vec![
-            ("service idle".to_owned(), list_footer(|_| {}), SERVICE_BAND),
-            (
-                "service filtered".to_owned(),
-                filtered_footer(),
-                SERVICE_BAND,
-            ),
-            (
-                "service poisoned".to_owned(),
-                poisoned_footer(),
-                SERVICE_BAND,
-            ),
-            ("group header".to_owned(), group_footer(), [73, 99, 165]),
-            ("queue row".to_owned(), queue_footer(), [51, 61, 97]),
-            (
-                "no selection".to_owned(),
-                no_selection_footer(),
-                [43, 59, 85],
-            ),
-        ];
-        for (badge, edges) in [
-            (Badge::Idle, SERVICE_BAND),
-            (Badge::Busy, SERVICE_BAND),
-            (Badge::Queued, SERVICE_BAND),
-            (Badge::Checking, SERVICE_BAND),
-            (Badge::Stopped, SERVICE_BAND),
-            (Badge::Crashed, SERVICE_BAND),
-            // The one residual jump: `x force-stop` is 12 columns against `x stop`'s 6, so a
-            // wedged card's actions column widens by 3 and every rung with it.
-            (Badge::Stopping, [80, 110, 174]),
-            (Badge::Starting, SERVICE_BAND),
-        ] {
-            arms.push((
-                format!("service {badge:?}"),
-                list_footer(move |m| m.cards[0].badge = badge),
-                edges,
-            ));
-        }
+        let mut arms = Vec::new();
         for focus in [Pane::Tree, Pane::Log] {
             // The tree's nav cells are wider (`h/l collapse/expand`) and its frame category
             // carries the longer `s node output`, so every rung needs more columns than the
@@ -622,14 +567,9 @@ mod tests {
         arms
     }
 
-    /// The rows of `footer` at `width` that carry a hotkey — the ladder's rung, read past the
-    /// header and note rows so neither can be mistaken for one.
+    /// The rows of `footer` at `width` — the ladder's rung.
     fn rung(footer: &[Hint], width: usize) -> Option<usize> {
-        grid_rows(footer, width).map(|rows| {
-            rows.iter()
-                .filter(|row| row.iter().any(|h| matches!(h, Hint::Key { .. })))
-                .count()
-        })
+        grid_rows(footer, width).map(|rows| rows.len())
     }
 
     /// The rendered text of each grid row — what the shell paints, read back flat.
@@ -639,22 +579,6 @@ mod tests {
             .iter()
             .map(|row| render_text(row))
             .collect()
-    }
-
-    /// The screen column each cell of `row` starts at, keyed by its rendered text — the rails
-    /// an operator scans down.
-    fn cell_offsets(row: &[Hint]) -> Vec<(String, usize)> {
-        let mut out = Vec::new();
-        let mut at = 0usize;
-        for hint in row {
-            if let Hint::Bare(pad) = hint {
-                at += UnicodeWidthStr::width(pad.as_str());
-            } else {
-                out.push((render_text(std::slice::from_ref(hint)), at));
-                at += hint_width(hint);
-            }
-        }
-        out
     }
 
     /// The service-row info footer against `keys`: the one service, opened in the info view.
@@ -676,9 +600,9 @@ mod tests {
     }
 
     /// Every hint surface the dashboard draws, laid out against `keys`, by name: the list
-    /// footer on every arm and in every state a card can wear, the info footer, the run view's
-    /// split footer and the log pane's nav hints in both follow states, and every `?` legend —
-    /// a drained one included.
+    /// footer on every arm, under each lens and in every state a card can wear, the info
+    /// footer, the run view's split footer and the log pane's nav hints in both follow states,
+    /// and every `?` legend — a drained one included.
     fn surfaces(keys: Keys<'_>) -> Vec<(String, Vec<Hint>)> {
         let filter = |m: &mut DashboardModel, confirm: bool| {
             m.apply_intent(UiIntent::FilterBegin);
@@ -717,6 +641,13 @@ mod tests {
                 list_footer_in(keys, |m| {
                     m.cards[0].badge = Badge::Crashed;
                     m.cards[0].poisoned = true;
+                }),
+            ),
+            (
+                "busy lens".to_owned(),
+                list_footer_in(keys, |m| {
+                    m.cards[0].badge = Badge::Busy;
+                    m.apply_intent(UiIntent::FilterBusyToggle);
                 }),
             ),
             ("info".to_owned(), info_footer_in(keys)),
@@ -766,6 +697,71 @@ mod tests {
             out.push((name.to_owned(), crate::help::help_lines(&view, flat, keys)));
         }
         out
+    }
+
+    #[test]
+    fn fit_badges_drops_from_the_right_and_keeps_help_last() {
+        // On the production service footer, at each edge of each count: a width one short of
+        // a row drops its rightmost key that is not `? help`, so `x` goes, then `Enter`, then
+        // `o`, then `t`, and the help key is kept even when it alone does not fit. A round cap
+        // measures like a blank end, one cell, and no ends take two fewer cells a badge.
+        let keys = list_footer(|_| {});
+        let labels = |kept: &[Hint]| -> Vec<String> {
+            kept.iter()
+                .map(|h| match h {
+                    Hint::Key { label, .. } => label.clone(),
+                    other => panic!("a badge row holds keys only: {other:?}"),
+                })
+                .collect()
+        };
+        let counts = [
+            vec!["run now", "output", "peek", "stop", "help"],
+            vec!["run now", "output", "peek", "help"],
+            vec!["run now", "output", "help"],
+            vec!["run now", "help"],
+            vec!["help"],
+        ];
+        for (ends, edges) in [
+            (BadgeEnds::Blank, [61, 50, 35, 22]),
+            (BadgeEnds::Round, [61, 50, 35, 22]),
+            (BadgeEnds::Bare, [51, 42, 29, 18]),
+        ] {
+            for (i, edge) in edges.into_iter().enumerate() {
+                assert_eq!(
+                    labels(&fit_badges(&keys, edge, ends)),
+                    counts[i],
+                    "{ends:?} at {edge}"
+                );
+                assert_eq!(
+                    labels(&fit_badges(&keys, edge - 1, ends)),
+                    counts[i + 1],
+                    "{ends:?} at {}",
+                    edge - 1
+                );
+            }
+            assert_eq!(
+                labels(&fit_badges(&keys, 5, ends)),
+                ["help"],
+                "{ends:?} at 5"
+            );
+        }
+
+        // With the help key unbound the same rule drops from the right.
+        let unhelped: Vec<Hint> = keys
+            .iter()
+            .filter(|h| !matches!(h, Hint::Key { label, .. } if label == HELP_LABEL))
+            .cloned()
+            .collect();
+        assert_eq!(
+            labels(&fit_badges(&unhelped, 40, BadgeEnds::Blank)),
+            ["run now", "output", "peek"],
+            "`x` goes first with no help key"
+        );
+        assert_eq!(
+            labels(&fit_badges(&unhelped, 5, BadgeEnds::Blank)),
+            ["run now"],
+            "the leftmost key is the last one kept"
+        );
     }
 
     #[test]
@@ -832,18 +828,8 @@ mod tests {
             (stop, "help, grouped", "x Stop service", "d Stop service"),
             (filter, "filter typing", "/ filter: dép_", "w filter: dép_"),
             (filter, "filter active", "/dép (esc)", "wdép (z)"),
-            (view, "service Idle", "v grouped", "F grouped"),
-            (view, "group header", "v flat", "F flat"),
             (view, "help, grouped", "v Flat view", "F Flat view"),
             (view, "help, flat", "v Grouped view", "F Grouped view"),
-            (
-                &[(Scope::Overview, "filter_busy", &["Y"])],
-                "no selection",
-                "b busy ○",
-                "Y busy ○",
-            ),
-            (lanes, "queue row", "h narrow", ", narrow"),
-            (lanes, "queue row", "l widen", ". widen"),
             (
                 lanes,
                 "help, grouped",
@@ -977,24 +963,15 @@ mod tests {
     #[test]
     fn break_is_invisible_to_the_flat_projection() {
         // The seam markers cost the flat fallback nothing: at every width, over the marked-up
-        // footers that actually ship (a live filter's affordance, the poison note), the wrap
-        // and the render are what they would be with no markers at all.
-        for footer in [
-            list_footer(|_| {}),
-            list_footer(|m| {
-                m.cards[0].badge = Badge::Crashed;
-                m.cards[0].poisoned = true;
-            }),
-            list_footer(|m| {
-                m.apply_intent(UiIntent::FilterBegin);
-                for c in "dép".chars() {
-                    m.apply_intent(UiIntent::FilterPush(c));
-                }
-                m.apply_intent(UiIntent::FilterConfirm);
-            }),
-            group_footer(),
-            crate::treeview::split_footer(Pane::Log, true, None, stock()),
+        // footers that actually ship (the run view's, on both panes and both follow states),
+        // the wrap and the render are what they would be with no markers at all.
+        for (focus, following) in [
+            (Pane::Tree, false),
+            (Pane::Tree, true),
+            (Pane::Log, false),
+            (Pane::Log, true),
         ] {
+            let footer = crate::treeview::split_footer(focus, following, None, stock());
             assert!(
                 footer.iter().any(|h| matches!(h, Hint::Break)),
                 "the fixture is marked up: {footer:?}"
@@ -1014,38 +991,37 @@ mod tests {
 
     #[test]
     fn grid_rows_lays_the_categories_down_columns() {
-        // The target shape, byte for byte: no header row at all — act · inspect · move · daemon
-        // down four columns, and nothing else. Two categories are four cells against a rung of
-        // three, so each spills its fourth — `r restart`, `/ find` — into a sibling column at the
-        // ordinary 2-space gap.
+        // The target shape, byte for byte, on the log pane's footer: navigate · frame · daemon
+        // down three columns, and nothing else. The nav category is five cells against a rung
+        // of three, so it spills its last two into a sibling column at the ordinary 2-space gap.
+        let log = crate::treeview::split_footer(Pane::Log, false, None, stock());
         assert_eq!(
-            grid_text(&list_footer(|_| {}), 80),
+            grid_text(&log, 55),
             [
-                "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
-                "x stop     + widen      i info        v grouped                 ? help",
-                "t run now  - narrow     Enter peek    b busy ○                  q quit",
+                "k/j or ↑↓ scroll  g/G top/bot    Tab tree    o/Esc back",
+                "Ctrl+U/D ½page    f follow ○     s scope     ? help",
+                "PgUp/PgDn page                               q quit",
             ]
         );
         // A middling terminal takes the two-row rung: the same categories, still read *down*
-        // then right, now spilling into a sibling column apiece.
+        // then right, now spilling into more sibling columns.
         assert_eq!(
-            grid_text(&list_footer(|_| {}), 105),
+            grid_text(&log, 78),
             [
-                "s start  t run now  + widen     o output  Enter peek    g/G first/last  b busy ○    Ctrl+R reload  q quit",
-                "x stop   r restart  - narrow    i info                  v grouped       / find      ? help",
+                "k/j or ↑↓ scroll  PgUp/PgDn page  f follow ○    Tab tree    o/Esc back  q quit",
+                "Ctrl+U/D ½page    g/G top/bot                   s scope     ? help",
             ]
         );
-        // A wide one collapses the whole legend onto a single line: one row of chrome where
-        // a fixed shape would spend four.
+        // A wide one collapses the whole legend onto a single line.
         assert_eq!(
-            grid_text(&list_footer(|_| {}), 168),
+            grid_text(&log, 124),
             [
-                "s start  x stop  t run now  r restart  + widen  - narrow    o output  i info  Enter peek    g/G first/last  v grouped  b busy ○  / find    Ctrl+R reload  ? help  q quit",
+                "k/j or ↑↓ scroll  Ctrl+U/D ½page  PgUp/PgDn page  g/G top/bot  f follow ○    Tab tree  s scope    o/Esc back  ? help  q quit",
             ]
         );
         // No row pays for a trailing spacer, on any rung.
-        for width in [80, 105, 168] {
-            for row in grid_text(&list_footer(|_| {}), width) {
+        for width in [55, 78, 124] {
+            for row in grid_text(&log, width) {
                 assert_eq!(row, row.trim_end(), "no trailing whitespace: {row:?}");
             }
         }
@@ -1054,14 +1030,13 @@ mod tests {
     #[test]
     fn the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges() {
         // Resizing moves nothing *within a band*: the gutters are constants, so the same grid
-        // renders at 77 and at 104. It steps at the band edge — 105 is a different, shorter and
+        // renders at 55 and at 77. It steps at the band edge — 78 is a different, shorter and
         // wider shape — and holds still again until the next one. One column narrower than the
-        // narrowest band there is no grid at all; the caller sheds the dim cells, then hides
-        // the hotkeys.
-        let footer = list_footer(|_| {});
-        for band in [[77, 90, 104], [105, 130, 167], [168, 200, 240]] {
+        // narrowest band there is no grid at all; the caller hides the hotkeys.
+        let footer = crate::treeview::split_footer(Pane::Log, false, None, stock());
+        for band in [[55, 66, 77], [78, 100, 123], [124, 200, 240]] {
             let at_edge = grid_rows(&footer, band[0])
-                .unwrap_or_else(|| panic!("the service grid fits {}", band[0]));
+                .unwrap_or_else(|| panic!("the log grid fits {}", band[0]));
             for width in band {
                 assert_eq!(
                     grid_rows(&footer, width).as_ref(),
@@ -1071,7 +1046,7 @@ mod tests {
             }
         }
         // Each edge is a genuine step: strictly fewer hotkey rows, and a shape that differs.
-        for (below, at) in [(104, 105), (167, 168)] {
+        for (below, at) in [(77, 78), (123, 124)] {
             assert!(
                 rung(&footer, at) < rung(&footer, below),
                 "the grid steps down a rung at {at}"
@@ -1083,7 +1058,7 @@ mod tests {
             );
         }
         assert_eq!(
-            grid_rows(&footer, 76),
+            grid_rows(&footer, 54),
             None,
             "below its narrowest band there is no grid"
         );
@@ -1116,171 +1091,15 @@ mod tests {
     }
 
     #[test]
-    fn every_badge_shares_one_service_band() {
-        // The eight badges land on **one** ladder, bar the `Stopping` label flip, because the
-        // actions category is fixed at four cells. On four different ladders (`[58,95,130]`,
-        // `[58,84,119]`, `[58,84,120]`, `[45,71,98]`) the same terminal width would paint a
-        // different number of hotkey rows depending on what the service was doing, and every band
-        // edge would move under the operator on a state change. Read off `bands()`, so it also
-        // keeps `the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges` honest — it walks
-        // the same table.
-        let service: Vec<(String, [usize; 3])> = bands()
-            .into_iter()
-            .filter(|(name, _, _)| name.starts_with("service "))
-            .map(|(name, _, edges)| (name, edges))
-            .collect();
-        // Every service arm the table carries: the eight badges plus the idle/filtered/
-        // poisoned fixtures, so the equality covers the poisoned card (four cells, three of
-        // them dim) and the filtered one (its needle rides the unmeasured header row).
-        assert_eq!(
-            service.len(),
-            11,
-            "every service arm is measured: {service:?}"
-        );
-        for (name, edges) in &service {
-            let want = if name == "service Stopping" {
-                [80, 110, 174]
-            } else {
-                SERVICE_BAND
-            };
-            assert_eq!(
-                *edges, want,
-                "{name} rides the shared service ladder (bar the `force-stop` flip)"
-            );
-        }
-        // …and `Stopping` is the *only* exemption: exactly one arm differs.
-        assert_eq!(
-            service
-                .iter()
-                .filter(|(_, edges)| *edges != SERVICE_BAND)
-                .count(),
-            1,
-            "one residual jump, no more: {service:?}"
-        );
-    }
-
-    #[test]
-    fn a_part_gated_category_still_contributes_its_column() {
-        // A `Starting` card can take `x`/`r` but neither `s` nor `t` — and its actions column
-        // is there all the same, the gated pair dim, opening the row at offset 0 exactly
-        // where an `Idle` card's does. That is the reversal: the column is a constant of the
-        // arm, only the weight tracks the badge, so nothing right of it slides when the
-        // daemon moves the card. The rendered grid is byte-identical to the `Idle` one, at
-        // every rung.
-        let starting = list_footer(|m| m.cards[0].badge = Badge::Starting);
-        let idle = list_footer(|_| {});
-        for width in SERVICE_BAND {
-            assert_eq!(
-                grid_text(&starting, width),
-                grid_text(&idle, width),
-                "the gated arm paints the live arm's grid at {width}"
-            );
-        }
-        assert_eq!(
-            grid_text(&starting, 80),
-            [
-                "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
-                "x stop     + widen      i info        v grouped                 ? help",
-                "t run now  - narrow     Enter peek    b busy ○                  q quit",
-            ]
-        );
-        // `s start` and `t run now` are the two gated cells; `x stop`/`r restart` reach a
-        // service still running its `init`. The row still opens flush at column 0.
-        let rows = grid_rows(&starting, 80).expect("the starting grid fits 80");
-        assert_eq!(cell_offsets(&rows[0])[0], ("s start".to_owned(), 0));
-        let actions: Vec<(String, bool)> = starting
-            .iter()
-            .take_while(|h| !matches!(h, Hint::Break))
-            .map(|h| match h {
-                Hint::Key { live, .. } => (render_text(std::slice::from_ref(h)), *live),
-                other => panic!("the actions category is keys, got {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            actions,
-            vec![
-                ("s start".to_owned(), false),
-                ("x stop".to_owned(), true),
-                ("t run now".to_owned(), false),
-                ("r restart".to_owned(), true),
-                ("+ widen".to_owned(), false),
-                ("- narrow".to_owned(), false),
-            ],
-            "a Starting card's actions category is part-gated: {starting:?}"
-        );
-        // Shed, the two gated cells go and the two live ones hold the actions column open —
-        // the shape a terminal too narrow for the full block still gets
-        // (`shell::footer_rows`). `r restart` is the widest survivor, so the rail stays the
-        // same 13 columns the unshed grid opens with.
-        assert_eq!(
-            grid_text(&shed_dim(&starting), 68),
-            [
-                "x stop       o output      g/G first/last  / find    Ctrl+R reload",
-                "r restart    i info        v grouped                 ? help",
-                "             Enter peek    b busy ○                  q quit",
-            ]
-        );
-        // The group arm has no inspect category and the no-selection arm no actions category;
-        // neither leaves a hole where it would have been.
-        assert_eq!(
-            grid_text(&group_footer(), 80),
-            [
-                "s start    r restart    Enter/h collapse  g/G first/last    Ctrl+R reload",
-                "x stop     + widen      H/L fold all      b busy ○          ? help",
-                "t run now  - narrow     v flat            / find            q quit",
-            ]
-        );
-        // The no-selection arm's legend is the shortest of the lot — it takes its three-row
-        // shape only inside its 43–58 band, and is down to two rows by 80.
-        assert_eq!(
-            grid_text(&no_selection_footer(), 45),
-            [
-                "/zzz (esc)",
-                "o output    g/G first/last    Ctrl+R reload",
-                "i info      b busy ○          ? help",
-                "            / find            q quit",
-            ]
-        );
-        assert_eq!(
-            grid_text(&no_selection_footer(), 80),
-            [
-                "/zzz (esc)",
-                "o output    g/G first/last  / find    Ctrl+R reload  q quit",
-                "i info      b busy ○                  ? help",
-            ]
-        );
-    }
-
-    #[test]
     fn grid_rows_lays_each_footer_shape() {
-        // One literal grid per shape the footer can take. A short category (the four-cell view
-        // category against a rung of three) spills one cell and leaves its column's lower cells
-        // blank, absorbed into the pad so every rail holds. The poison `✕` prose would blow any
-        // column, so it takes its own full-width row under an untouched grid; an active
-        // filter's needle *is* the header row, unmeasured, so it costs the grid nothing; and a
-        // long category (the log pane's five nav hints) continues in a sibling column at the
-        // ordinary two-space gap, the four-space gutter kept for the next category's seam. A
-        // footer with no seam at all — the info view's globals, a flash, the filter prompt —
-        // never grids; it keeps the flat wrap.
+        // One literal grid per shape the footer can take. A long category (the log pane's five
+        // nav hints) continues in a sibling column at the ordinary two-space gap, the
+        // four-space gutter kept for the next category's seam, and a short one leaves its
+        // column's lower cells blank, absorbed into the pad so every rail holds. A footer with
+        // no seam at all — the list's five keys, the info view's globals, a flash, the filter
+        // prompt — never grids; it keeps the flat wrap.
         type Case = (&'static str, Vec<Hint>, usize, Option<Vec<String>>);
         let idle = |rows: &[&str]| rows.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let three = idle(&[
-            "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
-            "x stop     + widen      i info        v grouped                 ? help",
-            "t run now  - narrow     Enter peek    b busy ○                  q quit",
-        ]);
-        let two = idle(&[
-            "s start  t run now  + widen     o output  Enter peek    g/G first/last  b busy ○    Ctrl+R reload  q quit",
-            "x stop   r restart  - narrow    i info                  v grouped       / find      ? help",
-        ]);
-        let one = idle(&[
-            "s start  x stop  t run now  r restart  + widen  - narrow    o output  i info  Enter peek    g/G first/last  v grouped  b busy ○  / find    Ctrl+R reload  ? help  q quit",
-        ]);
-        let with = |head: &[String], grid: &[String], tail: &[String]| [head, grid, tail].concat();
-        let note = vec![format!("✕ {}", crate::model::POISON_RECOVERY)];
-        let needle = vec!["/stäub (esc)".to_owned()];
-        let stopped = list_footer(|m| m.cards[0].badge = Badge::Stopped);
-        let filtered = filtered_footer();
         let log = crate::treeview::split_footer(Pane::Log, false, None, stock());
         let tree_footer = crate::treeview::split_footer(Pane::Tree, false, None, stock());
         let typing = list_footer(|m| {
@@ -1289,14 +1108,15 @@ mod tests {
                 m.apply_intent(UiIntent::FilterPush(c));
             }
         });
+        let filtered = list_footer(|m| {
+            m.apply_intent(UiIntent::FilterBegin);
+            for c in "stäub".chars() {
+                m.apply_intent(UiIntent::FilterPush(c));
+            }
+            m.apply_intent(UiIntent::FilterConfirm);
+        });
         let flash = vec![Hint::bare("Config reloaded - no changes")];
         let cases: Vec<Case> = vec![
-            ("a short category", stopped, 80, Some(three.clone())),
-            ("a note, three rows", poisoned_footer(), 77, Some(with(&[], &three, &note))),
-            ("a note, two rows", poisoned_footer(), 105, Some(with(&[], &two, &note))),
-            ("a note, one row", poisoned_footer(), 168, Some(with(&[], &one, &note))),
-            ("a needle, three rows", filtered.clone(), 80, Some(with(&needle, &three, &[]))),
-            ("a needle, two rows", filtered, 149, Some(with(&needle, &two, &[]))),
             (
                 "a long category spills",
                 log.clone(),
@@ -1317,7 +1137,7 @@ mod tests {
                 ])),
             ),
             (
-                "the tree pane, header-less",
+                "the tree pane",
                 tree_footer,
                 80,
                 Some(idle(&[
@@ -1326,6 +1146,8 @@ mod tests {
                     "h/l collapse/expand                                       q quit",
                 ])),
             ),
+            ("the list footer", list_footer(|_| {}), 80, None),
+            ("the list footer under a lens", filtered, 80, None),
             ("the info footer", info_footer_in(stock()), 80, None),
             ("a flash", flash, 80, None),
             ("the filter prompt", typing, 80, None),
@@ -1339,10 +1161,9 @@ mod tests {
 
     #[test]
     fn the_grid_drops_no_hint_on_any_arm() {
-        // Grid ↔ flat parity, over every arm and every state that reaches a footer, and on
-        // **every rung** of each arm's ladder: the cells the grid paints are exactly the hints
-        // the flat wrap paints, same multiset, no cell invented and none lost to a gated-off
-        // category or a spilled column.
+        // Grid ↔ flat parity, over every categorised footer, and on **every rung** of each
+        // one's ladder: the cells the grid paints are exactly the hints the flat wrap paints,
+        // same multiset, no cell invented and none lost to a spilled column.
         for (name, footer, [w3, w2, w1]) in bands() {
             let mut flat: Vec<&Hint> = footer
                 .iter()
@@ -1364,59 +1185,37 @@ mod tests {
     }
 
     #[test]
-    fn no_categorised_footer_opens_with_a_bare() {
-        // The invariant `decompose` rests on: a categorised footer's first painted hint is a
-        // key, never a `Bare`. Only the *trailing* `Bare` is lifted, so a leading one would be
-        // read as an affordance and silently paint at the wrong end of the
-        // header row — or, with an affordance already there, land in the actions column as a
-        // grid cell. `bands()` is every arm that reaches a categorised footer, so walking it
+    fn no_categorised_footer_carries_a_bare() {
+        // The invariant `grid_rows` rests on: a categorised footer is keys and seams alone.
+        // A `Bare` or a `Note` would be laid down a column as one more cell, so prose would
+        // set a column's width. `bands()` is every footer that is categorised, so walking it
         // is the whole guard.
-        //
-        // `Break` is skipped: an arm that composes no first category at all (the no-selection
-        // arm, which acts on nothing) is a genuine leading seam marker. State gating never
-        // produces one — a `Starting` card's actions category is four dim cells, not none.
-        // `Note` too — the poison ✕ line is lifted to its own row wherever it sits.
         for (name, footer, _) in bands() {
-            let first = footer
-                .iter()
-                .find(|h| !matches!(h, Hint::Break | Hint::Note { .. }))
-                .unwrap_or_else(|| panic!("{name} paints nothing"));
-            assert!(
-                !matches!(first, Hint::Bare(_)),
-                "{name} opens with a Bare — `decompose` would lift it as the trailing \
-                 affordance: {first:?}"
-            );
+            for hint in &footer {
+                assert!(
+                    matches!(hint, Hint::Key { .. } | Hint::Break),
+                    "{name} carries a non-key cell the grid would lay down a column: {hint:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn hidden_rows_keeps_the_header_its_notes_and_the_help_key() {
-        // The ceiling's shape, on every arm: the header row when there is one (a confirmed
-        // filter's needle), then the notes in source order,
-        // then one row carrying the help hint alone — the way *into* the hotkeys — and no
-        // other key at all. The header is the grid's own, so the two cannot compose a
-        // different one.
+    fn hidden_rows_keeps_only_the_help_key() {
+        // The ceiling's shape, on every categorised footer: one row carrying the help hint
+        // alone — the way *into* the hotkeys — and no other key at all.
         for (name, footer, _) in bands() {
             let rows = hidden_rows(&footer).unwrap_or_else(|| panic!("{name} is categorised"));
-            let grid = grid_rows(&footer, 240).unwrap_or_else(|| panic!("{name} grids at 240"));
-            let mut want: Vec<Vec<Hint>> = grid
-                .first()
-                .filter(|row| matches!(row.first(), Some(Hint::Bare(_))))
-                .cloned()
-                .into_iter()
-                .collect();
-            want.extend(
-                footer
-                    .iter()
-                    .filter(|h| matches!(h, Hint::Note { .. }))
-                    .map(|n| vec![n.clone()]),
+            assert_eq!(
+                rows,
+                [[Hint::key("?", HELP_LABEL)]],
+                "{name} hides down to help"
             );
-            want.push(vec![Hint::key("?", HELP_LABEL)]);
-            assert_eq!(rows, want, "{name} hides down to header + notes + help");
         }
         // An uncategorised footer never reaches the hide shape — it keeps the flat wrap.
         for footer in [
             vec![Hint::bare("Config reloaded - no changes")],
+            list_footer(|_| {}),
             list_footer(|m| {
                 m.apply_intent(UiIntent::FilterBegin);
                 for c in "dép".chars() {
@@ -1433,20 +1232,7 @@ mod tests {
         // The help row carries the *effective* keymap's glyph, so a rebound help key shows here
         // too: the label is what is matched, never the key.
         let keymap = total_rebind();
-        let rebound = {
-            let mut m = DashboardModel::seed(
-                "lunchbox.conf",
-                Instant::now(),
-                vec![CardModel::seed(
-                    "lunchbox.stäubchen-north",
-                    "Every 5m",
-                    false,
-                )],
-            );
-            m.cards[0].badge = Badge::Idle;
-            m.select_initial();
-            crate::layout::list_view(&m, m.started, Keys::from(&keymap)).footer
-        };
+        let rebound = crate::treeview::split_footer(Pane::Log, false, None, Keys::from(&keymap));
         let rows = hidden_rows(&rebound).expect("the rebound footer is categorised");
         match rows.last().expect("the help row").as_slice() {
             [Hint::Key { keys, label, .. }] => {
@@ -1455,17 +1241,16 @@ mod tests {
             }
             other => panic!("the last row is the help key alone, got {other:?}"),
         }
-        // A list arm whose help action is unbound has nothing left to keep — no header, no
-        // note, no help key — so the hide shape is empty rather than a blank filler row.
-        // Documented as legal above; `shell::shed_hidden` ranks an empty vec to nothing.
-        let helpless: Vec<Hint> = list_footer(|_| {})
+        // A footer whose help action is unbound has nothing left to keep, so the hide shape is
+        // empty rather than a blank filler row.
+        let helpless: Vec<Hint> = crate::treeview::split_footer(Pane::Log, false, None, stock())
             .into_iter()
             .filter(|h| !matches!(h, Hint::Key { label, .. } if label == HELP_LABEL))
             .collect();
         assert_eq!(
             hidden_rows(&helpless),
             Some(vec![]),
-            "no header, no note, no help hint, no rows"
+            "no help hint, no rows"
         );
     }
 }

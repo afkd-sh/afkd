@@ -521,10 +521,11 @@ CPU ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · Mem ▄▄▄▄▄▄▄▄
 Service      State                 Trigger            Last Activity   Next Run
 🔹 welcome   ● Idle                Every 1h                            59m 53s
 
-s start    r restart    o output      g/G first/last  / find    Ctrl+R reload
-x stop     + widen      i info        v grouped                 ? help
-t run now  - narrow     Enter peek    b busy ○                  q quit
+ t  run now    o  output    Enter  peek    x  stop    ?  help
 ```
+
+The footer shows the five keys reached for most, each drawn as a badge, and `?`
+lists every key.
 
 With no target it attaches over the local control socket. Name a daemon with an
 `@host[:port]` target and it attaches over TCP instead — the port defaults to

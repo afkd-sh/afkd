@@ -3887,20 +3887,24 @@ mod tests {
         m
     }
 
-    /// The six operator cells of `model`'s list footer, as `(keys, label, live)` in painted
-    /// order — everything up to the first category seam, keys only (a poisoned card's `✕`
-    /// recovery line rides there too, but it is a `Note`, not a cell).
-    fn footer_action_cells(model: &DashboardModel) -> Vec<(String, String, bool)> {
+    /// The two operator cells of `model`'s list footer, `t` and `x`, as `(keys, label, live)`
+    /// in painted order: the first and fourth of its five keys.
+    fn footer_operator_cells(model: &DashboardModel) -> Vec<(String, String, bool)> {
         let keymap = Keymap::default();
-        afkd_tui::list_view(model, model.started, afkd_tui::Keys::from(&keymap))
-            .footer
+        let afkd_tui::legend::ListFooter::Badges { keys, .. } =
+            afkd_tui::list_view(model, model.started, afkd_tui::Keys::from(&keymap)).footer
+        else {
+            panic!("the footer is the contextual badges");
+        };
+        let cells: Vec<(String, String, bool)> = keys
             .into_iter()
-            .take_while(|h| !matches!(h, afkd_tui::legend::Hint::Break))
             .filter_map(|h| match h {
                 afkd_tui::legend::Hint::Key { keys, label, live } => Some((keys, label, live)),
                 _ => None,
             })
-            .collect()
+            .collect();
+        assert_eq!(cells.len(), 5, "the footer is five keys: {cells:?}");
+        vec![cells[0].clone(), cells[3].clone()]
     }
 
     #[test]
@@ -3909,20 +3913,13 @@ mod tests {
         // be in, a footer cell is **live** exactly when pressing it would do something — write
         // a command, or open a confirm modal. Nothing here re-spells a gate predicate; it
         // folds the *real* dispatch (`dispatch_top_control` through `dispatch_at`) on a fresh
-        // clone per key, which is the property `control_hints`' doc claims for presence,
+        // clone per key, which is the property `layout::footer`'s doc claims for presence,
         // held for weight too.
         //
         // It also pins the `x` cell's label to the same fact: it reads `force-stop` exactly
         // when pressing `x` opens the force-confirm modal — one cell, one gesture, where a
         // mixed group could advertise two.
-        let verbs = [
-            Control::StartSelected,
-            Control::StopSelected,
-            Control::RunSelected,
-            Control::RestartSelected,
-            Control::QueueWiden,
-            Control::QueueNarrow,
-        ];
+        let verbs = [Control::RunSelected, Control::StopSelected];
         let states: Vec<(String, DashboardModel)> = [
             Badge::Starting,
             Badge::Idle,
@@ -3940,16 +3937,6 @@ mod tests {
             m.cards[0].poisoned = true;
             m
         })))
-        // …and the same card **on a lane**, in the two states that bracket the lane gate's
-        // one axis: it is not badge-gated, so an `Idle` and a wedged `Stopping` card both
-        // advertise the two lane keys live and both dispatch them. Without these rows every
-        // state above names no lane and the `+`/`-` legs would only ever prove the dim half.
-        .chain([Badge::Idle, Badge::Stopping].map(|badge| {
-            let mut m = selected_row(badge);
-            m.cards[0].queue = "ops.媒体-gpu".to_owned();
-            m.cards[0].queue_capacity = Some(2);
-            (format!("on a lane {badge:?}"), m)
-        }))
         // The group arm, over the three shapes the `x` cell has to tell apart: no wedged
         // member, one among running ones, and all of them.
         .chain(
@@ -3971,8 +3958,7 @@ mod tests {
         .collect();
 
         for (name, model) in states {
-            let cells = footer_action_cells(&model);
-            assert_eq!(cells.len(), 6, "{name}: six operator cells: {cells:?}");
+            let cells = footer_operator_cells(&model);
             for ((keys, label, live), control) in cells.iter().zip(verbs.iter()) {
                 let mut probe = model.clone();
                 let now = Instant::now();
@@ -4025,12 +4011,8 @@ mod tests {
             assert_eq!(
                 spelled,
                 [
-                    ("s", "start"),
-                    ("x", if wedged { "force-stop" } else { "stop" }),
                     ("t", "run now"),
-                    ("r", "restart"),
-                    ("+", "widen"),
-                    ("-", "narrow"),
+                    ("x", if wedged { "force-stop" } else { "stop" }),
                 ],
                 "{name}"
             );

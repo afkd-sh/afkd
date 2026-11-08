@@ -547,6 +547,17 @@ impl CapturedTui {
             .collect()
     }
 
+    /// Whether each visible cell of screen row `row` is drawn in reverse video, left to right:
+    /// the 16-colour footer badge's key block, or the `NO_COLOR` selection bar.
+    pub(crate) fn row_inverse(&self, row: u16) -> Vec<bool> {
+        let parser = self.parser.lock().expect("parser mutex");
+        let screen = parser.screen();
+        let (_, cols) = screen.size();
+        (0..cols)
+            .map(|c| screen.cell(row, c).is_some_and(vt100::Cell::inverse))
+            .collect()
+    }
+
     /// The text of the `header` column on the first row naming `service`, sliced off the
     /// **grid** at the column the header label itself starts at. Both `Last Activity` and
     /// `Next Run` render a bare `format_elapsed` token, so the column is the only thing that
@@ -593,21 +604,22 @@ impl CapturedTui {
     /// terminal that advertises 24-bit colour, or `REVERSED` under `NO_COLOR` — so the
     /// assertion is palette-independent, as a client that picks its depth from its terminal
     /// requires.
-    /// `REVERSED` appears nowhere else in the TUI, so no cue can be confused with another
-    /// surface.
+    /// `REVERSED` also draws the footer's key badges at 16 colours, so it counts only on a row
+    /// that is mostly reversed: the full-width bar always is, and a row of five badges, at
+    /// most a third reversed, never is.
     pub(crate) fn selection_bar_rows(&self) -> Vec<String> {
         let parser = self.parser.lock().expect("parser mutex");
         let screen = parser.screen();
         let (rows, cols) = screen.size();
         let mut out = Vec::new();
         for r in 0..rows {
-            let selected = (0..cols).any(|c| {
-                screen.cell(r, c).is_some_and(|cell| {
-                    cell.bgcolor() == vt100::Color::Idx(24)
-                        || cell.bgcolor() == vt100::Color::Rgb(0x23, 0x2a, 0x45)
-                        || cell.inverse()
-                })
+            let cells: Vec<&vt100::Cell> = (0..cols).filter_map(|c| screen.cell(r, c)).collect();
+            let tinted = cells.iter().any(|cell| {
+                cell.bgcolor() == vt100::Color::Idx(24)
+                    || cell.bgcolor() == vt100::Color::Rgb(0x23, 0x2a, 0x45)
             });
+            let reversed = cells.iter().filter(|cell| cell.inverse()).count() * 2 > cells.len();
+            let selected = tinted || reversed;
             if selected {
                 let text: String = (0..cols)
                     .filter_map(|c| screen.cell(r, c).map(vt100::Cell::contents))

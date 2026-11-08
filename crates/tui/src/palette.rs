@@ -65,7 +65,8 @@ pub(crate) enum Night {
     Text,
     /// The column headers, and a fresh `Last Activity` or a soon `Next`.
     Muted,
-    /// The `─` rules under the host-load strip and above the footer.
+    /// The `─` rules under the host-load strip and above the footer, and the footer's key
+    /// badges.
     Rule,
     /// A plugin trigger's name, after its faint `@scope/`, and the host-load strip's cpu lane.
     Plugin,

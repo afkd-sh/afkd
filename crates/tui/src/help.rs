@@ -301,6 +301,43 @@ q Quit
         }
     }
 
+    /// The list footer shows five keys and leaves the rest to this overlay, so no key the
+    /// dashboard listens for may be missing here: every global, overview and queue action has
+    /// a grouped-legend row whose glyphs name its stock key. A pair or a movement cell names
+    /// several actions on one row (`g/G`, `k/↑  j/↓`), so a row's glyphs are split on `/` and
+    /// whitespace, unless the row is the key whole (the `/` of find).
+    #[test]
+    fn the_list_legend_names_every_overview_queue_and_global_action() {
+        use afkd_lang::Scope;
+        let legend = help_lines(&ViewMode::List, false, stock());
+        let names = |key: &str| {
+            legend.iter().any(|h| match h {
+                Hint::Key { keys, .. } => {
+                    keys == key
+                        || keys
+                            .split(|c: char| c == '/' || c.is_whitespace())
+                            .any(|glyph| glyph == key)
+                }
+                _ => false,
+            })
+        };
+        let list_actions: Vec<_> = act::ALL
+            .iter()
+            .filter(|(scope, _)| matches!(scope, Scope::Global | Scope::Overview | Scope::Queues))
+            .collect();
+        assert!(
+            list_actions.len() > 20,
+            "the walk covers the dashboard's actions: {list_actions:?}"
+        );
+        for &&action in &list_actions {
+            let key = stock().primary(action).expect("every action is bound");
+            assert!(
+                names(&key),
+                "the `?` overlay names {action:?}'s key {key:?}: {legend:?}"
+            );
+        }
+    }
+
     /// A drain can be held for an hour by one wedged service, so the `?` overlay stays each
     /// view's full legend throughout and drops **only** the rows of the actions the input side
     /// refuses (ADR-0026, 2026-10-07): the sigil notes, every still-pressable key, and the run

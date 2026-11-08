@@ -157,9 +157,7 @@ CPU ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · Mem ▄▄▄▄▄▄▄▄
 Service      State                 Trigger            Last Activity   Next Run
 🔹 welcome   ● Idle                Every 1h                            59m 53s
 
-s start    r restart    o output      g/G first/last  / find    Ctrl+R reload
-x stop     + widen      i info        v grouped                 ? help
-t run now  - narrow     Enter peek    b busy ○                  q quit
+ t  run now    o  output    Enter  peek    x  stop    ?  help
 ```
 
 ## The workspace — 12 product crates

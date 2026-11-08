@@ -108,7 +108,7 @@ keymap, such as the TUI tests build, moves the footer and help overlay with
 dispatch; the chord→glyph map there is the canonical vocabulary above. Only
 *composition* (the `/` joiner, the ` or ` tail, the two-space movement gap) and the
 labels stay literal — and that includes a key named inside prose (`/ filter:`,
-`(esc)`), which is a key like any other. Prose that names an **operation** instead
+`(esc)`, `busy only (b)`), which is a key like any other. Prose that names an **operation** instead
 is not a key and does not track the keymap: the 🕸️ legend note deliberately reads
 "restart to adopt", naming what the operator must do to a live service rather than
 which key does it — don't "fix" it back into a keystroke. An **unbound** action
@@ -256,11 +256,13 @@ undifferentiated between `Busy` and `Checking` — the bar is a count, not a cen
 the glyph shapes and the one-space gap between bar and pips still carry the
 distinction on their own, with `BOLD` on held and `DIM` on the pips beneath them.
 
-The footer's key cells carry a **third weight** below its two, on the
+A `hint_line` footer's key cells, the run view's and the info view's, carry a
+**third weight** below its two, on the
 grayscale/weight ladder and with no new hue: a key the selection cannot take
 right now paints the faint tone (`DarkGray` at 16 colours) + `DIM` on its key
 cell **and** its label (`shell::hint_line`), against the live cell's bright key
-over a `DIM` label. That is the same faint tone `shell::recede_style` already
+over a `DIM` label. The list footer's key badges take the same faint tone on the
+key alone, so a badge keeps its shape (§7). That is the same faint tone `shell::recede_style` already
 gives a receded `Last Activity`/`Next` cell, and that the whole `Stopped` **row**
 takes (`shell::row_line_style`, at its own `□ Stopped` badge's weight — so the
 row reads as one switched-off thing rather than a quiet badge on a loud line), so
@@ -316,7 +318,7 @@ measured on a dark `#0d1117` ground, which the 24-bit arm assumes.
 | inherit | `Reset` | `Reset` | — | the tree connector |
 | text | — | `#c0caf5` | 11.72 | the ground: every cell no other role hues |
 | muted | — | `#737aa2` | 4.54 | the column headers, a fresh `Last Activity`, a soon `Next Run`, the load strip's labels |
-| rule | — | `#292e42` | 1.41 | the `─` rules under the load strip and above the footer |
+| rule | — | `#292e42` | 1.41 | the `─` rules under the load strip and above the footer, and the footer's key badges |
 | plugin | — | `#7dcfff` | 11.03 | a plugin trigger's name after its `@scope/`, the load strip's cpu bars |
 | mark | — | `#3d59a1` | 2.83 | a parked, clean service's `◇` mark |
 | free | — | `#3b4261` | 1.93 | a lane's free `▯` cells |
@@ -372,6 +374,9 @@ ground up rather than recolouring the 16-colour board:
   reached over ssh included, a chip end is one blank cell on the chip, a square
   end of the same width. Square chips everywhere would have thrown the look away
   on the four terminals that draw it; the check never shows a missing glyph.
+- **The footer's key badges** (§7): each key bold in the text tone on the rule
+  tone, between two caps in that tone, the label muted. The caps follow the load
+  chips' check, a blank cell on the rule tone where the terminal may lack them.
 
 On the selection bar a receded cell keeps the 16-colour rule — the row's own fg
 with `DIM` and without `BOLD` — since the faint tone (2.28 on the bar) sinks into
@@ -393,12 +398,15 @@ emoji and 🧵, no 24-bit colour), `shell::tests::every_24_bit_role_reaches_a_ce
 `layout::tests::the_night_glyphs_measure_one_cell`,
 `shell::tests::the_night_strip_draws_each_lane_on_a_rounded_chip` (the chip,
 caps and hues cell by cell, and the square ends),
+`shell::tests::the_list_footer_draws_five_badges_on_each_palette` (the badges cell
+by cell on each palette, round and square),
 `layout::tests::the_chips_add_two_cells_a_lane_and_nothing_else` and
 `layout::tests::the_strip_sheds_the_trends_as_a_group_then_net_then_mem_and_never_overruns`
 (the rungs still fit with the caps), `palette::tests::draws_round_caps_names_the_terminals_that_draw_them`,
 `shell::tests::no_color_flattens_every_requested_palette` and
-`e2e_top::top_paints_busy_in_the_brand_blue_under_truecolor` and
-`e2e_top::top_draws_the_load_graphs_on_chips_under_truecolor` (the real binary).
+`e2e_top::top_paints_busy_in_the_brand_blue_under_truecolor`,
+`e2e_top::top_draws_the_load_graphs_on_chips_under_truecolor` and
+`e2e_top::top_draws_the_footer_as_five_key_badges` (the real binary).
 
 `pre-run` is the one role that **shares** a spelling with another inside the
 `ansi` arm, and the reason the pre-run tier is a role at all. Sixteen colours
@@ -581,64 +589,95 @@ because the live scope lives in the log pane's own title (`Log · <node>` when s
 tree cursor's node, `Log · all` whole-service), so cursor movement re-titles the pane rather
 than the footer (slice C).
 
-**A footer that carries categories renders as a column grid.** `layout::footer` and
-`treeview::split_footer` mark their category seams with a zero-width `Hint::Break` — *act on
-this service · inspect it · move around the list · the daemon* on the list, *navigate the
-shown pane · the frame · the daemon* on the run view, cut along the keymap scopes — and
-`legend::grid_rows` runs each category **down** a short column of at most `GRID_ROWS` (3),
-the columns side by side. The grouping is spatial, so it costs no words: no labels, no
-rules, no box-drawing, no hue. The seam is a **4-space gutter**, against the ordinary 2
-inside a category that spills into a sibling column; each cell is left-aligned, so every
-column has exactly one rail and no interior padding. A **state-gated** key contributes its
-column whatever the state: the cells and their order are a constant of the *arm*, and only
-their weight tracks the gate (§5) — a force-abandoned `Crashed` card's four operator cells
-are all there, all dim, so nothing right of them slides when the daemon moves the card — as
-are the two lane cells (`+ widen`/`- narrow`) beside them, which gate on the selection
-naming a `queue` rather than on its badge, and are dim on a group header, which names no
-lane. A **queue-lane** row is the third selection arm: it is not a card, so it composes the
-two lane verbs (`h narrow`/`l widen`, the `queues` scope) as its whole actions category and
-— like the group arm — **no inspect category at all**, since `o`/`i`/`Enter` do nothing
-there. Only an arm that
-composes no such category at all (the no-selection arm acts on nothing) leaves the column
-out. The affordance — a confirmed filter's needle, its leading ` · ` shed — is the
-**header row** above the grid; a `Hint::Note` (the poison `✕` line) takes a full-width row
-**under** it. No categorised footer opens with a `Bare`, so nothing else rides that row. The
-gutters are constants but the **row count falls as the terminal widens** — `grid_rows` is a ladder
-that takes the fewest rows fitting the width — so the grid is byte-identical **within a width
-band** and steps to a shorter, wider shape at each band edge (the selected-service footer: 3
-rows at 77–104 columns, 2 at 105–167, 1 from 168 — one ladder for **every** badge, since the
-cells no longer move; a card wedged in `Stopping` is the single exemption, at 80/110/174,
-where the `x` cell's `force-stop` spelling widens its column by 3. The group arm: 73/99/165;
-the no-selection arm, which composes no actions category at all: 43/59/85; the
-**queue-lane** arm, whose actions category is the two lane verbs alone and which composes no
-inspect category: 51/61/97).
-An operator resizing inside a band sees nothing move; a wide terminal *does* collapse the
-legend to a line, and the body gets the rows back.
+**The list footer is five keys.** `layout::footer` composes the same five on every
+selection, in one order: `t run now`, `o output`, `Enter peek`, `x stop`, `? help` — the keys
+reached for most. Every other key the dashboard listens for is in the `?` overlay, which lists
+them all; the footer is not the keyboard. A key the selection cannot take is **dim, never
+dropped** (§5), so the footer has one shape whatever is selected and nothing slides as the
+cursor or the daemon moves the card:
+
+- `t` is live when a selected copy is `Idle`, and `x` when one is still live, as dispatch
+  gates them. `x` reads `force-stop` once a copy is wedged in `Stopping`, since the press then
+  can only force.
+- `o` is live on a service row; the run view opens on a service, so a group header, a lane
+  row and an empty board dim it.
+- `Enter` peeks on a service row and toggles a group on a header, where it reads
+  `Enter expand` or `Enter collapse` after the fold — the same label flip as `x`'s. A lane
+  row and an empty board dim it.
+- `? help` is always live. A drain refuses none of the five.
+
+On a group header `t` and `x` fold their gates over the members, live when any member can
+take the key. A queue-lane row is not a card, so all four keys that act on one are dim there;
+its `h`/`l` lane verbs are in the overlay.
+
+**Each footer key is a badge.** A badge is the key between two ends, a space, then its label,
+and three spaces part one badge from the next on every palette (`legend::BADGE_GAP`):
+
+- At 24-bit the key is bold in the text tone on the rule tone (`#292e42`), between a `U+E0B6`
+  and a `U+E0B4` cap in that tone, and the label is muted (`#737aa2`). The caps are the load
+  chips' glyphs and follow the chips' check (`palette::draws_round_caps`, §5): where the
+  terminal may lack them, each end is one blank cell on the rule tone, the same width.
+- At 16 colours the key and a blank cell either side are one reversed block, bold, with no
+  caps, and the label keeps the footer's `DIM`.
+- Under `NO_COLOR` a badge is the key and its label, the key bold.
+
+A key the selection cannot take keeps its badge and changes its key alone: faint (`#565f89`,
+`DarkGray` at 16 colours, so the block reads dark gray) and not bold. Its ends, its label and
+every width stay, so the footer keeps its shape. `layout::badge_ends` picks the ends from the
+depth and the cap check, as `layout::load_chips` does, and `shell::badge_line` paints them. A
+text fence cannot show reverse video, so the manual draws the 16-colour footer as its text,
+each badge's blank ends included: ` t  run now    o  output    Enter  peek    x  stop    ?  help`.
+
+**A narrow terminal drops keys from the right.** While the badges are wider than the terminal,
+the rightmost key that is not `? help` goes (`legend::fit_badges`): `x`, then `Enter`, then
+`o`, then `t`. So `? help`, the way into every key, goes last of all; alone on a terminal too
+narrow even for it, it stays and clips. With ends, the five fit from 61 columns, four from 50,
+three from 35 and two from 22. Under `NO_COLOR` each badge is two cells narrower: 51, 42, 29
+and 18.
+
+**A lens that hides rows says so above the badges.** A confirmed filter and the busy lens each
+name themselves as their state and the key that clears it, lowercased and in parentheses,
+joined by ` · ` on a row of their own above the badges: `/dép (esc)`, `busy only (b)`, or
+both as `/dép (esc) · busy only (b)` (`layout::lens_affordance`). The row is prose in the
+footer's `DIM` on every palette, never a key cell, so it does not compete with the keys for
+width or move the drop point. On a board a lens has emptied it is the one thing naming the
+key that undoes it, so on a terminal so short the footer gets one row, it takes that row
+over the badges. An unbound clear key drops its parenthetical.
+
+**The run view's footer renders as a column grid.** `treeview::split_footer` marks its
+category seams with a zero-width `Hint::Break` — *navigate the shown pane · the frame · the
+daemon*, cut along the keymap scopes — and `legend::grid_rows` runs each category **down** a
+short column of at most `GRID_ROWS` (3), the columns side by side. The grouping is spatial,
+so it costs no words: no labels, no rules, no box-drawing, no hue. The seam is a **4-space
+gutter**, against the ordinary 2 inside a category that spills into a sibling column; each
+cell is left-aligned, so every column has exactly one rail and no interior padding. A
+categorised footer is keys and seams alone: a `Bare` or a `Hint::Note` would be laid down a
+column as one more cell. The gutters are constants but the **row count falls as the terminal
+widens** — `grid_rows` is a ladder that takes the fewest rows fitting the width — so the grid
+is byte-identical **within a width band** and steps to a shorter, wider shape at each band
+edge (the log pane: 3 rows at 55–77 columns, 2 at 78–123, 1 from 124; the tree pane, whose
+nav cells and `s node output` are wider: 68/84/129). An operator resizing inside a band sees
+nothing move; a wide terminal *does* collapse the legend to a line, and the body gets the rows
+back.
 
 **Three rows of hotkeys is the ceiling.** A footer too **narrow** for its 3-row rung — or too
 **short** to paint even one row of it — does not reflow to a fourth row and does not truncate
-a flat wrap mid-legend. First it **sheds the dim cells** (`legend::shed_dim`) and re-grids:
-the keys that cannot be pressed go before the keys that can, so a narrow terminal keeps
-exactly the footer it had before the gate moved into the styling (66–76 columns on the
-service arm, jitter and all). Only below that does it **hide the hotkeys**, keeping any
-header row, any `✕` note, and one row holding `? help` so the way *into* the keys is never
-lost. When the body floor squeezes even that, the note sheds first, then the help row; only a
-header the run view still carries outranks them. The flat greedy `wrap_hints` remains the
-fallback only for a footer that carries **no seam** — the info view's globals, a flash, the
-filter prompt. So the card's promise — the key block does not move under the operator — holds
-at ≥77 columns; narrower than that, a shed footer is a second shape and still reflows.
+a flat wrap mid-legend: it **hides the hotkeys**, keeping one row holding `? help` so the way
+*into* the keys is never lost. The flat greedy `wrap_hints` is the path for a footer that
+carries **no seam** — the info view's globals, a flash, the filter prompt.
 
-The list footer is **hotkeys only**, on either selection arm — a service row and a group
-header alike. It names neither the selection nor its state: the row's own cells carry its
-identity and its `State` a line or two above and survive every shed rung (§6), under a
-background bar that says which row it is, so a second printing would only cost the line that
-wraps first. That is why nothing else follows the name out of the footer either — the
-`(orphan)`/`(stale)` words live in the help legend and the info view's `Config` row, and a
-group op's blast radius is stated in the confirm modal's title. Every footer hint is a glued
-`Bare` or a `Hint::Key`, and none is **hued**: the footer's style axes are exactly two —
-whitening a live key cell, and receding an unavailable one (key **and** label) to
-the faint tone (`DarkGray` at 16 colours) + `DIM` (§5). Nothing else on the line carries a colour, and dynamic text
-carries neither.
+Every footer is **hotkeys only**: the list's names neither the selection nor its state. The
+row's own cells carry its identity and its `State` a line or two above and survive every shed
+rung (§6), under a background bar that says which row it is, so a second printing would only
+cost the line that wraps first. That is why nothing else follows the name out of the footer
+either — the `(orphan)`/`(stale)` words live in the help legend and the info view's `Config`
+row, a force-abandoned crash's recovery lives in the info view's `Recovery` row, and a group
+op's blast radius is stated in the confirm modal's title. Every footer hint is a glued `Bare`
+or a `Hint::Key`. On a footer `shell::hint_line` paints, none is **hued**: its style axes are
+exactly two — whitening a live key cell, and receding an unavailable one (key **and** label)
+to the faint tone (`DarkGray` at 16 colours) + `DIM` (§5). Nothing else on the line carries a
+colour, and dynamic text carries neither. The list's badges are the one footer that wears a
+look of its own, above.
 
 **A live flash owns the whole footer on all three views.** The list, the run view and the info
 view each hand a live flash to one composer (`legend::flash_footer`), which replaces the
@@ -651,37 +690,48 @@ census) and `shell::tests::a_flash_paints_and_expires_on_the_run_and_info_views`
 
 **A toggle that has no destination to name reports its state in its own label**, as a
 trailing `●` (on) / `○` (off): the run view's `f follow ●`/`f follow ○`
-(`treeview::tree_nav_hints`) and the list's `b busy ●`/`b busy ○` busy lens
-(`layout::footer`, all three arms). The glyph lives in the **label**, never in the key, so
-only the key whitens and the drift guards on the key cells are untouched. Reach for it only
-where the destination wording of §7's frame keys cannot work — a lens either hides rows or
-does not, and a board it has emptied has nothing left to name — and pair it with the state
-the toggle is in *now*, not the one the key would move to.
+(`treeview::tree_nav_hints`). The glyph lives in the **label**, never in the key, so only the
+key whitens and the drift guards on the key cells are untouched. Reach for it only where the
+destination wording of §7's frame keys cannot work, and pair it with the state the toggle is
+in *now*, not the one the key would move to. A list lens is not a footer key, so its state
+rides the lens affordance instead (`busy only (b)`, above).
 
-**No footer wears a cursor or a tree glyph.** Both arms open on a key, flush at column 0
+**No footer wears a cursor or a tree glyph.** Every selection opens on a key, flush at column 0
 (matching the title row and the `Service` header). Selection is carried by the
 row's background bar — the list dropped its `> ` marker and the gutter that held it in
 `9a41833` — so a `▸` on the footer marks a cursor that no longer exists, and it is a scaled
 `▶`, the running-state glyph, sitting two cells from the real badge: the triangle family is
 reserved for **state** (§5, `layout.rs`'s `group_row_label` note). A chevron belongs to a
-row that has a subtree to toggle; the group footer arm words that state in the
-`Enter/h collapse` hint beside it instead.
+row that has a subtree to toggle; on a group header the footer words that state in the
+`Enter collapse` hint instead.
 
 *Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`, one
 `grid_rows`) and the `assert_canonical_key_glyphs` call on every footer + the help legend
-(dimension 2); the grid rule by `legend::tests::grid_rows_lays_the_categories_down_columns`,
-`the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges` and
-`shell::tests::the_list_footer_paints_its_columns_on_a_real_grid`; the one-ladder-per-badge
-rule by `legend::tests::every_badge_shares_one_service_band` and
-`shell::tests::a_badge_change_moves_no_footer_string`, the shed rung by
+(dimension 2); the five keys and their gates by
+`layout::tests::the_service_footer_lives_exactly_the_keys_its_state_can_take`,
+`layout::tests::the_group_footer_folds_its_members_gates`,
+`layout::tests::a_lane_row_dims_every_key_but_help`,
+`layout::tests::an_empty_visible_set_carries_no_selection_and_a_plain_footer` and, against the
+real dispatch, `top::tests::the_footer_weight_matches_the_dispatch_gate`; the footer ↔ overlay
+parity by `layout::tests::the_footer_keys_are_the_legends_keys` and
+`help::tests::the_list_legend_names_every_overview_queue_and_global_action`; the lens
+affordance by `layout::tests::the_lens_affordance_names_each_lens_on` and
+`shell::tests::the_lens_affordance_rides_a_row_above_the_badges`; the badges by
+`shell::tests::the_list_footer_draws_five_badges_on_each_palette` and
+`e2e_top::top_draws_the_footer_as_five_key_badges`; the drop order by
+`legend::tests::fit_badges_drops_from_the_right_and_keeps_help_last` and
+`shell::tests::a_narrow_terminal_drops_badges_and_keeps_help`; the one shape per card state
+by `shell::tests::a_badge_change_moves_no_footer_string`; the grid rule by
+`legend::tests::grid_rows_lays_the_categories_down_columns` and
+`the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges`; the ceiling by
 `shell::tests::footer_rows_walks_the_ladder_then_hides` and
-`legend::tests::a_part_gated_category_still_contributes_its_column`, and the two style axes by
-`shell::tests::hint_line_never_whitens_the_affordance`; the hotkeys-only rule by
-`layout::tests::contextual_footer_opens_at_a_key_and_names_nothing` (the service arm, over
+`legend::tests::hidden_rows_keeps_only_the_help_key`; the two style axes by
+`shell::tests::hint_line_paints_two_axes`; the hotkeys-only rule by
+`layout::tests::contextual_footer_opens_at_a_key_and_names_nothing` (a service row, over
 every badge and config state) and
-`layout::tests::group_selected_footer_opens_at_a_key_and_names_nothing` (the group arm, which
-also rejects `⊞`/`⊟`, `▸` and the tree connectors); and the no-leading-`Bare` invariant behind
-it by `legend::tests::no_categorised_footer_opens_with_a_bare`, which walks every arm.
+`layout::tests::group_selected_footer_opens_at_a_key_and_names_nothing` (a group header,
+which also rejects `⊞`/`⊟`, `▸` and the tree connectors); and the keys-only grid by
+`legend::tests::no_categorised_footer_carries_a_bare`, which walks every categorised footer.
 
 ## 8. Dialogs (popups & panels)
 

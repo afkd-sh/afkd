@@ -123,36 +123,59 @@ fn attach_and_wait_for_board(dir: &std::path::Path) -> CapturedTui {
     tui
 }
 
-/// Whether the footer cell whose text begins `needle` (`"t run now"`, `"s start"`) is
-/// painted **live** — its key glyph carrying the same hue as a key that is live in this very
-/// frame by construction, the `?` of `? help`. A state-gated key the selection cannot take
-/// stays in the footer, printed muted, so a `contains` check would pass
-/// vacuously and only the *weight* still carries the claim.
+/// Whether the footer badge `key` `label` (`"x"`, `"force-stop"`) is painted **live**: its
+/// key cell carrying the same hue as a key that is live in this very frame by construction,
+/// the `?` of `? help`. A state-gated key the selection cannot take stays in the footer,
+/// printed muted, so a `contains` check would pass vacuously and only the *weight* still
+/// carries the claim.
 ///
-/// Comparing against a live reference rather than naming a `vt100::Color` constant survives
-/// whatever palette index ratatui's `DarkGray` lands on, and it fails loudly if the whitening
-/// itself regresses.
-/// `None` when either cell is not on screen.
-fn footer_key_is_live(tui: &CapturedTui, needle: &str) -> Option<bool> {
-    let hue = |needle: &str| -> Option<vt100::Color> {
-        (0..40u16).find_map(|r| {
-            let cells = tui.row_cells(r);
-            // The key glyph is the cell the run starts at, so locate the run by **column**
-            // (a wide glyph left of it would slew a byte index).
-            let at = (0..cells.len()).find(|&x| {
+/// The badge is found by its label, read from the bottom row up, and its key as the nearest
+/// run before the label that spells `key`, within the cells a cap and a space take, so the
+/// read holds whichever ends the palette draws. Comparing against a live reference rather
+/// than naming a `vt100::Color` constant survives whatever palette index ratatui's `DarkGray`
+/// lands on, and it fails loudly if the whitening itself regresses.
+/// `None` when either badge is not on screen.
+fn footer_key_is_live(tui: &CapturedTui, key: &str, label: &str) -> Option<bool> {
+    let hue = |key: &str, label: &str| -> Option<vt100::Color> {
+        (0..40u16).rev().find_map(|r| {
+            let cells: Vec<(String, vt100::Color)> = tui
+                .row_cells(r)
+                .into_iter()
+                .map(|(cell, fg)| {
+                    (
+                        if cell.is_empty() {
+                            " ".to_owned()
+                        } else {
+                            cell
+                        },
+                        fg,
+                    )
+                })
+                .collect();
+            // Locate runs by **column**, so a wide glyph left of them cannot slew a byte index.
+            let spells = |at: usize, text: &str| {
                 let mut got = String::new();
-                for (cell, _) in &cells[x..] {
-                    got.push_str(if cell.is_empty() { " " } else { cell.as_str() });
-                    if got.len() >= needle.len() {
+                for (cell, _) in &cells[at..] {
+                    got.push_str(cell);
+                    if got.len() >= text.len() {
                         break;
                     }
                 }
-                got.starts_with(needle)
-            })?;
-            Some(cells[at].1)
+                got.starts_with(text)
+            };
+            (0..cells.len()).find_map(|at| {
+                if !spells(at, label) {
+                    return None;
+                }
+                // The key's last cell sits a space and at most one cap before the label.
+                (2..=3)
+                    .filter_map(|gap| at.checked_sub(gap + key.len() - 1))
+                    .find(|&start| spells(start, key))
+                    .map(|start| cells[start].1)
+            })
         })
     };
-    Some(hue(needle)? == hue("? help")?)
+    Some(hue(key, label)? == hue("?", "help")?)
 }
 
 /// ADR-0075 — **`afkd top` attaches in all three layout shapes.** The daemon binds
@@ -660,6 +683,122 @@ fn top_draws_the_load_graphs_on_chips_under_truecolor() {
     );
 }
 
+/// The footer's key badges between the real client and daemon, read off the vt100 grid. At 16
+/// colours each of the five keys is a reversed block with a blank cell either side and the
+/// label after it, so the bottom row's text is the badges' and its reversed cells are exactly
+/// the key blocks. A 40-column terminal drops keys from the right and keeps `? help`. Under
+/// `NO_COLOR` the badge is the key and its label, with no reversed cell. Every variable the
+/// client reads its depth and cap check from is pinned, so the suite's own terminal cannot
+/// leak in.
+#[test]
+fn top_draws_the_footer_as_five_key_badges() {
+    /// The idle service's footer at 16 colours, as `(key, label)` badges.
+    const BADGES: [(&str, &str); 5] = [
+        ("t", "run now"),
+        ("o", "output"),
+        ("Enter", "peek"),
+        ("x", "stop"),
+        ("?", "help"),
+    ];
+
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let client = |cols: u16, no_color: &str| {
+        spawn_captured_sized(
+            dir.path(),
+            &["top"],
+            &[
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", ""),
+                ("WT_SESSION", ""),
+                ("COLORTERM", ""),
+                ("NO_COLOR", no_color),
+            ],
+            cols,
+            40,
+        )
+    };
+    let bottom = |tui: &CapturedTui| -> String {
+        tui.row_cells(39)
+            .into_iter()
+            .map(|(cell, _)| {
+                if cell.is_empty() {
+                    " ".to_owned()
+                } else {
+                    cell
+                }
+            })
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    // The text and the reversed-cell mask of `badges` at 16 colours, `cols` wide.
+    let ansi_row = |badges: &[(&str, &str)], cols: usize| -> (String, Vec<bool>) {
+        let mut text = String::new();
+        let mut mask = Vec::new();
+        for (i, (key, label)) in badges.iter().enumerate() {
+            if i > 0 {
+                text.push_str("   ");
+                mask.extend([false; 3]);
+            }
+            let _ = write!(text, " {key}  {label}");
+            mask.extend(std::iter::repeat_n(true, key.len() + 2));
+            mask.extend(std::iter::repeat_n(false, label.len() + 1));
+        }
+        mask.resize(cols, false);
+        (text, mask)
+    };
+
+    for (cols, badges) in [
+        (100u16, &BADGES[..]),
+        (40, &[BADGES[0], BADGES[1], BADGES[4]][..]),
+    ] {
+        let tui = client(cols, "");
+        let (text, mask) = ansi_row(badges, usize::from(cols));
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains("svc") && bottom(&tui) == text),
+            "the {cols}-column footer never read {text:?}; last screen:\n{}",
+            tui.screen()
+        );
+        assert_eq!(
+            tui.row_inverse(39),
+            mask,
+            "at {cols} columns only the key blocks are reversed; bottom row {:?}",
+            bottom(&tui)
+        );
+        tui.send(b"q");
+        assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+    }
+
+    let tui = client(100, "1");
+    let text = "t run now   o output   Enter peek   x stop   ? help";
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && bottom(&tui) == text),
+        "the NO_COLOR footer never read {text:?}; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.row_inverse(39).contains(&true),
+        "no footer cell is reversed under NO_COLOR"
+    );
+    tui.send(b"q");
+    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The palette depth end-to-end (ADR-0060 §7): a terminal whose `COLORTERM` advertises 24-bit
 /// colour, as `truecolor` or `24bit`, makes a live `afkd top` paint the `▶ Busy` state cell in
 /// the night look's accent blue `#7aa2f7` instead of the terminal-defined ANSI cyan, and mark
@@ -1108,7 +1247,7 @@ fn wedged_busy_daemon_with(
     assert!(
         running.wait_until(BUDGET, |s| s.contains("busy")
             && s.contains("Idle")
-            && s.contains("t run now")),
+            && s.contains("run now")),
         "busy never armed Idle with the trigger hint; last screen:\n{}",
         running.screen()
     );
@@ -1763,7 +1902,7 @@ wedged :: service(manual) {
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("wedged")
             && s.contains("Idle")
-            && s.contains("t run now")),
+            && s.contains("run now")),
         "wedged never armed Idle with the trigger hint; last screen:\n{}",
         tui.screen()
     );
@@ -1775,11 +1914,11 @@ wedged :: service(manual) {
         "wedged never went Busy after `t`; last screen:\n{}",
         tui.screen()
     );
-    // The second-`x` gate: a live (Busy/running) service offers `x stop`, never `[x]
+    // The second-`x` gate: a live (Busy/running) service offers `x stop`, never `x
     // force-stop` — force is only for a wedged `Stopping`.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("x stop")
-            && !s.contains("x force-stop")),
+        tui.wait_until(BUDGET, |s| footer_key_is_live(&tui, "x", "stop").is_some()
+            && !s.contains("force-stop")),
         "a running service must offer x stop, not force; last screen:\n{}",
         tui.screen()
     );
@@ -1789,7 +1928,7 @@ wedged :: service(manual) {
     tui.send(b"x");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Stopping")
-            && s.contains("x force-stop")),
+            && footer_key_is_live(&tui, "x", "force-stop").is_some()),
         "wedged never pinned Stopping with the force-stop hint; last screen:\n{}",
         tui.screen()
     );
@@ -1820,17 +1959,6 @@ wedged :: service(manual) {
         "wedged never reclaimed to Stopped after force (or the daemon died); last screen:\n{}",
         tui.screen()
     );
-    // The poison lifted on the client too (the model half, end to end): the recovery note is
-    // gone and `[s]` is **live** again. `s start` is now printed whatever the state, so the
-    // shell-level half of this claim rides its weight — a `contains` alone would pass
-    // vacuously and only the `Note` would still be under test.
-    assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("force-abandoned")
-            && footer_key_is_live(&tui, "s start") == Some(true)),
-        "the reclaimed card must drop its poison note and light `s` again; last screen:\n{}",
-        tui.screen()
-    );
-
     // The child is already dead: `Force` SIGKILLed `cat`'s process group, so its `$` line
     // unblocked and the abandoned thread completed on its own. Prove it — a *non-blocking*
     // write-open of the FIFO finds no reader and fails `ENXIO` (a blocking open here would wedge
@@ -1847,7 +1975,9 @@ wedged :: service(manual) {
     );
 
     // The whole point: `[s]` re-arms the force-abandoned service, with no daemon
-    // restart in between. The `manual` kind parks it `Idle` once `on_start` returns.
+    // restart in between. The `manual` kind parks it `Idle` once `on_start` returns. The
+    // client gates `s` on the same poison flag, so the re-arm also proves the poison lifted
+    // on the client too (the model half, end to end).
     tui.send(b"s");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Idle")
@@ -2069,12 +2199,12 @@ wedged :: service(manual) {
         second.wait_until(BUDGET, |s| s
             .lines()
             .any(|l| l.contains("wedged") && l.contains("Stopping"))
-            && s.contains("x force-stop")),
+            && footer_key_is_live(&second, "x", "force-stop").is_some()),
         "a re-attach mid-restart never offered force-stop on a Stopping row; last screen:\n{}",
         second.screen()
     );
     assert_eq!(
-        footer_key_is_live(&second, "x force-stop"),
+        footer_key_is_live(&second, "x", "force-stop"),
         Some(true),
         "the force-stop cell must be live on the re-attached client; last screen:\n{}",
         second.screen()
@@ -2191,19 +2321,13 @@ svc :: service(interval) {
         "`afkd status` must report a mid-init service as starting: {starting:?}"
     );
 
-    // `x` and `r` are **live** on a `Starting` card — read off the hue, since both cells
-    // are printed whatever their weight. A service still running its `on_start` holds a live
-    // `StopToken`, so both keys genuinely act.
+    // `x` is **live** on a `Starting` card — read off the hue, since the cell is printed
+    // whatever its weight. A service still running its `on_start` holds a live `StopToken`,
+    // so the key genuinely acts.
     assert_eq!(
-        footer_key_is_live(&second, "x stop"),
+        footer_key_is_live(&second, "x", "stop"),
         Some(true),
         "`x stop` must be live on a Starting card; last screen:\n{}",
-        second.screen()
-    );
-    assert_eq!(
-        footer_key_is_live(&second, "r restart"),
-        Some(true),
-        "`r restart` must be live on a Starting card; last screen:\n{}",
         second.screen()
     );
 
@@ -2320,7 +2444,7 @@ a :: service(interval) {
 /// 3. `-` at capacity 1 **pauses** the lane: the client owns no bound, so it writes `0`,
 ///    and the daemon, which sets no floor, answers `0`. The daemon answers with the
 ///    effective capacity, so the client never guesses at a bound;
-/// 4. a selection that names no lane renders both hints **dim** and sends nothing.
+/// 4. a selection that names no lane sends nothing, and the footer says why.
 ///
 /// Deterministic by construction: every service is on a one-hour cadence and nothing is ever
 /// ran, so no badge flickers under the capture and the only thing moving on the screen is
@@ -2356,16 +2480,6 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
     assert!(
         tui.wait_until(BUDGET, |s| !s.contains("afkd › b")),
         "the info view never toggled back to the list; last screen:\n{}",
-        tui.screen()
-    );
-
-    // …and the footer offers the two keys **live**, because this selection names a lane.
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("+ widen")
-            && s.contains("- narrow")
-            && footer_key_is_live(&tui, "+ widen") == Some(true)
-            && footer_key_is_live(&tui, "- narrow") == Some(true)),
-        "the lane keys never read live on a card that names a lane; last screen:\n{}",
         tui.screen()
     );
 
@@ -2431,17 +2545,9 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
         tui.screen()
     );
 
-    // (4) The lane-less service: both hints render **dim** — the keys exist, this selection
-    // withholds them — and pressing either sends nothing; the footer says why instead.
+    // (4) The lane-less service: the selection withholds both keys, and pressing either
+    // sends nothing; the footer says why instead.
     tui.send(b"k");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("+ widen")
-            && s.contains("- narrow")
-            && footer_key_is_live(&tui, "+ widen") == Some(false)
-            && footer_key_is_live(&tui, "- narrow") == Some(false)),
-        "the lane keys never dimmed for a selection that names no lane; last screen:\n{}",
-        tui.screen()
-    );
     tui.send(b"+");
     tui.send(b"-");
     assert!(
