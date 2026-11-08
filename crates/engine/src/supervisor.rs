@@ -238,7 +238,7 @@ struct RetainedSpec {
     /// Where this service's `init`/`cleanup`-fault diagnostics go.
     sink: Arc<dyn LogSink>,
     /// The supervisor's own control sender, so a (re-)arm's thread can post its
-    /// [`Crashed`](ServiceControl::Crashed) notice when `init` faults.
+    /// [`Crashed`](ServiceControl::Crashed) notice when `init` or the trigger loop faults.
     control: ControlSender,
 }
 
@@ -303,11 +303,12 @@ enum ServiceState {
         acks: Vec<AckSender>,
         stop: StopToken,
     },
-    /// This arm's thread crashed on `init` and announced it: its join is off-loaded as
-    /// `Stopping`'s is, and the terminal [`Event::Stopped`] parks it `Stopped` while
-    /// re-announcing `reason` as `service_crashed`, not `service_paused`. That edge is what
-    /// folds a front-end's optimistic `Starting` badge left by a `Start` that raced the
-    /// crash. Its token is never flipped, so the init-fault `cleanup` runs uninterrupted.
+    /// This arm's thread crashed, its `init` or its trigger loop faulted, and announced it: its
+    /// join is off-loaded as `Stopping`'s is, and the terminal [`Event::Stopped`] parks it
+    /// `Stopped` while re-announcing `reason` as `service_crashed`, not `service_paused`. That
+    /// edge is what folds a front-end's optimistic `Starting` badge left by a `Start` that
+    /// raced the crash. Its token is never flipped, so the `cleanup` after the fault runs
+    /// uninterrupted.
     Crashing { reason: String },
     /// Stopped via control: the thread has been joined; re-`Start` re-arms it.
     Stopped,
@@ -1146,7 +1147,8 @@ fn dispatch_family(
 ///   [`Trigger::run_now`].
 /// - `Force`: settle a service wedged in `Stopping`/`Restarting` as `Abandoned`, killing
 ///   its in-flight run's child group and resolving its waiters `Undelivered`.
-/// - `Crashed`: join the thread whose `init` faulted and park it via [`finish_stop`].
+/// - `Crashed`: join the thread whose `init` or trigger loop faulted and park it via
+///   [`finish_stop`].
 ///   Guarded on the thread's identity, so a notice that lands after a re-arm is dropped.
 /// - `Insert`: park a new service `Stopped` with its recipe.
 /// - `Restage`: park a recipe beside the live one; the next re-arm adopts it.
@@ -1335,9 +1337,9 @@ fn dispatch_control(
             reason,
             thread,
         } => {
-            // Nothing else ever joins a thread whose `init` faulted, so without this the
-            // entry stays `Running` on a dead handle and refuses every `Start`. Its ack is
-            // always `None`; resolved only for totality.
+            // Nothing else ever joins a thread whose `init` or trigger loop faulted, so without
+            // this the entry stays `Running` on a dead handle and refuses every `Start`. Its ack
+            // is always `None`; resolved only for totality.
             let Some(service) = services.get_mut(&name) else {
                 resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
@@ -1436,9 +1438,10 @@ fn dispatch_control(
 /// The per-service lifecycle bracket, run on the service's own thread:
 /// `init → trigger.drive(…) → cleanup`.
 ///
-/// An `init` fault skips the drive, downing only this service; after `cleanup` the
-/// thread posts a [`Crashed`](ServiceControl::Crashed) notice so the supervisor joins it
-/// and parks the entry. `cleanup` runs on every exit path and its faults are only logged.
+/// An `init` fault skips the drive, and a drive that returns [`DriveOutcome::Faulted`] ends
+/// it; either downs only this service, and after `cleanup` the thread posts a
+/// [`Crashed`](ServiceControl::Crashed) notice so the supervisor joins it and parks the entry.
+/// `cleanup` runs on every exit path and its faults are only logged.
 ///
 /// On a drain `cleanup` runs under this loop's token, already wound down but not
 /// cancelled: every statement of `on_stop` runs while its interruptible waits return at

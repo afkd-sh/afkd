@@ -107,8 +107,9 @@ pub enum ServiceEvent {
         /// The diagnostic's message.
         reason: String,
     },
-    /// [`Reporter::service_crashed`] and [`Reporter::service_abandoned`]: an `init` fault (a
-    /// re-armable crash) or a force-abandon mid-stop (poisoned, never re-armable).
+    /// [`Reporter::service_crashed`] and [`Reporter::service_abandoned`]: an `init` or
+    /// trigger-loop fault (a re-armable crash) or a force-abandon mid-stop (poisoned, never
+    /// re-armable).
     Crashed {
         /// The service that crashed.
         service: String,

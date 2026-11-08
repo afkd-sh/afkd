@@ -346,7 +346,8 @@ impl StatusHandle {
         });
     }
 
-    /// The service exited involuntarily (its `init` faulted): mark it crashed.
+    /// The service exited involuntarily (its `init` or its trigger loop faulted): mark it
+    /// crashed.
     pub(crate) fn crashed(&self, service: &str, reason: &str) {
         self.update(|m| {
             let s = m.service_mut(service);

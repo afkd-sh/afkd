@@ -76,7 +76,7 @@ enum Member {
     },
     /// A `Stop` is in flight: not capacity, not retirable again.
     Retiring,
-    /// Its `init` faulted. Never capacity; dropped like a retired copy.
+    /// Its `init` or its trigger loop faulted. Never capacity; dropped like a retired copy.
     Crashed,
 }
 

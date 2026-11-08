@@ -21,8 +21,8 @@ use crate::treeview::{self, TreeRow};
 
 /// A service's lifecycle state badge. A service begins [`Starting`](Badge::Starting), arms
 /// to [`Idle`](Badge::Idle), and runs [`Busy`](Badge::Busy) and back; a stop drives it
-/// [`Stopping`](Badge::Stopping) to [`Stopped`](Badge::Stopped), and an `init` fault lands it
-/// [`Crashed`](Badge::Crashed). A transient run fault changes no state.
+/// [`Stopping`](Badge::Stopping) to [`Stopped`](Badge::Stopped), and an `init` or trigger-loop
+/// fault lands it [`Crashed`](Badge::Crashed). A transient run fault changes no state.
 ///
 /// [`Queued`](Badge::Queued) and [`Checking`](Badge::Checking) are a poller's pre-run detour,
 /// `Idle → Queued → Checking → Busy`, or back to `Idle` when the check finds nothing. They only
@@ -50,7 +50,7 @@ pub enum Badge {
     Stopping,
     /// Voluntarily stopped; terminal until a `Start` re-arms it.
     Stopped,
-    /// Exited involuntarily: its `init` faulted. A `Start` recovers it.
+    /// Exited involuntarily: its `init` or its trigger loop faulted. A `Start` recovers it.
     Crashed,
 }
 

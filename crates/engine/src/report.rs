@@ -53,8 +53,10 @@ pub trait Reporter: Send + Sync {
     /// afkd's own trigger or service diagnostic fired: an error indicator, not a failed run.
     fn service_error(&self, service: &str, reason: &str);
 
-    /// The service's `init` faulted, so it never armed: a terminal alarm a restart recovers
-    /// from, distinct from a transient run fault and a voluntary stop.
+    /// The service's `init` or its trigger loop faulted (a drive that returned
+    /// [`DriveOutcome::Faulted`](crate::trigger::DriveOutcome::Faulted)): a terminal alarm a
+    /// restart recovers from, distinct from a transient run fault and a voluntary stop. An
+    /// `init` fault comes with no `service_armed`; a loop fault comes after it.
     fn service_crashed(&self, service: &str, reason: &str);
 
     /// The service was force-abandoned and its thread leaked; `reason` is the poison message.

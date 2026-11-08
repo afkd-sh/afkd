@@ -17,7 +17,6 @@ use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::wallclock::WallClock;
 
-/// How a [`Trigger::drive`] loop ended.
 /// How a [`Trigger::drive`] loop ended: `Drained` is a clean exit, `Faulted` parks the
 /// service `Crashed` by the same terminal edge an `init` fault takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +110,34 @@ pub fn wait_or_run_now(
     gated_wait(gate, stop, |wake| clock.wait(dur, wake))
 }
 
+/// Runs `runner` once on a context built from `base` under the loop's `stop`, so a drain
+/// interrupts the run. Its signal is dropped: a run's fault is the runner's to report, and it
+/// ends that run only, never the trigger's loop.
+fn run_from(runner: &(dyn StepsRunner + Sync), base: &RunContext, stop: &StopToken) {
+    let _ = runner.run_once(&base.clone().with_stop(stop.clone()));
+}
+
+/// Writes a clock trigger's two observer builders, `with_report` and `with_due`, onto a type
+/// with a `report: ReportHandle` field and a `due: Option<DueTracker>` field. The attributes it
+/// is given are `with_due`'s doc, which says what that trigger's `catch_up` makes up.
+macro_rules! observer_builders {
+    ($(#[$due_doc:meta])*) => {
+        /// Attaches the observer the drive loop reports its next-run countdown to.
+        #[must_use]
+        pub fn with_report(mut self, report: ReportHandle) -> Self {
+            self.report = report;
+            self
+        }
+
+        $(#[$due_doc])*
+        #[must_use]
+        pub fn with_due(mut self, due: DueTracker) -> Self {
+            self.due = Some(due);
+            self
+        }
+    };
+}
+
 /// Runs a service on a fixed interval: wait, run once, wait.
 ///
 /// The interval is the gap between runs, so runs never overlap. A forced `[t]` run is
@@ -146,19 +173,9 @@ impl IntervalTrigger {
         }
     }
 
-    /// Attaches the observer the drive loop reports its next-run countdown to.
-    #[must_use]
-    pub fn with_report(mut self, report: ReportHandle) -> Self {
-        self.report = report;
-        self
-    }
-
-    /// Attaches the durable next-due record (`catch_up`), so the countdown survives a restart
-    /// and one period missed while afkd was down is made up.
-    #[must_use]
-    pub fn with_due(mut self, due: DueTracker) -> Self {
-        self.due = Some(due);
-        self
+    observer_builders! {
+        /// Attaches the durable next-due record (`catch_up`), so the countdown survives a
+        /// restart and one period missed while afkd was down is made up.
     }
 
     /// An interval trigger using [`Self::DEFAULT_INTERVAL`].
@@ -198,7 +215,7 @@ impl Trigger for IntervalTrigger {
                 // `now()` is read after the synchronous run returns, so the fresh period is
                 // measured from the end of the run.
                 RunWait::Elapsed | RunWait::RunNow => {
-                    let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                    run_from(runner, &self.base, stop);
                     let next = crate::jitter::sample(&self.every);
                     // Re-anchored on every run, faulted ones included, so a service that runs
                     // normally never accumulates a phantom backlog.
@@ -265,19 +282,9 @@ impl CalendarTrigger {
         }
     }
 
-    /// Attaches the observer the drive loop reports its next-run countdown to.
-    #[must_use]
-    pub fn with_report(mut self, report: ReportHandle) -> Self {
-        self.report = report;
-        self
-    }
-
-    /// Attaches the durable next-due record (`catch_up`), so an instant that passed while afkd
-    /// was down or the host was asleep is made up once.
-    #[must_use]
-    pub fn with_due(mut self, due: DueTracker) -> Self {
-        self.due = Some(due);
-        self
+    observer_builders! {
+        /// Attaches the durable next-due record (`catch_up`), so an instant that passed while
+        /// afkd was down or the host was asleep is made up once.
     }
 
     /// One beat's read of the schedule against a fresh `civil_now`.
@@ -356,7 +363,7 @@ impl Trigger for CalendarTrigger {
                 // `RunNow` is a `[t]` that raced the arm, coalesced into the same one run.
                 RunWait::Elapsed | RunWait::RunNow => {
                     last_run = Some(self.beat().now_serial);
-                    let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                    run_from(runner, &self.base, stop);
                 }
             }
         }
@@ -394,7 +401,7 @@ impl Trigger for CalendarTrigger {
                     // `RunNow` is a `[t]` racing the resume, coalesced into the same one run.
                     RunWait::Elapsed | RunWait::RunNow => {
                         last_run = Some(now_serial);
-                        let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                        run_from(runner, &self.base, stop);
                         // Re-anchor on the next beat's target, so the stale record cannot produce a
                         // second make-up at a later restart.
                         record_next = due.is_some();
@@ -409,7 +416,7 @@ impl Trigger for CalendarTrigger {
                 // A forced run leaves `last_run` and the ratchet alone, so the day's real
                 // target still runs on its instant.
                 RunWait::RunNow => {
-                    let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                    run_from(runner, &self.base, stop);
                     // Awake and busy, so an instant this run overran is not made up.
                     pending = None;
                 }
@@ -418,7 +425,7 @@ impl Trigger for CalendarTrigger {
                     // capped drift-recheck step just recomputes the remaining gap.
                     if next.reached && last_run < Some(run_instant) {
                         last_run = Some(run_instant);
-                        let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                        run_from(runner, &self.base, stop);
                         // A faulted run still counts as "it ran".
                         record_next = due.is_some();
                     }
@@ -521,7 +528,7 @@ impl Trigger for ManualTrigger {
             match wait_or_run_now(&self.gate, clock, Self::IDLE_CAP, stop) {
                 RunWait::Interrupted => return DriveOutcome::Drained,
                 RunWait::RunNow => {
-                    let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                    run_from(runner, &self.base, stop);
                 }
                 RunWait::Elapsed => {}
             }
