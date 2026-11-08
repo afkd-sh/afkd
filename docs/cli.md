@@ -1464,7 +1464,7 @@ Windows Terminal) and square ends elsewhere, eight columns in all.
 
 `--managed` is run-only, `--log-format` belongs to the run, `validate`, `doctor` and `lint`,
 `--check` to `fmt`, and `--yes`, `--config` and `--dry-run` to `self-uninstall`:
-given alongside any other command word they are unrecognised input, refused by name. Any unknown switch is refused the same way,
+given alongside any other command word they are unrecognised input, refused by name. Any unknown switch, or a switch given a value it does not take (`--managed=1`), is refused the same way,
 even when the rest of the invocation is valid:
 
 ```text
@@ -1574,7 +1574,7 @@ prints that transcript where you can see it.
 |---|---|
 | `0` | Success — a script whose `main` returned, a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, or a run that drained gracefully. |
 | `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a rule broken, or an unexpected fault escaped. |
-| `2` | Usage error — a script after an option, an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
+| `2` | Usage error — a script after an option, an unknown switch or one given a value it does not take, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain, or a script stopped by `Ctrl-C`. |
 

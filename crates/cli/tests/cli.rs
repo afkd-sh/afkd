@@ -249,10 +249,13 @@ fn help_names_the_v2_entry_file_never_afkd_conf() {
 #[test]
 fn usage_refusals_exit_2() {
     // One binary-level instance of each refusal shape `main` maps to exit 2 — an unknown
-    // switch, a verb missing its operand, a positional past the one `[PATH]` — before
-    // anything loads. The parse outcomes themselves are pinned in `args.rs`.
+    // switch, a switch given a value it does not take, long and short, a verb missing its
+    // operand, a positional past the one `[PATH]` — before anything loads. The parse outcomes
+    // themselves are pinned in `args.rs`.
     for (args, needle) in [
         (&["--bogus"][..], "refusing unrecognized input"),
+        (&["--managed=1"], "refusing unrecognized input: --managed=1"),
+        (&["-h=x"], "refusing unrecognized input: -h=x"),
         (&["run"], "run needs a service"),
         (&["trace"], "trace needs a run"),
         (&["validate", "a.conf", "b.conf"], "b.conf"),

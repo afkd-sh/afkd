@@ -256,28 +256,48 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let mut dry_run_seen = false;
     let mut unrecognized: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next()? {
+    loop {
+        let arg = match parser.next() {
+            Ok(Some(arg)) => arg,
+            Ok(None) => break,
+            // Only a short option reaches here, as in `-h=x`: every long arm takes its own
+            // attached value. An unknown short was just refused bare, so its word as typed
+            // replaces that entry.
+            Err(lexopt::Error::UnexpectedValue { option, value }) => {
+                if unrecognized.last() == Some(&option) {
+                    unrecognized.pop();
+                }
+                unrecognized.push(format!("{option}={}", value.to_string_lossy()));
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        };
         match arg {
-            Short('h') | Long("help") => help = true,
-            Short('V') | Long("version") => version = true,
+            Short('h') => help = true,
+            Long("help") => help |= bare(&mut parser, "--help", &mut unrecognized),
+            Short('V') => version = true,
+            Long("version") => version |= bare(&mut parser, "--version", &mut unrecognized),
             Long("log-format") => {
                 log_format_seen = Some("--log-format".to_owned());
-                // A missing value refuses by the flag name, and clears `seen` so a command
-                // word does not name the flag a second time. No `?` on the error: lexopt's
-                // error would become the unexpected-error banner (exit 1), not a usage
-                // refusal (exit 2).
+                // A bad or missing value refuses by the token as typed, and clears `seen` so
+                // a command word or `--install` does not name the flag a second time. No `?`
+                // on the error: lexopt's error would become the unexpected-error banner
+                // (exit 1), not a usage refusal (exit 2).
                 if let Ok(value) = parser.value() {
                     match value.to_string_lossy().as_ref() {
                         "json" => json = true,
                         "console" => json = false,
-                        other => unrecognized.push(format!("--log-format={other}")),
+                        other => {
+                            unrecognized.push(format!("--log-format={other}"));
+                            log_format_seen = None;
+                        }
                     }
                 } else {
                     unrecognized.push("--log-format".to_owned());
                     log_format_seen = None;
                 }
             }
-            Long("managed") => managed = true,
+            Long("managed") => managed |= bare(&mut parser, "--managed", &mut unrecognized),
             Long("install") => {
                 // A second `--install` is refused by name; a missing file is the usage
                 // refusal [`Route::InstallFile`] carries, with no `?` for the same reason as
@@ -290,11 +310,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                     install_file = Some(value.to_string_lossy().into_owned());
                 }
             }
-            Long("abandon") => abandon_seen = true,
-            Long("check") => check_seen = true,
-            Long("yes") => yes_seen = true,
-            Long("config") => config_seen = true,
-            Long("dry-run") => dry_run_seen = true,
+            Long("abandon") => abandon_seen |= bare(&mut parser, "--abandon", &mut unrecognized),
+            Long("check") => check_seen |= bare(&mut parser, "--check", &mut unrecognized),
+            Long("yes") => yes_seen |= bare(&mut parser, "--yes", &mut unrecognized),
+            Long("config") => config_seen |= bare(&mut parser, "--config", &mut unrecognized),
+            Long("dry-run") => dry_run_seen |= bare(&mut parser, "--dry-run", &mut unrecognized),
             Value(val) => {
                 let word = val.to_string_lossy().into_owned();
                 // A target is an address or a DNS name and can never hold a `/`, while
@@ -334,7 +354,12 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 }
             }
             Short(c) => unrecognized.push(format!("-{c}")),
-            Long(name) => unrecognized.push(format!("--{name}")),
+            Long(name) => {
+                let flag = format!("--{name}");
+                if bare(&mut parser, &flag, &mut unrecognized) {
+                    unrecognized.push(flag);
+                }
+            }
         }
     }
 
@@ -545,6 +570,19 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             config: config_seen,
             dry_run: dry_run_seen,
         }),
+    }
+}
+
+/// Whether long `flag` stands bare. An attached value, as in `--managed=1`, is refused by the
+/// word as typed, and the flag then counts as not given. Long options only: inside a short
+/// chain such as `-hV`, the parser would hand back the next option letters as the value.
+fn bare(parser: &mut lexopt::Parser, flag: &str, unrecognized: &mut Vec<String>) -> bool {
+    match parser.optional_value() {
+        Some(value) => {
+            unrecognized.push(format!("{flag}={}", value.to_string_lossy()));
+            false
+        }
+        None => true,
     }
 }
 
@@ -1037,6 +1075,26 @@ mod tests {
             (&["--log-format"], refused(&["--log-format"])),
             (&["validate", "--log-format"], refused(&["--log-format"])),
             (&["status", "--log-format=json"], refused(&["--log-format"])),
+            (&["status", "--log-format=xml"], refused(&["--log-format=xml"])),
+            (&["--log-format=xml", "--install", "a.afkd"], refused(&["--log-format=xml"])),
+            // An option given a value it does not take is refused by the word as typed, named
+            // once, and counts as not given: no help, no version, no bare-name repeat from the
+            // command-word checks.
+            (&["--bogus=1"], refused(&["--bogus=1"])),
+            (&["--managed=1"], refused(&["--managed=1"])),
+            (&["--help=x"], refused(&["--help=x"])),
+            (&["-h=x"], refused(&["-h=x"])),
+            (&["-V=1"], refused(&["-V=1"])),
+            (&["fmt", "--check=1"], refused(&["--check=1"])),
+            (&["--yes=1", "self-uninstall"], refused(&["--yes=1"])),
+            (&["--abandon=1", "stop", "svc"], refused(&["--abandon=1"])),
+            (&["--yes=1"], refused(&["--yes=1"])),
+            (&["status", "--managed=1"], refused(&["--managed=1"])),
+            (&["--managed="], refused(&["--managed="])),
+            (&["-z=1"], refused(&["-z=1"])),
+            (&["-hz=1"], refused(&["-z=1"])),
+            (&["-zh=1"], refused(&["-z", "-h=1"])),
+            (&["--bogus=münchen テスト"], refused(&["--bogus=münchen テスト"])),
             // The run-only flags behind a command word: one generic block, so a row per verb
             // whose positionals are collected differently.
             (&["validate", "--managed"], refused(&["--managed"])),
