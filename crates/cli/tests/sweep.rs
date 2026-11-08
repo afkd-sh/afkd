@@ -147,3 +147,61 @@ fn sweeps_a_target_afkd_and_spares_a_differently_pathed_one() {
     let _ = control.kill();
     let _ = control.wait();
 }
+
+#[test]
+fn a_target_dir_passed_second_is_swept_in_place_of_root_target() {
+    let root = TempDir::new().expect("tempdir");
+    // A cold bcx's own target dir, passed through a link the sweep must resolve.
+    let cold_dir = root.path().join("cold").join("debug");
+    let link = root.path().join("cold-link");
+    std::os::unix::fs::symlink(root.path().join("cold"), &link).expect("link the cold target");
+    // The control: `<root>/target/<profile>/afkd`, which the sweep reads only when no target
+    // dir is passed.
+    let control_dir = root.path().join("target").join("debug");
+
+    let mut swept = plant_afkd(&cold_dir);
+    let mut control = plant_afkd(&control_dir);
+    let swept_pid = swept.id() as i32;
+    let control_pid = control.id() as i32;
+    let swept_bin = std::fs::canonicalize(cold_dir.join("afkd")).expect("swept afkd path");
+    let control_bin = std::fs::canonicalize(control_dir.join("afkd")).expect("control afkd path");
+    assert!(
+        within(Duration::from_secs(5), || runs_as(swept_pid, &swept_bin)
+            && runs_as(control_pid, &control_bin)),
+        "planted afkd processes never came up"
+    );
+
+    let out = Command::new(sweep_script())
+        .arg(root.path())
+        .arg(&link)
+        .output()
+        .expect("run sweep-test-daemons");
+    assert!(
+        out.status.success(),
+        "sweep exited non-zero: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+
+    assert!(
+        stdout.contains(&swept_pid.to_string()),
+        "sweep did not report the cold target's pid {swept_pid}; stdout=\n{stdout}"
+    );
+    assert!(
+        within(Duration::from_secs(5), || !proc_live(swept_pid)),
+        "sweep left the cold target's afkd (pid {swept_pid}) alive; stdout=\n{stdout}"
+    );
+    let _ = swept.wait();
+
+    let control_alive = proc_live(control_pid);
+    let _ = control.kill();
+    let _ = control.wait();
+    assert!(
+        control_alive,
+        "sweep killed <root>/target's afkd (pid {control_pid}) though a target dir was passed"
+    );
+    assert!(
+        !stdout.contains(&control_pid.to_string()),
+        "sweep reported the control pid {control_pid}; stdout=\n{stdout}"
+    );
+}
