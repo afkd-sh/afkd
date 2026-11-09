@@ -1,8 +1,8 @@
 //! End-to-end tests for the **codex** worker provider, through the real binary.
 //!
 //! That stub is the contract: it answers `--version` (the readiness probe), asserts the
-//! run staged the agent's skill into **this run's** `$CODEX_HOME`, runs the bundled
-//! `telegram/send_message.py` from that staged path, and replays the vendor's
+//! run staged the agent's skill into **this run's** `$CODEX_HOME`, runs the
+//! `@afkd/telegram` plugin's `send.py` from that staged path, and replays the vendor's
 //! documented `--json` event stream verbatim, so `classify` → `Finished` and the
 //! sequence proceeds.
 //!
@@ -12,7 +12,8 @@
 //!
 //! Hermetic + gated like the other e2e suites: every bot interaction goes through
 //! `common::loopback`, the skill leg gates on `python3`, and the config uses the
-//! sentinel-guard idiom so only the first run does work.
+//! sentinel-guard idiom so only the first run does work. The plugin is the stand-in
+//! [`plant_telegram_plugin`] installs.
 
 use std::time::Duration;
 
@@ -35,8 +36,8 @@ const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens"
 const ITEM_COMPLETED: &str = r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"デプロイ done\n  - commented on the issue\n  - nothing else touched"}}"#;
 
 /// The message the stubbed agent's staged skill sends to the bot — the observable side
-/// effect the pipeline test asserts. Spelled with no character the urlencoded form body
-/// would escape, so the loopback's body needle reads it verbatim.
+/// effect the pipeline test asserts. Spelled with no character the JSON body would
+/// escape, so the loopback's body needle reads it verbatim.
 const MESSAGE: &str = "codex-pipeline-reply-from-the-stub-agent";
 
 /// Writes an executable `codex` stub into a fresh tempdir and returns the dir (kept
@@ -63,11 +64,12 @@ fn bot() -> Loopback {
 }
 
 /// A controlled `$HOME`/root tempdir seeded with an interval-triggered service whose
-/// sentinel-guarded body sends to a **codex** agent naming the bundled `telegram` skill, then
-/// touches the completion marker — so only the first run does work and the marker means "the
-/// agent returned".
+/// sentinel-guarded body sends to a **codex** agent naming the `@afkd/telegram` plugin's
+/// skill, then touches the completion marker — so only the first run does work and the marker
+/// means "the agent returned". The stand-in plugin is installed.
 fn dir_for_pipeline() -> tempfile::TempDir {
     let dir = dir_with_config("");
+    plant_telegram_plugin(dir.path());
     let config = format!(
         r#"import "afkd"; import "service:interval"; import "agent:codex"
 
@@ -75,7 +77,7 @@ codexer :: codex.agent(
   ~timeout=5m,
   ~model="gpt-5.1-codex",
   ~effort=.high,
-  ~skills=[ "telegram" ],
+  ~skills=[ "@afkd/telegram/telegram" ],
 )
 
 worker :: service(interval) {{
@@ -100,10 +102,10 @@ worker :: service(interval) {{
 #[test]
 fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
     // The whole chain through the real binary: the interval runs, the body sends to a
-    // `codex.agent(…)`, the provider stages the agent's `telegram` skill into THIS
-    // run's codex home and names it on the spawn, and the stub — which refuses to run
-    // unless `$CODEX_HOME/skills/telegram/SKILL.md` is really there — invokes the staged
-    // `send_message.py`, which POSTs to the loopback bot. Then it
+    // `codex.agent(…)`, the provider stages the agent's `@afkd/telegram/telegram` skill
+    // into THIS run's codex home and names it on the spawn, and the stub — which refuses to
+    // run unless `$CODEX_HOME/skills/afkd-telegram-telegram/SKILL.md` is really there —
+    // invokes the staged `send.py`, which POSTs to the loopback bot. Then it
     // replays the documented event stream, so the run's `run.log` and `trace.jsonl`
     // show what an attached `afkd top` would.
     if !python3_available() {
@@ -115,8 +117,8 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
     // that the stub knew where a skill lived; (b) run it FROM that staged path;
     // (c) replay the documented stream.
     let stub = stub_codex_dir(&format!(
-        "test -f \"$CODEX_HOME/skills/telegram/SKILL.md\" || {{ echo \"no staged skill under $CODEX_HOME\" 1>&2; exit 3; }}\n\
-         \"{py}\" \"$CODEX_HOME/skills/telegram/send_message.py\" \"{MESSAGE}\" || exit 1\n\
+        "test -f \"$CODEX_HOME/skills/afkd-telegram-telegram/SKILL.md\" || {{ echo \"no staged skill under $CODEX_HOME\" 1>&2; exit 3; }}\n\
+         \"{py}\" \"$CODEX_HOME/skills/afkd-telegram-telegram/send.py\" \"{MESSAGE}\" || exit 1\n\
          printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' '{ITEM_COMPLETED}' '{TURN_COMPLETED}'",
         py = python3_path().display(),
     ));
@@ -129,7 +131,7 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
         &[],
         &[
             ("PATH", &path),
-            ("TELEGRAM_API_BASE", bot.base_url()),
+            ("TELEGRAM_API_URL", bot.base_url()),
             ("TELEGRAM_BOT_TOKEN", "T"),
             ("TELEGRAM_CHAT_ID", "42"),
         ],
@@ -146,7 +148,7 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
 
     // The skill really ran, from the staged copy in the run's codex home.
     assert!(
-        bot.saw_body("POST", "/sendMessage", &format!("text={MESSAGE}")),
+        bot.saw_body("POST", "/sendMessage", &format!("\"text\": \"{MESSAGE}\"")),
         "the codex agent reached its staged skill, which POSTed the message"
     );
 

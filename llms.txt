@@ -82,7 +82,6 @@ afkd lint [PATH]                          validate first, then run every style r
 afkd [@host[:port]] status                report whether a daemon is up and what each service is
                                           doing — this state dir's daemon, or the one the
                                           @target names
-afkd unpack-skills                        write every bundled skill into ~/.config/afkd/skills
 afkd plugins                              list the plugins installed under the config
                                           directory's plugins/: name, version, shape, the kinds
                                           each provides, and where it came from
@@ -512,24 +511,22 @@ nightly_review :: service(daily) {
 An agent's `skills` list names reusable capabilities. afkd resolves each name before the
 call and copies the resolved directory under the run's own scratch, which the agent can
 already reach, so a skill needs no grant of its own and a skill a run mutates dies with
-that run. A name is a **relative path**, looked up in four tiers, first hit wins:
+that run. A name is a **relative path**, looked up in three tiers, first hit wins:
 
 | # | Tier                | Looked for                                                    |
 |---|---------------------|---------------------------------------------------------------|
 | 1 | the project root    | `<work_dir>/.afkd/skills/<name>/SKILL.md`                     |
 | 2 | the config dir (§2) | `<config dir>/skills/<name>/SKILL.md`                         |
 | 3 | an installed plugin | `<config dir>/plugins/<install name>/skills/<skill>/SKILL.md` |
-| 4 | the binary          | a bundled skill named exactly `<name>`                        |
 
-So a project or user copy **shadows** a plugin's skill or a bundled one of the same name.
-Tier 3 is reached only by a name starting with an installed plugin's install name —
-`@afkd/trello/trello` is the tracker's write-back skill — so two plugins never collide and
-a plugin never shadows a bundled name. Nothing auto-attaches: only a `skills` list hands a
-skill to an agent. The one bundled skill is `telegram`. afkd never creates or writes
-`~/.config/afkd/skills`; `afkd unpack-skills` writes the bundled set into it on demand.
+So a project or user copy **shadows** a plugin's skill of the same name. Tier 3 is reached
+only by a name starting with an installed plugin's install name — `@afkd/trello/trello` is
+the tracker's write-back skill, `@afkd/telegram/telegram` the Telegram plugin's — so two
+plugins never collide. Nothing auto-attaches: only a `skills` list hands a skill to an
+agent. afkd never creates or writes `~/.config/afkd/skills`: it is yours.
 
-**A namespaced name is a path, not a sub-skill**: `telegram/commenting` resolves only if a
-tier holds `telegram/commenting/SKILL.md`. **A name that resolves nowhere is dropped
+**A namespaced name is a path, not a sub-skill**: `kanban/commenting` resolves only if a
+tier holds `kanban/commenting/SKILL.md`. **A name that resolves nowhere is dropped
 silently at run time**, and the agent runs without it. Two commands see it first
 and disagree deliberately: `afkd lint` **reports** it, since it never touches the
 filesystem and so cannot prove a name absent, while `afkd doctor` **fails** it (exit 3),
@@ -1511,7 +1508,7 @@ builder :: claude.agent(
   ~model="opus",
   ~effort=.high,
   ~permission_mode=.bypass_permissions,
-  ~skills=[ "telegram" ],
+  ~skills=[ "@afkd/telegram/telegram" ],
 )
 
 critic :: claude.agent(

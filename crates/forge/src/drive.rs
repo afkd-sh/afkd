@@ -1584,7 +1584,7 @@ mod tests {
         }
     }
 
-    /// A runner standing in for the bundled skills' *ask* action: it writes the
+    /// A runner standing in for a tracker skill's *ask* action: it writes the
     /// `park` marker into the attempt's scratch dir, then returns cleanly.
     struct MarkerRunner {
         seen: Mutex<Vec<PathBuf>>,

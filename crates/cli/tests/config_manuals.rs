@@ -184,7 +184,7 @@ const LANG_V2_MD: &str = include_str!(concat!(
 /// The published pages that put words in an operator's shell. Every command word and
 /// option they name has to be one the binary accepts, and — taken together — they must
 /// name **every** command it has: a CLI page that silently drops `status` or
-/// `unpack-skills` re-creates the gap the pages exist to close.
+/// `self-uninstall` re-creates the gap the pages exist to close.
 const CLI_PAGES: &[(&str, &str)] = &[
     ("docs/cli.md", CLI_MD),
     ("docs/getting-started.md", GETTING_STARTED_MD),
@@ -635,8 +635,6 @@ const NON_KEY_TOKENS: &[&str] = &[
     "queued",
     "checking",
     "empty",
-    // The one bundled skill (`skills/telegram`), named where the manuals explain skills.
-    "telegram",
     // External vocabulary the prose quotes: the sandbox backend, and what a pid namespace
     // closes (`setsid`, `ps`).
     "bwrap",
@@ -1510,27 +1508,10 @@ fn every_conf_snippet_passes_afkd_validate() {
     );
 }
 
-/// The repo's bundled skills, the binary's embed: the names of the directories under
-/// `skills/`.
-fn bundled_skills() -> Vec<String> {
-    let dir = PathBuf::from(REPO_ROOT).join("skills");
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
-        .map(|entry| entry.expect("a readable dir entry"))
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
-}
-
-/// The plugins [`seed_v2_plugins`] installs and the skills the binary bundles, as
-/// [`fence::check`] takes them in process.
+/// The plugins [`seed_v2_plugins`] installs, as [`fence::check`] takes them in process.
 fn in_process_plugins() -> fence::Plugins {
     let stand_ins = stand_ins(PLUGINS_MD, WEB_UI_MANIFEST).unwrap_or_else(|err| panic!("{err}"));
-    let bundled = bundled_skills();
-    let bundled: Vec<&str> = bundled.iter().map(String::as_str).collect();
-    fence::Plugins::new(&stand_ins, &bundled).unwrap_or_else(|err| panic!("{err}"))
+    fence::Plugins::new(&stand_ins).unwrap_or_else(|err| panic!("{err}"))
 }
 
 /// Checks `input` with [`fence::check`]: `Err` with every error rendered, naming `at`.
@@ -4535,7 +4516,7 @@ fn option_tokens(doc: &str) -> BTreeSet<String> {
 }
 
 /// A `-x` / `--flag` token: one or two leading dashes, then a letter, then letters,
-/// digits and inner dashes (so `--log-format` and `unpack-skills` are told apart by the
+/// digits and inner dashes (so `--log-format` and `self-uninstall` are told apart by the
 /// leading dash alone).
 fn is_option_token(word: &str) -> bool {
     let Some(rest) = word
@@ -4681,7 +4662,7 @@ fn every_command_word_the_cli_pages_name_is_a_real_command() {
     //
     // Two directions, both needed. Per page: no invented word, so `afkd serve` cannot
     // reach the manual. Across the pages: their **union** is the whole command set, so a
-    // reference that quietly drops `status` or `unpack-skills` is red too.
+    // reference that quietly drops `status` or `self-uninstall` is red too.
     let dir = dir_with_config(NEUTRAL);
     let help = run_subcommand_args(dir.path(), &["--help"]);
     assert_eq!(help.status.code(), Some(0), "`afkd --help` exits 0");

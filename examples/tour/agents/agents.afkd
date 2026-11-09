@@ -24,7 +24,7 @@ coder :: claude.agent(
   ~model="sonnet",
   ~effort=.medium,
   ~permission_mode=.accept_edits,
-  ~skills=[ "telegram" ], // skill names, here a bundled one (default: none)
+  ~skills=[ "@afkd/telegram/telegram" ], // skill names, here an installed plugin's (default: none)
   // Tool permissions: two optional lists that scope what THIS agent may do. They are
   // SCOPING, not confinement: the sandbox stays the security boundary. `allow` is what
   // the agent has and may use, a tool's name for all of it and a rule for what the

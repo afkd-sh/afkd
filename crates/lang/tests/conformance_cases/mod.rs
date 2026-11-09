@@ -823,7 +823,7 @@ pub(crate) fn installed(shared: &[StandIn], own: &[StandIn]) -> Result<Plugins, 
         .chain(own)
         .cloned()
         .collect();
-    Plugins::new(&merged, &["telegram"]).map(|plugins| plugins.with_time_zones(TEST_ZONES))
+    Plugins::new(&merged).map(|plugins| plugins.with_time_zones(TEST_ZONES))
 }
 
 /// Checks `case` with `plugins` installed, under its environment: `HOME` is

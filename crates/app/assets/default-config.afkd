@@ -92,10 +92,10 @@ welcome :: service(interval) {
 //   ~permission_mode=.accept_edits,
 //   ~skills=[ "code/review" ], // skill names                  (default: none)
 //
-//   // Where skills live: ~/.config/afkd/skills is YOURS - drop overrides there and
-//   // they always win; afkd never writes to it. The bundled skills ship inside the
-//   // afkd binary; run `afkd unpack-skills` to write a copy of the whole set into
-//   // ~/.config/afkd/skills when you want to inspect or modify them.
+//   // Where skills live, first hit wins: the project's .afkd/skills, then
+//   // ~/.config/afkd/skills, which is YOURS - afkd never writes to it, then the
+//   // installed plugins, whose skills are named "@scope/plugin/skill" - the
+//   // Telegram plugin's is "@afkd/telegram/telegram".
 //
 //   // Tool permissions - two optional lists that scope what THIS agent may do.
 //   // These are SCOPING, not confinement: the sandbox stays the security boundary.

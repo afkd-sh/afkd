@@ -109,11 +109,7 @@ fn probe_one(
         HostRequirement::Confinable { stack, .. } => {
             probe_confinable(stack, confiner, process_groups.ceilings())
         }
-        HostRequirement::Skill {
-            candidates,
-            bundled,
-            ..
-        } => probe_skill(candidates, *bundled),
+        HostRequirement::Skill { candidates, .. } => probe_skill(candidates),
     }));
     match caught {
         Ok((outcome, reason)) => ProbeFinding {
@@ -266,27 +262,25 @@ fn ready_reason(stack: &SandboxStack) -> String {
     }
 }
 
-/// Probes a skill: stats each candidate manifest in order, then the declared bundled fact,
-/// the precedence a run resolves with. A stat only. Not-ready names every place looked
-/// in, so the reader knows where to put the skill, or sees a typo.
-fn probe_skill(candidates: &[PathBuf], bundled: bool) -> (ProbeOutcome, String) {
+/// Probes a skill: stats each candidate manifest in order, the precedence a run resolves
+/// with. A stat only. Not-ready names every place looked in, so the reader knows where to
+/// put the skill, or sees a typo.
+fn probe_skill(candidates: &[PathBuf]) -> (ProbeOutcome, String) {
     if let Some(hit) = candidates.iter().find(|c| c.exists()) {
         return (ProbeOutcome::Ready, format!("found at {}", hit.display()));
     }
-    if bundled {
-        return (
-            ProbeOutcome::Ready,
-            "provided by the bundled skills".to_owned(),
-        );
-    }
-    let mut tiers: Vec<String> = candidates.iter().map(|c| c.display().to_string()).collect();
-    tiers.push("the bundled skills".to_owned());
+    let looked_in = if candidates.is_empty() {
+        "nowhere: no skills root is set and no installed plugin supplies the name".to_owned()
+    } else {
+        candidates
+            .iter()
+            .map(|c| c.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     (
         ProbeOutcome::NotReady,
-        format!(
-            "no SKILL.md in any skills root and not a bundled skill (looked in {})",
-            tiers.join(", ")
-        ),
+        format!("no SKILL.md in a skills root or an installed plugin (looked in {looked_in})"),
     )
 }
 
@@ -460,11 +454,10 @@ mod tests {
         }
     }
 
-    fn skill(name: &str, candidates: &[PathBuf], bundled: bool) -> HostRequirement {
+    fn skill(name: &str, candidates: &[PathBuf]) -> HostRequirement {
         HostRequirement::Skill {
             name: name.to_owned(),
             candidates: candidates.to_vec(),
-            bundled,
         }
     }
 
@@ -525,40 +518,38 @@ mod tests {
                 block: None,
             },
         ]))]);
-        let skill_row =
-            |candidates: &[PathBuf], bundled| skill("kanban/commenting", candidates, bundled);
+        let skill_row = |candidates: &[PathBuf]| skill("kanban/commenting", candidates);
         let cases: Vec<Case<'_>> = vec![
             (
-                skill_row(&[hit.clone(), shadowed], false),
+                skill_row(&[hit.clone(), shadowed]),
                 None,
                 Ready,
                 "skill",
                 Some("kanban/commenting"),
                 Is(format!("found at {}", hit.display())),
             ),
-            // Every physical root misses but the compiled-in embed (the lowest virtual
-            // root) carries it — without this crate learning what the embed is.
-            (
-                skill_row(std::slice::from_ref(&project), true),
-                None,
-                Ready,
-                "skill",
-                Some("kanban/commenting"),
-                Is("provided by the bundled skills".into()),
-            ),
             // A near-miss present nowhere: the reason names every tier looked in, so
             // the reader knows where to put the skill.
             (
-                skill_row(&[project.clone(), user.clone()], false),
+                skill_row(&[project.clone(), user.clone()]),
                 None,
                 NotReady,
                 "skill",
                 Some("kanban/commenting"),
-                has(&[
-                    &project.display().to_string(),
-                    &user.display().to_string(),
-                    "the bundled skills",
-                ]),
+                Is(format!(
+                    "no SKILL.md in a skills root or an installed plugin (looked in {}, {})",
+                    project.display(),
+                    user.display(),
+                )),
+            ),
+            // No skills root and no plugin addressed: the reason still says where it looked.
+            (
+                skill_row(&[]),
+                None,
+                NotReady,
+                "skill",
+                Some("kanban/commenting"),
+                has(&["looked in nowhere", "installed plugin"]),
             ),
             (
                 exe("true", &[]),

@@ -67,8 +67,6 @@ pub(crate) enum Route {
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
     },
-    /// Unpacks every bundled skill into `~/.config/afkd/skills`.
-    UnpackSkills,
     /// Lists the plugins installed under this host's config directory.
     Plugins,
     /// Fetches a plugin from a source and places it under the plugins root; `None` is a usage
@@ -160,7 +158,6 @@ enum Command {
     Lint,
     Status,
     Top,
-    UnpackSkills,
     Plugins,
     Install,
     Update,
@@ -187,7 +184,6 @@ fn command_word(word: &str) -> Option<Command> {
         "lint" => Command::Lint,
         "status" => Command::Status,
         "top" => Command::Top,
-        "unpack-skills" => Command::UnpackSkills,
         "plugins" => Command::Plugins,
         "install" => Command::Install,
         "update" => Command::Update,
@@ -467,7 +463,6 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(
             Command::Status
                 | Command::Top
-                | Command::UnpackSkills
                 | Command::Plugins
                 | Command::Reload
                 | Command::SelfUninstall
@@ -541,7 +536,6 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }),
         Some(Command::Status) => Ok(Route::Status { target }),
         Some(Command::Top) => Ok(Route::Top { target }),
-        Some(Command::UnpackSkills) => Ok(Route::UnpackSkills),
         Some(Command::Plugins) => Ok(Route::Plugins),
         // A missing required positional is `None` here and a usage line in `main`, so the
         // parser stays a pure classifier.
@@ -603,7 +597,7 @@ fn remote_config_word(command: Option<Command>) -> Option<&'static str> {
 }
 
 /// The `→` line for a target given to a host-local command: the verbs that act on this
-/// machine's plugins and skills trees, `lint`, which reads this machine's config files, and
+/// machine's plugins root, `lint`, which reads this machine's config files, and
 /// `self-uninstall`.
 fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
     match command {
@@ -618,9 +612,6 @@ fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
         }
         Some(Command::Plugins) => {
             Some("plugins lists this host's own plugins root: run it on that host instead")
-        }
-        Some(Command::UnpackSkills) => {
-            Some("unpack-skills writes this host's own skills tree: run it on that host instead")
         }
         Some(Command::Lint) => {
             Some("lint reads this host's own files: run it on that host instead")
@@ -674,7 +665,6 @@ mod tests {
             "lint",
             "status",
             "top",
-            "unpack-skills",
             "plugins",
             "install",
             "update",
@@ -810,6 +800,7 @@ mod tests {
             (&[], run(None)),
             (&["other.conf"], run(Some("other.conf"))),
             (&["frobnicate"], run(Some("frobnicate"))),
+            (&["unpack-skills"], run(Some("unpack-skills"))),
             (&["help"], run(Some("help"))),
             (&["./validate"], run(Some("./validate"))),
             (&["./run"], run(Some("./run"))),
@@ -932,7 +923,6 @@ mod tests {
                     target: owned(Some("orion")),
                 },
             ),
-            (&["unpack-skills"], Route::UnpackSkills),
             (&["plugins"], Route::Plugins),
             (&["trace"], Route::Trace(None)),
             (
@@ -1152,10 +1142,6 @@ mod tests {
                 hinted(&["@orion"], "plugins lists this host's own plugins root: run it on that host instead"),
             ),
             (
-                &["@orion", "unpack-skills"],
-                hinted(&["@orion"], "unpack-skills writes this host's own skills tree: run it on that host instead"),
-            ),
-            (
                 &["self-uninstall", "--yes", "@orion"],
                 hinted(&["@orion"], "self-uninstall removes this host's own afkd: run it on that host instead"),
             ),
@@ -1193,7 +1179,6 @@ mod tests {
             // A positional on a verb that takes none — the target opens no slot — and a
             // surplus past the one slot, or `queue`'s two, refuses plainly.
             (&["@orion", "status", "x.conf"], refused(&["x.conf"])),
-            (&["unpack-skills", "x.conf"], refused(&["x.conf"])),
             (&["plugins", "x.conf"], refused(&["x.conf"])),
             (&["@orion", "reload", "other.conf"], refused(&["other.conf"])),
             (&["self-uninstall", "daemon.afkd"], refused(&["daemon.afkd"])),

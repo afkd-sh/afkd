@@ -1,6 +1,6 @@
 /target
 
-# Python bytecode from the bundled skill helpers (skills/*/*.py)
+# Python bytecode from the repo's Python tools and test helpers
 __pycache__/
 *.pyc
 # afkd's runtime namespace (ADR-0019 §2) — every artifact afkd writes at run

@@ -89,7 +89,6 @@ pub use status::{now_ms, render_status, StatusReport};
 pub use statusclient::{query_status, StatusAnswer};
 pub use top::{run_top, trace_to_engine};
 pub use tracefile::{render_run_tree, ReadTraceError, TRACE_RENDER_WIDTH};
-pub use unpack::{unpack_skills, UnpackReport, UnpackSkillsError};
 pub use validateclient::{query_validate, ValidateAnswer};
 
 // Reached as `paths::config_dir()` etc., so a call site's family is visible where used.
@@ -114,8 +113,6 @@ pub use afkd_system::tools::proxy as tool_proxy;
 mod bootstrap;
 
 mod configload;
-
-mod unpack;
 
 mod fmt;
 
@@ -844,12 +841,6 @@ fn resolved_agents(config: &Config) -> Vec<Agent> {
     agents
 }
 
-/// Whether the compiled-in embed carries a skill named `name`: hermetic, so `validate`
-/// may ask it.
-fn is_bundled_skill(name: &str) -> bool {
-    bootstrap::embedded_skills().contains(name)
-}
-
 /// Assembles one [`SupervisedService`] per service in `config`, validating every agent and
 /// trigger through its provider.
 #[expect(
@@ -1197,7 +1188,6 @@ fn build_service(
             let req = HostRequirement::Skill {
                 name: skill.clone(),
                 candidates,
-                bundled: skill_prep.is_bundled(skill),
             };
             if !host_requirements.contains(&req) {
                 host_requirements.push(req);
@@ -1210,15 +1200,16 @@ fn build_service(
     // onto `InvalidSetting`.
     for agent in *agents {
         for resolved in skill_prep.resolve(&agent.skills, *fs) {
-            // Through the source it resolved to, so a bundled skill's needs surface too.
-            let programs = skill_prep
-                .skill_executables(&resolved, *fs)
-                .map_err(|err| ConfigError::InvalidSetting {
+            // Through the directory it resolved to, so a shadowing copy's needs win.
+            let programs = resolved.executables(*fs).map_err(|err| {
+                let problem = format!("{} ({})", err.problem(), err.dir().display());
+                ConfigError::InvalidSetting {
                     kind: "skill".to_owned(),
                     key: SKILL_REQUIRES_EXECUTABLES_KEY.to_owned(),
                     line: 0,
-                    problem: format!("{} ({})", err.problem(), err.dir().display()),
-                })?;
+                    problem,
+                }
+            })?;
             for program in programs {
                 let already = host_requirements.iter().any(|r| {
                     matches!(r, HostRequirement::Executable { program: p, .. } if *p == program)
@@ -1437,8 +1428,8 @@ fn skill_prep_for(
 
 /// Assembles the skill-preparation config the engine resolves and stages skills with, in
 /// precedence order: `<root>/.afkd/skills`, `<config dir>/skills`, each installed plugin's
-/// `skills` (as `<plugin>/<skill>`), then the compiled-in embed. An earlier root shadows a
-/// later; an absent one is skipped. The staging-subdir map reads each worker provider's
+/// `skills` (as `<plugin>/<skill>`). An earlier root shadows a later; an absent one is
+/// skipped. The staging-subdir map reads each worker provider's
 /// declaration, so a kind with no skills concept stages nothing.
 fn skill_prep_at(root: &Path, providers: &ProviderRegistry) -> afkd_engine::skills::SkillPrep {
     let mut roots: Vec<PathBuf> = vec![root.join(PROJECT_SKILLS_SUBDIR)];
@@ -1455,10 +1446,9 @@ fn skill_prep_at(root: &Path, providers: &ProviderRegistry) -> afkd_engine::skil
         afkd_codex::WORKER_KIND.to_owned(),
         afkd_codex::skill_staging_subdir().to_path_buf(),
     );
-    // The app owns `include_dir!` and the plugins root; the engine stays blind to both.
+    // The app owns the plugins root; the engine stays blind to it.
     afkd_engine::skills::SkillPrep::new(roots, staging_subdirs)
         .with_plugin_roots(providers.plugins.skill_roots())
-        .with_bundled(bootstrap::embedded_skills())
 }
 
 /// The [`sandbox_registry`] for `config`, after a hermetic check of every defined policy,
@@ -1739,12 +1729,11 @@ mod tests {
     use std::sync::PoisonError;
 
     use crate::testconfig::{load_src, load_tree, write_tree};
-    use std::os::unix::fs::PermissionsExt;
 
     // The bootstrap concern moved to the sibling `bootstrap` module (ADR-0020 §3/§4);
     // its `pub(crate)` seeding entry points are reached by path here. `bootstrap_home`
     // / `BootstrapError` ride the crate-root re-export via `use super::*`.
-    use crate::bootstrap::{bootstrap_into, bundled_skills, CONFIG_TEMPLATE};
+    use crate::bootstrap::{bootstrap_into, CONFIG_TEMPLATE};
 
     /// A `Write` over a shared buffer, standing in for a run's `run.log` file handle.
     struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -2629,18 +2618,15 @@ mod tests {
     }
 
     #[test]
-    fn skill_prep_resolves_project_then_user_then_embed() {
-        // The assembled skill-prep config (ADR-0017 §4/§5/§8, ADR-0062, ADR-0075). Each
+    fn skill_prep_resolves_project_then_user() {
+        // The assembled skill-prep config (ADR-0017 §4/§5/§8, ADR-0075). Each
         // registered worker kind maps to the staging subdir its provider declares, and an
         // unknown kind to none — a registered kind missing here would make its agents'
         // `skills` a silent no-op. A name then resolves from the first tier that holds it:
         // the project's `<work_dir>/.afkd/skills` (ADR-0019's namespace, which does NOT
         // move), then the user tier `<config dir>/skills` — `$AFKD_HOME/skills`, flat, when
-        // the override is set — then the compiled-in embed. An absent tier is skipped
-        // silently (the bootstrap never creates the user one), and a name no tier holds is
-        // dropped.
-        use afkd_engine::skills::SkillSource;
-
+        // the override is set. An absent tier is skipped silently (the bootstrap never
+        // creates the user one), and a name no tier holds is dropped.
         let cfg = interval_at("/repo");
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         assert_eq!(
@@ -2666,7 +2652,7 @@ mod tests {
             restore_home(prior);
             resolved
                 .into_iter()
-                .map(|skill| skill.source)
+                .map(|skill| skill.dir)
                 .collect::<Vec<_>>()
         };
         let no_project = Path::new("/no-project-skills-here");
@@ -2678,10 +2664,9 @@ mod tests {
             "the user tier is absent"
         );
         let home = empty.path().to_str().expect("utf8");
-        assert_eq!(
-            resolve(&[("HOME", home)], no_project, "telegram"),
-            [SkillSource::Bundled],
-            "with nothing planted, a bundled name resolves from the embed"
+        assert!(
+            resolve(&[("HOME", home)], no_project, "telegram").is_empty(),
+            "with nothing planted, `telegram` resolves nowhere"
         );
 
         let user = tempfile::tempdir().expect("tempdir");
@@ -2690,8 +2675,8 @@ mod tests {
         let home = user.path().to_str().expect("utf8");
         assert_eq!(
             resolve(&[("HOME", home)], no_project, "telegram"),
-            [SkillSource::Root(user_skill)],
-            "the user tier shadows the embed"
+            [user_skill],
+            "the user tier holds it"
         );
 
         let afkd_home = tempfile::tempdir().expect("tempdir");
@@ -2704,7 +2689,7 @@ mod tests {
                 no_project,
                 "telegram"
             ),
-            [SkillSource::Root(override_skill)],
+            [override_skill],
             "the user tier follows `$AFKD_HOME`, flat"
         );
 
@@ -2714,7 +2699,7 @@ mod tests {
         plant(&user_skills_in(user.path()).join("dup/skill"));
         assert_eq!(
             resolve(&[("HOME", home)], project.path(), "dup/skill"),
-            [SkillSource::Root(project_skill)],
+            [project_skill],
             "the project tier shadows the user tier"
         );
         assert!(
@@ -3054,12 +3039,12 @@ mod tests {
 
     // --- ADR-0017 §5: an unresolvable `skills` name (validate warns / doctor fails) ---
 
-    /// The live case, verbatim: an agent declaring the namespaced near-miss
-    /// `telegram/commenting` of the bundled `telegram`, with the given `work_dir`.
-    fn unbundled_skill_src(work_dir: &Path) -> String {
+    /// An agent declaring the skill `kanban/commenting`, which no tier provides, with the
+    /// given `work_dir`.
+    fn unresolved_skill_src(work_dir: &Path) -> String {
         format!(
             "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"\n\n\
-             bot :: claude.agent(~skills=[ \"telegram/commenting\" ])\n\n\
+             bot :: claude.agent(~skills=[ \"kanban/commenting\" ])\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
@@ -3099,7 +3084,7 @@ mod tests {
         let afkd_home = work.path().join(".afkd");
         let elsewhere = tempfile::tempdir().expect("tempdir");
         let tier = |root: &Path| {
-            root.join("skills/telegram/commenting/SKILL.md")
+            root.join("skills/kanban/commenting/SKILL.md")
                 .display()
                 .to_string()
         };
@@ -3107,13 +3092,13 @@ mod tests {
         let project = tier(&elsewhere.path().join(".afkd"));
 
         let prior = swap_afkd_home(Some(&afkd_home.display().to_string()), None);
-        let claude = gather_for(&unbundled_skill_src(elsewhere.path()));
+        let claude = gather_for(&unresolved_skill_src(elsewhere.path()));
         let codex = gather_for(
-            &unbundled_skill_src(elsewhere.path())
+            &unresolved_skill_src(elsewhere.path())
                 .replace("claude.agent(", "codex.agent(")
                 .replace("agent:claude", "agent:codex"),
         );
-        let coincident = gather_for(&unbundled_skill_src(work.path()));
+        let coincident = gather_for(&unresolved_skill_src(work.path()));
         restore_home(prior);
 
         for (what, reqs) in [("claude", &claude), ("codex", &codex)] {
@@ -3121,9 +3106,9 @@ mod tests {
             let [(target, outcome, reason)] = &findings[..] else {
                 panic!("{what}: one declared skill ⇒ one row: {reqs:?}");
             };
-            assert_eq!(target, "telegram/commenting");
+            assert_eq!(target, "kanban/commenting");
             assert_eq!(*outcome, ProbeOutcome::NotReady, "{what}");
-            for named in [project.as_str(), manifest.as_str(), "the bundled skills"] {
+            for named in [project.as_str(), manifest.as_str(), "installed plugin"] {
                 assert!(reason.contains(named), "{what}: names {named}: {reason}");
             }
             assert!(
@@ -3137,35 +3122,6 @@ mod tests {
             1,
             "the coinciding roots are one tier, named once: {reason}"
         );
-    }
-
-    #[test]
-    fn bundled_membership_agrees_across_the_validate_and_doctor_paths() {
-        // The two surfaces fold the SAME datum — "does the embed carry this name" —
-        // through two paths: the static pass's `is_bundled_skill` and the declaration's
-        // `SkillPrep::is_bundled` over the injected embed. A drift between them would
-        // make `validate` warn about a name `doctor` calls bundled (or worse, the
-        // reverse). Compared as VALUES over one adversarial fixture list, not against
-        // hand-written expectations.
-        let config = load_src(&service_src("interval", "every 1s"));
-        let prep = skill_prep_for(&config.services[0], &ProviderRegistry::builtin());
-        for name in [
-            "telegram",             // really bundled
-            "telegram/commenting",  // the live typo: a namespaced near-miss
-            "telegram\\commenting", // the other separator the flatten maps
-            "校閲/査読",            // unicode/wide
-            "",                     // empty
-            &"a".repeat(512),       // very long
-        ] {
-            assert_eq!(
-                is_bundled_skill(name),
-                prep.is_bundled(name),
-                "the validate and doctor paths disagree on `{name}`",
-            );
-        }
-        // …and the fixture is not vacuous: it holds both answers.
-        assert!(is_bundled_skill("telegram"));
-        assert!(!is_bundled_skill("telegram/commenting"));
     }
 
     #[test]
@@ -3217,107 +3173,6 @@ mod tests {
             matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "skill"),
             "{err:?}"
         );
-    }
-
-    /// The stdlib modules the bundled skills are allowed to import (ADR-0044),
-    /// seeded from what they actually import across all five skills (top-level names
-    /// only — `http.client` → `http`, `urllib.parse` → `urllib`). A future skill
-    /// importing a new *stdlib* module fails the enforcement test until this list is
-    /// extended — the intended, conscious gate, not a bug.
-    const PY_STDLIB_ALLOWLIST: &[&str] = &[
-        "argparse",
-        "datetime",
-        "hashlib",
-        "http",
-        "json",
-        "os",
-        "re",
-        "subprocess",
-        "sys",
-        "time",
-        "urllib",
-        "uuid",
-    ];
-
-    /// The top-level module names a Python source imports (ADR-0044 enforcement):
-    /// each `import`/`from` line reduced to its first dotted segment. Handles
-    /// `import a`, `import a.b`, `import a as x`, `import a, b`, `from a import b`,
-    /// and `from a.b import c`. A relative import (`from . import x`) has no
-    /// top-level name and contributes nothing.
-    fn python_top_level_imports(src: &str) -> Vec<String> {
-        let mut modules = Vec::new();
-        let mut push_top = |dotted: &str| {
-            if let Some(top) = dotted.split('.').next() {
-                if !top.is_empty() {
-                    modules.push(top.to_owned());
-                }
-            }
-        };
-        for line in src.lines() {
-            let line = line.trim();
-            if let Some(rest) = line.strip_prefix("import ") {
-                for item in rest.split(',') {
-                    // Drop any ` as alias` suffix, keep the dotted module path.
-                    let name = item.split_whitespace().next().unwrap_or("");
-                    push_top(name);
-                }
-            } else if let Some(rest) = line.strip_prefix("from ") {
-                let module = rest.split_whitespace().next().unwrap_or("");
-                push_top(module);
-            }
-        }
-        modules
-    }
-
-    /// The imported top-level modules **not** on the allowlist (ADR-0044): empty ⇒
-    /// stdlib-only.
-    fn non_allowlisted_imports(src: &str, allow: &[&str]) -> Vec<String> {
-        python_top_level_imports(src)
-            .into_iter()
-            .filter(|m| !allow.contains(&m.as_str()))
-            .collect()
-    }
-
-    #[test]
-    fn bundled_skill_python_is_stdlib_only() {
-        // The passes-clean half (ADR-0044): every `*.py` in the compiled-in
-        // bundled skills imports only allowlisted stdlib modules. Runs over the embed
-        // (`bundled_skills()`), so it needs no on-disk dependency and rides the normal
-        // `cargo test --locked` path.
-        //
-        // First the parser, over one planted fixture that uses every form it handles, each
-        // carrying a non-stdlib module where the form can: only the first dotted segment
-        // survives, an ` as` alias is dropped, a comma list splits, `from a.b import c`
-        // reduces to `a`, and a relative import contributes nothing. A gate whose parser
-        // missed a form would pass every skill vacuously.
-        let planted = "\
-import json
-import requests.adapters as ra
-import os, yaml
-from bs4 import BeautifulSoup
-from urllib.request import urlopen
-from . import helper
-";
-        assert_eq!(
-            non_allowlisted_imports(planted, PY_STDLIB_ALLOWLIST),
-            ["requests", "yaml", "bs4"]
-        );
-        for skill in bundled_skills() {
-            for file in &skill.files {
-                if file.relpath.extension().and_then(|e| e.to_str()) != Some("py") {
-                    continue;
-                }
-                let src = std::str::from_utf8(file.contents).expect("skill .py is UTF-8");
-                let bad = non_allowlisted_imports(src, PY_STDLIB_ALLOWLIST);
-                assert!(
-                    bad.is_empty(),
-                    "{}/{} imports non-stdlib modules {:?}",
-                    skill.relpath.display(),
-                    file.relpath.display(),
-                    bad
-                );
-            }
-        }
     }
 
     /// Serialises the anchor-mutating tests below: `std::env::set_var`/`remove_var`
@@ -3559,7 +3414,7 @@ from . import helper
 
     #[test]
     fn every_home_unset_fault_names_its_directory_and_afkd_home_as_afkds_own() {
-        // ADR-0075: all five `HomeUnset` faults render the SAME opening — the
+        // ADR-0075: all four `HomeUnset` faults render the SAME opening — the
         // three anchors for their family, `$AFKD_HOME` described as afkd's own
         // directory (never as a `$HOME` replacement), and the directory that could not
         // be resolved — plus their own one-clause tail. Asserted on the rendered
@@ -3577,12 +3432,6 @@ from . import helper
             (
                 "bootstrap",
                 BootstrapError::HomeUnset.to_string(),
-                "$XDG_CONFIG_HOME",
-                "afkd's config directory (~/.config/afkd)",
-            ),
-            (
-                "unpack-skills",
-                UnpackSkillsError::HomeUnset.to_string(),
                 "$XDG_CONFIG_HOME",
                 "afkd's config directory (~/.config/afkd)",
             ),
@@ -3615,16 +3464,13 @@ from . import helper
             // message (ADR-0075).
             assert!(!message.contains(".afkd"), "{what}: {message}");
         }
-        // Each still says what afkd was about to do, so the five are distinguishable.
+        // Each still says what afkd was about to do, so the four are distinguishable.
         assert!(BootstrapError::HomeUnset
             .to_string()
             .ends_with(" to seed it"));
         assert!(InstanceLockError::HomeUnset
             .to_string()
             .ends_with(" to lock"));
-        assert!(UnpackSkillsError::HomeUnset
-            .to_string()
-            .ends_with(" to unpack the bundled skills into its skills/"));
         assert!(ReadTraceError::HomeUnset
             .to_string()
             .contains(" to resolve a run under its runs/"));
@@ -3757,46 +3603,6 @@ from . import helper
             err.to_string().contains(&path.display().to_string()),
             "{err}"
         );
-    }
-
-    // --- ADR-0062 amendment: `afkd unpack-skills` --------------------------------
-
-    #[test]
-    fn unpack_skills_fills_an_empty_tier_with_executable_helpers() {
-        // `afkd unpack-skills` (ADR-0062 amendment), the explicit ownership path that replaced
-        // the reconcile tier: into an empty user tier — one the user made, or cleared out;
-        // git-clone semantics refuse only a NON-empty one — it writes every bundled skill,
-        // manifest present and helper scripts executable, and reports the dest and count.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let home = tempfile::TempDir::new().expect("tempdir");
-        let skills = user_skills_in(home.path());
-        std::fs::create_dir_all(&skills).expect("pre-create an empty skills tier");
-        let prior = swap_home(home.path().to_str());
-        let report = unpack_skills();
-        restore_home(prior);
-
-        let report = report.expect("unpack into an empty tier succeeds");
-        assert_eq!(report.dest, skills);
-        assert_eq!(
-            report.count,
-            bundled_skills().len(),
-            "every bundled skill is unpacked"
-        );
-        let telegram = skills.join("telegram");
-        assert!(
-            telegram.join("SKILL.md").is_file(),
-            "the manifest is unpacked"
-        );
-        for helper in ["send_message.py", "list_messages.py"] {
-            let mode = std::fs::metadata(telegram.join(helper))
-                .expect("the helper is unpacked")
-                .permissions()
-                .mode();
-            assert!(
-                mode & 0o111 != 0,
-                "{helper} must be executable (mode {mode:o})"
-            );
-        }
     }
 
     // --- ADR-0028 cold reload: build_reload + confiner-presence guard ----------

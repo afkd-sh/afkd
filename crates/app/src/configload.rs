@@ -83,8 +83,8 @@ fn collect(path: &Path, providers: &ProviderRegistry, by_hand: bool) -> LoadOutc
 }
 
 /// The app's answers to the language's plugin, skill and timezone questions. A skill resolves
-/// when bundled or supplied by an installed plugin, what `validate` can prove without disk; a
-/// host with no tzdata lists no zone, and then none is judged.
+/// when an installed plugin supplies it, what `validate` can prove without disk; a host with
+/// no tzdata lists no zone, and then none is judged.
 struct LangSchemas {
     plugins: BTreeMap<String, afkd_lang::PluginSchema>,
     plugin_skills: Vec<String>,
@@ -97,7 +97,7 @@ impl afkd_lang::Schemas for LangSchemas {
     }
 
     fn has_skill(&self, name: &str) -> bool {
-        crate::is_bundled_skill(name) || self.plugin_skills.iter().any(|skill| skill == name)
+        self.plugin_skills.iter().any(|skill| skill == name)
     }
 
     fn time_zones(&self) -> Option<&[String]> {

@@ -433,7 +433,7 @@ pub trait Schemas {
     /// The schema of installed plugin `install` (`@scope/name`), if its manifest has one.
     fn plugin(&self, install: &str) -> Option<&PluginSchema>;
 
-    /// Whether skill `name` is bundled or provided by an installed plugin (§9.6).
+    /// Whether skill `name` is provided by an installed plugin (§9.6).
     fn has_skill(&self, name: &str) -> bool;
 
     /// The IANA zone names a `timezone` setting may name (§13.2), from the host's zone

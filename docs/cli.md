@@ -30,7 +30,6 @@ run; this page is the reference.
 | `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
 | `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
-| `afkd unpack-skills` | nothing | Writes a copy of every bundled skill into your config directory, to read or override. |
 | `afkd plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
 | `afkd install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name — flat or scoped `@scope/leaf` — looked up in afkd's published index, validates it, and places it under your config directory. |
 | `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself. |
@@ -50,7 +49,7 @@ run; this page is the reference.
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/daemon.afkd`). At most one positional argument is accepted:
 a second one is a usage error, and so is any positional at all after `status`,
-`top`, `unpack-skills`, `plugins`, `reload` or `self-uninstall`, which act on the whole directory or on
+`top`, `plugins`, `reload` or `self-uninstall`, which act on the whole directory or on
 a named daemon rather than on one file. `runs` takes one optional positional too, but a
 *service* rather than a file — omit it and every service with runs is listed. The
 five *service* control verbs take one positional too, but a **required** one — the
@@ -357,7 +356,7 @@ and `unknown-model` reads each agent of the loaded config.
 | `monthly-day` | No `monthly` day is one some months lack: a day past 28 or a fifth weekday. |
 | `short-webhook-secret` | Every webhook `secret` is at least 32 characters long. |
 | `password-nil` | No `daemon` block binds its TCP endpoint unauthenticated with `password nil`. |
-| `unbundled-skill` | Every skill an agent names is bundled or provided by an installed plugin. |
+| `unknown-skill` | Every skill an agent names is provided by an installed plugin. |
 | `unread-file` | Every plugin config file is read by an installed plugin with a config schema. |
 | `skipped-service` | A file with a `main` proc declares no service, which running it by hand skips. |
 | `unknown-model` | Every claude agent's `model` is one afkd's claude worker knows. |
@@ -815,19 +814,6 @@ back a capacity nobody asked for:
 afkd: queue capacity must be a whole number from 0 to 32: afkd queue NAME [0-32]
 ```
 
-### `afkd unpack-skills` — copy the bundled skills out
-
-The skills afkd ships are compiled into the binary and used from there. This
-writes a copy of the whole set into your config directory so you can read or
-override them:
-
-```text
-Unpacked 5 bundled skills into /home/you/.config/afkd/skills
-```
-
-It has clone semantics, not merge semantics: it refuses rather than overwrite when
-that directory already holds skills. Takes no arguments.
-
 ### `afkd plugins` — what is installed
 
 A service or agent kind, an action, or a [skill](configuration.md#skills), can come
@@ -1015,7 +1001,7 @@ it. **afkd does not touch your config**: a file loads the pack's package with on
 `import "@scope/name"`, which [configuration](configuration.md#conf-packs) spells out.
 
 **Installing is host-local, and there is no remote install.** A target refuses, naming
-the rule — and so do `update`, `uninstall`, `plugins` and `unpack-skills`:
+the rule — and so do `update`, `uninstall` and `plugins`:
 
 ```text
 afkd @orion install @afkd/linear
@@ -1472,7 +1458,7 @@ Windows Terminal) and square ends elsewhere, eight columns in all.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees, `lint`, which reads this host's config files, and `self-uninstall` say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The four verbs that read and write this host's own plugins root, `plugins`, `install`, `update` and `uninstall`, then `lint`, which reads this host's config files, and `self-uninstall` say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
 | `--log-format console\|json` | the bare run, `afkd validate`, `afkd doctor` and `afkd lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
 | `--install FILE` | alone | Copies a `.afkd` file into the daemon's config folder and hands it to a running daemon: [`afkd --install FILE`](#afkd---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |

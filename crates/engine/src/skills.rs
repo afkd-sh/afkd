@@ -1,11 +1,10 @@
-//! The pure skill-preparation step: resolve named skills to a source and stage each, by
-//! copy, as a flat entry under the run's scratch plugin area (ADR-0062).
+//! The pure skill-preparation step: resolve named skills to a directory and stage each, by
+//! copy, as a flat entry under the run's scratch plugin area.
 //!
-//! Resolution walks the physical roots through the [`FileSystem`] seam, then the
-//! installed plugins, then the compiled-in [`BundledSkills`], so an override always
-//! shadows a bundled skill. The staged copy lives inside the run's scratch, which the
-//! agent already reaches read-write, so it needs no extra grant and a mutation dies with
-//! the run.
+//! Resolution walks the physical roots through the [`FileSystem`] seam, then the one
+//! installed plugin the name addresses, so an operator's own copy always shadows a plugin's.
+//! The staged copy lives inside the run's scratch, which the agent already reaches
+//! read-write, so it needs no extra grant and a mutation dies with the run.
 //!
 //! A `--plugin-dir` plugin discovers skills only as direct children of `skills/`, so a
 //! namespaced name is flattened to one kebab-case segment. The flatten is non-injective:
@@ -14,28 +13,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
-
-/// A provider of skills compiled into the binary, injected so the engine names no
-/// `include_dir!`. It is the lowest-precedence root; a skill is extracted only when it
-/// resolves, and its manifest is read without touching disk so `validate` and `doctor`
-/// stay hermetic.
-pub trait BundledSkills: std::fmt::Debug + Send + Sync {
-    /// Whether the embed carries a skill named `name`; hot in `doctor`.
-    fn contains(&self, name: &str) -> bool;
-    /// The bundled skill's `SKILL.md` text, read from the compiled-in bytes, or `None`.
-    fn manifest(&self, name: &str) -> Option<String>;
-    /// Materializes the bundled skill `name` as a flat unit under `dst`, mode-preserving and
-    /// never overwriting, as [`FileSystem::link_skill`] does for a physical root.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`std::io::Error`] of the first entry that cannot be written.
-    fn extract(&self, name: &str, dst: &Path) -> std::io::Result<()>;
-}
 
 /// The manifest file whose presence marks a directory as a resolvable skill.
 const SKILL_MANIFEST: &str = "SKILL.md";
@@ -71,41 +51,30 @@ fn skill_under(plugin: &str, name: &str) -> Option<String> {
 }
 
 /// The skill-preparation configuration the wiring injects into the interpreter: the
-/// ordered search roots, each installed plugin's skills directory, the compiled-in embed,
-/// and each worker kind's staging subdir beneath the run's scratch. A worker kind absent
+/// ordered search roots, each installed plugin's skills directory, and each worker kind's
+/// staging subdir beneath the run's scratch. A worker kind absent
 /// from that map has no skills concept, so staging is a no-op for its agents.
 #[derive(Debug, Clone, Default)]
 pub struct SkillPrep {
     /// The ordered physical roots a skill name is resolved under; first hit wins.
     roots: Vec<PathBuf>,
     /// Each installed plugin's name paired with its `skills` directory, searched after every
-    /// physical root and before the embed, so an operator's own root shadows a plugin's copy.
+    /// physical root, so an operator's own root shadows a plugin's copy.
     plugin_roots: Vec<(String, PathBuf)>,
     /// Each worker kind's staging subdir, a relative path beneath the run's scratch.
     staging_subdirs: HashMap<String, PathBuf>,
-    /// The compiled-in bundled skills, the lowest-precedence root; `None` when no embed is
-    /// attached.
-    bundled: Option<Arc<dyn BundledSkills>>,
 }
 
 impl SkillPrep {
     /// Builds a skill-prep config from the ordered search `roots` and the
-    /// `kind → staging-subdir` map, with no bundled-skill embed.
+    /// `kind → staging-subdir` map, with no installed plugin.
     #[must_use]
     pub fn new(roots: Vec<PathBuf>, staging_subdirs: HashMap<String, PathBuf>) -> Self {
         Self {
             roots,
             plugin_roots: Vec::new(),
             staging_subdirs,
-            bundled: None,
         }
-    }
-
-    /// Attaches the compiled-in bundled skills as the lowest-precedence root.
-    #[must_use]
-    pub fn with_bundled(mut self, bundled: Arc<dyn BundledSkills>) -> Self {
-        self.bundled = Some(bundled);
-        self
     }
 
     /// Attaches the installed plugins' skills directories, each paired with the plugin's name.
@@ -120,7 +89,7 @@ impl SkillPrep {
         self.staging_subdirs.get(kind).map(PathBuf::as_path)
     }
 
-    /// Resolves each name in `skills` to a source, in precedence order. A name that resolves
+    /// Resolves each name in `skills` to a directory, in precedence order. A name that resolves
     /// nowhere is silently dropped, never fatal; the result keeps the input order.
     pub fn resolve(&self, skills: &[String], fs: &dyn FileSystem) -> Vec<ResolvedSkill> {
         skills
@@ -129,23 +98,15 @@ impl SkillPrep {
             .collect()
     }
 
-    /// Resolves one skill `name`: the physical candidates in order, then the embed.
+    /// Resolves one skill `name` to the first candidate directory holding its manifest.
     fn resolve_one(&self, name: &str, fs: &dyn FileSystem) -> Option<ResolvedSkill> {
-        for dir in self.candidate_dirs(name) {
-            if fs.exists(&Self::manifest_in(&dir)) {
-                return Some(ResolvedSkill {
-                    name: name.to_owned(),
-                    source: SkillSource::Root(dir),
-                });
-            }
-        }
-        if self.is_bundled(name) {
-            return Some(ResolvedSkill {
+        self.candidate_dirs(name)
+            .into_iter()
+            .find(|dir| fs.exists(&Self::manifest_in(dir)))
+            .map(|dir| ResolvedSkill {
                 name: name.to_owned(),
-                source: SkillSource::Bundled,
-            });
-        }
-        None
+                dir,
+            })
     }
 
     /// The physical directories `name` would resolve to, in precedence order: `<root>/<name>`
@@ -170,64 +131,27 @@ impl SkillPrep {
     pub fn manifest_in(dir: &Path) -> PathBuf {
         dir.join(SKILL_MANIFEST)
     }
+}
 
-    /// Whether the attached embed carries `name`; touches no host, so the hermetic
-    /// `validate` pass can ask it.
-    #[must_use]
-    pub fn is_bundled(&self, name: &str) -> bool {
-        self.bundled.as_ref().is_some_and(|b| b.contains(name))
-    }
+/// One resolved skill: the name as written and the directory it resolved to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSkill {
+    /// The skill name as written, a relative path.
+    pub name: String,
+    /// The directory holding the skill's `SKILL.md`, staged by copy.
+    pub dir: PathBuf,
+}
 
-    /// The host executables a resolved skill declares in its `SKILL.md` frontmatter, read
-    /// through the source it resolved to; a bundled manifest never touches disk.
+impl ResolvedSkill {
+    /// The host executables this skill declares in its `SKILL.md` frontmatter.
     ///
     /// # Errors
     ///
     /// Returns a [`ManifestError`] when the skill's `SKILL.md` cannot be read, or when its
     /// `requires-executables` value is malformed.
-    pub fn skill_executables(
-        &self,
-        resolved: &ResolvedSkill,
-        fs: &dyn FileSystem,
-    ) -> Result<Vec<String>, ManifestError> {
-        match &resolved.source {
-            SkillSource::Root(dir) => declared_executables(dir, fs),
-            SkillSource::Bundled => {
-                // The skill name stands in for a dir, so the error still names the skill.
-                let dir = PathBuf::from(&resolved.name);
-                let text = self
-                    .bundled
-                    .as_ref()
-                    .and_then(|b| b.manifest(&resolved.name))
-                    .ok_or_else(|| ManifestError {
-                        dir: dir.clone(),
-                        problem: format!(
-                            "could not read {SKILL_MANIFEST}: bundled skill '{}' has no manifest",
-                            resolved.name
-                        ),
-                    })?;
-                declared_executables_from_text(&dir, &text)
-            }
-        }
+    pub fn executables(&self, fs: &dyn FileSystem) -> Result<Vec<String>, ManifestError> {
+        declared_executables(&self.dir, fs)
     }
-}
-
-/// Where a resolved skill's content comes from: a physical root directory or the embed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SkillSource {
-    /// The directory `<root>/<name>` the name resolved to, staged by copy.
-    Root(PathBuf),
-    /// The compiled-in bundled-skill embed, staged by [`BundledSkills::extract`].
-    Bundled,
-}
-
-/// One resolved skill: the name as written and the source it resolved to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedSkill {
-    /// The skill name as written, a relative path.
-    pub name: String,
-    /// Where the name resolved.
-    pub source: SkillSource,
 }
 
 /// The host executables a skill declares under [`REQUIRES_EXECUTABLES_KEY`], read
@@ -242,14 +166,8 @@ pub(crate) fn declared_executables(
         dir: dir.to_path_buf(),
         problem: format!("could not read {SKILL_MANIFEST}: {err}"),
     })?;
-    declared_executables_from_text(dir, &text)
-}
-
-/// Parses the `requires-executables` declaration out of an already-read manifest `text`;
-/// `dir` names the skill only for the error path.
-fn declared_executables_from_text(dir: &Path, text: &str) -> Result<Vec<String>, ManifestError> {
     // Absent is the common case: most skills declare nothing.
-    let Some(value) = frontmatter_block(text).and_then(|block| {
+    let Some(value) = frontmatter_block(&text).and_then(|block| {
         block.lines().find_map(|line| {
             line.trim()
                 .strip_prefix(REQUIRES_EXECUTABLES_KEY)?
@@ -379,16 +297,7 @@ pub(crate) fn prepare_skills(
             claimed.insert(flat.clone(), skill.name.clone());
         }
         let dst = staged_skills_dir.join(&flat);
-        // The `None` arm is unreachable (a name resolves `Bundled` only when an embed is
-        // attached); staging nothing is the inert reading.
-        let result = match &skill.source {
-            SkillSource::Root(dir) => fs.link_skill(dir, &dst),
-            SkillSource::Bundled => match &prep.bundled {
-                Some(bundled) => bundled.extract(&skill.name, &dst),
-                None => Ok(()),
-            },
-        };
-        if let Err(err) = result {
+        if let Err(err) = fs.link_skill(&skill.dir, &dst) {
             log_link_failure(ctx, skill, &dst, &err);
         }
     }
@@ -399,13 +308,10 @@ pub(crate) fn prepare_skills(
 /// Logs a non-fatal skill-copy failure through the run's sink: a raw stderr write would
 /// corrupt an interactive front-end's alternate screen.
 fn log_link_failure(ctx: &RunContext, resolved: &ResolvedSkill, dst: &Path, err: &std::io::Error) {
-    let source = match &resolved.source {
-        SkillSource::Root(dir) => dir.display().to_string(),
-        SkillSource::Bundled => "the bundled skills".to_owned(),
-    };
     ctx.log_diagnostic(&format!(
-        "skill '{}' from {source} could not be staged into {}: {err} (skipped)",
+        "skill '{}' from {} could not be staged into {}: {err} (skipped)",
         resolved.name,
+        resolved.dir.display(),
         dst.display(),
     ));
 }
@@ -426,7 +332,6 @@ mod tests {
     use crate::context::RunToken;
     use crate::testutil::MockFs;
     use std::collections::HashMap;
-    use std::sync::Mutex;
 
     /// A run context whose scratch dir is `/scratch/run1` — the staging anchor the
     /// chokepoint stages skills under. The log sink is the default console sink (the
@@ -447,49 +352,6 @@ mod tests {
     /// Plants a resolvable skill (its `SKILL.md`) under `<root>/<name>` in the mock.
     fn plant(fs: &MockFs, root: &str, name: &str) {
         fs.touch(format!("{root}/{name}/SKILL.md"));
-    }
-
-    /// A fake [`BundledSkills`] embed: it "carries" one named skill, returns a canned
-    /// manifest for it, and records every `extract(name, dst)` call so a test can
-    /// assert exactly what was materialized where (ADR-0062 amendment).
-    #[derive(Debug, Default)]
-    struct MockBundled {
-        /// The one skill name this embed carries.
-        name: String,
-        /// The manifest text `manifest` returns for that skill (its `SKILL.md`).
-        manifest: String,
-        /// The `(name, dst)` extract calls, in order.
-        extracted: Mutex<Vec<(String, PathBuf)>>,
-    }
-
-    impl MockBundled {
-        fn new(name: &str, manifest: &str) -> Arc<Self> {
-            Arc::new(Self {
-                name: name.to_owned(),
-                manifest: manifest.to_owned(),
-                extracted: Mutex::new(Vec::new()),
-            })
-        }
-
-        fn extracted(&self) -> Vec<(String, PathBuf)> {
-            self.extracted.lock().expect("lock").clone()
-        }
-    }
-
-    impl BundledSkills for MockBundled {
-        fn contains(&self, name: &str) -> bool {
-            name == self.name
-        }
-        fn manifest(&self, name: &str) -> Option<String> {
-            (name == self.name).then(|| self.manifest.clone())
-        }
-        fn extract(&self, name: &str, dst: &Path) -> std::io::Result<()> {
-            self.extracted
-                .lock()
-                .expect("lock")
-                .push((name.to_owned(), dst.to_path_buf()));
-            Ok(())
-        }
     }
 
     #[test]
@@ -582,8 +444,8 @@ mod tests {
             vec![PathBuf::from("/plugins/inbox/skills/triage")]
         );
         assert_eq!(plugin_only.candidate_dirs("review"), [] as [PathBuf; 0]);
-        // No roots configured (no home anchor, no project root) ⇒ no candidates; the
-        // embed is then the only tier. The `doctor` probe appends the marker through
+        // No roots configured (no home anchor, no project root) ⇒ no candidates, so the
+        // name resolves nowhere. The `doctor` probe appends the marker through
         // `manifest_in`, so it never learns the layout.
         assert_eq!(
             SkillPrep::default().candidate_dirs("kanban"),
@@ -595,35 +457,32 @@ mod tests {
         );
     }
 
-    /// One row per resolution: what is planted where, which skill the embed carries, the
-    /// names asked for, and what they resolve to (`None` for the embed). The tier is
-    /// project → user → plugin → embed (ADR-0082 amendment, ADR-0062 amendment): the
-    /// first root holding a name wins, so an operator override shadows a plugin's or the
-    /// embed's copy. A namespaced name joins under each root as the relative path it is;
+    /// One row per resolution: what is planted where, the names asked for, and the
+    /// directories they resolve to. The tier is project → user → plugin (ADR-0082
+    /// amendment): the first root holding a name wins, so an operator override shadows a
+    /// plugin's copy. A namespaced name joins under each root as the relative path it is;
     /// a directory without its `SKILL.md` marker does not resolve (ADR-0017 §5); a name
-    /// that resolves nowhere is dropped, never fatal; and a leaf a plugin does not carry
-    /// is not taken from the embed under a name the embed cannot hold.
+    /// that resolves nowhere is dropped, never fatal; and a bare leaf no plugin addresses
+    /// resolves nowhere, even when a plugin carries it.
     #[test]
-    fn resolve_walks_project_user_plugin_then_embed() {
+    fn resolve_walks_project_user_then_plugin() {
         const PROJECT: &str = "/repo/.afkd/skills";
         const USER: &str = "/user/skills";
         const PLUGIN: &str = "/plugins/inbox/skills";
         type Planted = &'static [(&'static str, &'static str)];
-        type Resolved = &'static [(&'static str, Option<&'static str>)];
-        let rows: &[(&str, Planted, &str, &[&str], Resolved)] = &[
+        type Resolved = &'static [(&'static str, &'static str)];
+        let rows: &[(&str, Planted, &[&str], Resolved)] = &[
             (
                 "only the plugin has it",
                 &[(PLUGIN, "triage")],
-                "kanban",
                 &["inbox/triage"],
-                &[("inbox/triage", Some("/plugins/inbox/skills/triage"))],
+                &[("inbox/triage", "/plugins/inbox/skills/triage")],
             ),
             (
                 "the user tier shadows the plugin",
                 &[(PLUGIN, "triage"), (USER, "inbox/triage")],
-                "kanban",
                 &["inbox/triage"],
-                &[("inbox/triage", Some("/user/skills/inbox/triage"))],
+                &[("inbox/triage", "/user/skills/inbox/triage")],
             ),
             (
                 "the project tier shadows both",
@@ -632,74 +491,59 @@ mod tests {
                     (USER, "inbox/triage"),
                     (PROJECT, "inbox/triage"),
                 ],
-                "kanban",
                 &["inbox/triage"],
-                &[("inbox/triage", Some("/repo/.afkd/skills/inbox/triage"))],
+                &[("inbox/triage", "/repo/.afkd/skills/inbox/triage")],
             ),
             (
                 "a leaf the plugin does not carry",
                 &[(PLUGIN, "triage")],
-                "triage",
                 &["inbox/triag"],
+                &[],
+            ),
+            (
+                "a plugin's leaf named bare",
+                &[(PLUGIN, "triage")],
+                &["triage"],
                 &[],
             ),
             (
                 "the first root wins",
                 &[(PROJECT, "review"), (USER, "review")],
-                "kanban",
                 &["review"],
-                &[("review", Some("/repo/.afkd/skills/review"))],
+                &[("review", "/repo/.afkd/skills/review")],
             ),
             (
                 "falls through to a later root",
                 &[(USER, "review")],
-                "kanban",
                 &["review"],
-                &[("review", Some("/user/skills/review"))],
+                &[("review", "/user/skills/review")],
             ),
             (
                 "a namespaced name joins under the root",
                 &[(PROJECT, "code/review")],
-                "kanban",
                 &["code/review"],
-                &[("code/review", Some("/repo/.afkd/skills/code/review"))],
+                &[("code/review", "/repo/.afkd/skills/code/review")],
             ),
             (
                 "an unresolved name is dropped",
                 &[(PROJECT, "present")],
-                "kanban",
                 &["missing", "present", "gone"],
-                &[("present", Some("/repo/.afkd/skills/present"))],
-            ),
-            (
-                "the embed is the last tier",
-                &[],
-                "kanban",
-                &["kanban"],
-                &[("kanban", None)],
-            ),
-            (
-                "a physical root shadows the embed",
-                &[(USER, "kanban")],
-                "kanban",
-                &["kanban"],
-                &[("kanban", Some("/user/skills/kanban"))],
+                &[("present", "/repo/.afkd/skills/present")],
             ),
         ];
-        for (label, planted, embedded, names, expected) in rows {
+        for (label, planted, names, expected) in rows {
             let fs = MockFs::new();
             for (root, name) in *planted {
                 plant(&fs, root, name);
             }
             let prep = prep(&[PROJECT, USER])
-                .with_plugin_roots(vec![("inbox".to_owned(), PathBuf::from(PLUGIN))])
-                .with_bundled(MockBundled::new(embedded, "---\n---\n"));
+                .with_plugin_roots(vec![("inbox".to_owned(), PathBuf::from(PLUGIN))]);
             let names: Vec<String> = names.iter().map(ToString::to_string).collect();
             let expected: Vec<ResolvedSkill> = expected
                 .iter()
                 .map(|(name, dir)| ResolvedSkill {
                     name: name.to_string(),
-                    source: dir.map_or(SkillSource::Bundled, |d| SkillSource::Root(d.into())),
+                    dir: PathBuf::from(dir),
                 })
                 .collect();
             assert_eq!(prep.resolve(&names, &fs), expected, "{label}");
@@ -714,47 +558,50 @@ mod tests {
         );
     }
 
-    /// `skill_executables` reads the winning resolution's manifest: the embed's text for
-    /// a `Bundled` hit (no disk), the OVERRIDE's `SKILL.md` from disk when a physical
-    /// root shadows the embed (ADR-0044).
+    /// `executables` reads the winning resolution's manifest: a plugin's `SKILL.md`, then
+    /// the OVERRIDE's once a physical root shadows the plugin (ADR-0044).
     #[test]
-    fn skill_executables_reads_the_winning_manifest() {
-        let bundled =
-            || MockBundled::new("kanban", "---\nrequires-executables: [python3, git]\n---\n");
+    fn executables_reads_the_winning_manifest() {
         let fs = MockFs::new();
-        let prep_bundled = prep(&["/root1"]).with_bundled(bundled());
-        let resolved = prep_bundled.resolve(&["kanban".into()], &fs);
-        assert_eq!(resolved[0].source, SkillSource::Bundled);
+        fs.put(
+            "/plugins/inbox/skills/triage/SKILL.md",
+            "---\nrequires-executables: [python3, git]\n---\n",
+        );
+        let prep = prep(&["/root1"]).with_plugin_roots(vec![(
+            "inbox".to_owned(),
+            PathBuf::from("/plugins/inbox/skills"),
+        )]);
+        let resolved = prep.resolve(&["inbox/triage".into()], &fs);
         assert_eq!(
-            prep_bundled
-                .skill_executables(&resolved[0], &fs)
-                .expect("parses"),
+            resolved[0].dir,
+            PathBuf::from("/plugins/inbox/skills/triage")
+        );
+        assert_eq!(
+            resolved[0].executables(&fs).expect("parses"),
             ["python3", "git"]
         );
 
         fs.put(
-            "/root1/kanban/SKILL.md",
+            "/root1/inbox/triage/SKILL.md",
             "---\nrequires-executables: [git]\n---\n",
         );
-        let resolved = prep_bundled.resolve(&["kanban".into()], &fs);
-        assert!(matches!(resolved[0].source, SkillSource::Root(_)));
+        let resolved = prep.resolve(&["inbox/triage".into()], &fs);
+        assert_eq!(resolved[0].dir, PathBuf::from("/root1/inbox/triage"));
         assert_eq!(
-            prep_bundled
-                .skill_executables(&resolved[0], &fs)
-                .expect("parses"),
+            resolved[0].executables(&fs).expect("parses"),
             ["git"],
-            "the physical override's manifest is read, not the bundled one"
+            "the physical override's manifest is read, not the plugin's"
         );
     }
 
-    /// One row per staging (Revision §1/§2/§3, ADR-0062 and ADR-0082 amendments): a
-    /// resolved skill is staged FLAT into `<scratch>/<subdir>/skills/<flat>` (never under
-    /// a working dir or `.claude/`), a physical one by `link_skill` copy and a bundled one
-    /// by the embed's `extract`, and the staged plugin dir is handed back. A plugin's
-    /// skill stages under its flattened segment with no `@` left in it; an override
-    /// shadows the embed, which is then never touched. A kind with no staging subdir, or
-    /// no resolved skill, stages nothing and hands back no dir. An already-staged leaf is
-    /// never overwritten, and a copy that fails is logged and skipped, never fatal.
+    /// One row per staging (Revision §1/§2/§3, ADR-0082 amendment): a resolved skill is
+    /// staged FLAT into `<scratch>/<subdir>/skills/<flat>` (never under a working dir or
+    /// `.claude/`) by `link_skill` copy, and the staged plugin dir is handed back. A
+    /// plugin's skill stages under its flattened segment with no `@` left in it; an
+    /// override shadows the plugin's copy, which is then never touched. A kind with no
+    /// staging subdir, or no resolved skill, stages nothing and hands back no dir. An
+    /// already-staged leaf is never overwritten, and a copy that fails is logged and skipped,
+    /// never fatal.
     #[test]
     fn prepare_stages_each_resolved_skill_flat_under_scratch() {
         const STAGED: &str = "/scratch/run1/stage-here";
@@ -767,7 +614,6 @@ mod tests {
             names: &'static [&'static str],
             staging: Option<&'static str>,
             linked: Pairs,
-            extracted: Pairs,
         }
         let rows = [
             Row {
@@ -781,7 +627,6 @@ mod tests {
                     "/root1/code/review",
                     "/scratch/run1/stage-here/skills/code-review",
                 )],
-                extracted: &[],
             },
             Row {
                 label: "plugin skills stage under their flattened segment",
@@ -803,27 +648,21 @@ mod tests {
                         "/scratch/run1/stage-here/skills/testplugs-webui-triage",
                     ),
                 ],
-                extracted: &[],
             },
             Row {
-                label: "a bundled skill is extracted",
-                planted: &[],
+                label: "an override wins over the plugin's copy",
+                planted: &[
+                    ("/root1", "inbox/triage"),
+                    ("/plugins/inbox/skills", "triage"),
+                ],
                 failing_links: false,
                 kind: "w",
-                names: &["kanban"],
+                names: &["inbox/triage"],
                 staging: Some(STAGED),
-                linked: &[],
-                extracted: &[("kanban", "/scratch/run1/stage-here/skills/kanban")],
-            },
-            Row {
-                label: "an override wins and nothing is extracted",
-                planted: &[("/root1", "kanban")],
-                failing_links: false,
-                kind: "w",
-                names: &["kanban"],
-                staging: Some(STAGED),
-                linked: &[("/root1/kanban", "/scratch/run1/stage-here/skills/kanban")],
-                extracted: &[],
+                linked: &[(
+                    "/root1/inbox/triage",
+                    "/scratch/run1/stage-here/skills/inbox-triage",
+                )],
             },
             Row {
                 label: "a kind with no staging subdir",
@@ -833,7 +672,6 @@ mod tests {
                 names: &["review"],
                 staging: None,
                 linked: &[],
-                extracted: &[],
             },
             Row {
                 label: "no resolved skill",
@@ -843,7 +681,6 @@ mod tests {
                 names: &["missing"],
                 staging: None,
                 linked: &[],
-                extracted: &[],
             },
             Row {
                 label: "a failing copy is not fatal",
@@ -853,7 +690,6 @@ mod tests {
                 names: &["review"],
                 staging: Some(STAGED),
                 linked: &[("/root1/review", "/scratch/run1/stage-here/skills/review")],
-                extracted: &[],
             },
         ];
         let paths = |pairs: Pairs| -> Vec<(PathBuf, PathBuf)> {
@@ -871,26 +707,18 @@ mod tests {
             for (root, name) in row.planted {
                 plant(&fs, root, name);
             }
-            let bundled = MockBundled::new("kanban", "---\n---\n");
-            let prep = prep(&["/root1"])
-                .with_plugin_roots(vec![
-                    ("inbox".to_owned(), PathBuf::from("/plugins/inbox/skills")),
-                    (
-                        "@testplugs/webui".to_owned(),
-                        PathBuf::from("/plugins/@testplugs/webui/skills"),
-                    ),
-                ])
-                .with_bundled(Arc::clone(&bundled) as Arc<dyn BundledSkills>);
+            let prep = prep(&["/root1"]).with_plugin_roots(vec![
+                ("inbox".to_owned(), PathBuf::from("/plugins/inbox/skills")),
+                (
+                    "@testplugs/webui".to_owned(),
+                    PathBuf::from("/plugins/@testplugs/webui/skills"),
+                ),
+            ]);
             let names: Vec<String> = row.names.iter().map(ToString::to_string).collect();
             let staging = prepare_skills(&prep, row.kind, &names, &ctx(), &fs);
-            let extracted: Vec<(String, PathBuf)> = row
-                .extracted
-                .iter()
-                .map(|(n, d)| (n.to_string(), PathBuf::from(d)))
-                .collect();
             assert_eq!(
-                (staging, fs.linked(), bundled.extracted()),
-                (row.staging.map(PathBuf::from), paths(row.linked), extracted),
+                (staging, fs.linked()),
+                (row.staging.map(PathBuf::from), paths(row.linked)),
                 "{}",
                 row.label
             );

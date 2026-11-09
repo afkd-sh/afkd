@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # first-try — how often an agent writes a job that passes `afkd validate` on the first try.
 #
-# For each job description under evals/first-try/tasks/, an agent is given afkd's docs and
-# bundled skills, and nothing else, and writes the job as job/daemon.afkd. `afkd validate`
-# then runs on it once. The report is `P/N passed`, with the errors of every job that failed.
+# For each job description under evals/first-try/tasks/, an agent is given afkd's docs, and
+# nothing else, and writes the job as job/daemon.afkd. `afkd validate` then runs on it once.
+# The report is `P/N passed`, with the errors of every job that failed.
 # evals/first-try/README.md says what the score means and how to compare two of them.
 #
 #   tools/first-try                   every task, with claude's default model
@@ -12,21 +12,21 @@
 #   tools/first-try --print-agent-argv
 #                                     print the agent command a run would use, run nothing
 #
-# The default agent is `claude -p`, cut off from everything on the host that is not the docs
-# and skills: --safe-mode drops CLAUDE.md files, user skills, plugins, hooks and MCP servers;
+# The default agent is `claude -p`, cut off from everything on the host that is not the
+# docs: --safe-mode drops CLAUDE.md files, user skills, plugins, hooks and MCP servers;
 # --strict-mcp-config keeps MCP servers out; --restricted drops the tools that run code and
 # WebFetch, ignores settings files and keeps the file tools in the cwd; --tools names the
 # file tools it keeps. Auto-memory is turned off through its environment, and each agent runs
 # in a temp dir outside any git work tree, so no project's CLAUDE.md or memory reaches it.
 # The agent finds its own login; every afkd call runs under an empty AFKD_HOME instead, so
-# the operator's config and plugins never reach the skills or the verdict.
+# the operator's config and plugins never reach the verdict.
 #
 # A job whose agent errors (a non-zero exit, or a JSON result with "is_error") is not
 # measured: a lapsed login or an outage says nothing about the language. It is left out of N
 # and listed with the agent's own words.
 #
 # Exit 0 when at least one job was measured, whatever the score. Exit 2 on the harness's own
-# faults: a usage error, no tasks, an unusable --out, a failed build or unpack, an agent
+# faults: a usage error, no tasks, an unusable --out, a failed build, an agent
 # command that is not there, or a run in which no job was measured.
 #
 # Needs a logged-in claude on PATH, spends money, and is in NO gate. Stdlib only.
@@ -169,18 +169,8 @@ def afkd_env(home):
     return env
 
 
-def prepare_inputs(out, afkd, env):
-    home = out / "home"
-    home.mkdir()
-    unpack = subprocess.run(
-        [str(afkd), "unpack-skills"],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    if unpack.returncode != 0:
-        die(f"afkd unpack-skills failed: {unpack.stdout.strip()}")
+def prepare_inputs(out):
+    (out / "home").mkdir()
     inputs = out / "inputs"
     for rel in DOCS:
         source, target = REPO / rel, inputs / "afkd" / rel
@@ -189,7 +179,6 @@ def prepare_inputs(out, afkd, env):
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
-    shutil.copytree(home / "skills", inputs / "skills")
     return inputs
 
 
@@ -241,7 +230,6 @@ def run_agent(argv, cwd, prompt, timeout):
 def run_task(slug, task, out, inputs, afkd, env, argv, timeout):
     work = out / "tasks" / slug
     shutil.copytree(inputs / "afkd", work / "afkd")
-    shutil.copytree(inputs / "skills", work / "skills")
     (work / "job").mkdir()
     prompt = (EVAL_DIR / "prompt.md").read_bytes() + b"\n" + task.read_bytes()
 
@@ -373,7 +361,7 @@ def main():
             die(f"no afkd binary at {args.afkd}")
         afkd = Path(found).resolve()
     env = afkd_env(out / "home")
-    inputs = prepare_inputs(out, afkd, env)
+    inputs = prepare_inputs(out)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = [

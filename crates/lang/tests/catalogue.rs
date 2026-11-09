@@ -2914,7 +2914,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "warn/unresolved_skill",
-            "is not bundled or provided",
+            "is not provided by an installed plugin",
             "import \"agent:claude\"\nreviewer :: claude.agent(\n  ~skills=[ \"review-日本\" ],\n)\n",
         ),
         main_case(

@@ -85,8 +85,8 @@ pub enum Lint {
     ShortWebhookSecret,
     /// `password nil` on the TCP endpoint.
     PasswordNil,
-    /// A skill that is neither bundled nor provided by an installed plugin.
-    UnbundledSkill,
+    /// A skill no installed plugin provides.
+    UnknownSkill,
     /// A plugin config file no installed plugin reads.
     UnreadFile,
     /// A service in a file with a `main` proc, which a run by hand skips.
@@ -110,7 +110,7 @@ impl Lint {
         Self::MonthlyDay,
         Self::ShortWebhookSecret,
         Self::PasswordNil,
-        Self::UnbundledSkill,
+        Self::UnknownSkill,
         Self::UnreadFile,
         Self::SkippedService,
         Self::UnknownModel,
@@ -132,7 +132,7 @@ impl Lint {
             Self::MonthlyDay => "monthly-day",
             Self::ShortWebhookSecret => "short-webhook-secret",
             Self::PasswordNil => "password-nil",
-            Self::UnbundledSkill => "unbundled-skill",
+            Self::UnknownSkill => "unknown-skill",
             Self::UnreadFile => "unread-file",
             Self::SkippedService => "skipped-service",
             Self::UnknownModel => "unknown-model",

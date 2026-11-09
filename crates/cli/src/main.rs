@@ -112,7 +112,6 @@ fn run() -> Result<Outcome> {
         // These verbs' one fallible pre-flight is resolving the socket path; its HOME-unset
         // `DefaultConfigPathError` propagates to `main`'s banner.
         Route::Top { target } => Ok(afkd_app::run_top(target)?),
-        Route::UnpackSkills => Ok(unpack_skills_mode()),
         Route::Plugins => Ok(plugins_mode()),
         Route::Install(source) => Ok(install_mode(source)),
         Route::InstallFile(file) => install_file_mode(file),
@@ -392,20 +391,6 @@ fn tool_proxy_mode(socket: Option<String>) -> Outcome {
                 "afkd",
                 format!("cannot reach the tool server at {socket}: {err}"),
             );
-            Outcome::Failure
-        }
-    }
-}
-
-/// The `afkd unpack-skills` mode: unpack every bundled skill into `~/.config/afkd/skills`.
-fn unpack_skills_mode() -> Outcome {
-    match afkd_app::unpack_skills() {
-        Ok(report) => {
-            render::unpack_skills_success(&report);
-            Outcome::Success
-        }
-        Err(err) => {
-            render::fault("afkd", err);
             Outcome::Failure
         }
     }

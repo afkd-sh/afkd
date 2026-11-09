@@ -4,7 +4,7 @@
 //!
 //! A real run needs a logged-in agent and money, so these tests stand a `sh` stub in for
 //! the agent through `--agent`, and the real `afkd` behind a wrapper that counts its calls.
-//! The stub checks what an agent is handed — the docs and skills, from outside any git work
+//! The stub checks what an agent is handed — the docs alone, from outside any git work
 //! tree, with auto-memory off — before it writes anything, so a check that fails turns a
 //! pass into a failure the report assertions catch. The default agent's argv is read
 //! through `--print-agent-argv`, which builds and runs nothing.
@@ -68,10 +68,10 @@ check() {{ echo "check failed: $1"; exit 0; }}
 case "$prompt" in *"Write an afkd configuration"*) ;; *) check "prompt.md not on stdin" ;; esac
 case "$prompt" in *"job-"*) ;; *) check "task not on stdin" ;; esac
 for f in afkd/llms.txt afkd/docs/language/guide.md \
-    afkd/examples/gallery/02-interval-job/daemon.afkd skills/telegram/SKILL.md; do
+    afkd/examples/gallery/02-interval-job/daemon.afkd; do
   [ -f "$f" ] || check "no $f"
 done
-for f in afkd/docs/adr afkd/spec; do
+for f in afkd/docs/adr afkd/spec skills; do
   [ -e "$f" ] && check "$f was handed over"
 done
 [ -z "$(ls -A job)" ] || check "job/ is not empty"
@@ -213,14 +213,6 @@ fn reports_passes_and_the_errors_of_the_rest() {
         let line = format!("{} validate job/daemon.afkd", dir.display());
         assert!(validated.contains(&line.as_str()), "no {line:?} in {calls}");
     }
-    assert!(
-        calls.lines().any(|line| line.ends_with(" unpack-skills")),
-        "{calls}"
-    );
-    assert!(
-        out_dir.join("home/skills/telegram/SKILL.md").is_file(),
-        "unpack-skills did not fill the empty home"
-    );
 }
 
 #[test]

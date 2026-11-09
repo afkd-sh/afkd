@@ -14,10 +14,11 @@
 //! — which also makes the not-ready arm exact: an empty bin dir means the binaries are absent, not
 //! merely a different build.
 //!
-//! The third row is a **skill** probe against a bundled skill, which resolves out of the
-//! binary's own embed and is therefore identical on any host. Three rows of unequal label
-//! width, one carrying a `→` target and two not, is what puts the renderer's aligned columns
-//! on the comparison rather than a single trivial line.
+//! The third row is a **skill** probe against `@afkd/telegram/telegram`, which resolves out
+//! of a plugin the fixture installs in the daemon's home. The local and remote passes both
+//! read that one home, so its `found at` path is the same bytes in both. Three rows of unequal
+//! label width, one carrying a `→` target and two not, is what puts the renderer's aligned
+//! columns on the comparison rather than a single trivial line.
 
 use std::time::Duration;
 
@@ -35,14 +36,15 @@ const BUDGET: Duration = Duration::from_secs(10);
 const PASSWORD: &str = "s3cret";
 
 /// The `lunchbox` package both arms of the parity case check — one `claude` agent, which
-/// declares the `claude` executable, carrying a bundled skill, which in turn declares that
-/// skill's own host tool. Realistic rather than minimal: three probes across two kinds means
-/// the compared bytes carry the renderer's aligned label/target/detail columns — rows of
-/// unequal label width, one with a `→` target and two without — rather than one trivial line.
+/// declares the `claude` executable, carrying a skill from an installed plugin, which in turn
+/// declares that skill's own host tool. Realistic rather than minimal: three probes across two
+/// kinds means the compared bytes carry the renderer's aligned label/target/detail columns —
+/// rows of unequal label width, one with a `→` target and two without — rather than one
+/// trivial line.
 const LUNCHBOX: &str = r#"import "afkd"; import "service:interval"
 poster :: claude.agent(
   ~model="opus",
-  ~skills=[ "telegram" ],
+  ~skills=[ "@afkd/telegram/telegram" ],
 )
 
 develop :: service(interval) {
@@ -73,10 +75,18 @@ fn daemon_config(port: u16) -> String {
     daemon_block(port, &format!("\"{PASSWORD}\""))
 }
 
-/// Starts a daemon on a fresh home holding `main` and the [`LUNCHBOX`] package with `PATH`
-/// pinned to `bin`, and waits for its control socket **and** its TCP endpoint.
-fn daemon_with(main: &str, bin: &std::path::Path) -> (tempfile::TempDir, Daemon) {
+/// A fresh home holding `main` and the [`LUNCHBOX`] package, with the stand-in
+/// `@afkd/telegram` its agent's skill comes from installed.
+fn lunchbox_home(main: &str) -> tempfile::TempDir {
     let dir = dir_with_tree(main, &[("lunchbox", LUNCHBOX)]);
+    plant_telegram_plugin(dir.path());
+    dir
+}
+
+/// Starts a daemon on a [`lunchbox_home`] holding `main` with `PATH` pinned to `bin`, and
+/// waits for its control socket **and** its TCP endpoint.
+fn daemon_with(main: &str, bin: &std::path::Path) -> (tempfile::TempDir, Daemon) {
+    let dir = lunchbox_home(main);
     let daemon = spawn_headless_with_env(dir.path(), &[], &[("PATH", &bin.display().to_string())]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -162,7 +172,7 @@ fn drain(daemon: Daemon) {
 }
 
 /// A bin dir holding an executable stub for each tool [`LUNCHBOX`] declares — the agent's
-/// `claude` and the bundled skill's `python3` — each answering its `--version`-class probe with
+/// `claude` and its skill's `python3` — each answering its `--version`-class probe with
 /// a **fixed** line. Written rather than inherited so the reason column is deterministic across
 /// hosts and identical across the two arms: whatever `claude` or `python3` a developer's box
 /// carries would otherwise print its own version into the bytes the parity test compares.
@@ -276,7 +286,7 @@ hog :: service(manual) {
   }
 }
 "#;
-    let dir = dir_with_tree(main, &[("lunchbox", LUNCHBOX)]);
+    let dir = lunchbox_home(main);
     let (code, out, err) = afkd(dir.path(), bin.path(), &["doctor"]);
     assert_eq!(code, Some(3), "stdout=\n{out}\nstderr=\n{err}");
     let row = |label: &str| {
@@ -358,7 +368,7 @@ fn a_remote_doctor_probes_the_daemons_host_not_the_clients() {
     // The client's home: the same package, so its local pass asks the same question. It
     // binds nothing — its `main` declares no endpoint, and only the daemon runs. The
     // endpoint's password is piped on the remote run's stdin.
-    let client = dir_with_tree("", &[("lunchbox", LUNCHBOX)]);
+    let client = lunchbox_home("");
 
     let (local_code, local_out, _) = afkd(client.path(), empty.path(), &["doctor"]);
     assert_eq!(

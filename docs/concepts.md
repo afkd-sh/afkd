@@ -144,8 +144,8 @@ reviewer :: claude.agent(~timeout=15m, ~model="opus", ~effort=.high)
 ```
 
 An agent can be given **skills** — small, named bundles of instructions and helper
-scripts that get mounted into its context. Run `afkd unpack-skills` to copy the
-bundled set into your config directory and read them.
+scripts that get mounted into its context. They come from your project's `.afkd/skills`,
+your config directory's `skills/`, or a plugin such as `@afkd/telegram`.
 
 → [Agents](configuration.md#agents)
 

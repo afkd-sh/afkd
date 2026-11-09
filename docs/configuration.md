@@ -1535,11 +1535,11 @@ that run rather than poisoning its source.
 ```conf
 helper :: claude.agent(
   ~model="sonnet",
-  ~skills=[ "telegram", "code/review", "@afkd/trello/trello" ],
+  ~skills=[ "@afkd/telegram/telegram", "code/review", "@afkd/trello/trello" ],
 )
 ```
 
-**Where a name is looked up.** A name is a **relative path**, resolved against four tiers in
+**Where a name is looked up.** A name is a **relative path**, resolved against three tiers in
 order, first hit wins:
 
 | # | Tier                             | Looked for                                                   |
@@ -1547,29 +1547,28 @@ order, first hit wins:
 | 1 | the service's own project root   | `<work_dir>/.afkd/skills/<name>/SKILL.md`                    |
 | 2 | your afkd config directory       | `~/.config/afkd/skills/<name>/SKILL.md`                      |
 | 3 | an installed plugin, by its name | `~/.config/afkd/plugins/<install name>/skills/<skill>/SKILL.md` |
-| 4 | the skills bundled into the binary | a bundled skill named exactly `<name>`                     |
 
-So a project or home copy always **shadows** a plugin's or a bundled skill of the same name.
+So a project or home copy always **shadows** a plugin's skill of the same name.
 Tier 3 is reached only by a name whose first segments are an installed plugin's install name:
 a plugin installed as `@local/inbox` shipping `skills/triage/` is `@local/inbox/triage`, and
 `@afkd/trello/trello` is the tracker's write-back skill. So two plugins can never collide,
-and a plugin can never shadow a bundled name. Nothing auto-attaches: a plugin being in use
+and a plugin can never shadow another's. Nothing auto-attaches: a plugin being in use
 hands its skill to no agent — the `skills` list does
 ([Shipping a skill](plugins.md#shipping-a-skill)).
 
-The one skill bundled into the binary is `telegram` — send a message or a file, read what the
-bot received. afkd never creates or writes the `~/.config/afkd/skills` tier;
-`afkd unpack-skills` writes the whole bundled set into it on demand, to read or to override.
+afkd never creates or writes the `~/.config/afkd/skills` tier: it is yours. The Telegram
+plugin's skill is `@afkd/telegram/telegram` — reply to the message a run works, react to it,
+send a text or a file to the chat.
 
-**A namespaced name is a path, not a sub-skill.** `telegram/commenting` does not name part of
-`telegram`; it resolves only if some tier holds `telegram/commenting/SKILL.md`. (Once
-resolved it is staged under the flattened segment `telegram-commenting`, which is internal —
-the config spelling never changes.)
+**A namespaced name is a path, not a sub-skill.** `kanban/commenting` names no part of
+another skill; it resolves only if some tier holds `kanban/commenting/SKILL.md`. (Once resolved
+it is staged under the flattened segment `kanban-commenting`, which is internal — the config
+spelling never changes.)
 
 **A name that resolves nowhere is dropped silently at run time**, and the agent runs without
 it. Two commands catch it first, and disagree deliberately: `afkd lint` **reports** it — it
-never touches the filesystem, so it can prove a name is bundled or provided by an installed
-plugin but never that it is absent — while `afkd doctor` **fails** it (exit 3), since checking
+never touches the filesystem, so it can prove a name is provided by an installed plugin but
+never that it is absent — while `afkd doctor` **fails** it (exit 3), since checking
 the config against *this* host is its job, naming each place it looked. So a skill you keep in
 `~/.config/afkd/skills` is reported by `lint` and passed by `doctor`: that pair is intended.
 

@@ -23,7 +23,7 @@ fn the_stand_ins() -> Vec<StandIn> {
 }
 
 fn plugins() -> Plugins {
-    Plugins::new(&the_stand_ins(), &["telegram"]).unwrap_or_else(|err| panic!("{err}"))
+    Plugins::new(&the_stand_ins()).unwrap_or_else(|err| panic!("{err}"))
 }
 
 fn block(shape: Shape, source: &str) -> Vec<Found> {
@@ -430,7 +430,7 @@ fn the_stand_ins_read_with_the_shape_their_header_declares() {
     }
     assert!(plugins.has_skill("@local/inbox/triage"));
     assert!(plugins.has_skill("@afkd/telegram/telegram"));
-    assert!(plugins.has_skill("telegram"));
+    assert!(!plugins.has_skill("telegram"));
     assert!(!plugins.has_skill("triage"));
     let installed: Vec<String> = plugins
         .installed()

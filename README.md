@@ -286,10 +286,9 @@ finishes or fails.
 ```
 
 The prompts are checked in under [`docs/agents/`](docs/agents/), starting with
-[`00-conventions.md`](docs/agents/00-conventions.md). [`skills/`](skills/) holds
-the bundled skill an agent gets handed — `telegram`; a tracker's skill ships inside its plugin —
-reconciled into place per
-[ADR-0062](docs/adr/0062-two-tier-bundled-skills.md).
+[`00-conventions.md`](docs/agents/00-conventions.md). An agent's skills ship inside
+plugins — `@afkd/telegram`'s `telegram`, and each tracker's own — as
+[Skills](docs/configuration.md#skills) says.
 
 ## License
 

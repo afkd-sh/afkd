@@ -3126,7 +3126,7 @@ The call's arguments are the agent's settings, each named-only:
 - **A rule needs a mode that refuses.** An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in every permission mode but `.bypass_permissions`, which runs anything. Under it a rule in `allow` bounds nothing, so the two are an error together; a name in `allow` and anything in `deny` are not.
 - **A bare name in `deny` takes the tool away**, so one whose tool `allow` also gives, by name or by a rule, is an error. A rule in `deny` takes a part of a tool and is never one.
 - **Rules are claude's.** A plugin kind whose manifest declares `allow` or `deny` takes tool names in them, and a rule is an error. `allowed_tools` and `disallowed_tools` are no parameters of an agent, and `tools` takes procs (§7.6): given a list of strings, each is refused with the list written into `~allow` or `~deny`.
-- **Skills** are relative paths, each resolved first hit wins through four tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, an installed plugin's skills under its install name (`@local/inbox/triage`), and the skills bundled into afkd. `afkd lint` reports a name that afkd does not bundle and no installed plugin provides (`unbundled-skill`), and `afkd doctor` looks in the first two tiers as well.
+- **Skills** are relative paths, each resolved first hit wins through three tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, and an installed plugin's skills under its install name (`@local/inbox/triage`). `afkd lint` reports a name no installed plugin provides (`unknown-skill`), and `afkd doctor` looks in the first two tiers as well.
 - **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a sandbox.
 
 ```afkd
@@ -3161,7 +3161,7 @@ critic :: claude.agent(
 - `expected List[str], found str`, for `~skills="review"`, with the note `parameter skills of claude.agent takes a List[str]`. Hint: `write [ "review" ]`.
 - `timeout must be longer than 0s`. Hint: `write a duration above 0s, such as 30m`.
 - `unknown name "opus"`, for an unquoted model, with the note `only an agent's enum setting takes a word, as .word`. Hint: `a string is quoted: "opus"`.
-- Warning: `skill "<name>" is not bundled or provided by an installed plugin`, with the note `afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/`.
+- Warning: `skill "<name>" is not provided by an installed plugin`, with the note `afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/`.
 - Warning, for `claude`: `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written ``, at the `model` value. Hint: `` did you mean `<model>`? ``, only for a near model that is not an older generation of the same family. `afkd lint` reads it off the loaded agent, as `unknown-model` (§16.4).
 
 ### 7.3 Calling an agent
@@ -6662,7 +6662,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `never-runs` | `code after fail(…) never runs`, and the same after `return`, `break` and `if/else` | §4.7 to §4.9, §4.5 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
-| `unbundled-skill` | `skill "<name>" is not bundled or provided by an installed plugin` | §7.2 |
+| `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |
 | `unknown-model` | `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written `` | §7.2 |
 | `scratch-dir-bound` | `the run's scratch dir is bound automatically` | §8.1 |
 | `work-dir-unbound` | `work_dir "<path>" is not under a path the sandbox binds` | §8.2 |

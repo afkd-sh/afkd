@@ -1529,6 +1529,54 @@ for line in sys.stdin:
     );
 }
 
+/// Places a stand-in `@afkd/telegram` under `home`'s plugins root, so a config may name its
+/// skill `@afkd/telegram/telegram`.
+///
+/// The real plugin lives in another repository, so this is a conf-pack carrying the one
+/// skill: a `SKILL.md` that declares `python3`, and a stdlib-only `send.py` with the real
+/// helper's contract. It reads `TELEGRAM_API_URL`, `TELEGRAM_BOT_TOKEN` and
+/// `TELEGRAM_CHAT_ID`, exits 1 naming the first one unset before any request, so it never
+/// reaches the real Bot API, and POSTs its one argument as JSON to
+/// `<TELEGRAM_API_URL>/bot<token>/sendMessage`. Its shebang is the real helper's
+/// `/usr/bin/env python3`, so planting it needs no `python3`; a test that runs it gates on
+/// [`python3_available`] and calls it through [`python3_path`].
+pub(crate) fn plant_telegram_plugin(home: &Path) {
+    let dir = plugins_root(home).join("@afkd").join("telegram");
+    let skill = dir.join("skills").join("telegram");
+    std::fs::create_dir_all(&skill).expect("mk the skill dir");
+    std::fs::write(
+        dir.join("afkd-plugin.toml"),
+        "name = \"@afkd/telegram\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"conf-pack\"\n\
+         source = \"https://github.com/afkd-sh/afkd-plugins\"\n",
+    )
+    .expect("write the manifest");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: telegram\ndescription: Talk in the run's Telegram chat — 会話.\n\
+         requires-executables: [python3]\n---\n\nRun `send.py TEXT` to send a text.\n",
+    )
+    .expect("write SKILL.md");
+    write_executable(
+        &skill.join("send.py"),
+        r#"#!/usr/bin/env python3
+import json, os, sys, urllib.request
+
+env = {}
+for name in ("TELEGRAM_API_URL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+    if not os.environ.get(name):
+        sys.exit(f"send.py: {name} is not set")
+    env[name] = os.environ[name]
+url = f"{env['TELEGRAM_API_URL'].rstrip('/')}/bot{env['TELEGRAM_BOT_TOKEN']}/sendMessage"
+body = json.dumps({"chat_id": env["TELEGRAM_CHAT_ID"], "text": sys.argv[1]}).encode()
+request = urllib.request.Request(url, data=body, method="POST")
+request.add_header("Content-Type", "application/json")
+with urllib.request.urlopen(request, timeout=10) as response:
+    response.read()
+print("sent")
+"#,
+    );
+}
+
 /// The fenced block a published page marks `<!-- example: NAME -->`, without its fence
 /// lines and with a trailing newline — the doc-driven suites' one extractor.
 ///
@@ -1733,7 +1781,7 @@ worker :: service(interval) {{
     )
 }
 
-/// Whether `python3` is on PATH (the bundled-skill suite skips loudly if it is
+/// Whether `python3` is on PATH (a skill-helper test skips loudly if it is
 /// not — the `git_available` idiom, so a python-less CI image stays green).
 pub(crate) fn python3_available() -> bool {
     Command::new("python3")
@@ -1744,7 +1792,7 @@ pub(crate) fn python3_available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// The absolute path to the first `python3` on `PATH`. A bundled-skill test
+/// The absolute path to the first `python3` on `PATH`. A skill-helper test
 /// invokes the interpreter **by absolute path** so the child's own `PATH` can be
 /// set independently (e.g. a stub `git` present, or an empty dir so `git` is
 /// absent) without disturbing how python itself is located. Panics if none
@@ -1755,16 +1803,6 @@ pub(crate) fn python3_path() -> PathBuf {
         .map(|dir| dir.join("python3"))
         .find(|candidate| candidate.is_file())
         .expect("python3 on PATH (gate on python3_available first)")
-}
-
-/// The workspace-root `skills/<rel>` path — `CARGO_MANIFEST_DIR` (the `cli` crate)
-/// joined with `../../skills`. Lets a bundled-skill test run the real skill script
-/// (e.g. `skill_path("telegram/send_message.py")`). Breaks loudly (file-not-found) if
-/// the skills tree moves, rather than silently passing.
-pub(crate) fn skill_path(rel: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../skills")
-        .join(rel)
 }
 
 /// Turns `dir` into a git repo with one commit, so `HEAD` exists for

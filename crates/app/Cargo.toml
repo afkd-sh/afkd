@@ -31,7 +31,6 @@ afkd-tui.workspace = true
 # `tar`: the entry guard that refuses an absolute or `..`-bearing member is afkd's own, not a
 # trust in the host's `tar`, and an install needs no host tool it did not declare.
 flate2 = "1"
-include_dir.workspace = true
 libc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

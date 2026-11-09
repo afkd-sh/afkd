@@ -2003,7 +2003,7 @@ fn a_plugin_kinds_own_tools_key_lowers_as_a_setting() {
         manifest: read("plugins/@acme/shadow/afkd-plugin.toml"),
         skills: Vec::new(),
     };
-    let plugins = Plugins::new(&[shadow], &[]).unwrap_or_else(|err| panic!("{err}"));
+    let plugins = Plugins::new(&[shadow]).unwrap_or_else(|err| panic!("{err}"));
     let (found, program) = build_tree(
         &[(ENTRY_FILE.into(), read("daemon.afkd"))],
         &plugins,

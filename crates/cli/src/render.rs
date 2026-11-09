@@ -8,7 +8,7 @@ use afkd_app::{
     BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
     InstalledFile, LintFinding, PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome,
     ReadinessReport, Removal, RunsReport, ServiceDescription, StatusReport, Survey,
-    UninstallReport, UnpackReport, UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
+    UninstallReport, UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
 };
 use termcolor::{
     BufferedStandardStream, Color, ColorChoice, ColorSpec, StandardStream, WriteColor,
@@ -127,10 +127,6 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         (
             "top",
             "Attach the live dashboard to a running daemon (local, or the @host target).",
-        ),
-        (
-            "unpack-skills",
-            "Unpack the bundled skills into ~/.config/afkd/skills to inspect or modify them.",
         ),
         (
             "plugins",
@@ -363,11 +359,6 @@ pub(crate) fn no_service() {
     eprintln!("No runnable service is configured.");
 }
 
-/// Prints the `afkd unpack-skills` confirmation to stdout.
-pub(crate) fn unpack_skills_success(report: &UnpackReport) {
-    println!("{}", unpack_skills_success_line(report));
-}
-
 /// The plural suffix for a count: `""` for one, `"s"` otherwise.
 fn plural(n: usize) -> &'static str {
     if n == 1 {
@@ -375,16 +366,6 @@ fn plural(n: usize) -> &'static str {
     } else {
         "s"
     }
-}
-
-/// The exact `afkd unpack-skills` success line.
-pub(crate) fn unpack_skills_success_line(report: &UnpackReport) -> String {
-    format!(
-        "Unpacked {} bundled skill{} into {}",
-        report.count,
-        plural(report.count),
-        report.dest.display()
-    )
 }
 
 /// Prints the `afkd plugins` listing, composed in `afkd-app`, to stdout.
@@ -1488,7 +1469,7 @@ mod tests {
                 skill(
                     "kanban",
                     ProbeOutcome::Ready,
-                    "provided by the bundled skills",
+                    "found at /srv/acme/widgets/.afkd/skills/kanban/SKILL.md",
                 ),
             ],
         };
@@ -1502,7 +1483,7 @@ mod tests {
 ✓ sandbox  afkd_selfdev  → confinable on this host
 ✓ sandbox  媒体-ingest   → confinable on this host
 ✓ claude   claude 2.1.4
-✓ skill    kanban        → provided by the bundled skills
+✓ skill    kanban        → found at /srv/acme/widgets/.afkd/skills/kanban/SKILL.md
 
 ✓ ready — 4 of 4 checks passed
 "

@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.579"
+version = "0.2.580"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -146,7 +146,6 @@ afkd-tui = { path = "crates/tui" }
 afkd-app = { path = "crates/app" }
 
 anyhow = "1"
-include_dir = "0.7"
 lexopt = "0.3"
 libc = "0.2"
 serde = "1"

@@ -118,8 +118,8 @@ pub const LINT_RULES: &[LintRule] = &[
         "No `daemon` block binds its TCP endpoint unauthenticated with `password nil`.",
     ),
     load_rule(
-        Lint::UnbundledSkill,
-        "Every skill an agent names is bundled or provided by an installed plugin.",
+        Lint::UnknownSkill,
+        "Every skill an agent names is provided by an installed plugin.",
     ),
     load_rule(
         Lint::UnreadFile,

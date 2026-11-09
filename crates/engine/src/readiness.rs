@@ -34,16 +34,12 @@ pub enum HostRequirement {
     },
     /// A declared `skills` name that must resolve on this host: an unresolved name is
     /// silently dropped at run time, so `doctor` fails it up front. The declarer supplies the
-    /// candidate paths and the embed answer, so the system side learns neither the embed nor
-    /// the skill layout.
+    /// candidate paths, so the system side never learns the skill layout.
     Skill {
         /// The skill name as written, which names its `doctor` row.
         name: String,
         /// The candidate manifest paths in precedence order; the first that exists resolves it.
         candidates: Vec<PathBuf>,
-        /// Whether the compiled-in embed carries `name`, the lowest-precedence root; a static
-        /// fact, so answering it touches no host.
-        bundled: bool,
     },
 }
 

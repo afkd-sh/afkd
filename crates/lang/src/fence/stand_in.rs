@@ -664,22 +664,22 @@ pub fn doc_example(doc: &str, name: &str) -> Result<String, String> {
 pub struct Plugins {
     installed: Vec<InstalledPlugin>,
     schemas: BTreeMap<String, PluginSchema>,
-    /// The bundled skills by name, and each plugin's as `@scope/name/skill`.
+    /// Each plugin's skills, named `@scope/name/skill`.
     skills: Vec<String>,
     time_zones: Option<Vec<String>>,
 }
 
 impl Plugins {
-    /// `stand_ins` installed beside the binary's `bundled` skills.
+    /// `stand_ins` installed.
     ///
     /// # Errors
     ///
     /// `Err` names a manifest [`manifest::read`] refuses.
-    pub fn new(stand_ins: &[StandIn], bundled: &[&str]) -> Result<Self, String> {
+    pub fn new(stand_ins: &[StandIn]) -> Result<Self, String> {
         let mut plugins = Self {
             installed: Vec::new(),
             schemas: BTreeMap::new(),
-            skills: bundled.iter().map(ToString::to_string).collect(),
+            skills: Vec::new(),
             time_zones: None,
         };
         for stand_in in stand_ins {

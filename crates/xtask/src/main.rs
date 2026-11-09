@@ -95,7 +95,7 @@ fn run_cargo_build(workspace_root: &Path) -> Result<(), String> {
 
 /// The orchestration of `install`, its effects and paths injected so tests can run it
 /// against temp dirs. `build` runs first and aborts on error; `on_path` decides the
-/// `$PATH` hint. Binary only: the bundled skills ship inside the binary.
+/// `$PATH` hint. Binary only: the config template ships inside the binary.
 fn install_core(
     mut build: impl FnMut() -> Result<(), String>,
     source: &Path,

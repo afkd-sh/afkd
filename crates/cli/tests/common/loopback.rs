@@ -1,5 +1,5 @@
 //! A **multi-request** loopback HTTP fake for the e2e suites that drive a real HTTP
-//! client — a bundled skill's helper, or a stub agent that runs one.
+//! client — a skill's helper, or a stub agent that runs one.
 //!
 //! A caller may hit it many times in one test (a resolve, then a poll, then the
 //! write it is asserting on), so this responder **accepts in a loop** on a background

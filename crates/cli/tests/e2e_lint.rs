@@ -228,13 +228,13 @@ fn cases() -> Vec<Case> {
                        endpoint unauthenticated",
         },
         Case {
-            rule: "unbundled-skill",
+            rule: "unknown-skill",
             tree: entry(main(&format!(
                 "editor :: claude.agent(~skills=[ \"house-style\" ], ~allow=[ \"Bash\" ])\n\n{}",
                 manual("    $ true\n")
             ))),
-            headline: "daemon.afkd:3:34: warning: unbundled-skill: skill \"house-style\" is not \
-                       bundled or provided by an installed plugin",
+            headline: "daemon.afkd:3:34: warning: unknown-skill: skill \"house-style\" is not \
+                       provided by an installed plugin",
         },
         Case {
             rule: "unread-file",

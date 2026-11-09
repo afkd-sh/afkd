@@ -1136,7 +1136,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// §9.6, §18.3: a skill no bundled or installed plugin skill has.
+    /// §9.6, §18.3: a skill no installed plugin supplies.
     fn skills(&mut self, sc: &Scope<'a>, skills: &'a Expr) {
         let items: Vec<(Span, Option<Value>)> = match &skills.kind {
             ExprKind::List(items) => items
@@ -1161,9 +1161,9 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::warning(
-                    Lint::UnbundledSkill,
+                    Lint::UnknownSkill,
                     span,
-                    format!("skill \"{name}\" is not bundled or provided by an installed plugin"),
+                    format!("skill \"{name}\" is not provided by an installed plugin"),
                 )
                 .note("afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/"),
             );
