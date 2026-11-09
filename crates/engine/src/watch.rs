@@ -5,13 +5,14 @@
 //!
 //! [`FsWatch::next_events`] has no timeout, so while a window is open the loop blocks
 //! under a debounce-scoped child of the run's [`StopToken`] that a one-shot timer flips
-//! after `debounce` on the monotonic [`Clock`]; the real `stop` tells a quiet window from
-//! a shutdown. The loop is synchronous, so events arriving mid-run buffer in the adapter
-//! and collapse into one follow-up run, with no overlap and nothing lost.
+//! at the open window's deadline, `debounce` after its last matching batch, on the
+//! monotonic [`Clock`]; the real `stop` tells a quiet window from a shutdown. The loop is
+//! synchronous, so events arriving mid-run buffer in the adapter and collapse into one
+//! follow-up run, with no overlap and nothing lost.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use afkd_lang::glob_matches;
 
@@ -187,11 +188,23 @@ impl WatchTrigger {
             .with_stop(stop.clone())
     }
 
-    /// Blocks on the source under a debounce-scoped child stop the timer flips. A real stop
-    /// propagates into the child too, so the caller disambiguates by reading `stop`.
-    fn wait_armed(&self, stop: &StopToken) -> WatchOutcome {
+    /// Runs the open window once, passed its `changes`, and empties them.
+    fn run_window(
+        &self,
+        changes: &mut BTreeSet<String>,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+    ) {
+        let changes = std::mem::take(changes).into_iter().collect();
+        let _ = runner.run_once(&self.run_context(changes, stop));
+    }
+
+    /// Blocks on the source for at most `left` under a debounce-scoped child stop the timer
+    /// flips. A real stop propagates into the child too, so the caller disambiguates by
+    /// reading `stop`.
+    fn wait_armed(&self, stop: &StopToken, left: Duration) -> WatchOutcome {
         let child = stop.child();
-        let timer = DebounceTimer::arm(Arc::clone(&self.clock), self.debounce, child.clone());
+        let timer = DebounceTimer::arm(Arc::clone(&self.clock), left, child.clone());
         let outcome = self.source.next_events(&child);
         child.stop();
         drop(timer);
@@ -199,21 +212,21 @@ impl WatchTrigger {
     }
 }
 
-/// A one-shot debounce timer: a thread that waits `debounce` then flips a child
-/// [`StopToken`]. Joined on drop, so no thread leaks per window; flipping the child early
-/// wakes it at once.
+/// A one-shot debounce timer: a thread that waits out the window's time left then flips a
+/// child [`StopToken`]. Joined on drop, so no thread leaks per window; flipping the child
+/// early wakes it at once.
 struct DebounceTimer {
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl DebounceTimer {
-    /// Arms a timer that flips `child` after `debounce` on `clock`; an interrupted wait means
-    /// the child was already flipped, so there is nothing to do.
-    fn arm(clock: Arc<dyn Clock + Send + Sync>, debounce: Duration, child: StopToken) -> Self {
+    /// Arms a timer that flips `child` after `left` on `clock`; an interrupted wait means the
+    /// child was already flipped, so there is nothing to do.
+    fn arm(clock: Arc<dyn Clock + Send + Sync>, left: Duration, child: StopToken) -> Self {
         let handle = std::thread::Builder::new()
             .name("afkd-watch-debounce".into())
             .spawn(move || {
-                if clock.wait(debounce, &child) == WaitOutcome::Elapsed {
+                if clock.wait(left, &child) == WaitOutcome::Elapsed {
                     child.stop();
                 }
             })
@@ -240,8 +253,9 @@ impl crate::trigger::Trigger for WatchTrigger {
         stop: &StopToken,
     ) -> DriveOutcome {
         // The supervisor's `&dyn Clock` is unused: the timer thread needs the owned
-        // `Send` clock. `armed` is true while a debounce window is open.
-        let mut armed = false;
+        // `Send` clock, and the window is measured on the clock it waits on. `deadline` is
+        // the open window's end, `None` while idle.
+        let mut deadline: Option<Instant> = None;
         // The open window's matching paths, the run's `changes`.
         let mut changes = BTreeSet::new();
         loop {
@@ -255,22 +269,32 @@ impl crate::trigger::Trigger for WatchTrigger {
                 let _ = runner.run_once(&self.run_context(Vec::new(), stop));
                 continue;
             }
-            if armed {
-                let outcome = self.wait_armed(stop);
+            if let Some(due) = deadline {
+                let left = due.saturating_duration_since(self.clock.now());
+                if left.is_zero() {
+                    // Ignored batches carried the clock past the deadline: the window was
+                    // quiet, so it runs without another read.
+                    deadline = None;
+                    self.run_window(&mut changes, runner, stop);
+                    continue;
+                }
+                let outcome = self.wait_armed(stop, left);
                 if stop.is_stopped() {
                     // A real stop drains the loop; a shutdown is not a quiet-window run.
                     self.gate.take();
                     return DriveOutcome::Drained;
                 }
                 match outcome {
-                    // More events before the window went quiet: a matching one resets it.
+                    // More events before the window went quiet: a matching batch starts the
+                    // window again, and one the filter drops keeps its deadline.
                     WatchOutcome::Events(events) => {
-                        self.collect(&events, &mut changes);
+                        if self.collect(&events, &mut changes) {
+                            deadline = Some(self.clock.now() + self.debounce);
+                        }
                     }
                     WatchOutcome::Interrupted => {
-                        armed = false;
-                        let changes = std::mem::take(&mut changes).into_iter().collect();
-                        let _ = runner.run_once(&self.run_context(changes, stop));
+                        deadline = None;
+                        self.run_window(&mut changes, runner, stop);
                     }
                     // A watcher that stopped watching is not evidence the tree settled, so the
                     // open window does not run.
@@ -287,7 +311,7 @@ impl crate::trigger::Trigger for WatchTrigger {
                 match outcome {
                     WatchOutcome::Events(events) => {
                         if self.collect(&events, &mut changes) {
-                            armed = true;
+                            deadline = Some(self.clock.now() + self.debounce);
                         }
                     }
                     WatchOutcome::Interrupted => {
@@ -316,6 +340,9 @@ impl crate::trigger::Trigger for WatchTrigger {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
     use super::*;
     use crate::context::RunToken;
     use crate::testutil::{
@@ -353,6 +380,42 @@ mod tests {
         let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FakeClock::new(clock_ticks));
         let trigger = WatchTrigger::new(source, filter, Duration::from_millis(5), clock, base());
         (trigger, CountingRunner::new(), stop)
+    }
+
+    /// A [`FakeClock`] whose `now` moves on by the time a [`PacedFsWatch`] has let pass, so
+    /// a window's time left is measured against scripted arrival times.
+    #[derive(Debug)]
+    struct PacedClock {
+        ticks: FakeClock,
+        elapsed: Arc<Mutex<Duration>>,
+    }
+
+    impl Clock for PacedClock {
+        fn now(&self) -> Instant {
+            self.ticks.now() + *self.elapsed.lock().unwrap()
+        }
+
+        fn wait(&self, dur: Duration, stop: &StopToken) -> WaitOutcome {
+            self.ticks.wait(dur, stop)
+        }
+    }
+
+    /// A [`FakeFsWatch`] whose every read lets the next scripted pace pass on the shared
+    /// clock, so each batch arrives at a scripted time.
+    #[derive(Debug)]
+    struct PacedFsWatch {
+        inner: FakeFsWatch,
+        paces: Mutex<VecDeque<Duration>>,
+        elapsed: Arc<Mutex<Duration>>,
+    }
+
+    impl FsWatch for PacedFsWatch {
+        fn next_events(&self, stop: &StopToken) -> WatchOutcome {
+            let outcome = self.inner.next_events(stop);
+            let pace = self.paces.lock().unwrap().pop_front().unwrap_or_default();
+            *self.elapsed.lock().unwrap() += pace;
+            outcome
+        }
     }
 
     // --- WatchFilter (pure) ------------------------------------------------
@@ -720,6 +783,70 @@ mod tests {
             DriveOutcome::Faulted(REASON.to_owned())
         );
         assert_eq!(runner.runs(), 0, "a dead watcher is not a quiet window");
+    }
+
+    /// A batch the filter drops leaves the open window's deadline where it is, so the next
+    /// armed wait is for the time left, while a matching batch moves it to a full `debounce`
+    /// from its arrival. A steady writer under an ignored dir then cannot hold a pending run
+    /// back. Ignored batches that carry the clock to the deadline end the window: it runs at
+    /// once, with no further read.
+    #[test]
+    fn an_ignored_batch_keeps_the_open_windows_deadline() {
+        let ms = Duration::from_millis;
+        let script = WatchScript::new()
+            .events(vec![ev("/work/a.md", EventKind::Modify)]) // t=0: arm, due 50
+            .events(vec![ev("/work/target/x.log", EventKind::Modify)]) // t=10: glob drops it
+            .events(vec![ev("/work/target/doc/out.md", EventKind::Create)]) // t=20: ignored
+            .events(vec![ev("/work/docs/b.md", EventKind::Modify)]) // t=30: due 80
+            .events(vec![ev("/work/target/x.log", EventKind::Modify)]) // t=40
+            .quiet() // t=80: run #1
+            .events(vec![ev("/work/c.md", EventKind::Create)]) // t=80: arm, due 130
+            .events(vec![ev("/work/target/x.log", EventKind::Modify)]) // t=130: run #2
+            .interrupted();
+        let paces = [0, 10, 10, 10, 10, 40, 0, 50, 0].map(ms);
+        let stop = StopToken::new();
+        let elapsed = Arc::new(Mutex::new(Duration::ZERO));
+        let source = Box::new(PacedFsWatch {
+            inner: FakeFsWatch::new(script, stop.clone()),
+            paces: Mutex::new(paces.into()),
+            elapsed: Arc::clone(&elapsed),
+        });
+        let clock = Arc::new(PacedClock {
+            ticks: FakeClock::new([
+                Tick::UntilStop,
+                Tick::UntilStop,
+                Tick::UntilStop,
+                Tick::UntilStop,
+                Tick::Elapsed,
+                Tick::UntilStop,
+            ]),
+            elapsed,
+        });
+        let trigger = WatchTrigger::new(
+            source,
+            filter(vec![], &["**/*.md"], &["target/**"]),
+            ms(50),
+            Arc::clone(&clock) as Arc<dyn Clock + Send + Sync>,
+            base(),
+        );
+        let runner = ScriptRunner::proceeding();
+        assert_eq!(
+            trigger.drive(&runner, &FakeClock::new([]), &stop),
+            DriveOutcome::Drained
+        );
+        assert_eq!(
+            clock.ticks.waits(),
+            [50, 40, 30, 50, 40, 50].map(ms),
+            "each armed wait is for the open window's time left"
+        );
+        let passed: Vec<Option<Payload>> = runner.seen().into_iter().map(|c| c.payload).collect();
+        assert_eq!(
+            passed,
+            [
+                Some(Payload::Changes(vec!["a.md".into(), "docs/b.md".into()])),
+                Some(Payload::Changes(vec!["c.md".into()])),
+            ]
+        );
     }
 
     /// The run is passed the paths that passed the filter in its window: relative to the

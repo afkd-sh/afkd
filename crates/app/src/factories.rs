@@ -1768,4 +1768,66 @@ mod tests {
             "a `paths` entry naming a file must match a `glob` on that file's own name"
         );
     }
+
+    #[test]
+    fn an_ignored_writer_does_not_hold_back_a_watch_run() {
+        // A `**/*.md` watch with a steady writer under `target/` (a build log every 10 ms):
+        // each ignored write used to start the 50 ms window again, so the pending `.md` run
+        // waited until the writer stopped. Real `LazyFsWatch`, real inotify, real clock.
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("a.md");
+        std::fs::write(&notes, "# Notizen\n").unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+
+        let built = fswatch_trigger_factory(
+            &watch_settings(&[dir.path()], Some("**/*.md")),
+            &watch_ctx("render_notes"),
+            &ChildProcessGroups::new(),
+        )
+        .expect("the watch trigger builds");
+        let (runner, ran, driver, stop) = drive_watch(&built.trigger);
+
+        // Prime: the watcher arms lazily, so re-issue the edit until a run lands, then let
+        // the tree settle so the probe starts from an idle watch.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            std::fs::write(&notes, "# Notizen — 1\n").unwrap();
+            if ran.recv_timeout(Duration::from_millis(200)).is_ok() {
+                break;
+            }
+        }
+        while ran.recv_timeout(Duration::from_millis(300)).is_ok() {}
+        let primed = runner.runs();
+
+        let writing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let started = std::time::Instant::now();
+        std::fs::write(&notes, "# Notizen — 2\n").unwrap();
+        let writer = {
+            let writing = Arc::clone(&writing);
+            let log = target.join("x.log");
+            std::thread::spawn(move || {
+                let mut line = 0;
+                while writing.load(std::sync::atomic::Ordering::SeqCst)
+                    && started.elapsed() < Duration::from_secs(3)
+                {
+                    line += 1;
+                    std::fs::write(&log, format!("Compiling crate {line}\n")).unwrap();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        // The 50 ms debounce plus a margin for a loaded host.
+        let landed = ran.recv_timeout(Duration::from_millis(500));
+        let waited = started.elapsed();
+        writing.store(false, std::sync::atomic::Ordering::SeqCst);
+        writer.join().unwrap();
+        stop.stop();
+        driver.join().unwrap();
+        assert!(
+            landed.is_ok() && runner.runs() > primed,
+            "the `.md` run must land within the debounce while `target/` is written, \
+             none after {waited:?}"
+        );
+    }
 }
