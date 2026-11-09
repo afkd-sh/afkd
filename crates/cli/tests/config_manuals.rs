@@ -312,9 +312,10 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // The trigger service that imports the guide's own `inbox`, the agent naming its
     // skill, the worker config sending to the guide's own `echoer`, the interval service
     // calling an `inbox` action from any slot, the nightly build editing the message its
-    // `telegram` sent, and the companion's settings file; `e2e_plugin_docs.rs` runs them
-    // live.
-    ("docs/plugins.md", PLUGINS_MD, 6),
+    // `telegram` sent, the `@afkd/telegram` service answering and editing its answer, and
+    // the companion's settings file; `e2e_plugin_docs.rs` runs the guide's own plugins'
+    // fences live.
+    ("docs/plugins.md", PLUGINS_MD, 7),
     // One `afkd` fence per section of the tour, the package tree's two files among them;
     // the handle-types, sessions and tracker-plugin fences import the made-up `@acme/kanban`.
     ("docs/language/overview.md", OVERVIEW_MD, 67),

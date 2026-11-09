@@ -1273,6 +1273,44 @@ nightly :: service(interval) {
 `#{msg.body}` reads the `body` your reply sent, so the edit says what the message really
 says. A failed `send` fails the run before the build starts.
 
+`@afkd/telegram`, from [`afkd-sh/afkd-plugins`](https://github.com/afkd-sh/afkd-plugins), is
+built this way: its `send`, `send_file` and `reply` return the `telegram.Message` they sent,
+and `react`, `edit` and `delete` take one. Here a `service(telegram)` takes each message from
+a deploy chat, marks it seen, answers it, deploys and edits its answer:
+
+```conf
+import "afkd"
+import "std:env"
+import "@afkd/telegram"
+
+BOT_TOKEN :: env.get("TELEGRAM_BOT_TOKEN") ?? ""
+
+deploys :: service(telegram) {
+  token    BOT_TOKEN
+  chats    "-1001234567890"
+  work_dir "/srv/acme/widgets"
+
+  on_claim proc(message: telegram.Message) {
+    seen := telegram.react(message, "👀")
+    if seen != nil { fail("telegram.react: #{seen.message}") }
+  }
+
+  on_run proc(run: afkd.Run, message: telegram.Message) {
+    match telegram.reply(message, "deploying for #{message.sender_name} …") {
+      .ok(sent) => {
+        $ make deploy
+        edited := telegram.edit(sent, "deployed ✓")
+        if edited != nil { fail("telegram.edit: #{edited.message}") }
+      }
+      .err(e) => fail("telegram.reply: #{e.message}")
+    }
+  }
+}
+```
+
+The message the service was passed and the reply it sent are both a `telegram.Message`, so
+`react` takes the one and `edit` the other.
+
 ## Plugin withables
 
 A **withable** is a scope your plugin sets up and tears down around a block of a service's

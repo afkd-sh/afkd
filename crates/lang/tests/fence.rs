@@ -413,6 +413,7 @@ fn the_stand_ins_read_with_the_shape_their_header_declares() {
         [
             (tracker.as_str(), PluginShape::Provider),
             ("@acme/kanban", PluginShape::Provider),
+            ("@afkd/telegram", PluginShape::Provider),
             (COMPANION, PluginShape::Companion),
             ("@local/inbox", PluginShape::Provider),
             ("@local/echoer", PluginShape::Provider),
@@ -428,6 +429,7 @@ fn the_stand_ins_read_with_the_shape_their_header_declares() {
         );
     }
     assert!(plugins.has_skill("@local/inbox/triage"));
+    assert!(plugins.has_skill("@afkd/telegram/telegram"));
     assert!(plugins.has_skill("telegram"));
     assert!(!plugins.has_skill("triage"));
     let installed: Vec<String> = plugins

@@ -305,6 +305,226 @@ name = "fetch_attachment"
   required = true
 "#;
 
+/// The manifest the plugin guide's `@afkd/telegram` service is checked against: a
+/// transcription of the real `@afkd/telegram` manifest at version 0.1.0, from the
+/// `afkd-plugins` repository, without its comments. CI does not check that repository out,
+/// so a drift from it shows here as a version to re-copy.
+const TELEGRAM_MANIFEST: &str = r#"name = "@afkd/telegram"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/afkd-sh/afkd-plugins"
+exec = "afkd-telegram"
+
+[[config.setting]]
+name = "token"
+type = "str"
+
+[[config.setting]]
+name = "base_url"
+type = "str"
+
+[[handle]]
+name = "Message"
+
+  [[handle.field]]
+  name = "chat"
+  type = "str"
+
+  [[handle.field]]
+  name = "sender"
+  type = "str"
+
+  [[handle.field]]
+  name = "sender_name"
+  type = "str"
+
+  [[handle.field]]
+  name = "text"
+  type = "str"
+
+  [[handle.field]]
+  name = "reply_to"
+  type = "str"
+
+  [[handle.field]]
+  name = "files"
+  type = "List[str]"
+
+[[kind]]
+name = "message"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "token"
+  type = "str"
+  required = true
+
+  [[kind.setting]]
+  name = "chats"
+  type = "List[str]"
+  required = true
+
+  [[kind.setting]]
+  name = "base_url"
+  type = "str"
+
+  [[kind.slot]]
+  name = "on_run"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "message"
+    type = "Message"
+
+  [[kind.slot]]
+  name = "on_claim"
+  when = "pre"
+
+    [[kind.slot.param]]
+    name = "message"
+    type = "Message"
+
+  [[kind.slot]]
+  name = "on_done"
+  when = "post"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "message"
+    type = "Message"
+
+    [[kind.slot.param]]
+    name = "outcome"
+    type = "afkd.Outcome"
+
+  [[kind.slot]]
+  name = "on_fail"
+  when = "post"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "message"
+    type = "Message"
+
+    [[kind.slot.param]]
+    name = "outcome"
+    type = "afkd.Outcome"
+
+[[action]]
+name = "send"
+returns = "Message"
+
+  [[action.param]]
+  name = "chat"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "text"
+  type = "str"
+  required = true
+
+[[action]]
+name = "send_file"
+returns = "Message"
+
+  [[action.param]]
+  name = "chat"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "path"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "kind"
+  type = "enum"
+  values = ["document", "photo", "video", "audio", "voice"]
+  named_only = true
+  default = "document"
+
+  [[action.param]]
+  name = "caption"
+  type = "str"
+  named_only = true
+  default = ""
+
+[[action]]
+name = "reply"
+returns = "Message"
+
+  [[action.param]]
+  name = "message"
+  type = "Message"
+  required = true
+
+  [[action.param]]
+  name = "text"
+  type = "str"
+  required = true
+
+[[action]]
+name = "react"
+
+  [[action.param]]
+  name = "message"
+  type = "Message"
+  required = true
+
+  [[action.param]]
+  name = "emoji"
+  type = "str"
+  required = true
+
+[[action]]
+name = "edit"
+
+  [[action.param]]
+  name = "message"
+  type = "Message"
+  required = true
+
+  [[action.param]]
+  name = "text"
+  type = "str"
+  required = true
+
+[[action]]
+name = "delete"
+
+  [[action.param]]
+  name = "message"
+  type = "Message"
+  required = true
+
+[[action]]
+name = "fetch_file"
+
+  [[action.param]]
+  name = "file"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "to"
+  type = "str"
+  required = true
+"#;
+
 /// The plugin guide's fences that hold its own plugins' manifests, `<!-- example: NAME -->`
 /// in `docs/plugins.md`, as `(install name, example, the skills it ships)`.
 const GUIDE_PLUGINS: &[(&str, &str, &[&str])] = &[
@@ -328,13 +548,14 @@ pub struct StandIn {
 
 /// The plugins the docs' fences are checked against: the tracker stand-in `@afkd/<leaf>`
 /// from `TRACKER_MANIFEST`, the overview's made-up tracker `@acme/kanban` from the same
-/// manifest, the [`COMPANION`](super::COMPANION) `companion` fences configure (its manifest
+/// manifest, `@afkd/telegram` from `TELEGRAM_MANIFEST` with its `telegram` skill, the
+/// [`COMPANION`](super::COMPANION) `companion` fences configure (its manifest
 /// `web_ui_manifest`, the repo's example plugin's, read rather than retyped, so a setting
 /// the example renames reddens the fence that still writes the old one), and the plugin
 /// guide's own `@local/inbox`, with the `triage` skill its skills fence names, its
 /// `@local/echoer` worker, and its `@local/telegram`, whose `send` returns a handle.
 ///
-/// The inbox, echoer and telegram manifests are **lifted** from `plugins_md`, the guide's
+/// The inbox, echoer and `@local/telegram` manifests are **lifted** from `plugins_md`, the guide's
 /// `trigger-manifest`, `worker-manifest` and `returns-manifest` fences, rather than
 /// retyped, so a setting, action or reply field renamed in one fence and not the other
 /// reddens a check.
@@ -354,6 +575,11 @@ pub fn stand_ins(plugins_md: &str, web_ui_manifest: &str) -> Result<Vec<StandIn>
             "@acme/kanban".to_owned(),
             format!("name = \"@acme/kanban\"\nexec = \"afkd-kanban\"\n{TRACKER_MANIFEST}"),
             Vec::new(),
+        ),
+        (
+            "@afkd/telegram".to_owned(),
+            TELEGRAM_MANIFEST.to_owned(),
+            vec!["telegram".to_owned()],
         ),
         (
             super::COMPANION.to_owned(),
