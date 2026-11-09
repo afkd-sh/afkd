@@ -50,8 +50,8 @@ const EXEMPT_PREFIXES: &[&str] = &[
 /// Whole paths the walk skips, matched exactly — so only the **root** `README.md` is
 /// exempt, never a crate's.
 const EXEMPT_FILES: &[&str] = &[
-    "llms.txt",                 // the machine-readable manual the site serves
-    "README.md",                // the front page, which links the plugins and the repo
+    "llms.txt",  // the machine-readable manual the site serves
+    "README.md", // the front page, which links the plugins and the repo
 ];
 
 /// Where afkd is **hosted**, not a tracker it names: blanked out of a line before it is
@@ -240,7 +240,7 @@ fn the_install_form_of_every_name_is_a_mention() {
 }
 
 #[test]
-fn only_the_docs_the_ci_and_the_scanner_are_exempt() {
+fn only_the_docs_and_the_ci_are_exempt() {
     for path in [
         "docs/x.md",
         "llms.txt",
@@ -252,6 +252,7 @@ fn only_the_docs_the_ci_and_the_scanner_are_exempt() {
     for path in [
         "crates/tui/README.md",
         "web/y",
+        "llms.txtx",
         "crates/cli/tests/no_moved_plugin_names.rs",
         "examples/docs/x.conf",
     ] {

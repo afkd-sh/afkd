@@ -217,7 +217,7 @@ suite alone, `tools/rx` runs afkd from the tree, `tools/soak` loop-runs the
 concurrency-heavy engine tests, and `tools/README` documents the rest.
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the same steps in
-the same order: Format, Clippy, Build, Test.
+the same order: Format, Clippy, Docs, Build, Test.
 
 House rules: `rustfmt.toml` wraps at 100 columns, `unreachable_pub` is warned in
 the workspace lints and denied by clippy's `-D warnings`, and `--locked` is
