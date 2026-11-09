@@ -9,7 +9,8 @@ use std::path::{is_separator, Path, MAIN_SEPARATOR};
 /// `parts` without the empty ones, joined so that where two meet, the separators that end
 /// the first and start the second become one; the first part's leading separators, the last
 /// part's trailing ones and those inside a part stay as written. `""` for no parts.
-pub(super) fn join(parts: &[String]) -> String {
+#[must_use]
+pub fn join(parts: &[String]) -> String {
     let mut joined = String::new();
     for part in parts.iter().filter(|part| !part.is_empty()) {
         if joined.is_empty() {
@@ -25,7 +26,8 @@ pub(super) fn join(parts: &[String]) -> String {
 
 /// The last name in `p`, trailing separators ignored: a root's is its first separator, and
 /// `""`'s is `""`.
-pub(super) fn base(p: &str) -> String {
+#[must_use]
+pub fn base(p: &str) -> String {
     let trimmed = p.trim_end_matches(is_separator);
     if trimmed.is_empty() {
         return p.get(..1).unwrap_or_default().to_owned();
@@ -38,7 +40,8 @@ pub(super) fn base(p: &str) -> String {
 
 /// `p` without its last name and the separators before it, trailing separators ignored: `"."`
 /// when it has no separator, and a root's is its first separator.
-pub(super) fn dir(p: &str) -> String {
+#[must_use]
+pub fn dir(p: &str) -> String {
     let trimmed = p.trim_end_matches(is_separator);
     if trimmed.is_empty() {
         return p.get(..1).unwrap_or(".").to_owned();
@@ -54,7 +57,8 @@ pub(super) fn dir(p: &str) -> String {
 
 /// The last name's text from its last `.`, or `""` when it has none, when the name starts
 /// with its only `.`, and for `.` and `..`.
-pub(super) fn ext(p: &str) -> String {
+#[must_use]
+pub fn ext(p: &str) -> String {
     let name = base(p);
     if name == ".." {
         return String::new();
@@ -67,7 +71,8 @@ pub(super) fn ext(p: &str) -> String {
 
 /// `p` joined onto `current_dir` as [`join`] joins two parts, or `p` as written when it is
 /// absolute. A `current_dir` that is not UTF-8 reads its odd bytes as U+FFFD.
-pub(super) fn abs(p: &str, current_dir: &Path) -> String {
+#[must_use]
+pub fn abs(p: &str, current_dir: &Path) -> String {
     if Path::new(p).is_absolute() {
         return p.to_owned();
     }

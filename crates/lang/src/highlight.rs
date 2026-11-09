@@ -21,8 +21,8 @@ pub enum Role {
     String,
     /// A number, a duration, `true`/`false`/`nil`, an enum value, a shell flag.
     Literal,
-    /// Resolved at run time or handed on: an interpolation, a `$` line's text and its
-    /// `$VAR`s.
+    /// Worked out when it is evaluated, at load in a constant, a setting or a default and in a
+    /// run in code, or handed on: an interpolation, a `$` line's text and its `$VAR`s.
     Deferred,
     /// Where a value moves: a binding's `:=`, a command line's `$`.
     Operator,

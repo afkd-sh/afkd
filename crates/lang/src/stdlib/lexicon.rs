@@ -17,6 +17,10 @@ the site is built.
 In a signature, `~` marks a named-only parameter and a default is written as a parameter's is. \
 A § number is a section of the [language reference](reference.md#14-standard-library), which says \
 how each function behaves in full.
+
+A function whose row says `yes` under At load also runs at load: in a constant, a setting or a \
+parameter's default, and in a proc one of them calls ([§5.2](reference.md#52-constants)), \
+computing what it computes in a run.
 ";
 
 /// The lexicon of the standard library as one markdown page: the prelude, then every std
@@ -111,8 +115,8 @@ fn provides(package: &StdPackage) -> String {
     line
 }
 
-/// Writes one package's section: its heading, its line and a table of `functions`, or
-/// `No functions.` when it has none.
+/// Writes one package's section: its heading, its line and a table of `functions`, each row
+/// saying whether the function runs at load, or `No functions.` when it has none.
 fn section<'a>(
     page: &mut String,
     heading: &str,
@@ -121,12 +125,15 @@ fn section<'a>(
 ) {
     let _ = write!(page, "\n## {heading}\n\n{about}\n\n");
     let rows: Vec<String> = functions
-        .map(|f| format!("| `{}` | {} |", written(f), f.description))
+        .map(|f| {
+            let at_load = if f.at_load { "yes" } else { "no" };
+            format!("| `{}` | {} | {at_load} |", written(f), f.description)
+        })
         .collect();
     if rows.is_empty() {
         page.push_str("No functions.\n");
     } else {
-        page.push_str("| Signature | Does |\n| --- | --- |\n");
+        page.push_str("| Signature | Does | At load |\n| --- | --- | --- |\n");
         for row in rows {
             let _ = writeln!(page, "{row}");
         }
@@ -249,7 +256,11 @@ mod tests {
                     }
                 };
                 assert_eq!(heading, home, "{line}");
-                assert!(line.ends_with(&format!(" {} |", f.description)), "{line}");
+                let at_load = if f.at_load { "yes" } else { "no" };
+                assert!(
+                    line.ends_with(&format!(" {} | {at_load} |", f.description)),
+                    "{line}"
+                );
             }
         }
         assert_eq!(rows, FUNCTIONS.len(), "{page}");
@@ -259,7 +270,7 @@ mod tests {
                 "## `afkd`\n\n`import \"afkd\"` binds `afkd`. Types: `afkd.Run`, \
                  `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, \
                  `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error`, \
-                 `afkd.Daemon_Error`.\n\n| Signature | Does |\n"
+                 `afkd.Daemon_Error`.\n\n| Signature | Does | At load |\n"
             ),
             "{page}"
         );
@@ -274,7 +285,7 @@ mod tests {
             page.contains(
                 "## `agent:claude`\n\n`import \"agent:claude\"` binds `claude`. Provides \
                  the agent kind `claude`. Types: `claude.Agent`, \
-                 `claude.Session`, `claude.Error`, `claude.Effort`.\n\n| Signature | Does |\n"
+                 `claude.Session`, `claude.Error`, `claude.Effort`.\n\n| Signature | Does | At load |\n"
             ),
             "{page}"
         );
@@ -450,6 +461,32 @@ mod tests {
             missing,
             Vec::<String>::new(),
             "signatures §14 does not write"
+        );
+    }
+
+    /// Each function's row in the reference's §14 says whether it runs at load, as its
+    /// signature's mark does: a signature table's row, or an agent package's, whose
+    /// signature is its last cell but one.
+    #[test]
+    fn every_reference_row_says_whether_it_runs_at_load() {
+        let reference = reference_14();
+        let wrong: Vec<String> = FUNCTIONS
+            .iter()
+            .filter(|f| {
+                let cell = format!("| `{}` |", written(f));
+                let at_load = if f.at_load { "| yes |" } else { "| no |" };
+                !reference.lines().any(|line| {
+                    line.ends_with(at_load)
+                        && (line.starts_with(&cell)
+                            || line.ends_with(&format!("{cell} {}", &at_load[2..])))
+                })
+            })
+            .map(qualified)
+            .collect();
+        assert_eq!(
+            wrong,
+            Vec::<String>::new(),
+            "functions whose §14 row does not say whether they run at load"
         );
     }
 

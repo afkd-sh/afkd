@@ -1,7 +1,8 @@
 //! Calls at load (lang-v2 §5.2): what a constant's value calls, run as the constant is
 //! evaluated, and what a setting or a parameter's default calls (§5.3, §6.2), run as it is
-//! walked, before the checker and the IR exist. The prelude's `len`, `contains`, `has_key`
-//! and `bind` give the value the engine's evaluator would. A top-level proc runs over its
+//! walked, before the checker and the IR exist. A std function that runs at load (§14), such
+//! as `len` or `str.lower`, gives the value the engine's evaluator would, through its twin in
+//! [`super::library`], and so do `fail` and `bind`. A top-level proc runs over its
 //! syntax tree once a static scan of its body, and of every proc it calls, finds that it only
 //! computes. It may fail, and it is bounded by the load's steps, by how deep it nests, and by
 //! a value's bounds. What the checker or the resolver reports stops it without a message, so
@@ -18,16 +19,13 @@ use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
 use crate::parser::{result_member, MAX_DEPTH, OK_MEMBER};
 use crate::resolve::{flatten, identity, member_key, member_span, Resolver, Target};
-use crate::stdlib::{self, os_platform};
+use crate::stdlib::{self, StdFn};
 
 use super::{
-    apply_binary, apply_unary, enum_member, measure, nests_deeper, std_enum_member, value_too_deep,
-    value_too_large, Bound, BoundProc, Cx, Entries, Node, OpFault, ProcRef, Size, State, Value,
+    apply_binary, apply_unary, call_at_load, enum_member, measure, nests_deeper, std_enum_member,
+    value_too_deep, value_too_large, Bound, Cx, Entries, LoadHost, Node, OpFault, ProcRef, Size,
+    State, Value,
 };
-
-/// The prelude functions a constant, a setting or a parameter's default calls at load
-/// (§3.3).
-const BUILTINS: [&str; 3] = ["len", "contains", "has_key"];
 
 /// The most steps the procs a load calls run in all (§5.2).
 const MAX_LOAD_STEPS: usize = 1_000_000;
@@ -57,9 +55,12 @@ impl ProcAt<'_> {
 enum Callee<'p> {
     /// A member it builds, by name: `.ok(…)`, `.failed(…)`, `Status.failed(…)` (§5.2).
     Member(String),
-    /// A function that runs at load: `len`, `contains`, `has_key`, `fail`, `bind`,
-    /// `env.get`, `os.platform` or `os.hostname`.
+    /// `fail` or `bind`, which take arguments of their own.
     Builtin(&'static str),
+    /// A std function that runs at load (§14), other than those two: `len`, `str.lower`.
+    Std(&'static StdFn),
+    /// A std function that does not run at load, as the call writes it: `time.now`, `sh`.
+    NotAtLoad(String),
     /// A top-level proc.
     Proc(ProcAt<'p>),
     /// What does not only compute, as the load error names it: `sh`, `fs.read_file`,
@@ -139,8 +140,8 @@ type Flow<T> = Result<T, Stop>;
 struct Frame<'p> {
     file: FileId,
     scopes: Vec<HashMap<&'p str, Local>>,
-    /// It evaluates a parameter's default, where nothing is called but `env.get`, procs,
-    /// `bind`, `len`, `contains` and `has_key` (§6.2).
+    /// It evaluates a parameter's default, where nothing is called but procs, `bind` and
+    /// the std functions that run at load (§6.2).
     default: bool,
 }
 
@@ -307,9 +308,11 @@ impl<'p> Scan<'_, 'p, '_> {
                     .resolver
                     .callee(self.file, &|name| locals.contains(name), callee)
                 {
-                    Callee::Reaches(what) => self.found(what, callee.span),
+                    Callee::Reaches(what) | Callee::NotAtLoad(what) => {
+                        self.found(what, callee.span);
+                    }
                     Callee::Proc(proc) => self.events.push(Event::Calls(proc)),
-                    Callee::Member(_) | Callee::Builtin(_) | Callee::Open => {}
+                    Callee::Member(_) | Callee::Builtin(_) | Callee::Std(_) | Callee::Open => {}
                 }
                 // A callee that is no name chain is an expression of its own.
                 let (root, _) = flatten(callee);
@@ -373,12 +376,21 @@ impl<'p> Scan<'_, 'p, '_> {
 }
 
 impl<'p> Resolver<'p, '_> {
+    /// What a call at load reads of the machine that loads.
+    pub(super) fn load_host(&self) -> LoadHost<'_> {
+        LoadHost {
+            env: self.opts.env,
+            hostname: self.opts.hostname,
+        }
+    }
+
     /// Runs each call `expr`, a setting's value or a parameter's default written in `file`,
     /// makes at load (§5.3, §6.2), and records what it gives by the call's span: a top-level
-    /// proc's, `len`'s, `contains`'s or `has_key`'s. `owner` is the definition the setting is
-    /// of, which a proc it calls cannot read back. A call of a local proc is reported, as it
-    /// is not bound at load. Any other call is the IR builder's, and its arguments are
-    /// searched for calls in turn; code is not, as it never runs at load.
+    /// proc's, `bind`'s or a std function's that runs at load. `owner` is the definition the
+    /// setting is of, which a proc it calls cannot read back. A call of a local proc is
+    /// reported, as it is not bound at load, and so is one of a std function that does not run
+    /// at load, its arguments unread. Any other call, and `env.get`, is the IR builder's, and
+    /// its arguments are searched for calls in turn; code is not, as it never runs at load.
     pub(crate) fn load_calls_in(
         &mut self,
         file: FileId,
@@ -387,10 +399,13 @@ impl<'p> Resolver<'p, '_> {
     ) {
         match &expr.kind {
             ExprKind::Call { callee, args } => match self.callee(file, &|_| false, callee) {
-                Callee::Proc(_) => self.record_load_call(file, owner, expr.span, callee, args),
-                Callee::Builtin(name) if BUILTINS.contains(&name) || name == "bind" => {
+                Callee::Proc(_) | Callee::Builtin("bind") => {
                     self.record_load_call(file, owner, expr.span, callee, args);
                 }
+                Callee::Std(f) if !(f.ns == Some("env") && f.name == "get") => {
+                    self.record_load_call(file, owner, expr.span, callee, args);
+                }
+                Callee::NotAtLoad(name) => self.push(file, std_not_at_load(expr.span, &name)),
                 _ => {
                     if let Some(name) = self.local_proc(file, callee) {
                         self.push(file, local_proc_at_load(expr.span, name));
@@ -443,10 +458,11 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// `callee(args)`, called at `span` in a top-level constant's value, or in a setting of
-    /// `reader`: a prelude function that loads, over its arguments evaluated as the
+    /// `reader`: a std function that runs at load, over its arguments evaluated as the
     /// constant's value is, or a top-level proc, run at load. A proc that reads `reader`
     /// back is a cycle. A local proc, in a setting or a default, is reported as not bound at
-    /// load. Any other call is reported as not known at load.
+    /// load, and a std function that does not run at load as one that cannot. Any other call
+    /// is reported as not known at load.
     pub(super) fn load_call(
         &mut self,
         cx: Cx,
@@ -455,11 +471,22 @@ impl<'p> Resolver<'p, '_> {
         args: &'p [Arg],
         reader: Option<&'p ast::Decl>,
     ) -> Option<Value> {
+        // What `int` before a `.` names here is recorded for the checker, which types the
+        // call by it (§3.4): no code walk reaches a constant's own value.
+        let (root, members) = flatten(callee);
+        if let (ExprKind::Name(name), false) = (&root.kind, members.is_empty()) {
+            self.lookup_root_at(cx.file, name, root.span);
+        }
         let found = self.callee(cx.file, &|_| false, callee);
         match found {
-            Callee::Proc(_) => {}
+            Callee::Proc(_) | Callee::Std(_) => {}
             Callee::Builtin("bind") => return self.load_bind(cx, args),
-            Callee::Builtin(name) if BUILTINS.contains(&name) => {}
+            // A setting's walk reports only the ones it never hands here: it records no such
+            // call, and reads no argument of a call it records.
+            Callee::NotAtLoad(name) => {
+                self.push(cx.file, std_not_at_load(span, &name));
+                return None;
+            }
             _ if cx.setting => {
                 if let Some(name) = self.local_proc(cx.file, callee) {
                     self.push(cx.file, local_proc_at_load(span, name));
@@ -470,20 +497,30 @@ impl<'p> Resolver<'p, '_> {
         }
         // Every value is evaluated, so every name in them resolves.
         let values: Vec<Option<Value>> = args.iter().map(|arg| self.eval(cx, &arg.value)).collect();
+        let call = self.text(cx.file, callee.span);
         let proc = match found {
             Callee::Proc(proc) => proc,
-            // Their parameters are positional, so a named argument is the checker's.
-            Callee::Builtin(_) if args.iter().any(|arg| arg.name.is_some()) => return None,
-            Callee::Builtin(name) => {
-                return builtin(name, &values.into_iter().collect::<Option<Vec<_>>>()?)
+            Callee::Std(f) => {
+                let passed = passed(args, values.into_iter().collect::<Option<Vec<_>>>()?);
+                return match call_at_load(f.ns, f.name, passed, &self.load_host()) {
+                    Some(Ok(value)) => Some(value),
+                    Some(Err(reason)) => {
+                        self.push(cx.file, failed_at_load(span, call, &reason));
+                        None
+                    }
+                    None => None,
+                };
             }
-            Callee::Member(_) | Callee::Reaches(_) | Callee::Open => return None,
+            Callee::Member(_)
+            | Callee::Builtin(_)
+            | Callee::NotAtLoad(_)
+            | Callee::Reaches(_)
+            | Callee::Open => return None,
         };
         // A call before this one ran past the load's steps, and said so.
         if self.memo.steps > MAX_LOAD_STEPS {
             return None;
         }
-        let call = self.text(cx.file, callee.span);
         // A top-level proc reads none of the local definitions in scope at the call.
         if let Some(found) = self.at_top(|this| this.reach(proc)) {
             let cycle =
@@ -502,12 +539,7 @@ impl<'p> Resolver<'p, '_> {
             self.push(cx.file, reaches_at_load(span, call, &found, &at, &chain));
             return None;
         }
-        let values = values.into_iter().collect::<Option<Vec<_>>>()?;
-        let passed = args
-            .iter()
-            .zip(values)
-            .map(|(arg, value)| (arg.name.as_ref().map(|name| name.name.as_str()), value))
-            .collect();
+        let passed = passed(args, values.into_iter().collect::<Option<Vec<_>>>()?);
         let stop = match self.at_top(|this| this.run_proc(proc, passed)) {
             Ok(mut values) if values.len() == 1 => return values.pop(),
             // A proc that gives no value, or several, is the checker's.
@@ -571,13 +603,19 @@ impl<'p> Resolver<'p, '_> {
         };
         let shown = self.text(file, root.span);
         let members: Vec<&Member> = members.iter().map(|(member, _)| *member).collect();
-        match (self.lookup(file, name), members.as_slice()) {
-            (Some(Target::Prelude(p)), [])
-                if BUILTINS.contains(&p) || p == "fail" || p == "bind" =>
-            {
-                Callee::Builtin(p)
-            }
-            (Some(Target::Prelude(p)), []) => Callee::Reaches(p.to_owned()),
+        // `int` before a `.` is its std package, not the prelude's conversion (§3.4).
+        let target = if members.is_empty() {
+            self.lookup(file, name)
+        } else {
+            self.lookup_root(file, name)
+        };
+        match (target, members.as_slice()) {
+            (Some(Target::Prelude(p @ ("fail" | "bind"))), []) => Callee::Builtin(p),
+            (Some(Target::Prelude(p)), []) => match stdlib::lookup(None, p) {
+                Some(f) if f.at_load => Callee::Std(f),
+                Some(_) => Callee::NotAtLoad(p.to_owned()),
+                None => Callee::Reaches(p.to_owned()),
+            },
             (Some(Target::Decl { pkg, decl }), []) => self.decl_callee(pkg, decl, shown, value),
             // An alias of an enum builds its members as the enum does (§5.12).
             (Some(Target::Decl { pkg, decl }), [member])
@@ -611,15 +649,13 @@ impl<'p> Resolver<'p, '_> {
                     _ => Callee::Open,
                 }
             }
-            (Some(Target::Std(ns)), [Member::Name(member)]) => match (ns, member.name.as_str()) {
-                ("env", "get") => Callee::Builtin("env.get"),
-                ("os", "platform") => Callee::Builtin("os.platform"),
-                ("os", "hostname") => Callee::Builtin("os.hostname"),
-                _ if stdlib::lookup(Some(ns), &member.name).is_some() => {
-                    Callee::Reaches(self.text(file, callee.span).to_owned())
+            (Some(Target::Std(ns)), [Member::Name(member)]) => {
+                match stdlib::lookup(Some(ns), &member.name) {
+                    Some(f) if f.at_load => Callee::Std(f),
+                    Some(_) => Callee::NotAtLoad(self.text(file, callee.span).to_owned()),
+                    None => Callee::Open,
                 }
-                _ => Callee::Open,
-            },
+            }
             (Some(Target::Plugin), [_]) => Callee::Reaches(self.text(file, callee.span).to_owned()),
             _ => Callee::Open,
         }
@@ -1442,7 +1478,10 @@ impl<'p> Resolver<'p, '_> {
             let key = member_key(member);
             value = match value {
                 Value::Map(mut entries) => entries.remove(&key).unwrap_or(Value::Nil),
-                Value::Struct { mut fields, .. } => fields.remove(&key).ok_or(Stop::Stuck)?,
+                // A std error's field (§5.4) is read as a struct's.
+                Value::Struct { mut fields, .. } | Value::Error(mut fields) => {
+                    fields.remove(&key).ok_or(Stop::Stuck)?
+                }
                 Value::Instance(instance) => {
                     instance.fields.get(&key).cloned().ok_or(Stop::Stuck)?
                 }
@@ -1492,14 +1531,12 @@ impl<'p> Resolver<'p, '_> {
         args: &'p [Arg],
     ) -> Flow<Vec<Value>> {
         let found = self.callee(frame.file, &|name| frame.get(name).is_some(), callee);
-        // A parameter's default calls nothing but `env.get`, procs, `bind`, `len`,
-        // `contains` and `has_key` (§6.2), which the checker reports.
+        // A parameter's default calls nothing but procs, `bind` and the std functions that
+        // run at load (§6.2), which the checker reports.
         let at_load = match found {
-            Callee::Builtin(name) => {
-                name == "env.get" || name == "bind" || BUILTINS.contains(&name)
-            }
-            Callee::Member(_) | Callee::Proc(_) => true,
-            Callee::Reaches(_) | Callee::Open => false,
+            Callee::Builtin(name) => name == "bind",
+            Callee::Member(_) | Callee::Proc(_) | Callee::Std(_) => true,
+            Callee::NotAtLoad(_) | Callee::Reaches(_) | Callee::Open => false,
         };
         if frame.default && !at_load {
             return Err(Stop::Stuck);
@@ -1513,54 +1550,34 @@ impl<'p> Resolver<'p, '_> {
                 Value::Member { name, values }
             }
             Callee::Builtin("fail") => {
-                let reason = match args.first() {
-                    Some(arg) => match self.run_expr(frame, &arg.value)? {
-                        Value::Str(reason) => reason,
-                        _ => return Err(Stop::Stuck),
-                    },
-                    None => "failed".to_owned(),
-                };
-                return Err(Stop::Fail(reason));
-            }
-            Callee::Builtin("env.get") => {
-                let [arg] = args else {
-                    return Err(Stop::Stuck);
-                };
-                if arg.name.as_ref().is_some_and(|name| name.name != "name") {
-                    return Err(Stop::Stuck);
-                }
-                let Value::Str(var) = self.run_expr(frame, &arg.value)? else {
-                    return Err(Stop::Stuck);
-                };
-                (self.opts.env)(&var).map_or(Value::Nil, Value::Str)
-            }
-            Callee::Builtin("os.platform") if args.is_empty() => {
-                Value::Str(os_platform().to_owned())
-            }
-            Callee::Builtin("os.hostname") if args.is_empty() => Value::Str((self.opts.hostname)()),
-            Callee::Builtin(name) if BUILTINS.contains(&name) => {
-                // Their parameters are positional, so a named argument is the checker's.
-                let mut values = Vec::with_capacity(args.len());
+                let mut passed = Vec::with_capacity(args.len());
                 for arg in args {
-                    if arg.name.is_some() {
-                        return Err(Stop::Stuck);
-                    }
-                    values.push(self.run_expr(frame, &arg.value)?);
+                    let name = arg.name.as_ref().map(|name| name.name.as_str());
+                    passed.push((name, self.run_expr(frame, &arg.value)?));
                 }
-                builtin(name, &values).ok_or(Stop::Stuck)?
+                self.std_call(None, "fail", passed)?
             }
             Callee::Builtin("bind") => {
                 let (first, rest) = args.split_first().ok_or(Stop::Stuck)?;
-                let proc = self.run_bound_proc(frame, &first.value)?;
-                let mut values = Vec::with_capacity(rest.len());
+                let mut passed =
+                    vec![(None, Value::Proc(self.run_bound_proc(frame, &first.value)?))];
                 for arg in rest {
                     let name = arg.name.as_ref().ok_or(Stop::Stuck)?;
-                    values.push((name.name.clone(), self.run_expr(frame, &arg.value)?));
+                    passed.push((Some(name.name.as_str()), self.run_expr(frame, &arg.value)?));
                 }
-                Value::Bound(Box::new(BoundProc {
-                    proc,
-                    values: Entries::first_wins(values),
-                }))
+                self.std_call(None, "bind", passed)?
+            }
+            Callee::Std(f) => {
+                let mut passed = Vec::with_capacity(args.len());
+                for arg in args {
+                    let name = arg.name.as_ref().map(|name| name.name.as_str());
+                    let value = self.run_expr(frame, &arg.value)?;
+                    self.measured(&value)?;
+                    passed.push((name, value));
+                }
+                let value = self.std_call(f.ns, f.name, passed)?;
+                self.measured(&value)?;
+                value
             }
             Callee::Proc(proc) => {
                 let mut passed = Vec::with_capacity(args.len());
@@ -1571,9 +1588,26 @@ impl<'p> Resolver<'p, '_> {
                 return self.run_proc(proc, passed);
             }
             // The scan refused what reaches past computing before the proc ran.
-            Callee::Builtin(_) | Callee::Reaches(_) | Callee::Open => return Err(Stop::Stuck),
+            Callee::Builtin(_) | Callee::NotAtLoad(_) | Callee::Reaches(_) | Callee::Open => {
+                return Err(Stop::Stuck)
+            }
         };
         Ok(vec![value])
+    }
+
+    /// What std function `name` of `ns` gives for `passed`, through its twin: a fault stops
+    /// the proc with its reason, and arguments the checker rules out stop it silently.
+    fn std_call(
+        &self,
+        ns: Option<&str>,
+        name: &str,
+        passed: Vec<(Option<&str>, Value)>,
+    ) -> Flow<Value> {
+        match call_at_load(ns, name, passed, &self.load_host()) {
+            Some(Ok(value)) => Ok(value),
+            Some(Err(reason)) => Err(Stop::Fail(reason)),
+            None => Err(Stop::Stuck),
+        }
     }
 
     /// The top-level proc `expr`, `bind`'s first argument in `frame`, names directly, by its
@@ -1700,31 +1734,12 @@ fn out_of_range(at: i64, len: usize) -> String {
     format!("index {at} is out of range for a list of {len} {noun}")
 }
 
-/// What prelude function `name` gives for `values`, its arguments in order, computed as
-/// the engine's evaluator computes it. `None` for a count or a value of the wrong type,
-/// which the checker reports.
-fn builtin(name: &str, values: &[Value]) -> Option<Value> {
-    match (name, values) {
-        ("len", [x]) => {
-            let len = match x {
-                Value::List(items) => items.len(),
-                Value::Map(entries) => entries.len(),
-                // §6.7's characters are Unicode scalar values.
-                Value::Str(text) => text.chars().count(),
-                _ => return None,
-            };
-            Some(Value::Int(i64::try_from(len).unwrap_or(i64::MAX)))
-        }
-        // An item equals `x` by `==` (§6.3), the operator the engine applies.
-        ("contains", [Value::List(items), x]) => Some(Value::Bool(items.iter().any(|item| {
-            apply_binary(BinaryOp::Eq, x.clone(), item.clone()) == Ok(Some(Value::Bool(true)))
-        }))),
-        // An enum key is its member's name, as a constant holds it.
-        ("has_key", [Value::Map(entries), Value::Str(key)]) => {
-            Some(Value::Bool(entries.contains_key(key)))
-        }
-        _ => None,
-    }
+/// `args` with the values they evaluated to, each with its name when it is named.
+fn passed(args: &[Arg], values: Vec<Value>) -> Vec<(Option<&str>, Value)> {
+    args.iter()
+        .zip(values)
+        .map(|(arg, value)| (arg.name.as_ref().map(|name| name.name.as_str()), value))
+        .collect()
 }
 
 /// "`call`() cannot run at load: it reaches …" at `span`, a call of a proc that reaches
@@ -1740,8 +1755,8 @@ fn reaches_at_load(span: Span, call: &str, found: &Found, at: &str, chain: &[&st
             "a proc called at load declares no local definitions: move {name} to the top level"
         ),
         None => format!(
-            "a proc called at load computes from its arguments, constants and env.get; run \
-             {what} in a slot"
+            "a proc called at load computes from its arguments, constants and the std functions \
+             that run at load; run {what} in a slot"
         ),
     };
     Diagnostic::error(
@@ -1771,12 +1786,22 @@ fn definition_cycle(span: Span, kind: &str, chain: &[&str]) -> Diagnostic {
         .hint(format!("a {kind} cannot depend on itself"))
 }
 
-/// "`call`() failed at load: …" at `span`, a call of a proc that failed with `reason`.
+/// "`call`() failed at load: …" at `span`, a call of a proc or a std function that failed
+/// with `reason`.
 fn failed_at_load(span: Span, call: &str, reason: &str) -> Diagnostic {
     Diagnostic::error(span, format!("{call}() failed at load: {reason}")).hint(
-        "a proc called at load fails the load where it would fail a run; give what it reads \
-         a fallback, or call it in a slot",
+        "a call at load fails the load where it would fail a run; give what it reads a \
+         fallback, or call it in a slot",
     )
+}
+
+/// "`name`() cannot run at load" at `span`: a std function that does not run at load,
+/// called directly in a constant, a setting or a parameter's default.
+fn std_not_at_load(span: Span, name: &str) -> Diagnostic {
+    Diagnostic::error(span, format!("{name}() cannot run at load")).hint(format!(
+        "a call at load runs the std functions that compute from their arguments, and env.get, \
+         os.platform and os.hostname; call {name} in a slot"
+    ))
 }
 
 /// "`call`() ran past the load's … steps" at `span`, the call that took the load past
@@ -1803,75 +1828,4 @@ fn nests_too_deep(span: Span, call: &str) -> Diagnostic {
         "a proc called at load, with the procs it calls, nests calls, statements and \
              expressions at most {MAX_DEPTH} deep"
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::float::Float;
-
-    #[test]
-    fn len_counts_items_entries_and_characters() {
-        let list = Value::List(vec![Value::Int(1), Value::Int(2)]);
-        let map = Value::Map(Entries::first_wins(vec![("a".to_owned(), Value::Nil)]));
-        let text = Value::Str("日本 ✓".to_owned());
-        assert_eq!(
-            builtin("len", &[list]),
-            Some(Value::Int(2)),
-            "a list's items"
-        );
-        assert_eq!(
-            builtin("len", &[map]),
-            Some(Value::Int(1)),
-            "a map's entries"
-        );
-        assert_eq!(
-            builtin("len", &[text]),
-            Some(Value::Int(4)),
-            "a string's characters"
-        );
-        assert_eq!(
-            builtin("len", &[Value::Int(3)]),
-            None,
-            "an int has no length"
-        );
-    }
-
-    #[test]
-    fn contains_compares_by_the_operator() {
-        let zero = |v: f64| Value::Float(Float::new(v).unwrap());
-        let floats = Value::List(vec![zero(-0.0)]);
-        assert_eq!(
-            builtin("contains", &[floats, zero(0.0)]),
-            Some(Value::Bool(true)),
-            "-0.0 == 0.0, as the operator has it"
-        );
-        let words = Value::List(vec![Value::Str("blog".to_owned())]);
-        assert_eq!(
-            builtin("contains", &[words, Value::Str("web".to_owned())]),
-            Some(Value::Bool(false)),
-            "no item equals it"
-        );
-    }
-
-    #[test]
-    fn has_key_reads_a_maps_keys() {
-        let map = || {
-            Value::Map(Entries::first_wins(vec![(
-                "blog".to_owned(),
-                Value::Int(1),
-            )]))
-        };
-        let key = |k: &str| Value::Str(k.to_owned());
-        assert_eq!(
-            builtin("has_key", &[map(), key("blog")]),
-            Some(Value::Bool(true)),
-            "a key it holds"
-        );
-        assert_eq!(
-            builtin("has_key", &[map(), key("web-ui")]),
-            Some(Value::Bool(false)),
-            "a key it lacks"
-        );
-    }
 }

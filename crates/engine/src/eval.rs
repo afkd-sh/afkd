@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub use afkd_lang::stdcore::MAX_TEXT;
+
 use afkd_lang::ast::{AssignOp, DefKind};
 use afkd_lang::consts;
 use afkd_lang::ir::{self, Arg, Iter, Part, Pattern, StmtKind};
@@ -43,7 +45,6 @@ use stdlib::{bound, captured, SH_TIMEOUT};
 use value::{BoundVal, CallResult, Val};
 
 mod agent;
-mod csv;
 mod expr;
 #[cfg(test)]
 mod fixture;
@@ -56,21 +57,14 @@ mod leaves;
 mod math;
 mod node;
 mod parallel;
-mod path;
-mod re;
 mod scope;
 mod slot;
 mod stdlib;
-mod str;
 mod tools;
 mod value;
 
 #[cfg(test)]
 mod tests;
-
-/// The longest text a std call reads: a json getter or decoder (§14.10), a csv decoder
-/// (§14.16) and an http response body (§14.17): 16 MiB.
-pub const MAX_TEXT: usize = 16 * 1024 * 1024;
 
 /// Runs a service's code slots against a [`RunContext`], over the seams and registries
 /// it borrows for one run. Every seam is `Sync` because a `parallel` runs its branches on

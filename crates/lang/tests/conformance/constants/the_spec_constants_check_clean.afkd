@@ -3,11 +3,15 @@
 // The constants of §4.1, verbatim, and one used above its declaration: top-level
 // names are order-independent within a package.
 import "std:env"
+import "std:path"
+import "std:str"
 
 REPO       :: "/home/user/Projects/webshop"
 TRIES      :: 3
 GH_TOKEN   :: env.get("GH_TOKEN")
 HOOK       :: env.get("HOOK_API") ?? "dev-hook"
+USER       :: str.lower(env.get("USER") ?? "afkd")
+CACHE      :: path.join([ env.get("HOME") ?? "/root", ".cache", USER ])
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 SITES      :: {
   blog: { dir: "/srv/blog", host: "blog.example.com" },

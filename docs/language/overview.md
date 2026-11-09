@@ -314,7 +314,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 ## Locals and constants
 
-A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. Inside a slot or a proc, `name := value` declares a local, `=` assigns it again, and `+=` and `-=` update it in place. A local may not reuse a name already in scope, so nothing is ever shadowed.
+A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. A constant may call a top-level proc or a std function that computes, which runs at load: `USER :: str.lower(env.get("USER") ?? "afkd")` ([calls at load](reference.md#52-constants)). Inside a slot or a proc, `name := value` declares a local, `=` assigns it again, and `+=` and `-=` update it in place. A local may not reuse a name already in scope, so nothing is ever shadowed.
 
 ```afkd
 import "afkd"

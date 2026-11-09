@@ -409,6 +409,90 @@ site :: service(manual) {
 }
 
 #[test]
+fn settings_and_defaults_bind_what_std_calls_give_at_load() {
+    // lang-v2 §5.3, §6.2: a setting and a parameter's default call the std functions that
+    // compute as a constant does, at each load. Two loads under two environments bind two
+    // answers: the sandbox's dirs and the queue's capacity, a result's `.ok` value or, for
+    // its `.err`, the right of its `??`. The work_dir and the default are the same in both.
+    let src = r#"import "afkd"; import "service:manual"
+import "std:env"
+import "std:int"
+import "std:math"
+import "std:path"
+import "std:str"
+
+HOME  :: env.get("HOME") ?? "/root"
+USER  :: env.get("USER") ?? "afkd"
+LANES :: [ "build", "test", "deploy" ]
+
+/// Hello to `name`, upper case by default.
+greet :: proc(name := str.upper("ada — 日本")) -> str {
+  "hello #{name}"
+}
+
+repo_jail :: sandbox {
+  read_write path.join([ HOME, ".cache", str.lower(USER) ])
+}
+
+stages :: queue { capacity int.from_str(env.get("STAGES") ?? "—") ?? math.max([ len(LANES), 2 ]) }
+
+site :: service(manual) {
+  work_dir path.dir("/srv/app/日本 ✓/x")
+  sandbox  repo_jail
+  queue    stages
+  on_run proc(run: afkd.Run) {
+    $ echo #{greet()}
+  }
+}
+"#;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    fs::write(dir.path().join("daemon.afkd"), src).expect("write daemon.afkd");
+    let bound = |vars: &[(&str, &str)]| {
+        let config = lower_installed(dir.path(), &[], vars).unwrap_or_else(|e| panic!("{e}"));
+        let ([jail], [site], [stages], [greet]) = (
+            config.sandboxes.as_slice(),
+            config.services.as_slice(),
+            config.queues.as_slice(),
+            config.workflows.as_slice(),
+        ) else {
+            panic!("one sandbox, service, queue and proc: {config:?}");
+        };
+        let default = greet.code.params.first().and_then(|p| p.default.clone());
+        (
+            jail.policy.list("read_write"),
+            site.root.clone(),
+            stages.capacity,
+            default,
+        )
+    };
+    let shouted = Some(afkd_lang::Value::Str("ADA — 日本".to_owned()));
+    assert_eq!(
+        bound(&[("HOME", "/home/dev"), ("USER", "Ada"), ("STAGES", "5")]),
+        (
+            vec![
+                "/home/dev/.cache/ada".to_owned(),
+                "@{run:scratch_dir}".to_owned()
+            ],
+            "/srv/app/日本 ✓".into(),
+            5,
+            shouted.clone()
+        )
+    );
+    assert_eq!(
+        bound(&[]),
+        (
+            vec![
+                "/root/.cache/afkd".to_owned(),
+                "@{run:scratch_dir}".to_owned()
+            ],
+            "/srv/app/日本 ✓".into(),
+            3,
+            shouted
+        )
+    );
+}
+
+#[test]
 fn the_before_after_program_lowers() {
     let after = v2(BEFORE_AFTER_V2, &[]);
 

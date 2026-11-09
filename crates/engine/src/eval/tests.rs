@@ -67,6 +67,8 @@ use super::frame::Frame;
 use super::tools::{LiveTool, ToolCalls as _};
 use super::{Evaluator, Fault, Interpreter, Val};
 
+mod parity;
+
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so an agent of a service of it may keep a `per_claim` session, and has a
 /// pre-run hook `on_claim`, passed the card alone, and post-run hooks `on_done`, `on_fail`

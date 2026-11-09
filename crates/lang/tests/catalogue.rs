@@ -1369,7 +1369,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/not_known_at_load",
             "a constant must be known at load",
-            "STAMP :: sh(\"date\")\n",
+            "STAMP :: fail(\"no stamp — 日本\")\n",
+        ),
+        main_case(
+            "consts/std_not_at_load",
+            "cannot run at load",
+            "import \"std:time\"\n\nT :: time.now()\n",
         ),
         main_case(
             "consts/local_not_known_at_load",
@@ -1527,7 +1532,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/default_not_known_at_load",
             "a default is a load-time value",
-            "stamp :: proc(~at := sh(\"date\")) {\n}\n",
+            "stamp :: proc(~at := fail(\"no stamp — 日本\")) {\n}\n",
         ),
         main_case(
             "check/default_names_a_definition",
@@ -3140,7 +3145,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 419;
+const SITES: usize = 420;
 
 #[test]
 fn the_catalogue_covers_every_site() {

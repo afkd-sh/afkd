@@ -715,8 +715,8 @@ fn a_constant_runs_a_proc_on_the_loading_host() {
     );
     assert!(
         stderr.contains(
-            "hint: a proc called at load computes from its arguments, constants and \
-             env.get; run sh in a slot"
+            "hint: a proc called at load computes from its arguments, constants and the std \
+             functions that run at load; run sh in a slot"
         ),
         "{stderr}"
     );

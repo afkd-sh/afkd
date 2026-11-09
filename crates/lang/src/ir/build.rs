@@ -21,7 +21,9 @@ use crate::ast::{
     StrPart,
 };
 use crate::check::{built_result, find_kind, CheckOptions, Checked, FoundKind};
-use crate::consts::{self, apply_binary, apply_unary, BoundProc, Entries, OpFault, ProcRef, Value};
+use crate::consts::{
+    self, apply_binary, apply_unary, coalesced, BoundProc, Entries, OpFault, ProcRef, Value,
+};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
@@ -1013,10 +1015,7 @@ impl<'a> Builder<'a> {
                     self.fold_nil_ok(cx, lhs, true),
                     self.fold_nil_ok(cx, rhs, nil_ok),
                 );
-                match (left?, right?) {
-                    (Value::Nil, right) => right,
-                    (left, _) => left,
-                }
+                coalesced(left?, right?)
             }
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 let (lhs, rhs) = (self.fold_value(cx, lhs), self.fold_value(cx, rhs));

@@ -500,7 +500,7 @@ struct Scope<'a> {
     frames: Frames<'a, Local<'a>>,
     site: Site,
     /// Whether the walk is in a top-level or local constant's own value, which may call a
-    /// proc, `len`, `contains` and `has_key` at load (§5.2).
+    /// proc or a std function that runs at load (§5.2).
     load_calls: bool,
     code: Code<'a>,
     /// How many `parallel` branches the walk is inside.
@@ -765,8 +765,8 @@ const EMPTY_HINT: &str =
 
 /// What a parameter's default holds, where it is refused something (§8.1).
 const DEFAULT_HINT: &str = "a default holds literals, constants, env.get(…), a named proc, a \
-     schema instance, and calls of top-level procs and of len, contains and has_key; compute \
-     anything else in the body";
+     schema instance, and calls of top-level procs and of the std functions that run at load; \
+     compute anything else in the body";
 
 /// The hint for a default that names `what`, which is not known at load (§8.1).
 fn run_time_default_hint(what: &str) -> String {
@@ -1125,7 +1125,7 @@ impl<'a> Checker<'a> {
             Diagnostic::error(
                 span,
                 "a default is a load-time value: literals, constants and calls of top-level \
-                 procs, len, contains and has_key",
+                 procs and of the std functions that run at load",
             )
             .hint(hint),
         );
@@ -5583,6 +5583,10 @@ impl<'a> Checker<'a> {
             Site::Default if self.load_callee(sc, callee) => {}
             // A local proc is not bound at load, which the resolver reports.
             Site::Default if self.local_proc_callee(sc, callee) => return vec![Type::Unknown],
+            // A std function that does not run at load, which the resolver reports.
+            Site::Default if self.std_fn(sc, callee).is_some_and(|f| !f.at_load) => {
+                return vec![Type::Unknown]
+            }
             // Not known at load, which the evaluator reports; its arguments are not
             // looked at.
             Site::LoadTime => return vec![Type::Unknown],
@@ -5748,17 +5752,17 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether `callee` runs at load where a constant or a parameter's default calls it
-    /// (§5.2): a top-level proc, by its name or through its package, or the prelude's
-    /// `len`, `contains`, `has_key` or `bind`.
+    /// (§5.2): a top-level proc, by its name or through its package, or a std function that
+    /// runs at load, `fail` excepted.
     fn load_callee(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
+        if let Some(f) = self.std_fn(sc, callee) {
+            return f.at_load && !(f.ns.is_none() && f.name == "fail");
+        }
         let (root, members) = flatten(callee);
         let ExprKind::Name(name) = &root.kind else {
             return false;
         };
         let decl = match (self.lookup(sc.file, name, root.span), members.as_slice()) {
-            (Some(Target::Prelude(p)), []) => {
-                return matches!(p, "len" | "contains" | "has_key" | "bind")
-            }
             (Some(Target::Decl { decl, .. }), []) => decl,
             (Some(Target::Package(pkg)), [(member, _)]) => {
                 let names = &self.resolved.packages[pkg].names;
@@ -5838,6 +5842,19 @@ impl<'a> Checker<'a> {
         ));
         self.push(sc.file, diagnostic);
         true
+    }
+
+    /// The std function `callee` names, the prelude's by its name or a package's as
+    /// [`std_callee`](Self::std_callee) finds it; looked at only, nothing reported. A prelude
+    /// word is reserved (§2.5), so no local shadows it.
+    fn std_fn(&self, sc: &Scope<'a>, callee: &Expr) -> Option<&'static StdFn> {
+        if let ExprKind::Name(name) = &callee.kind {
+            return match self.lookup(sc.file, name, callee.span) {
+                Some(Target::Prelude(p)) => stdlib::lookup(None, p),
+                _ => None,
+            };
+        }
+        self.std_callee(sc, callee)
     }
 
     /// The std function `callee` names through whatever name the file binds its package

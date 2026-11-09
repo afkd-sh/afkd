@@ -7,10 +7,10 @@
 import "agent:claude"
 
 TEAM :: "t"
-K :: TEAM.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+K :: TEAM.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
 helper :: proc() -> str {
   "h"
 }
-J :: helper.new_agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
-C :: crew.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+J :: helper.new_agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
+C :: crew.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
 L :: nothing.agent() // error: agent "L" is not lower_snake // hint: rename it to "l" // error: unknown agent kind "nothing.agent" // hint: compiled-in agent kinds are claude and codex; a plugin adds its kinds where it is imported

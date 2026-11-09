@@ -39,7 +39,7 @@ describe :: proc() -> str {
 }
 
 probed :: sandbox {
-  read_write host_dirs() // error: host_dirs() cannot run at load: it reaches sh at daemon.afkd:11, through host_dirs -> probe // hint: a proc called at load computes from its arguments, constants and env.get; run sh in a slot
+  read_write host_dirs() // error: host_dirs() cannot run at load: it reaches sh at daemon.afkd:11, through host_dirs -> probe // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
 }
 
 repo_jail :: sandbox {
@@ -47,7 +47,7 @@ repo_jail :: sandbox {
 }
 
 site :: service(manual) {
-  work_dir work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a proc called at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+  work_dir work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
   on_run proc(run: afkd.Run) {
     $ echo "日本 ✓"
   }

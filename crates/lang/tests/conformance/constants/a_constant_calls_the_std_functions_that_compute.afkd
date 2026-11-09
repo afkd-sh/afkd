@@ -1,0 +1,81 @@
+// case: run
+// spec: 4.1, 14.1, 14.9, 14.13, 14.14, 14.15, 14.16, 14.18, 14.19
+// A constant calls the std functions that compute from their arguments, directly or through
+// a proc, and a default calls one too: each runs at load and gives what a run's call gives.
+// A check reads USER unset and HOME as /home/you, so USER is afkd. SUMMARY and GREETING are
+// worked out at load and worked_out() and greet() in the run, and each pair of lines agree.
+// A constant holding a number package's result is read in code as the call's result is.
+import "afkd"; import "service:manual"
+import "std:bool"; import "std:csv"; import "std:env"; import "std:float"; import "std:hash"
+import "std:int"; import "std:math"; import "std:path"; import "std:re"; import "std:str"
+
+USER :: str.lower(env.get("USER") ?? "afkd")
+CACHE :: path.join([ env.get("HOME") ?? "/root", ".cache", USER ])
+
+SORTED :: sort([ "web-ui", "blog", "日本" ])
+FIRST  :: slice(SORTED, 0, ~to=2)
+NAMES  :: keys({ blog: 1, "web-ui": 2 })
+CENTS  :: int(math.round(2.675, ~places=2) * 100.0)
+RATIO  :: float(3) / 4.0
+DIGEST :: slice(hash.sha256("日本 ✓"), 0, ~to=12)
+TAGGED :: re.replace("v(\\d+)", "v1 and v22", "version $1") ?? ""
+PORT   :: int.from_str("8_080") ?? 0
+PARSED :: int.from_str("8_080")
+WRONG  :: float.from_str("x — 日本")
+SHOWN  :: int.to_str(8080)
+
+/// Whether `pattern` matches `x`, false for a pattern that is invalid.
+matches :: proc(pattern: str) -> bool {
+  re.match(pattern, "x") ?? false
+}
+
+/// What a call of each package's functions gives, its errors read too.
+worked_out :: proc() -> str {
+  words := str.split("日本 ✓,blog,web-ui", ",")
+  joined := str.join(reverse(words), "|")
+  shout := str.upper(str.trim("  ada lovelace  "))
+  quiet := str.lower(str.replace(shout, "LOVELACE", "BYRON"))
+  marks := "#{str.contains(joined, "blog")} #{str.starts_with(joined, "web")} #{str.ends_with(joined, "✓")}"
+  lines := len(str.lines("one\ntwo\n"))
+  dir := path.dir("/srv/app/日本 ✓/notes.md")
+  file := "#{path.base("/srv/app/notes.md/")} #{path.ext("notes.tar.gz")}"
+  nums := "#{math.max([ 3, 9, 4 ])} #{math.min([ 2.5, -1.5 ])} #{math.sum([ 1.5, 2.25 ])} #{math.abs(-7)} #{math.floor(2.7)} #{math.ceil(-2.7)} #{math.pow(2.0, 10.0)}"
+  valid := "#{matches("(")} #{matches("^x")}"
+  found := str.join(re.find_all("v(\\d+)", "v1 v22") ?? [ ], "+")
+  why := match int.from_str("x — 日本") {
+    .ok(n) => "#{n}"
+    .err(e) => e.message
+  }
+  parsed := "#{float.from_str("2.5") ?? 0.0} #{bool.from_str("true") ?? false} #{bool.parse_str("OFF") ?? true}"
+  shown := "#{int.to_str(42)} #{float.to_str(0.1)} #{bool.to_str(false)}"
+  rows := csv.decode("name,port\nblog,80\n") ?? [ ]
+  cells := csv.decode_rows("a;b\n", ~sep=";") ?? [ ]
+  text := str.trim(csv.encode([ [ "x", "y,z" ] ]))
+  picked := "#{len(unique([ 1, 1, 2 ]))} #{contains(values({ a: 1 }), 1)} #{has_key({ a: 1 }, "a")}"
+  "#{joined} #{quiet} #{marks} #{lines} #{dir} #{file} #{nums} #{valid} #{found} #{why} #{parsed} #{shown} #{rows[0]["port"] ?? ""} #{cells[0][1]} #{text} #{picked}"
+}
+
+/// Hello to `name`, upper case by default.
+greet :: proc(name := str.upper("ada")) -> str {
+  "hello #{name}"
+}
+
+SUMMARY  :: worked_out()
+GREETING :: greet()
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    why := match WRONG {
+      .ok(x) => "#{x}"
+      .err(e) => e.message
+    }
+    $ echo #{USER} #{CACHE}
+    $ echo #{PARSED ?? 0} #{WRONG ?? 0.5} #{why} #{str.starts_with(SHOWN, "80")}
+    $ echo #{str.join(SORTED, ",")} #{str.join(FIRST, ",")} #{str.join(NAMES, ",")}
+    $ echo #{CENTS} #{RATIO} #{DIGEST} #{TAGGED} #{PORT}
+    $ echo #{SUMMARY}
+    $ echo #{worked_out()}
+    $ echo #{GREETING}
+    $ echo #{greet()}
+  }
+}

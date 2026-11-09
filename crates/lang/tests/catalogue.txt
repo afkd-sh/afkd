@@ -1141,14 +1141,19 @@ ROOT :: "#{HOME}/リポ"
   hint: a constant cannot depend on itself
 == consts/not_known_at_load ==
 daemon.afkd:1:10: error: a constant must be known at load: a call is not
-STAMP :: sh("date")
-         ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+STAMP :: fail("no stamp — 日本")
+         ^^^^^^^^^^^^^^^^^^^^^^^
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
+== consts/std_not_at_load ==
+daemon.afkd:3:6: error: time.now() cannot run at load
+T :: time.now()
+     ^^^^^^^^^^
+  hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call time.now in a slot
 == consts/local_not_known_at_load ==
 daemon.afkd:5:12: error: a constant must be known at load: a call is not
   WIDTH :: cols()
            ^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
 == consts/index_out_of_range ==
 daemon.afkd:2:7: error: index 5 is out of range for a list of 3 items
 AT :: PORTS[5]
@@ -1204,12 +1209,12 @@ R5 :: T5
 daemon.afkd:6:9: error: probe() cannot run at load: it reaches sh at daemon.afkd:2
 HOST :: probe()
         ^^^^^^^
-  hint: a proc called at load computes from its arguments, constants and env.get; run sh in a slot
+  hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
 == consts/proc_fails_at_load ==
 daemon.afkd:7:8: error: repo_dir() failed at load: REPO_DIR is unset: 日本 ✓
 DIR :: repo_dir()
        ^^^^^^^^^^
-  hint: a proc called at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+  hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
 == consts/load_steps ==
 daemon.afkd:9:6: error: spin() ran past the load's 1000000 steps
 N :: spin()
@@ -1306,12 +1311,12 @@ daemon.afkd:4:16: error: afkd.Process_Result has no field "ok"
                ^^
   hint: a failure is its error, nil when it worked: test built.error != nil, or built.error == nil for a success
 == check/default_not_known_at_load ==
-daemon.afkd:1:22: error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key
-stamp :: proc(~at := sh("date")) {
-                     ^^^^^^^^^^
-  hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of len, contains and has_key; compute anything else in the body
+daemon.afkd:1:22: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
+stamp :: proc(~at := fail("no stamp — 日本")) {
+                     ^^^^^^^^^^^^^^^^^^^^^^^
+  hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body
 == check/default_names_a_definition ==
-daemon.afkd:4:31: error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key
+daemon.afkd:4:31: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
 ask :: proc(a: claude.Agent = builder) {
                               ^^^^^^^
   hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body

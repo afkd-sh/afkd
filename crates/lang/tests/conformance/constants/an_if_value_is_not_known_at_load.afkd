@@ -10,6 +10,6 @@ LANE :: if true { 1 } else { 2 } // error: a constant must be known at load: an 
 WORD :: match Level.low { .low => "calm"; _ => "page" } // error: a constant must be known at load: a `match` is not
 NOTES :: with fs.temp_dir() { "日本" } // error: a constant must be known at load: a `with` is not
 
-pick :: proc(n: int = if true { 1 } else { 2 }) -> int { // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of len, contains and has_key; compute anything else in the body
+pick :: proc(n: int = if true { 1 } else { 2 }) -> int { // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body
   n
 }

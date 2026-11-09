@@ -4,14 +4,15 @@
 // a misspelt name; `sort` and `reverse` over an empty `[ ]`, which has no item type to give;
 // `slice`'s `from` of the wrong type, `to` passed by position or misspelt; `unique` over
 // items `==` cannot compare; `keys` read as a value; `values` giving the map's value type,
-// which a local of another type refuses; a result left unused; and a call in a constant.
+// which a local of another type refuses; a result left unused; and one in a constant, typed
+// as in code.
 Target :: enum { staging, production }
 
 greet :: proc() {
   $ echo hi
 }
 
-FIRST :: sort([ 1 ]) // error: a constant must be known at load: a call is not
+FIRST :: sort([ true ]) // error: expected a list of strings or numbers, found List[bool]
 
 go :: proc(names: List[str], counts: Map[int]) {
   _ = sort() // error: missing argument xs of sort

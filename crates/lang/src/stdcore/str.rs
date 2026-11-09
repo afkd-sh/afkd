@@ -1,11 +1,12 @@
 //! `std:str`'s text calls (lang-v2 §14.19) whose result is a choice beyond Rust's own
 //! `str`: `split` by an empty separator, and `lines`. The other eight calls are Rust's `str`
-//! methods as they stand, so the interpreter calls those directly.
+//! methods as they stand, so a run and a call at load call those directly.
 
 /// `s` cut at every `sep`, left to right and without overlap, so `n` separators give `n + 1`
 /// items and `""` gives `[""]`; for an empty `sep`, the characters of `s` alone, with no
 /// empty item at either end.
-pub(super) fn split(s: &str, sep: &str) -> Vec<String> {
+#[must_use]
+pub fn split(s: &str, sep: &str) -> Vec<String> {
     if sep.is_empty() {
         s.chars().map(String::from).collect()
     } else {
@@ -15,7 +16,8 @@ pub(super) fn split(s: &str, sep: &str) -> Vec<String> {
 
 /// The lines of `s`, each without the `\n` or `\r\n` that ends it: a lone `\r` stays in its
 /// line, and a line end that ends `s` gives no empty last line.
-pub(super) fn lines(s: &str) -> Vec<String> {
+#[must_use]
+pub fn lines(s: &str) -> Vec<String> {
     s.lines().map(str::to_owned).collect()
 }
 

@@ -264,6 +264,31 @@ TYPE  :: "a" + 1
 }
 
 #[test]
+fn a_proc_at_load_reads_a_std_errors_field() {
+    // lang-v2 §5.2, §5.4: a std function a proc calls at load returns its error as a run's
+    // call does, and the proc reads the error's message.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "std:int"
+
+/// Why the text is no int.
+why :: proc() -> str {
+  match int.from_str("x — 日本") {
+    .ok(n) => "#{n}"
+    .err(e) => e.message
+  }
+}
+
+N :: why()
+"##,
+    )]);
+    assert_text(
+        &evaluated(dir.path(), &[], &[], "main"),
+        "N [N] = \"not a number\"\nwhy [why] = -\n",
+    );
+}
+
+#[test]
 fn a_parenthesized_constant_read_is_plain_in_a_constant() {
     // `DIR` and `WEB` are plain strings, as `SITES["blog"]["dir"]` is, so they pass where a
     // `str` is expected.

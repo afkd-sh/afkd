@@ -3,7 +3,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -273,6 +272,13 @@ impl Val {
                 name: name.clone(),
                 values: values.iter().map(Self::from_value).collect(),
             })),
+            // A std error a call at load gave (§5.4), the one a run's call would have.
+            Value::Error(fields) => Self::Error(Box::new(CallError {
+                fields: fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Self::from_value(v)))
+                    .collect(),
+            })),
             Value::Instance(instance) => Self::Instance(instance.clone()),
             Value::Proc(ProcRef::Named(identity)) => Self::Proc(identity.clone()),
             // The IR builder names every local proc, so this never runs; a call through
@@ -503,16 +509,6 @@ pub(crate) fn unique(items: Vec<Val>) -> Vec<Val> {
     kept
 }
 
-/// The items `slice` takes of a list or string of `len` items (§14.1): from `from` up to
-/// `to`, or to the end when `to` is `None`. Each is clamped into `0..=len`, so a negative
-/// index counts as 0 and one past the end as the end; a `to` at or below `from` takes
-/// nothing.
-pub(crate) fn clamp_range(len: usize, from: i64, to: Option<i64>) -> Range<usize> {
-    let clamp = |at: i64| usize::try_from(at.max(0)).map_or(len, |at| at.min(len));
-    let start = clamp(from);
-    start..to.map_or(len, clamp).max(start)
-}
-
 /// An operator's outcome as a value: its fault's own message, or `mismatch` for
 /// operands of the wrong types, which the checker rules out.
 fn settle(
@@ -663,20 +659,5 @@ mod tests {
         let optional = vec![Val::Nil, Val::Str("a".to_owned()), Val::Nil];
         assert_eq!(unique(optional), [Val::Nil, Val::Str("a".to_owned())]);
         assert_eq!(unique(Vec::new()), Vec::new());
-    }
-
-    #[test]
-    fn clamp_range_keeps_every_index_inside_the_items() {
-        assert_eq!(clamp_range(5, 1, Some(3)), 1..3);
-        assert_eq!(clamp_range(5, 2, None), 2..5);
-        assert_eq!(clamp_range(5, 3, Some(99)), 3..5);
-        assert_eq!(clamp_range(5, 7, None), 5..5);
-        assert_eq!(clamp_range(5, 7, Some(9)), 5..5);
-        assert_eq!(clamp_range(5, 4, Some(2)), 4..4);
-        assert_eq!(clamp_range(5, -3, Some(2)), 0..2);
-        assert_eq!(clamp_range(5, 0, Some(-1)), 0..0);
-        assert_eq!(clamp_range(5, i64::MIN, Some(i64::MAX)), 0..5);
-        assert_eq!(clamp_range(0, 0, None), 0..0);
-        assert_eq!(clamp_range(0, 2, Some(4)), 0..0);
     }
 }

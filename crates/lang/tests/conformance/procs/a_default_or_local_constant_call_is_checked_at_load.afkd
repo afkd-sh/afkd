@@ -3,8 +3,8 @@
 // A parameter's default and a local constant call at load under a constant's rules: a proc
 // that reaches sh is one error at the call, a fail at load fails the load there, a default
 // that calls its own proc back is recursion, and what the proc gives is checked against the
-// parameter's type. A default still calls no other function, and a local constant no local
-// proc.
+// parameter's type. A default still calls no std function that does not run at load, and a
+// local constant no local proc.
 import "afkd"; import "service:manual"
 import "std:env"
 
@@ -23,7 +23,7 @@ stage_count :: proc() -> int {
   3
 }
 
-stamped :: proc(at := probe()) -> str { // error: probe() cannot run at load: it reaches sh at daemon.afkd:12 // hint: a proc called at load computes from its arguments, constants and env.get; run sh in a slot
+stamped :: proc(at := probe()) -> str { // error: probe() cannot run at load: it reaches sh at daemon.afkd:12 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
   at
 }
 
@@ -35,7 +35,7 @@ back :: proc() -> int {
   again()
 }
 
-dated :: proc(~stamp := sh("date")) { // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of len, contains and has_key; compute anything else in the body
+dated :: proc(~stamp := sh("date")) { // error: sh() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call sh in a slot
 }
 
 titled :: proc(title: str = stage_count()) -> str { // error: expected str, found int // note: parameter title is declared here (daemon.afkd:41) // hint: interpolate it: "#{stage_count()}"
@@ -44,11 +44,11 @@ titled :: proc(title: str = stage_count()) -> str { // error: expected str, foun
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    ROOT :: work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a proc called at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+    ROOT :: work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
     cols :: proc() -> int {
       80
     }
-    WIDTH :: cols() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+    WIDTH :: cols() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
     $ echo #{ROOT} #{WIDTH} #{stamped()} #{again()} #{titled()}
     dated()
   }

@@ -9,7 +9,7 @@ import "afkd"; import "service:manual"; import "agent:claude"
 KIND :: "claude"
 TRIGGER :: "manual"
 
-writer :: KIND.agent( // error: constant "writer" is not UPPER_SNAKE // hint: rename it to "WRITER" // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+writer :: KIND.agent( // error: constant "writer" is not UPPER_SNAKE // hint: rename it to "WRITER" // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
   ~timeout=20m,
 )
 

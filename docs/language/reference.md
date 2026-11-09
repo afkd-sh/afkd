@@ -1361,7 +1361,7 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 - Two values of different types never compare, an int and a float included: convert one.
 - A `T?` compares with `nil`, with a `T` and with another `T?`. `nil` equals only `nil`.
 - Some values never compare: proc values, an `afkd.Process_Result`, an `afkd.Run`, errors (only with `nil`), and a struct with such a field.
-- There is no membership operator. `contains(xs, x)` tests whether an item of a list equals `x`, and `has_key(m, key)` whether a map holds a key. `x` is typed as the list's item, so a `.member` takes the list's enum. Both are calls. A top-level constant may call either, and `len`, at load (§5.2), but a local definition, a field default and an agent's argument call neither.
+- There is no membership operator. `contains(xs, x)` tests whether an item of a list equals `x`, and `has_key(m, key)` whether a map holds a key. `x` is typed as the list's item, so a `.member` takes the list's enum. Both are calls. A constant may call either at load, as it may any std function that runs at load (§5.2), but a local definition, a field default and an agent's argument call neither.
 
 <!-- validate: steps -->
 ```afkd
@@ -1384,7 +1384,7 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 - `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call: `write has_key(counts, t)`, `write contains(TARGETS, .staging)`, or, for `!(x in xs)`, `write !contains(xs, x)`. When the right side's type is not known it names both: `write has_key(m, x) over a map, or contains(m, x) over a list`.
 - `cannot compare int with str`, for a `contains` item of another type. Hint: `the second argument of contains is one item of the list`.
 - `expected a list, found str`, for `contains` given a string, with §14.2's hint toward `str.contains`; `expected a map, found List[str]`, for `has_key`.
-- `a constant must be known at load: a call is not`, for `contains`, `has_key` or `len` in a local definition (§5.6), a field default or an agent's argument. Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
+- `a constant must be known at load: a call is not`, for a call of any std function, `len` among them, in a local definition (§5.6), a field default or an agent's argument. Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
 - The `nil` comparisons' errors are §2.6's.
 
 ### 3.4 Conditions and logical operators
@@ -2312,17 +2312,18 @@ constant = identifier '::' expr
 
 A constant names a value that is known at load.
 
-- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Five kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); `len`, `contains` and `has_key` (§3.3); a `bind` of load-time values (§6.6); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc, `len`, `contains`, `has_key` and `bind` are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
+- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Five kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); a `bind` of load-time values (§6.6); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `str?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `str`.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
 - **No cycles.** A constant that depends on itself, directly, through other constants or through a proc it calls, is an error that names the chain, each proc on it too. A proc's reads count whatever branch would run.
 - **Immutable, all of it.** `REPO = …`, `SITES["blog"] = …` and `CHECKS += [ … ]` are errors (§4.4). Copy a constant into a local to change the copy.
 - **Faults are load errors.** A division by zero, an overflow, an index out of range and a missing key of a literal key path (§3.6) fail the load where code would fail the run.
 
-**Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
+**Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
-- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, and the calls `env.get(…)`, `os.platform()`, `os.hostname()`, `len`, `contains`, `has_key` and `bind`. `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
-- **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and the other prelude functions, every other std function, `time.now()` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
+- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, `bind`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them. `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
+- **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and `delete_key`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
+- **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its error, which `??` and `match` read, and a fault fails the load as `fail` does. An empty list's `math.sum` is refused, since its item type, which picks `0` or `0.0`, is not known at load.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
 - **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep.
@@ -2388,10 +2389,11 @@ repo_jail :: sandbox {
 
 **Errors**
 
-- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, an agent call's too, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key`. In a field default, an instance's field or an agent's argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`.
+- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, for an agent call, a member build such as `.ok(3)`, a local proc, a call through a proc value and `fail(…)`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load`. In a field default, an instance's field or an agent's argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`.
 - `constant cycle: ROOT -> HOME -> ROOT`, at the first constant of the chain. Hint: `a constant cannot depend on itself`. A proc a read goes through is named between the constants: `constant cycle: ROOTS -> repo_dirs -> ROOTS`.
-- `repo_dirs() cannot run at load: it reaches sh at daemon.afkd:12, through repo_dirs -> probe`, at the call, for what a proc reaches that does not only compute. The chain is left out when the called proc holds it itself. Hint: `a proc called at load computes from its arguments, constants and env.get; run sh in a slot`, naming what it reaches, or, for a local definition, `a proc called at load declares no local definitions: move WIDTH to the top level`.
-- `repo_dirs() failed at load: REPO_DIR is unset`, at the call, with the message of the `fail(…)` it reached, `failed` for a bare `fail()`, or the fault's own, such as `index 5 is out of range for a list of 3 items`. Hint: `a proc called at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot`.
+- `repo_dirs() cannot run at load: it reaches sh at daemon.afkd:12, through repo_dirs -> probe`, at the call, for what a proc reaches that does not only compute. The chain is left out when the called proc holds it itself. Hint: `a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot`, naming what it reaches, or, for a local definition, `a proc called at load declares no local definitions: move WIDTH to the top level`.
+- `repo_dirs() failed at load: REPO_DIR is unset`, at the call, with the message of the `fail(…)` it reached, `failed` for a bare `fail()`, or the fault's own, such as `index 5 is out of range for a list of 3 items`, or a std function's fault, such as `math.min: the list is empty`. Hint: `a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot`.
+- `time.now() cannot run at load`, at the call, for a std function that does not run at load, called directly in a constant, a setting or a default. Its arguments are not read. Hint: `a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call time.now in a slot`.
 - `repo_dirs() ran past the load's 1000000 steps`, at the call that crosses the bound; every call after it fails without another message. Hint: `the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot`.
 - `repo_dirs() nests deeper than 256 at load`. Hint: `a proc called at load, with the procs it calls, nests calls, statements and expressions at most 256 deep`.
 - `unknown name "run"`, for run data in a constant or a setting. Hint: `settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR`.
@@ -2416,7 +2418,7 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
-- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, an interpolated string, a list or map literal, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc, `len`, `contains` or `has_key`, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
+- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, an interpolated string, a list or map literal, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
 - **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `network off`, `keep_runs on_fail`, `priority high`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
 - **Lists without brackets.** A key typed as a `List` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`.
   - One item is a list of one: `match "**/*.md"`.
@@ -2661,7 +2663,7 @@ deploy :: service(manual) {
 A constant, struct, enum, type alias, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level, an agent with the call that makes it, `critic :: claude.agent(…)`. It belongs to that block. An agent made with `:=` instead is a local, whose arguments are read when its code runs (§7.1).
 
 - **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
-- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc, `len`, `contains` or `has_key`, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
+- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc or a std function that runs at load, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
 - **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
 - **No shadowing.** A local definition whose name is already in scope is an error, as for a local (§4.3): a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports. So is a local declared later in the block with its name, and so are two of one name in a block.
 - **Local procs capture nothing.** A local proc sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4).
@@ -2774,7 +2776,7 @@ log :: proc(text: str) {
 - **Defaults last.** Among the positional parameters, those with a default come after those without.
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `~pause=1s`, with the `~` too, never by position, and `~pause` alone passes the `pause` in scope (§3.7). Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
 - **The proc's type** writes each parameter as the proc declares it, a default as `= _` (§2.7): `retry` below is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`.
-- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), a `bind` of these (§6.6), or a call of a top-level proc, `len`, `contains` or `has_key`, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
+- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), a `bind` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body: the proc may assign it, and only its own copy changes (§2.12).
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
@@ -2817,7 +2819,8 @@ nightly :: proc() {
 - `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `tries: T = default` ``, with the parameter's name.
 - `required parameter cmd follows a defaulted one`. Hint: `move cmd before the defaulted parameters, or give it a default`.
 - `positional parameter target follows a named-only one`. Hint: `move target before the ~ parameters`.
-- `a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key`. Hint: `a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of len, contains and has_key; compute anything else in the body`. For a default that names a definition, the hint names it: `agent "builder" is not known at load; drop the default and pass it, or name it in the body`.
+- `a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load`. Hint: `a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body`. For a default that names a definition, the hint names it: `agent "builder" is not known at load; drop the default and pass it, or name it in the body`.
+- `sh() cannot run at load`, at the call, for a default that calls a std function that does not run at load (§5.2), as in `~stamp := sh("date")`. Hint: `a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call sh in a slot`.
 - `near() cannot run at load: a proc called at load is a top-level one, and near is local`, at the call, for a default that calls a local proc, directly or inside another call. Hint: `move near to the top level of the file`.
 - `expected float, found int`, for `ratio: float = 1`, with a note at the parameter. Hint: `write 1.0`.
 - `parameter "<name>" is declared twice`, with a note at the first. Hint: `rename one`.
@@ -2830,7 +2833,7 @@ nightly :: proc() {
 - A call is an expression wherever its value fits: `if !retry("cargo test") { … }`. A proc that returns nothing is called as a statement only, and a proc that returns several values only on the right of a destructuring (§3.7).
 - **No recursion.** A proc never calls itself, directly or through other procs: the call graph is acyclic, which keeps every run bounded. The graph has an edge for each named call, a parameter default's included, for each slot that names a proc (§10.3), for each call through a schema instance's slot (§5.5), and for each call through a proc value to every proc used as a value that fits its type (§6.4).
 - **Failure.** A proc whose body fails fails its caller, and the run: the caller cannot catch it (§4.13). A failed value it returns, such as an `afkd.Process_Result`, is the caller's to read.
-- **At load.** A constant, a setting or a parameter's default may call a proc, which then runs at load, on the machine that loads the config (§5.2). It and every proc it calls only compute: no command, no std function but `env.get`, `os.platform` and `os.hostname`, no agent, and no local definition in its body.
+- **At load.** A constant, a setting or a parameter's default may call a proc, which then runs at load, on the machine that loads the config (§5.2). It and every proc it calls only compute: no command, no std function but those that run at load (§14), no agent, and no local definition in its body.
 
 <!-- validate: decl -->
 ```afkd
@@ -5058,32 +5061,33 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns an `afkd.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
+- **Calls at load.** A function whose row says `yes` under At load also runs in a constant, a setting, a parameter's default and a proc one of them calls (§5.2), computing what it computes in a run. `path.home`, `path.abs`, the clock, files, the shell and the network do not.
 - The functions are called, never read as values (§6.4), but `int.to_str`, `float.to_str` and `bool.to_str`, which are also values of type `proc(n: int) -> str`, `proc(x: float) -> str` and `proc(b: bool) -> str` (§2.7, §14.9).
 
 ### 14.2 Prelude
 
-| Signature | Does |
-| --- | --- |
-| `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: Map[str] = { }) -> afkd.Process_Result` | runs `cmd` in the shell |
-| `exec(argv: List[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: Map[str] = { }) -> afkd.Process_Result` | runs `argv[0]` with each further item as one argument, and no shell |
-| `sandbox(s: afkd.Sandbox) -> afkd.Scope` | a withable: confines its block to `s` (§8.2) |
-| `queue(q: afkd.Queue) -> afkd.Scope` | a withable: runs its block on one place of lane `q` (§9.4) |
-| `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) |
-| `delete_key(m, key)` | removes `key`, a `str` or an enum value, from a map that a local holds (§4.4); a statement only |
-| `has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) |
-| `contains(xs, x) -> bool` | whether an item of list `xs` equals `x` (§3.3) |
-| `sort(xs) -> List[T]` | the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3) |
-| `reverse(xs) -> List[T]` | the items of `xs`, last first |
-| `slice(xs, from: int, ~to: int? = nil) -> List[T]` | the items of a list, or the characters of a string, from `from` up to `to`, clamped to its length |
-| `unique(xs) -> List[T]` | the items of `xs` without repeats, the first of each kept in order (§3.3) |
-| `keys(m) -> List[str]` | the keys of map `m` in byte-wise order |
-| `values(m) -> List[T]` | the values of map `m`, in the order of its keys |
-| `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) |
-| `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ |
-| `fail(reason := "failed")` | ends the run with a fault (§4.9); its type is `never` |
-| `bind(p, ~param=value, …) -> proc(…)` | a proc value of `p` with each parameter written after it set to a copy of its value (§6.6) |
-| `.ok(value) -> Result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) |
-| `.err(error) -> Result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: Map[str] = { }) -> afkd.Process_Result` | runs `cmd` in the shell | no |
+| `exec(argv: List[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: Map[str] = { }) -> afkd.Process_Result` | runs `argv[0]` with each further item as one argument, and no shell | no |
+| `sandbox(s: afkd.Sandbox) -> afkd.Scope` | a withable: confines its block to `s` (§8.2) | no |
+| `queue(q: afkd.Queue) -> afkd.Scope` | a withable: runs its block on one place of lane `q` (§9.4) | no |
+| `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) | yes |
+| `delete_key(m, key)` | removes `key`, a `str` or an enum value, from a map that a local holds (§4.4); a statement only | no |
+| `has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) | yes |
+| `contains(xs, x) -> bool` | whether an item of list `xs` equals `x` (§3.3) | yes |
+| `sort(xs) -> List[T]` | the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3) | yes |
+| `reverse(xs) -> List[T]` | the items of `xs`, last first | yes |
+| `slice(xs, from: int, ~to: int? = nil) -> List[T]` | the items of a list, or the characters of a string, from `from` up to `to`, clamped to its length | yes |
+| `unique(xs) -> List[T]` | the items of `xs` without repeats, the first of each kept in order (§3.3) | yes |
+| `keys(m) -> List[str]` | the keys of map `m` in byte-wise order | yes |
+| `values(m) -> List[T]` | the values of map `m`, in the order of its keys | yes |
+| `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) | yes |
+| `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ | yes |
+| `fail(reason := "failed")` | ends the run with a fault (§4.9); its type is `never` | yes |
+| `bind(p, ~param=value, …) -> proc(…)` | a proc value of `p` with each parameter written after it set to a copy of its value (§6.6) | yes |
+| `.ok(value) -> Result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) | no |
+| `.err(error) -> Result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) | no |
 
 **`sh`** runs the string `cmd` with `/bin/sh` in a process group of its own, in the current directory, and gives an `afkd.Process_Result` (§2.8):
 
@@ -5162,25 +5166,25 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 
 ### 14.3 `fs`
 
-| Signature | Does |
-| --- | --- |
-| `fs.read_file(path: str) -> Result[str, fs.Error]` | the file's text; or the error of why it could not be read |
-| `fs.write_file(path: str, text: str) -> fs.Error?` | writes `text` as the file's whole content |
-| `fs.is_file(path: str) -> bool` | whether a regular file is there |
-| `fs.is_dir(path: str) -> bool` | whether a directory is there |
-| `fs.exists(path: str) -> bool` | whether anything is there |
-| `fs.make_dir(path: str, ~parents := false) -> fs.Error?` | creates a directory; `~parents=true` creates its missing parents and accepts one that exists |
-| `fs.remove_file(path: str, ~force := false) -> fs.Error?` | deletes a file; `~force=true` accepts one that is missing |
-| `fs.remove_dir(path: str, ~recursive := false, ~force := false) -> fs.Error?` | deletes an empty directory; `~recursive=true` deletes a tree, `~force=true` accepts one that is missing |
-| `fs.list_dir(path: str) -> Result[List[str], fs.Error]` | the names in the directory, sorted; or the error of why it could not be read |
-| `fs.glob(pattern: str) -> Result[List[str], fs.Error]` | the paths `pattern`'s `*`, `?` and `**` match, sorted; or the error of why the pattern is wrong |
-| `fs.copy(from: str, to: str) -> fs.Error?` | copies a file, or a directory whole, to `to` |
-| `fs.move(from: str, to: str) -> fs.Error?` | moves a file or a directory to `to` |
-| `fs.append_file(path: str, text: str) -> fs.Error?` | adds `text` at the file's end, creating a missing file |
-| `fs.stat(path: str) -> Result[fs.Stat, fs.Error]` | the entry's size, modified time and kind; or the error of why it could not be read |
-| `fs.symlink(target: str, link: str) -> fs.Error?` | makes `link` a symbolic link to `target`, replacing a link already there |
-| `fs.temp_dir() -> afkd.Scope` | a withable: runs its block in a new directory, removed after it |
-| `fs.lock(path: str) -> afkd.Scope` | a withable: holds an exclusive lock on the file `path` for its block |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `fs.read_file(path: str) -> Result[str, fs.Error]` | the file's text; or the error of why it could not be read | no |
+| `fs.write_file(path: str, text: str) -> fs.Error?` | writes `text` as the file's whole content | no |
+| `fs.is_file(path: str) -> bool` | whether a regular file is there | no |
+| `fs.is_dir(path: str) -> bool` | whether a directory is there | no |
+| `fs.exists(path: str) -> bool` | whether anything is there | no |
+| `fs.make_dir(path: str, ~parents := false) -> fs.Error?` | creates a directory; `~parents=true` creates its missing parents and accepts one that exists | no |
+| `fs.remove_file(path: str, ~force := false) -> fs.Error?` | deletes a file; `~force=true` accepts one that is missing | no |
+| `fs.remove_dir(path: str, ~recursive := false, ~force := false) -> fs.Error?` | deletes an empty directory; `~recursive=true` deletes a tree, `~force=true` accepts one that is missing | no |
+| `fs.list_dir(path: str) -> Result[List[str], fs.Error]` | the names in the directory, sorted; or the error of why it could not be read | no |
+| `fs.glob(pattern: str) -> Result[List[str], fs.Error]` | the paths `pattern`'s `*`, `?` and `**` match, sorted; or the error of why the pattern is wrong | no |
+| `fs.copy(from: str, to: str) -> fs.Error?` | copies a file, or a directory whole, to `to` | no |
+| `fs.move(from: str, to: str) -> fs.Error?` | moves a file or a directory to `to` | no |
+| `fs.append_file(path: str, text: str) -> fs.Error?` | adds `text` at the file's end, creating a missing file | no |
+| `fs.stat(path: str) -> Result[fs.Stat, fs.Error]` | the entry's size, modified time and kind; or the error of why it could not be read | no |
+| `fs.symlink(target: str, link: str) -> fs.Error?` | makes `link` a symbolic link to `target`, replacing a link already there | no |
+| `fs.temp_dir() -> afkd.Scope` | a withable: runs its block in a new directory, removed after it | no |
+| `fs.lock(path: str) -> afkd.Scope` | a withable: holds an exclusive lock on the file `path` for its block | no |
 
 - **`fs.read_file`** returns a result: `.ok` of the text, or `.err` of the error, read with `match` or `??` (§4.13). Its error's `message` is the bare reason: `no such file`, `permission denied`, `is a directory`, `not UTF-8 text`, or the host's own text.
 - **`fs.write_file`** creates the file or replaces its whole content, as UTF-8. It writes a temporary file beside it and renames it over, so a reader never sees half a file and a failed write leaves the old content. It never creates a missing parent: call `fs.make_dir(dir, ~parents=true)` first. Its error's `message` is `no such directory`, `permission denied`, `is a directory`, or the host's text.
@@ -5273,22 +5277,22 @@ main :: proc(args: List[str]) {
 
 ### 14.4 `git`
 
-| Signature | Does |
-| --- | --- |
-| `git.fetch(remote: str, ref: str) -> afkd.Process_Result` | `git fetch <remote> <ref>` |
-| `git.is_merged(commit: str, ~into: str) -> Result[bool, git.Error]` | whether `commit` is an ancestor of `into` |
-| `git.worktree(rev: str) -> afkd.Scope` | a withable: a throwaway worktree cut from `rev` |
-| `git.rev_parse(rev: str) -> Result[str, git.Error]` | the full hash of the object `rev` names; or the error of why git names none |
-| `git.current_branch() -> Result[str?, git.Error]` | the branch `HEAD` is on, `nil` on a detached head; or the error of why git cannot tell |
-| `git.is_clean() -> Result[bool, git.Error]` | whether nothing is staged, unstaged or untracked; or the error of why git cannot tell |
-| `git.changed_files(from: str, ~to := "HEAD") -> Result[List[str], git.Error]` | the paths that differ between `from` and `to`; or the error of why git cannot compare them |
-| `git.checkout(rev: str) -> git.Error?` | checks out `rev`: its branch, or a detached head at it |
-| `git.reset(rev: str, ~hard := false) -> git.Error?` | moves the current branch and the index to `rev`; `~hard=true` the working tree too |
-| `git.rebase(onto: str) -> git.Error?` | replays the current branch's commits onto `onto`; a rebase that stops is aborted |
-| `git.add(paths: List[str]) -> git.Error?` | stages `paths`, their removals included |
-| `git.commit(message: str) -> git.Error?` | commits what is staged with `message` |
-| `git.push(remote: str, ref: str, ~force := false) -> git.Error?` | pushes `ref` to `remote`; `~force=true` overwrites what is there |
-| `git.clone(url: str, dir: str) -> git.Error?` | clones `url` into the new directory `dir` |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `git.fetch(remote: str, ref: str) -> afkd.Process_Result` | `git fetch <remote> <ref>` | no |
+| `git.is_merged(commit: str, ~into: str) -> Result[bool, git.Error]` | whether `commit` is an ancestor of `into` | no |
+| `git.worktree(rev: str) -> afkd.Scope` | a withable: a throwaway worktree cut from `rev` | no |
+| `git.rev_parse(rev: str) -> Result[str, git.Error]` | the full hash of the object `rev` names; or the error of why git names none | no |
+| `git.current_branch() -> Result[str?, git.Error]` | the branch `HEAD` is on, `nil` on a detached head; or the error of why git cannot tell | no |
+| `git.is_clean() -> Result[bool, git.Error]` | whether nothing is staged, unstaged or untracked; or the error of why git cannot tell | no |
+| `git.changed_files(from: str, ~to := "HEAD") -> Result[List[str], git.Error]` | the paths that differ between `from` and `to`; or the error of why git cannot compare them | no |
+| `git.checkout(rev: str) -> git.Error?` | checks out `rev`: its branch, or a detached head at it | no |
+| `git.reset(rev: str, ~hard := false) -> git.Error?` | moves the current branch and the index to `rev`; `~hard=true` the working tree too | no |
+| `git.rebase(onto: str) -> git.Error?` | replays the current branch's commits onto `onto`; a rebase that stops is aborted | no |
+| `git.add(paths: List[str]) -> git.Error?` | stages `paths`, their removals included | no |
+| `git.commit(message: str) -> git.Error?` | commits what is staged with `message` | no |
+| `git.push(remote: str, ref: str, ~force := false) -> git.Error?` | pushes `ref` to `remote`; `~force=true` overwrites what is there | no |
+| `git.clone(url: str, dir: str) -> git.Error?` | clones `url` into the new directory `dir` | no |
 
 - **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is `sh("git clone …", ~timeout=1h)`.
 - **`git.fetch`** gives the `afkd.Process_Result` of `git fetch <remote> <ref>`.
@@ -5399,10 +5403,10 @@ changelog :: service(manual) {
 
 ### 14.5 `env`
 
-| Signature | Does |
-| --- | --- |
-| `env.get(name: str) -> str?` | the daemon's variable `name`; `nil` when it is unset, `""` when it is empty |
-| `env.vars(vars: Map[str]) -> afkd.Scope` | a withable: overlays `vars` on the child processes' environment for its block |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `env.get(name: str) -> str?` | the daemon's variable `name`; `nil` when it is unset, `""` when it is empty | yes |
+| `env.vars(vars: Map[str]) -> afkd.Scope` | a withable: overlays `vars` on the child processes' environment for its block | no |
 
 - **`env.get` reads when it is evaluated.** In a constant, a setting or a parameter default, that is at load (§17.1); in code, when the line runs. A variable is never required at load: a config that needs one gives it a fallback with `??`, or checks it against `nil`.
 - **It reads the daemon's own environment only.** It never sees a service's `env` setting or an `env.vars` overlay: those are for child processes, which read them as `$NAME` (§17.4).
@@ -5443,12 +5447,12 @@ sync :: service(interval) {
 
 ### 14.6 `afkd`: services
 
-| Signature | Completes when |
-| --- | --- |
-| `afkd.start(s: str, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the service is started |
-| `afkd.stop(s: str, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the service is stopped: drained, and its `on_stop` done |
-| `afkd.restart(s: str, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the service is started again |
-| `afkd.run(s: str, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the run is delivered, not finished |
+| Signature | Completes when | At load |
+| --- | --- | --- |
+| `afkd.start(s: str, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the service is started | no |
+| `afkd.stop(s: str, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the service is stopped: drained, and its `on_stop` done | no |
+| `afkd.restart(s: str, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the service is started again | no |
+| `afkd.run(s: str, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | the run is delivered, not finished | no |
 
 - **`s`** is the service's name as a string, or `self` (§10.7). The name is the service's identity, the one the CLI and `afkd top` print: `develop` in package main and `lunchbox.develop` in package `lunchbox`, whatever package the call is written in. The plain name reaches the service and every live copy of it, `"develop.1"` one copy, and `"develop.#{i}"` a computed one (§10.6).
 - **A name written as a literal** in a daemon config's code, with no `daemon`, is checked at load against the config's own services, so a misspelt one is an error with the did-you-mean an unknown name gets (§1.4). A copy's literal names a declared service, whatever its index. A computed name is judged when the call runs: one the daemon has no service by is a no-op that returns `nil`, as an index past the last copy is. A script's call, and any call with a `daemon`, is the daemon's it reaches to judge, which returns `no service named … at <endpoint>` for a name it has no service by (§18.4).
@@ -5489,14 +5493,14 @@ if drained != nil { fail("stop on orion: #{drained.message}") }
 
 ### 14.7 `afkd`: reload, quit and capacity
 
-| Signature | Does |
-| --- | --- |
-| `afkd.reload(~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | re-reads the config and applies it between runs |
-| `afkd.quit(~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | quits afkd, which exits 0 for its process manager to start it again |
-| `afkd.get_capacity(q: str, ~daemon: afkd.Daemon? = nil) -> Result[int, afkd.Daemon_Error]` | reads lane `q`'s capacity as it is now (§9.3) |
-| `afkd.set_capacity(q: str, capacity: int, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | sets lane `q`'s capacity, 0 to 32, in memory (§9.3) |
-| `afkd.reset_capacity(q: str, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | restores lane `q`'s declared capacity |
-| `afkd.connect(endpoint: str, ~password: str? = nil) -> afkd.Daemon` | names the daemon at `endpoint`, `host[:port]`, which each call made with it dials |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `afkd.reload(~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | re-reads the config and applies it between runs | no |
+| `afkd.quit(~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | quits afkd, which exits 0 for its process manager to start it again | no |
+| `afkd.get_capacity(q: str, ~daemon: afkd.Daemon? = nil) -> Result[int, afkd.Daemon_Error]` | reads lane `q`'s capacity as it is now (§9.3) | no |
+| `afkd.set_capacity(q: str, capacity: int, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | sets lane `q`'s capacity, 0 to 32, in memory (§9.3) | no |
+| `afkd.reset_capacity(q: str, ~daemon: afkd.Daemon? = nil) -> afkd.Daemon_Error?` | restores lane `q`'s declared capacity | no |
+| `afkd.connect(endpoint: str, ~password: str? = nil) -> afkd.Daemon` | names the daemon at `endpoint`, `host[:port]`, which each call made with it dials | no |
 
 - **`afkd.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call returns an error.
 - **`afkd.quit`** asks afkd to drain and exit, and returns at once. The run that asked goes on to its end, as every run in flight does (§17.6).
@@ -5546,18 +5550,18 @@ $ echo "heavy on lab: #{on_lab}"
 
 ### 14.8 `time`
 
-| Signature | Does |
-| --- | --- |
-| `time.sleep(d: duration)` | waits `d`; a statement only |
-| `time.now() -> time.Time` | reads the clock |
-| `time.since(t: time.Time) -> duration` | how long ago `t` was read |
-| `time.to_unix(t: time.Time) -> int` | the whole seconds from 1970-01-01T00:00:00 UTC to `t` |
-| `time.from_unix(seconds: int) -> time.Time` | the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC |
-| `time.today() -> time.Time` | the first second of today's date in the daemon's zone, its midnight |
-| `time.add(t: time.Time, d: duration) -> time.Time` | `t` moved by `d`, back when `d` is negative |
-| `time.weekday(t: time.Time) -> int` | `t`'s day of the week in the daemon's zone, Monday 1 to Sunday 7 |
-| `time.format(t: time.Time, layout: str) -> str` | `t` written by the strftime `layout` in the daemon's zone |
-| `time.parse(text: str, layout: str) -> Result[time.Time, time.Error]` | the time `text` names when read by the strftime `layout`; or the error of why it names none |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `time.sleep(d: duration)` | waits `d`; a statement only | no |
+| `time.now() -> time.Time` | reads the clock | no |
+| `time.since(t: time.Time) -> duration` | how long ago `t` was read | no |
+| `time.to_unix(t: time.Time) -> int` | the whole seconds from 1970-01-01T00:00:00 UTC to `t` | no |
+| `time.from_unix(seconds: int) -> time.Time` | the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC | no |
+| `time.today() -> time.Time` | the first second of today's date in the daemon's zone, its midnight | no |
+| `time.add(t: time.Time, d: duration) -> time.Time` | `t` moved by `d`, back when `d` is negative | no |
+| `time.weekday(t: time.Time) -> int` | `t`'s day of the week in the daemon's zone, Monday 1 to Sunday 7 | no |
+| `time.format(t: time.Time, layout: str) -> str` | `t` written by the strftime `layout` in the daemon's zone | no |
+| `time.parse(text: str, layout: str) -> Result[time.Time, time.Error]` | the time `text` names when read by the strftime `layout`; or the error of why it names none | no |
 
 - A stop of the service, or a drain of the daemon, wakes `time.sleep` at once, and that is not a fault: the code goes on with its next statement (§17.6).
 - `sleep` is not a prelude function, and no other `time` function is either. A bare `sleep(…)` is an error whose hint writes the call as `time.sleep(…)`, with its import when the file lacks one.
@@ -5671,12 +5675,12 @@ main :: proc(args: List[str]) {
 
 ### 14.9 `int`, `float` and `bool`
 
-| Signature | Does |
-| --- | --- |
-| `int.from_str(s: str) -> Result[int, int.Error]` | `s` as an `int`; or the error of why it is not one |
-| `int.to_str(n: int) -> str` | `n` as text, the text `#{n}` gives |
-| `float.from_str(s: str) -> Result[float, float.Error]` | `s` as a `float`; or the error of why it is not one |
-| `float.to_str(x: float) -> str` | `x` as text, the text `#{x}` gives |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `int.from_str(s: str) -> Result[int, int.Error]` | `s` as an `int`; or the error of why it is not one | yes |
+| `int.to_str(n: int) -> str` | `n` as text, the text `#{n}` gives | yes |
+| `float.from_str(s: str) -> Result[float, float.Error]` | `s` as a `float`; or the error of why it is not one | yes |
+| `float.to_str(x: float) -> str` | `x` as text, the text `#{x}` gives | yes |
 
 - **A number type's own package.** `import "std:int"` binds `int`, and `import "std:float"` binds `float`, beside the type and the prelude's conversion of that name (§14.2). Where a type is written, `int` is the type; a bare `int(x)` is the prelude's conversion, imported or not; `int.<name>` in an expression is the package, as are `int.Error` and `float.Error`. Imported `as whole`, the package is read as `whole.from_str`. Without the import, `int(x)` still converts, and `int.from_str(s)` is §12.5's missing-import error.
 - **Trimmed, then whole.** Leading and trailing whitespace is trimmed first, so a `$` command's output parses with its trailing newline. After that, the whole string is the number: `"42abc"`, `"4 2"` and `""` are not numbers.
@@ -5711,11 +5715,11 @@ match int.from_str(count.stdout) {
 
 `bool` has a package of the same shape, and a lenient read of a flag beside it.
 
-| Signature | Does |
-| --- | --- |
-| `bool.from_str(s: str) -> Result[bool, bool.Error]` | `s` as a `bool`; or the error of why it is not one |
-| `bool.to_str(b: bool) -> str` | `b` as text, the text `#{b}` gives |
-| `bool.parse_str(s: str) -> bool?` | `s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `bool.from_str(s: str) -> Result[bool, bool.Error]` | `s` as a `bool`; or the error of why it is not one | yes |
+| `bool.to_str(b: bool) -> str` | `b` as text, the text `#{b}` gives | yes |
+| `bool.parse_str(s: str) -> bool?` | `s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one | yes |
 
 - **A `bool`'s own package.** `import "std:bool"` binds `bool` beside the type, as `import "std:str"` binds `str`. Where a type is written, `bool` is the type, imported or not; `bool.<name>` in an expression is the package, as is `bool.Error`. Imported `as flag`, the package is read as `flag.from_str`, and `bool` is still the type. Without the import, `bool.from_str(s)` is §12.5's missing-import error.
 - **`bool.from_str` reads the literals.** After trimming, as `int.from_str` trims, the whole string is `true` or `false`, spelled as the literals are (§1.7). Any other text is an `.err` whose `message` is `not a bool`: `"True"`, `"TRUE"`, `"1"`, `"0"`, `"yes"` and `""` among them.
@@ -5762,16 +5766,16 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 
 ### 14.10 `json`
 
-| Signature | Does |
-| --- | --- |
-| `json.string(text: str, path: str) -> Result[str?, json.Error]` | the string at `path` in `text`, or `nil` where the path reaches nothing; or the error of why it cannot be read |
-| `json.int(text: str, path: str) -> Result[int?, json.Error]` | the same for an `int` |
-| `json.float(text: str, path: str) -> Result[float?, json.Error]` | the same for a `float` |
-| `json.bool(text: str, path: str) -> Result[bool?, json.Error]` | the same for a `bool` |
-| `json.strings(text: str, path: str) -> Result[List[str], json.Error]` | the strings `path` reaches, in document order; or the error of why they cannot be read |
-| `json.ints(text: str, path: str) -> Result[List[int], json.Error]` | the same for `int`s |
-| `json.decode(text: str, T) -> Result[T, json.Error]` | the whole of `text` as a value of type `T`; or the error of where it falls short of `T` |
-| `json.encode(value, ~indent := false) -> str` | the JSON text of `value`, with no whitespace, or with `indent` two spaces per level and one member or item per line |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `json.string(text: str, path: str) -> Result[str?, json.Error]` | the string at `path` in `text`, or `nil` where the path reaches nothing; or the error of why it cannot be read | no |
+| `json.int(text: str, path: str) -> Result[int?, json.Error]` | the same for an `int` | no |
+| `json.float(text: str, path: str) -> Result[float?, json.Error]` | the same for a `float` | no |
+| `json.bool(text: str, path: str) -> Result[bool?, json.Error]` | the same for a `bool` | no |
+| `json.strings(text: str, path: str) -> Result[List[str], json.Error]` | the strings `path` reaches, in document order; or the error of why they cannot be read | no |
+| `json.ints(text: str, path: str) -> Result[List[int], json.Error]` | the same for `int`s | no |
+| `json.decode(text: str, T) -> Result[T, json.Error]` | the whole of `text` as a value of type `T`; or the error of where it falls short of `T` | no |
+| `json.encode(value, ~indent := false) -> str` | the JSON text of `value`, with no whitespace, or with `indent` two spaces per level and one member or item per line | no |
 
 - **Parsed on every call.** `text` is one JSON value (RFC 8259) with only whitespace around it. Each call parses it again, and nothing is kept between calls. Where an object repeats a key, the last one wins.
 - **Paths.** `.` separates keys, `[n]` is an array's item from 0, and `[]` is every item of an array. A key holding `.`, `[` or `]` is written `["a.b"]`, whose only escapes are `\"` and `\\`. `""` is the whole document. A bare key holds any other character, spaces and unicode included.
@@ -5967,12 +5971,12 @@ catalog :: service(manual) {
 
 ### 14.11 `io`
 
-| Signature | Does |
-| --- | --- |
-| `io.read_line(prompt := "") -> str?` | shows `prompt`, then reads one line the user types; `nil` at the end of input |
-| `io.print(text: str)` | writes `text` to stdout as it is |
-| `io.println(text := "")` | writes `text` and a newline to stdout |
-| `io.eprintln(text := "")` | writes `text` and a newline to stderr |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `io.read_line(prompt := "") -> str?` | shows `prompt`, then reads one line the user types; `nil` at the end of input | no |
+| `io.print(text: str)` | writes `text` to stdout as it is | no |
+| `io.println(text := "")` | writes `text` and a newline to stdout | no |
+| `io.eprintln(text := "")` | writes `text` and a newline to stderr | no |
 
 - **The prompt goes to stderr**, as it is, with no newline added, so a script's stdout stays clean when it is piped. With no prompt, or `""`, nothing is written.
 - **The line comes from stdin**, a terminal or a pipe alike, so `echo main | afkd do_something.afkd` answers it. It comes back without its `\n` or `\r\n`, and a `\r` anywhere else is kept. A last line with no newline is still a line. Bytes that are not UTF-8 read as U+FFFD.
@@ -6028,11 +6032,11 @@ main :: proc(args: List[str]) {
 
 ### 14.12 `os`
 
-| Signature | Does |
-| --- | --- |
-| `os.platform() -> str` | the system afkd was built for: `"linux"`, `"macos"` or `"windows"` |
-| `os.hostname() -> str` | the machine's name |
-| `os.which(name: str) -> str?` | the path of program `name` on `PATH`; `nil` when it is not there |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `os.platform() -> str` | the system afkd was built for: `"linux"`, `"macos"` or `"windows"` | yes |
+| `os.hostname() -> str` | the machine's name | yes |
+| `os.which(name: str) -> str?` | the path of program `name` on `PATH`; `nil` when it is not there | no |
 
 - **The platform** is fixed when afkd is built. On a system other than those three it is that system's own lowercase name, such as `"freebsd"`.
 - **The name** is the one `uname -n` prints. It is not looked up in DNS, so it is not a fully qualified name. Bytes that are not UTF-8 read as U+FFFD.
@@ -6068,10 +6072,10 @@ main :: proc(args: List[str]) {
 
 ### 14.13 `hash`
 
-| Signature | Does |
-| --- | --- |
-| `hash.sha256(text: str) -> str` | the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits |
-| `hash.sha256_file(path: str) -> Result[str, hash.Error]` | the SHA-256 of the file's bytes; or the error of why it could not be read |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `hash.sha256(text: str) -> str` | the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits | yes |
+| `hash.sha256_file(path: str) -> Result[str, hash.Error]` | the SHA-256 of the file's bytes; or the error of why it could not be read | no |
 
 - **The digest** is what `sha256sum` prints: 64 lowercase hex digits.
 - **`hash.sha256` hashes the string's bytes exactly**, with nothing added. So `hash.sha256("abc")` is `printf %s abc | sha256sum`, not `echo abc | sha256sum`, whose line ends in a newline.
@@ -6112,11 +6116,11 @@ main :: proc(args: List[str]) {
 
 ### 14.14 `re`
 
-| Signature | Does |
-| --- | --- |
-| `re.match(pattern: str, s: str) -> Result[bool, re.Error]` | whether `pattern` matches anywhere in `s`; or the error of why the pattern is invalid |
-| `re.find_all(pattern: str, s: str) -> Result[List[str], re.Error]` | every match in `s`, or its first group's text when the pattern has a group; or the error of why the pattern is invalid |
-| `re.replace(pattern: str, s: str, replacement: str) -> Result[str, re.Error]` | `s` with every match replaced, `$1` naming a group; or the error of why the pattern is invalid |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `re.match(pattern: str, s: str) -> Result[bool, re.Error]` | whether `pattern` matches anywhere in `s`; or the error of why the pattern is invalid | yes |
+| `re.find_all(pattern: str, s: str) -> Result[List[str], re.Error]` | every match in `s`, or its first group's text when the pattern has a group; or the error of why the pattern is invalid | yes |
+| `re.replace(pattern: str, s: str, replacement: str) -> Result[str, re.Error]` | `s` with every match replaced, `$1` naming a group; or the error of why the pattern is invalid | yes |
 
 - **The syntax** is that of Rust's `regex` crate, and it is Unicode-aware: `.`, `\w` and `\d` take any Unicode character, letter or digit, `[0-9]` takes the ASCII digits only, and `(?i)`, `(?m)`, `(?s)` and `(?x)` set flags. A `"…"` string writes a backslash as `\\` (§1.8), so the pattern `\d+` is written `"\\d+"`.
 - **Linear time.** A match takes time linear in the length of `s`, whatever the pattern, so no pattern can hang a run. There are no backreferences and no look-around, which only a backtracking engine runs, so a pattern with one is invalid.
@@ -6166,16 +6170,16 @@ main :: proc(args: List[str]) {
 
 ### 14.15 `math`
 
-| Signature | Does |
-| --- | --- |
-| `math.round(x: float, ~places := 0) -> float` | `x` rounded half away from zero to `places` decimals |
-| `math.floor(x: float) -> float` | the greatest whole number not above `x` |
-| `math.ceil(x: float) -> float` | the least whole number not below `x` |
-| `math.abs(x) -> int or float` | `x` without its sign, an `int` for an `int` and a `float` for a `float` |
-| `math.pow(x: float, y: float) -> float` | `x` to the power `y` |
-| `math.min(xs) -> int or float` | the least item of a `List[int]` or a `List[float]`, the first of equals |
-| `math.max(xs) -> int or float` | the greatest item of a `List[int]` or a `List[float]`, the first of equals |
-| `math.sum(xs) -> int or float` | the items of a `List[int]` or a `List[float]` added from left to right; `0` or `0.0` when it is empty |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `math.round(x: float, ~places := 0) -> float` | `x` rounded half away from zero to `places` decimals | yes |
+| `math.floor(x: float) -> float` | the greatest whole number not above `x` | yes |
+| `math.ceil(x: float) -> float` | the least whole number not below `x` | yes |
+| `math.abs(x) -> int or float` | `x` without its sign, an `int` for an `int` and a `float` for a `float` | yes |
+| `math.pow(x: float, y: float) -> float` | `x` to the power `y` | yes |
+| `math.min(xs) -> int or float` | the least item of a `List[int]` or a `List[float]`, the first of equals | yes |
+| `math.max(xs) -> int or float` | the greatest item of a `List[int]` or a `List[float]`, the first of equals | yes |
+| `math.sum(xs) -> int or float` | the items of a `List[int]` or a `List[float]` added from left to right; `0` or `0.0` when it is empty | yes |
 
 - **`round`, `floor`, `ceil` and `pow` take floats.** Nothing converts an int to a float by itself (§3.2), and an int needs no rounding. `int(math.floor(x))` gives an int back.
 - **The result follows the argument.** `math.abs(-3)` is an `int` and `math.abs(-2.5)` a `float`. `math.min`, `math.max` and `math.sum` give their list's item type, so the sum of a `List[float]` is a `float`.
@@ -6216,11 +6220,11 @@ main :: proc(args: List[str]) {
 
 ### 14.16 `csv`
 
-| Signature | Does |
-| --- | --- |
-| `csv.decode(text: str, ~sep := ",") -> Result[List[Map[str]], csv.Error]` | each row after the header as a map from the header's names to its fields; or the error of where the text is not CSV |
-| `csv.decode_rows(text: str, ~sep := ",") -> Result[List[List[str]], csv.Error]` | every row as its fields, the first row included; or the error of where the text is not CSV |
-| `csv.encode(rows: List[List[str]], ~sep := ",") -> str` | the rows as CSV text, each ending in `\n`, a field quoted where it holds the separator, a `"`, a `\r` or a `\n` |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `csv.decode(text: str, ~sep := ",") -> Result[List[Map[str]], csv.Error]` | each row after the header as a map from the header's names to its fields; or the error of where the text is not CSV | yes |
+| `csv.decode_rows(text: str, ~sep := ",") -> Result[List[List[str]], csv.Error]` | every row as its fields, the first row included; or the error of where the text is not CSV | yes |
+| `csv.encode(rows: List[List[str]], ~sep := ",") -> str` | the rows as CSV text, each ending in `\n`, a field quoted where it holds the separator, a `"`, a `\r` or a `\n` | yes |
 
 - **The text is RFC 4180's.** A field is quoted or not. A quoted field may hold the separator, a line break and `""` for each `"`, and its text is kept as written, a `\r\n` inside it included. A row ends at `\n` or `\r\n`, and a lone `\r` is data. A final line break adds no row. Spaces are data, so ` "a"` is an unquoted field with a stray `"` in it. A leading UTF-8 byte order mark is dropped.
 - **Every field is a `str`.** `int.from_str` reads a number out of one (§14.9).
@@ -6289,11 +6293,11 @@ main :: proc(args: List[str]) {
 
 ### 14.17 `http`
 
-| Signature | Does |
-| --- | --- |
-| `http.get(url: str, ~headers: Map[str] = { }, ~timeout := 30s) -> Result[http.Response, http.Error]` | the response to a `GET` of `url`; or the error of why no answer came |
-| `http.post(url: str, body: str, ~headers: Map[str] = { }, ~timeout := 30s) -> Result[http.Response, http.Error]` | the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON; or the error of why no answer came |
-| `http.request(method: str, url: str, ~body := "", ~headers: Map[str] = { }, ~timeout := 30s) -> Result[http.Response, http.Error]` | the response to a request of any `method` to `url`; or the error of why no answer came |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `http.get(url: str, ~headers: Map[str] = { }, ~timeout := 30s) -> Result[http.Response, http.Error]` | the response to a `GET` of `url`; or the error of why no answer came | no |
+| `http.post(url: str, body: str, ~headers: Map[str] = { }, ~timeout := 30s) -> Result[http.Response, http.Error]` | the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON; or the error of why no answer came | no |
+| `http.request(method: str, url: str, ~body := "", ~headers: Map[str] = { }, ~timeout := 30s) -> Result[http.Response, http.Error]` | the response to a request of any `method` to `url`; or the error of why no answer came | no |
 
 - **An `http.Response`** has the fields `status`, an `int`, `headers`, a `Map[str]`, and `body`, a `str`. It does not compare and does not interpolate, as `webhook.Request` does not.
 - **A status of 400 or more is a response, not an error.** A 404 or a 500 gives `.ok` of its response, so the caller reads `resp.status`. The `http.Error` is only for a request that got no answer.
@@ -6365,14 +6369,14 @@ main :: proc(args: List[str]) {
 
 ### 14.18 `path`
 
-| Signature | Does |
-| --- | --- |
-| `path.join(parts: List[str]) -> str` | `parts` joined by one separator each, empty parts dropped and no separator doubled where two parts meet |
-| `path.base(p: str) -> str` | the last name in `p`, trailing separators ignored |
-| `path.dir(p: str) -> str` | `p` without its last name; `"."` when it has no directory |
-| `path.ext(p: str) -> str` | the last name's extension from its last `.`, or `""` |
-| `path.abs(p: str) -> str` | `p` joined onto the current directory, or `p` when it is absolute |
-| `path.home() -> str?` | the daemon's home directory; `nil` when it is unset or empty |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `path.join(parts: List[str]) -> str` | `parts` joined by one separator each, empty parts dropped and no separator doubled where two parts meet | yes |
+| `path.base(p: str) -> str` | the last name in `p`, trailing separators ignored | yes |
+| `path.dir(p: str) -> str` | `p` without its last name; `"."` when it has no directory | yes |
+| `path.ext(p: str) -> str` | the last name's extension from its last `.`, or `""` | yes |
+| `path.abs(p: str) -> str` | `p` joined onto the current directory, or `p` when it is absolute | no |
+| `path.home() -> str?` | the daemon's home directory; `nil` when it is unset or empty | no |
 
 - **They read text only**, `path.home` aside. None touches the filesystem, resolves a symlink, or resolves `.` or `..`, and a path need not exist. A separator is `/`, and `\` too on Windows. Names are UTF-8 and keep every character: `path.base("logs/rapport — 日本.md")` is `"rapport — 日本.md"`.
 - **`path.join` takes its parts as one list**, since a proc takes no variadic arguments (§6.2): `path.join([ dir, "logs", name ])`, not `"#{dir}/#{name}"`. It drops empty parts and writes the platform's separator, `/` or `\`, between the parts it keeps. Where two parts meet, the separators that end the first and start the second become one, so `path.join([ "/srv/", "/site" ])` is `"/srv/site"` and `path.join([ "a", "/", "b" ])` is `"a/b"`. The first part's leading separators, the last part's trailing ones and a doubled separator inside one part stay as written: `path.join([ "a", "b/" ])` is `"a/b/"`. `path.join([])` is `""`.
@@ -6409,18 +6413,18 @@ main :: proc(args: List[str]) {
 
 ### 14.19 `str`
 
-| Signature | Does |
-| --- | --- |
-| `str.split(s: str, sep: str) -> List[str]` | `s` cut at every `sep`, which is dropped; its characters when `sep` is `""` |
-| `str.join(xs: List[str], sep: str) -> str` | the strings of `xs` with `sep` between each two |
-| `str.lines(s: str) -> List[str]` | the lines of `s`, each without its `\n` or `\r\n`; no empty last line after a final line end |
-| `str.trim(s: str) -> str` | `s` without the whitespace at either end |
-| `str.replace(s: str, old: str, new: str) -> str` | `s` with every `old` replaced by `new`, left to right |
-| `str.contains(s: str, sub: str) -> bool` | whether `sub` occurs in `s` |
-| `str.starts_with(s: str, prefix: str) -> bool` | whether `s` begins with `prefix` |
-| `str.ends_with(s: str, suffix: str) -> bool` | whether `s` ends with `suffix` |
-| `str.lower(s: str) -> str` | `s` in lower case, by Unicode's case mapping |
-| `str.upper(s: str) -> str` | `s` in upper case, by Unicode's case mapping |
+| Signature | Does | At load |
+| --- | --- | --- |
+| `str.split(s: str, sep: str) -> List[str]` | `s` cut at every `sep`, which is dropped; its characters when `sep` is `""` | yes |
+| `str.join(xs: List[str], sep: str) -> str` | the strings of `xs` with `sep` between each two | yes |
+| `str.lines(s: str) -> List[str]` | the lines of `s`, each without its `\n` or `\r\n`; no empty last line after a final line end | yes |
+| `str.trim(s: str) -> str` | `s` without the whitespace at either end | yes |
+| `str.replace(s: str, old: str, new: str) -> str` | `s` with every `old` replaced by `new`, left to right | yes |
+| `str.contains(s: str, sub: str) -> bool` | whether `sub` occurs in `s` | yes |
+| `str.starts_with(s: str, prefix: str) -> bool` | whether `s` begins with `prefix` | yes |
+| `str.ends_with(s: str, suffix: str) -> bool` | whether `s` ends with `suffix` | yes |
+| `str.lower(s: str) -> str` | `s` in lower case, by Unicode's case mapping | yes |
+| `str.upper(s: str) -> str` | `s` in upper case, by Unicode's case mapping | yes |
 
 - **They keep every character.** A string is UTF-8, and a character is a Unicode scalar value, the unit `len` counts (§2.2). Matching is exact, with no case folding and no normalization: `str.contains("ABC", "b")` is `false`, and a precomposed `é` does not match `e` followed by U+0301.
 - **`str.split` cuts at every `sep`**, left to right and without overlap, and gives one more item than `sep` occurs: `str.split("a,b,,c", ",")` is `[ "a", "b", "", "c" ]`, and `str.split("", ",")` is `[ "" ]`. So `str.join(str.split(s, sep), sep)` is `s` again. An empty `sep` gives the characters: `str.split("日本ü", "")` is `[ "日", "本", "ü" ]`, and `str.split("", "")` is `[ ]`. A run of spaces is not one separator, so `str.split("a  b", " ")` is `[ "a", "", "b" ]`.
@@ -6490,10 +6494,10 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 
 `agent:claude` and `agent:codex` are afkd's compiled-in agent kinds, a package each of the `agent` collection.
 
-| Package | Kind | Types | Function |
-| --- | --- | --- | --- |
-| `agent:claude` | `claude` | `claude.Agent`, `claude.Session`, `claude.Error`, `claude.Effort` | `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]` |
-| `agent:codex` | `codex` | `codex.Agent`, `codex.Session`, `codex.Error`, `codex.Effort` | `codex.session(agent: codex.Agent[T], ~key: str? = nil) -> codex.Session[T]` |
+| Package | Kind | Types | Function | At load |
+| --- | --- | --- | --- | --- |
+| `agent:claude` | `claude` | `claude.Agent`, `claude.Session`, `claude.Error`, `claude.Effort` | `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]` | no |
+| `agent:codex` | `codex` | `codex.Agent`, `codex.Session`, `codex.Error`, `codex.Effort` | `codex.session(agent: codex.Agent[T], ~key: str? = nil) -> codex.Session[T]` | no |
 
 - An agent of the kind is made by the call `claude.agent(…)`, under the name the file binds the package as (§7.1). Its arguments are §7.2's settings, and a call to it returns §7.4's result. An agent and a session read their spend as fields, `cost`, `turns` and `duration` on claude and `turns` and `duration` on codex (§7.4).
 - `claude.Effort` is the enum of the kind's `effort` words, `claude.Effort.high` (§2.8).
@@ -6651,7 +6655,7 @@ Every diagnostic the language's checks raise is in one file, the diagnostics cat
 
 | Evaluated | What |
 | --- | --- |
-| at load, and again at each reload | constants, settings, parameter defaults, the values of local definitions, the `daemon` block, plugin config files, the procs a constant, a setting or a parameter's default calls (§5.2), and every `env.get(…)` among them and `os.platform()` and `os.hostname()` in those procs |
+| at load, and again at each reload | constants, settings, parameter defaults, the values of local definitions, the `daemon` block, plugin config files, the procs a constant, a setting or a parameter's default calls (§5.2), and every call among them of a std function that runs at load, `env.get(…)`, `os.platform()`, `os.hostname()` and the functions that compute from their arguments (§14.1) |
 | when a slot runs | the slot's code and the procs it calls, every `env.get(…)`, `sh`, `fs`, `git` and `afkd` call in them, and the arguments of each call that makes a local agent (§7.1) |
 | never at run time | names, types, imports and signatures: all fixed at load |
 

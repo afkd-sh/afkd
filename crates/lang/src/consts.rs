@@ -20,7 +20,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::lexer::is_identifier;
 use crate::package::FileId;
-use crate::parser::{result_member, MAX_DEPTH};
+use crate::parser::{result_member, MAX_DEPTH, OK_MEMBER};
 use crate::resolve::{
     flatten, identity, member_key, member_span, not_declared, reads, self_outside,
     short_field_hint, slot_identity, type_not_value, unknown_run, Resolver, Target,
@@ -30,8 +30,10 @@ use crate::suggest::nearest;
 use crate::types::Type;
 
 pub use entries::Entries;
+pub use library::{call_at_load, LoadHost};
 
 mod entries;
+mod library;
 mod run;
 
 /// A value known at load.
@@ -68,6 +70,9 @@ pub enum Value {
         /// The values it carries, in order.
         values: Vec<Self>,
     },
+    /// A std error a call at load gave (§5.4), `re.match`'s `re.Error`: its fields by name,
+    /// `message` always, and `line` and `column` (ints) for a `csv.Error`.
+    Error(Entries),
     /// An instance of a schema (§5.11), known whole at load.
     Instance(Box<Instance>),
     /// A proc (§8.1): code, not data.
@@ -150,6 +155,7 @@ impl Value {
             | Self::Map(_)
             | Self::Struct { .. }
             | Self::Member { .. }
+            | Self::Error(_)
             | Self::Instance(_)
             | Self::Proc(_)
             | Self::Bound(_)
@@ -222,9 +228,9 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 
 /// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
-/// `Repo{ branch: "main", path: "/srv" }`, `.failed("red", 101)`, an instance by its name,
-/// `staging`, a proc by its identity, `lint`, and a bound one as its `bind`,
-/// `bind(comment, ~text="hi")`.
+/// `Repo{ branch: "main", path: "/srv" }`, `.failed("red", 101)`, a std error as a struct of
+/// its fields, `Error{ message: "not a number" }`, an instance by its name, `staging`, a proc
+/// by its identity, `lint`, and a bound one as its `bind`, `bind(comment, ~text="hi")`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -252,6 +258,10 @@ impl fmt::Display for Value {
             Self::Map(entries) => entries_text(entries, f),
             Self::Struct { name, fields } => {
                 f.write_str(name)?;
+                entries_text(fields, f)
+            }
+            Self::Error(fields) => {
+                f.write_str("Error")?;
                 entries_text(fields, f)
             }
             Self::Member { name, values } => {
@@ -561,7 +571,7 @@ struct Cx {
     /// reports.
     local: bool,
     /// A constant's own value, top-level or local, or a setting's or a parameter default's
-    /// call, which may call a proc, `len`, `contains` and `has_key` (§5.2).
+    /// call, which may call a proc or a std function that runs at load (§5.2).
     calls: bool,
     /// A setting's or a parameter default's call's argument (§5.3, §6.2): what is not
     /// known at load in it is the checker's or the IR builder's to report, as it is in the
@@ -571,13 +581,30 @@ struct Cx {
 
 /// What a constant's value holds, top-level or local, where it is refused something.
 const CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), operators, \
-     interpolation, lists, maps and struct literals, and calls of top-level procs and of len, \
-     contains and has_key";
+     interpolation, lists, maps and struct literals, and calls of top-level procs and of the std \
+     functions that run at load";
 
 /// What every other load-time value holds, which calls nothing but `env.get(…)`: a field
 /// default's, an instance's field and a constant agent's argument.
 const LOCAL_CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), \
      operators, interpolation, lists, maps and struct literals";
+
+/// What `left ?? right` gives (§6.4): `right` for `nil` and for a result's `.err`, a result's
+/// `.ok` value, and `left` itself otherwise, as a run's `??` gives.
+pub(crate) fn coalesced(left: Value, right: Value) -> Value {
+    match left {
+        Value::Nil => right,
+        Value::Member { name, mut values }
+            if result_member(&name).is_some() && values.len() == 1 =>
+        {
+            match values.pop() {
+                Some(ok) if name == OK_MEMBER => ok,
+                _ => right,
+            }
+        }
+        left => left,
+    }
+}
 
 /// What an `if`, `match` or `with` value is called where a constant is refused it: code,
 /// which runs only in a proc or slot.
@@ -1168,10 +1195,7 @@ impl<'p> Resolver<'p, '_> {
                 // Both sides are evaluated, so every name in them resolves.
                 let left = self.eval_nil_ok(cx, lhs, true);
                 let right = self.eval_nil_ok(cx, rhs, nil_ok);
-                match (left?, right?) {
-                    (Value::Nil, right) => Some(right),
-                    (left, _) => Some(left),
-                }
+                Some(coalesced(left?, right?))
             }
             _ => self.eval_value(cx, expr),
         }
@@ -1703,21 +1727,19 @@ impl<'p> Resolver<'p, '_> {
         let (first, rest) = args.split_first()?;
         let proc = self.bound_proc(cx, &first.value);
         // Every value is evaluated, so every name in them resolves.
-        let values: Vec<Option<(String, Value)>> = rest
+        let values: Vec<Option<(Option<&str>, Value)>> = rest
             .iter()
             .map(|arg| {
                 let value = self.eval(cx, &arg.value);
-                Some((arg.name.as_ref()?.name.clone(), value?))
+                Some((Some(arg.name.as_ref()?.name.as_str()), value?))
             })
             .collect();
         if first.name.is_some() {
             return None;
         }
-        let values = values.into_iter().collect::<Option<Vec<_>>>()?;
-        Some(Value::Bound(Box::new(BoundProc {
-            proc: proc?,
-            values: Entries::first_wins(values),
-        })))
+        let mut passed = vec![(None, Value::Proc(proc?))];
+        passed.extend(values.into_iter().collect::<Option<Vec<_>>>()?);
+        call_at_load(None, "bind", passed, &self.load_host())?.ok()
     }
 
     /// The proc `expr`, `bind`'s first argument, names: a proc of the file's package, local
@@ -1867,8 +1889,8 @@ impl<'p> Resolver<'p, '_> {
             let last = i + 1 == members.len();
             let mut entries = match value {
                 Value::Map(entries) => entries,
-                // A struct's missing field is the checker's.
-                Value::Struct { mut fields, .. } => {
+                // A struct's missing field is the checker's, and a std error's (§5.4).
+                Value::Struct { mut fields, .. } | Value::Error(mut fields) => {
                     value = fields.remove(&member_key(member))?;
                     continue;
                 }
@@ -2276,6 +2298,7 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
             return items.iter().try_for_each(|item| measure(item, size));
         }
         Value::Map(entries)
+        | Value::Error(entries)
         | Value::Struct {
             fields: entries, ..
         } => entries,
@@ -2290,8 +2313,8 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
 }
 
 /// Whether `value` nests deeper than `levels`, a value that holds no other being one
-/// level and each list, map, struct, instance or bound proc one more than its deepest
-/// item. Looks at most `levels + 1` deep, however deep `value` is.
+/// level and each list, map, struct, std error, instance or bound proc one more than its
+/// deepest item. Looks at most `levels + 1` deep, however deep `value` is.
 fn nests_deeper(value: &Value, levels: usize) -> bool {
     let Some(inner) = levels.checked_sub(1) else {
         return true;
@@ -2300,6 +2323,7 @@ fn nests_deeper(value: &Value, levels: usize) -> bool {
     match value {
         Value::List(items) | Value::Member { values: items, .. } => items.iter().any(deeper),
         Value::Map(entries)
+        | Value::Error(entries)
         | Value::Struct {
             fields: entries, ..
         } => entries.values().any(deeper),

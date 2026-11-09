@@ -1,0 +1,359 @@
+//! One datum, two paths: every std function that runs at load (§5.2) called through its
+//! load-time twin, [`afkd_lang::consts::call_at_load`], and through the interpreter, on the
+//! same arguments, giving the same value or failing with the same reason.
+
+use std::collections::BTreeSet;
+
+use afkd_lang::consts::{call_at_load, LoadHost, ProcRef};
+use afkd_lang::{std_at_load, Entries, Float};
+
+use super::*;
+
+/// An argument row: each argument with its name when it is named.
+type Row = Vec<(Option<&'static str>, Value)>;
+
+fn text(s: &str) -> Value {
+    Value::Str(s.to_owned())
+}
+
+fn float(v: f64) -> Value {
+    Value::Float(Float::new(v).unwrap())
+}
+
+fn texts(items: &[&str]) -> Value {
+    Value::List(items.iter().map(|item| text(item)).collect())
+}
+
+fn floats(items: &[f64]) -> Value {
+    Value::List(items.iter().map(|&item| float(item)).collect())
+}
+
+fn ints(items: &[i64]) -> Value {
+    Value::List(items.iter().map(|&item| Value::Int(item)).collect())
+}
+
+fn map(entries: &[(&str, Value)]) -> Value {
+    Value::Map(
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect(),
+    )
+}
+
+/// One positional argument.
+fn one(value: Value) -> Row {
+    vec![(None, value)]
+}
+
+/// Positional arguments.
+fn args<const N: usize>(values: [Value; N]) -> Row {
+    values.into_iter().map(|value| (None, value)).collect()
+}
+
+/// The rows every function that runs at load is called with, by its qualified name: the edge
+/// cases each core's own tests pin, with text that is not ASCII throughout.
+fn cases() -> Vec<(&'static str, Row)> {
+    let ledger = map(&[
+        ("öre", Value::Int(1250)),
+        ("kaffe — 日本", float(87.5)),
+        ("note", Value::Nil),
+    ]);
+    vec![
+        // The prelude (§14.1).
+        ("len", one(texts(&["a", "日本"]))),
+        ("len", one(ledger.clone())),
+        ("len", one(text("日本 ✓\u{301}"))),
+        ("has_key", args([ledger.clone(), text("kaffe — 日本")])),
+        ("has_key", args([ledger.clone(), text("kaffe")])),
+        ("contains", args([floats(&[-0.0]), float(0.0)])),
+        ("contains", args([texts(&["blog", "web-ui"]), text("web")])),
+        ("sort", one(texts(&["ö", "z", "a", "Z", "日本", ""]))),
+        ("sort", one(floats(&[0.0, -0.0, -1.5, 2.0]))),
+        ("sort", one(ints(&[3, i64::MIN, 3, -7]))),
+        ("sort", one(Value::List(Vec::new()))),
+        ("reverse", one(texts(&["a", "日本", "✓"]))),
+        ("unique", one(floats(&[-0.0, 0.0, 1.5]))),
+        ("unique", one(texts(&["日本", "a", "日本", ""]))),
+        (
+            "unique",
+            one(Value::List(vec![Value::Nil, text("a"), Value::Nil])),
+        ),
+        ("slice", args([ints(&[1, 2, 3, 4]), Value::Int(-3)])),
+        (
+            "slice",
+            vec![
+                (None, text("日本語テキスト")),
+                (None, Value::Int(2)),
+                (Some("to"), Value::Int(99)),
+            ],
+        ),
+        (
+            "slice",
+            vec![
+                (None, ints(&[1, 2, 3])),
+                (None, Value::Int(2)),
+                (Some("to"), Value::Int(1)),
+            ],
+        ),
+        ("keys", one(ledger.clone())),
+        ("values", one(ledger)),
+        ("int", one(float(-2.7))),
+        ("int", one(float(1e300))),
+        ("float", one(Value::Int(i64::MAX))),
+        ("fail", one(text("日本 ✓"))),
+        ("fail", Vec::new()),
+        (
+            "bind",
+            vec![
+                (None, Value::Proc(ProcRef::Named("notify".to_owned()))),
+                (Some("via"), text("pager — 日本")),
+                (Some("count"), Value::Int(2)),
+            ],
+        ),
+        // The machine that loads (§14.6, §14.12).
+        ("env.get", one(text("PATH"))),
+        ("env.get", one(text("AFKD_PARITY_UNSET_日本"))),
+        ("os.platform", Vec::new()),
+        ("os.hostname", Vec::new()),
+        // The number and bool packages (§14.9).
+        ("int.from_str", one(text(" 1_000\n"))),
+        ("int.from_str", one(text("x — 日本"))),
+        ("int.from_str", one(text("9223372036854775808"))),
+        ("int.to_str", one(Value::Int(i64::MIN))),
+        ("float.from_str", one(text("-2.5e-3"))),
+        ("float.from_str", one(text("1e999"))),
+        ("float.to_str", one(float(-0.0))),
+        ("float.to_str", one(float(1e300))),
+        ("bool.from_str", one(text("\ttrue\r\n"))),
+        ("bool.from_str", one(text("True"))),
+        ("bool.to_str", one(Value::Bool(false))),
+        ("bool.parse_str", one(text(" OFF "))),
+        ("bool.parse_str", one(text("ｙｅｓ"))),
+        // `hash` (§14.13).
+        ("hash.sha256", one(text(""))),
+        ("hash.sha256", one(text("日本 ✓"))),
+        // `re` (§14.14).
+        (
+            "re.match",
+            args([text(r"(?m)^status: \w+$"), text("deploy: 日本\nstatus: ok")]),
+        ),
+        ("re.match", args([text("(日本"), text("x")])),
+        (
+            "re.find_all",
+            args([
+                text(r"(?i)proj-(\d+)"),
+                text("PROJ-12 fixed, see proj-9 — 日本"),
+            ]),
+        ),
+        ("re.find_all", args([text("a*"), text("baaac")])),
+        (
+            "re.replace",
+            args([
+                text(r"(\d+)\.(\d+)\.(\d+)"),
+                text("café 1.2.3, メニュー 10.0.1"),
+                text("v$1.${2}x"),
+            ]),
+        ),
+        ("re.replace", args([text("("), text("x"), text("y")])),
+        // `math` (§14.15).
+        (
+            "math.round",
+            vec![(None, float(2.675)), (Some("places"), Value::Int(2))],
+        ),
+        ("math.round", one(float(-0.4))),
+        (
+            "math.round",
+            vec![(None, float(2.5)), (Some("places"), Value::Int(-1))],
+        ),
+        ("math.floor", one(float(-0.5))),
+        ("math.ceil", one(float(-0.5))),
+        ("math.abs", one(Value::Int(i64::MIN))),
+        ("math.abs", one(float(-0.0))),
+        ("math.pow", args([float(10.0), float(400.0)])),
+        ("math.pow", args([float(-8.0), float(0.5)])),
+        ("math.pow", args([float(9.0), float(0.5)])),
+        ("math.min", one(floats(&[0.0, -0.0, 1.5]))),
+        ("math.min", one(Value::List(Vec::new()))),
+        ("math.max", one(ints(&[3, -7, 12, 12]))),
+        (
+            "math.sum",
+            vec![
+                (None, Value::List(Vec::new())),
+                (Some("zero"), Value::Int(0)),
+            ],
+        ),
+        (
+            "math.sum",
+            vec![(None, Value::List(Vec::new())), (Some("zero"), float(0.0))],
+        ),
+        (
+            "math.sum",
+            vec![(None, floats(&[0.1, 0.2])), (Some("zero"), float(0.0))],
+        ),
+        (
+            "math.sum",
+            vec![
+                (None, ints(&[i64::MAX, 1, -2])),
+                (Some("zero"), Value::Int(0)),
+            ],
+        ),
+        // `csv` (§14.16).
+        (
+            "csv.decode",
+            vec![
+                (None, text("\u{feff}vara;öre\r\nkaffe — 日本;1250\r\n")),
+                (Some("sep"), text(";")),
+            ],
+        ),
+        ("csv.decode", one(text("\"日本\n✓\",b\nö,\"日本\"x\n"))),
+        (
+            "csv.decode_rows",
+            one(text("a,\"b, c\"\n\"say \"\"hej\"\"\",d\n")),
+        ),
+        (
+            "csv.decode_rows",
+            vec![(None, text("a")), (Some("sep"), text(";;"))],
+        ),
+        (
+            "csv.encode",
+            one(Value::List(vec![
+                texts(&["\u{feff}id", "a,b"]),
+                texts(&["two\nlines", "日本 ✓"]),
+            ])),
+        ),
+        // `path` (§14.18).
+        (
+            "path.join",
+            one(texts(&["/srv/", "/logs — 日本", "", "ü.md"])),
+        ),
+        ("path.base", one(text("/srv/logs — 日本/rapport — ü.md"))),
+        ("path.base", one(text("//"))),
+        ("path.dir", one(text("/"))),
+        ("path.dir", one(text("rapport.md"))),
+        ("path.ext", one(text(".bashrc"))),
+        ("path.ext", one(text("日本/ノート.テキスト"))),
+        // `str` (§14.19).
+        ("str.split", args([text("日本ü"), text("")])),
+        ("str.split", args([text("a — b — c"), text(" — ")])),
+        ("str.join", args([texts(&["a", "日本", ""]), text(" — ")])),
+        ("str.lines", one(text("a\r\nb\n\nc\rd\n"))),
+        ("str.trim", one(text("\u{3000} rapport ✓\t\n"))),
+        (
+            "str.replace",
+            args([text("aaa — 日本"), text("aa"), text("b")]),
+        ),
+        ("str.contains", args([text("rapport — 日本"), text("日本")])),
+        ("str.starts_with", args([text("日本語"), text("日本")])),
+        ("str.ends_with", args([text("rapport.md"), text(".MD")])),
+        ("str.lower", one(text("ÅSA İ ΣΑΣ"))),
+        ("str.upper", one(text("straße ﬁ"))),
+    ]
+}
+
+/// The qualified name of std function `name` of `ns`, `None` for the prelude.
+fn qualified(ns: Option<&str>, name: &str) -> String {
+    ns.map_or_else(|| name.to_owned(), |ns| format!("{ns}.{name}"))
+}
+
+#[test]
+fn every_function_that_runs_at_load_has_a_case() {
+    let marked: BTreeSet<String> = std_at_load()
+        .into_iter()
+        .map(|(ns, name)| qualified(ns, name))
+        .collect();
+    let cased: BTreeSet<String> = cases()
+        .into_iter()
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    assert_eq!(
+        marked.difference(&cased).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "marked to run at load, with no case"
+    );
+    assert_eq!(
+        cased.difference(&marked).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "a case of a function not marked to run at load"
+    );
+}
+
+#[test]
+fn each_twin_gives_what_the_engine_gives() {
+    let h = Harness::new("$ echo ready", "");
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+        spent: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    let host = LoadHost {
+        env: &|name| std::env::var(name).ok(),
+        hostname: &|| "afkd-test-host".to_owned(),
+    };
+    let marked = std_at_load();
+    for (key, row) in cases() {
+        let &(ns, name) = marked
+            .iter()
+            .find(|&&(ns, name)| qualified(ns, name) == key)
+            .unwrap_or_else(|| panic!("{key} is not marked to run at load"));
+        let shown = format!("{key}{row:?}");
+        let value = |value: &Value| ir::Expr::Value(value.clone());
+        let expr = match (ns, name) {
+            (Some("env"), "get") => ir::Expr::EnvGet(Box::new(value(&row[0].1))),
+            (None, "fail") => ir::Expr::Fail(row.first().map(|(_, v)| Box::new(value(v)))),
+            _ => ir::Expr::Call {
+                callee: Callee::Std { ns, name },
+                args: row
+                    .iter()
+                    .map(|(name, v)| ir::Arg {
+                        name: name.map(str::to_owned),
+                        value: value(v),
+                    })
+                    .collect(),
+            },
+        };
+        let twin = call_at_load(ns, name, row, &host)
+            .unwrap_or_else(|| panic!("{shown}: the twin gave nothing"));
+        let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 3);
+        let engine = evaluator.eval(&mut frame, &expr, &ctx);
+        match (twin, engine) {
+            // Debug tells `-0.0` from `0.0`, which `==` does not.
+            (Ok(twin), Ok(engine)) => assert_eq!(
+                format!("{:?}", Val::from_value(&twin)),
+                format!("{engine:?}"),
+                "{shown}"
+            ),
+            (Err(twin), Err(engine)) => {
+                assert_eq!(format!("daemon.afkd:3: {twin}"), engine.reason, "{shown}");
+            }
+            (twin, engine) => panic!("{shown}: the twin gave {twin:?}, the engine {engine:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_std_error_at_load_lowers_to_the_runs_error() {
+    // `csv.decode_rows`'s `.err` at load, lowered, is the `csv.Error` a run builds, its
+    // `line` and `column` ints.
+    let fields = Entries::from([
+        (
+            "message".to_owned(),
+            text("line 2, column 3: a quoted field is not closed"),
+        ),
+        ("line".to_owned(), Value::Int(2)),
+        ("column".to_owned(), Value::Int(3)),
+    ]);
+    let Val::Error(error) = Val::from_value(&Value::Error(fields)) else {
+        panic!("a std error lowers to an error");
+    };
+    assert_eq!(
+        error.fields.get("line").cloned(),
+        Some(Val::Int(2)),
+        "an int field"
+    );
+    assert_eq!(error.fields.len(), 3, "every field");
+}

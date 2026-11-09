@@ -549,9 +549,10 @@ fn value_refs<'a>(
                 value_refs(item, config, refs, seen_workflows);
             }
         }
-        // A scalar names nothing, and the IR builder names every local proc, so a built
-        // program holds none.
+        // A scalar names nothing, nor does a std error's text, and the IR builder names every
+        // local proc, so a built program holds none.
         Value::Proc(ProcRef::Local(_, _))
+        | Value::Error(_)
         | Value::Int(_)
         | Value::Float(_)
         | Value::Bool(_)

@@ -336,7 +336,7 @@ Full rules: [`manual`](reference.md#118-manual).
 
 ### 2.6 The whole config
 
-The five services in one file. A constant, `NOTES`, holds the path they share. A constant is named in `UPPER_SNAKE` and fixed when the config loads.
+The five services in one file. A constant, `NOTES`, holds the path they share. A constant is named in `UPPER_SNAKE` and fixed when the config loads. It may call a proc or a std function that computes, such as `str.lower(…)`, which runs at load.
 
 ```afkd
 import "afkd"
@@ -846,7 +846,7 @@ nightly :: service(daily) {
 - A parameter is written `name: T`; `name := default`, which takes its type from the default; or `name: T = default`.
 - Arguments are passed by position. A parameter with a default may be left out, so those come after the ones without. The first call makes three tries, and the second five.
 - A `~` before the name makes a parameter named-only: a call passes it with the `~` too, as `~pause=2m`, never by position. `~pause` alone passes the `pause` in scope, and `afkd fmt` writes `~pause=pause` that way.
-- A default is fixed when the config loads: a literal, a constant, `env.get(…)`, a named proc or a schema instance, never another call or a local.
+- A default is fixed when the config loads: a literal, a constant, `env.get(…)`, a named proc, a schema instance, or a call of a top-level proc or of a std function that runs at load, never another call or a local.
 - A parameter is a local of the proc's body. The proc may assign it, and only its own copy changes.
 
 `0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "std:time"`.

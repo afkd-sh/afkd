@@ -11,7 +11,7 @@ import "@local/notes"
 
 K :: team.new_agent()
 k :: team.agent() // error: constant "k" is not UPPER_SNAKE // hint: rename it to "K" // error: "k" and "K" differ only in case // note: "K" is declared here (daemon.afkd:12) // hint: names are case-sensitive but must not differ only in case; rename one
-FILES :: fs.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of len, contains and has_key
+FILES :: fs.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
 NOTES :: notes.fast_agent()
 
 site :: service(manual) {

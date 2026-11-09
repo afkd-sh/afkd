@@ -398,12 +398,13 @@ impl Lowering {
             Value::Str(text) => text.clone(),
             Value::Int(_) | Value::Float(_) | Value::Bool(_) => value.interp_text()?,
             Value::Duration(_) => value.to_string(),
-            // No schema type admits a struct, an enum's member that carries values, an
-            // instance or a proc, bound or not, so none reaches a setting.
+            // No schema type admits a struct, an enum's member that carries values, a std
+            // error, an instance or a proc, bound or not, so none reaches a setting.
             Value::List(_)
             | Value::Map(_)
             | Value::Struct { .. }
             | Value::Member { .. }
+            | Value::Error(_)
             | Value::Instance(_)
             | Value::Proc(_)
             | Value::Bound(_) => {

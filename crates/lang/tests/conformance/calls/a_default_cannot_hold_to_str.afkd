@@ -12,23 +12,23 @@ Label :: struct {
   show: proc(x: float) -> str,
 }
 
-go :: proc(n: int, f: proc(n: int) -> str = int.to_str) -> str { f(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
+go :: proc(n: int, f: proc(n: int) -> str = int.to_str) -> str { f(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
 
-gf :: proc(x: float, f: proc(x: float) -> str = float.to_str) -> str { f(x) } // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: float.to_str is not known at load; drop the default and pass it, or name it in the body
+gf :: proc(x: float, f: proc(x: float) -> str = float.to_str) -> str { f(x) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: float.to_str is not known at load; drop the default and pass it, or name it in the body
 
-named :: proc(x: float, ~show := float.to_str) -> str { show(x) } // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: float.to_str is not known at load; drop the default and pass it, or name it in the body
+named :: proc(x: float, ~show := float.to_str) -> str { show(x) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: float.to_str is not known at load; drop the default and pass it, or name it in the body
 
-listed :: proc(n: int, fs: List[proc(n: int) -> str] = [ int.to_str ]) -> str { fs[0](n) } // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
+listed :: proc(n: int, fs: List[proc(n: int) -> str] = [ int.to_str ]) -> str { fs[0](n) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
 
-mapped :: proc(n: int, m: Map[proc(n: int) -> str] = { "日本 ✓": int.to_str }) -> str { (m["日本 ✓"] ?? int.to_str)(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
+mapped :: proc(n: int, m: Map[proc(n: int) -> str] = { "日本 ✓": int.to_str }) -> str { (m["日本 ✓"] ?? int.to_str)(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
 
-labelled :: proc(x: float, l: Label = Label{ name: "比率", show: float.to_str }) -> str { l.show(x) } // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: float.to_str is not known at load; drop the default and pass it, or name it in the body
+labelled :: proc(x: float, l: Label = Label{ name: "比率", show: float.to_str }) -> str { l.show(x) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: float.to_str is not known at load; drop the default and pass it, or name it in the body
 
-maybe :: proc(n: int, f: (proc(n: int) -> str)? = int.to_str) -> str { (f ?? int.to_str)(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
+maybe :: proc(n: int, f: (proc(n: int) -> str)? = int.to_str) -> str { (f ?? int.to_str)(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
 
-wrapped :: proc(n: int, f := (int.to_str)) -> str { f(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
+wrapped :: proc(n: int, f := (int.to_str)) -> str { f(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
 
 main :: proc() {
-  inner :: proc(n: int, f := int.to_str) -> str { f(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs, len, contains and has_key // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
+  inner :: proc(n: int, f := int.to_str) -> str { f(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
   io.println(inner(-7))
 }

@@ -1,0 +1,20 @@
+// case: fail
+// spec: 4.1, 14.9
+// A constant set to a call of the int or float package, a name the prelude shares, takes
+// the call's type, and the call's arguments are checked, as code's are.
+import "afkd"; import "service:manual"
+import "std:float"; import "std:int"
+
+PARSED :: int.from_str("5")
+HALF   :: float.from_str("0.5")
+SHOWN  :: int.to_str("x — 日本") // error: expected int, found str // note: parameter n of int.to_str takes an int
+TEXT   :: float.to_str(0.5)
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    a: bool = PARSED // error: expected bool, found Result[int, int.Error]
+    b: bool = HALF // error: expected bool, found Result[float, float.Error]
+    c: int = TEXT // error: expected int, found str
+    $ echo #{a} #{b} #{c} #{SHOWN}
+  }
+}

@@ -213,7 +213,7 @@ struct StdParam {
 }
 
 /// A prelude or std function (§14).
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct StdFn {
     /// Its namespace; `None` for the prelude.
     pub(crate) ns: Option<&'static str>,
@@ -228,6 +228,9 @@ pub(crate) struct StdFn {
     pub(crate) error: Option<StdError>,
     /// Whether it is also a value of a proc type (§8.1, §14.9): `int.to_str`.
     pub(crate) value: bool,
+    /// Whether a call at load runs it (§5.2): it computes from its arguments alone, or reads
+    /// what the loading machine gives (`env.get`, `os.platform`, `os.hostname`).
+    pub(crate) at_load: bool,
 }
 
 impl StdFn {
@@ -390,7 +393,13 @@ const fn fun(
         description,
         error: None,
         value: false,
+        at_load: false,
     }
+}
+
+/// `f`, run by a call at load too (§5.2).
+const fn loads(f: StdFn) -> StdFn {
+    StdFn { at_load: true, ..f }
 }
 
 /// A json getter's parameters: the JSON text, then the path to read (§14.10).
@@ -457,13 +466,13 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Scope),
         "a withable: runs its block on one place of lane `q` (§9.4)",
     ),
-    fun(
+    loads(fun(
         None,
         "len",
         &[pos("x", StdTy::Sized)],
         Some(StdTy::Int),
         "the items of a list, the entries of a map, the characters of a string (§2.2)",
-    ),
+    )),
     fun(
         None,
         "delete_key",
@@ -472,35 +481,35 @@ static FUNCTIONS: &[StdFn] = &[
         "removes `key`, a `str` or an enum value, from a map that a local holds (§4.4); a \
          statement only",
     ),
-    fun(
+    loads(fun(
         None,
         "has_key",
         &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
         Some(StdTy::Bool),
         "whether map `m` holds `key` (§3.3)",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "contains",
         &[pos("xs", StdTy::AnyList), pos("x", StdTy::Item)],
         Some(StdTy::Bool),
         "whether an item of list `xs` equals `x` (§3.3)",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "sort",
         &[pos("xs", StdTy::Ordered)],
         Some(StdTy::Same),
         "the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3)",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "reverse",
         &[pos("xs", StdTy::AnyList)],
         Some(StdTy::Same),
         "the items of `xs`, last first",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "slice",
         &[
@@ -511,56 +520,56 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Same),
         "the items of a list, or the characters of a string, from `from` up to `to`, clamped \
          to its length",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "unique",
         &[pos("xs", StdTy::ComparableList)],
         Some(StdTy::Same),
         "the items of `xs` without repeats, the first of each kept in order (§3.3)",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "keys",
         &[pos("m", StdTy::AnyMap)],
         Some(StdTy::StrList),
         "the keys of map `m` in byte-wise order",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "values",
         &[pos("m", StdTy::AnyMap)],
         Some(StdTy::Values),
         "the values of map `m`, in the order of its keys",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "int",
         &[pos("x", StdTy::Float)],
         Some(StdTy::Int),
         "drops the fraction, rounding toward zero (§2.2)",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "float",
         &[pos("x", StdTy::Int)],
         Some(StdTy::Float),
         "the nearest double, which is `x` exactly up to 2⁵³",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "fail",
         &[default("reason", StdTy::Str, "\"failed\"")],
         Some(StdTy::Never),
         "ends the run with a fault (§4.9); it never returns",
-    ),
-    fun(
+    )),
+    loads(fun(
         None,
         "bind",
         &[pos("p", StdTy::Proc)],
         Some(StdTy::Bound),
         "a proc value of `p` with each parameter written after it set to a copy of its value (§6.6)",
-    ),
+    )),
     // §14.2
     StdFn {
         error: Some(StdError::Of("fs")),
@@ -916,13 +925,13 @@ static FUNCTIONS: &[StdFn] = &[
         "clones `url` into the new directory `dir`",
     ),
     // §14.6
-    fun(
+    loads(fun(
         Some("env"),
         "get",
         &[pos("name", StdTy::Str)],
         Some(StdTy::OptStr),
         "the daemon's variable `name`; `nil` when it is unset, `\"\"` when it is empty",
-    ),
+    )),
     fun(
         Some("env"),
         "vars",
@@ -1008,71 +1017,71 @@ static FUNCTIONS: &[StdFn] = &[
     // §14.9
     StdFn {
         error: Some(StdError::Of("int")),
-        ..fun(
+        ..loads(fun(
             Some("int"),
             "from_str",
             &[pos("s", StdTy::Str)],
             Some(StdTy::Int),
             "`s` as an `int`; or the error of why it is not one",
-        )
+        ))
     },
     StdFn {
         value: true,
-        ..fun(
+        ..loads(fun(
             Some("int"),
             "to_str",
             &[pos("n", StdTy::Int)],
             Some(StdTy::Str),
             "`n` as text, the text `#{n}` gives",
-        )
+        ))
     },
     StdFn {
         error: Some(StdError::Of("float")),
-        ..fun(
+        ..loads(fun(
             Some("float"),
             "from_str",
             &[pos("s", StdTy::Str)],
             Some(StdTy::Float),
             "`s` as a `float`; or the error of why it is not one",
-        )
+        ))
     },
     StdFn {
         value: true,
-        ..fun(
+        ..loads(fun(
             Some("float"),
             "to_str",
             &[pos("x", StdTy::Float)],
             Some(StdTy::Str),
             "`x` as text, the text `#{x}` gives",
-        )
+        ))
     },
     StdFn {
         error: Some(StdError::Of("bool")),
-        ..fun(
+        ..loads(fun(
             Some("bool"),
             "from_str",
             &[pos("s", StdTy::Str)],
             Some(StdTy::Bool),
             "`s` as a `bool`; or the error of why it is not one",
-        )
+        ))
     },
     StdFn {
         value: true,
-        ..fun(
+        ..loads(fun(
             Some("bool"),
             "to_str",
             &[pos("b", StdTy::Bool)],
             Some(StdTy::Str),
             "`b` as text, the text `#{b}` gives",
-        )
+        ))
     },
-    fun(
+    loads(fun(
         Some("bool"),
         "parse_str",
         &[pos("s", StdTy::Str)],
         Some(StdTy::OptBool),
         "`s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one",
-    ),
+    )),
     // §14.10
     StdFn {
         error: Some(StdError::Of("json")),
@@ -1188,20 +1197,20 @@ static FUNCTIONS: &[StdFn] = &[
         "writes `text` and a newline to stderr",
     ),
     // §14.12
-    fun(
+    loads(fun(
         Some("os"),
         "platform",
         &[],
         Some(StdTy::Str),
         "the system afkd was built for: `\"linux\"`, `\"macos\"` or `\"windows\"`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("os"),
         "hostname",
         &[],
         Some(StdTy::Str),
         "the machine's name",
-    ),
+    )),
     fun(
         Some("os"),
         "which",
@@ -1210,13 +1219,13 @@ static FUNCTIONS: &[StdFn] = &[
         "the path of program `name` on `PATH`; `nil` when it is not there",
     ),
     // §14.13
-    fun(
+    loads(fun(
         Some("hash"),
         "sha256",
         &[pos("text", StdTy::Str)],
         Some(StdTy::Str),
         "the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits",
-    ),
+    )),
     StdFn {
         error: Some(StdError::Of("hash")),
         ..fun(
@@ -1230,29 +1239,29 @@ static FUNCTIONS: &[StdFn] = &[
     // §14.14
     StdFn {
         error: Some(StdError::Of("re")),
-        ..fun(
+        ..loads(fun(
             Some("re"),
             "match",
             RE_READ,
             Some(StdTy::Bool),
             "whether `pattern` matches anywhere in `s`; or the error of why the pattern is \
              invalid",
-        )
+        ))
     },
     StdFn {
         error: Some(StdError::Of("re")),
-        ..fun(
+        ..loads(fun(
             Some("re"),
             "find_all",
             RE_READ,
             Some(StdTy::StrList),
             "every match in `s`, or its first group's text when the pattern has a group; or \
              the error of why the pattern is invalid",
-        )
+        ))
     },
     StdFn {
         error: Some(StdError::Of("re")),
-        ..fun(
+        ..loads(fun(
             Some("re"),
             "replace",
             &[
@@ -1263,10 +1272,10 @@ static FUNCTIONS: &[StdFn] = &[
             Some(StdTy::Str),
             "`s` with every match replaced, `$1` naming a group; or the error of why the \
              pattern is invalid",
-        )
+        ))
     },
     // §14.15
-    fun(
+    loads(fun(
         Some("math"),
         "round",
         &[
@@ -1275,81 +1284,81 @@ static FUNCTIONS: &[StdFn] = &[
         ],
         Some(StdTy::Float),
         "`x` rounded half away from zero to `places` decimals",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("math"),
         "floor",
         &[pos("x", StdTy::Float)],
         Some(StdTy::Float),
         "the greatest whole number not above `x`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("math"),
         "ceil",
         &[pos("x", StdTy::Float)],
         Some(StdTy::Float),
         "the least whole number not below `x`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("math"),
         "abs",
         &[pos("x", StdTy::Number)],
         Some(StdTy::Number),
         "`x` without its sign, an `int` for an `int` and a `float` for a `float`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("math"),
         "pow",
         &[pos("x", StdTy::Float), pos("y", StdTy::Float)],
         Some(StdTy::Float),
         "`x` to the power `y`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("math"),
         "min",
         &[pos("xs", StdTy::Numbers)],
         Some(StdTy::Number),
         "the least item of a `List[int]` or a `List[float]`, the first of equals",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("math"),
         "max",
         &[pos("xs", StdTy::Numbers)],
         Some(StdTy::Number),
         "the greatest item of a `List[int]` or a `List[float]`, the first of equals",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("math"),
         "sum",
         &[pos("xs", StdTy::Numbers)],
         Some(StdTy::Number),
         "the items of a `List[int]` or a `List[float]` added from left to right; `0` or `0.0` \
          when it is empty",
-    ),
+    )),
     // §14.16
     StdFn {
         error: Some(StdError::Of("csv")),
-        ..fun(
+        ..loads(fun(
             Some("csv"),
             "decode",
             CSV_DECODE,
             Some(StdTy::StrMapList),
             "each row after the header as a map from the header's names to its fields; or the \
              error of where the text is not CSV",
-        )
+        ))
     },
     StdFn {
         error: Some(StdError::Of("csv")),
-        ..fun(
+        ..loads(fun(
             Some("csv"),
             "decode_rows",
             CSV_DECODE,
             Some(StdTy::StrListList),
             "every row as its fields, the first row included; or the error of where the text \
              is not CSV",
-        )
+        ))
     },
-    fun(
+    loads(fun(
         Some("csv"),
         "encode",
         &[
@@ -1359,7 +1368,7 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Str),
         "the rows as CSV text, each ending in `\\n`, a field quoted where it holds the \
          separator, a `\"`, a `\\r` or a `\\n`",
-    ),
+    )),
     // §14.17
     StdFn {
         error: Some(StdError::Of("http")),
@@ -1409,35 +1418,35 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     // §14.18
-    fun(
+    loads(fun(
         Some("path"),
         "join",
         &[pos("parts", StdTy::StrList)],
         Some(StdTy::Str),
         "`parts` joined by one separator each, empty parts dropped and no separator doubled \
          where two parts meet",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("path"),
         "base",
         &[pos("p", StdTy::Str)],
         Some(StdTy::Str),
         "the last name in `p`, trailing separators ignored",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("path"),
         "dir",
         &[pos("p", StdTy::Str)],
         Some(StdTy::Str),
         "`p` without its last name; `\".\"` when it has no directory",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("path"),
         "ext",
         &[pos("p", StdTy::Str)],
         Some(StdTy::Str),
         "the last name's extension from its last `.`, or `\"\"`",
-    ),
+    )),
     fun(
         Some("path"),
         "abs",
@@ -1453,36 +1462,36 @@ static FUNCTIONS: &[StdFn] = &[
         "the daemon's home directory; `nil` when it is unset or empty",
     ),
     // §14.19
-    fun(
+    loads(fun(
         Some("str"),
         "split",
         &[pos("s", StdTy::Str), pos("sep", StdTy::Str)],
         Some(StdTy::StrList),
         "`s` cut at every `sep`, which is dropped; its characters when `sep` is `\"\"`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("str"),
         "join",
         &[pos("xs", StdTy::StrList), pos("sep", StdTy::Str)],
         Some(StdTy::Str),
         "the strings of `xs` with `sep` between each two",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("str"),
         "lines",
         &[pos("s", StdTy::Str)],
         Some(StdTy::StrList),
         "the lines of `s`, each without its `\\n` or `\\r\\n`; no empty last line after a final \
          line end",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("str"),
         "trim",
         &[pos("s", StdTy::Str)],
         Some(StdTy::Str),
         "`s` without the whitespace at either end",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("str"),
         "replace",
         &[
@@ -1492,42 +1501,42 @@ static FUNCTIONS: &[StdFn] = &[
         ],
         Some(StdTy::Str),
         "`s` with every `old` replaced by `new`, left to right",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("str"),
         "contains",
         &[pos("s", StdTy::Str), pos("sub", StdTy::Str)],
         Some(StdTy::Bool),
         "whether `sub` occurs in `s`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("str"),
         "starts_with",
         &[pos("s", StdTy::Str), pos("prefix", StdTy::Str)],
         Some(StdTy::Bool),
         "whether `s` begins with `prefix`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("str"),
         "ends_with",
         &[pos("s", StdTy::Str), pos("suffix", StdTy::Str)],
         Some(StdTy::Bool),
         "whether `s` ends with `suffix`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("str"),
         "lower",
         &[pos("s", StdTy::Str)],
         Some(StdTy::Str),
         "`s` in lower case, by Unicode's case mapping",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("str"),
         "upper",
         &[pos("s", StdTy::Str)],
         Some(StdTy::Str),
         "`s` in upper case, by Unicode's case mapping",
-    ),
+    )),
     // §9.5
     fun(
         Some("claude"),
@@ -1619,6 +1628,17 @@ pub(crate) fn namespaces_of(name: &str) -> Vec<&'static str> {
 #[must_use]
 pub fn os_platform() -> &'static str {
     std::env::consts::OS
+}
+
+/// The std functions a call at load runs (§5.2), each by its namespace, `None` for the
+/// prelude, and its name, in the order the reference lists them.
+#[must_use]
+pub fn std_at_load() -> Vec<(Option<&'static str>, &'static str)> {
+    FUNCTIONS
+        .iter()
+        .filter(|f| f.at_load)
+        .map(|f| (f.ns, f.name))
+        .collect()
 }
 
 #[cfg(test)]
@@ -2711,5 +2731,73 @@ mod tests {
             .map(|f| (f.ns, f.name))
             .collect();
         assert_eq!(optional, ABSENCE);
+    }
+
+    #[test]
+    fn the_functions_that_run_at_load_are_these() {
+        // A function joins or leaves this list on purpose: each one here has a twin a call
+        // at load runs, which the engine's parity test holds to the run's answer.
+        let marked: Vec<String> = std_at_load()
+            .into_iter()
+            .map(|(ns, name)| ns.map_or_else(|| name.to_owned(), |ns| format!("{ns}.{name}")))
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                "len",
+                "has_key",
+                "contains",
+                "sort",
+                "reverse",
+                "slice",
+                "unique",
+                "keys",
+                "values",
+                "int",
+                "float",
+                "fail",
+                "bind",
+                "env.get",
+                "int.from_str",
+                "int.to_str",
+                "float.from_str",
+                "float.to_str",
+                "bool.from_str",
+                "bool.to_str",
+                "bool.parse_str",
+                "os.platform",
+                "os.hostname",
+                "hash.sha256",
+                "re.match",
+                "re.find_all",
+                "re.replace",
+                "math.round",
+                "math.floor",
+                "math.ceil",
+                "math.abs",
+                "math.pow",
+                "math.min",
+                "math.max",
+                "math.sum",
+                "csv.decode",
+                "csv.decode_rows",
+                "csv.encode",
+                "path.join",
+                "path.base",
+                "path.dir",
+                "path.ext",
+                "str.split",
+                "str.join",
+                "str.lines",
+                "str.trim",
+                "str.replace",
+                "str.contains",
+                "str.starts_with",
+                "str.ends_with",
+                "str.lower",
+                "str.upper",
+            ],
+            "the std functions marked to run at load"
+        );
     }
 }
