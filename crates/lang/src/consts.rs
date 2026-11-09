@@ -2066,8 +2066,9 @@ pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> 
 }
 
 /// `lhs op rhs` (§6.1-§6.3), `??` aside. `Ok(None)` is a pairing of the wrong types,
-/// which is the checker's. The engine's evaluator applies the same function at run
-/// time, so the two cannot disagree.
+/// which is the checker's. The engine's evaluator applies the same function to data at
+/// run time, so the two cannot disagree; it joins two lists itself, item by item, since
+/// a run-time list may hold what is not data.
 ///
 /// # Errors
 ///

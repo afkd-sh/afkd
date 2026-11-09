@@ -413,11 +413,16 @@ pub(crate) fn unary(op: UnaryOp, operand: &Val) -> Result<Val, String> {
 /// `lhs op rhs` at run time, `&&`, `||` and `??` aside: through the operator the
 /// constant evaluator applies when both sides are data, by [`Time::moment_cmp`] for two
 /// times, and by value for `==` and `!=` over anything else (a definition, a result).
+/// `+` joins two lists item by item, so a proc, a handle or any other item keeps its
+/// form.
 pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> {
     if let (Val::Time(l), Val::Time(r)) = (lhs, rhs) {
         if let Some(holds) = ordered(op, l.moment_cmp(r)) {
             return Ok(Val::Bool(holds));
         }
+    }
+    if let (BinaryOp::Add, Val::List(l), Val::List(r)) = (op, lhs, rhs) {
+        return Ok(Val::List(l.iter().chain(r).cloned().collect()));
     }
     let applied = match (lhs.to_data(), rhs.to_data()) {
         (Some(l), Some(r)) => Some(apply_binary(op, l, r)),
@@ -561,6 +566,50 @@ mod tests {
         assert_eq!(
             binary(BinaryOp::Sub, &Val::Int(3), &text),
             Err("operator - does not apply to an int and a str".to_owned())
+        );
+    }
+
+    #[test]
+    fn binary_joins_lists_whatever_their_items() {
+        let proc = |name: &str| Val::Proc(name.to_owned());
+        let bound = Val::Bound(Box::new(BoundVal {
+            proc: "notify".to_owned(),
+            values: BTreeMap::from([("via".to_owned(), Val::Str("pager — 日本".to_owned()))]),
+        }));
+        let check = Val::Map(BTreeMap::from([
+            ("name".to_owned(), Val::Str("b".to_owned())),
+            ("step".to_owned(), proc("shout")),
+        ]));
+        let handle = Val::Handle(Box::new(Handle {
+            id: "6abb0488".to_owned(),
+            key: "ENG-7".to_owned(),
+            fields: BTreeMap::from([("title".to_owned(), Some(Val::Str("Zoë ✓".to_owned())))]),
+            plugin: "@acme/kanban".to_owned(),
+            noun: "card".to_owned(),
+        }));
+        let lhs = Val::List(vec![proc("retry")]);
+        let rhs = Val::List(vec![bound.clone(), check.clone(), handle.clone()]);
+        assert_eq!(
+            binary(BinaryOp::Add, &lhs, &rhs),
+            Ok(Val::List(vec![proc("retry"), bound, check, handle]))
+        );
+        let empty = Val::List(Vec::new());
+        assert_eq!(binary(BinaryOp::Add, &empty, &lhs), Ok(lhs.clone()));
+        assert_eq!(
+            binary(
+                BinaryOp::Add,
+                &Val::List(vec![Val::Int(1)]),
+                &Val::List(texts(&["日本"]))
+            ),
+            Ok(Val::List(vec![Val::Int(1), Val::Str("日本".to_owned())]))
+        );
+        assert_eq!(
+            binary(BinaryOp::Add, &lhs, &Val::Str("retry".to_owned())),
+            Err("operator + does not apply to a list and a str".to_owned())
+        );
+        assert_eq!(
+            binary(BinaryOp::Sub, &lhs, &lhs),
+            Err("operator - does not apply to a list and a list".to_owned())
         );
     }
 
