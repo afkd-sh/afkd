@@ -965,13 +965,19 @@ fn home_declaring_skills(skills: &[&str]) -> TempDir {
 /// `requires-executables: [<exe>]` (ADR-0044). Only the manifest frontmatter is
 /// written — `doctor` reads the declaration, no `.py` is needed.
 fn plant_skill(home: &TempDir, name: &str, exe: &str) {
+    plant_skill_manifest(
+        home,
+        name,
+        &format!("---\nname: {name}\nrequires-executables: [{exe}]\n---\n"),
+    );
+}
+
+/// Plants an override skill `<name>` under `<home>/.config/afkd/skills/<name>/` whose
+/// `SKILL.md` is `text` as given.
+fn plant_skill_manifest(home: &TempDir, name: &str, text: &str) {
     let skill = config_dir_in(home.path()).join("skills").join(name);
     std::fs::create_dir_all(&skill).expect("mk skill dir");
-    std::fs::write(
-        skill.join("SKILL.md"),
-        format!("---\nname: {name}\nrequires-executables: [{exe}]\n---\n"),
-    )
-    .expect("write SKILL.md");
+    std::fs::write(skill.join("SKILL.md"), text).expect("write SKILL.md");
 }
 
 /// Installs a plugin under `home`'s plugins root at its install name `plugin` (such as
@@ -1089,6 +1095,44 @@ fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
         .stdout(predicate::str::contains("team/helper"))
         .stdout(predicate::str::contains("found at"))
         .stdout(predicate::str::contains("✓ ready — 4 of 4 checks passed"));
+}
+
+#[test]
+fn doctor_reads_skill_executables_only_inside_the_frontmatter_fence() {
+    // End to end: `doctor` probes the executables a skill's frontmatter declares and nothing
+    // else. A `---` inside a frontmatter value does not end the block, so the `git` declared
+    // after it is probed; a skill with no frontmatter whose prose mentions the key declares
+    // nothing and is not a malformed manifest.
+    let fenced = "---\nname: team/helper\ndescription: run it --- then stop\n\
+                  requires-executables: [git]\n---\n\n# Helper\n\nTags a release.\n";
+    let unfenced = "# Helper\n\nThis skill shells out a lot.\n\
+                    requires-executables: python3 and git, see below\n\n## Usage\n\n\
+                    ---\n\nRun `release.py` from the repo root.\n";
+    let bin = bin_dir_with_stubs(&["claude", "git"]);
+    for (manifest, git_row, ready) in [
+        (fenced, true, "✓ ready — 4 of 4 checks passed"),
+        (unfenced, false, "✓ ready — 3 of 3 checks passed"),
+    ] {
+        let home = home_declaring_skills(&["team/helper"]);
+        plant_skill_manifest(&home, "team/helper", manifest);
+        let out = cmd_with_home(&home)
+            .env("PATH", bin.path())
+            .arg("doctor")
+            .assert()
+            .code(0)
+            .stdout(predicate::str::contains(ready));
+        let stdout = String::from_utf8_lossy(&out.get_output().stdout);
+        let stderr = String::from_utf8_lossy(&out.get_output().stderr);
+        assert_eq!(
+            stdout.contains("✓ git"),
+            git_row,
+            "{manifest:?}: the git row in:\n{stdout}"
+        );
+        assert!(
+            !stdout.contains("inline list") && !stderr.contains("inline list"),
+            "{manifest:?}: a malformed-manifest problem in:\n{stdout}{stderr}"
+        );
+    }
 }
 
 #[test]

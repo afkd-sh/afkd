@@ -249,24 +249,39 @@ pub(crate) fn declared_executables(
 /// `dir` names the skill only for the error path.
 fn declared_executables_from_text(dir: &Path, text: &str) -> Result<Vec<String>, ManifestError> {
     // Absent is the common case: most skills declare nothing.
-    let Some(value) = frontmatter_block(text).lines().find_map(|line| {
-        line.trim()
-            .strip_prefix(REQUIRES_EXECUTABLES_KEY)?
-            .strip_prefix(':')
-            .map(str::trim)
+    let Some(value) = frontmatter_block(text).and_then(|block| {
+        block.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix(REQUIRES_EXECUTABLES_KEY)?
+                .strip_prefix(':')
+                .map(str::trim)
+        })
     }) else {
         return Ok(Vec::new());
     };
     parse_inline_list(dir, value)
 }
 
-/// Slice a manifest's leading `---`-fenced frontmatter block. With no fence it yields
-/// the text up to the first `---`, where the key is simply not found.
-fn frontmatter_block(text: &str) -> &str {
-    text.trim_start_matches("---")
-        .split("---")
-        .next()
-        .unwrap_or("")
+/// Returns the frontmatter block of a skill manifest: the text between an opening line that
+/// is exactly `---` and the next line that is exactly `---`, both fences left out. A manifest
+/// that does not open with a `---` line, or never closes it, has none.
+#[must_use]
+pub fn frontmatter_block(text: &str) -> Option<&str> {
+    let is_fence = |line: &str| {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        line.strip_suffix('\r').unwrap_or(line) == "---"
+    };
+    let mut lines = text.split_inclusive('\n');
+    let opening = lines.next().filter(|line| is_fence(line))?;
+    let start = opening.len();
+    let mut end = start;
+    for line in lines {
+        if is_fence(line) {
+            return Some(&text[start..end]);
+        }
+        end += line.len();
+    }
+    None
 }
 
 /// Parses a `requires-executables` value as the inline list `[a, b, c]`; a missing bracket
@@ -973,6 +988,79 @@ mod tests {
                     );
                 }
                 (got, _) => panic!("{frontmatter}: {got:?}"),
+            }
+        }
+    }
+
+    /// Only a leading line that is exactly `---` opens the block, and only the next such
+    /// line closes it: a `---` inside a value, a `----` rule, a leading blank line or a
+    /// fence never closed give no early end and no block. CRLF fences count.
+    #[test]
+    fn frontmatter_block_takes_only_a_fenced_leading_block() {
+        let rows: &[(&str, Option<&str>)] = &[
+            ("---\nname: x\n---\nbody\n", Some("name: x\n")),
+            (
+                "---\ndescription: run it --- then stop\nrequires-executables: [git]\n---\n",
+                Some("description: run it --- then stop\nrequires-executables: [git]\n"),
+            ),
+            ("# Title\nrequires-executables: [rm]\n---\n", None),
+            ("\n---\na: 1\n---\n", None),
+            ("----\na: 1\n----\n", None),
+            ("--- \na: 1\n---\n", None),
+            ("---\na: 1\nno close\n", None),
+            ("---\r\na: 1\r\n---\r\nbody", Some("a: 1\r\n")),
+            ("---\na: 1\n---", Some("a: 1\n")),
+            ("---\n---\n", Some("")),
+            ("---\na: --- b\n---x\n---\n", Some("a: --- b\n---x\n")),
+            (
+                "---\ndescription: 日本 — wide\n---\n",
+                Some("description: 日本 — wide\n"),
+            ),
+            ("---", None),
+            ("", None),
+        ];
+        for (text, want) in rows {
+            assert_eq!(frontmatter_block(text), *want, "{text:?}");
+        }
+    }
+
+    /// A manifest's `requires-executables` is read only between an opening line that is
+    /// exactly `---` and the next such line: prose in a skill without frontmatter declares
+    /// nothing and never fails the load, and a `---` inside a value does not end the block.
+    #[test]
+    fn declared_executables_reads_only_the_frontmatter_block() {
+        let rows: &[(&str, &[&str])] = &[
+            (
+                "# Cleanup\n\nRemoves the build tree.\n\nrequires-executables: [rm]\n",
+                &[],
+            ),
+            (
+                "# Release helper\n\nThis skill shells out a lot.\n\
+                 requires-executables: python3 and git, see below\n\n\
+                 ## Usage\n\n---\n\nRun `release.py` from the repo root.\n",
+                &[],
+            ),
+            (
+                "---\nname: deploy\ndescription: run it --- then stop\n\
+                 requires-executables: [git]\n---\n\n# Deploy\n\nPushes the tag.\n",
+                &["git"],
+            ),
+            (
+                "---\nname: tidy\ndescription: tidies — 日本\n---\n\n\
+                 requires-executables: [rm]\n",
+                &[],
+            ),
+            (
+                "---\nname: open\nrequires-executables: [git]\n\nNo closing fence.\n",
+                &[],
+            ),
+        ];
+        for (text, want) in rows {
+            let fs = MockFs::new();
+            fs.put("/skill/SKILL.md", (*text).to_owned());
+            match declared_executables(Path::new("/skill"), &fs) {
+                Ok(programs) => assert_eq!(programs, *want, "{text}"),
+                Err(err) => panic!("{text}: {err}"),
             }
         }
     }

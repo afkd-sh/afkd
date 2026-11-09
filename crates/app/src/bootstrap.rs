@@ -329,15 +329,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} has a {SKILL_MANIFEST}"));
             let text = std::str::from_utf8(manifest.contents)
                 .unwrap_or_else(|_| panic!("{name}'s {SKILL_MANIFEST} is UTF-8"));
-            assert!(
-                text.starts_with("---"),
-                "{name}'s {SKILL_MANIFEST} opens with frontmatter",
-            );
-            let frontmatter = text
-                .trim_start_matches("---")
-                .split("---")
-                .next()
-                .unwrap_or_else(|| panic!("{name} has a frontmatter block"));
+            let frontmatter = afkd_engine::skills::frontmatter_block(text).unwrap_or_else(|| {
+                panic!("{name}'s {SKILL_MANIFEST} opens with a `---`-fenced frontmatter block")
+            });
             assert!(
                 frontmatter.lines().any(|l| {
                     let l = l.trim_start();
