@@ -3338,7 +3338,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 - A script is loaded alone. Other `.afkd` files beside it are never read, so scripts kept in one folder never collide.
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
-- It declares constants, structs, enums, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
+- It declares constants, structs, enums, schemas, type aliases, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
 - `afkd.reload()` asks your running daemon to reload its config, and returns an error when none is running.
 - `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
 - `afkd.stop("lunchbox.develop")`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
