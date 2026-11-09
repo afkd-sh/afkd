@@ -992,7 +992,9 @@ A slot can name a proc of its type in place of `proc(…) { … }`. With `check 
 
 A named proc is also a value, which can be passed to another proc or kept in a struct's field. It is called as the proc is: after `f := retry`, `f("cargo test", 5, ~pause=2m)` works and so does `f("cargo test")`. Its type writes each default as `= _`, `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. The reference covers procs as values.
 
-Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](reference.md#143-fs), [slots](reference.md#103-slots), [procs as values](reference.md#64-procs-as-values).
+A type that long is written once with an alias, an `Ada_Case` name and a type after `::`: with `Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`, a parameter `step: Step` takes `retry`, since an alias is the type it names, not a new one. `Paths :: List[str]` works the same way.
+
+Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](reference.md#143-fs), [slots](reference.md#103-slots), [procs as values](reference.md#64-procs-as-values), [aliases](reference.md#214-aliases).
 
 ### 5.5 Setting some parameters: `bind`
 
@@ -2897,11 +2899,11 @@ Every name you declare is written in the case of what it names:
 
 | Case | For | Right | Wrong |
 | --- | --- | --- | --- |
-| `Ada_Case` | types: a `struct`, an `enum` or a `schema`, and the global `List`, `Map` and `Result` | `Deploy_Target`, `Check` | `deployTarget`, `DeployTarget` |
+| `Ada_Case` | types: a `struct`, an `enum`, a `schema` or a type alias, and the global `List`, `Map` and `Result` | `Deploy_Target`, `Check` | `deployTarget`, `DeployTarget` |
 | `UPPER_SNAKE` | constants | `SITES`, `GIT_WRITES` | `sites`, `GitWrites` |
 | `lower_snake` | everything else: procs, agents, sandboxes, queues, services, schema instances, parameters, locals, fields, enum members and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
 
-Only the primitive types, `int`, `float`, `bool`, `str` and `duration`, are written in small letters. A list, a map and a result are `List[T]`, `Map[T]` and `Result[T, E]`, and `list`, `map` or `result` where a type goes is a load error whose hint writes the capital, `write List`. As names the three stay free, and no struct, enum or schema may take `List`, `Map` or `Result`.
+Only the primitive types, `int`, `float`, `bool`, `str` and `duration`, are written in small letters. A list, a map and a result are `List[T]`, `Map[T]` and `Result[T, E]`, and `list`, `map` or `result` where a type goes is a load error whose hint writes the capital, `write List`. As names the three stay free, and no struct, enum, schema or alias may take `List`, `Map` or `Result`.
 
 A name out of case is an error, and its hint writes the name in case:
 

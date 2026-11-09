@@ -1,0 +1,30 @@
+// case: check
+// spec: 5.12, 4.4
+// An alias declared in a block is a local definition: it names its type in that block and
+// the blocks inside it, a proc type's as well as a list's, and its values are the type's.
+import "afkd"; import "service:manual"
+
+positive :: proc(n: int) -> bool {
+  n > 0
+}
+
+count :: proc(items: List[int], keep: proc(n: int) -> bool) -> int {
+  Pair :: List[int]
+  Pick :: proc(n: int) -> bool
+  kept: Pair = [ ]
+  pick: Pick = keep
+  for item in items {
+    if pick(item) {
+      kept += [ item ]
+    }
+  }
+  len(kept)
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    Lanes :: Map[List[str]]
+    lanes: Lanes = { "日本": [ "a" ], "Zoë": [ ] }
+    $ echo "#{count([ 1, -2, 3 ], positive)} #{len(lanes)}"
+  }
+}

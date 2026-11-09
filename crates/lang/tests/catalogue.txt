@@ -1103,11 +1103,27 @@ Repo :: struct { url: str }
 ^^^^
   note: "REPO" is declared here (daemon.afkd:1)
   hint: names are case-sensitive but must not differ only in case; rename one
+== resolve/alias_cycle ==
+daemon.afkd:1:1: error: alias cycle: Steps -> Each -> Steps
+Steps :: List[Each]
+^^^^^
+  hint: an alias names a type that already exists; declare a struct for a type that holds itself
 == naming/constant ==
+daemon.afkd:1:1: error: constant "repo_path" is not UPPER_SNAKE
+repo_path :: "/srv"
+^^^^^^^^^
+  hint: rename it to "REPO_PATH"
+== naming/ada_case_constant ==
 daemon.afkd:1:1: error: constant "Repo_Path" is not UPPER_SNAKE
 Repo_Path :: "/srv"
 ^^^^^^^^^
-  hint: rename it to "REPO_PATH"
+  note: an Ada_Case name declares a type alias, and "/srv" is not a type
+  hint: write REPO_PATH :: "/srv"
+== naming/blockless_proc ==
+daemon.afkd:1:1: error: proc "step" has no block
+step :: proc(cmd: str) -> bool
+^^^^
+  hint: a proc needs a block, and a type alias is Ada_Case: Step :: proc(…)
 == naming/type ==
 daemon.afkd:1:1: error: struct "repo" is not Ada_Case
 repo :: struct { url: str }

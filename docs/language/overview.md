@@ -15,7 +15,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [schemas](#schemas), [nil and optional types](#nil-and-optional-types), [handle types](#handle-types), [the runtime types](#the-runtime-types)
 2. **Control flow and procs**
    - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return), [`match`](#match)
-   - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values), [results](#results), [procs as values](#procs-as-values)
+   - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values), [results](#results), [procs as values](#procs-as-values), [type aliases](#type-aliases)
    - [Failures](#failures): [`fail`](#fail), [checking a failure](#checking-a-failure), [reading a file](#reading-a-file)
 3. **Shell, agents and scopes**
    - [Shell](#shell): [shell lines](#shell-lines), [quoted interpolation](#quoted-interpolation), [`sh`](#sh), [command results](#command-results)
@@ -1105,6 +1105,42 @@ release :: service(manual) {
 `bind` sets some of a proc's parameters and gives a proc value of the rest, so a proc that needs more than a type passes still goes where a value of that type does: with `report :: proc(run: afkd.Run, name: str)`, `run_all("/srv/app", bind(report, ~run))` passes a `proc(name: str)`. The values are copied when `bind` runs, never the variables.
 
 Full rules: [signature](../lang-v2.md#81-signature), [calling](../lang-v2.md#82-calling), [`bind`](../lang-v2.md#86-bind).
+
+### Type aliases
+
+A type written out in full, such as a proc type, gets a second name with `Name :: type`: an `Ada_Case` name and a type after `::`, at the top level or in a block. The alias is the type it names, not a new one, so `retry` fits `Step` as it fits the type written out, and a `List[str]` fits `Paths`. An alias of a struct or an enum builds and names it as the type does, and another package reaches one as `shared.Step`. A mismatch, a struct literal or an enum member names the alias as the code wrote it, with a note that writes out what it stands for.
+
+```afkd
+import "afkd"
+import "service:manual"
+import "std:time"
+
+/// One step of a check: a command, tried until it passes.
+Step  :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
+Paths :: List[str]
+
+retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd, ~timeout=20m).error == nil { return true }
+    time.sleep(pause)
+  }
+  false
+}
+
+make_all :: proc(step: Step, dirs: Paths) {
+  for dir in dirs {
+    if !step("make -C #{dir}") { fail("make failed in #{dir}") }
+  }
+}
+
+build :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    make_all(retry, [ "/srv/blog", "/srv/ドキュメント" ])
+  }
+}
+```
+
+Full rules: [type aliases](../lang-v2.md#512-type-aliases).
 
 ## Failures
 

@@ -579,8 +579,9 @@ impl<'p> Resolver<'p, '_> {
             }
             (Some(Target::Prelude(p)), []) => Callee::Reaches(p.to_owned()),
             (Some(Target::Decl { pkg, decl }), []) => self.decl_callee(pkg, decl, shown, value),
-            (Some(Target::Decl { decl, .. }), [member])
-                if matches!(decl.value, DeclValue::Enum(_)) =>
+            // An alias of an enum builds its members as the enum does (§5.12).
+            (Some(Target::Decl { pkg, decl }), [member])
+                if matches!(self.enum_of(file, pkg, decl).1.value, DeclValue::Enum(_)) =>
             {
                 Callee::Member(member_key(member))
             }
@@ -595,7 +596,7 @@ impl<'p> Resolver<'p, '_> {
                 let Some(top) = self.tables[pkg].get(member_key(member).as_str()) else {
                     return Callee::Open;
                 };
-                match (rest, &top.decl.value) {
+                match (rest, &self.enum_of(file, pkg, top.decl).1.value) {
                     ([], _) => {
                         let shown = self.text(file, callee.span);
                         self.decl_callee(pkg, top.decl, shown, value)
@@ -1411,13 +1412,15 @@ impl<'p> Resolver<'p, '_> {
         let first = members[0].0;
         let (mut value, used) = match &root.kind {
             ExprKind::Name(name) if frame.get(name).is_none() => {
-                match self.lookup(frame.file, name) {
+                // An alias of an enum names its members as the enum does (§5.12).
+                match self.enum_target(frame.file, self.lookup(frame.file, name)) {
                     Some(Target::Package(pkg)) => {
                         let top = self.tables[pkg].get(member_key(first).as_str());
                         let decl = top.ok_or(Stop::Stuck)?.decl;
-                        match &decl.value {
+                        let end = self.enum_of(frame.file, pkg, decl).1;
+                        match &end.value {
                             DeclValue::Enum(_) if members.len() > 1 => {
-                                (enum_member(decl, members[1].0).ok_or(Stop::Stuck)?, 2)
+                                (enum_member(end, members[1].0).ok_or(Stop::Stuck)?, 2)
                             }
                             _ => (self.run_decl(frame.file, pkg, decl)?, 1),
                         }

@@ -368,6 +368,8 @@ impl Typed<'_> {
         shape: &Shape,
         at: &mut Vec<Step>,
     ) -> Result<Val, String> {
+        // A position written as a described alias decodes as the type it names.
+        let shape = shape.plain();
         let needs_here = |shape| needs(shape, self.shape);
         let value = match (value, shape) {
             (None | Some(Value::Null), Shape::Optional(_)) => return Ok(Val::Nil),
@@ -587,7 +589,7 @@ impl Serialize for Places<'_> {
 impl Serialize for Encoded<'_> {
     /// The recursion follows the value: one level per list, map or struct it holds.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match (self.shape, self.value) {
+        match (self.shape.plain(), self.value) {
             (Shape::Optional(_), Val::Nil) => serializer.serialize_unit(),
             (Shape::Optional(inner), value) => self.part(value, inner).serialize(serializer),
             (Shape::String | Shape::Enum { .. } | Shape::Tagged(_), Val::Str(text)) => {
@@ -640,7 +642,7 @@ impl Serialize for Encoded<'_> {
                     match fields.get(name) {
                         Some(value) => object.serialize_entry(name, &self.part(value, shape))?,
                         // A field left out of the value is nil, if its type allows it.
-                        None if matches!(shape, Shape::Optional(_)) => {
+                        None if matches!(shape.plain(), Shape::Optional(_)) => {
                             object.serialize_entry(name, &())?;
                         }
                         None => {
@@ -678,7 +680,7 @@ fn needs(shape: &Shape, reply: &ReplyShape) -> String {
         }
         Shape::List(_) => "an array".to_owned(),
         Shape::Map(_) | Shape::Struct(_) => "an object".to_owned(),
-        Shape::Optional(inner) => needs(inner, reply),
+        Shape::Optional(inner) | Shape::Described { shape: inner, .. } => needs(inner, reply),
         Shape::Tagged(i) => {
             let declared = &reply.enums[*i];
             let plain: Vec<String> = declared
@@ -1687,6 +1689,66 @@ mod tests {
             ))
         );
         assert!(decode(&"[".repeat(1_000_000), &nested(1)).is_err());
+    }
+
+    /// `shape`, written as a type alias described by `text` (lang-v2 §5.12).
+    fn described(shape: Shape, text: &str) -> Shape {
+        Shape::Described {
+            shape: Box::new(shape),
+            description: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_position_written_as_a_described_alias_reads_and_writes_as_its_type() {
+        // `/// Names, as written.` over `Names :: List[Name?]`, `/// A name — 日本.` over
+        // `Name :: str`, and a struct whose optional field is written as an alias.
+        let names = decoding(described(
+            Shape::List(Box::new(Shape::Optional(Box::new(described(
+                Shape::String,
+                "A name — 日本.",
+            ))))),
+            "Names, as written.",
+        ));
+        let read = Val::List(vec![s("山田 太郎"), Val::Nil]);
+        assert_eq!(
+            decode(r#"["山田 太郎", null]"#, &names),
+            Ok(read.clone()),
+            "a list of optional names"
+        );
+        assert_eq!(compact(&read, names.root.clone()), r#"["山田 太郎",null]"#);
+        assert_eq!(
+            decode(r#"["山田 太郎", 7]"#, &names),
+            Err(misfit("[1]", "[1] is a number, not a string")),
+            "a misfit names the type the alias stands for"
+        );
+        let level = decoding(described(levels(), "How sure it is."));
+        assert_eq!(
+            decode(r#""huge""#, &level),
+            Err(misfit(
+                "",
+                r#"the document is "huge", not one of "low", "high""#
+            )),
+            "an enum's words under an alias"
+        );
+        // An optional field written as an alias may be missing, and is nil then.
+        let mut maybe = decoding(Shape::Struct(2));
+        maybe.structs[2].fields[0].shape = described(
+            Shape::Optional(Box::new(Shape::String)),
+            "The tree's name, if it has one.",
+        );
+        let tree = map(&[("name", Val::Nil), ("kids", Val::List(vec![]))]);
+        assert_eq!(
+            decode(r#"{"kids":[]}"#, &maybe),
+            Ok(tree),
+            "a missing field"
+        );
+        let unnamed = map(&[("kids", Val::List(vec![]))]);
+        assert_eq!(
+            encode(&unnamed, &maybe, false),
+            Ok(r#"{"name":null,"kids":[]}"#.to_owned()),
+            "a field left out is written null"
+        );
     }
 
     /// `value` written compact in `shape`, which it fits.

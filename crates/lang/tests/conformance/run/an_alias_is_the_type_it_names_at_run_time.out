@@ -1,0 +1,5 @@
+'lint — 日本' tries='2'
+'lint — 日本' passed, 'true'
+'fail' tries='2'
+'fail' failed, later is 'true'
+lanes='2'

@@ -46,7 +46,7 @@ use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::tool::{ToolDef, TOOLS};
 use crate::types::{
-    agent_field, agent_fields, builtin_field, failure_field, kind_text, show_types,
+    agent_field, agent_fields, article, builtin_field, failure_field, kind_text, show_types,
     with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcParam,
     ProcSig, SigParam, Signature, Type, AGENT_TYPES, EFFORT_TYPE, INTERPOLATES_HINT,
 };
@@ -54,12 +54,14 @@ use crate::types::{
 use members::bare_member;
 use settings::call_sig;
 pub(crate) use settings::{find_kind, FoundKind, RETIRED_AGENT_FORM};
+use shown::ShownTypes;
 use value::{Gives, Joined, Want};
 
 mod bound;
 mod members;
 mod reply;
 mod settings;
+mod shown;
 mod tools;
 mod value;
 
@@ -400,6 +402,13 @@ struct Checker<'a> {
     daemon_names: Vec<DaemonName>,
     /// Each enum's members, once typed: [`Checker::enum_members`].
     enum_members: RefCell<HashMap<DeclKey, Rc<[members::MemberOf<'a>]>>>,
+    /// Each type alias's type, once typed: [`Checker::alias_type`].
+    alias_types: RefCell<HashMap<DeclKey, Type>>,
+    /// The type aliases being typed, so a cycle, which the resolver reports, ends.
+    alias_typing: RefCell<HashSet<DeclKey>>,
+    /// Each written type, by where it is written, as a mismatch shows it when it names a
+    /// type alias: [`Checker::record_shown`].
+    shown: RefCell<ShownTypes>,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -812,6 +821,9 @@ impl<'a> Checker<'a> {
             struct_fields: RefCell::default(),
             daemon_names: Vec::new(),
             enum_members: RefCell::default(),
+            alias_types: RefCell::default(),
+            alias_typing: RefCell::default(),
+            shown: RefCell::default(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -875,8 +887,10 @@ impl<'a> Checker<'a> {
     }
 
     /// `expected {expected}, found {found}` at `expr`, with the note `why` gives and the
-    /// hint the two types call for. A constant, local or parameter already reported as
-    /// the wrong type for `expected` is not reported again (§18.1).
+    /// hint the two types call for. `expected` is written as the place `why` names wrote it
+    /// when that names a type alias, with a note for each alias (§5.12). A constant, local or
+    /// parameter already reported as the wrong type for `expected` is not reported again
+    /// (§18.1).
     fn mismatch(
         &mut self,
         sc: &Scope<'a>,
@@ -908,8 +922,15 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
-        let mut diag = Diagnostic::error(expr.span, format!("expected {expected}, found {found}"));
+        let shown = self.shown_for(sc, why);
+        let wanted = shown
+            .as_ref()
+            .map_or(expected.to_string(), |s| s.text.clone());
+        let mut diag = Diagnostic::error(expr.span, format!("expected {wanted}, found {found}"));
         if let Some(note) = self.why_note(sc, expected, why) {
+            diag = diag.note(note);
+        }
+        for note in shown.iter().flat_map(|s| &s.notes) {
             diag = diag.note(note);
         }
         if let Some((file, at, name)) = binding {
@@ -983,6 +1004,9 @@ impl<'a> Checker<'a> {
                 None => format!("parameter {} of {callee} takes {}", param.name, a(expected)),
             }),
             Why::Return { proc, ty, at } => {
+                let ty = self
+                    .shown_for(sc, why)
+                    .map_or_else(|| ty.to_string(), |s| s.text.clone());
                 Some(format!("{proc} returns {ty} {}", self.at(sc.file, *at)))
             }
             Why::Declared {
@@ -1226,6 +1250,9 @@ impl<'a> Checker<'a> {
             DeclValue::Enum(_) => {}
             DeclValue::Schema(schema) => self.schema_decl(sc, schema),
             DeclValue::Instance(instance) => self.instance_settings(sc, decl, instance),
+            // Its names are the resolver's, but for a plugin's handle types and reply types,
+            // judged here as where the type is written out.
+            DeclValue::Alias(alias) => self.written_type_faults(sc.file, &alias.ty),
         }
     }
 
@@ -1670,12 +1697,18 @@ impl<'a> Checker<'a> {
             // An instance is known at load (§5.11).
             DeclValue::Instance(instance) => self.instance_type(decl, instance),
             // Reported by the evaluator.
-            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_)
+            DeclValue::Struct(_)
+            | DeclValue::Enum(_)
+            | DeclValue::Schema(_)
+            | DeclValue::Alias(_)
                 if sc.site == Site::LoadTime =>
             {
                 Type::Unknown
             }
-            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
+            DeclValue::Struct(_)
+            | DeclValue::Enum(_)
+            | DeclValue::Schema(_)
+            | DeclValue::Alias(_) => {
                 let shown = self.text(sc.file, span);
                 self.push(sc.file, type_not_value(span, shown, &decl.value));
                 Type::Unknown
@@ -2035,6 +2068,7 @@ impl<'a> Checker<'a> {
                         Presence::Required
                     },
                     at: Some((sc.file, param.name.span)),
+                    ty_at: param.ty.as_ref().map(|ty| ty.span),
                 }
             })
             .collect();
@@ -2129,13 +2163,14 @@ impl<'a> Checker<'a> {
 
     /// The checked type of `ty`, written in `file`.
     fn written_type(&self, file: FileId, ty: &ast::Type) -> Type {
+        self.record_shown(file, ty);
         Type::from_ast(ty, &|name| self.named_type(file, name))
     }
 
     /// The type `name` names in `file`: a struct or enum of the file's package or of a
-    /// package it imports, a handle or error type of a provider plugin the file imports,
-    /// or a std package's type, as [`StdBindings::std_type`] reads it, staged spellings
-    /// included; anything else is the resolver's, and `Unknown` here.
+    /// package it imports, the type an alias names, a handle or error type of a provider
+    /// plugin the file imports, or a std package's type, as [`StdBindings::std_type`] reads
+    /// it, staged spellings included; anything else is the resolver's, and `Unknown` here.
     ///
     /// [`StdBindings::std_type`]: crate::collection::StdBindings::std_type
     fn named_type(&self, file: FileId, name: &QName) -> Type {
@@ -2155,6 +2190,7 @@ impl<'a> Checker<'a> {
                         name: decl.name.name.clone(),
                     }
                 }
+                DeclValue::Alias(ref alias) => return self.alias_type(decl, alias),
                 _ => {}
             }
         }
@@ -2192,6 +2228,25 @@ impl<'a> Checker<'a> {
             StdType::Found(ty, _) => ty,
             StdType::Unknown(_) | StdType::NotStd => Type::Unknown,
         }
+    }
+
+    /// The type alias `decl` names (§5.12), typed in its own file, once. An alias met again
+    /// while it is typed is in a cycle, which the resolver reports, and `Unknown`.
+    fn alias_type(&self, decl: &ast::Decl, alias: &ast::AliasDecl) -> Type {
+        let key = key(decl);
+        if let Some(ty) = self.alias_types.borrow().get(&key) {
+            return ty.clone();
+        }
+        let Some(site) = self.sites.get(&key) else {
+            return Type::Unknown;
+        };
+        if !self.alias_typing.borrow_mut().insert(key) {
+            return Type::Unknown;
+        }
+        let ty = self.written_type(site.file, &alias.ty);
+        self.alias_typing.borrow_mut().remove(&key);
+        self.alias_types.borrow_mut().insert(key, ty.clone());
+        ty
     }
 
     /// Where `decl`, named in `file`, is declared when it is a local definition (§4.4):
@@ -2318,6 +2373,7 @@ impl<'a> Checker<'a> {
                 named_only: false,
                 presence: Presence::Required,
                 at: Some((file, param.name.span)),
+                ty_at: param.ty.as_ref().map(|ty| ty.span),
             })
             .collect();
         Signature {
@@ -3867,6 +3923,9 @@ impl<'a> Checker<'a> {
             }
             return Type::Unknown;
         }
+        // A literal written through an alias names the alias, with a note on what it is (§5.12).
+        let written = self.resolved.decl_written(self.program, sc.file, name);
+        let shown = self.shown_name(sc.file, name.span, written.map(|(_, decl)| decl), &ty);
         let Some(declared) = self.struct_fields(&ty) else {
             let hint = match ty {
                 // Unknown, which the resolver reports.
@@ -3880,14 +3939,14 @@ impl<'a> Checker<'a> {
                 _ => Some("built-in values come from slot parameters and calls"),
             };
             if let Some(hint) = hint {
-                self.push(
-                    sc.file,
-                    Diagnostic::error(
-                        expr.span,
-                        format!("{} cannot be built from a literal", a(&ty)),
-                    )
-                    .hint(hint),
+                let diag = Diagnostic::error(
+                    expr.span,
+                    format!(
+                        "{} cannot be built from a literal",
+                        article(&shown.to_string())
+                    ),
                 );
+                self.push(sc.file, shown.noted(diag).hint(hint));
             }
             for field in fields {
                 self.expr(sc, &field.value, None, VALUE);
@@ -3903,8 +3962,8 @@ impl<'a> Checker<'a> {
             let Some(index) = declared.iter().position(|(name, ..)| *name == field_name) else {
                 let names: Vec<&str> = declared.iter().map(|(name, ..)| *name).collect();
                 misspelt.extend(nearest(field_name, &names));
-                let diag = no_field(field.name.span, &ty, field_name, &names);
-                self.push(sc.file, diag);
+                let diag = no_field(field.name.span, &shown, field_name, &names);
+                self.push(sc.file, shown.noted(diag));
                 self.expr(sc, &field.value, None, VALUE);
                 continue;
             };
@@ -3946,13 +4005,13 @@ impl<'a> Checker<'a> {
             let quoted: Vec<String> = missing.iter().map(|name| format!("\"{name}\"")).collect();
             let quoted: Vec<&str> = quoted.iter().map(String::as_str).collect();
             let written: Vec<String> = missing.iter().map(|name| format!("{name}: …")).collect();
+            let diag = Diagnostic::error(
+                name.span,
+                format!("{shown} is missing {noun} {}", and_list(&quoted)),
+            );
             self.push(
                 sc.file,
-                Diagnostic::error(
-                    name.span,
-                    format!("{ty} is missing {noun} {}", and_list(&quoted)),
-                )
-                .hint(format!(
+                shown.noted(diag).hint(format!(
                     "add {} to the literal; struct fields have no defaults",
                     written.join(", ")
                 )),
@@ -4042,7 +4101,8 @@ impl<'a> Checker<'a> {
             }
             Some(ty @ Type::Enum(e)) => {
                 if e.has(name) {
-                    self.member_alone(sc, expr.span, ty, e, name, &format!(".{name}"));
+                    let named = self.shown_name(sc.file, expr.span, None, ty);
+                    self.member_alone(sc, expr.span, &named, e, name, &format!(".{name}"));
                     return ty.clone();
                 }
                 self.push(sc.file, no_member_of(member.span, ty, e, name, "."));
@@ -4133,12 +4193,13 @@ impl<'a> Checker<'a> {
     }
 
     /// `Name.member` of the enum `decl` of `pkg`, written `shown` (`Target`,
-    /// `shared.Stage`), `member` read at its span.
+    /// `shared.Stage`), `member` read at its span. `written` is the declaration the code
+    /// wrote at `shown`: `decl`, or an alias of it.
     fn enum_member(
         &mut self,
         sc: &Scope<'a>,
-        pkg: &str,
-        decl: &ast::Decl,
+        (pkg, decl): (&str, &ast::Decl),
+        written: &'a ast::Decl,
         shown: Span,
         member: &Member,
     ) -> Type {
@@ -4148,13 +4209,14 @@ impl<'a> Checker<'a> {
         };
         let name = member_key(member);
         let prefix = format!("{}.", self.text(sc.file, shown));
+        let named = self.shown_name(sc.file, shown, Some(written), &ty);
         if e.has(&name) {
             let span = Span::new(shown.start, member_span(member).end);
-            self.member_alone(sc, span, &ty, e, &name, &format!("{prefix}{name}"));
+            self.member_alone(sc, span, &named, e, &name, &format!("{prefix}{name}"));
             return ty;
         }
-        let diag = no_member_of(member_span(member), &ty, e, &name, &prefix);
-        self.push(sc.file, diag);
+        let diag = no_member_of(member_span(member), &named, e, &name, &prefix);
+        self.push(sc.file, named.noted(diag));
         Type::Unknown
     }
 
@@ -4754,13 +4816,23 @@ impl<'a> Checker<'a> {
     /// `nil` where a plain `expected`, which is never nil, is wanted, with the note `why`
     /// gives (§5.7).
     fn nil_mismatch(&mut self, sc: &Scope<'a>, expr: &Expr, expected: &Type, why: Why<'_>) {
-        let mut diag = Diagnostic::error(expr.span, format!("expected {expected}, found nil"));
+        let shown = self.shown_for(sc, &why);
+        let wanted = shown
+            .as_ref()
+            .map_or(expected.to_string(), |s| s.text.clone());
+        let mut diag = Diagnostic::error(expr.span, format!("expected {wanted}, found nil"));
         if let Some(note) = self.why_note(sc, expected, &why) {
+            diag = diag.note(note);
+        }
+        for note in shown.iter().flat_map(|s| &s.notes) {
             diag = diag.note(note);
         }
         // Shown through `Type::optional`, so a proc type that returns something reads
         // `(proc() -> bool)?`, not the `proc() -> bool?` that returns an optional (§5.1).
-        let optional = Type::optional(expected.clone());
+        let optional = shown.as_ref().map_or_else(
+            || Type::optional(expected.clone()).to_string(),
+            |s| s.optional.clone(),
+        );
         let hint = match why {
             Why::Param { param, .. } if param.at.is_some() => {
                 let p = &param.name;
@@ -4768,23 +4840,23 @@ impl<'a> Checker<'a> {
                     "declare {p}: {optional} to take nil, then check it with if {p} != nil {{ … }}"
                 )
             }
-            Why::Return { ty, .. } => format!(
-                "declare the return type {} to return nil",
-                Type::optional(ty.clone())
-            ),
+            Why::Return { .. } => format!("declare the return type {optional} to return nil"),
             Why::Declared { what, .. } if is_identifier(&what) => format!(
                 "{what} is {}: a local that may be nil starts from {} value",
-                a(expected),
-                a(&optional)
+                article(&wanted),
+                article(&optional)
             ),
-            Why::Declared { what, .. } => format!("make {what} {} to hold nil", a(&optional)),
+            Why::Declared { what, .. } => format!("make {what} {} to hold nil", article(&optional)),
             Why::Field { name, of, .. } => {
-                format!("make field {name} of {of} {} to hold nil", a(&optional))
+                format!(
+                    "make field {name} of {of} {} to hold nil",
+                    article(&optional)
+                )
             }
             _ => format!(
                 "only {} holds nil; {} never does",
-                a(&optional),
-                a(expected)
+                article(&optional),
+                article(&wanted)
             ),
         };
         self.push(sc.file, diag.hint(hint));
@@ -5077,25 +5149,18 @@ impl<'a> Checker<'a> {
         match target {
             Target::Package(pkg) => {
                 // A missing member is the resolver's.
-                match resolved.packages[pkg].names.get(&member_key(member)) {
-                    None => Head::done(all),
-                    Some(declared) if matches!(declared.decl.value, DeclValue::Enum(_)) => {
-                        match members.get(1) {
-                            None => {
-                                Head::value(self.decl_value(sc, declared.decl, through(member)), 1)
-                            }
-                            Some(&(next, _)) => {
-                                let shown = through(member);
-                                Head::value(
-                                    self.enum_member(sc, pkg, declared.decl, shown, next),
-                                    2,
-                                )
-                            }
-                        }
+                let Some(declared) = resolved.packages[pkg].names.get(&member_key(member)) else {
+                    return Head::done(all);
+                };
+                // An alias of an enum names its members as the enum does (§5.12).
+                let (pkg, end) = resolved.enum_of(self.program, sc.file, pkg, declared.decl);
+                match members.get(1) {
+                    Some(&(next, _)) if matches!(end.value, DeclValue::Enum(_)) => {
+                        let shown = through(member);
+                        let ty = self.enum_member(sc, (pkg, end), declared.decl, shown, next);
+                        Head::value(ty, 2)
                     }
-                    Some(declared) => {
-                        Head::value(self.decl_value(sc, declared.decl, through(member)), 1)
-                    }
+                    _ => Head::value(self.decl_value(sc, declared.decl, through(member)), 1),
                 }
             }
             // `env.get` and `env.vars` are functions, read below.
@@ -5164,12 +5229,16 @@ impl<'a> Checker<'a> {
                 Head::done(all)
             }
             Target::Unknown => Head::done(all),
-            Target::Decl { pkg, decl } if matches!(decl.value, DeclValue::Enum(_)) => {
-                Head::value(self.enum_member(sc, pkg, decl, root.span, member), 1)
+            Target::Decl { pkg, decl } => {
+                // An alias of an enum names its members as the enum does (§5.12).
+                let (pkg, end) = resolved.enum_of(self.program, sc.file, pkg, decl);
+                if matches!(end.value, DeclValue::Enum(_)) {
+                    Head::value(self.enum_member(sc, (pkg, end), decl, root.span, member), 1)
+                } else {
+                    Head::value(self.expr(sc, root, None, VALUE), 0)
+                }
             }
-            Target::Decl { .. } | Target::Prelude(_) => {
-                Head::value(self.expr(sc, root, None, VALUE), 0)
-            }
+            Target::Prelude(_) => Head::value(self.expr(sc, root, None, VALUE), 0),
         }
     }
 
@@ -6346,6 +6415,12 @@ impl<'a> Checker<'a> {
                     format!("write one of its members: {shown}.{first}"),
                 )
             }
+            DeclValue::Alias(_) => self.not_callable(
+                sc,
+                callee.span,
+                &format!("type alias \"{shown}\""),
+                format!("declare a parameter of type {shown} and call that"),
+            ),
         }
     }
 
@@ -7785,6 +7860,7 @@ fn value_sig(sig: &ProcSig) -> Signature {
                     Presence::Required
                 },
                 at: None,
+                ty_at: None,
             })
             .collect(),
         rets: sig.rets.clone(),
@@ -7936,6 +8012,7 @@ fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
                 (false, None) => Presence::Optional,
             },
             at: None,
+            ty_at: None,
         })
         .collect();
     Signature {
@@ -7963,7 +8040,7 @@ fn value_type(ty: &ValueType) -> Type {
 
 /// `Repo has no field "pth"` at `span`, with the nearest of the struct's `fields`, or
 /// all of them.
-fn no_field(span: Span, ty: &Type, field: &str, fields: &[&str]) -> Diagnostic {
+fn no_field(span: Span, ty: &impl std::fmt::Display, field: &str, fields: &[&str]) -> Diagnostic {
     let diag = Diagnostic::error(span, format!("{ty} has no field \"{field}\""));
     match nearest(field, fields) {
         Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
@@ -8082,9 +8159,15 @@ fn enum_type(pkg: &str, decl: &ast::Decl, local: Option<(FileId, usize)>) -> Typ
     }))
 }
 
-/// `Target has no member "stagng"` at `span`, `ty` being enum `e`, with its nearest
-/// member or all of them, each written after `prefix`: `.` or `Target.`.
-fn no_member_of(span: Span, ty: &Type, e: &EnumType, member: &str, prefix: &str) -> Diagnostic {
+/// `Target has no member "stagng"` at `span`, `ty` being enum `e` as the message names it,
+/// with its nearest member or all of them, each written after `prefix`: `.` or `Target.`.
+fn no_member_of(
+    span: Span,
+    ty: &impl std::fmt::Display,
+    e: &EnumType,
+    member: &str,
+    prefix: &str,
+) -> Diagnostic {
     let members: Vec<&str> = e.members.iter().map(String::as_str).collect();
     let hint = if let Some(near) = nearest(member, &members) {
         format!("did you mean {prefix}{near}?")

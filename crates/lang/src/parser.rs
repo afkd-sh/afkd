@@ -6,10 +6,10 @@
 //! pinned by its tests.
 
 use crate::ast::{
-    self, agent_callee, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue, DefKind,
-    Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead,
-    ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, MapEntry, MapKey,
-    MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param, Pattern, PatternKind,
+    self, agent_callee, AliasDecl, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue,
+    DefKind, Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File,
+    ForHead, ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, MapEntry,
+    MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param, Pattern, PatternKind,
     PatternPlace, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting, SettingValue, Slot,
     SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia, Type, TypeKind,
     TypeParam, UnaryOp, WithExpr,
@@ -1141,16 +1141,25 @@ impl<'s> Parser<'s> {
             return Err(self.expected(&what));
         }
         let value = match self.peek_kind() {
-            TokenKind::Kw(Keyword::Proc) => DeclValue::Proc(self.proc(&name.name)?),
+            TokenKind::Kw(Keyword::Proc) if self.proc_has_block() => {
+                DeclValue::Proc(self.proc(&name.name)?)
+            }
+            // A proc type with no block names a type, whatever the name's case, which the
+            // naming check judges (§5.12).
+            TokenKind::Kw(Keyword::Proc) => DeclValue::Alias(AliasDecl {
+                ty: self.proc_type(Some(&name.name), ProcTypeAt::Type)?,
+                description: None,
+            }),
             TokenKind::Kw(Keyword::Struct) => DeclValue::Struct(self.struct_decl()?),
             TokenKind::Kw(Keyword::Enum) => DeclValue::Enum(self.enum_decl()?),
             TokenKind::Kw(Keyword::Schema) => DeclValue::Schema(self.schema_decl()?),
-            TokenKind::Ident(word) => match self.def_kind(word) {
-                Some(kind) => DeclValue::Def(self.definition(&name.name, kind)?),
-                None if self.at_instance() => DeclValue::Instance(self.instance()?),
-                None => self.const_or_agent()?,
+            _ => match self.alias_type(&name.name) {
+                Some(ty) => DeclValue::Alias(AliasDecl {
+                    ty,
+                    description: None,
+                }),
+                None => self.value_decl(&name.name)?,
             },
-            _ => self.const_or_agent()?,
         };
         Ok(Decl {
             span: self.since(name.span.start),
@@ -1158,6 +1167,69 @@ impl<'s> Parser<'s> {
             value,
             trivia: Trivia::NONE,
         })
+    }
+
+    /// What the declaration of `name` declares when it names no type: a definition, an
+    /// instance, a constant or an agent.
+    fn value_decl(&mut self, name: &str) -> PResult<DeclValue> {
+        match self.peek_kind() {
+            TokenKind::Ident(word) => match self.def_kind(word) {
+                Some(kind) => Ok(DeclValue::Def(self.definition(name, kind)?)),
+                None if self.at_instance() => Ok(DeclValue::Instance(self.instance()?)),
+                None => self.const_or_agent(),
+            },
+            _ => self.const_or_agent(),
+        }
+    }
+
+    /// The type after `Name ::` when the name is spelled as a type's and what follows reads
+    /// as one (§5.12), or none, with the parse back where it was: a type that reads without
+    /// an error and ends the declaration, and whose name, if it is one, reads as a type's
+    /// too. So `Step :: shared.Step` and `Paths :: List[str]` name types, and `Step ::
+    /// retry`, `Step :: MAX` and `Step :: Verdict.approved` are values. A name a constant may
+    /// have too, a lone capital such as `A`, names a type only when no value is written so,
+    /// so `A :: List[A]` and `A :: B?` are aliases and `A :: B` a constant.
+    fn alias_type(&mut self, name: &str) -> Option<Type> {
+        if !alias_like(name) {
+            return None;
+        }
+        let only_ada = !type_like(name);
+        let mark = self.mark();
+        if let Ok(ty) = self.ty(Some(name)) {
+            let ends = matches!(
+                self.peek_kind(),
+                TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
+            );
+            let named = matches!(ty.kind, TypeKind::Named(_) | TypeKind::Replying { .. });
+            let typed = spelled_as_type(&ty) && !(only_ada && named);
+            if ends && self.diags.len() == mark.diags && typed {
+                return Some(ty);
+            }
+        }
+        self.rewind(&mark);
+        None
+    }
+
+    /// Whether the `proc` here opens a proc's header, `proc(…) -> T {`, rather than a proc
+    /// type with no block (§5.12): the first token after it outside brackets that opens a
+    /// block or ends the line says which. A bracket left open is read as a proc, whose parse
+    /// reports it.
+    fn proc_has_block(&self) -> bool {
+        let mut i = self.pos + 1;
+        while let Some(token) = self.tokens.get(i) {
+            match token.kind {
+                TokenKind::LBrace => return true,
+                TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof => {
+                    return false;
+                }
+                TokenKind::LParen | TokenKind::LBracket => match self.closers[i] {
+                    usize::MAX => return true,
+                    close => i = close + 1,
+                },
+                _ => i += 1,
+            }
+        }
+        false
     }
 
     /// A constant's value, or the call that makes an agent, `claude.agent[T](…)` (§9.1),
@@ -4204,6 +4276,26 @@ fn qname_len(expr: &Expr) -> Option<usize> {
             _ => return None,
         }
     }
+}
+
+/// Whether `ty`, read after an `Ada_Case` name's `::`, is spelled as a type: anything but a
+/// name whose last segment reads as a value's or a constant's, a `?` after it making it a
+/// type whatever its name.
+fn spelled_as_type(ty: &Type) -> bool {
+    match &ty.kind {
+        TypeKind::Named(name) | TypeKind::Replying { name, .. } => name
+            .segments
+            .last()
+            .is_some_and(|last| type_like(&last.name)),
+        _ => true,
+    }
+}
+
+/// Whether `name` may name a type alias (§5.12): it reads as a type's, `Step` or
+/// `HTTPRequest`, or it is written in `Ada_Case`, as a lone capital such as `A` is, which is
+/// a constant's case too.
+pub(crate) fn alias_like(name: &str) -> bool {
+    type_like(name) || Case::Ada.fits(name)
 }
 
 /// Whether `name` reads as a type's (§1.5): an ASCII capital first and an ASCII lower-case

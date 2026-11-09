@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use super::shown::ShownName;
 use super::{
     enum_type, no_member_of, Cases, Checker, DeclKey, Scope, Target, Why, MEMBER_IN_CONTEXT, VALUE,
 };
@@ -26,11 +27,13 @@ pub(super) enum Built<'a> {
     /// `.member`, of the enum the context expects.
     Bare(&'a Ident),
     /// `Enum.member` or `pkg.Enum.member`, of enum `ty`; `shown` is where `Enum` or
-    /// `pkg.Enum` is written.
+    /// `pkg.Enum` is written, and `written` the declaration written there: the enum, or an
+    /// alias of it.
     Full {
         ty: Type,
         member: &'a Member,
         shown: Span,
+        written: &'a ast::Decl,
     },
 }
 
@@ -105,27 +108,26 @@ impl<'a> Checker<'a> {
         if name == "_" || sc.local(name).is_some() {
             return None;
         }
+        // An alias of an enum builds its members as the enum does (§5.12).
+        let resolved = self.resolved;
         match (self.lookup(sc.file, name, root.span)?, members.as_slice()) {
-            (Target::Decl { pkg, decl }, [(member, _)])
-                if matches!(decl.value, DeclValue::Enum(_)) =>
-            {
-                Some(Built::Full {
+            (Target::Decl { pkg, decl: written }, [(member, _)]) => {
+                let (pkg, decl) = resolved.enum_of(self.program, sc.file, pkg, written);
+                matches!(decl.value, DeclValue::Enum(_)).then(|| Built::Full {
                     ty: enum_type(pkg, decl, self.local_key(sc.file, decl)),
                     member,
                     shown: root.span,
+                    written,
                 })
             }
             (Target::Package(pkg), [(ty, _), (member, _)]) => {
-                let declared = self
-                    .resolved
-                    .packages
-                    .get(pkg)?
-                    .names
-                    .get(&member_key(ty))?;
-                matches!(declared.decl.value, DeclValue::Enum(_)).then(|| Built::Full {
-                    ty: enum_type(pkg, declared.decl, None),
+                let declared = resolved.packages.get(pkg)?.names.get(&member_key(ty))?;
+                let (pkg, decl) = resolved.enum_of(self.program, sc.file, pkg, declared.decl);
+                matches!(decl.value, DeclValue::Enum(_)).then(|| Built::Full {
+                    ty: enum_type(pkg, decl, None),
                     member,
                     shown: Span::new(root.span.start, member_span(ty).end),
+                    written: declared.decl,
                 })
             }
             _ => None,
@@ -146,28 +148,37 @@ impl<'a> Checker<'a> {
         args: &'a [Arg],
         expected: Option<&Type>,
     ) -> Type {
-        let (ty, name, at, prefix) = match built {
+        let (ty, name, at, prefix, named) = match built {
             Built::Bare(member) => match expected {
                 // Already reported, or open, or beside a `fail(…)`.
                 Some(Type::Unknown | Type::Never) => return self.loose_values(sc, args),
                 Some(ty @ Type::Enum(_)) => {
-                    (ty.clone(), member.name.clone(), member.span, ".".to_owned())
+                    let named = self.shown_name(sc.file, member.span, None, ty);
+                    let name = member.name.clone();
+                    (ty.clone(), name, member.span, ".".to_owned(), named)
                 }
                 other => {
                     self.no_enum_for(sc, call.span, &member.name, other);
                     return self.loose_values(sc, args);
                 }
             },
-            Built::Full { ty, member, shown } => {
+            Built::Full {
+                ty,
+                member,
+                shown,
+                written,
+            } => {
                 let prefix = format!("{}.", self.text(sc.file, shown));
-                (ty, member_key(member), member_span(member), prefix)
+                let named = self.shown_name(sc.file, shown, Some(written), &ty);
+                (ty, member_key(member), member_span(member), prefix, named)
             }
         };
         let Type::Enum(e) = &ty else {
             unreachable!("an enum's type is an enum");
         };
         if !e.has(&name) {
-            self.push(sc.file, no_member_of(at, &ty, e, &name, &prefix));
+            let diag = no_member_of(at, &named, e, &name, &prefix);
+            self.push(sc.file, named.noted(diag));
             return self.loose_values(sc, args);
         }
         self.member_calls
@@ -175,11 +186,8 @@ impl<'a> Checker<'a> {
         let values = self.member_values(e, &name);
         let shown = self.text(sc.file, callee.span);
         if values.is_empty() {
-            self.push(
-                sc.file,
-                Diagnostic::error(call.span, format!("{ty}.{name} takes no values"))
-                    .hint(format!("write {shown}")),
-            );
+            let diag = Diagnostic::error(call.span, format!("{named}.{name} takes no values"));
+            self.push(sc.file, named.noted(diag).hint(format!("write {shown}")));
             self.loose_values(sc, args);
             return ty;
         }
@@ -196,17 +204,19 @@ impl<'a> Checker<'a> {
         }
         if args.len() != values.len() {
             let types = member_types(&name, &values);
+            let diag = Diagnostic::error(
+                call.span,
+                format!(
+                    "{named}.{name} takes {}, found {}",
+                    count_values(values.len()),
+                    args.len()
+                ),
+            );
             self.push(
                 sc.file,
-                Diagnostic::error(
-                    call.span,
-                    format!(
-                        "{ty}.{name} takes {}, found {}",
-                        count_values(values.len()),
-                        args.len()
-                    ),
-                )
-                .hint(format!("write a value for each of {types}")),
+                named
+                    .noted(diag)
+                    .hint(format!("write a value for each of {types}")),
             );
             self.loose_values(sc, args);
             return ty;
@@ -217,13 +227,13 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    /// Reports member `member` of enum `ty`, which carries values, written at `span`
-    /// without them, as `shown`: `.failed` or `Build.failed`.
+    /// Reports member `member` of enum `e`, named `ty`, which carries values, written at
+    /// `span` without them, as `shown`: `.failed` or `Build.failed`.
     pub(super) fn member_alone(
         &mut self,
         sc: &Scope<'a>,
         span: Span,
-        ty: &Type,
+        ty: &ShownName,
         e: &EnumType,
         member: &str,
         shown: &str,
@@ -234,13 +244,13 @@ impl<'a> Checker<'a> {
         }
         let places = vec!["…"; values.len()].join(", ");
         let types = member_types(member, &values);
+        let diag = Diagnostic::error(
+            span,
+            format!("{ty}.{member} takes {}", count_values(values.len())),
+        );
         self.push(
             sc.file,
-            Diagnostic::error(
-                span,
-                format!("{ty}.{member} takes {}", count_values(values.len())),
-            )
-            .hint(format!(
+            ty.noted(diag).hint(format!(
                 "write {shown}({places}) with a value for each of {types}"
             )),
         );

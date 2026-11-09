@@ -279,6 +279,47 @@ fn a_proc_types_marks_paint_as_a_declarations_do() {
 }
 
 #[test]
+fn a_type_alias_paints_as_a_declaration_and_its_type() {
+    // An alias (§5.12) is a declaration whose value is a type: its name is the identity a
+    // declared name is, its blockless `proc` the structure a proc type's is, and its type's
+    // words keep the roles they have in a parameter, a package's type and a local alias's
+    // included.
+    use Role::*;
+    let src = "/// One step of a check — 一歩.\nStep   :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool\nPaths  :: List[str]\nOwners :: Map[str]?\nMine   :: shared.Steps\n\nrun_all :: proc(step: Step, dirs: Paths, mine: shared.Steps) {\n  Pick :: proc(n: int) -> bool\n  $ echo #{len(dirs)} ✓\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("/// One step of a check — 一歩.", 0, Aside),
+            ("Step", 0, Identity),
+            ("::", 0, Structure),
+            ("proc", 0, Structure),
+            ("str", 0, Identity),
+            ("~", 0, Structure),
+            ("duration", 0, Identity),
+            ("= _", 0, Plain),
+            ("= _", 1, Plain),
+            ("->", 0, Structure),
+            ("bool", 0, Identity),
+            ("Paths", 0, Identity),
+            ("List", 0, Identity),
+            ("Owners", 0, Identity),
+            ("Map", 0, Identity),
+            ("?", 0, Structure),
+            ("Mine", 0, Identity),
+            ("shared", 0, Plain),
+            ("Steps", 0, Identity),
+            ("Step", 1, Identity),
+            ("Paths", 1, Identity),
+            ("shared", 1, Plain),
+            ("Steps", 1, Identity),
+            ("Pick", 0, Identity),
+            ("proc", 2, Structure),
+            ("bool", 1, Identity),
+        ],
+    );
+}
+
+#[test]
 fn a_slot_naming_a_proc_paints_both_words_plain() {
     // A slot's key is a setting key and the proc it names is a name, as in a call: both
     // are the ink, an imported proc's package too, while a slot written in place still

@@ -979,6 +979,9 @@ pub(crate) struct SigParam {
     pub(crate) presence: Presence,
     /// Where a proc declares it.
     pub(crate) at: Option<(FileId, Span)>,
+    /// Where its type is written, in the file of `at`: what a mismatch names an alias by
+    /// (§5.12).
+    pub(crate) ty_at: Option<Span>,
 }
 
 /// What a parameter takes.

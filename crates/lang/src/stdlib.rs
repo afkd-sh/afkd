@@ -246,6 +246,7 @@ impl StdFn {
                     Presence::Required
                 },
                 at: None,
+                ty_at: None,
             })
             .collect();
         let rets = self.ret.map(StdTy::ty).map(|ret| match self.error {

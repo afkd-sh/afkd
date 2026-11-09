@@ -131,6 +131,9 @@ pub enum DeclValue {
     Schema(SchemaDecl),
     /// An instance of a schema: `Target { key value … }` (lang-v2 §5.11).
     Instance(InstanceDecl),
+    /// A type alias: `Paths :: List[str]`, a second name for the type written (lang-v2
+    /// §5.12).
+    Alias(AliasDecl),
 }
 
 impl DeclValue {
@@ -145,8 +148,18 @@ impl DeclValue {
             Self::Enum(decl) => decl.span,
             Self::Schema(decl) => decl.span,
             Self::Instance(decl) => decl.span,
+            Self::Alias(decl) => decl.ty.span,
         }
     }
+}
+
+/// `Name :: type` (lang-v2 §5.12): a second name for exactly the type written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasDecl {
+    /// The type it names.
+    pub ty: Type,
+    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    pub description: Option<String>,
 }
 
 /// A definition: its kind, the kind argument in parentheses, and its settings. An agent is

@@ -126,6 +126,27 @@ pub enum Shape {
     /// member that carries none is its name, and one that carries values an object of its
     /// one key, holding its one value or an object of its values keyed by position.
     Tagged(usize),
+    /// A position whose type is written as a described type alias (lang-v2 §5.12): `shape`,
+    /// carrying the alias's description. It is decoded as `shape` is.
+    Described {
+        /// The shape of the type the alias names.
+        shape: Box<Self>,
+        /// The alias's description, from the `///` lines above its declaration.
+        description: String,
+    },
+}
+
+impl Shape {
+    /// The shape a value at this position is decoded and written as: this one, under any
+    /// alias's description.
+    #[must_use]
+    pub fn plain(&self) -> &Self {
+        let mut shape = self;
+        while let Self::Described { shape: inner, .. } = shape {
+            shape = inner;
+        }
+        shape
+    }
 }
 
 /// The form of JSON schema a CLI takes.
@@ -143,8 +164,9 @@ impl ReplyShape {
     /// under [`REPLY_KEY`], every struct a `$defs` entry that lists each field as
     /// required and allows no other, and an optional as its type or `null`. A described
     /// struct, enum or field has its text as `"description"` on its `$defs` entry, its
-    /// schema or its property, beside the `$ref` of a struct-typed field. A field whose
-    /// type is a described enum has the two joined by a blank line, the field's first.
+    /// schema or its property, beside the `$ref` of a struct-typed field, and so does a
+    /// position written as a described alias. Texts that meet at one schema are joined by
+    /// a blank line: a field's first, then an alias's, then an enum's.
     ///
     /// An enum with a member that carries values is a `$defs` entry too, an `anyOf` of its
     /// members: those that carry none as one `enum` of strings, whose description is a
@@ -308,6 +330,11 @@ impl ReplyShape {
             }
             Shape::Struct(i) => json!({"$ref": format!("#/$defs/{}", self.structs[*i].def)}),
             Shape::Tagged(i) => json!({"$ref": format!("#/$defs/{}", self.enums[*i].def)}),
+            Shape::Described { shape, description } => {
+                let mut schema = self.position(shape, form);
+                describe(&mut schema, description);
+                schema
+            }
         }
     }
 
@@ -347,7 +374,9 @@ impl ReplyShape {
                     self.unpair_at(item, json, depth + 1);
                 }
             }
-            (Shape::Optional(inner), json) => self.unpair_at(inner, json, depth),
+            (Shape::Optional(inner) | Shape::Described { shape: inner, .. }, json) => {
+                self.unpair_at(inner, json, depth);
+            }
             (Shape::Struct(i), Json::Object(map)) => {
                 for field in &self.structs[*i].fields {
                     if let Some(json) = map.get_mut(&field.name) {
@@ -413,8 +442,8 @@ pub(crate) fn member_lines<'m>(
     (!lines.is_empty()).then_some(lines)
 }
 
-/// Gives `schema` the description `text`, ahead of the one it has, which only an enum's
-/// schema does, with a blank line between them.
+/// Gives `schema` the description `text`, ahead of the one it has, an enum's or an
+/// alias's, with a blank line between them.
 fn describe(schema: &mut Json, text: &str) {
     let description = match schema.get("description").and_then(Json::as_str) {
         Some(own) => format!("{text}\n\n{own}"),
@@ -662,6 +691,134 @@ finder :: claude.agent[List[Bad_File]](
             reply.schema(SchemaForm::Strict),
             want(strict),
             "strict schema"
+        );
+    }
+
+    #[test]
+    fn an_alias_carries_its_description_where_it_is_used() {
+        // `///` lines describe an alias (§5.12), and each position written as the alias
+        // carries them: the agent's `[T]`, a field, a list's item, under `?`, and an alias of
+        // a described enum or of a map. A field's text comes first, then the alias's, then
+        // the enum's. An alias with no `///` lines adds nothing, and an alias of an alias
+        // carries both texts, the outer one first.
+        let src = "import \"agent:claude\"
+
+/// Files the review found wrong — パス, ünï and all.
+Findings :: List[Bad_File]
+
+/// A person's name, as written: 山田 太郎.
+Person_Name :: str
+
+/// The person who signs off.
+Signer :: Person_Name
+
+/// How sure the reviewer is.
+Sureness :: Level
+
+/// How sure a finding is.
+Level :: enum { low, high }
+
+/// Line counts by author.
+Counts :: Map[int]
+
+Path :: str
+
+Bad_File :: struct {
+  path: Path,
+  /// Who owns it.
+  owner: Person_Name,
+  seen_by: List[Person_Name],
+  signer: Signer,
+  sure: Sureness,
+  /// How sure a second reviewer is, if one looked.
+  second: Sureness?,
+  lines: Counts,
+}
+
+finder :: claude.agent[Findings](
+  ~timeout=5m,
+)
+";
+        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let finder = config.agents.iter().find(|a| a.name == "finder");
+        let reply = finder
+            .and_then(|a| a.reply.as_ref())
+            .expect("finder's reply shape");
+        let name =
+            json!({"type": "string", "description": "A person's name, as written: 山田 太郎."});
+        let sure = json!({
+            "type": "string",
+            "enum": ["low", "high"],
+            "description": "How sure the reviewer is.\n\nHow sure a finding is.",
+        });
+        let want = |lines: Json| {
+            let mut want = strict_object(
+                &json!({"value": {
+                    "type": "array",
+                    "items": {"$ref": "#/$defs/Bad_File"},
+                    "description": "Files the review found wrong — パス, ünï and all.",
+                }}),
+                &["value"],
+            );
+            want["$defs"] = json!({"Bad_File": strict_object(
+                &json!({
+                    "path": {"type": "string"},
+                    "owner": {
+                        "type": "string",
+                        "description": "Who owns it.\n\nA person's name, as written: 山田 太郎.",
+                    },
+                    "seen_by": {"type": "array", "items": name},
+                    "signer": {
+                        "type": "string",
+                        "description":
+                            "The person who signs off.\n\nA person's name, as written: 山田 太郎.",
+                    },
+                    "sure": sure,
+                    "second": {
+                        "anyOf": [sure, {"type": "null"}],
+                        "description": "How sure a second reviewer is, if one looked.",
+                    },
+                    "lines": lines,
+                }),
+                &["path", "owner", "seen_by", "signer", "sure", "second", "lines"],
+            )});
+            want
+        };
+        let open = json!({
+            "type": "object",
+            "additionalProperties": {"type": "integer"},
+            "description": "Line counts by author.",
+        });
+        assert_eq!(reply.schema(SchemaForm::Open), want(open), "open schema");
+        let pair = strict_object(
+            &json!({"key": {"type": "string"}, "value": {"type": "integer"}}),
+            &["key", "value"],
+        );
+        let strict = json!({
+            "type": "array",
+            "items": pair,
+            "description": "Line counts by author.",
+        });
+        assert_eq!(
+            reply.schema(SchemaForm::Strict),
+            want(strict),
+            "strict schema"
+        );
+        // A strict reply's pairs fold back under the alias's description.
+        let mut answer = json!({"value": [{
+            "path": "src/main.rs",
+            "owner": "山田 太郎",
+            "seen_by": [],
+            "signer": "Ana",
+            "sure": "high",
+            "second": null,
+            "lines": [{"key": "山田 太郎", "value": 12}],
+        }]});
+        reply.unpair(&mut answer);
+        assert_eq!(
+            answer["value"][0]["lines"],
+            json!({"山田 太郎": 12}),
+            "the pairs under an alias of a map fold into an object"
         );
     }
 

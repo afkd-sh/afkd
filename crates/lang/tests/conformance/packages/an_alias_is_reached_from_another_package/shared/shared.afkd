@@ -1,0 +1,11 @@
+Step :: proc(cmd: str, tries: int = _) -> bool
+Steps :: List[Step]
+
+Check :: struct {
+  name: str,
+  step: Step,
+}
+
+first_of :: proc(steps: Steps) -> Step {
+  steps[0]
+}

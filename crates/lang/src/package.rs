@@ -1384,7 +1384,8 @@ impl AgentDecls<'_> {
             ast::DeclValue::Const(_)
             | ast::DeclValue::Struct(_)
             | ast::DeclValue::Enum(_)
-            | ast::DeclValue::Schema(_) => {}
+            | ast::DeclValue::Schema(_)
+            | ast::DeclValue::Alias(_) => {}
         }
     }
 

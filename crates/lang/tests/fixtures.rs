@@ -56,6 +56,7 @@ fn outline(parsed: &Parsed) -> Vec<String> {
                 DeclValue::Struct(_) => "struct".to_owned(),
                 DeclValue::Enum(_) => "enum".to_owned(),
                 DeclValue::Schema(_) => "schema".to_owned(),
+                DeclValue::Alias(_) => "alias".to_owned(),
                 DeclValue::Instance(decl) => decl.schema.segments[0].name.clone(),
                 DeclValue::Def(def) => match &def.arg {
                     Some(arg) => format!("{}({})", def.kind.as_str(), arg.segments[0].name),

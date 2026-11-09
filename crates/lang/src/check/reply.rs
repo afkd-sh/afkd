@@ -6,7 +6,7 @@
 //! writes (§14.10), whose shapes are a reply's.
 
 use super::{key, worker_types, Checker, PluginOf, Scope, VALUE};
-use crate::ast::{self, AgentCallee, Arg, Definition, Expr, QName};
+use crate::ast::{self, AgentCallee, Arg, DeclValue, Definition, Expr, QName};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
 use crate::parser::reply_not_a_type;
@@ -90,7 +90,7 @@ impl<'a> Checker<'a> {
             return;
         };
         let callee = def.arg.as_ref().map_or(ret.span, |kind| kind.span);
-        self.reply_shape(file, ret.span, &ty, &kind, callee, decl.name.span);
+        self.reply_shape(file, ret, &ty, &kind, callee, decl.name.span);
     }
 
     /// The type local agent `name` replies with, made by `made` of kind `kind` in `file`
@@ -123,18 +123,18 @@ impl<'a> Checker<'a> {
         }
         let ty = self.written_type(file, ret);
         if let Some(kind) = kind {
-            self.reply_shape(file, ret.span, &ty, kind, made.callee, name);
+            self.reply_shape(file, ret, &ty, kind, made.callee, name);
         }
         ty
     }
 
-    /// Judges `ty`, the reply type an agent of kind `kind` writes at `at` in `file` with
-    /// the callee at `callee` (§9.3): only a claude or codex agent declares one, and it is
-    /// JSON data, whose shape is kept for the IR under `name`, the agent's name.
+    /// Judges `ty`, the reply type an agent of kind `kind` writes as `written` in `file`
+    /// with the callee at `callee` (§9.3): only a claude or codex agent declares one, and it
+    /// is JSON data, whose shape is kept for the IR under `name`, the agent's name.
     fn reply_shape(
         &mut self,
         file: FileId,
-        at: Span,
+        written: &ast::Type,
         ty: &Type,
         kind: &AgentKind,
         callee: Span,
@@ -143,6 +143,7 @@ impl<'a> Checker<'a> {
         if *ty == Type::String || *ty == Type::Unknown {
             return;
         }
+        let at = written.span;
         if matches!(kind, AgentKind::Plugin { .. }) {
             self.push(
                 file,
@@ -153,7 +154,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let mut defs = Defs::default();
-        match self.shape(ty, &mut defs) {
+        match self.shape_written(ty, Some((file, written)), &mut defs) {
             Ok(root) => {
                 let shape = defs.into_reply(ty, root);
                 self.agent_replies.insert((file, name), shape);
@@ -425,6 +426,72 @@ impl<'a> Checker<'a> {
     /// The shape of reply type `ty`, each struct and enum with a member that carries values
     /// it names added to `defs` once, a recursive one included.
     fn shape(&self, ty: &Type, defs: &mut Defs) -> Result<Shape, Misfit> {
+        self.shape_written(ty, None, defs)
+    }
+
+    /// [`shape`](Self::shape), where `written` is how its place writes `ty`, with the file:
+    /// each position written as a described alias carries the alias's description
+    /// (§5.12), and so does a struct field's.
+    fn shape_written(
+        &self,
+        ty: &Type,
+        written: Option<(FileId, &ast::Type)>,
+        defs: &mut Defs,
+    ) -> Result<Shape, Misfit> {
+        if *ty == Type::Unknown {
+            return Err(Misfit::Unknown);
+        }
+        let Some((file, written)) = written else {
+            return self.shape_of(ty, defs);
+        };
+        if let Some((alias_file, alias, description)) = self.written_alias(file, written) {
+            let shape = self.shape_written(ty, Some((alias_file, alias)), defs)?;
+            return Ok(match description {
+                Some(text) => Shape::Described {
+                    shape: Box::new(shape),
+                    description: text.to_owned(),
+                },
+                None => shape,
+            });
+        }
+        Ok(match (ty, &written.kind) {
+            (Type::List(item), ast::TypeKind::List(w)) => Shape::List(Box::new(
+                self.shape_written(item, Some((file, &**w)), defs)?,
+            )),
+            (Type::Map(item), ast::TypeKind::Map(w)) => Shape::Map(Box::new(self.shape_written(
+                item,
+                Some((file, &**w)),
+                defs,
+            )?)),
+            (Type::Optional(item), ast::TypeKind::Optional(w)) => Shape::Optional(Box::new(
+                self.shape_written(item, Some((file, &**w)), defs)?,
+            )),
+            // `T?` of an optional `T` is that `T`.
+            (_, ast::TypeKind::Optional(w)) => self.shape_written(ty, Some((file, &**w)), defs)?,
+            _ => self.shape_of(ty, defs)?,
+        })
+    }
+
+    /// The alias type `written`, in `file`, names, with the file it is declared in, the type
+    /// it names and its description; `None` when it names none.
+    fn written_alias(
+        &self,
+        file: FileId,
+        written: &ast::Type,
+    ) -> Option<(FileId, &'a ast::Type, Option<&'a str>)> {
+        let ast::TypeKind::Named(name) = &written.kind else {
+            return None;
+        };
+        let (_, decl) = self.resolved.decl_written(self.program, file, name)?;
+        let DeclValue::Alias(alias) = &decl.value else {
+            return None;
+        };
+        let alias_file = self.sites.get(&key(decl))?.file;
+        Some((alias_file, &alias.ty, alias.description.as_deref()))
+    }
+
+    /// [`shape`](Self::shape) of `ty` at its top, its parts shaped as no place writes them.
+    fn shape_of(&self, ty: &Type, defs: &mut Defs) -> Result<Shape, Misfit> {
         Ok(match ty {
             Type::String => Shape::String,
             Type::Int => Shape::Int,
@@ -438,12 +505,19 @@ impl<'a> Checker<'a> {
             Type::List(item) => Shape::List(Box::new(self.shape(item, defs)?)),
             Type::Map(item) => Shape::Map(Box::new(self.shape(item, defs)?)),
             Type::Optional(inner) => Shape::Optional(Box::new(self.shape(inner, defs)?)),
-            Type::Struct { .. } => {
+            Type::Struct {
+                pkg,
+                name: declared,
+                local,
+            } => {
                 if let Some(i) = defs.structs.iter().position(|(seen, _)| seen == ty) {
                     return Ok(Shape::Struct(i));
                 }
                 let fields = self.struct_fields(ty).ok_or(Misfit::Unknown)?;
                 let decl = self.struct_decl(ty).ok_or(Misfit::Unknown)?;
+                let (_, file) = self
+                    .type_decl(pkg, declared, *local)
+                    .ok_or(Misfit::Unknown)?;
                 let name = ty.to_string();
                 let def = defs.def(&name);
                 let i = defs.structs.len();
@@ -458,7 +532,9 @@ impl<'a> Checker<'a> {
                 let mut shaped = Vec::with_capacity(fields.len());
                 // The fields are typed from the declaration's, one for one and in order.
                 for ((field, field_ty, ..), declared) in fields.iter().zip(&decl.fields) {
-                    let shape = self.shape(field_ty, defs).map_err(|misfit| match misfit {
+                    let written = declared.ty.as_ref().map(|ty| (file, ty));
+                    let shape = self.shape_written(field_ty, written, defs);
+                    let shape = shape.map_err(|misfit| match misfit {
                         Misfit::Data(None) => Misfit::Data(Some((
                             format!("{}.{field}", defs.structs[i].1.name),
                             field_ty.clone(),

@@ -477,7 +477,8 @@ impl<'a> Builder<'a> {
             DeclValue::Const(_)
             | DeclValue::Struct(_)
             | DeclValue::Enum(_)
-            | DeclValue::Schema(_) => {}
+            | DeclValue::Schema(_)
+            | DeclValue::Alias(_) => {}
             DeclValue::Proc(proc) => {
                 let code = self.proc_code(&mut cx, proc, origin.line);
                 self.out.procs.push(Proc { origin, code });
@@ -1307,7 +1308,8 @@ impl<'a> Builder<'a> {
                 | DeclValue::Struct(_)
                 | DeclValue::Enum(_)
                 | DeclValue::Schema(_)
-                | DeclValue::Instance(_) => {}
+                | DeclValue::Instance(_)
+                | DeclValue::Alias(_) => {}
             }
         }
         decls.iter().map(|decl| decl.name.span.start).collect()
@@ -1773,9 +1775,10 @@ impl<'a> Builder<'a> {
             DeclValue::Proc(_) => {
                 Expr::Value(Value::Proc(ProcRef::Named(declared.identity.clone())))
             }
-            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
-                self.not_a_value(file, span)
-            }
+            DeclValue::Struct(_)
+            | DeclValue::Enum(_)
+            | DeclValue::Schema(_)
+            | DeclValue::Alias(_) => self.not_a_value(file, span),
         }
     }
 
@@ -1813,7 +1816,8 @@ impl<'a> Builder<'a> {
             DeclValue::Struct(_)
             | DeclValue::Enum(_)
             | DeclValue::Schema(_)
-            | DeclValue::Instance(_) => self.not_a_value(cx.file, span),
+            | DeclValue::Instance(_)
+            | DeclValue::Alias(_) => self.not_a_value(cx.file, span),
         }
     }
 
@@ -1830,14 +1834,16 @@ impl<'a> Builder<'a> {
         let (file, span) = (cx.file, expr.span);
         let resolved = self.resolved;
         let first = members[0].0;
+        // An alias of an enum names its members as the enum does (§5.12).
+        let enum_of = |pkg, decl| resolved.enum_of(self.program, file, pkg, decl).1;
         let (mut value, used) = match &root.kind {
             ExprKind::Name(name) if cx.is_top(name) => match self.lookup(file, name, root.span) {
                 Some(Target::Package(pkg)) => {
                     let key = member_key(first);
                     match resolved.packages[pkg].names.get(&key) {
                         Some(declared) if members.len() > 1 => {
-                            match consts::enum_member(declared.decl, members[1].0).map(Expr::Value)
-                            {
+                            let decl = enum_of(pkg, declared.decl);
+                            match consts::enum_member(decl, members[1].0).map(Expr::Value) {
                                 Some(member) => (member, 2),
                                 None => (self.declared(file, span, declared), 1),
                             }
@@ -1846,8 +1852,10 @@ impl<'a> Builder<'a> {
                         None => (self.not_a_value(file, span), members.len()),
                     }
                 }
-                Some(Target::Decl { decl, .. }) if matches!(decl.value, DeclValue::Enum(_)) => {
-                    match consts::enum_member(decl, first).map(Expr::Value) {
+                Some(Target::Decl { pkg, decl })
+                    if matches!(enum_of(pkg, decl).value, DeclValue::Enum(_)) =>
+                {
+                    match consts::enum_member(enum_of(pkg, decl), first).map(Expr::Value) {
                         Some(member) => (member, 1),
                         None => (self.not_a_value(file, span), members.len()),
                     }

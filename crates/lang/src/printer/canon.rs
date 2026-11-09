@@ -106,7 +106,7 @@ impl Canon {
                 }
             }
             DeclValue::Instance(decl) => self.body(&mut decl.body),
-            DeclValue::Struct(_) | DeclValue::Enum(_) => {}
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_) => {}
         }
     }
 

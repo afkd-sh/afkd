@@ -394,6 +394,10 @@ const MAX_READ_VALUES: usize = 4 * MAX_VALUES;
 /// settings, in UTF-8 bytes: 16 MiB.
 const MAX_READ_TEXT: usize = 4 * MAX_TEXT;
 
+/// The most type aliases a setting's shape is read through (§5.12): past it, the aliases
+/// are in a cycle, which the resolver reports.
+const ALIAS_DEPTH: usize = 64;
+
 /// How large a value is (§4.1): each value counts one, a list, map, struct or instance
 /// besides what it holds, and its text is every string it owns, in UTF-8 bytes: a
 /// string's, a map's keys, a struct's name and field names, an instance's schema,
@@ -812,7 +816,7 @@ impl<'p> Resolver<'p, '_> {
                             let shape = this
                                 .decl_named(file, &instance.schema)
                                 .map_or(Shape::Other, |(pkg, decl)| {
-                                    this.named_shape(file, pkg, decl)
+                                    this.named_shape(file, pkg, decl, ALIAS_DEPTH)
                                 });
                             (value, shape)
                         })
@@ -895,7 +899,7 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::StructLit { name, .. } => self
                 .decl_named(cx.file, name)
                 .map_or(Shape::Other, |(pkg, decl)| {
-                    self.named_shape(cx.file, pkg, decl)
+                    self.named_shape(cx.file, pkg, decl, ALIAS_DEPTH)
                 }),
             ExprKind::Name(name) if name != "_" => match self.lookup(cx.file, name) {
                 Some(Target::Decl { pkg, decl }) => self.decl_shape(cx.file, pkg, decl),
@@ -928,6 +932,9 @@ impl<'p> Resolver<'p, '_> {
     fn chain_shape(&mut self, cx: Cx, expr: &'p Expr) -> Shape<'p> {
         let (root, members) = flatten(expr);
         let member = members[0].0;
+        // An alias of an enum names its members as the enum does (§5.12).
+        let is_enum =
+            |pkg, decl| matches!(self.enum_of(cx.file, pkg, decl).1.value, DeclValue::Enum(_));
         let (mut shape, used) = match &root.kind {
             ExprKind::Name(name) if name != "_" => match self.lookup(cx.file, name) {
                 Some(Target::Package(pkg)) => {
@@ -935,21 +942,11 @@ impl<'p> Resolver<'p, '_> {
                         return Shape::Other;
                     };
                     match top.decl {
-                        ast::Decl {
-                            value: DeclValue::Enum(_),
-                            ..
-                        } if members.len() > 1 => (Shape::Enum, 2),
+                        decl if members.len() > 1 && is_enum(pkg, decl) => (Shape::Enum, 2),
                         decl => (self.decl_shape(cx.file, pkg, decl), 1),
                     }
                 }
-                Some(Target::Decl {
-                    decl:
-                        ast::Decl {
-                            value: DeclValue::Enum(_),
-                            ..
-                        },
-                    ..
-                }) => (Shape::Enum, 1),
+                Some(Target::Decl { pkg, decl }) if is_enum(pkg, decl) => (Shape::Enum, 1),
                 Some(Target::Decl { pkg, decl }) => (self.decl_shape(cx.file, pkg, decl), 0),
                 _ => return Shape::Other,
             },
@@ -996,26 +993,50 @@ impl<'p> Resolver<'p, '_> {
 
     /// The shape a field of declared type `ty`, written in `file`, takes a setting in.
     fn type_shape(&self, file: FileId, ty: &'p ast::Type) -> Shape<'p> {
+        self.typed_shape(file, ty, ALIAS_DEPTH)
+    }
+
+    /// [`type_shape`](Self::type_shape), through at most `aliases` more type aliases.
+    fn typed_shape(&self, file: FileId, ty: &'p ast::Type, aliases: usize) -> Shape<'p> {
         match &ty.kind {
-            TypeKind::List(item) => Shape::wrapping(self.type_shape(file, item), Shape::List),
-            TypeKind::Map(item) => Shape::wrapping(self.type_shape(file, item), Shape::Map),
+            TypeKind::List(item) => {
+                Shape::wrapping(self.typed_shape(file, item, aliases), Shape::List)
+            }
+            TypeKind::Map(item) => {
+                Shape::wrapping(self.typed_shape(file, item, aliases), Shape::Map)
+            }
             TypeKind::Optional(inner) => {
-                Shape::wrapping(self.type_shape(file, inner), Shape::Optional)
+                Shape::wrapping(self.typed_shape(file, inner, aliases), Shape::Optional)
             }
             TypeKind::Named(name) => self
                 .decl_named(file, name)
                 .map_or(Shape::Other, |(pkg, decl)| {
-                    self.named_shape(file, pkg, decl)
+                    self.named_shape(file, pkg, decl, aliases)
                 }),
             _ => Shape::Other,
         }
     }
 
     /// The shape of a value of `decl` of `pkg`, a type named in `file`: an enum, a
-    /// struct or a schema's instance.
-    fn named_shape(&self, file: FileId, pkg: &'p str, decl: &'p ast::Decl) -> Shape<'p> {
+    /// struct, a schema's instance, or the shape of the type an alias names, through at
+    /// most `aliases` more aliases, so a cycle, which the resolver reports, ends.
+    fn named_shape(
+        &self,
+        file: FileId,
+        pkg: &'p str,
+        decl: &'p ast::Decl,
+        aliases: usize,
+    ) -> Shape<'p> {
         let name = decl.name.name.as_str();
         match &decl.value {
+            DeclValue::Alias(alias) => match aliases.checked_sub(1) {
+                // A local alias is declared in the file that names it.
+                Some(left) => {
+                    let at = self.top_file(pkg, decl).unwrap_or(file);
+                    self.typed_shape(at, &alias.ty, left)
+                }
+                None => Shape::Other,
+            },
             DeclValue::Enum(_) => Shape::Enum,
             DeclValue::Struct(fields) => {
                 // A local struct is declared in the file that names it.
@@ -1454,11 +1475,13 @@ impl<'p> Resolver<'p, '_> {
             return None;
         };
         let is_enum = |decl: &ast::Decl| matches!(decl.value, DeclValue::Enum(_));
-        match (self.lookup(cx.file, name)?, members.as_slice()) {
+        // An alias of an enum builds its members as the enum does (§5.12).
+        let target = self.enum_target(cx.file, self.lookup(cx.file, name));
+        match (target?, members.as_slice()) {
             (Target::Decl { decl, .. }, [(member, _)]) if is_enum(decl) => Some(member_key(member)),
             (Target::Package(pkg), [(ty, _), (member, _)]) => {
                 let top = self.tables[pkg].get(member_key(ty).as_str())?;
-                is_enum(top.decl).then(|| member_key(member))
+                is_enum(self.enum_of(cx.file, pkg, top.decl).1).then(|| member_key(member))
             }
             _ => None,
         }
@@ -1652,7 +1675,10 @@ impl<'p> Resolver<'p, '_> {
                 self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
             }
             DeclValue::Proc(_) => Some(Value::Proc(self.proc_ref(cx.file, pkg, decl))),
-            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
+            DeclValue::Struct(_)
+            | DeclValue::Enum(_)
+            | DeclValue::Schema(_)
+            | DeclValue::Alias(_) => {
                 self.push(cx.file, type_not_value(span, written, &decl.value));
                 None
             }
@@ -1753,20 +1779,22 @@ impl<'p> Resolver<'p, '_> {
         let through = |m: &Member| Span::new(root.span.start, member_span(m).end);
         let (value, used) = match &root.kind {
             ExprKind::Name(name) if name != "_" => {
-                match self.lookup_root_at(cx.file, name, root.span) {
+                // An alias of an enum names its members as the enum does (§5.12).
+                let target = self.lookup_root_at(cx.file, name, root.span);
+                match self.enum_target(cx.file, target) {
                     Some(Target::Package(pkg)) => {
                         let key = member_key(member);
                         let Some(top) = self.tables[pkg].get(key.as_str()) else {
                             self.unknown_member(cx.file, member_span(member), pkg, &key);
                             return None;
                         };
-                        match top.decl {
+                        match self.enum_of(cx.file, pkg, top.decl).1 {
                             decl @ ast::Decl {
                                 value: DeclValue::Enum(_),
                                 ..
                             } if members.len() > 1 => (enum_member(decl, members[1].0)?, 2),
-                            decl => {
-                                let value = self.decl_value(cx, through(member), pkg, decl)?;
+                            _ => {
+                                let value = self.decl_value(cx, through(member), pkg, top.decl)?;
                                 (value, 1)
                             }
                         }

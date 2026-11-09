@@ -521,6 +521,7 @@ pub(super) fn agent_params(found: &FoundKind) -> Signature {
                 named_only: true,
                 presence,
                 at: None,
+                ty_at: None,
             }
         })
         .collect::<Vec<_>>();
@@ -531,6 +532,7 @@ pub(super) fn agent_params(found: &FoundKind) -> Signature {
         named_only: true,
         presence: Presence::Default,
         at: None,
+        ty_at: None,
     });
     let params = params.into_iter().chain(tools).collect();
     // A compiled-in kind notes the parameters the other one has.
@@ -574,6 +576,7 @@ pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type) -> Signature {
         named_only: false,
         presence: Presence::Required,
         at: None,
+        ty_at: None,
     };
     let Some(found) = found else {
         return Signature {

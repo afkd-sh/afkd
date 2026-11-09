@@ -71,7 +71,8 @@ enum ItemKind {
 fn item_kind(item: &Item) -> ItemKind {
     match item {
         Item::Decl(decl) => match &decl.value {
-            DeclValue::Const(_) => ItemKind::Const,
+            // An alias lines up with the constants beside it.
+            DeclValue::Const(_) | DeclValue::Alias(_) => ItemKind::Const,
             DeclValue::Struct(_) => ItemKind::Struct,
             DeclValue::Enum(_) => ItemKind::Enum,
             DeclValue::Schema(_) => ItemKind::Schema,
@@ -352,8 +353,14 @@ impl<'s> Printer<'s> {
 
     /// `name :: value`, a constant or the call that makes an agent.
     fn constant(&mut self, name: Doc, value: &Expr) -> Code {
-        let key = render(&name, self.indent);
-        let doc = Doc::Concat(vec![name, Doc::text(" :: "), self.expr(value)]);
+        let value = self.expr(value);
+        Self::aligned(name, value, self.indent)
+    }
+
+    /// `name :: value` at `indent`, whose name joins an alignment run when on one line.
+    fn aligned(name: Doc, value: Doc, indent: usize) -> Code {
+        let key = render(&name, indent);
+        let doc = Doc::Concat(vec![name, Doc::text(" :: "), value]);
         Code {
             doc,
             key: (!key.contains('\n')).then_some(key),
@@ -431,6 +438,10 @@ impl<'s> Printer<'s> {
                 Doc::text(format!(" :: {} ", qname(&decl.schema))),
                 self.body(&decl.body),
             ])),
+            // A type is one line, however long (§5.12).
+            DeclValue::Alias(decl) => {
+                Self::aligned(name, Doc::text(self.ty(&decl.ty)), self.indent)
+            }
         }
     }
 

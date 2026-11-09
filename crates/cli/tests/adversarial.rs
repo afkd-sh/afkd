@@ -836,10 +836,15 @@ fn size() -> Vec<Adversary> {
     let five_mb = file_of(5_000_000);
     let upper = format!("A{}", "B".repeat(99_999));
     let ada = format!("A{}", "b".repeat(99_999));
+    // A name spelled as a type's declares a type alias, so its constant is told so.
     let mut misnamed = error(1, &format!("constant \"{ada}\" is not UPPER_SNAKE"));
     misnamed.labels.push((
+        Part::Note,
+        "an Ada_Case name declares a type alias, and 1 is not a type".to_owned(),
+    ));
+    misnamed.labels.push((
         Part::Hint,
-        format!("rename it to \"{}\"", ada.to_ascii_uppercase()),
+        format!("write {} :: 1", ada.to_ascii_uppercase()),
     ));
     let many = |line: fn(usize) -> String| (0..100_000).map(line).collect::<String>();
     vec![

@@ -1,0 +1,33 @@
+// case: fail
+// spec: 5.12, 2.4
+// An `Ada_Case` name declares a type alias, so one with a value after `::` is a constant out
+// of case, whose note says the value is no type and whose hint writes the constant, a short
+// value of one line as written and any other as `…`. An alias is a type: read as a value,
+// called or assigned to, it is an error.
+import "afkd"; import "service:manual"
+
+retry :: proc(cmd: str) -> bool {
+  sh(cmd).error == nil
+}
+
+Paths :: List[str]
+Step :: proc(cmd: str) -> bool
+
+Again :: retry // error: constant "Again" is not UPPER_SNAKE // note: an Ada_Case name declares a type alias, and retry is not a type // hint: write AGAIN :: retry
+
+Greeting :: "héllo, 日本 ✓" // error: constant "Greeting" is not UPPER_SNAKE // note: an Ada_Case name declares a type alias, and "héllo, 日本 ✓" is not a type // hint: write GREETING :: "héllo, 日本 ✓"
+
+Defaults :: { // error: constant "Defaults" is not UPPER_SNAKE // note: an Ada_Case name declares a type alias, and its value is not a type // hint: write DEFAULTS :: …
+  tries: 3,
+}
+
+Long_Name :: "a value that runs well past forty bytes of text" // error: constant "Long_Name" is not UPPER_SNAKE // note: an Ada_Case name declares a type alias, and its value is not a type // hint: write LONG_NAME :: …
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    dirs := Paths // error: type alias "Paths" is a type, not a value // hint: write a value of the type it names
+    ok := Step("make") // error: type alias "Step" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: declare a parameter of type Step and call that
+    Paths = [ "a" ] // error: cannot assign to type alias "Paths" // hint: a type alias is a type
+    $ echo "#{Again("make")} #{run.id}"
+  }
+}

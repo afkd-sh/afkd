@@ -149,6 +149,7 @@ fn decl(decl: &mut Decl) {
             qname(&mut decl.schema);
             body(&mut decl.body);
         }
+        DeclValue::Alias(decl) => ty(&mut decl.ty),
     }
 }
 

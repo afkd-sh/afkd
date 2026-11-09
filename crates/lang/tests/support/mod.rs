@@ -319,6 +319,10 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
             line(out, depth, &format!("{name} :: {}", qname(&decl.schema)));
             dump_settings(&decl.body, depth + 1, out);
         }
+        DeclValue::Alias(decl) => {
+            let doc = described(decl.description.as_deref());
+            line(out, depth, &format!("{name} :: type {}{doc}", ty(&decl.ty)));
+        }
     }
 }
 
@@ -932,6 +936,7 @@ fn hold_decl<'a>(decl: &'a Decl, out: &mut Vec<Holder<'a>>) {
             hold(out, decl.span, Held::End, &decl.end);
         }
         DeclValue::Instance(decl) => hold_body(&decl.body, out),
+        DeclValue::Alias(_) => {}
     }
 }
 

@@ -2,8 +2,8 @@
 //! name is written in its case.
 //!
 //! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct,
-//!   an enum or a schema here, and a plugin's handle type where the app reads its
-//!   manifest.
+//!   an enum, a schema or a type alias here, and a plugin's handle type where the app
+//!   reads its manifest.
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`.
 //! - **Everything else declared is `lower_snake`:** procs, definitions (local ones
 //!   too), schema instances, parameters, locals, loop variables, struct and schema
@@ -23,6 +23,7 @@ use crate::ast::{
 };
 use crate::diag::Diagnostic;
 use crate::lexer::is_identifier;
+use crate::parser::{alias_like, type_like};
 use crate::resolve::is_reserved_word;
 
 /// One of the three cases a declared name is written in.
@@ -113,10 +114,17 @@ pub(crate) fn is_package_name(name: &str) -> bool {
     is_identifier(name) && Case::Lower.fits(name) && !is_reserved_word(name)
 }
 
-/// Every declared name of `file` not written in its case, in source order.
+/// The longest value an `Ada_Case` constant's hint quotes as written.
+const QUOTED_VALUE: usize = 40;
+
+/// Every declared name of `file`, whose text is `src`, not written in its case, in source
+/// order.
 #[must_use]
-pub fn check(file: &File) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
+pub fn check(file: &File, src: &str) -> Vec<Diagnostic> {
+    let mut names = Names {
+        diags: Vec::new(),
+        src,
+    };
     for import in &file.imports {
         if let Some(alias) = &import.alias {
             let noun = match import.kind {
@@ -124,31 +132,38 @@ pub fn check(file: &File) -> Vec<Diagnostic> {
                 ImportKind::Plugin => "plugin name",
                 ImportKind::Std => "std package name",
             };
-            misnamed(&mut diags, alias, noun, Case::Lower);
+            misnamed(&mut names, alias, noun, Case::Lower);
         }
     }
     for item in &file.items {
         match item {
-            Item::Decl(decl) => decl_names(&mut diags, decl),
-            Item::Daemon(daemon) => body_names(&mut diags, &daemon.body),
+            Item::Decl(decl) => decl_names(&mut names, decl),
+            Item::Daemon(daemon) => body_names(&mut names, &daemon.body),
         }
     }
-    diags
+    names.diags
+}
+
+/// The names found misnamed so far, and the text of the file they are in.
+struct Names<'s> {
+    diags: Vec<Diagnostic>,
+    src: &'s str,
 }
 
 /// A declaration's names, top-level or local (§4.4).
-fn decl_names(diags: &mut Vec<Diagnostic>, decl: &Decl) {
+fn decl_names(names: &mut Names<'_>, decl: &Decl) {
     let ident = &decl.name;
     match &decl.value {
-        DeclValue::Const(_) => misnamed(diags, ident, "constant", Case::Upper),
+        DeclValue::Const(value) if type_like(&ident.name) => ada_constant(names, ident, value),
+        DeclValue::Const(_) => misnamed(names, ident, "constant", Case::Upper),
         DeclValue::Struct(decl) => {
-            misnamed(diags, ident, "struct", Case::Ada);
+            misnamed(names, ident, "struct", Case::Ada);
             for field in &decl.fields {
-                misnamed(diags, &field.name, "field", Case::Lower);
+                misnamed(names, &field.name, "field", Case::Lower);
             }
         }
         DeclValue::Enum(decl) => {
-            misnamed(diags, ident, "enum", Case::Ada);
+            misnamed(names, ident, "enum", Case::Ada);
             for (i, member) in decl.members.iter().enumerate() {
                 // One differing only in case from an earlier one is the
                 // resolver's, whose hint is to rename one, not to recase it.
@@ -158,93 +173,140 @@ fn decl_names(diags: &mut Vec<Diagnostic>, decl: &Decl) {
                     .iter()
                     .any(|m| m.name.name.eq_ignore_ascii_case(name))
                 {
-                    misnamed(diags, &member.name, "enum member", Case::Lower);
+                    misnamed(names, &member.name, "enum member", Case::Lower);
                 }
             }
         }
         DeclValue::Proc(proc) => {
-            misnamed(diags, ident, "proc", Case::Lower);
+            misnamed(names, ident, "proc", Case::Lower);
             for param in &proc.params {
-                misnamed(diags, &param.name, "parameter", Case::Lower);
+                misnamed(names, &param.name, "parameter", Case::Lower);
             }
-            block_names(diags, &proc.body);
+            block_names(names, &proc.body);
         }
         DeclValue::Def(def) => {
-            misnamed(diags, ident, def.kind.as_str(), Case::Lower);
+            misnamed(names, ident, def.kind.as_str(), Case::Lower);
             if let Some(body) = &def.body {
-                body_names(diags, body);
+                body_names(names, body);
             }
         }
         DeclValue::Schema(decl) => {
-            misnamed(diags, ident, "schema", Case::Ada);
+            misnamed(names, ident, "schema", Case::Ada);
             for field in &decl.fields {
-                misnamed(diags, &field.name, "field", Case::Lower);
+                misnamed(names, &field.name, "field", Case::Lower);
                 for param in field.slot().iter().flat_map(|slot| &slot.params) {
-                    misnamed(diags, &param.name, "parameter", Case::Lower);
+                    misnamed(names, &param.name, "parameter", Case::Lower);
                 }
             }
         }
         DeclValue::Instance(decl) => {
-            misnamed(diags, ident, "instance", Case::Lower);
-            body_names(diags, &decl.body);
+            misnamed(names, ident, "instance", Case::Lower);
+            body_names(names, &decl.body);
         }
+        DeclValue::Alias(_) if alias_like(&ident.name) => {
+            misnamed(names, ident, "type alias", Case::Ada);
+        }
+        // Only a proc type with no block names a type under a name not spelled as one.
+        DeclValue::Alias(_) => blockless_proc(names, ident),
     }
 }
 
-fn body_names(diags: &mut Vec<Diagnostic>, body: &Body) {
+/// `constant "<name>" is not UPPER_SNAKE` for a constant named as a type is, `Step ::
+/// retry`: such a name declares a type alias (§5.12), and its value is not a type. The hint
+/// writes the constant, quoting a short value of one line and eliding any other.
+fn ada_constant(names: &mut Names<'_>, ident: &Ident, value: &Expr) {
+    let name = ident.name.as_str();
+    if is_reserved_word(name) {
+        return;
+    }
+    let quoted = names
+        .src
+        .get(value.span.start..value.span.end)
+        .filter(|text| text.len() <= QUOTED_VALUE && !text.contains('\n'));
+    let note = match quoted {
+        Some(text) => format!("an Ada_Case name declares a type alias, and {text} is not a type"),
+        None => "an Ada_Case name declares a type alias, and its value is not a type".to_owned(),
+    };
+    let upper = Case::Upper.spell(name);
+    names.diags.push(
+        Diagnostic::error(
+            ident.span,
+            format!("constant \"{name}\" is not {}", Case::Upper.label()),
+        )
+        .note(note)
+        .hint(format!("write {upper} :: {}", quoted.unwrap_or("…"))),
+    );
+}
+
+/// `proc "<name>" has no block` for a proc type with no block under a name not spelled as a
+/// type's: a proc needs one, and a type alias is `Ada_Case` (§5.12).
+fn blockless_proc(names: &mut Names<'_>, ident: &Ident) {
+    let name = ident.name.as_str();
+    if name == "_" || is_reserved_word(name) {
+        return;
+    }
+    let alias = Case::Ada.fix(name).unwrap_or_else(|| "Name".to_owned());
+    names.diags.push(
+        Diagnostic::error(ident.span, format!("proc \"{name}\" has no block")).hint(format!(
+            "a proc needs a block, and a type alias is Ada_Case: {alias} :: proc(…)"
+        )),
+    );
+}
+
+fn body_names(names: &mut Names<'_>, body: &Body) {
     for setting in &body.settings {
         match &setting.value {
             SettingValue::Slot(slot) => {
                 for param in &slot.params {
-                    misnamed(diags, &param.name, "parameter", Case::Lower);
+                    misnamed(names, &param.name, "parameter", Case::Lower);
                 }
-                block_names(diags, &slot.body);
+                block_names(names, &slot.body);
             }
-            SettingValue::Block(block) => block_names(diags, block),
-            SettingValue::Body(body) => body_names(diags, body),
+            SettingValue::Block(block) => block_names(names, block),
+            SettingValue::Body(body) => body_names(names, body),
             SettingValue::Expr(_) | SettingValue::Jitter { .. } => {}
         }
     }
 }
 
-fn for_names(diags: &mut Vec<Diagnostic>, stmt: &ForStmt) {
+fn for_names(names: &mut Names<'_>, stmt: &ForStmt) {
     for bind in &stmt.head.binds {
-        misnamed(diags, bind, "loop variable", Case::Lower);
+        misnamed(names, bind, "loop variable", Case::Lower);
     }
-    block_names(diags, &stmt.body);
+    block_names(names, &stmt.body);
 }
 
-fn block_names(diags: &mut Vec<Diagnostic>, block: &Block) {
+fn block_names(names: &mut Names<'_>, block: &Block) {
     for stmt in &block.stmts {
-        stmt_names(diags, stmt);
+        stmt_names(names, stmt);
     }
 }
 
-fn stmt_names(diags: &mut Vec<Diagnostic>, stmt: &Stmt) {
+fn stmt_names(names: &mut Names<'_>, stmt: &Stmt) {
     for value in stmt.exprs() {
-        expr_names(diags, value);
+        expr_names(names, value);
     }
     match &stmt.kind {
-        StmtKind::Let { name, .. } => misnamed(diags, name, "local", Case::Lower),
-        StmtKind::LetMany { names, .. } => {
-            for name in names {
-                misnamed(diags, name, "local", Case::Lower);
+        StmtKind::Let { name, .. } => misnamed(names, name, "local", Case::Lower),
+        StmtKind::LetMany { names: locals, .. } => {
+            for name in locals {
+                misnamed(names, name, "local", Case::Lower);
             }
         }
-        StmtKind::If(stmt) => if_names(diags, stmt),
-        StmtKind::Match(stmt) => match_names(diags, stmt),
-        StmtKind::For(stmt) => for_names(diags, stmt),
+        StmtKind::If(stmt) => if_names(names, stmt),
+        StmtKind::Match(stmt) => match_names(names, stmt),
+        StmtKind::For(stmt) => for_names(names, stmt),
         StmtKind::Parallel {
             body: ParallelBody::For(stmt),
             ..
-        } => for_names(diags, stmt),
+        } => for_names(names, stmt),
         StmtKind::Parallel {
             body: ParallelBody::Block(block),
             ..
         }
         | StmtKind::With { body: block, .. }
-        | StmtKind::Block(block) => block_names(diags, block),
-        StmtKind::Decl(decl) => decl_names(diags, decl),
+        | StmtKind::Block(block) => block_names(names, block),
+        StmtKind::Decl(decl) => decl_names(names, decl),
         StmtKind::Assign { .. }
         | StmtKind::AssignMany { .. }
         | StmtKind::Return(_)
@@ -255,39 +317,39 @@ fn stmt_names(diags: &mut Vec<Diagnostic>, stmt: &Stmt) {
 }
 
 /// The names declared in the blocks of each `if`, `match` or `with` value in `expr`.
-fn expr_names(diags: &mut Vec<Diagnostic>, expr: &Expr) {
+fn expr_names(names: &mut Names<'_>, expr: &Expr) {
     match &expr.kind {
-        ExprKind::If(stmt) => if_names(diags, stmt),
-        ExprKind::Match(stmt) => match_names(diags, stmt),
-        ExprKind::With(with) => block_names(diags, &with.body),
+        ExprKind::If(stmt) => if_names(names, stmt),
+        ExprKind::Match(stmt) => match_names(names, stmt),
+        ExprKind::With(with) => block_names(names, &with.body),
         _ => {}
     }
     for inner in expr.subexprs() {
-        expr_names(diags, inner);
+        expr_names(names, inner);
     }
 }
 
-fn match_names(diags: &mut Vec<Diagnostic>, stmt: &MatchStmt) {
+fn match_names(names: &mut Names<'_>, stmt: &MatchStmt) {
     for arm in &stmt.arms {
         for name in arm.pattern.bindings() {
-            misnamed(diags, name, "local", Case::Lower);
+            misnamed(names, name, "local", Case::Lower);
         }
-        stmt_names(diags, &arm.body);
+        stmt_names(names, &arm.body);
     }
 }
 
-fn if_names(diags: &mut Vec<Diagnostic>, stmt: &IfStmt) {
-    block_names(diags, &stmt.then);
+fn if_names(names: &mut Names<'_>, stmt: &IfStmt) {
+    block_names(names, &stmt.then);
     match &stmt.else_ {
-        Some(Else::If(next)) => if_names(diags, next),
-        Some(Else::Block(block)) => block_names(diags, block),
+        Some(Else::If(next)) => if_names(names, next),
+        Some(Else::Block(block)) => block_names(names, block),
         None => {}
     }
 }
 
 /// `<noun> "<name>" is not <Case>` if `ident` is not written in `case`, with the name
 /// converted to it for the hint. `_` and reserved words are the resolver's to report.
-fn misnamed(diags: &mut Vec<Diagnostic>, ident: &Ident, noun: &str, case: Case) {
+fn misnamed(names: &mut Names<'_>, ident: &Ident, noun: &str, case: Case) {
     let name = ident.name.as_str();
     if name == "_" || is_reserved_word(name) || case.fits(name) {
         return;
@@ -296,7 +358,7 @@ fn misnamed(diags: &mut Vec<Diagnostic>, ident: &Ident, noun: &str, case: Case) 
         Some(fixed) => format!("rename it to \"{fixed}\""),
         None => "start it with a letter".to_owned(),
     };
-    diags.push(
+    names.diags.push(
         Diagnostic::error(
             ident.span,
             format!("{noun} \"{name}\" is not {}", case.label()),

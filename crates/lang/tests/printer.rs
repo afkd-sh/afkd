@@ -890,6 +890,50 @@ LIMIT     :: 3
 }
 
 #[test]
+fn an_alias_keeps_its_line_and_aligns_with_the_constants_beside_it() {
+    // An alias prints on one line however long, lines its `::` up with the aliases and
+    // constants of its run, keeps its description above it, and takes a blank line before
+    // a struct, as a constant does (§5.12).
+    let before = r"/// One step of a check: a command, tried until it passes — 日本 ✓.
+Step :: proc(cmd: str, tries: int = _, ~pause: duration = _, ~timeout: duration = _, ~retry_after: duration = _) -> (bool)
+Paths    ::    List[str]
+Owners :: Map[str] ?
+MAX :: 3
+Check :: struct { name: str, step: Step }
+
+run_all :: proc(checks: List[Check]) {
+  Pair :: List[ int ]
+  Pick :: proc(n: int) -> bool
+  LIMIT :: 2
+  $ echo #{len(checks)}
+}
+";
+    let after = r"/// One step of a check: a command, tried until it passes — 日本 ✓.
+Step   :: proc(cmd: str, tries: int = _, ~pause: duration = _, ~timeout: duration = _, ~retry_after: duration = _) -> bool
+Paths  :: List[str]
+Owners :: Map[str]?
+MAX    :: 3
+
+Check :: struct { name: str, step: Step }
+
+run_all :: proc(checks: List[Check]) {
+  Pair  :: List[int]
+  Pick  :: proc(n: int) -> bool
+  LIMIT :: 2
+  $ echo #{len(checks)}
+}
+";
+    assert_format(before, after);
+    assert!(
+        after
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.chars().count() > 100),
+        "the proc-type alias is past the margin, so its one line is not a wrap's"
+    );
+}
+
+#[test]
 fn local_definitions_print_as_top_level_ones() {
     // Comments before, after and inside a local agent's body stay put; consecutive local
     // constants align their `::`; a local proc's `_ = sh(…)` is a `$` value and its block

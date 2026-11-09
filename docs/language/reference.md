@@ -36,7 +36,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 **Part 1: the core language**
 
 1. [Lexical structure](#1-lexical-structure): [source files](#11-source-files), [comments](#12-comments), [statements and separators](#13-statements-and-separators), [identifiers](#14-identifiers), [naming conventions](#15-naming-conventions), [reserved words](#16-reserved-words), [literals](#17-literals), [strings](#18-strings)
-2. [Types](#2-types): [the types](#21-the-types), [primitive types](#22-primitive-types), [lists and maps](#23-lists-and-maps), [enums](#24-enums), [structs](#25-structs), [optional types and nil](#26-optional-types-and-nil), [proc types](#27-proc-types), [runtime and agent types](#28-runtime-and-agent-types), [error types](#29-error-types), [plugin handle types](#210-plugin-handle-types), [inference and annotation](#211-inference-and-annotation), [value semantics](#212-value-semantics), [results](#213-results)
+2. [Types](#2-types): [the types](#21-the-types), [primitive types](#22-primitive-types), [lists and maps](#23-lists-and-maps), [enums](#24-enums), [structs](#25-structs), [optional types and nil](#26-optional-types-and-nil), [proc types](#27-proc-types), [runtime and agent types](#28-runtime-and-agent-types), [error types](#29-error-types), [plugin handle types](#210-plugin-handle-types), [inference and annotation](#211-inference-and-annotation), [value semantics](#212-value-semantics), [results](#213-results), [aliases](#214-aliases)
 3. [Expressions](#3-expressions): [precedence](#31-precedence), [arithmetic and joining](#32-arithmetic-and-joining), [comparison](#33-comparison), [conditions and logical operators](#34-conditions-and-logical-operators), [fallback](#35-fallback), [field access and indexing](#36-field-access-and-indexing), [calls](#37-calls)
 4. [Statements](#4-statements): [blocks](#41-blocks), [expression statements](#42-expression-statements), [locals](#43-locals), [assignment](#44-assignment), [`if`](#45-if), [`for`](#46-for), [`break`](#47-break), [`return`](#48-return), [`fail`](#49-fail), [shell lines](#410-shell-lines), [`parallel`](#411-parallel), [`with`](#412-with), [failure rules](#413-failure-rules), [`match`](#414-match)
 
@@ -114,8 +114,8 @@ block_comment = '/*' { block_comment | any character } '*/'
 - `/* … */` is a block comment. Block comments nest, so commenting out code that already holds one works.
 - Neither is a comment inside a string, or on the part of a `$` line that belongs to the shell (§4.10). There, `//` and `/*` are the text the shell gets.
 - `#` does not start a comment. It appears only in `#{…}` interpolation (§1.8), in a first-line `#!` (§1.1), and as shell text on a `$` line.
-- `///` lines directly above a struct, an enum, a struct field or an enum's member are its description, which the JSON schema a typed agent is handed carries (§7.4). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A `////` line is a plain comment, and so is `///` above anything else but a proc. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
-- `///` lines directly above a proc, top-level or local, are its description, read the same way, and in them a line that starts with `@` and a word of ASCII letters, then a space or the end of the line, is a tag, as Javadoc writes one: `@param <name> <text>` says what a parameter is, and `@return <text>` what the proc returns. A line after a tag that is no tag continues it, and the lines before the first tag, less the empty lines that end them, are the proc's description, so `/// @local/inbox/triage` is text. The checker holds every proc's tags to its signature, below, and an agent is handed a proc in its `~tools` with its description and tags (§7.6). A struct's, enum's, field's or member's `///` text takes no tags.
+- `///` lines directly above a struct, an enum, a type alias, a struct field or an enum's member are its description, which the JSON schema a typed agent is handed carries (§7.4), an alias's wherever the alias is written (§2.14). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A `////` line is a plain comment, and so is `///` above anything else but a proc. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
+- `///` lines directly above a proc, top-level or local, are its description, read the same way, and in them a line that starts with `@` and a word of ASCII letters, then a space or the end of the line, is a tag, as Javadoc writes one: `@param <name> <text>` says what a parameter is, and `@return <text>` what the proc returns. A line after a tag that is no tag continues it, and the lines before the first tag, less the empty lines that end them, are the proc's description, so `/// @local/inbox/triage` is text. The checker holds every proc's tags to its signature, below, and an agent is handed a proc in its `~tools` with its description and tags (§7.6). A struct's, enum's, alias's, field's or member's `///` text takes no tags.
 
 ```afkd
 // The nightly build. A line comment runs to the end of the line.
@@ -240,15 +240,15 @@ Every declared name is written in the case its kind takes:
 
 | Case | Example | Applies to |
 | --- | --- | --- |
-| `Ada_Case` | `Repo`, `Http_Request` | types: structs, enums and schemas, a plugin's handle types, which `afkd install` refuses otherwise, and the global types `List`, `Map` and `Result` |
-| `UPPER_SNAKE` | `REPO`, `GIT_WRITES` | constants: every `name :: value`, top-level or in a block, that is not a definition, proc, struct, enum, schema or instance |
+| `Ada_Case` | `Repo`, `Http_Request` | types: structs, enums, schemas and type aliases, a plugin's handle types, which `afkd install` refuses otherwise, and the global types `List`, `Map` and `Result` |
+| `UPPER_SNAKE` | `REPO`, `GIT_WRITES` | constants: every `name :: value`, top-level or in a block, that is not a definition, proc, struct, enum, schema, type alias or instance |
 | `lower_snake` | `run_tests`, `repo_jail` | everything else declared: procs, agents, sandboxes, queues, services, schema instances, parameters, locals, loop variables, struct and schema fields, enum members, package directories and `as` names |
 
 - A name is split into words at each `_` and wherever its case changes: `myRepo` is `my` `Repo`, `HTTPRequest` is `HTTP` `Request`, and `SHA256SUM` and `v2` are one word each.
 - `lower_snake` writes every word in lower case, `UPPER_SNAKE` every word in upper case, and `Ada_Case` capitalises each word. The words are joined by one `_`, so a leading, trailing or doubled `_` is out of case.
 - A name out of case is an error whose hint writes it in case: `myRepo` to `my_repo`, `MyStruct` to `My_Struct`, `sites` to `SITES`, a struct `repo_info` to `Repo_Info`.
 - Map keys are data and are not checked, and neither are afkd's and plugins' own words: enum words, kind names, and the names a plugin gives its actions and fields.
-- Only the five primitives, `int`, `float`, `bool`, `str` and `duration`, are types written in small letters (§2.2). Every other type is `Ada_Case`, the global `List`, `Map` and `Result` too (§2.1), and a declared struct, enum or schema cannot take one of those three names.
+- Only the five primitives, `int`, `float`, `bool`, `str` and `duration`, are types written in small letters (§2.2). Every other type is `Ada_Case`, the global `List`, `Map` and `Result` too (§2.1), and a declared struct, enum, schema or type alias cannot take one of those three names.
 
 ```afkd
 Method :: enum { get, post }
@@ -269,9 +269,11 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 **Errors**
 
-- `<kind> "<name>" is not <case>`, where `<kind>` is what the name declares: `constant "sites" is not UPPER_SNAKE`, `struct "HTTPRequest" is not Ada_Case`, `parameter "phaseName" is not lower_snake`, `enum member "POST" is not lower_snake`. Hint: `rename it to "<name in case>"`.
+- `<kind> "<name>" is not <case>`, where `<kind>` is what the name declares: `constant "sites" is not UPPER_SNAKE`, `struct "HTTPRequest" is not Ada_Case`, `type alias "HTTPRequest" is not Ada_Case`, `parameter "phaseName" is not lower_snake`, `enum member "POST" is not lower_snake`. Hint: `rename it to "<name in case>"`.
 - For a name that no case can spell, such as `_1`, the hint is `start it with a letter`.
-- `"List" is a global type and cannot be declared`, and the same for `Map` and `Result`, at a struct, an enum or a schema declared under one of those names, top-level or in a block. Hint: `pick another name`.
+- `constant "Again" is not UPPER_SNAKE`, for an `Ada_Case` name with a value after `::`, which would declare a type alias were the value a type (§2.14), with the note `an Ada_Case name declares a type alias, and retry is not a type`. Hint: `write AGAIN :: retry`. A value longer than 40 bytes or over more than one line is not quoted: the note reads `an Ada_Case name declares a type alias, and its value is not a type`, and the hint `write DEFAULTS :: …`.
+- `proc "step" has no block`, for a `lower_snake` or `UPPER_SNAKE` name with a proc type and no block after `::`. Hint: `a proc needs a block, and a type alias is Ada_Case: Step :: proc(…)`, the name in `Ada_Case`.
+- `"List" is a global type and cannot be declared`, and the same for `Map` and `Result`, at a struct, an enum, a schema or a type alias declared under one of those names, top-level or in a block. Hint: `pick another name`.
 - `directory "<path>/" cannot be a package: "<dir>" is not a lower_snake name`, where `<dir>` is the path's last directory, as in `directory "clients/Acme-Corp/" cannot be a package: "Acme-Corp" is not a lower_snake name`. Hint: `rename the directory to "<name in case>"`, or `rename the directory to a lower_snake name` where no such name can be made, as for `05-jobs`.
 
 ### 1.6 Reserved words
@@ -491,6 +493,7 @@ The language is statically typed: every expression's type is known at load, befo
 | error types | why a call failed | `fs.Error`, `kanban.Error` | §2.9 |
 | handle types | items a plugin hands over | `kanban.Card` | §2.10 |
 | schema types | settings types a config declares | `Target`, and its instances | §5.4 |
+| type aliases | the values of the type it names | `Paths`, for `List[str]` | §2.14 |
 
 ```text
 type           = base [ '?' ]
@@ -503,7 +506,7 @@ base           = 'int' | 'float' | 'bool' | 'str' | 'duration'
 qualified_name = identifier [ '.' identifier ]
 ```
 
-- Only the primitives, `List`, `Map` and `Result` are global. The primitives are written in small letters, and the three that take other types in brackets are `Ada_Case`, as every other type is (§1.5). Every other type lives in a namespace: the runtime's in `afkd`, an agent kind's in its `agent` package (`claude.Agent`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums and schemas in the package that declares them, read from another package as `shared.Repo`.
+- Only the primitives, `List`, `Map` and `Result` are global. The primitives are written in small letters, and the three that take other types in brackets are `Ada_Case`, as every other type is (§1.5). Every other type lives in a namespace: the runtime's in `afkd`, an agent kind's in its `agent` package (`claude.Agent`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums, schemas and type aliases in the package that declares them, read from another package as `shared.Repo`.
 - A std type is written under the name the file imports its package as, so a file that writes `afkd.Run` imports `"afkd"`.
 - There is no subtyping between any two types, and nothing converts implicitly.
 - A claude or codex agent or session type names its reply's type in brackets, `claude.Agent[List[Bad_File]]` (§2.8), as a list names its item's. A `?` inside the brackets is the reply type's, `claude.Agent[Report?]`, and one after them makes the agent optional, `claude.Agent[List[Bad_File]]?`.
@@ -1192,6 +1195,83 @@ route :: proc(name: str) {
 - `cannot interpolate <type>`, as in `cannot interpolate a Result[int, str]`. Hint: `match it first, then interpolate the value`.
 - `a condition is a bool, found <type>`. Hint: `read it with match, or give a fallback: r ?? …`.
 - Warning: `the <type> that <callee> returns is never used`, for a call that returns a result on its own. Hint: `match it, as in match lane_of(…) { .ok(v) => …; .err(e) => … }, or drop it with _ = lane_of(…)`, the arm's `…` written `fail(e.message)` when `E` is an error type.
+
+### 2.14 Aliases
+
+```text
+alias = identifier '::' type
+```
+
+An alias is a second name for a type: `Name :: type` names exactly the type written, with no new word and no new type. A type written out in full in every parameter, field and list that holds one is written once.
+
+<!-- validate: decl -->
+```afkd
+/// One step of a check: a command, tried until it passes.
+Step   :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
+Paths  :: List[str]
+Owners :: Map[str]?
+
+retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd, ~timeout=20m).error == nil {
+      return true
+    }
+    time.sleep(pause)
+  }
+  false
+}
+
+Check :: struct {
+  name: str,
+  step: Step,
+}
+
+run_all :: proc(checks: List[Check], dirs: Paths) {
+  for c in checks {
+    for dir in dirs {
+      if !c.step("make -C #{dir} #{c.name}") {
+        fail("#{c.name} failed in #{dir}")
+      }
+    }
+  }
+}
+
+CHECKS :: [ Check{ name: "lint", step: retry } ]
+```
+
+- **Which `::` declares one.** An `Ada_Case` name (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.6). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: List[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: List[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
+- **A proc type with no block.** After `::`, `proc(…)` declares a proc when its block opens on the header's line (§6.1), and a type when the line ends first, whatever the name's case.
+- **What it names.** Any type a parameter takes: a primitive, a `List`, `Map` or `Result`, a `T?`, a proc type, a struct, an enum, a schema, an `afkd` or agent type such as `afkd.Run` or `claude.Agent[Verdict]`, a plugin's handle type, another package's type, `shared.Step`, or another alias. It is judged as the type written out: a handle type its plugin does not declare is the error a parameter's would be (§2.10), and `afkd.Scope`, valid only after `with`, cannot be aliased.
+- **The same type.** An alias is the type it names: a value of the one is a value of the other everywhere, in both directions. `retry` fits `Step` as it fits the type written out, and a `List[str]` fits `Paths`, a `Paths` a `List[str]`. An alias goes wherever a type is written: a parameter, a return, an annotated local, a struct or schema field, a list or map item, a `T?`, a proc type, `json.decode`'s type argument (§14.10) and an agent's reply type, `claude.agent[Verdict](…)` (§7.4).
+- **Structs and enums.** An alias of a struct or an enum builds and names it as the type does: with `Job :: Check`, `Job{ name: "lint", step: retry }` builds a `Check`, and with `Mood :: Verdict`, `Mood.approved` is `Verdict.approved`.
+- **A schema field.** A schema field typed by an alias of a proc type holds a proc value, as a struct field does. A code slot is written `name: proc(…)` (§5.4).
+- **Not a value.** An alias is a type, so it is never read as a value, called or assigned.
+- **Messages.** A mismatch names the type its place wants the way the code wrote it, the alias where an alias was written: a parameter's, a return's, a struct field's, an annotated local's or a parameter default's, `expected Step`, `expected List[Step]` or `expected proc(dir: Paths) -> bool`. Under the note that says where the place is declared comes one note for each alias the type names, in the order written, that writes out the type it stands for and where it is declared. The found type is the value's, which names no alias. A struct literal and an enum member written through an alias name it the same way, with its note: `Pal is missing field "x"`, `Mood has no member "maybe"`, `Mood.failed takes 1 value`.
+- **Descriptions.** `///` lines above an alias are its description (§1.2). A typed agent's schema carries it at each place written as the alias: the reply type itself, a struct field's type, a list's or map's item, and under `?` (§7.4).
+- **No cycles.** An alias that reaches itself through the aliases its type names, `A :: List[A]`, or `Left :: Right` with `Right :: Left`, is an error. A struct, an enum or a schema ends the chain, so a struct may hold itself through an alias: `Tree :: struct { kids: Kids }` with `Kids :: List[Tree]` loads.
+- **Packages.** An alias is a top-level name of its package, reached from another as `shared.Step`, as a struct is (§12.6).
+- **Formatting.** `afkd fmt` keeps an alias on its line, however long, and lines up the `::` of consecutive aliases and constants.
+
+```text
+daemon.afkd:16:19: error: expected Step, found proc(cmd: str) -> bool
+    ok := run_one(strict)
+                  ^^^^^^
+  note: parameter step of run_one is declared here (daemon.afkd:10)
+  note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:4)
+```
+
+**Errors**
+
+- `constant "Again" is not UPPER_SNAKE`, for an `Ada_Case` name with a value after `::`, and `proc "step" has no block`, for a `lower_snake` name with a proc type and no block (§1.5).
+- `type alias "HTTPRequest" is not Ada_Case`, and `"List" is a global type and cannot be declared` (§1.5).
+- `alias cycle: Left -> Right -> Left`, at the chain's first alias in source order, and `alias cycle: A -> A` for `A :: List[A]`. Hint: `an alias names a type that already exists; declare a struct for a type that holds itself`.
+- `afkd.Scope cannot be named by a type alias`. Hint: `an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }`.
+- `plugin kanban has no handle type "Nope"`, for `Nope :: kanban.Nope`, with a parameter's hint (§2.10).
+- `type alias "Paths" is a type, not a value`. Hint: `write a value of the type it names`.
+- `Pal is missing field "x"` and `Pal has no field "y"`, for a struct literal written through an alias, `Mood has no member "maybe"`, for an enum member, each with the note `Pal is Pt (daemon.afkd:6)` or `Mood is Verdict (daemon.afkd:4)` and the hint the type's own message has.
+- `type alias "Step" is not callable`, with the note `only procs, agents, sessions, prelude functions, std functions and plugin actions are called`. Hint: `declare a parameter of type Step and call that`.
+- `cannot assign to type alias "Paths"`. Hint: `a type alias is a type`.
+- `expected Step, found proc(cmd: str) -> bool`, with the note `Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:4)` after the note at the place, one for each alias the expected type names.
 
 ## 3. Expressions
 
@@ -2155,6 +2235,7 @@ definition = expr                                         (a constant, §5.2)
            | proc_decl                                    (§6.1)
            | struct_decl | enum_decl                      (§2.5, §2.4)
            | schema_decl | instance                       (§5.4, §5.5)
+           | type                                         (a type alias, §2.14)
            | 'queue' [ body ]                             (§9.1)
            | 'sandbox' [ body ]                           (§8.1)
            | agent_call                                   (§7.1)
@@ -2170,6 +2251,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 | `Name :: struct { … }`, `Name :: enum { … }` | a struct or an enum type | §2.5, §2.4 |
 | `Name :: schema { … }` | a schema: a settings type of the config's own | §5.4 |
 | `name :: Schema { … }` | an instance of a schema | §5.5 |
+| `Name :: type` | a type alias: a second name for the type | §2.14 |
 | `name :: claude.agent(…)` | an agent of a worker kind, made by a call | §7.1 |
 | `name :: sandbox { … }` | a sandbox policy | §8.1 |
 | `name :: queue` or `name :: queue { … }` | a queue lane | §9.1 |
@@ -2179,10 +2261,10 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 - **Order-independent.** A declaration may use a name declared later in the file, or in another file of the package.
 - **Unique per package.** A name is declared once across all the files of its package, except that each file of package main may declare a `main` proc of its own (§12.1), and two names that differ only in case are an error (§1.4). The same name in two packages is two declarations, `shared.develop` and `apps.develop`.
 - **The kind is fixed.** The kind before an agent's call, `claude` in `claude.agent(…)`, and in parentheses after `service` is a name written in the source, never computed: a compiled-in kind, under the name its import binds, or a plugin's.
-- **Named in its case** (§1.5): `UPPER_SNAKE` constants, `Ada_Case` types and schemas, `lower_snake` for the rest.
+- **Named in its case** (§1.5): `UPPER_SNAKE` constants, `Ada_Case` types, schemas and type aliases, `lower_snake` for the rest.
 - **The `daemon { … }` block** is the daemon's own settings, not a declaration: one per config, in package main (§15.1).
 - **No top-level code.** Statements stand only in procs and slots (§4). A `for` at the top level is an error: there is no templated declaration, so each definition is written out, and the code they share goes in a proc they call.
-- A constant, struct, enum, agent, sandbox or proc may also be declared inside a block of code (§5.6).
+- A constant, struct, enum, type alias, agent, sandbox or proc may also be declared inside a block of code (§5.6).
 
 ```afkd
 import "afkd"
@@ -2576,7 +2658,7 @@ deploy :: service(manual) {
 
 ### 5.6 Local definitions
 
-A constant, struct, enum, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level, an agent with the call that makes it, `critic :: claude.agent(…)`. It belongs to that block. An agent made with `:=` instead is a local, whose arguments are read when its code runs (§7.1).
+A constant, struct, enum, type alias, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level, an agent with the call that makes it, `critic :: claude.agent(…)`. It belongs to that block. An agent made with `:=` instead is a local, whose arguments are read when its code runs (§7.1).
 
 - **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
 - **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc, `len`, `contains` or `has_key`, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
@@ -3213,7 +3295,7 @@ audit :: proc() -> int {
 
 - **The type** is JSON data: `str`, `int`, `float`, `bool`, an enum, a struct, or a `List`, `Map` or `T?` of them, nested to any depth, recursive structs included. Only a `claude` or `codex` agent declares one; a plugin kind's agent replies with text.
 - **The schema.** Its root is an object holding the type under `value`. A struct lists every field as required and allows no other, an enum is a string of its members, and a `T?` is its type or `null`. An enum with a member that carries values (§2.4) is an `anyOf` on its `$defs` entry: the members that carry nothing as one `{"type": "string", "enum": [...]}` case, then each member that carries values as an object of that one key, required and nothing else allowed. A member of one value holds that value's schema, `{"running": 2}`, and one of several an object keyed by position, `"0"`, `"1"` and on, every key required, `{"failed": {"0": "clippy is red", "1": 101}}`. claude takes it as `--json-schema`. codex takes it as an `--output-schema` file in its strict form, where a `map` is a list of `{key, value}` pairs that afkd folds back into a map.
-- **Descriptions.** A described struct, enum or field has its text as `"description"` on the struct's `$defs` entry, on the enum's schema and on the field's property: `"path": {"type": "string", "description": "The file's path, from the repo root."}`. A field whose type is a struct keeps its own beside the `$ref`, and one around an optional, a list or a map sits on that, outside its type's. A member that carries values has its text on its case, and the described members that carry nothing have theirs as `name: text` lines, one each, on the string case, or on a plain enum's schema after its own text and a blank line. A field whose type is a described enum, as `level` above, has the two in one text, the field's first and a blank line between, or the enum's alone when the field has none. Both forms carry them: codex's strict form takes a `"description"` everywhere the open form has one.
+- **Descriptions.** A described struct, enum or field has its text as `"description"` on the struct's `$defs` entry, on the enum's schema and on the field's property: `"path": {"type": "string", "description": "The file's path, from the repo root."}`. A field whose type is a struct keeps its own beside the `$ref`, and one around an optional, a list or a map sits on that, outside its type's. A member that carries values has its text on its case, and the described members that carry nothing have theirs as `name: text` lines, one each, on the string case, or on a plain enum's schema after its own text and a blank line. A field whose type is a described enum, as `level` above, has the two in one text, the field's first and a blank line between, or the enum's alone when the field has none. A place written as a described type alias (§2.14), the reply type itself, a field's type, a list's or map's item or a type under `?`, has the alias's text there too, after the field's and before the enum's, a blank line between each: with `/// Who signs off.` above `Signer :: str`, `signer: Signer` is `{"type": "string", "description": "Who signs off."}`. Both forms carry them: codex's strict form takes a `"description"` everywhere the open form has one.
 - **The value** is the `.ok`'s `T`, read with `match` or `??`. A reply decodes into the member it names: `"approve"` into `.approve`, `{"change": ["rename x"]}` into `.change(["rename x"])`.
 - **A reply that does not fit** is a failed call. The reply is decoded whole or not at all: an answer in text instead of the type, text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction, a word that is not a member of the enum and an object that names no member that carries values each give an `.err`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The call's cost, turns and time still count to its agent's fields, and its node in the run tree is failed.
 
@@ -4650,7 +4732,7 @@ A name that is not dotted resolves to the first of these that has it:
 
 - **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
-- **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
+- **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` or the type `shared.Step` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
 - **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` or `str`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
 - A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
 
@@ -6762,7 +6844,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 - `afkd --install FILE` copies a file into the daemon's config folder, beside `daemon.afkd`, validates the config with it there, and reloads a running daemon. It then starts the file's services, those written `autostart false` aside. It copies nothing when the config does not validate with the file or a file of that name is already there. The file joins package main, where each file's `main` is local to it, so any number of installed files may each declare one, and no other file can name it (§12.1).
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
-- It declares constants, structs, enums, schemas, procs, agents and sandboxes. A queue or a `daemon` block is an error. A service is skipped, as above.
+- It declares constants, structs, enums, schemas, type aliases, procs, agents and sandboxes. A queue or a `daemon` block is an error. A service is skipped, as above.
 - A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `~session=.per_claim` (§7.5). Write `~session=.shared`, or make a session with the kind's `session`, `claude.session(…)`.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 

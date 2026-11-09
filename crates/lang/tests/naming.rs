@@ -56,7 +56,7 @@ fn every_v2_file_in_the_repo_is_named_by_the_rules() {
     for (path, rel) in files.iter().zip(&found) {
         let source = SourceFile::new(rel, fs::read_to_string(path).unwrap());
         let parsed = parse(source.text());
-        for diagnostic in naming::check(&parsed.file) {
+        for diagnostic in naming::check(&parsed.file, source.text()) {
             report.push_str(&diagnostic.render(&source));
         }
     }

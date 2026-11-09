@@ -29,6 +29,8 @@ use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::Type;
 
+mod alias;
+
 /// The prelude words (§14.1), its functions.
 pub(crate) const PRELUDE: [&str; 18] = [
     "sh",
@@ -428,6 +430,8 @@ pub(crate) enum TypeUse {
     Instance,
     /// A type argument (§3.7): what is not JSON data the checker reports.
     Argument,
+    /// The type an alias names (§5.12), judged as the type written out where it is used.
+    Alias,
 }
 
 /// What a type argument's expression, or one name in it, is read as.
@@ -678,9 +682,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
         );
     }
 
-    /// Reports `decl` when it declares a struct, enum or schema under a global type's name,
-    /// `List :: struct { … }` (§5.1), which every written type reads as the global one.
-    /// Returns whether it did.
+    /// Reports `decl` when it declares a struct, enum, schema or type alias under a global
+    /// type's name, `List :: struct { … }` (§5.1), which every written type reads as the
+    /// global one. Returns whether it did.
     fn global_type_declared(&mut self, file: FileId, decl: &ast::Decl) -> bool {
         let ident = &decl.name;
         let name = ident.name.as_str();
@@ -688,7 +692,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             name == parser::RESULT_TYPE || ITEM_TYPES.iter().any(|(item, _)| *item == name);
         let declares_type = matches!(
             decl.value,
-            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_)
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) | DeclValue::Alias(_)
         );
         if !(global && declares_type) {
             return false;
@@ -1027,7 +1031,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             let pkg = pkg.as_str();
             self.tables.insert(pkg, BTreeMap::new());
             for file in &package.files {
-                for diagnostic in naming::check(&file.ast) {
+                for diagnostic in naming::check(&file.ast, program.source(file.id).text()) {
                     self.push(file.id, diagnostic);
                 }
                 for item in &file.ast.items {
@@ -1365,8 +1369,20 @@ impl<'p> Resolved<'p> {
 
     /// The declaration `Name` or `pkg.Name` names in `file` of `program`, with its
     /// package: [`Resolver::decl_named`] read off the finished tables, for the checker
-    /// and the IR builder.
+    /// and the IR builder. An alias of one by its name is that one (§5.12).
     pub(crate) fn decl_named<'r>(
+        &'r self,
+        program: &'r Program,
+        file: FileId,
+        name: &QName,
+    ) -> Option<(&'r str, &'r ast::Decl)> {
+        let (pkg, decl) = self.decl_written(program, file, name)?;
+        Some(self.alias_end(program, file, pkg, decl))
+    }
+
+    /// The declaration `Name` or `pkg.Name` names in `file` of `program`, an alias as it
+    /// is.
+    pub(crate) fn decl_written<'r>(
         &'r self,
         program: &'r Program,
         file: FileId,
@@ -1620,6 +1636,10 @@ impl<'p> Resolver<'p, '_> {
                 self.check_type_name(w.file, &decl.schema, TypeUse::Instance);
                 self.walk_body(w, &decl.body, None, In::Proc, BodyOf::Instance);
             }
+            DeclValue::Alias(alias) => {
+                self.walk_type(w.file, &alias.ty, TypeUse::Alias);
+                self.alias_cycle(w.file, w.pkg, decl);
+            }
         }
     }
 
@@ -1732,13 +1752,20 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// The declaration `Name` or `pkg.Name` names in `file`: `Repo` of the file's
-    /// package, or `shared.Repo` of a package it imports, with that package.
-    /// [`Resolved::decl_named`] reads the same off the finished tables.
+    /// package, or `shared.Repo` of a package it imports, with that package. An alias of
+    /// one by its name is that one (§5.12). [`Resolved::decl_named`] reads the same off the
+    /// finished tables.
     pub(crate) fn decl_named(
         &self,
         file: FileId,
         name: &QName,
     ) -> Option<(&'p str, &'p ast::Decl)> {
+        let (pkg, decl) = self.decl_written(file, name)?;
+        Some(self.alias_end(file, pkg, decl))
+    }
+
+    /// The declaration `Name` or `pkg.Name` names in `file`, an alias as it is.
+    fn decl_written(&self, file: FileId, name: &QName) -> Option<(&'p str, &'p ast::Decl)> {
         match name.segments.as_slice() {
             [ty] => match self.lookup(file, &ty.name)? {
                 Target::Decl { pkg, decl } => Some((pkg, decl)),
@@ -1752,14 +1779,17 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The names of the structs, enums and schemas of package `pkg`.
+    /// The names of the structs, enums, schemas and type aliases of package `pkg`.
     fn type_names(&self, pkg: &str) -> Vec<&'p str> {
         self.tables[pkg]
             .iter()
             .filter(|(_, top)| {
                 matches!(
                     top.decl.value,
-                    DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_)
+                    DeclValue::Struct(_)
+                        | DeclValue::Enum(_)
+                        | DeclValue::Schema(_)
+                        | DeclValue::Alias(_)
                 )
             })
             .map(|(name, _)| *name)
@@ -1797,7 +1827,7 @@ impl<'p> Resolver<'p, '_> {
         }
         match self.decl_named(file, name).map(|(_, decl)| &decl.value) {
             Some(DeclValue::Schema(_)) => return,
-            Some(value @ (DeclValue::Struct(_) | DeclValue::Enum(_))) => {
+            Some(value @ (DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_))) => {
                 if used == TypeUse::Instance {
                     self.not_a_schema(file, name, Some(value));
                 }
@@ -1848,6 +1878,7 @@ impl<'p> Resolver<'p, '_> {
                 let message = match used {
                     TypeUse::Signature => format!("{written} cannot be a parameter or return type"),
                     TypeUse::Field => format!("{written} cannot be a struct field's type"),
+                    TypeUse::Alias => format!("{written} cannot be named by a type alias"),
                     // Building one, or decoding one, is the checker's to report.
                     TypeUse::Literal | TypeUse::Instance | TypeUse::Argument => return,
                 };
@@ -1942,6 +1973,10 @@ impl<'p> Resolver<'p, '_> {
                     format!("an enum's value is a member: NAME :: {written}.{first}"),
                 )
             }
+            Some(DeclValue::Alias(_)) => (
+                format!("\"{written}\" is a type alias, not a schema"),
+                SCHEMA_HINT.to_owned(),
+            ),
             _ => (
                 format!("\"{written}\" is not a schema"),
                 SCHEMA_HINT.to_owned(),
@@ -2939,6 +2974,10 @@ impl<'p> Resolver<'p, '_> {
                         format!("cannot assign to schema \"{name}\""),
                         "a schema is a type",
                     ),
+                    DeclValue::Alias(_) => (
+                        format!("cannot assign to type alias \"{name}\""),
+                        "a type alias is a type",
+                    ),
                     DeclValue::Instance(_) => (
                         format!("cannot assign to instance \"{name}\""),
                         INSTANCE_FIXED,
@@ -3275,10 +3314,12 @@ impl<'p> Resolver<'p, '_> {
 }
 
 /// What a type argument naming the declaration `value` is read as: a type for a struct,
-/// enum or schema, a value for a constant, proc or definition.
+/// enum, schema or type alias, a value for a constant, proc or definition.
 fn decl_kind(value: &DeclValue) -> ArgKind {
     match value {
-        DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => ArgKind::Type,
+        DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) | DeclValue::Alias(_) => {
+            ArgKind::Type
+        }
         _ => ArgKind::Value,
     }
 }
@@ -3297,6 +3338,10 @@ pub(crate) fn type_not_value(span: Span, shown: &str, decl: &DeclValue) -> Diagn
         DeclValue::Schema(_) => (
             "schema",
             format!("fill it in at the top level: name :: {shown} {{ … }}"),
+        ),
+        DeclValue::Alias(_) => (
+            "type alias",
+            "write a value of the type it names".to_owned(),
         ),
         _ => ("struct", format!("build one with {shown}{{ … }}")),
     };

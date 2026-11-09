@@ -1,0 +1,42 @@
+// case: run
+// spec: 5.12
+// An alias erases to the type it names at run time: a proc held in a field typed by an alias
+// of a proc type is called with its own defaults filled, a struct built through an alias is
+// the struct, an enum's members named through an alias match the enum's, and a local
+// alias's value is read as its type's.
+import "afkd"; import "service:manual"
+
+Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
+Job :: Check
+Mood :: Verdict
+
+Check :: struct { name: str, step: Step }
+
+Verdict :: enum { yes, no }
+
+JOBS :: [ Job{ name: "lint — 日本", step: retry } ]
+LATER :: Mood.no
+
+retry :: proc(cmd: str, tries := 2, ~pause := 1s) -> bool {
+  $ echo "#{cmd} tries=#{tries}"
+  cmd != "fail"
+}
+
+feel :: proc(ok: bool) -> Mood {
+  if ok { Mood.yes } else { Verdict.no }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    Lanes :: Map[List[str]]
+    lanes: Lanes = { "Zoë": [ "a", "b" ] }
+    for job in [ JOBS[0], Job{ name: "fail", step: retry } ] {
+      mood := feel(job.step(job.name, ~pause=0s))
+      match mood {
+        .yes => $ echo "#{job.name} passed, #{mood == Verdict.yes}"
+        .no => $ echo "#{job.name} failed, later is #{LATER == mood}"
+      }
+    }
+    $ echo "lanes=#{len(lanes["Zoë"] ?? [ ])}"
+  }
+}

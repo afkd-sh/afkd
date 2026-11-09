@@ -1,0 +1,181 @@
+// case: check
+// spec: 5.12
+// An `Ada_Case` name with a type after `::` is a second name for exactly that type: a
+// primitive, a `List`, a `Map?`, a `Result`, a proc type with `= _` and `~` parameters, a
+// struct, an enum, a schema, an afkd, agent and plugin type and another alias. Each goes wherever a type is
+// written, a parameter, a return, a field, a list or map item, an annotated local, a `T?`, a
+// proc type's parameter, a schema field and a type argument, and a value of the one is a value
+// of the other in both directions, so `retry` fits a `Step` and a `List[str]` a `Paths`. An
+// alias of a struct builds it and one of an enum names its members, in code and constants.
+import "afkd"; import "service:manual"; import "agent:claude"; import "std:json"
+import "std:time"
+import "@test/kanban"
+
+/// One step of a check: a command, tried until it passes.
+Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
+Text :: str
+Paths :: List[str]
+Dirs :: Paths
+Owners :: Map[str]?
+Job :: Check
+Mood :: Verdict
+Run_Of :: afkd.Run
+Critic :: claude.Agent[Mood]
+Card_Of :: kanban.Card
+Place :: Target
+Each :: proc(dirs: Paths) -> Text
+Outcome :: Result[Paths, Text]
+
+Check :: struct {
+  name: Text,
+  step: Step,
+  dirs: Dirs,
+  owners: Owners,
+  mood: Mood,
+}
+
+Verdict :: enum { yes, no }
+
+Batch :: struct {
+  job: Job,
+  names: List[Text],
+  sets: List[Paths],
+  owned: Map[Owners],
+}
+
+Target :: schema {
+  dirs: Paths = [ "a" ],
+  owners: Owners = nil,
+}
+
+staging :: Target {
+  dirs "b", "日本 ✓"
+}
+
+CHECKS :: [ Check{ name: "lint", step: retry, dirs: [ "src" ], owners: nil, mood: Mood.yes } ]
+MOODS :: { lint: Mood.no }
+
+judge :: claude.agent[Mood](~model="opus")
+
+retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd, ~timeout=20m).error == nil {
+      return true
+    }
+    time.sleep(pause)
+  }
+  false
+}
+
+count_dirs :: proc(dirs: List[str]) -> str {
+  "#{len(dirs)}"
+}
+
+first_dir :: proc(dirs: Dirs) -> Text {
+  dirs[0]
+}
+
+owners_of :: proc(owners: Owners) -> Owners {
+  owners
+}
+
+job_of :: proc(name: Text, step: Step) -> Job {
+  Job{ name, step, dirs: [ "a" ], owners: { "日本": "Zoë" }, mood: Mood.yes }
+}
+
+step_of :: proc(job: Job, mood: Mood) -> Step {
+  if mood == Mood.no {
+    return retry
+  }
+  job.step
+}
+
+paths_of :: proc(names: List[Text], sets: Map[Paths]) -> Paths {
+  names + (sets["src"] ?? [ ])
+}
+
+listed :: proc(dirs: Paths) -> Outcome {
+  if len(dirs) == 0 {
+    return .err("no dirs")
+  }
+  .ok(dirs)
+}
+
+said :: proc(outcome: Outcome) -> Text {
+  match outcome {
+    .ok(dirs) => dirs[0]
+    .err(why) => why
+  }
+}
+
+run_id :: proc(run: Run_Of) -> str {
+  run.id
+}
+
+title :: proc(card: Card_Of) -> str {
+  card.title
+}
+
+asked :: proc(critic: Critic) -> Mood {
+  critic("is it ready?") ?? Mood.no
+}
+
+dirs_of :: proc(place: Place) -> List[str] {
+  place.dirs
+}
+
+each_dir :: proc(f: Each) -> Text {
+  f([ "a", "b" ])
+}
+
+apply :: proc(f: proc(s: Step) -> bool) -> bool {
+  f(retry)
+}
+
+try_step :: proc(s: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool) -> bool {
+  s("make", ~pause=1s)
+}
+
+maybe :: proc(step: Step?, dirs: Paths?) -> bool {
+  if step != nil {
+    return step("make lint")
+  }
+  len(dirs ?? [ ]) > 0
+}
+
+steps :: proc(jobs: List[Job], moods: Map[Mood], held: List[Card_Of], places: Map[Place]) -> List[Step] {
+  out: List[Step] = [ ]
+  for job in jobs {
+    out += [ job.step ]
+  }
+  $ echo "#{len(moods)} #{len(held)} #{len(places)}"
+  out
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    dirs: Paths = [ "a", "Zoë" ]
+    n := count_dirs(dirs)
+    first := first_dir([ "x" ])
+    job := job_of("test", retry)
+    mood := Mood.yes
+    picked := steps(CHECKS + [ job ], MOODS, [ ], { staging: staging })
+    ok := maybe(retry, nil) && maybe(nil, [ "a" ]) && apply(try_step)
+    decoded := json.decode("[\"a\"]", Paths) ?? [ ]
+    verdict := asked(judge)
+    $ echo "#{n} #{first} #{job.name} #{mood == Verdict.yes} #{len(picked)} #{ok}"
+    $ echo "#{each_dir(count_dirs)} #{len(decoded)} #{verdict == mood} #{run_id(run)}"
+    $ echo "#{len(dirs_of(staging))} #{len(owners_of(nil) ?? { })}"
+    batch := Batch{ job, names: [ "a", "日本" ], sets: [ dirs, [ "b" ] ], owned: { lint: { "a": "Zoë" }, none: nil } }
+    step := step_of(batch.job, mood)
+    more := paths_of(batch.names, { src: [ "src" ] })
+    $ echo "#{step("make")} #{len(batch.sets)} #{len(batch.owned)} #{said(listed(more))}"
+  }
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ echo "#{title(card)} #{run.id}"
+  }
+}
