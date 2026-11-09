@@ -9,6 +9,7 @@ use crate::diag::Span;
 use crate::lexer::{lex, Keyword, Segment, Token, TokenKind};
 use crate::parser::IMPORT_AS;
 
+/// How the site paints a piece of source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
     /// A comment, which recedes.

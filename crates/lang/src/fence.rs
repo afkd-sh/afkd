@@ -3,7 +3,8 @@
 //! partial block is checked inside, the stand-in plugins, and the check itself, with every
 //! diagnostic mapped back into the block's text. It runs the language pipeline over files
 //! held in memory, so it runs in a browser, and is a subset of `afkd validate`: lowering
-//! and the app's wiring checks are not run.
+//! and the app's wiring checks are not run. [`answer_check`] and [`answer_tokenize`] are
+//! the JSON protocol the site's checker module speaks, kept here so it is tested natively.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

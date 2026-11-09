@@ -30,7 +30,7 @@ import sys
 REASON = (
     "the command runs pgrep or pkill with -f (--full), which matches the command line of the "
     "shell running this very wait, so the loop never ends and holds the Bash call until its "
-    "hour runs out; run tools/gate, tools/bcx and check:browser in the foreground with "
+    "hour runs out; run tools/gate and tools/bcx in the foreground with "
     "timeout: 3600000, and wait on or stop a detached process by its pid file or the EXIT= "
     "line in its log, as Building and testing in docs/agents/00-conventions.md says"
 )

@@ -1,3 +1,5 @@
+//! The moved-plugin contract: **outside the docs, nothing in the afkd repository names a
+//! plugin it no longer ships.**
 //!
 //! Two groups of plugins moved out to the afkd-plugins repository: the four trackers
 //! afkd once built in, and the `@afkd/` dashboard companion first written here (its
@@ -10,6 +12,8 @@
 //! The walk covers every file `git ls-files` lists, so a new crate, tool or fixture is
 //! in scope the day it is tracked. What is exempt, and why:
 //!
+//! - the **docs** (`docs/`, and the root `llms.txt` and `README.md`), which may show how
+//!   to set one of these plugins up and keep the ADR history that records the move;
 //! - the **CI** (`.github/`), whose workflow syntax spells the hosting word and cannot
 //!   avoid it;
 //! - the **hosting forms** ([`HOST_FORMS`]): afkd is hosted where one of the names
@@ -40,7 +44,6 @@ const NAME_HALVES: [[&str; 2]; 5] = [
 /// Path prefixes the walk skips.
 const EXEMPT_PREFIXES: &[&str] = &[
     "docs/",    // the manuals and ADRs, which may show how to set a moved plugin up
-    "web/",     // the site's sources, which publish those manuals
     ".github/", // the CI workflows, whose context syntax spells the hosting word
 ];
 
@@ -151,7 +154,7 @@ fn no_moved_plugin_name_outside_docs_and_site() {
     );
     assert!(
         hits.is_empty(),
-        "names of plugins afkd no longer ships, outside docs/ and web/ (they live in \
+        "names of plugins afkd no longer ships, outside docs/ (they live in \
          afkd-plugins; the core names none of them):\n{}\n\nReword each one neutral. If \
          it is where afkd is hosted, extend HOST_FORMS in \
          crates/cli/tests/no_moved_plugin_names.rs instead.",
@@ -237,10 +240,9 @@ fn the_install_form_of_every_name_is_a_mention() {
 }
 
 #[test]
-fn only_the_docs_the_site_the_ci_and_the_scanner_are_exempt() {
+fn only_the_docs_the_ci_and_the_scanner_are_exempt() {
     for path in [
         "docs/x.md",
-        "web/y",
         "llms.txt",
         "README.md",
         ".github/workflows/ci.yml",
@@ -249,6 +251,7 @@ fn only_the_docs_the_site_the_ci_and_the_scanner_are_exempt() {
     }
     for path in [
         "crates/tui/README.md",
+        "web/y",
         "crates/cli/tests/no_moved_plugin_names.rs",
         "examples/docs/x.conf",
     ] {

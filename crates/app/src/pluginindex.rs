@@ -13,7 +13,8 @@ use afkd_lang::nearest_keyword;
 
 use crate::fetch::{PluginSource, CONNECT_TIMEOUT, FETCH_TIMEOUT};
 
-/// The published index.
+/// The published index. The site's build reads this literal out of the source and asserts
+/// that the built site serves that path.
 pub(crate) const INDEX_URL: &str = "https://afkd.sh/plugins.json";
 
 /// Test-only override of [`INDEX_URL`] for the e2e suite. Not an operator knob: an operator
@@ -202,11 +203,6 @@ fn lookup(url: &str, index: &Index, name: &str) -> Result<String, IndexFault> {
 mod tests {
     use super::*;
 
-    const SHIPPED: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../web/public/plugins.json"
-    ));
-
     /// A realistic index: two live entries, one of each source shape, and a name whose
     /// spelling is not ASCII — the file is a phone book of other people's names.
     const REALISTIC: &str = r#"{
@@ -282,7 +278,10 @@ mod tests {
     #[test]
     fn a_name_resolves_to_its_listed_source_or_names_the_nearest() {
         // A listed name — bare, non-ASCII or scoped — resolves to the source its entry names,
-        // whatever the source's shape.
+        // whatever the source's shape. An absent one is refused naming the index it read: a
+        // near miss earns the nearest listed spelling, while a wild miss, and any miss against
+        // an empty index (the literal below, not the published one, which lists a plugin), earn
+        // no guess rather than a confident wrong one.
         let index = parse(INDEX_URL, REALISTIC).expect("a realistic index parses");
         for (name, want) in [
             ("linear", "https://github.com/example/afkd-linear"),
@@ -419,49 +418,5 @@ mod tests {
                 "a malformed index must never read as an unlisted name: {sentence}"
             );
         }
-    }
-
-    #[test]
-    fn the_shipped_index_parses() {
-        // The file this repository serves, through the real parser — so adding an entry is
-        // a repo change that `cargo test` judges, rather than one a stranger's install
-        // discovers. `parse` already refuses a path source, an unknown member and a format
-        // version this build does not read.
-        let index = parse(INDEX_URL, SHIPPED).expect("web/public/plugins.json must parse");
-        assert_eq!(index.index, INDEX_FORMAT);
-        for (name, entry) in &index.plugins {
-            assert!(
-                matches!(
-                    PluginSource::classify(&entry.source),
-                    PluginSource::Git(_) | PluginSource::Tarball(_)
-                ),
-                "`{name}` is listed with `{}`, which afkd cannot fetch",
-                entry.source
-            );
-            // Only the tarball leg fills the platform: in a clone URL it would be a literal.
-            if entry.source.contains(crate::fetch::PLATFORM_PLACEHOLDER) {
-                assert!(
-                    matches!(
-                        PluginSource::classify(&entry.source),
-                        PluginSource::Tarball(_)
-                    ),
-                    "`{name}` names a platform in `{}`, which is no tarball URL",
-                    entry.source
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_index_url_is_the_site_this_repo_deploys() {
-        assert_eq!(INDEX_URL, "https://afkd.sh/plugins.json");
-        assert!(
-            std::path::Path::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../web/public/plugins.json"
-            ))
-            .is_file(),
-            "the index constant points at a path the site deploys nothing to"
-        );
     }
 }

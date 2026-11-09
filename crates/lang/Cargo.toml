@@ -16,6 +16,8 @@ workspace = true
 # keymap from its own `[dev-dependencies]`. Never a default.
 testutil = []
 
+# The crate must stay buildable for `wasm32-unknown-unknown`: the site builds
+# it into its checker module, and that build is the gate (lib.rs says what that rules out).
 [dependencies]
 afkd-lang-derive.workspace = true
 # `std:re`'s patterns (lang-v2 §14.14), compiled natively and only parsed in the wasm build.

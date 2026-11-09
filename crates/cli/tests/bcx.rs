@@ -76,7 +76,6 @@ impl Rig {
         let bin = root.join("bin");
         for dir in [
             repo.join("tools"),
-            repo.join("web/check"),
             shared.clone(),
             mem.clone(),
             logs.clone(),
@@ -85,9 +84,9 @@ impl Rig {
             std::fs::create_dir_all(&dir).expect("mk rig dir");
         }
         let real = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/bcx");
+        // A copy, not the checkout's own: `bcx` works in the repo its own dir sits in.
         copy_executable(&real, &repo.join("tools/bcx"));
         write_executable(&repo.join("tools/sweep-test-daemons"), SWEEP_STUB);
-        std::fs::write(repo.join("web/check/Cargo.lock"), "# lock\n").expect("write lock");
         std::os::unix::fs::symlink(&shared, repo.join("target")).expect("link target");
         std::fs::write(shared.join("sentinel"), "warm\n").expect("write sentinel");
         write_executable(&bin.join("cargo"), CARGO_STUB);
@@ -282,15 +281,7 @@ fn a_cold_bcx_builds_in_a_fresh_target_under_tmpdir_and_removes_it() {
     let calls = rig.calls();
     assert_eq!(
         steps(&calls),
-        [
-            "fmt",
-            "clippy",
-            "doc",
-            "build",
-            "check",
-            "test",
-            "build --release"
-        ],
+        ["fmt", "clippy", "doc", "build", "test", "build --release"],
         "a cold bcx ran other steps than the gate's:\n{}",
         describe(&out)
     );
@@ -512,15 +503,7 @@ fn a_warm_bcx_keeps_the_ambient_target() {
     let calls = rig.calls();
     assert_eq!(
         steps(&calls),
-        [
-            "fmt",
-            "clippy",
-            "doc",
-            "build",
-            "check",
-            "test",
-            "build --release"
-        ],
+        ["fmt", "clippy", "doc", "build", "test", "build --release"],
         "a warm bcx ran other steps than the gate's"
     );
     assert!(

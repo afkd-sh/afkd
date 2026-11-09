@@ -129,13 +129,6 @@ const CARGO_TOML: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../.
 /// The CLI reference — the page that documents the command surface in full.
 const CLI_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md"));
 
-/// Included at compile time so an index edit rebuilds — and rechecks — the install examples the
-/// manual shows.
-const PLUGIN_INDEX: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../web/public/plugins.json"
-));
-
 /// The getting-started page — the site's front door, which drives the reader through a
 /// handful of real invocations.
 const GETTING_STARTED_MD: &str = include_str!(concat!(
@@ -242,7 +235,7 @@ const AFKD_SERVICE: &str = include_str!(concat!(
 /// `docs/architecture-review.md` is a dated ledger that disclaims HEAD-accuracy. Rewriting
 /// any of them would falsify the record they exist to keep. Everything else — production
 /// code, tests, live docs, the seeded template, `examples/`, `packaging/`,
-/// `tools/vscode-afkd/`, the tracked `web/` files — must reach zero.
+/// `tools/vscode-afkd/` — must reach zero.
 const SWEEP_EXEMPT: &[&str] = &[
     "docs/adr/",
     "docs/archive/",
@@ -251,12 +244,6 @@ const SWEEP_EXEMPT: &[&str] = &[
     ".git/",
     ".afkd/",
     "target/",
-    // `tools/bcx` checks this workspace in place, and its dep-info files name the
-    // checkout's absolute path, a worktree's under `.afkd/worktrees/` too.
-    "web/check/target/",
-    "web/node_modules/",
-    "web/dist/",
-    "web/src/content/",
     // This file: the consts above and the needles below quote the forbidden spellings
     // verbatim, so scanning it would report itself.
     "crates/cli/tests/config_manuals.rs",
@@ -301,9 +288,12 @@ const RETIRED_LEAF_DENIERS: &[&str] = &[
 /// examples — so the snippet test cannot pass vacuously against a file that lost some.
 const MIN_CONF_SNIPPETS: usize = 15;
 
-/// Every published page whose ```` ```conf ```` or ```` ```afkd ```` fences are real config,
-/// with the floor each must keep so a page that loses its examples reds instead of passing
-/// on an empty set. Every fence is checked with [`seed_v2_plugins`]' plugins installed.
+/// Every published page whose ```` ```conf ```` or ```` ```afkd ```` fences are real
+/// config, with the floor each must keep so a page that loses its examples reds instead of
+/// passing on an empty set. All are shipped to a reader: `llms.txt` wholesale, `README.md` as
+/// the repository's front door, and the rest onto afkd.sh, which publishes the manual pages, so
+/// a snippet that does not load is on the public manual. Every fence is checked with
+/// [`seed_v2_plugins`]' plugins installed.
 const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
     ("docs/configuration.md", CONFIGURATION_MD, 27),
@@ -1442,73 +1432,6 @@ fn pipe_columns(line: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The address runs to whitespace, a backtick, `)`, `]` or `>`; a `#fragment` or `?query`
-/// is dropped, the bare host is `/`, and one trailing `/` is ignored. A tail that is not a
-/// path at all (`https://afkd.sh.example`) comes back as-is, so it fails the route check
-/// rather than slipping past it.
-fn afkd_sh_paths(line: &str) -> Vec<String> {
-    const HOST: &str = "https://afkd.sh";
-    line.match_indices(HOST)
-        .map(|(at, _)| {
-            let rest = &line[at + HOST.len()..];
-            let end = rest
-                .find(|c: char| c.is_whitespace() || matches!(c, '`' | ')' | ']' | '>'))
-                .unwrap_or(rest.len());
-            let address = &rest[..end];
-            let path = address.split(['#', '?']).next().unwrap_or_default();
-            match path {
-                "" | "/" => "/".to_owned(),
-                _ => path.strip_suffix('/').unwrap_or(path).to_owned(),
-            }
-        })
-        .collect()
-}
-
-fn published_routes() -> BTreeSet<String> {
-    let root = PathBuf::from(REPO_ROOT);
-    let mut routes = BTreeSet::new();
-    for (route, source) in [
-        ("/", "web/src/pages/index.astro"),
-        ("/llms.txt", "web/src/pages/llms.txt.ts"),
-        ("/license", "web/src/pages/license.astro"),
-        ("/plugins.json", "web/public/plugins.json"),
-    ] {
-        assert!(
-            root.join(source).is_file(),
-            "{source} is gone, so {route} is no longer a route the site publishes — drop it here"
-        );
-        routes.insert(route.to_owned());
-    }
-
-    routes.insert("/docs".to_owned());
-    let sync_docs = std::fs::read_to_string(root.join("web/scripts/sync-docs.mjs"))
-        .expect("read web/scripts/sync-docs.mjs");
-    let slugs: Vec<&str> = sync_docs
-        .split("slug: \"")
-        .skip(1)
-        .filter_map(|tail| tail.split_once('"').map(|(slug, _)| slug))
-        .collect();
-    assert!(
-        slugs.len() >= 5,
-        "only {} `slug: \"…\"` entries scraped out of sync-docs.mjs — has PAGES changed shape?",
-        slugs.len()
-    );
-    routes.extend(
-        slugs
-            .into_iter()
-            .filter(|slug| *slug != "index")
-            .map(|slug| format!("/docs/{slug}")),
-    );
-
-    routes.insert("/docs/gallery".to_owned());
-    routes.extend(
-        gallery_lesson_slugs()
-            .into_iter()
-            .map(|slug| format!("/docs/gallery/{slug}")),
-    );
-    routes
-}
-
 #[test]
 fn llms_txt_is_laid_out_for_a_raw_text_reader() {
     // The site serves `llms.txt` byte for byte and nothing renders it, so its plain-text
@@ -1553,34 +1476,6 @@ fn llms_txt_is_laid_out_for_a_raw_text_reader() {
          display column (an emoji is 2 cells), and wrap every line at \
          {LLMS_TXT_MAX_COLUMNS} columns:\n{}",
         offenders.join("\n")
-    );
-}
-
-#[test]
-fn every_afkd_sh_address_in_llms_txt_is_a_published_route() {
-    let routes = published_routes();
-    let mut seen = 0;
-    let mut offenders = Vec::new();
-    for (idx, line) in LLMS_TXT.lines().enumerate() {
-        for path in afkd_sh_paths(line) {
-            seen += 1;
-            if !routes.contains(&path) {
-                offenders.push(format!(
-                    "llms.txt:{}: https://afkd.sh{path} is not a route the site publishes",
-                    idx + 1
-                ));
-            }
-        }
-    }
-    assert!(
-        seen > 0,
-        "no https://afkd.sh address found in llms.txt — the scan is reading nothing"
-    );
-    assert!(
-        offenders.is_empty(),
-        "{}\nthe site publishes: {}",
-        offenders.join("\n"),
-        routes.into_iter().collect::<Vec<_>>().join(", ")
     );
 }
 
@@ -3722,8 +3617,6 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
         "docs/plugins.md",
         "with type `string`; `string` is `str` now",
     ),
-    // The highlighter theme's role for a string literal, not the type.
-    ("web/README.md", "`identity`, `string`, `literal`"),
     // The 0.2.0 release entry, which records what that grammar shipped.
     (
         "tools/vscode-afkd/CHANGELOG.md",
@@ -3780,8 +3673,8 @@ fn swept_docs() -> Vec<(String, String)> {
                 .ok()?
                 .to_string_lossy()
                 .replace('\\', "/");
-            // `SWEEP_EXEMPT` names only `web/node_modules/`; a gate or probe run can leave
-            // another, whose package READMEs write TypeScript's `: string`.
+            // Skip a `node_modules/` an editor-extension build leaves: its package READMEs
+            // write TypeScript's `: string`.
             let kept = (path.extension().is_some_and(|ext| ext == "md") || rel == "llms.txt")
                 && rel != STRING_TYPE_EXEMPT
                 && !rel.split('/').any(|seg| seg == "node_modules");
@@ -4118,9 +4011,9 @@ fn readme_points_at_llms_txt() {
 
 #[test]
 fn readme_names_the_official_site() {
-    // A lower bound rather than a count: the placement is prose, and a second
-    // mention later is not drift. The site is afkd.sh, so no reader-facing file may
-    // point at afkd.ai.
+    // A lower bound rather than a count: the placement is prose, and a second mention
+    // later is not drift. The site is afkd.sh, so no reader-facing file may point at
+    // afkd.ai.
     let hits = README
         .lines()
         .filter(|l| l.contains("https://afkd.sh"))
@@ -4128,6 +4021,16 @@ fn readme_names_the_official_site() {
     assert!(
         hits >= 1,
         "README.md must name https://afkd.sh — the `## The site` section"
+    );
+    assert!(
+        README.contains("afkd.sh"),
+        "README.md must say the site lives in afkd.sh"
+    );
+    assert!(
+        !README
+            .lines()
+            .any(|l| l.contains("](web/") || l.contains("--dir web")),
+        "README.md still points at a `web/` directory that is not here"
     );
     assert!(
         !README.contains("afkd.ai"),
@@ -5101,100 +5004,6 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
         "the `afkd update` section must say a plugin advances from its recorded source, \
          not the index:\n{section}"
     );
-}
-
-#[test]
-fn every_name_the_install_section_installs_is_a_key_of_the_shipped_index() {
-    // A reader copies an install line out of the manual and runs it. A name the index does not
-    // list is refused by exact key, with no hint at the scoped name it does list, so every name
-    // the section's fences install must be one the shipped index answers. A path or a URL is
-    // fetched as it stands, and the `@example` scope is the manual's own made-up one.
-    //
-    // Prove the classifier on the word shapes the manual's rule names first, so a walk that
-    // waved every source through as a path could not pass.
-    for name in ["linear", "@afkd/linear"] {
-        assert_eq!(install_name(name), Some(name), "{name:?} is a name");
-    }
-    for source in [
-        "./afkd-linear",
-        "~/src/afkd-linear",
-        "/home/you/src/afkd-linear",
-        "afkd-linear/sub",
-        "@afkd/linear/sub",
-        "@afkd/./linear",
-        "https://github.com/example/afkd-linear",
-    ] {
-        assert_eq!(install_name(source), None, "{source:?} is a path or a URL");
-    }
-
-    let index: serde_json::Value =
-        serde_json::from_str(PLUGIN_INDEX).expect("web/public/plugins.json is JSON");
-    let listed = index["plugins"]
-        .as_object()
-        .expect("web/public/plugins.json has a `plugins` object");
-
-    let section = doc_section(CLI_MD, "### `afkd install SOURCE`");
-    let mut names = 0;
-    let mut sources = 0;
-    let mut misses = Vec::new();
-    let mut in_fence = false;
-    for line in section.lines() {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if !in_fence {
-            continue;
-        }
-        // Read `afkd [@host…] install SOURCE`, past the comment a line may end in.
-        let command = line.split('#').next().unwrap_or_default().trim();
-        let mut words = command.split_whitespace();
-        if words.next() != Some("afkd") {
-            continue;
-        }
-        let mut words = words.skip_while(|w| w.starts_with('@') && !w.contains('/'));
-        if words.next() != Some("install") {
-            continue;
-        }
-        let Some(source) = words.next() else {
-            continue;
-        };
-        match install_name(source) {
-            None => sources += 1,
-            Some(name) if name.starts_with("@example/") => {}
-            Some(name) => {
-                names += 1;
-                if !listed.contains_key(name) {
-                    misses.push(format!("`{command}` names `{name}`"));
-                }
-            }
-        }
-    }
-    assert!(
-        names > 0 && sources > 0,
-        "the `afkd install` section's fences install {names} listed name(s) and {sources} \
-         path or URL source(s) — the scrape is not reaching its examples:\n{section}"
-    );
-    assert!(
-        misses.is_empty(),
-        "docs/cli.md installs a name web/public/plugins.json does not list (it lists: {}):\n{}",
-        listed.keys().cloned().collect::<Vec<_>>().join(", "),
-        misses.join("\n")
-    );
-}
-
-/// The plugin name an `afkd install` source names, or `None` when it is a path or a URL — the
-/// manual's own rule: a bare word with no leading `.` or `~`, or a scoped `@scope/leaf` pair of
-/// them, and any other word carrying a `/` stays a path.
-fn install_name(source: &str) -> Option<&str> {
-    let bare = |word: &str| !word.is_empty() && !word.starts_with(['.', '~', '/']);
-    let named = match source.strip_prefix('@') {
-        Some(scoped) => scoped
-            .split_once('/')
-            .is_some_and(|(scope, leaf)| bare(scope) && bare(leaf) && !leaf.contains('/')),
-        None => bare(source) && !source.contains('/'),
-    };
-    named.then_some(source)
 }
 
 /// The body of the `##`/`###` section `heading` opens, up to the next heading of the same

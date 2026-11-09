@@ -2,12 +2,14 @@
 //! printer, the runtime config model a checked program lowers onto, and the load that
 //! drives the whole pipeline from an entry `.afkd` file.
 //!
-//! So it takes no dependency with C code or a platform API, and touches the OS in three places
-//! only: the [`package`] loader's [`Tree::Disk`] (a browser uses [`Tree::Memory`]), the process
-//! environment `env.get(name)` reads by default ([`ResolveOptions::new`],
-//! [`CheckOptions::new`]), which a browser's caller replaces, and the [`load_v2`] loader,
-//! compiled out of the wasm build. The check of a literal `re` pattern compiles it natively and
-//! only parses it in the wasm build ([`re`]).
+//! The crate must stay buildable for `wasm32-unknown-unknown`, since the site
+//! builds it into its checker module and `tools/bcx` never builds that
+//! target. So it takes no dependency with C code or a platform API, and touches the OS in
+//! three places only: the [`package`] loader's [`Tree::Disk`] (a browser uses
+//! [`Tree::Memory`]), the process environment `env.get(name)` reads by default
+//! ([`ResolveOptions::new`], [`CheckOptions::new`]), which a browser's caller replaces, and
+//! the [`load_v2`] loader, compiled out of the wasm build. The check of a literal `re` pattern
+//! compiles it natively and only parses it in the wasm build ([`re`]).
 //!
 //! ```
 //! use afkd_lang::{lex, parse, Item, SourceFile, TokenKind};

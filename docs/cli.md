@@ -930,8 +930,9 @@ a directory you really have, is used exactly as you typed it and the index is ne
 at all, so an index outage never blocks an install you can spell. Only a **name** is looked
 up — a bare word with no leading `.` or `~`, or a scoped `@scope/leaf` pair of them; any
 other word carrying a `/` stays a path, so `./afkd-linear` when there is no such directory
-is a mistyped path and not a missing plugin. Adding an entry is a pull request against
-afkd, and the format is in [the authoring guide](plugins.md#publishing-a-plugin).
+is a mistyped path and not a missing plugin. An entry is asked for in an issue on afkd's
+repository, and the format is in
+[the authoring guide](plugins.md#publishing-a-plugin).
 
 **Being listed is not a review and not an endorsement.** The index is a phone book, not a
 gatekeeper: nobody has audited the code an entry points at, and there is still no signing

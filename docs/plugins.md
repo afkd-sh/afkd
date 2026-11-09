@@ -1657,11 +1657,12 @@ accordingly, and expect to be read.
 
 ### Getting listed, so `afkd install <your-name>` works
 
-**afkd hosts names, not code.** afkd stores no binaries and serves no uploads; your entry
-is a signpost, and the fetch goes to your host.
+**afkd hosts names, not code.** The index is one static file, served at
+<https://afkd.sh/plugins.json>, mapping a name to wherever *you* already publish. afkd stores no binaries and serves no uploads; your
+entry is a signpost, and the fetch goes to your host.
 
-Adding one is a **pull request against afkd** and needs no code change on afkd's side. Add
-your object to `plugins`:
+Ask for an entry in an **issue on afkd's repository**. It needs no code
+change in afkd. Give the object to add to `plugins`:
 
 <!-- example: index-entry -->
 ```json

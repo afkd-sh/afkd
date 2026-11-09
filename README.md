@@ -205,13 +205,19 @@ flowchart TD
 
 ## Working on the code
 
-`tools/bcx` is the gate. A green `bcx` predicts a green CI. `tools/tt` is the
-test suite alone, `tools/rx` runs afkd from the tree, `tools/soak` loop-runs the
+`tools/bcx` is the gate. It runs from a cold tree — a fresh target of its own
+in memory, under `${TMPDIR:-/tmp}`, removed when it ends, so the usual `target/`
+is left as it was — then `cargo fmt --all --check`,
+`cargo clippy … -D warnings`, `cargo build` and `cargo test` under a
+600-second group-kill watchdog, each cargo step `--workspace --locked` — and
+finishes with a release build. A green `bcx` predicts a green CI. `tools/gate`
+is the warm gate the builder and critic of afkd's own pipeline run
+(`tools/bcx --warm`); `tools/bcx` stays the cold one. `tools/tt` is the test
+suite alone, `tools/rx` runs afkd from the tree, `tools/soak` loop-runs the
 concurrency-heavy engine tests, and `tools/README` documents the rest.
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the same steps in
-the same order: Format, Clippy, Build, Site checker module,
-Test.
+the same order: Format, Clippy, Build, Test.
 
 House rules: `rustfmt.toml` wraps at 100 columns, `unreachable_pub` is warned in
 the workspace lints and denied by clippy's `-D warnings`, and `--locked` is
@@ -261,7 +267,9 @@ afkd's files live; and
 
 ## The site
 
-[`web/README.md`](web/README.md) is that build's own guide.
+[afkd.sh](https://afkd.sh) is built and deployed from its own repository,
+[afkd.sh](https://afkd.sh), and the plugin index `afkd install` reads lives there
+too. Its own README is the build's guide.
 
 ## How afkd ships itself
 

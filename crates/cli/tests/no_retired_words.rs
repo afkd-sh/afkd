@@ -21,6 +21,7 @@
 //! - **Rust identifiers and comments.** Renaming the runtime model (a `Workflow` node
 //!   kind, the plugin protocol's `fire` field) is a change of its own, so a literal that
 //!   is one snake-case identifier, a wire or kind name, is not text either.
+//! - **History**: `docs/adr/` and the internal `docs/` notes.
 //! - **A table's `Retires` column** (the glossary's, §1.4's), which names the retired
 //!   words on purpose. The rest of its row is read.
 //! - **Words §1.4 retires that still mean something else.** `namespace` had no v1
@@ -106,7 +107,8 @@ const FIXED_FORMS: &[&str] = &[
     ".github/workflows/", // the CI's directory on the host, which the README links
 ];
 
-/// A page added there is added here.
+/// The published manual: the pages the site publishes, in its order, then the root files the
+/// site and the repository serve beside them, and the spec. A page added there is added here.
 const PAGES: &[&str] = &[
     "docs/getting-started.md",
     "docs/concepts.md",
@@ -1999,7 +2001,6 @@ fn only_the_manual_afkd_files_and_crate_sources_are_scanned() {
         ("docs/adr/0001.md", None),
         ("docs/archive/x.md", None),
         ("docs/agents/00-conventions.md", None),
-        ("web/README.md", None),
         ("crates/tui/README.md", None),
         ("crates/cli/tests/cli.rs", None),
         ("crates/app/build.rs", None),
