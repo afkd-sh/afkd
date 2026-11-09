@@ -1447,6 +1447,11 @@ fn cases() -> Vec<Case> {
             "import \"std:env\"\n\nrepo_dir :: proc() -> str {\n  env.get(\"REPO_DIR\") ?? fail(\"REPO_DIR is unset: 日本 ✓\")\n}\n\nDIR :: repo_dir()\n",
         ),
         main_case(
+            "consts/empty_sum_item_type_at_load",
+            "cannot run at load: math.sum of an empty list",
+            "import \"std:math\"\n\nopening :: proc(groups: List[List[int]]) -> int {\n  for g in groups {\n    return math.sum(g)\n  }\n  0\n}\n\nN :: opening([ [ ] ])\n",
+        ),
+        main_case(
             "consts/load_steps",
             "ran past the load's 1000000 steps",
             "spin :: proc() -> int {\n  n := 0\n  for _ in 0..<2000000 {\n    n += 1\n  }\n  n\n}\n\nN :: spin()\n",
@@ -3145,7 +3150,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 420;
+const SITES: usize = 421;
 
 #[test]
 fn the_catalogue_covers_every_site() {

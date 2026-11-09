@@ -1,0 +1,50 @@
+// case: run
+// spec: 4.1, 5.12, 14.15
+// An empty list's `math.sum` at load is the zero of the item type the list is written with,
+// as a run's call is: a local's or a parameter's type, or the return type of the proc whose
+// call gives the list, followed through untyped locals, constants and type aliases. T, F, S
+// and D are summed at load and total(), added([ ]), sums() and math.sum(none()) in the run,
+// so the two lines agree.
+import "afkd"; import "service:manual"; import "std:math"
+
+Cents :: int
+Costs :: List[float]
+
+/// Nothing spent yet.
+total :: proc() -> int {
+  xs: List[int] = [ ]
+  math.sum(xs)
+}
+
+/// What the costs `xs` add up to.
+added :: proc(xs: List[float]) -> float {
+  math.sum(xs)
+}
+
+/// No costs.
+none :: proc() -> List[float] {
+  [ ]
+}
+
+NO_COSTS :: none()
+
+/// Each way an empty list is bound, summed.
+sums :: proc() -> str {
+  cents: List[Cents] = [ ]
+  costs: Costs = [ ]
+  copied := cents
+  fetched := none()
+  "#{math.sum(cents)} #{math.sum(costs)} #{math.sum(copied)} #{math.sum((none()))} #{math.sum(NO_COSTS)} #{math.sum(fetched)}"
+}
+
+T :: total()
+F :: added([ ])
+S :: sums()
+D :: math.sum(NO_COSTS)
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{T} #{F} #{S} #{D}
+    $ echo #{total()} #{added([ ])} #{sums()} #{math.sum(none())}
+  }
+}

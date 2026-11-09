@@ -2,11 +2,12 @@
 //! evaluated, and what a setting or a parameter's default calls (§5.3, §6.2), run as it is
 //! walked, before the checker and the IR exist. A std function that runs at load (§14), such
 //! as `len` or `str.lower`, gives the value the engine's evaluator would, through its twin in
-//! [`super::library`], and so do `fail` and `bind`. A top-level proc runs over its
-//! syntax tree once a static scan of its body, and of every proc it calls, finds that it only
-//! computes. It may fail, and it is bounded by the load's steps, by how deep it nests, and by
-//! a value's bounds. What the checker or the resolver reports stops it without a message, so
-//! nothing is reported twice.
+//! [`super::library`], and so do `fail` and `bind`. `math.sum` of an empty list gives the zero
+//! of the item type its list is written with, as the IR hands a run's call. A top-level proc
+//! runs over its syntax tree once a static scan of its body, and of every proc it calls, finds
+//! that it only computes. It may fail, and it is bounded by the load's steps, by how deep it
+//! nests, and by a value's bounds. What the checker or the resolver reports stops it without a
+//! message, so nothing is reported twice.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -14,8 +15,10 @@ use std::rc::Rc;
 use crate::ast::{
     self, Arg, AssignOp, BinaryOp, Block, DeclValue, Else, Expr, ExprKind, FieldInit, ForIter,
     ForStmt, IfStmt, MatchStmt, Member, Pattern, PatternKind, QName, Stmt, StmtKind, StrPart,
+    TypeKind,
 };
 use crate::diag::{Diagnostic, Span};
+use crate::float::Float;
 use crate::package::FileId;
 use crate::parser::{result_member, MAX_DEPTH, OK_MEMBER};
 use crate::resolve::{flatten, identity, member_key, member_span, Resolver, Target};
@@ -129,6 +132,8 @@ enum Stop {
     TooDeep,
     /// Its calls, statements and expressions nest deeper than [`MAX_DEPTH`].
     Nested,
+    /// `math.sum` of an empty list whose item type no written type gives.
+    NoItemType,
     /// What the checker or the resolver reports: the proc gives no value, silently.
     Stuck,
 }
@@ -149,6 +154,10 @@ struct Frame<'p> {
 struct Local {
     value: Value,
     size: Size,
+    /// The zero `math.sum` gives an empty list it holds, by the item type of the type it is
+    /// written with: `0` for a `List[int]`, `0.0` for a `List[float]`. `None` where no type
+    /// is written.
+    zero: Option<Value>,
 }
 
 /// One step of an assignment's target after its root: a key or field, or a list index.
@@ -501,7 +510,17 @@ impl<'p> Resolver<'p, '_> {
         let proc = match found {
             Callee::Proc(proc) => proc,
             Callee::Std(f) => {
-                let passed = passed(args, values.into_iter().collect::<Option<Vec<_>>>()?);
+                let mut passed = passed(args, values.into_iter().collect::<Option<Vec<_>>>()?);
+                if f.ns == Some("math") && f.name == "sum" {
+                    match self.sum_args(cx.file, None, args, &mut passed) {
+                        Ok(()) => {}
+                        Err(Stop::NoItemType) => {
+                            self.push(cx.file, no_item_type_at_load(span, call));
+                            return None;
+                        }
+                        Err(_) => return None,
+                    }
+                }
                 return match call_at_load(f.ns, f.name, passed, &self.load_host()) {
                     Some(Ok(value)) => Some(value),
                     Some(Err(reason)) => {
@@ -552,6 +571,7 @@ impl<'p> Resolver<'p, '_> {
             Stop::Nested => nests_too_deep(span, call),
             Stop::TooLarge(over) => value_too_large(span, over, Bound::Value),
             Stop::TooDeep => value_too_deep(span),
+            Stop::NoItemType => no_item_type_at_load(span, call),
             Stop::Stuck | Stop::Return(_) | Stop::Break => return None,
         };
         self.push(cx.file, diagnostic);
@@ -913,7 +933,11 @@ impl<'p> Resolver<'p, '_> {
                 (None, None) => return Err(Stop::Stuck),
             };
             if name != "_" {
-                self.bind(&mut frame, name, value)?;
+                let zero = param
+                    .ty
+                    .as_ref()
+                    .and_then(|ty| self.list_zero(proc.file, ty));
+                self.bind(&mut frame, name, value, zero)?;
             }
         }
         // An argument no parameter takes is the checker's.
@@ -989,9 +1013,13 @@ impl<'p> Resolver<'p, '_> {
 
     fn run_stmt_kind(&mut self, frame: &mut Frame<'p>, stmt: &'p Stmt) -> Flow<()> {
         match &stmt.kind {
-            StmtKind::Let { name, value, .. } => {
+            StmtKind::Let { name, ty, value } => {
+                let zero = match ty {
+                    Some(ty) => self.list_zero(frame.file, ty),
+                    None => self.sum_zero(frame.file, Some(frame), value, 0),
+                };
                 let value = self.run_expr(frame, value)?;
-                self.bind(frame, &name.name, value)
+                self.bind(frame, &name.name, value, zero)
             }
             StmtKind::LetMany { names, value } => {
                 let values = self.run_values(frame, value)?;
@@ -1000,7 +1028,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 for (name, value) in names.iter().zip(values) {
                     if name.name != "_" {
-                        self.bind(frame, &name.name, value)?;
+                        self.bind(frame, &name.name, value, None)?;
                     }
                 }
                 Ok(())
@@ -1096,7 +1124,7 @@ impl<'p> Resolver<'p, '_> {
         frame.scopes.push(HashMap::new());
         let out = (|| {
             for (name, value) in bound {
-                self.bind(frame, name, value)?;
+                self.bind(frame, name, value, None)?;
             }
             match &arm.body.kind {
                 StmtKind::Block(block) => self.run_stmts(frame, &block.stmts, tail),
@@ -1166,7 +1194,7 @@ impl<'p> Resolver<'p, '_> {
         let out = (|| {
             for (bind, value) in stmt.head.binds.iter().zip(bound) {
                 if bind.name != "_" {
-                    self.bind(frame, &bind.name, value)?;
+                    self.bind(frame, &bind.name, value, None)?;
                 }
             }
             self.run_stmts(frame, &stmt.body.stmts, false)
@@ -1575,6 +1603,9 @@ impl<'p> Resolver<'p, '_> {
                     self.measured(&value)?;
                     passed.push((name, value));
                 }
+                if f.ns == Some("math") && f.name == "sum" {
+                    self.sum_args(frame.file, Some(frame), args, &mut passed)?;
+                }
                 let value = self.std_call(f.ns, f.name, passed)?;
                 self.measured(&value)?;
                 value
@@ -1639,11 +1670,129 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Binds `name` to `value` in the innermost scope, measured and paid for.
-    fn bind(&mut self, frame: &mut Frame<'p>, name: &'p str, value: Value) -> Flow<()> {
+    /// Hands `math.sum`, called in `file` with `args` evaluated to `passed`, the zero of its
+    /// list's item type, as the IR hands a run's call, read off the type the list is written
+    /// with ([`sum_zero`](Self::sum_zero)). A list with items needs none. An empty one with no
+    /// written type stops the call: silently when it is an empty list literal, which the
+    /// checker reports, and as [`Stop::NoItemType`] otherwise.
+    fn sum_args(
+        &self,
+        file: FileId,
+        frame: Option<&Frame<'p>>,
+        args: &'p [Arg],
+        passed: &mut Vec<(Option<&'p str>, Value)>,
+    ) -> Flow<()> {
+        // A call with no list is the checker's, and the twin's to refuse.
+        let list = args
+            .iter()
+            .zip(passed.iter())
+            .find(|(arg, _)| arg.name.as_ref().is_none_or(|name| name.name == "xs"));
+        let Some((arg, (_, value))) = list else {
+            return Ok(());
+        };
+        let empty = matches!(value, Value::List(items) if items.is_empty());
+        match self.sum_zero(file, frame, &arg.value, 0) {
+            Some(zero) => {
+                passed.push((Some("zero"), zero));
+                Ok(())
+            }
+            None if !empty => Ok(()),
+            None if matches!(arg.value.unparen().kind, ExprKind::List(_)) => Err(Stop::Stuck),
+            None => Err(Stop::NoItemType),
+        }
+    }
+
+    /// The zero `math.sum` gives `expr`, a list written in `file`, when it is empty: by the
+    /// type written where the list is bound, a parameter's or a local's of `frame`, or the one
+    /// return type of the top-level proc whose call gives it, followed through untyped locals,
+    /// constants and parentheses. `None` where no type is written, or past `depth`
+    /// [`MAX_DEPTH`] constants, as on a cycle the resolver reports.
+    fn sum_zero(
+        &self,
+        file: FileId,
+        frame: Option<&Frame<'p>>,
+        expr: &'p Expr,
+        depth: usize,
+    ) -> Option<Value> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.sum_zero(file, frame, inner, depth + 1),
+            ExprKind::Name(name) => {
+                if let Some(local) = frame.and_then(|frame| frame.get(name)) {
+                    return local.zero.clone();
+                }
+                let Some(Target::Decl { pkg, decl }) = self.lookup(file, name) else {
+                    return None;
+                };
+                let DeclValue::Const(value) = &decl.value else {
+                    return None;
+                };
+                // A local constant is declared in the file that names it.
+                let at = self.top_file(pkg, decl).unwrap_or(file);
+                self.sum_zero(at, None, value, depth + 1)
+            }
+            ExprKind::Call { callee, .. } => {
+                let is_local = |name: &str| frame.is_some_and(|frame| frame.get(name).is_some());
+                let Callee::Proc(proc) = self.callee(file, &is_local, callee) else {
+                    return None;
+                };
+                match proc.proc.rets.as_slice() {
+                    [ret] => self.list_zero(proc.file, ret),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The zero `math.sum` gives an empty list of type `ty`, written in `file`, as the IR
+    /// hands a run's call: `0` for a list of `int`, `0.0` for a list of `float`, either
+    /// named through type aliases (§5.12).
+    fn list_zero(&self, file: FileId, ty: &'p ast::Type) -> Option<Value> {
+        let (file, ty) = self.unalias(file, ty);
+        let TypeKind::List(item) = &ty.kind else {
+            return None;
+        };
+        match self.unalias(file, item).1.kind {
+            TypeKind::Int => Some(Value::Int(0)),
+            TypeKind::Float => Some(Value::Float(Float::from_int(0))),
+            _ => None,
+        }
+    }
+
+    /// The type `ty`, written in `file`, names, with the file it is written in: the type at
+    /// the end of the aliases a name follows (§5.12), or `ty` itself.
+    fn unalias(&self, file: FileId, ty: &'p ast::Type) -> (FileId, &'p ast::Type) {
+        let TypeKind::Named(name) = &ty.kind else {
+            return (file, ty);
+        };
+        match self.decl_named(file, name) {
+            // A local alias is declared in the file that names it.
+            Some((
+                pkg,
+                decl @ ast::Decl {
+                    value: DeclValue::Alias(alias),
+                    ..
+                },
+            )) => (self.top_file(pkg, decl).unwrap_or(file), &alias.ty),
+            _ => (file, ty),
+        }
+    }
+
+    /// Binds `name` to `value` in the innermost scope, measured and paid for, with the zero
+    /// `math.sum` gives it when it is an empty list.
+    fn bind(
+        &mut self,
+        frame: &mut Frame<'p>,
+        name: &'p str,
+        value: Value,
+        zero: Option<Value>,
+    ) -> Flow<()> {
         let size = self.measured(&value)?;
         if let Some(scope) = frame.scopes.last_mut() {
-            scope.insert(name, Local { value, size });
+            scope.insert(name, Local { value, size, zero });
         }
         Ok(())
     }
@@ -1792,6 +1941,22 @@ fn failed_at_load(span: Span, call: &str, reason: &str) -> Diagnostic {
     Diagnostic::error(span, format!("{call}() failed at load: {reason}")).hint(
         "a call at load fails the load where it would fail a run; give what it reads a \
          fallback, or call it in a slot",
+    )
+}
+
+/// "`call`() cannot run at load: math.sum of an empty list …" at `span`, a call that sums an
+/// empty list whose item type no written type gives.
+fn no_item_type_at_load(span: Span, call: &str) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!(
+            "{call}() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's \
+             item type, which is not known at load"
+        ),
+    )
+    .hint(
+        "write the list's type where it is bound, as in xs: List[float] = [ ], or call it in a \
+         slot",
     )
 }
 

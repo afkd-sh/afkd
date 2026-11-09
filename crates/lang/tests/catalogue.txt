@@ -1215,6 +1215,11 @@ daemon.afkd:7:8: error: repo_dir() failed at load: REPO_DIR is unset: 日本 ✓
 DIR :: repo_dir()
        ^^^^^^^^^^
   hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+== consts/empty_sum_item_type_at_load ==
+daemon.afkd:10:6: error: opening() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load
+N :: opening([ [ ] ])
+     ^^^^^^^^^^^^^^^^
+  hint: write the list's type where it is bound, as in xs: List[float] = [ ], or call it in a slot
 == consts/load_steps ==
 daemon.afkd:9:6: error: spin() ran past the load's 1000000 steps
 N :: spin()

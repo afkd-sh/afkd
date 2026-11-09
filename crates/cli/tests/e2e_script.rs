@@ -1304,6 +1304,39 @@ main :: proc(args: List[str]) {
 }
 
 #[test]
+fn an_empty_sum_at_load_prints_what_the_run_prints() {
+    // Constants sum an empty `List[int]` and an empty `List[float]` at load, through a typed
+    // local and a parameter, and `main` prints each beside the same call made in the run.
+    let place = Place::new();
+    let script = place.write(
+        "totals — 日本.afkd",
+        r##"import "std:io"
+import "std:math"
+
+total :: proc() -> int {
+  xs: List[int] = [ ]
+  math.sum(xs)
+}
+
+added :: proc(costs: List[float]) -> float {
+  math.sum(costs)
+}
+
+T :: total()
+F :: added([ ])
+
+main :: proc() {
+  io.println("#{T} #{total()}")
+  io.println("#{F} #{added([ ])}")
+}
+"##,
+    );
+    let out = place.run(&[script.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "0 0\n0.0 0.0\n");
+}
+
+#[test]
 fn http_calls_an_api_through_a_script() {
     // A script reads a JSON answer off a loopback API with `http.get`, posts a JSON body,
     // patches with a lower-case method, reads a 404 as a response, and gets a refused

@@ -176,6 +176,7 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("math.min", one(floats(&[0.0, -0.0, 1.5]))),
         ("math.min", one(Value::List(Vec::new()))),
         ("math.max", one(ints(&[3, -7, 12, 12]))),
+        ("math.sum", one(Value::List(Vec::new()))),
         (
             "math.sum",
             vec![

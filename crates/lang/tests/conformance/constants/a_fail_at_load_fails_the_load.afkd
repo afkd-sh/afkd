@@ -3,8 +3,7 @@
 // A `fail(…)` a proc reaches at load fails the load at the call, with its reason; a bare
 // `fail()` says failed. A fault the proc runs into is the same error, in the run's words.
 // A `fail` on the right of a `??` whose left is set never runs. A std function's fault, in a
-// proc or called directly, fails the load as a run's, and an empty list's `math.sum` does too,
-// as its zero is `0` or `0.0` by the item type, which a call at load cannot tell.
+// proc or called directly, fails the load as a run's.
 import "std:env"; import "std:math"
 
 repo_dir :: proc() -> str {
@@ -35,9 +34,6 @@ key :: proc() -> int {
 lowest :: proc(xs: List[int]) -> int {
   math.min(xs)
 }
-added :: proc(xs: List[float]) -> float {
-  math.sum(xs)
-}
 
 ROOT  :: repo_dir() // error: repo_dir() failed at load: REPO_DIR is unset // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
 HOME  :: home_dir()
@@ -47,5 +43,4 @@ PART  :: share(10, 0) // error: share() failed at load: division by zero // hint
 MAX   :: grow() // error: grow() failed at load: integer overflow // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
 UI    :: key() // error: key() failed at load: no key "web-ui" // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
 LEAST :: lowest([ ]) // error: lowest() failed at load: math.min: the list is empty // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
-TOTAL :: added([ ]) // error: added() failed at load: math.sum: an empty list's sum is 0 or 0.0 by its item type, which a call at load cannot tell // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
 BIG   :: int(math.pow(10.0, 19.0)) // error: int() failed at load: int: 10000000000000000000.0 is outside the 64-bit integer range // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot

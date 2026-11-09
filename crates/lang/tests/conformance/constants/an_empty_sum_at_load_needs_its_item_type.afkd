@@ -1,0 +1,22 @@
+// case: fail
+// spec: 4.1, 14.15
+// An empty list's `math.sum` at load whose list is written with no type, such as a `for`
+// variable or an index, cannot run at load, as its zero is `0` or `0.0` by an item type not
+// known yet. An empty list literal is the checker's alone, reported once. A list with items
+// needs no zero, so its sum runs at load.
+import "std:math"
+
+opening :: proc(groups: List[List[int]]) -> int {
+  for g in groups {
+    return math.sum(g)
+  }
+  0
+}
+rows :: proc() -> List[List[float]] {
+  [ [ ] ]
+}
+
+GROUPED :: opening([ [ ] ]) // error: opening() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load // hint: write the list's type where it is bound, as in xs: List[float] = [ ], or call it in a slot
+HEAD    :: math.sum(rows()[0]) // error: math.sum() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load // hint: write the list's type where it is bound, as in xs: List[float] = [ ], or call it in a slot
+EMPTY   :: math.sum([ ]) // error: cannot infer the item type of an empty list
+SOME    :: opening([ [ 2, 3 ] ])

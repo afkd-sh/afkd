@@ -385,15 +385,12 @@ fn math(name: &str, args: Args<'_>) -> Given {
 }
 
 /// The items of `xs` added from left to right as `+` adds them; `zero` when there are none,
-/// the zero of the list's item type, which the IR hands a run's call. A call at load comes
-/// before the checker that types it, so an empty list with no `zero` is a fault.
+/// the zero of the list's item type, which the IR hands a run's call and a call at load reads
+/// off the type the list is written with. With no `zero` it is `0`, as the engine's.
 fn sum(xs: Vec<Value>, zero: Option<Value>) -> Option<Result<Value, String>> {
     let mut items = xs.into_iter();
     let Some(mut total) = items.next() else {
-        return Some(zero.ok_or_else(|| {
-            "an empty list's sum is 0 or 0.0 by its item type, which a call at load cannot tell"
-                .to_owned()
-        }));
+        return Some(Ok(zero.unwrap_or(Value::Int(0))));
     };
     for item in items {
         total = match apply_binary(BinaryOp::Add, total, item) {
@@ -740,15 +737,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_sum_without_its_zero_is_a_fault() {
+    fn an_empty_sum_gives_the_zero_it_is_passed() {
         let empty = || Value::List(Vec::new());
         assert_eq!(
             call(Some("math"), "sum", vec![(None, empty())]),
-            Some(Err(
-                "math.sum: an empty list's sum is 0 or 0.0 by its item type, which a \
-                      call at load cannot tell"
-                    .to_owned()
-            ))
+            Some(Ok(Value::Int(0))),
+            "the engine's zero when none is passed"
         );
         assert_eq!(
             call(
