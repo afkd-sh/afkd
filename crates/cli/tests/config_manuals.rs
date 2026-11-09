@@ -4024,6 +4024,86 @@ fn readme_names_the_official_site() {
     );
 }
 
+#[test]
+fn afkd_is_dual_licensed_mit_or_apache() {
+    // Every member inherits `license` from `[workspace.package]`, so that one field is the
+    // licence `cargo metadata` reports for each crate.
+    let package = CARGO_TOML
+        .split("\n[workspace.package]\n")
+        .nth(1)
+        .expect("Cargo.toml has a `[workspace.package]` table")
+        .split("\n[")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        package
+            .lines()
+            .any(|l| l.trim() == r#"license = "MIT OR Apache-2.0""#),
+        "Cargo.toml's `[workspace.package]` must set license = \"MIT OR Apache-2.0\""
+    );
+    let (mut members, ..) = product_crates();
+    members.push("xtask".to_owned());
+    for member in &members {
+        let manifest = format!("crates/{member}/Cargo.toml");
+        let text = std::fs::read_to_string(PathBuf::from(REPO_ROOT).join(&manifest))
+            .unwrap_or_else(|e| panic!("cannot read {manifest}: {e}"));
+        assert!(
+            text.lines().any(|l| l.trim() == "license.workspace = true"),
+            "{manifest} must inherit the workspace licence with license.workspace = true"
+        );
+    }
+
+    // The repo and the editor extension each carry the two texts, and no lone `LICENSE`.
+    let read = |path: &str| {
+        std::fs::read_to_string(PathBuf::from(REPO_ROOT).join(path))
+            .unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+    };
+    let mit = read("LICENSE-MIT");
+    let apache = read("LICENSE-APACHE");
+    assert!(
+        mit.starts_with("MIT License\n"),
+        "LICENSE-MIT must hold the MIT licence text"
+    );
+    assert!(
+        apache.contains("Apache License") && apache.contains("Version 2.0, January 2004"),
+        "LICENSE-APACHE must hold the Apache License 2.0 text"
+    );
+    for dir in ["", "tools/vscode-afkd/"] {
+        assert!(
+            !PathBuf::from(REPO_ROOT).join(dir).join("LICENSE").exists(),
+            "{dir}LICENSE must not exist beside LICENSE-MIT and LICENSE-APACHE"
+        );
+    }
+    assert_eq!(
+        read("tools/vscode-afkd/LICENSE-MIT"),
+        mit,
+        "tools/vscode-afkd/LICENSE-MIT must be a copy of LICENSE-MIT"
+    );
+    assert_eq!(
+        read("tools/vscode-afkd/LICENSE-APACHE"),
+        apache,
+        "tools/vscode-afkd/LICENSE-APACHE must be a copy of LICENSE-APACHE"
+    );
+    assert!(
+        read("tools/vscode-afkd/package.json").contains(r#""license": "(MIT OR Apache-2.0)""#),
+        "tools/vscode-afkd/package.json must say \"license\": \"(MIT OR Apache-2.0)\""
+    );
+
+    // The README names both files and the terms a contribution comes in under.
+    let licence = section(README, "License");
+    for needle in [
+        "(LICENSE-APACHE)",
+        "(LICENSE-MIT)",
+        "at your option",
+        "as defined in the Apache-2.0 license",
+    ] {
+        assert!(
+            licence.contains(needle),
+            "README.md's `## License` must carry {needle:?}"
+        );
+    }
+}
+
 // --- the counted claims, re-derived from the checkout -----------------------------
 
 /// The number words the README and the manual spell their counts with. Deliberately a

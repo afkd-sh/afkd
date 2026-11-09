@@ -27,7 +27,9 @@ if [ -n "$build" ]; then
     echo "tools/vscode: packaging the vsix needs node/npx on PATH (with nvm, run from a login shell)" >&2
     exit 1
   }
-  ( cd "$dir" && npx --yes @vscode/vsce package )
+  # vsce looks for a single LICENSE file and stops to ask without one; the extension carries
+  # two, LICENSE-MIT and LICENSE-APACHE, and packages both.
+  ( cd "$dir" && npx --yes @vscode/vsce package --skip-license )
   [ -f "$vsix" ] || { echo "tools/vscode: vsce wrote no $vsix" >&2; exit 1; }
 fi
 

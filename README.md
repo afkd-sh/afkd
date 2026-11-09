@@ -268,8 +268,8 @@ afkd's files live; and
 ## The site
 
 [afkd.sh](https://afkd.sh) is built and deployed from its own repository,
-[afkd.sh](https://afkd.sh), and the plugin index `afkd install` reads lives there
-too. Its own README is the build's guide.
+[afkd.sh](https://afkd.sh), and the plugin index `afkd install` reads lives
+there too. Its own README is the build's guide.
 
 ## How afkd ships itself
 
@@ -292,4 +292,13 @@ plugins — `@afkd/telegram`'s `telegram`, and each tracker's own — as
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+afkd is licensed under either of
+
+- the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), or
+- the MIT License ([LICENSE-MIT](LICENSE-MIT)),
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in afkd by you, as defined in the Apache-2.0 license, shall be dual-licensed as
+above, without any additional terms or conditions.

@@ -30,9 +30,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.580"
+version = "0.2.581"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 homepage = "https://afkd.sh"
 repository = "https://github.com/afkd-sh/afkd"
 # Nothing in the workspace goes to crates.io: the binary ships as a release tarball.
