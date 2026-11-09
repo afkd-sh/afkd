@@ -832,18 +832,20 @@ report :: proc(path: str, name: str?) {
 
 ```text
 proc_type = 'proc' '(' [ param { ',' param } [ ',' ] ] ')' [ '->' returns ]
-param     = identifier ':' type
+param     = [ '~' ] identifier ':' type [ '=' '_' ]
 returns   = type | '(' type { ',' type } ')'
 ```
 
-A proc type is the type of a proc value: a named proc used as a value, of the signature it declares. Declaring procs, and which procs are values, is §6.4.
+A proc type is the type of a proc value: a named proc used as a value, of the signature it declares. Declaring procs, and procs as values, is §6.4.
 
 - A proc type goes wherever a type does: a parameter, a return value, an annotated local, a struct field, a list or map item, a `T?`.
-- Its parameters are written `name: T`, but only their types count: `proc(dir: str) -> bool` and `proc(d: str) -> bool` are one type. It has no defaults and no `~` parameters. Two proc types are the same when their parameter types, in order, and their return types are.
+- Its parameters are written as a declaration's are (§6.2), with `= _` where a declaration has a default: `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. `= _` says a call may leave the parameter out, not what it gets: the proc the value holds fills it with its own default. The `~` parameters come after the positional ones, and each required positional one before the defaulted ones.
+- A positional parameter's name does not count, and a `~` one's does: `proc(dir: str) -> bool` and `proc(d: str) -> bool` are one type, and `proc(~pause: duration)` and `proc(~pace: duration)` are two. Two proc types are the same when their positional parameter types, in order, their `~` parameters, by name and type in any order, their `= _` marks and their return types are.
+- **What fits.** A proc fits a proc type when it is of the type but for its marks, and has a default for every parameter the type marks `= _`. A default the type does not mark is no misfit, since every call through the type passes that argument. So `retry` fits `proc(cmd: str, tries: int) -> bool` as well, and a value of a type that marks more fits a type that marks less. A proc or value without a default the type marks does not fit, nor does one with a parameter the type lacks, defaulted or not. A list of procs that mark different defaults is of the type that marks only what all of them do.
 - A return arrow after a proc type belongs to it: `proc() -> proc(x: int) -> bool` returns a proc.
 - `?` binds to the nearest type: `proc() -> bool?` returns a `bool?`, `proc()?` is an optional proc that returns nothing, and an optional proc that returns something is written `(proc() -> bool)?`. A type in parentheses is the type itself, and `afkd fmt` drops parentheses that change nothing.
 - Several return values are not one optional type: `-> (A, B)?` is an error.
-- A proc value is called as a proc is, its arguments positional only (§3.7). It never compares and never interpolates; a `proc(…)?` compares with `nil` only.
+- A proc value is called as the proc it holds is, by position and by name (§3.7). It never compares and never interpolates; a `proc(…)?` compares with `nil` only.
 
 ```afkd
 Check :: struct {
@@ -876,6 +878,10 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
 **Errors**
 
 - `expected proc(b: int) -> bool, found proc(a: str) -> bool`, for a proc of another signature.
+- `expected proc(c: str, t: int = _) -> bool, found proc(cmd: str, tries: int) -> bool`, for a proc without a default the type marks, with the note `strict has no default for tries` at the proc's parameter. Hint: `give tries a default, or write t: int in the type`, the parameter as the type writes it.
+- `a proc type marks a default with _, not a value`, for `tries: int = 3` in a type. Hint: `write tries: int = _`.
+- `positional parameter cmd follows a named-only one`, in a type as in a declaration. Hint: `move cmd before the ~ parameters`.
+- `required parameter cmd follows a defaulted one`, in a type. Hint: `move cmd before the defaulted parameters, or mark it = _`.
 - `several return values are not optional together`. Hint: ``write `(proc(repo: str) -> (int, str?))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil``, with the types written out.
 - `a type is optional once`, for `(proc()?)?`. Hint: `` write `proc()?` ``.
 - `expected proc(dir: str) -> bool, found nil`. Hint: `make local x a (proc(dir: str) -> bool)? to hold nil`.
@@ -1409,7 +1415,7 @@ arg  = '~' identifier [ '=' ( expr | type ) ] | expr | type
 - **`~name` alone** passes the name in scope to the parameter of that name: `~timeout` is `~timeout=timeout`, the local, parameter or constant `timeout`, typed as any argument is. Only a plain name has the short form, so `~cfg.timeout` and `~pick()` are errors. `afkd fmt` writes `~timeout=timeout` as `~timeout`, and keeps every other `~name=value` as written.
 - **A type argument.** One call takes a type as an argument: `json.decode(text, T)`, whose `T` is written as §2.1 writes a type, `Row`, `List[Row]`, `Map[int]`, `List[Row?]` or `shared.Repo` (§14.10). It is positional, as every std parameter without `~` is. Tokens that read as a type to the argument's end and not as an expression, such as `List[Row?]` and `Row?`, are a type wherever they stand, and only `json.decode`'s second argument takes one. A name, a `List[…]` or `Map[…]` of one, or one in parentheses reads as both, and there it is read by what each name names: a primitive type word, a struct, enum or schema, a std or plugin type, or a name that names nothing is a type, the last an unknown one; a local, a parameter, `run`, a constant, a proc, a function, a package or a namespace is a value. So `json.decode(text, int)` decodes an int, and `json.decode(text, n)` is an error. `afkd fmt` prints a type argument as the type it is.
 - An argument list over several lines follows the comma rules of lists (§1.7).
-- A value of a proc type is called as a proc is, `step(dir)` or `c.run(dir)`, its arguments positional only, since a proc type's parameter names do not count (§2.7).
+- A value of a proc type is called as the proc it holds is, `step(dir)` or `c.run(dir)`: its positional arguments in order, its `~` ones by name, and a parameter its type marks `= _` left out at will, the proc filling it with its own default when the call runs (§2.7). A positional parameter's name is the type's own, `t` in `proc(c: str, t: int = _)`, and a call that fails through a value fails with a direct call's message, the callee named as written.
 - A call is an expression. A call that returns nothing stands only as a statement.
 - A call to a proc that returns several values stands only on the right of a destructuring, `a, b := f()` or `a, b = f()`, or of `_ = f()`. Its values are never spread: `g(f())` and `return f()` pass one value. A std call that can fail and gives a value returns one `Result[T, E]` (§2.13, §4.13), never two values.
 - A call never fails the run by itself: its failure is a value the caller reads (§4.13). A call whose value is never used is a warning (§4.2).
@@ -2685,6 +2691,7 @@ log :: proc(text: str) {
 - **Positional.** Parameters are passed by position, and a call may pass a defaulted one by position too.
 - **Defaults last.** Among the positional parameters, those with a default come after those without.
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `~pause=1s`, with the `~` too, never by position, and `~pause` alone passes the `pause` in scope (§3.7). Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
+- **The proc's type** writes each parameter as the proc declares it, a default as `= _` (§2.7): `retry` below is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`.
 - **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), a `bind` of these (§6.6), or a call of a top-level proc, `len`, `contains` or `has_key`, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body: the proc may assign it, and only its own copy changes (§2.12).
@@ -2739,7 +2746,7 @@ nightly :: proc() {
 
 - `name(args)` calls a proc of the same package, `pkg.name(args)` one of another package. Arguments bind as §3.7 says.
 - A call is an expression wherever its value fits: `if !retry("cargo test") { … }`. A proc that returns nothing is called as a statement only, and a proc that returns several values only on the right of a destructuring (§3.7).
-- **No recursion.** A proc never calls itself, directly or through other procs: the call graph is acyclic, which keeps every run bounded. The graph has an edge for each named call, a parameter default's included, for each slot that names a proc (§10.3), for each call through a schema instance's slot (§5.5), and for each call through a proc value to every proc of its type used as a value (§6.4).
+- **No recursion.** A proc never calls itself, directly or through other procs: the call graph is acyclic, which keeps every run bounded. The graph has an edge for each named call, a parameter default's included, for each slot that names a proc (§10.3), for each call through a schema instance's slot (§5.5), and for each call through a proc value to every proc used as a value that fits its type (§6.4).
 - **Failure.** A proc whose body fails fails its caller, and the run: the caller cannot catch it (§4.13). A failed value it returns, such as an `afkd.Process_Result`, is the caller's to read.
 - **At load.** A constant, a setting or a parameter's default may call a proc, which then runs at load, on the machine that loads the config (§5.2). It and every proc it calls only compute: no command, no std function but `env.get`, `os.platform` and `os.hostname`, no agent, and no local definition in its body.
 
@@ -2772,16 +2779,15 @@ build_all :: proc() -> int {
 
 ### 6.4 Procs as values
 
-A named proc is a value of its signature's proc type (§2.7) wherever a value of that type is expected: an argument, a return value, an assignment, a list or map item, a struct field, a constant, a parameter's default, and a schema instance's value field, which names it bare.
+A named proc is a value of its whole proc type (§2.7) wherever a value of that type is expected: an argument, a return value, an assignment, a list or map item, a struct field, a constant, a parameter's default, and a schema instance's value field, which names it bare.
 
 - A top-level proc, an imported one (`deploy.ship`) and a local proc in scope are values. A value is known at load, as the definition it names is.
-- `x := run_tests` gives `x` the proc's type.
-- **Positional defaults count.** A proc with defaulted positional parameters is a value of its full signature: `retry` of §6.2, without its `~pause`, would be a `proc(cmd: str, tries: int) -> bool`. A call through the value passes every argument, by position.
-- **Named-only parameters do not.** A proc with a `~` parameter is a value of no proc type, and using it as one is an error.
+- `f := retry` gives `f` the proc's whole type, its `~` parameters and defaults included: `retry` of §6.2 is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. So every call that loads on `retry` loads on `f` and binds the same way, and every call that fails on one fails on the other with the same message.
+- **Where a type is written,** a proc fits it by §2.7: the same parameters and returns, and a default for every parameter the type marks `= _`. `retry` fits `proc(cmd: str, tries: int) -> bool` too, whose calls always pass `tries`, and a proc with no default for `tries` does not fit `proc(cmd: str, tries: int = _) -> bool`.
 - **Bound procs.** `bind(p, ~name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `bind(comment, ~card)` is a `proc(text: str) -> str`.
 - **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it. A bound proc carries the values bound and nothing else (§6.6).
-- **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), with positional arguments only (§3.7). For the call graph, it reaches every proc of the value's type that the program uses as a value anywhere, in any package, so a cycle closed through a value is the recursion error.
+- **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), its arguments bound as a direct call's are (§3.7). A parameter the value's type marks `= _` may be left out, and the proc the value holds fills it with its own default, so two procs of one type with different defaults each use their own. For the call graph, it reaches every proc that the program uses as a value anywhere, in any package, whose type fits the value's, so a cycle closed through a value is the recursion error.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
 
 <!-- validate: decl -->
@@ -2818,11 +2824,39 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
 }
 ```
 
+A value is called as the proc it holds is: `f` and `step` below leave out what `retry` may leave out, and pass `~pause` by name.
+
+<!-- validate: decl -->
+```afkd
+retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd, ~timeout=20m).error == nil {
+      return true
+    }
+    time.sleep(pause)
+  }
+  false
+}
+
+run_tests :: proc(step: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool) {
+  if !step("cargo test --workspace", ~pause=1m) {
+    fail("the tests never passed")
+  }
+}
+
+nightly :: proc() {
+  f := retry
+  _ = f("cargo build")
+  _ = f("cargo test", 5, ~pause=1m)
+  run_tests(retry)
+}
+```
+
 **Errors**
 
-- `proc "notify" is not a value: its parameter ~via is named-only`. Hint: `a proc value takes its arguments in order: drop the ~ from via, or call it: notify(…)`.
-- `expected proc(dir: str) -> bool, found proc(dir: str, tries: int) -> bool`, for a proc whose defaulted parameters make it another type.
-- `a call through a proc value takes no named arguments`. Hint: `drop "~tries=" and pass it in its place`.
+- `expected proc(dir: str) -> bool, found proc(dir: str, tries: int = _) -> bool`, for a proc whose defaulted parameters make it another type.
+- `expected proc(c: str, t: int = _) -> bool, found proc(cmd: str, tries: int) -> bool`, for a proc without a default the type marks, with the note and hint of §2.7.
+- The errors of a call through a value are a direct call's (§3.7), as in `missing argument via of n` or `tries is positional`.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`. Hint: `call it: sh(…)`.
 - `kanban.comment is an action of plugin kanban, not a value`. Hint: `call it: kanban.comment(…)`.
 - `expected proc(x: str) -> Result[str, claude.Error], found claude.Agent`, for an agent where a proc value goes.
@@ -2866,12 +2900,12 @@ publish :: proc(dir: str) {
 
 `bind(p, ~name=value, …)` sets some of proc `p`'s parameters and gives a proc value of the rest. With `comment :: proc(card: Card, text: str) -> str`, `f := bind(comment, ~card)` is a `proc(text: str) -> str`, and `f("hello")` calls `comment(card, "hello")`.
 
-- **`p` is a proc, by its name.** A top-level proc, an imported one (`deploy.ship`) or a local proc in scope (§5.6). `bind` sets parameters by the names `p`'s declaration writes, and a proc type keeps no names (§2.7), so a value of a proc type, a parameter, a local or a field, is refused, and so is anything that is no proc.
+- **`p` is a proc, by its name.** A top-level proc, an imported one (`deploy.ship`) or a local proc in scope (§5.6). `bind` sets parameters by the names `p`'s declaration writes, and a proc type keeps no positional parameter's name (§2.7), so a value of a proc type, a parameter, a local or a field, is refused, and so is anything that is no proc.
 - **Each parameter by name.** Every other argument sets one of `p`'s parameters, positional or named-only, with `~`, to a value of its type: `~text="hi"`, or `~card` alone for the `card` in scope (§3.7). Each is set once, in any order.
-- **The rest is the value's type.** The value is a `proc(…)` of the parameters left unset, in order, and of `p`'s return types. A positional parameter with a default counts, as it does for `p` itself (§6.4), and `bind(p)`, which sets nothing, is `p`'s value. A named-only parameter left unset makes it no proc value, as a `~` parameter makes `p` none (§6.4).
+- **The rest is the value's type.** The value is a `proc(…)` of the parameters left unset, in order, each as `p`'s type writes it, and of `p`'s return types: `bind(notify, ~text="hi")` is a `proc(~via: str, ~loud: bool = _) -> str`. A default counts, as it does for `p` itself (§6.4), and `bind(p)`, which sets nothing, is `p`'s value.
 - **Copies, not variables.** The values are evaluated when `bind` runs, left to right, and copied (§2.12): a later assignment to `card` does not reach `f`. A bound proc carries the values bound and nothing else, so a proc value is still no closure (§6.4).
 - **Wherever a proc value goes.** An argument, a return value, a local, a list or map item, a struct field. A `bind` whose values are all known at load is known at load itself, so a constant or a parameter's default may hold one: `PAGER :: bind(notify, ~via="pager", ~loud=true)`.
-- **Calls through it.** A call runs `p` with the values bound and the call's arguments, by position, in the caller's context, and its node is named after `p` (§6.5). `bind(p, …)` uses `p` as a value of the type it gives, so a call through a value of that type reaches `p`, and a cycle closed that way is the recursion error (§6.3).
+- **Calls through it.** A call runs `p` with the values bound and the call's arguments, bound as for any proc value (§6.4), in the caller's context, and its node is named after `p` (§6.5). `bind(p, …)` uses `p` as a value of the type it gives, so a call through a value of that type reaches `p`, and a cycle closed that way is the recursion error (§6.3).
 
 <!-- validate: decl -->
 ```afkd
@@ -2904,14 +2938,13 @@ claimed :: proc(card: Card) {
 
 **Errors**
 
-- `bind's first argument is a proc, and 3 is an int`. Hint: `name a proc declared with ::, as in bind(comment, ~card)`. For a value of a proc type, `bind's first argument is a proc, and check is a proc(dir: str) -> bool value`, whose hint adds `: a proc value's type keeps no parameter names`.
+- `bind's first argument is a proc, and 3 is an int`. Hint: `name a proc declared with ::, as in bind(comment, ~card)`. For a value of a proc type, `bind's first argument is a proc, and check is a proc(dir: str) -> bool value`, whose hint adds `: a proc value's type keeps no positional parameter names`.
 - `missing argument p of bind`, for `bind()`, with the same hint; and `p is positional`, for `bind(~p=comment)`. Hint: `pass it in its place`.
 - `comment has no parameter "crad"`. Hint: `did you mean "card"?`, else `its parameters are card and text`.
 - `bind sets card twice`, with a note at the first. Hint: `drop one ~card`.
 - `bind sets each parameter by name, with ~`, for `bind(comment, card)`. Hint: `write ~card`, the parameter in the argument's place, or `write ~card="c-1"` for a value that is not its name; past the last positional parameter, `its parameters are card and text`.
 - `named argument needs ~`, for `bind(comment, card=c)` (§3.7).
 - `expected str, found int`, for `bind(comment, ~text=5)`, with the note `parameter text of comment is declared here`.
-- `bind(notify, ~text="hi") is not a value: its parameter ~via is named-only`. Hint: `set it too: bind(notify, …, ~via=…)`.
 - `recursive call: count -> count`, for a call through `bind(count, ~n=n + 1)` inside `count` (§6.3).
 - `prelude function "bind" is not a value` (§3.7).
 
@@ -3355,7 +3388,7 @@ fix_ci :: service(manual) {
 }
 ```
 
-- **What it takes.** `~tools` is a list written in place, each item a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.6), or a `bind` of one (§6.6). A proc with a named-only parameter is taken too, though it is no proc value (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `~tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `~tools` is that setting, of the manifest's type, as any other it declares (§7.2).
+- **What it takes.** `~tools` is a list written in place, each item a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.6), or a `bind` of one (§6.6). A proc with a named-only parameter is taken as any proc value is (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `~tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `~tools` is that setting, of the manifest's type, as any other it declares (§7.2).
 - **A tool's name** is its proc's, as declared: `run_check`, and `ship` for `deploy.ship`. Two tools of one name in one list are an error.
 - **Its description** is the proc's description (§1.2), then a blank line and `Returns: ` with its `@return` text, for a proc that returns a value.
 - **Its input** is a JSON object of the proc's parameters, in order, but those a `bind` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its `@param` text, joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
@@ -3784,7 +3817,7 @@ The rules:
 
 - **A proc always.** Every slot is a setting whose value is a proc. One written in place is `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run: afkd.Run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
 - **The whole signature.** A slot names every parameter its kind passes, in the kind's order, each with exactly the kind's type. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is an error whose hint writes the whole signature.
-- **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must be the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's sandbox, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A proc with a `~` parameter is a value of no proc type (§6.4), so no slot names it.
+- **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must fit the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's sandbox, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A `~` parameter is part of a proc's type, so a proc with one, even with a default, is no slot's code.
 - **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, an `afkd.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
 - **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes an `afkd.Run` from them, or naming one as their code, is an error.
 - **Commands see the run too.** Every command a run slot starts has `$AFKD_SCRATCH_DIR` in its environment, and every sandbox binds that directory (§8.1).
@@ -3836,8 +3869,7 @@ daemon.afkd:7:39: error: parameter "changes" of on_run is List[str] under servic
 - `slot "<slot>" needs parentheses after proc`, for `on_start proc { … }`. Hint: `write its parameters after proc, as in on_start proc(…) { … }`.
 - `slot "<slot>" needs proc and its parameters`, for a bare block, `on_run { … }`. Hint: `write on_run proc(run: afkd.Run) { … }`, or `write on_start proc() { … }`.
 - `<slot> is a code slot`, for a value that is not a proc's name where a slot goes, such as a string. Hint: `write on_run proc(run: afkd.Run) { statements }`.
-- `<slot> under service(<kind>) is <type>, found <type>`, for a proc of another type named in a slot, as in `on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool)`, with the note `wrong is declared here (daemon.afkd:10)`. Hint: `write on_run proc(run: afkd.Run)`, the whole signature.
-- `proc "<name>" is not a value: its parameter ~<param> is named-only`, for a proc with a `~` parameter named in a slot (§6.4). Hint: `a proc value takes its arguments in order: drop the ~ from via, or call it: notify(…)`.
+- `<slot> under service(<kind>) is <type>, found <type>`, for a proc of another type named in a slot, as in `on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool)`, with the note `wrong is declared here (daemon.afkd:10)`, or `found proc(run: afkd.Run, ~via: str = _)` for one with a `~` parameter. Hint: `write on_run proc(run: afkd.Run)`, the whole signature.
 - `parameter "<name>" of <slot> is <type> under service(<kind>), not <type>`. Hint: `write on_run proc(run: afkd.Run)`, the whole signature.
 - `parameter "<name>" of <slot> under service(<kind>) has no type`. Hint: the whole signature.
 - `<slot> under service(<kind>) is missing parameter "card"`, or `parameters "card" and "outcome"`. Hint: the whole signature.

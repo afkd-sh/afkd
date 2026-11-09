@@ -497,6 +497,11 @@ fn cases() -> Vec<Case> {
             "ship :: proc(on_done: proc(dir) -> bool) {\n}\n",
         ),
         main_case(
+            "parser/proc_type_default_value",
+            "a proc type marks a default with _, not a value",
+            "ship :: proc(step: proc(cmd: str, tries: int = 3) -> bool) {\n}\n",
+        ),
+        main_case(
             "parser/optional_return_list",
             "several return values are not optional together",
             "ship :: proc(pick: proc(repo: str) -> (int, str)?) {\n}\n",
@@ -1525,14 +1530,9 @@ fn cases() -> Vec<Case> {
             "import \"afkd\"; import \"service:daily\"\nheavy :: queue { capacity 2 }\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    with queue(heavy) {\n      $ ./build.sh --tag \"重い ✓\"\n    }\n  }\n}\n",
         ),
         main_case(
-            "check/named_only_proc_not_a_value",
-            "its parameter ~via is named-only",
-            "notify :: proc(text: str, ~via := \"slack — 通知\") {\n}\n\ngo :: proc() {\n  f := notify\n}\n",
-        ),
-        main_case(
-            "check/named_argument_through_a_proc_value",
-            "a call through a proc value takes no named arguments",
-            "retry :: proc(step: proc(dir: str, tries: int) -> bool) -> bool {\n  return step(\"/srv/リポ\", ~tries=3)\n}\n",
+            "check/proc_without_a_default_its_type_marks",
+            "found proc(cmd: str, tries: int) -> bool",
+            "strict :: proc(cmd: str, tries: int) -> bool { tries > 0 }\n\nonce :: proc(step: proc(cmd: str, tries: int = _) -> bool) -> bool {\n  step(\"cargo build — ビルド\")\n}\n\ngo :: proc() {\n  _ = once(strict)\n}\n",
         ),
         main_case(
             "check/optional_proc_called",
@@ -2109,11 +2109,6 @@ fn cases() -> Vec<Case> {
             "check/bind_sets_twice",
             "bind sets card twice",
             "comment :: proc(card: str, text: str) -> str { text }\n\ngo :: proc() {\n  f := bind(comment, ~card=\"a\", ~card=\"ü\")\n}\n",
-        ),
-        main_case(
-            "check/bind_leaves_a_named_only_parameter",
-            "is not a value: its parameter ~via is named-only",
-            "notify :: proc(text: str, ~via: str) -> str { text }\n\ngo :: proc() {\n  f := bind(notify, ~text=\"hi\")\n}\n",
         ),
         main_case(
             "check/tools_strings_go_in_allow",
@@ -3130,7 +3125,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 418;
+const SITES: usize = 416;
 
 #[test]
 fn the_catalogue_covers_every_site() {

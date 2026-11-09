@@ -1,0 +1,12 @@
+// case: fail
+// spec: 8.1, 8.2
+// A call through a value reaches every proc used as a value of a type that fits the one
+// called through (§8.2): here `count` itself, held in a type that does not mark its
+// default.
+count :: proc(n: int, step := 1) -> int {
+  next: proc(n: int, step: int) -> int = count
+  if n <= 0 {
+    return 0
+  }
+  next(n - step, step) // error: recursive call: count -> count // hint: a proc cannot call itself, directly or through other procs
+}

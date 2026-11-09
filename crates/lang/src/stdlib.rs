@@ -267,13 +267,10 @@ impl StdFn {
         if !self.value {
             return None;
         }
+        let sig = self.signature();
         Some(ProcSig {
-            params: self
-                .params
-                .iter()
-                .map(|p| (p.name.to_owned(), p.ty.ty()))
-                .collect(),
-            rets: self.signature().rets,
+            params: sig.params.iter().map(SigParam::proc_param).collect(),
+            rets: sig.rets,
         })
     }
 

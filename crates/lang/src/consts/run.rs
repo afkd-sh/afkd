@@ -1391,8 +1391,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 Ok(value)
             }
-            // A `~` parameter makes it no value, which the checker reports.
-            DeclValue::Proc(proc) if proc.params.iter().all(|p| p.named_only.is_none()) => {
+            DeclValue::Proc(proc) => {
                 let proc = ProcAt {
                     pkg,
                     file,

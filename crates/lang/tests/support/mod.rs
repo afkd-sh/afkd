@@ -9,7 +9,7 @@ use afkd_lang::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
     ForStmt, Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind,
     QName, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia,
-    Type, TypeKind,
+    Type, TypeKind, TypeParam,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -510,6 +510,16 @@ fn slot_param(param: &SlotParam) -> String {
     }
 }
 
+fn type_param(param: &TypeParam) -> String {
+    let tilde = if param.named_only.is_some() { "~" } else { "" };
+    let mark = if param.default.is_some() { " = _" } else { "" };
+    let typed = match &param.ty {
+        Some(t) => format!("{}: {}", param.name.name, ty(t)),
+        None => param.name.name.clone(),
+    };
+    format!("{tilde}{typed}{mark}")
+}
+
 fn ty(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Int => "int".into(),
@@ -530,7 +540,7 @@ fn ty(ty: &Type) -> String {
         TypeKind::Named(name) => qname(name),
         TypeKind::Replying { name, reply } => format!("{}[{}]", qname(name), self::ty(reply)),
         TypeKind::Proc(slot) => {
-            let params: Vec<String> = slot.params.iter().map(slot_param).collect();
+            let params: Vec<String> = slot.params.iter().map(type_param).collect();
             let rets: Vec<String> = slot.rets.iter().map(self::ty).collect();
             let ret = match rets.as_slice() {
                 [] => String::new(),

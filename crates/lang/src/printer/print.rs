@@ -947,7 +947,14 @@ impl<'s> Printer<'s> {
                 let params: Vec<String> = slot
                     .params
                     .iter()
-                    .map(|param| self.typed(&param.name, param.ty.as_ref()))
+                    .map(|param| {
+                        let tilde = if param.named_only.is_some() { "~" } else { "" };
+                        let mark = if param.default.is_some() { " = _" } else { "" };
+                        format!(
+                            "{tilde}{}{mark}",
+                            self.typed(&param.name, param.ty.as_ref())
+                        )
+                    })
                     .collect();
                 format!("proc({}){}", params.join(", "), self.rets(&slot.rets))
             }

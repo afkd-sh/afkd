@@ -542,20 +542,41 @@ pub enum TypeKind {
         /// The type of its reply's value.
         reply: Box<Type>,
     },
-    /// `proc(params) -> T`, a code slot's signature: only ever the whole type of a
-    /// schema's field (lang-v2 §5.11). Boxed, so no type grows.
+    /// `proc(params) -> T`: a proc value's type (lang-v2 §5.1), or a code slot's signature
+    /// as the whole type of a schema's field (lang-v2 §5.11). Boxed, so no type grows.
     Proc(Box<ProcType>),
     /// Stands in for a type that could not be read; the error is already reported.
     Error,
 }
 
-/// `proc(name: T, …) -> R`, the signature of a schema's code slot (lang-v2 §5.11).
+/// `proc(name: T, ~name: T = _, …) -> R`: a proc value's type (lang-v2 §5.1), or the
+/// signature of a schema's code slot (lang-v2 §5.11), whose parameters are positional and
+/// required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcType {
     /// The parameters, in order; each is named and typed.
-    pub params: Vec<SlotParam>,
+    pub params: Vec<TypeParam>,
     /// The `-> T` or `-> (A, B)` return types; empty returns nothing.
     pub rets: Vec<Type>,
+}
+
+/// A proc type's parameter: `name: T`, with an optional leading `~` and a trailing `= _`
+/// that says a call may leave it out (lang-v2 §5.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeParam {
+    /// The `~` that makes it named-only.
+    pub named_only: Option<Span>,
+    /// The parameter's name; only a named-only one's counts.
+    pub name: Ident,
+    /// Its type; a proc type must write one.
+    pub ty: Option<Type>,
+    /// What follows its `=`: the `_` that marks a default, or the value written in its
+    /// place, which the parser reports and reads as `_`.
+    pub default: Option<Span>,
+    /// From the `~` or name to the end of the type or `_`.
+    pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// `for binds in iter`: the head of a `for` statement.

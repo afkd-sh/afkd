@@ -867,17 +867,19 @@ PAGER :: bind(post, ~card=Card{ id: "c-0", title: "定数" }, ~via="pager", ~lou
 
 #[test]
 fn a_bound_proc_fills_each_parameter_from_its_values_then_the_call() {
-    // Each parameter takes what `bind` set, else the call's next positional argument;
-    // a named-only one is always set, as it is no proc value otherwise (§8.6). The values
-    // are copies taken at the `bind`, so the reassigned `card` reaches neither call.
+    // Each parameter takes what `bind` set, else what the call passes, by position or by
+    // name, else the proc's own default (§8.6). The values are copies taken at the `bind`,
+    // so the reassigned `card` reaches neither call.
     let h = Harness::new(
         r#"card := Card{ id: "c-1", title: "日本 ✓" }
 mail := bind(post, ~card, ~via="mail", ~loud=false)
 later := bind(post, ~text="later — 後で", ~tries=7, ~via="chat", ~loud=true)
+open := bind(post, ~card, ~text="open — 開")
 card = Card{ id: "changed", title: "after" }
 mail("hello", 3)
 later(card)
-PAGER("up", 1)"#,
+PAGER("up", 1)
+open(~via="mail ✉")"#,
         BOUND_POST,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -887,10 +889,63 @@ PAGER("up", 1)"#,
             "echo 'c-1' 'hello' '3' 'mail' 'false'",
             "echo 'changed' 'later — 後で' '7' 'chat' 'true'",
             "echo 'c-0' 'up' '1' 'pager' 'true'",
+            "echo 'c-1' 'open — 開' '2' 'mail ✉' 'false'",
         ]
     );
     // A call through a bound proc is its proc's call node (§8.5).
-    assert_eq!(h.calls(), ["post", "post", "post"]);
+    assert_eq!(h.calls(), ["post", "post", "post", "post"]);
+}
+
+/// Two procs of one type, each with defaults of its own for a positional and a named-only
+/// parameter, and a proc that calls through a value of that type leaving them out.
+const OWN_DEFAULTS: &str = r#"
+retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
+  $ echo retry #{cmd} #{tries} #{pause}
+  true
+}
+
+other :: proc(cmd: str, tries := 7, ~pause := 1m) -> bool {
+  $ echo other #{cmd} #{tries} #{pause}
+  true
+}
+
+each :: proc(step: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool) {
+  _ = step("from a parameter — 引数")
+  _ = step("paced", ~pause=3s)
+}
+"#;
+
+#[test]
+fn a_call_through_a_value_takes_the_held_procs_own_defaults() {
+    // A parameter a call through a value leaves out takes the default of the proc the value
+    // holds, whichever proc that is (§8.1); one the call passes, by position or by name,
+    // takes what it passed. Each call is the held proc's own node (§8.5).
+    let h = Harness::new(
+        r#"f := retry
+_ = f("cargo build — ビルド")
+_ = f("cargo test", 5, ~pause=2s)
+for step in [ retry, other ] {
+  _ = step("each")
+}
+each(other)"#,
+        OWN_DEFAULTS,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo retry 'cargo build — ビルド' '3' '5s'",
+            "echo retry 'cargo test' '5' '2s'",
+            "echo retry 'each' '3' '5s'",
+            "echo other 'each' '7' '1m'",
+            "echo other 'from a parameter — 引数' '7' '1m'",
+            "echo other 'paced' '7' '3s'",
+        ]
+    );
+    assert_eq!(
+        h.calls(),
+        ["retry", "retry", "retry", "other", "each", "other", "other"]
+    );
 }
 
 #[test]

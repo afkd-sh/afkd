@@ -12,7 +12,7 @@ use crate::ast::{
     MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param, Pattern, PatternKind,
     PatternPlace, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting, SettingValue, Slot,
     SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia, Type, TypeKind,
-    UnaryOp, WithExpr,
+    TypeParam, UnaryOp, WithExpr,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -205,6 +205,29 @@ pub(crate) fn nesting_too_deep(span: Span) -> Diagnostic {
 pub(crate) fn slot_default(span: Span, field: &str, params: &str) -> Diagnostic {
     Diagnostic::error(span, "a slot field has no default").hint(format!(
         "leave it out of an instance to do nothing, or write it there: `{field} proc({params}) {{ … }}`"
+    ))
+}
+
+/// "positional parameter `name` follows a named-only one" at `span`, in a proc's parameters
+/// or a proc type's (§8.1, §5.1).
+pub(crate) fn positional_after_named(span: Span, name: &str) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!("positional parameter {name} follows a named-only one"),
+    )
+    .hint(format!("move {name} before the ~ parameters"))
+}
+
+/// "required parameter `name` follows a defaulted one" at `span`, in a proc's parameters
+/// or a proc type's (§8.1, §5.1), whose hint ends with `remedy`, how the parameter gets a
+/// default there.
+pub(crate) fn required_after_default(span: Span, name: &str, remedy: &str) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!("required parameter {name} follows a defaulted one"),
+    )
+    .hint(format!(
+        "move {name} before the defaulted parameters, or {remedy}"
     ))
 }
 
@@ -1591,7 +1614,7 @@ impl<'s> Parser<'s> {
             ProcTypeAt::Slot => ("slot type", "`(` and the slot's parameters"),
         };
         let open = self.expect(&TokenKind::LParen, expected)?;
-        let params = self.comma_list(open, Noun::Params, |p| p.slot_param(&TokenKind::RParen));
+        let params = self.comma_list(open, Noun::Params, |p| p.type_param(&TokenKind::RParen, at));
         for param in params.iter().filter(|p| p.ty.is_none()) {
             let name = &param.name.name;
             self.diags.push(
@@ -1603,7 +1626,10 @@ impl<'s> Parser<'s> {
             );
         }
         let rets_at = match at {
-            ProcTypeAt::Type => RetsAt::Type(start),
+            ProcTypeAt::Type => {
+                self.type_param_order(&params);
+                RetsAt::Type(start)
+            }
             ProcTypeAt::Slot => RetsAt::Slot,
         };
         let rets = self.rets(owner, rets_at)?;
@@ -1611,6 +1637,67 @@ impl<'s> Parser<'s> {
             kind: TypeKind::Proc(Box::new(ProcType { params, rets })),
             span: self.since(start),
         })
+    }
+
+    /// `[~] name: T [= _]` in a proc type's parameter list closed by `close` (§5.1), or
+    /// `name: T` in a slot type's (§5.11), as `at` says. A value written in place of the
+    /// `_` is reported and read as one.
+    fn type_param(&mut self, close: &TokenKind, at: ProcTypeAt) -> PResult<TypeParam> {
+        let start = self.peek().span.start;
+        let named_only = match at {
+            ProcTypeAt::Type => self.eat(&TokenKind::Tilde),
+            ProcTypeAt::Slot => None,
+        };
+        let name = self.ident("a parameter name")?;
+        let ty = match self.eat(&TokenKind::Colon) {
+            Some(_) => Some(self.item_ty(Some(&name.name), close)?),
+            None => None,
+        };
+        let default = match at {
+            ProcTypeAt::Type if self.at(&TokenKind::Eq) => {
+                let written = self.src[start..self.last_end].to_owned();
+                self.bump();
+                let value = self.item_expr(close)?;
+                if !matches!(&value.kind, ExprKind::Name(name) if name == "_") {
+                    self.diags.push(
+                        Diagnostic::error(
+                            value.span,
+                            "a proc type marks a default with _, not a value",
+                        )
+                        .hint(format!("write {written} = _")),
+                    );
+                }
+                Some(value.span)
+            }
+            _ => None,
+        };
+        Ok(TypeParam {
+            named_only,
+            span: self.since(start),
+            name,
+            ty,
+            default,
+            trivia: Trivia::NONE,
+        })
+    }
+
+    /// Reports a proc type's parameter out of a declaration's order (§5.1, §8.1): the
+    /// positional ones first, each required one before the defaulted ones.
+    fn type_param_order(&mut self, params: &[TypeParam]) {
+        let (mut defaulted, mut named) = (false, false);
+        for param in params {
+            let name = &param.name;
+            if param.named_only.is_some() {
+                named = true;
+            } else if named {
+                self.diags
+                    .push(positional_after_named(name.span, &name.name));
+            } else if param.default.is_none() && param.ty.is_some() && defaulted {
+                self.diags
+                    .push(required_after_default(name.span, &name.name, "mark it = _"));
+            }
+            defaulted |= param.default.is_some();
+        }
     }
 
     /// Whether `name :: QName {` here, after the `::`, declares an instance of a schema:

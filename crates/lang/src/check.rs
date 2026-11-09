@@ -47,8 +47,8 @@ use crate::suggest::{habit_hint, nearest, snippet};
 use crate::tool::{ToolDef, TOOLS};
 use crate::types::{
     agent_field, agent_fields, builtin_field, failure_field, kind_text, show_types,
-    with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcSig,
-    SigParam, Signature, Type, AGENT_TYPES, EFFORT_TYPE, INTERPOLATES_HINT,
+    with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcParam,
+    ProcSig, SigParam, Signature, Type, AGENT_TYPES, EFFORT_TYPE, INTERPOLATES_HINT,
 };
 
 use members::bare_member;
@@ -897,7 +897,7 @@ impl<'a> Checker<'a> {
         expected: &Type,
         found: &Type,
         why: &Why<'_>,
-        hint: Option<String>,
+        mut hint: Option<String>,
     ) {
         let binding = self.binding(sc, expr);
         if let Some((file, at, _)) = &binding {
@@ -919,6 +919,10 @@ impl<'a> Checker<'a> {
                 self.at(file, at)
             ));
         }
+        if let Some((note, unmet)) = self.unmet_default(sc, expr, expected, found) {
+            diag = diag.note(note);
+            hint = hint.or(Some(unmet));
+        }
         let shown = self.text(sc.file, expr.span);
         let hint =
             hint.or_else(|| mismatch_hint(shown, expr, expected, found, sc.narrows_field(expr)));
@@ -926,6 +930,44 @@ impl<'a> Checker<'a> {
             diag = diag.hint(hint);
         }
         self.push(sc.file, diag);
+    }
+
+    /// The note and hint under a mismatch of the proc `expr` names, of type `found`, where a
+    /// value of proc type `expected` is wanted, when the proc lacks a default the type marks
+    /// `= _` and is otherwise of the type (§2.7): the first such parameter, at the proc.
+    fn unmet_default(
+        &self,
+        sc: &Scope<'a>,
+        expr: &Expr,
+        expected: &Type,
+        found: &Type,
+    ) -> Option<(String, String)> {
+        let (Type::Proc(want), Type::Proc(have)) = (expected.non_nil(), found) else {
+            return None;
+        };
+        let (param, marked) = have.unmet(want)?;
+        let decl = self.named_proc(sc, expr)?;
+        let DeclValue::Proc(proc) = &decl.value else {
+            return None;
+        };
+        let at = proc.params.iter().find(|p| p.name.name == param.name)?;
+        let file = self.sites.get(&key(decl))?.file;
+        let shown = self.text(sc.file, strip_parens(expr).span);
+        let required = ProcParam {
+            optional: false,
+            ..marked.clone()
+        };
+        Some((
+            format!(
+                "{shown} has no default for {} {}",
+                param.name,
+                self.at(file, at.name.span)
+            ),
+            format!(
+                "give {} a default, or write {required} in the type",
+                param.name
+            ),
+        ))
     }
 
     /// The note under a mismatch that says why `expected` is wanted.
@@ -1551,14 +1593,14 @@ impl<'a> Checker<'a> {
     }
 
     /// The nodes `to` reaches: itself, each instance's written slot of the name, or each
-    /// proc of the type used as a value.
+    /// proc used as a value of a type that fits the one called through (§8.2).
     fn targets(&self, to: &To) -> Vec<Node> {
         match to {
             To::Node(node) => vec![*node],
             To::AnyProc(sig) => self
                 .proc_values
                 .iter()
-                .filter(|(_, of)| of.same(sig))
+                .filter(|(_, of)| of.fits(sig))
                 .map(|&(decl, _)| Node::Proc(decl))
                 .collect(),
             To::AnySlot { schema, slot } => self
@@ -1624,7 +1666,7 @@ impl<'a> Checker<'a> {
             }
             DeclValue::Def(def) => self.def_type(decl, def),
             // A proc is known at load, as a definition in scope is (§4.4, §8.1).
-            DeclValue::Proc(proc) => self.proc_value(sc, decl, proc, span),
+            DeclValue::Proc(_) => self.proc_value(decl),
             // An instance is known at load (§5.11).
             DeclValue::Instance(instance) => self.instance_type(decl, instance),
             // Reported by the evaluator.
@@ -1685,11 +1727,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Proc `decl` as a value, read at `span` (§8.1): of its signature's type, and
-    /// recorded as a target of a call through a value of that type. One with a `~`
-    /// parameter is no value, and one read in its own defaults is `Unknown`.
-    fn proc_value(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, proc: &Proc, span: Span) -> Type {
-        if self.named_only(sc, proc, span) || self.sig_building.contains(&key(decl)) {
+    /// Proc `decl` as a value (§8.1): of its whole type (§2.7), and recorded as a target of a
+    /// call through a value of that type. One read in its own defaults is `Unknown`.
+    fn proc_value(&mut self, decl: &'a ast::Decl) -> Type {
+        if self.sig_building.contains(&key(decl)) {
             return Type::Unknown;
         }
         let sig = self.proc_type(decl);
@@ -1710,35 +1751,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Reports proc `proc`, read at `span` as a value or a slot's code, when a `~`
-    /// parameter makes it no value (§8.1): whether it did.
-    fn named_only(&mut self, sc: &Scope<'a>, proc: &Proc, span: Span) -> bool {
-        let Some(param) = proc.params.iter().find(|p| p.named_only.is_some()) else {
-            return false;
-        };
-        let (shown, name) = (self.text(sc.file, span), &param.name.name);
-        self.push(
-            sc.file,
-            Diagnostic::error(
-                span,
-                format!("proc \"{shown}\" is not a value: its parameter ~{name} is named-only"),
-            )
-            .hint(format!(
-                "a proc value takes its arguments in order: drop the ~ from {name}, or call it: {shown}(…)"
-            )),
-        );
-        true
-    }
-
-    /// Proc `decl`'s type (§2.7): its parameters' types in order, and its returns.
+    /// Proc `decl`'s type (§2.7): its parameters as it declares them, each default marked
+    /// `= _`, and its returns.
     fn proc_type(&mut self, decl: &'a ast::Decl) -> Arc<ProcSig> {
         let built = self.proc_sig(decl);
         Arc::new(ProcSig {
-            params: built
-                .params
-                .iter()
-                .map(|p| (p.name.clone(), p.ty.ty()))
-                .collect(),
+            params: built.params.iter().map(SigParam::proc_param).collect(),
             rets: built.rets.clone(),
         })
     }
@@ -1861,26 +1879,12 @@ impl<'a> Checker<'a> {
             if named {
                 self.push(
                     sc.file,
-                    Diagnostic::error(
-                        name.span,
-                        format!(
-                            "positional parameter {} follows a named-only one",
-                            name.name
-                        ),
-                    )
-                    .hint(format!("move {} before the ~ parameters", name.name)),
+                    parser::positional_after_named(name.span, &name.name),
                 );
             } else if param.default.is_none() && param.ty.is_some() && defaulted {
                 self.push(
                     sc.file,
-                    Diagnostic::error(
-                        name.span,
-                        format!("required parameter {} follows a defaulted one", name.name),
-                    )
-                    .hint(format!(
-                        "move {} before the defaulted parameters, or give it a default",
-                        name.name
-                    )),
+                    parser::required_after_default(name.span, &name.name, "give it a default"),
                 );
             }
             defaulted |= param.default.is_some();
@@ -2110,7 +2114,7 @@ impl<'a> Checker<'a> {
             let params: Vec<String> = sig
                 .params
                 .iter()
-                .map(|(name, ty)| format!("{name}: {ty}"))
+                .map(|param| format!("{}: {}", param.name, param.ty))
                 .collect();
             self.push(
                 file,
@@ -5586,33 +5590,7 @@ impl<'a> Checker<'a> {
             }
             Callee::Value(sig) => {
                 self.called(sc, expr.span, To::AnyProc(Arc::clone(&sig)));
-                let named: Vec<(&Ident, bool)> = args
-                    .iter()
-                    .filter_map(|arg| arg.name.as_ref().map(|name| (name, arg.short)))
-                    .collect();
-                if named.is_empty() {
-                    (Rc::new(value_sig(&sig)), None, Words::Resolver)
-                } else {
-                    for (name, short) in named {
-                        let drop = if short {
-                            "~".to_owned()
-                        } else {
-                            format!("~{}=", name.name)
-                        };
-                        self.push(
-                            sc.file,
-                            Diagnostic::error(
-                                name.span,
-                                "a call through a proc value takes no named arguments",
-                            )
-                            .hint(format!("drop \"{drop}\" and pass it in its place")),
-                        );
-                    }
-                    for arg in args {
-                        self.expr(sc, &arg.value, None, VALUE);
-                    }
-                    return sig.rets.clone();
-                }
+                (Rc::new(value_sig(&sig)), None, Words::Resolver)
             }
             Callee::Agent(sig, found) => {
                 self.agent_calls.insert((sc.file, callee.span));
@@ -7789,18 +7767,23 @@ fn is_literal(expr: &Expr) -> bool {
     )
 }
 
-/// The signature a call through a value of proc type `sig` binds against (§8.1): every
-/// parameter positional and required, declared nowhere.
+/// The signature a call through a value of proc type `sig` binds against (§3.7, §8.1): its
+/// parameters as the type writes them, one it marks `= _` left out at will, declared
+/// nowhere.
 fn value_sig(sig: &ProcSig) -> Signature {
     Signature {
         params: sig
             .params
             .iter()
-            .map(|(name, ty)| SigParam {
-                name: name.clone(),
-                ty: ParamTy::Is(ty.clone()),
-                named_only: false,
-                presence: Presence::Required,
+            .map(|param| SigParam {
+                name: param.name.clone(),
+                ty: ParamTy::Is(param.ty.clone()),
+                named_only: param.named_only,
+                presence: if param.optional {
+                    Presence::Default
+                } else {
+                    Presence::Required
+                },
                 at: None,
             })
             .collect(),

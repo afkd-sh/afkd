@@ -394,6 +394,12 @@ fn ty(t: &mut Type) {
             for param in &mut slot.params {
                 ident(&mut param.name);
                 clear(&mut param.span);
+                if let Some(span) = &mut param.named_only {
+                    clear(span);
+                }
+                if let Some(span) = &mut param.default {
+                    clear(span);
+                }
                 param.trivia = Trivia::NONE;
                 if let Some(t) = &mut param.ty {
                     ty(t);

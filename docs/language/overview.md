@@ -1051,7 +1051,7 @@ Full rules: [results](../lang-v2.md#54-results-and-errors), [`match`](../lang-v2
 
 ### Procs as values
 
-A proc's name is also a value, of a type written like its signature: `proc(dir: str) -> bool`. Pass one to another proc, keep it in a struct field or a list, and call it as you call any proc. Only the parameter types count, so `lint` fits wherever a `proc(dir: str) -> bool` goes, whatever the names. An optional `proc(name: str)?` is `nil` until you pass one, and is checked before it is called.
+A proc's name is also a value, of a type written like its signature: `proc(dir: str) -> bool`. Pass one to another proc, keep it in a struct field or a list, and call it exactly as you call the proc it holds, `~` arguments and defaults included. A positional parameter's name does not count, so `lint` fits wherever a `proc(dir: str) -> bool` goes, whatever the names. A default is written `= _` in the type, `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`, and a call through the value may leave that argument out: the proc it holds fills in its own default. An optional `proc(name: str)?` is `nil` until you pass one, and is checked before it is called.
 
 ```afkd
 import "afkd"
@@ -1100,7 +1100,7 @@ release :: service(manual) {
 }
 ```
 
-A proc with a named-only parameter is not a value, and neither are `sh`, the standard library, plugin actions or agents: call those. Proc values never compare or interpolate. In the run tree, a call through a value shows the proc it ran.
+`sh`, the standard library, plugin actions and agents are not proc values: call those. Proc values never compare or interpolate. In the run tree, a call through a value shows the proc it ran.
 
 `bind` sets some of a proc's parameters and gives a proc value of the rest, so a proc that needs more than a type passes still goes where a value of that type does: with `report :: proc(run: afkd.Run, name: str)`, `run_all("/srv/app", bind(report, ~run))` passes a `proc(name: str)`. The values are copied when `bind` runs, never the variables.
 

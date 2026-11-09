@@ -990,7 +990,7 @@ nightly :: service(daily) {
 
 A slot can name a proc of its type in place of `proc(…) { … }`. With `check :: proc(run: afkd.Run) { … }` holding `nightly`'s steps, `on_run check` runs them as `nightly`'s own code, in its `work_dir`, and a second service can name the same proc.
 
-A named proc is also a value, which can be passed to another proc or kept in a struct's field. The reference covers procs as values.
+A named proc is also a value, which can be passed to another proc or kept in a struct's field. It is called as the proc is: after `f := retry`, `f("cargo test", 5, ~pause=2m)` works and so does `f("cargo test")`. Its type writes each default as `= _`, `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. The reference covers procs as values.
 
 Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](reference.md#143-fs), [slots](reference.md#103-slots), [procs as values](reference.md#64-procs-as-values).
 

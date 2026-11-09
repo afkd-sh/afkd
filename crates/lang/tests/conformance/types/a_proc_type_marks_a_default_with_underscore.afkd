@@ -1,0 +1,42 @@
+// case: fail
+// spec: 5.1
+// A proc type writes its parameters as a declaration does (§5.1): `~` before a named-only
+// one, `= _` after one a call may leave out, never a value, the positional ones first and
+// each required one before the defaulted ones. A positional parameter's name does not
+// count, and a named-only one's does.
+retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
+  tries > 0 && cmd != "" && pause > 0s
+}
+
+renamed :: proc(step: proc(c: str, t: int = _, ~pause: duration = _) -> bool) -> bool {
+  step("cargo test — テスト", ~pause=1m)
+}
+
+repaced :: proc(step: proc(c: str, t: int = _, ~pace: duration = _) -> bool) -> bool {
+  step("cargo test", ~pace=1m)
+}
+
+valued :: proc(step: proc(cmd: str, tries: int = 3) -> bool) -> bool { // error: a proc type marks a default with _, not a value // hint: write tries: int = _
+  step("cargo build")
+}
+
+named_valued :: proc(step: proc(cmd: str, ~pause: duration = 5s) -> bool) -> bool { // error: a proc type marks a default with _, not a value // hint: write ~pause: duration = _
+  step("cargo build")
+}
+
+listed :: proc(steps: List[proc(cmd: str, tries: int = 3 + 1) -> bool]) -> int { // error: a proc type marks a default with _, not a value // hint: write tries: int = _
+  len(steps)
+}
+
+named_first :: proc(step: proc(~pause: duration, cmd: str) -> bool) -> bool { // error: positional parameter cmd follows a named-only one // hint: move cmd before the ~ parameters
+  step("cargo build", ~pause=1m)
+}
+
+required_last :: proc(step: proc(tries: int = _, cmd: str) -> bool) -> bool { // error: required parameter cmd follows a defaulted one // hint: move cmd before the defaulted parameters, or mark it = _
+  step(3, "cargo build")
+}
+
+go :: proc() {
+  _ = renamed(retry)
+  _ = repaced(retry) // error: expected proc(c: str, t: int = _, ~pace: duration = _) -> bool, found proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
+}

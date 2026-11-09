@@ -256,6 +256,29 @@ fn proc_paints_as_structure_in_every_type_position() {
 }
 
 #[test]
+fn a_proc_types_marks_paint_as_a_declarations_do() {
+    // A proc type writes its parameters as a declaration does (§5.1): its `~` is the
+    // structure a declaration's is, and its `= _` the ink a default's `=` and a plain name
+    // are, while the types keep their roles.
+    use Role::*;
+    let src = "retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool { true }\n\nrun_tests :: proc(step: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool) {\n  _ = step(\"cargo test — テスト\", ~pause=1m)\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("~", 0, Structure),
+            ("~", 1, Structure),
+            ("~", 2, Structure),
+            ("int", 0, Identity),
+            ("duration", 0, Identity),
+            ("= _", 0, Plain),
+            ("= _", 1, Plain),
+            ("->", 1, Structure),
+            ("bool", 1, Identity),
+        ],
+    );
+}
+
+#[test]
 fn a_slot_naming_a_proc_paints_both_words_plain() {
     // A slot's key is a setting key and the proc it names is a name, as in a call: both
     // are the ink, an imported proc's package too, while a slot written in place still

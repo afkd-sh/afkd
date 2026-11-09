@@ -1,6 +1,7 @@
 //! `bind(p, ~name=value, …)` (lang-v2 §8.6): a proc value of proc `p` with the parameters
 //! the call names set, each to a copy of its value. `p` is named directly, since the call
-//! sets parameters by the names `p`'s declaration writes and a proc type keeps none (§2.7).
+//! sets parameters by the names `p`'s declaration writes and a proc type keeps no positional
+//! one's (§2.7).
 //! The call uses `p` as a value of the type it gives, so a call through a value of that
 //! type reaches `p` (§8.2).
 
@@ -41,9 +42,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The type of `bind(args)`, the call `expr` (§8.6): a proc value of the proc its first
-    /// argument names, of that proc's parameters `args` leaves unset, in order, and its
-    /// return types, as [`bind_of`](Self::bind_of) finds them. A named-only parameter left
-    /// unset makes it no proc value (§8.1).
+    /// argument names, of that proc's parameters `args` leaves unset, in order, each as the
+    /// proc's type writes it (§2.7), and its return types, as [`bind_of`](Self::bind_of)
+    /// finds them.
     pub(super) fn bind_call(
         &mut self,
         sc: &mut Scope<'a>,
@@ -53,28 +54,8 @@ impl<'a> Checker<'a> {
         let Some(of) = self.bind_of(sc, expr, args) else {
             return Type::Unknown;
         };
-        if let Some(param) = of.unset.iter().find(|p| p.named_only) {
-            let name = &param.name;
-            let call = self.text(sc.file, expr.span);
-            let shown = args.first().map_or("", |first| {
-                self.text(sc.file, strip_parens(&first.value).span)
-            });
-            self.push(
-                sc.file,
-                Diagnostic::error(
-                    expr.span,
-                    format!("{call} is not a value: its parameter ~{name} is named-only"),
-                )
-                .hint(format!("set it too: bind({shown}, …, ~{name}=…)")),
-            );
-            return Type::Unknown;
-        }
         let bound = Arc::new(ProcSig {
-            params: of
-                .unset
-                .iter()
-                .map(|p| (p.name.clone(), p.ty.ty()))
-                .collect(),
+            params: of.unset.iter().map(SigParam::proc_param).collect(),
             rets: of.rets,
         });
         self.used_as_value(of.decl, &bound);
@@ -235,7 +216,7 @@ impl<'a> Checker<'a> {
         let (what, hint) = match &ty {
             Type::Proc(_) => (
                 format!("a {ty} value"),
-                format!("{NAME_A_PROC}: a proc value's type keeps no parameter names"),
+                format!("{NAME_A_PROC}: a proc value's type keeps no positional parameter names"),
             ),
             _ => (a(&ty), NAME_A_PROC.to_owned()),
         };

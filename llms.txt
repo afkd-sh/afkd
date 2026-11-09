@@ -1353,8 +1353,8 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   `Map` or `Result` written in small letters, which only the primitives are; a map key
   read or written with a dot; interpolating a list, map, struct, schema instance,
   result or handle; an instance written as a struct literal, a slot read as a value; a
-  proc value compared or interpolated, a proc with a `~` parameter or a built-in used as
-  a value, a `proc(…)?` called unchecked.
+  proc value compared or interpolated, a proc short of a default its type marks `= _`, a
+  built-in used as a value, a `proc(…)?` called unchecked.
 - **procs and calls**: a path missing its `return`, recursion, an expression statement
   that is not a call, unknown or repeated arguments, a named-only parameter
   passed positionally, `sh` with `~detached=true` and a `timeout`, `afkd.start(self)`,

@@ -605,11 +605,16 @@ brownout :: service(interval) {
 fn proc_types_print_in_every_position_and_redundant_parentheses_drop() {
     // `?` binds to the nearest type, so only an optional proc that returns something
     // keeps its parentheses (§5.1), even one returning an optional, `(proc() -> bool?)?`;
-    // every other pair changes nothing and is dropped.
+    // every other pair changes nothing and is dropped. A parameter's `~` and `= _` stay.
     assert_format_keeps_values(
         r#"Steps :: struct {
   run: proc(dir: str) -> bool,
   hooks: List[(proc(name: str))],
+  retry: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool,
+}
+
+nightly :: proc(step: proc(cmd:str, tries:int=_, ~pause:duration=_, ~via: str) -> bool) {
+  _ = step("cargo test — テスト", ~via="mail")
 }
 
 make :: proc() -> proc(x: int) -> bool {
@@ -631,6 +636,11 @@ maybe :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: (proc())?, e: proc() 
         r#"Steps :: struct {
   run: proc(dir: str) -> bool,
   hooks: List[proc(name: str)],
+  retry: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool,
+}
+
+nightly :: proc(step: proc(cmd: str, tries: int = _, ~pause: duration = _, ~via: str) -> bool) {
+  _ = step("cargo test — テスト", ~via="mail")
 }
 
 make :: proc() -> proc(x: int) -> bool {

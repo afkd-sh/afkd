@@ -1,0 +1,26 @@
+// case: check
+// spec: 8.1
+import "std:time"
+
+retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd, ~timeout=20m).error == nil {
+      return true
+    }
+    time.sleep(pause)
+  }
+  false
+}
+
+run_tests :: proc(step: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool) {
+  if !step("cargo test --workspace", ~pause=1m) {
+    fail("the tests never passed")
+  }
+}
+
+nightly :: proc() {
+  f := retry
+  _ = f("cargo build")
+  _ = f("cargo test", 5, ~pause=1m)
+  run_tests(retry)
+}

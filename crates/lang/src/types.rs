@@ -136,12 +136,14 @@ impl Type {
                 params: sig
                     .params
                     .iter()
-                    .map(|param| {
-                        let ty = param
+                    .map(|param| ProcParam {
+                        name: param.name.name.clone(),
+                        ty: param
                             .ty
                             .as_ref()
-                            .map_or(Self::Unknown, |ty| Self::from_ast(ty, named));
-                        (param.name.name.clone(), ty)
+                            .map_or(Self::Unknown, |ty| Self::from_ast(ty, named)),
+                        named_only: param.named_only.is_some(),
+                        optional: param.default.is_some(),
                     })
                     .collect(),
                 rets: sig
@@ -246,7 +248,7 @@ impl Type {
             }
             (Self::Optional(_), _) => false,
             (actual, Self::Optional(expected)) => actual.fits(expected),
-            (Self::Proc(actual), Self::Proc(expected)) => actual.same(expected),
+            (Self::Proc(actual), Self::Proc(expected)) => actual.fits(expected),
             (Self::Agent(a, actual), Self::Agent(b, expected))
             | (Self::Session(a, actual), Self::Session(b, expected)) => {
                 a == b && actual.fits(expected)
@@ -272,7 +274,7 @@ impl Type {
             (Self::Result(a, e), Self::Result(b, f)) => {
                 Self::Result(Box::new(a.join(b)?), Box::new(e.join(f)?))
             }
-            (Self::Proc(a), Self::Proc(b)) if a.same(b) => self.clone(),
+            (Self::Proc(a), Self::Proc(b)) => Self::Proc(Arc::new(a.join(b)?)),
             (Self::Agent(k, a), Self::Agent(j, b)) if k == j => {
                 Self::Agent(k.clone(), Box::new(a.join(b)?))
             }
@@ -392,62 +394,150 @@ impl Type {
 pub(crate) const INTERPOLATES_HINT: &str =
     "#{…} takes a str, int, float, duration, bool, time.Time or enum value";
 
-/// A proc type's signature (§8.1): its parameters, named as written, and its return
-/// types. Two are equal when their types are; the names never count.
+/// A proc type's signature (§2.7, §8.1): its parameters and its return types. Two are equal
+/// when their positional parameters' types are, in order, their named-only parameters' names
+/// and types are, in any order, the same parameters may be left out, and their returns are
+/// equal. A positional parameter's name never counts.
 #[derive(Debug, Clone)]
 pub struct ProcSig {
-    /// Each parameter's name, as the type writes it, and type.
-    pub params: Vec<(String, Type)>,
+    /// The parameters, the positional ones first, as the type writes them or the proc
+    /// declares them.
+    pub params: Vec<ProcParam>,
     /// The return types: empty returns nothing; several for a multi-value return.
     pub rets: Vec<Type>,
 }
 
+/// A parameter of a [`ProcSig`]: `name: T`, `~name: T`, either with `= _`.
+#[derive(Debug, Clone)]
+pub struct ProcParam {
+    /// Its name, as the type writes it or the proc declares it.
+    pub name: String,
+    /// Its type.
+    pub ty: Type,
+    /// Written with `~`: passed only by name, which is part of the type.
+    pub named_only: bool,
+    /// Written `= _`: a call may leave it out, and the proc a value holds fills it with its
+    /// own default.
+    pub optional: bool,
+}
+
 impl ProcSig {
-    /// Whether this and `other` are one proc type: as many parameters and returns, each
-    /// fitting the other's both ways, so there is no variance and an `Unknown` part,
-    /// already reported, adds no mismatch.
+    /// Whether this and `other` are one proc type: their parameters stand for each other's
+    /// and may be left out alike, each type fitting the other's both ways, so there is no
+    /// variance and an `Unknown` part, already reported, adds no mismatch.
     #[must_use]
     pub fn same(&self, other: &Self) -> bool {
-        let same = |a: &Type, b: &Type| a.fits(b) && b.fits(a);
-        self.params.len() == other.params.len()
-            && self.rets.len() == other.rets.len()
-            && self
-                .params
-                .iter()
-                .zip(&other.params)
-                .all(|((_, a), (_, b))| same(a, b))
-            && self.rets.iter().zip(&other.rets).all(|(a, b)| same(a, b))
+        self.pairs(other, same_type)
+            .is_some_and(|pairs| pairs.iter().all(|(a, b)| a.optional == b.optional))
     }
+
+    /// Whether a value of this type may stand where a value of type `expected` is wanted:
+    /// one type but for what may be left out, which this type leaves out wherever
+    /// `expected` does. A call through `expected` passes every argument it does not mark, so
+    /// this type may mark more.
+    #[must_use]
+    pub fn fits(&self, expected: &Self) -> bool {
+        expected.pairs(self, same_type).is_some_and(|pairs| {
+            pairs
+                .iter()
+                .all(|(want, found)| !want.optional || found.optional)
+        })
+    }
+
+    /// The first parameter, in `expected`'s order, that `expected` marks `= _` and this
+    /// type does not, with this type's that stands for it, when the two are otherwise one
+    /// type.
+    #[must_use]
+    pub fn unmet<'s>(&'s self, expected: &'s Self) -> Option<(&'s ProcParam, &'s ProcParam)> {
+        expected
+            .pairs(self, same_type)?
+            .into_iter()
+            .find(|(want, found)| want.optional && !found.optional)
+            .map(|(want, found)| (found, want))
+    }
+
+    /// The one type this and `other` both fit, for the items of a list or map: what both
+    /// leave out may be left out. `None` when they are not one type but for that.
+    #[must_use]
+    pub fn join(&self, other: &Self) -> Option<Self> {
+        let pairs = self.pairs(other, same_type)?;
+        Some(Self {
+            params: pairs
+                .into_iter()
+                .map(|(a, b)| ProcParam {
+                    optional: a.optional && b.optional,
+                    ..a.clone()
+                })
+                .collect(),
+            rets: self.rets.clone(),
+        })
+    }
+
+    /// Each of this type's parameters with the one of `other` that stands for it, the
+    /// positional ones in order and the named-only ones by name, when each pair's types and
+    /// the returns are `same`. `None` when they are not.
+    fn pairs<'s>(
+        &'s self,
+        other: &'s Self,
+        same: impl Fn(&Type, &Type) -> bool,
+    ) -> Option<Vec<(&'s ProcParam, &'s ProcParam)>> {
+        let positional = |sig: &'s Self| sig.params.iter().filter(|p| !p.named_only);
+        let named = |sig: &'s Self| sig.params.iter().filter(|p| p.named_only);
+        if positional(self).count() != positional(other).count()
+            || named(self).count() != named(other).count()
+            || self.rets.len() != other.rets.len()
+            || !self.rets.iter().zip(&other.rets).all(|(a, b)| same(a, b))
+        {
+            return None;
+        }
+        let mut pairs: Vec<_> = positional(self).zip(positional(other)).collect();
+        for param in named(self) {
+            pairs.push((param, named(other).find(|p| p.name == param.name)?));
+        }
+        let covered = named(other).all(|p| named(self).any(|q| q.name == p.name));
+        (covered && pairs.iter().all(|(a, b)| same(&a.ty, &b.ty))).then_some(pairs)
+    }
+}
+
+/// Whether `a` and `b` each fit the other.
+fn same_type(a: &Type, b: &Type) -> bool {
+    a.fits(b) && b.fits(a)
 }
 
 impl PartialEq for ProcSig {
     fn eq(&self, other: &Self) -> bool {
-        self.params.len() == other.params.len()
-            && self
-                .params
-                .iter()
-                .zip(&other.params)
-                .all(|((_, a), (_, b))| a == b)
-            && self.rets == other.rets
+        self.pairs(other, |a, b| a == b)
+            .is_some_and(|pairs| pairs.iter().all(|(a, b)| a.optional == b.optional))
     }
 }
 
 impl Eq for ProcSig {}
 
-/// `proc(dir: str) -> bool`, `proc(a: int) -> (int, str)`, as the type is written.
+/// `proc(dir: str) -> bool`, `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`,
+/// `proc(a: int) -> (int, str)`, as the type is written.
 impl fmt::Display for ProcSig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let params: Vec<String> = self
-            .params
-            .iter()
-            .map(|(name, ty)| format!("{name}: {ty}"))
-            .collect();
+        let params: Vec<String> = self.params.iter().map(ProcParam::to_string).collect();
         write!(f, "proc({})", params.join(", "))?;
         match self.rets.as_slice() {
             [] => Ok(()),
             [ret] => write!(f, " -> {ret}"),
             rets => write!(f, " -> {}", show_types(rets)),
         }
+    }
+}
+
+/// `name: T`, `~name: T = _`, as a proc type writes the parameter.
+impl fmt::Display for ProcParam {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.named_only {
+            f.write_str("~")?;
+        }
+        write!(f, "{}: {}", self.name, self.ty)?;
+        if self.optional {
+            f.write_str(" = _")?;
+        }
+        Ok(())
     }
 }
 
@@ -931,6 +1021,18 @@ pub(crate) enum ParamTy {
     LaneName,
     /// An agent's `~tools`, a list of procs written in place (§9.8).
     Tools,
+}
+
+impl SigParam {
+    /// The parameter as a proc value's type writes it (§2.7): a default is `= _`.
+    pub(crate) fn proc_param(&self) -> ProcParam {
+        ProcParam {
+            name: self.name.clone(),
+            ty: self.ty.ty(),
+            named_only: self.named_only,
+            optional: self.presence == Presence::Default,
+        }
+    }
 }
 
 impl ParamTy {
@@ -1490,13 +1592,40 @@ mod tests {
     }
 
     fn proc_type(params: &[(&str, Type)], rets: Vec<Type>) -> Type {
-        Type::Proc(Arc::new(ProcSig {
-            params: params
-                .iter()
-                .map(|(n, t)| (n.to_string(), t.clone()))
-                .collect(),
+        sig(
+            params.iter().map(|(n, t)| param(n, t.clone())).collect(),
             rets,
-        }))
+        )
+    }
+
+    fn sig(params: Vec<ProcParam>, rets: Vec<Type>) -> Type {
+        Type::Proc(Arc::new(ProcSig { params, rets }))
+    }
+
+    /// A positional parameter a call must pass.
+    fn param(name: &str, ty: Type) -> ProcParam {
+        ProcParam {
+            name: name.to_owned(),
+            ty,
+            named_only: false,
+            optional: false,
+        }
+    }
+
+    /// `= _`: the parameter may be left out.
+    fn marked(param: ProcParam) -> ProcParam {
+        ProcParam {
+            optional: true,
+            ..param
+        }
+    }
+
+    /// `~`: the parameter is passed by name.
+    fn named(param: ProcParam) -> ProcParam {
+        ProcParam {
+            named_only: true,
+            ..param
+        }
     }
 
     #[test]
@@ -1528,6 +1657,81 @@ mod tests {
     }
 
     #[test]
+    fn a_proc_type_counts_named_only_names_and_what_may_be_left_out() {
+        let retry = |cmd: &str, tries: &str, pause: &str, pace: &str| {
+            sig(
+                vec![
+                    param(cmd, Type::String),
+                    marked(param(tries, Type::Int)),
+                    named(marked(param(pause, Type::Duration))),
+                    named(param(pace, Type::Int)),
+                ],
+                vec![Type::Bool],
+            )
+        };
+        let written = retry("cmd", "tries", "pause", "pace");
+        assert_eq!(
+            written.to_string(),
+            "proc(cmd: str, tries: int = _, ~pause: duration = _, ~pace: int) -> bool"
+        );
+        // A positional parameter's name never counts.
+        assert_eq!(written, retry("c", "t", "pause", "pace"));
+        // The named-only ones match by name, in any order.
+        let reordered = sig(
+            vec![
+                param("c", Type::String),
+                marked(param("t", Type::Int)),
+                named(param("pace", Type::Int)),
+                named(marked(param("pause", Type::Duration))),
+            ],
+            vec![Type::Bool],
+        );
+        assert_eq!(written, reordered);
+        assert!(written.fits(&reordered) && reordered.fits(&written));
+        // A named-only one's name counts, and so does its `~`.
+        for other in [
+            retry("cmd", "tries", "pase", "pace"),
+            sig(
+                vec![
+                    param("cmd", Type::String),
+                    marked(param("tries", Type::Int)),
+                    marked(param("pause", Type::Duration)),
+                    named(param("pace", Type::Int)),
+                ],
+                vec![Type::Bool],
+            ),
+        ] {
+            assert_ne!(written, other, "{other}");
+            assert!(!written.fits(&other) && !other.fits(&written), "{other}");
+            assert_eq!(written.join(&other), None, "{other}");
+        }
+        // What may be left out is part of the type, and fits one way: a type that leaves
+        // out more stands where one that leaves out less is wanted, never the other way.
+        let strict = sig(
+            vec![
+                param("cmd", Type::String),
+                param("tries", Type::Int),
+                named(marked(param("pause", Type::Duration))),
+                named(param("pace", Type::Int)),
+            ],
+            vec![Type::Bool],
+        );
+        assert_ne!(written, strict);
+        assert!(written.fits(&strict) && !strict.fits(&written));
+        assert_eq!(written.join(&strict), Some(strict.clone()));
+        assert_eq!(strict.join(&written), Some(strict.clone()));
+        let (Type::Proc(have), Type::Proc(want)) = (&strict, &written) else {
+            panic!("proc types");
+        };
+        let (found, marked) = have.unmet(want).expect("strict lacks the tries default");
+        assert_eq!(
+            (found.name.as_str(), marked.name.as_str()),
+            ("tries", "tries")
+        );
+        assert!(want.unmet(have).is_none());
+    }
+
+    #[test]
     fn proc_types_display_as_fmt_prints_them() {
         // One spelling of each shape, which `afkd fmt` keeps and the checker's messages
         // write the same: `?` binds to the nearest type.
@@ -1535,6 +1739,8 @@ mod tests {
             "proc()",
             "proc(dir: str) -> bool",
             "proc(a: int, names: List[str]) -> (int, str)",
+            "proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool",
+            "proc(~via: str) -> str",
             "proc() -> proc(x: int) -> bool",
             "proc()?",
             "proc() -> bool?",

@@ -33,8 +33,8 @@ use crate::suggest::nearest;
 use crate::tool::TOOLS;
 use crate::triggers::{self, WEEKDAY_TOKENS};
 use crate::types::{
-    article, kind_text, show_types, AgentKind, EnumType, OtherKind, ParamTy, Presence, ProcSig,
-    SigParam, Signature, Type, EFFORT,
+    article, kind_text, show_types, AgentKind, EnumType, OtherKind, ParamTy, Presence, ProcParam,
+    ProcSig, SigParam, Signature, Type, EFFORT,
 };
 
 /// How the error for an agent in the retired form, `agent(kind) { … }`, opens, which
@@ -171,12 +171,9 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
     }
 
     fn named(&mut self, key: &Key, sig: &SlotSig, expr: &'a Expr) -> bool {
-        let Some((decl, proc)) = self.proc_named(expr) else {
+        let Some(decl) = self.proc_named(expr) else {
             return false;
         };
-        if self.checker.named_only(self.sc, proc, expr.span) {
-            return true;
-        }
         let (code, kind) = match self.instance {
             Some(instance) => {
                 let Some(index) = setting_index(
@@ -263,7 +260,7 @@ impl<'a> CheckerCx<'_, 'a> {
 
     /// The top-level proc `expr` names, its package's own or an imported one: `build`,
     /// `deploy.build`.
-    fn proc_named(&self, expr: &Expr) -> Option<(&'a ast::Decl, &'a ast::Proc)> {
+    fn proc_named(&self, expr: &Expr) -> Option<&'a ast::Decl> {
         let (root, members) = flatten(expr);
         let ExprKind::Name(name) = &root.kind else {
             return None;
@@ -287,10 +284,7 @@ impl<'a> CheckerCx<'_, 'a> {
             }
             _ => return None,
         };
-        match &decl.value {
-            ast::DeclValue::Proc(proc) => Some((decl, proc)),
-            _ => None,
-        }
+        matches!(decl.value, ast::DeclValue::Proc(_)).then_some(decl)
     }
 
     /// Slot `key`'s statements `block`, of a service of trigger `kind` or an instance,
@@ -1893,8 +1887,8 @@ impl<'a> Checker<'a> {
 
     /// Proc `decl`, named at `expr` of `file` as the code of slot `key`, against `sig`, the
     /// signature trigger kind `kind` or an instance's schema gives the slot (§12.6, §5.11):
-    /// its type must be the slot's, the same parameter types in order and the same
-    /// returns, the names free.
+    /// its type must fit the slot's, the same parameter types in order, none named-only, and
+    /// the same returns, the names free.
     pub(super) fn named_slot(
         &mut self,
         file: FileId,
@@ -1908,12 +1902,17 @@ impl<'a> Checker<'a> {
             params: sig
                 .params
                 .iter()
-                .map(|p| (p.name.clone(), p.ty.clone()))
+                .map(|p| ProcParam {
+                    name: p.name.clone(),
+                    ty: p.ty.clone(),
+                    named_only: false,
+                    optional: false,
+                })
                 .collect(),
             rets: sig.rets.clone(),
         };
         let found = self.proc_type(decl);
-        if want.same(&found) {
+        if found.fits(&want) {
             return;
         }
         let name = key.name.as_str();

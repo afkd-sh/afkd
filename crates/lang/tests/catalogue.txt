@@ -306,6 +306,11 @@ daemon.afkd:1:28: error: parameter `dir` of a proc type needs a type
 ship :: proc(on_done: proc(dir) -> bool) {
                            ^^^
   hint: write `dir: T`
+== parser/proc_type_default_value ==
+daemon.afkd:1:48: error: a proc type marks a default with _, not a value
+ship :: proc(step: proc(cmd: str, tries: int = 3) -> bool) {
+                                               ^
+  hint: write tries: int = _
 == parser/optional_return_list ==
 daemon.afkd:1:49: error: several return values are not optional together
 ship :: proc(pick: proc(repo: str) -> (int, str)?) {
@@ -1304,16 +1309,13 @@ daemon.afkd:4:1: error: every run of service "nightly" runs inside queue(heavy)
 nightly :: service(daily) {
 ^^^^^^^
   hint: write queue heavy on the service, which puts every run on the lane
-== check/named_only_proc_not_a_value ==
-daemon.afkd:5:8: error: proc "notify" is not a value: its parameter ~via is named-only
-  f := notify
-       ^^^^^^
-  hint: a proc value takes its arguments in order: drop the ~ from via, or call it: notify(…)
-== check/named_argument_through_a_proc_value ==
-daemon.afkd:2:27: error: a call through a proc value takes no named arguments
-  return step("/srv/リポ", ~tries=3)
-                            ^^^^^
-  hint: drop "~tries=" and pass it in its place
+== check/proc_without_a_default_its_type_marks ==
+daemon.afkd:8:12: error: expected proc(cmd: str, tries: int = _) -> bool, found proc(cmd: str, tries: int) -> bool
+  _ = once(strict)
+           ^^^^^^
+  note: parameter step of once is declared here (daemon.afkd:3)
+  note: strict has no default for tries (daemon.afkd:1)
+  hint: give tries a default, or write tries: int in the type
 == check/optional_proc_called ==
 daemon.afkd:2:3: error: cannot call on_fail, a proc(name: str)?, which may be nil
   on_fail("lint")
@@ -1874,7 +1876,7 @@ daemon.afkd:2:13: error: bind's first argument is a proc, and 3 is an int
 daemon.afkd:5:13: error: bind's first argument is a proc, and check is a proc(text: str) -> str value
   f := bind(check, ~text="日本")
             ^^^^^
-  hint: name a proc declared with ::, as in bind(comment, ~card): a proc value's type keeps no parameter names
+  hint: name a proc declared with ::, as in bind(comment, ~card): a proc value's type keeps no positional parameter names
 == check/bind_without_a_proc ==
 daemon.afkd:2:8: error: missing argument p of bind
   f := bind()
@@ -1896,11 +1898,6 @@ daemon.afkd:4:34: error: bind sets card twice
                                  ^^^^
   note: the first is here (daemon.afkd:4)
   hint: drop one ~card
-== check/bind_leaves_a_named_only_parameter ==
-daemon.afkd:4:8: error: bind(notify, ~text="hi") is not a value: its parameter ~via is named-only
-  f := bind(notify, ~text="hi")
-       ^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: set it too: bind(notify, …, ~via=…)
 == check/tools_strings_go_in_allow ==
 daemon.afkd:5:24: error: an agent's own tools go in allow
 fixer :: claude.agent(~tools=READS)

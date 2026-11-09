@@ -1,8 +1,8 @@
 // case: fail
 // spec: 8.1
-// A proc with a `~` parameter, a prelude function and a plugin action are no values;
-// proc values neither compare nor interpolate, and a struct holding one does not
-// compare either. An optional proc compares with nil only.
+// A prelude function and a plugin action are no values; proc values neither compare nor
+// interpolate, and a struct holding one does not compare either. An optional proc compares
+// with nil only.
 import "@test/kanban"
 
 Check :: struct {
@@ -10,16 +10,11 @@ Check :: struct {
   run:  proc(dir: str) -> bool,
 }
 
-notify :: proc(text: str, ~via := "slack") {
-  $ echo #{text} #{via}
-}
-
 lint :: proc(dir: str) -> bool {
   dir != ""
 }
 
 go :: proc(f: proc(dir: str) -> bool, g: proc(dir: str) -> bool, on_fail: proc()?) {
-  a := notify // error: proc "notify" is not a value: its parameter ~via is named-only // hint: a proc value takes its arguments in order: drop the ~ from via, or call it: notify(…)
   b := sh // error: prelude function "sh" is not a value // hint: call it: sh(…)
   c := kanban.comment // error: kanban.comment is an action of plugin kanban, not a value // hint: call it: kanban.comment(…)
   same := f == g // error: proc(dir: str) -> bool values cannot be compared // hint: a proc value is code, not data, so it never compares; a proc(…)? compares only with nil
