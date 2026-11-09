@@ -1361,7 +1361,7 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 - Two values of different types never compare, an int and a float included: convert one.
 - A `T?` compares with `nil`, with a `T` and with another `T?`. `nil` equals only `nil`.
 - Some values never compare: proc values, an `afkd.Process_Result`, an `afkd.Run`, errors (only with `nil`), and a struct with such a field.
-- There is no membership operator. `contains(xs, x)` tests whether an item of a list equals `x`, and `has_key(m, key)` whether a map holds a key. `x` is typed as the list's item, so a `.member` takes the list's enum. Both are calls. A constant may call either at load, as it may any std function that runs at load (§5.2), but a local definition, a field default and an agent's argument call neither.
+- There is no membership operator. `contains(xs, x)` tests whether an item of a list equals `x`, and `has_key(m, key)` whether a map holds a key. `x` is typed as the list's item, so a `.member` takes the list's enum. Both are calls, and both run at load, as `len` does (§5.2): a constant, top-level or local (§5.6), a setting (§5.3) and a parameter's default (§6.2) may call either. A schema field's default (§5.4), a schema instance's field (§5.5) and the arguments of an agent declared with `::` (§7.1) call no function but `env.get(…)`, so they call neither.
 
 <!-- validate: steps -->
 ```afkd
@@ -1384,7 +1384,7 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 - `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call: `write has_key(counts, t)`, `write contains(TARGETS, .staging)`, or, for `!(x in xs)`, `write !contains(xs, x)`. When the right side's type is not known it names both: `write has_key(m, x) over a map, or contains(m, x) over a list`.
 - `cannot compare int with str`, for a `contains` item of another type. Hint: `the second argument of contains is one item of the list`.
 - `expected a list, found str`, for `contains` given a string, with §14.2's hint toward `str.contains`; `expected a map, found List[str]`, for `has_key`.
-- `a constant must be known at load: a call is not`, for a call of any std function, `len` among them, in a local definition (§5.6), a field default or an agent's argument. Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
+- `a constant must be known at load: a call is not`, for a call of any std function but `env.get(…)`, `len` among them, in a schema field's default (§5.4), a schema instance's field (§5.5) or the arguments of an agent declared with `::` (§7.1). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
 - The `nil` comparisons' errors are §2.6's.
 
 ### 3.4 Conditions and logical operators

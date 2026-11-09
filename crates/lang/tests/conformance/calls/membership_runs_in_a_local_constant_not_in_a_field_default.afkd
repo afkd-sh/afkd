@@ -1,0 +1,29 @@
+// case: fail
+// spec: 6.7, 4.4, 5.11, 9.1
+// A constant, top-level or local, calls `len`, `contains` and `has_key` at load. A schema
+// field's default, an instance's field and the arguments of an agent declared with `::`,
+// top-level or in a block, call nothing but env.get(…), so each such call is an error.
+import "afkd"; import "agent:claude"; import "service:manual"
+
+SITES :: { blog: 1, "web-ui": 2, "日本": 3 }
+
+Repo :: schema {
+  n: int = len([ 1 ]), // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+  count: int,
+}
+
+blog :: Repo {
+  count len(SITES) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+}
+
+builder :: claude.agent(~model="opus-#{len(SITES)}") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    N      :: len([ 1, 2 ])
+    LISTED :: contains([ "blog", "日本" ], "日本")
+    HAS    :: has_key(SITES, "web-ui")
+    critic :: claude.agent(~model="opus-#{len(SITES)}") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+    $ echo #{N} #{LISTED} #{HAS}
+  }
+}
