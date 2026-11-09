@@ -418,8 +418,8 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
 | `[[kind.reply]]` | a worker's reply field beyond `value`, `duration` and `error`, and never `ok` or `text`: `name` and `type` |
-| `[[action]]` | `name`, which install refuses when it is a call afkd makes under the leaf: `session`, which makes a session, or `agent` or `<kind>_agent` for a worker kind, which make agents; and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
-| `[[withable]]` | `name`, refused as an action's is, and its `[[withable.param]]`s, as an action's |
+| `[[action]]` | `name`, which install refuses when it is a call afkd makes under the leaf: `session`, which makes a session, or `agent` or `<kind>_agent` for a worker kind, which make agents; optionally `returns`, the name of a handle type it declares, for an action that [gives back the item it made](#an-action-that-returns-a-handle); and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
+| `[[withable]]` | `name`, refused as an action's is, and its `[[withable.param]]`s, as an action's; never a `returns` |
 | `[config]` | a companion's or a provider's config file: its `[[config.setting]]`s, a kind setting's keys |
 
 A `type` is one of:
@@ -471,7 +471,9 @@ plugin's own id for the item, and `key`, afkd's claim key for it, both strings; 
 [`fields`](#the-unit-you-hand-over). An action or withable that acts on an item takes its
 handle as its first parameter, positional and `required`, with no `default`:
 `kanban.move_to(card, "Review", ~at=.top)` acts on the card passed, never on an implied
-current one, and passing another handle type is a load error.
+current one, and passing another handle type is a load error. An action that names a handle
+type as its `returns` hands back one it made, of the same type your triggers hand over
+([An action that returns a handle](#an-action-that-returns-a-handle)).
 
 ### What install refuses
 
@@ -493,6 +495,10 @@ anything is placed, and names the rule.
   whose `param` types are not the run, then the item's handle on a claiming kind, then the
   outcome after the run, and two slots of one kind passed different handle types.
 - **A handle type the manifest does not declare**, named by a slot or parameter.
+- **A `returns` that names no handle type the manifest declares**, a scalar such as `str`
+  included:
+  ``declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``.
+  A `returns` on a `[[withable]]` is refused too, since a withable gives an `afkd.Scope`.
 - **A handle parameter that is not the item the call acts on**: not its call's first,
   `named_only`, not `required`, or with a `default` or `values`.
 - **A handle field `id` or `key`**, which every handle has.
@@ -996,7 +1002,9 @@ give the parameter a `default` or offer an action that takes no argument.
 
 An action returns your plugin's error type, `<leaf>.Error?` (`inbox.Error?`), which afkd
 provides without your manifest declaring it: `nil` when the action was done, else an error
-whose `message` is your reason. Your plugin does the work, with its own API and its
+whose `message` is your reason. An action that names a handle type as its `returns` gives
+back what it made instead, as a `Result[<leaf>.<Handle>, <leaf>.Error]`
+([An action that returns a handle](#an-action-that-returns-a-handle)). Your plugin does the work, with its own API and its
 own credentials, and afkd never retries it: your implementation owns its retries.
 
 Owning them means retrying **after** you answer, not inside the call: afkd waits 60 seconds
@@ -1068,7 +1076,9 @@ answers it.
   the unit your `poll` returned. The request has no `key` of its own, so act on the handle
   in `args` — a hook may pass another item than the one its run claimed.
 - **Your reply is the call's `<leaf>.Error?`**: `nil` when `ok`, else an error whose
-  `message` is your `error`, or `the plugin refused the action` when you send none.
+  `message` is your `error`, or `the plugin refused the action` when you send none. A
+  returning action's ok reply also carries the `handle` it made, and is the call's `.ok`
+  ([An action that returns a handle](#an-action-that-returns-a-handle)).
 
 ### A child for one call
 
@@ -1127,6 +1137,141 @@ digest :: service(interval) {
 
 The digest is not a service of the `inbox` kind, so each run's `note` is
 [a child for one call](#a-child-for-one-call), started in the digest's `work_dir`.
+
+### An action that returns a handle
+
+An action that makes something, such as a message sent or a card or a comment posted, can
+hand it back, so the config can act on it later. Name the handle type it makes as the
+action's `returns`. This plugin's `send` returns the `Message` it sent, and `edit` and
+`delete` take one:
+
+<!-- example: returns-manifest -->
+```toml
+name = "telegram"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/example/afkd-telegram"
+exec = "afkd-telegram"
+
+[[handle]]
+name = "Message"
+field = [ { name = "chat", type = "str" }, { name = "body", type = "str" } ]
+
+[[kind]]
+name = "message"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "chat"
+  type = "str"
+  required = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "message", type = "Message" } ]
+
+[[action]]
+name = "send"
+returns = "Message"
+
+  [[action.param]]
+  name = "chat"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "body"
+  type = "str"
+  required = true
+
+[[action]]
+name = "edit"
+
+  [[action.param]]
+  name = "message"
+  type = "Message"
+  required = true
+
+  [[action.param]]
+  name = "body"
+  type = "str"
+  required = true
+
+[[action]]
+name = "delete"
+
+  [[action.param]]
+  name = "message"
+  type = "Message"
+  required = true
+```
+
+`telegram.send(chat, body)` then returns a `Result[telegram.Message, telegram.Error]`, as
+every call that gives a value or an error does ([lang-v2 §7.9](lang-v2.md)): `.ok` of the
+message your plugin sent, `.err` of your refusal. `edit` and `delete` name no `returns`, so
+each still returns `telegram.Error?`.
+
+Your reply to a returning action carries the handle beside `ok`. Here a config sends a
+message, then edits it:
+
+<!-- example: returns-transcript -->
+```text
+→ {"call":"call","proto":2,"action":"send","args":{"chat":"-100","body":"nightly build — ビルド started"},"settings":{}}
+← {"ok":true,"handle":{"id":"4711","key":"telegram:-100/4711","fields":{"chat":"-100","body":"nightly build — ビルド started"}}}
+
+→ {"call":"call","proto":2,"action":"edit","args":{"message":{"id":"4711","key":"telegram:-100/4711"},"body":"nightly build — ビルド started, done ✓"},"settings":{}}
+← {"ok":true}
+```
+
+- **`handle` is the item you made**, written as [the unit you hand
+  over](#the-unit-you-hand-over) is, with three of its members: `id`, your own id for it;
+  `key`, which defaults to the `id`; and `fields`, each a value of the `type` its
+  `[[handle.field]]` declares. A declared field you leave out, or send as `null`, is not
+  delivered: code reading it fails its run, `@local/telegram sent no body for this
+  message`. The `id` and the `key` are each at most 256 characters, with no control
+  character. The `id` names no run directory, so a unit's 64-character rule does not apply.
+- **An ok reply that breaks the manifest is malformed**: one with no `handle`, or a handle
+  with a field its type does not declare, a value of another type, or an empty `id`
+  ([failure and version skew](#failure-and-version-skew)).
+- **A refusal makes nothing.** `{"ok":false,"error":…}` is the call's `.err`, and a `handle`
+  beside it is ignored, as one is from an action that names no `returns`.
+- **The handle is the type your triggers hand over.** A `telegram.Message` the plugin sent
+  and one a `service(telegram)` was passed are one type, so `telegram.edit` takes either,
+  and each crosses back as `{"id":…,"key":…}`.
+
+The config sends the message before the build and edits it once the build is done:
+
+<!-- example: returns-config -->
+```conf
+import "afkd"
+import "service:interval"
+import "std:env"
+import "@local/telegram"
+
+HOME :: env.get("HOME") ?? "/root"
+
+nightly :: service(interval) {
+  work_dir "#{HOME}/repo"
+  every    24h
+
+  on_run proc(run: afkd.Run) {
+    match telegram.send("-100", "nightly build — ビルド started") {
+      .ok(msg) => {
+        $ make nightly
+        edited := telegram.edit(msg, "#{msg.body}, done ✓")
+        if edited != nil { fail("telegram.edit: #{edited.message}") }
+      }
+      .err(e) => fail("telegram.send: #{e.message}")
+    }
+  }
+}
+```
+
+`#{msg.body}` reads the `body` your reply sent, so the edit says what the message really
+says. A failed `send` fails the run before the build starts.
 
 ## Plugin withables
 
@@ -1211,7 +1356,9 @@ malformed reply.
 
 A hook's action rides the trigger child, so its `call` is a trigger call like any other: a
 missed reply or a broken one does to the child what the column says, and the hook is
-handed a false result naming the kind and the plugin. Your `{"ok":false}` is not a fault
+handed a false result naming the kind and the plugin. A broken reply includes a returning
+action's whose `handle` breaks the manifest
+([An action that returns a handle](#an-action-that-returns-a-handle)). Your `{"ok":false}` is not a fault
 at all — it is the action's result, handed to the hook as it is.
 
 A [child for one call](#a-child-for-one-call) faults no service. If it will not spawn, dies, writes a malformed or over-long reply, or misses the deadline, the call's

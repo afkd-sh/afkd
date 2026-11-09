@@ -416,6 +416,7 @@ fn the_stand_ins_read_with_the_shape_their_header_declares() {
             (COMPANION, PluginShape::Companion),
             ("@local/inbox", PluginShape::Provider),
             ("@local/echoer", PluginShape::Provider),
+            ("@local/telegram", PluginShape::Provider),
         ]
     );
     let plugins = plugins();

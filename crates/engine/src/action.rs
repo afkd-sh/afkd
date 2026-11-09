@@ -2,7 +2,9 @@
 //! action or withable it calls. An action of the plugin whose trigger stamped a
 //! [`PluginActions`] on the context goes over that running child; every other one goes
 //! through the interpreter's [`PluginCalls`], which starts the plugin for that one call
-//! or scope. Also [`PostRun`], the facts a post-run hook's `outcome` is made of.
+//! or scope. An action's call gives its `<leaf>.Error?`, or, for an action whose manifest
+//! names what it `returns`, the handle it [`Made`]. Also [`PostRun`], the facts a post-run
+//! hook's `outcome` is made of.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +12,7 @@ use std::time::Duration;
 use afkd_lang::Value;
 
 use crate::context::RunContext;
+use crate::payload::Item;
 
 /// How a plugin action call ended, when the plugin answered it or the wire failed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,8 +21,21 @@ pub struct ActionEnd {
     pub ok: bool,
     /// Why not: the plugin's own text, or the wire's; empty when ok.
     pub error: String,
+    /// What the call gives besides its error.
+    pub made: Made,
     /// The call's wall-clock span, request to reply.
     pub duration: Duration,
+}
+
+/// What a plugin action's call gives besides its error, which its manifest's `returns`
+/// decides (lang-v2 §16.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Made {
+    /// The action names no `returns`: the call gives `nil`, or its `<leaf>.Error`.
+    Nothing,
+    /// The action returns a handle: the call gives `.ok` of the handle the plugin made, or
+    /// `.err` of its `<leaf>.Error`. `Some` only when the call was ok.
+    Handle(Option<Item>),
 }
 
 /// A plugin scope that is set up: what tears it down (lang-v2 §15.2).
@@ -36,7 +52,8 @@ pub trait PluginScope {
 ///
 /// The plugin a trigger's attempts and hooks reach over its running child. `Err` is a
 /// config fault the checker could not see and fails the call site; a refusal or a broken
-/// wire is an [`ActionEnd`] that is not ok, the call's `<leaf>.Error`.
+/// wire is an [`ActionEnd`] that is not ok, the call's `<leaf>.Error`, and an ok one carries
+/// the handle a returning action made.
 pub trait PluginActions: Send + Sync {
     /// Whether plugin `install`'s actions go to this handle rather than to a child of
     /// their own: true only for the plugin whose trigger stamped it.

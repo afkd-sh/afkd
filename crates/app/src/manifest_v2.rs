@@ -425,6 +425,7 @@ name = "lock"
                         ),
                         param_schema("note", ValueType::string(), true, false, None),
                     ],
+                    returns: None,
                 },
             )]),
             withables: BTreeMap::from([(
@@ -440,6 +441,7 @@ name = "lock"
                             Some(Value::Duration(5 * 60_000)),
                         ),
                     ],
+                    returns: None,
                 },
             )]),
             handles: BTreeMap::from([
@@ -1185,6 +1187,33 @@ name = "lock"
                 Provider,
                 handle_first("card", "withable `lock`", "after parameter `ttl`"),
             ),
+            (
+                handles.clone() + &action("send", "returns = \"Mesage\"\n"),
+                kanban,
+                Provider,
+                no("declares action `send` returning `Mesage`, a type plugin @acme/kanban does \
+                    not declare; its handle types are Card, Pull_Request"),
+            ),
+            (
+                handles.clone() + &action("send", "returns = \"str\"\n"),
+                kanban,
+                Provider,
+                no("declares action `send` returning `str`, a type plugin @acme/kanban does not \
+                    declare; its handle types are Card, Pull_Request"),
+            ),
+            (
+                action("send", "returns = \"Message\"\n"),
+                "@acme/chat",
+                Provider,
+                no("declares action `send` returning `Message`, a type plugin @acme/chat does \
+                    not declare; it declares no handle types"),
+            ),
+            (
+                card.clone() + &withable("lock") + "returns = \"Card\"\n",
+                kanban,
+                Provider,
+                no("declares withable `lock` with `returns`; only an action returns a handle"),
+            ),
         ];
         // A parameter may use no reserved word at all — not even one that is no keyword.
         for word in ["len", "sandbox"] {
@@ -1214,6 +1243,41 @@ name = "lock"
         assert_eq!(
             read.schema.workers["fast"].settings.names(),
             ["sandbox", "env", "queue"]
+        );
+    }
+
+    #[test]
+    fn an_action_returns_a_handle_type_it_declares() {
+        let tables = format!(
+            "{}{}{}",
+            handle("Card", &[("title", "str")]),
+            action(
+                "create",
+                &format!(
+                    "returns = \"Card\"\n{}",
+                    param("title", "type = \"str\"\nrequired = true")
+                ),
+            ),
+            action(
+                "archive",
+                &param("card", "type = \"Card\"\nrequired = true")
+            ),
+        );
+        let read = read(
+            &format!("{HEADER}{tables}"),
+            "@acme/kanban",
+            PluginShape::Provider,
+        )
+        .unwrap_or_else(|problem| panic!("{tables} was refused: {problem}"));
+        assert_eq!(
+            read.schema.actions["create"].returns,
+            Some(handle_type("Card"))
+        );
+        assert_eq!(read.schema.actions["archive"].returns, None);
+        assert_eq!(
+            read.listing,
+            ["action kanban.create", "action kanban.archive"],
+            "a returning action is listed as any other"
         );
     }
 

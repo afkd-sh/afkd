@@ -70,23 +70,24 @@ fn payload(payload: &Payload) -> Val {
                 ),
             ),
         ]),
-        Payload::Item(Item {
-            id,
-            key,
-            fields,
-            plugin,
-            handle,
-        }) => Val::Handle(Box::new(Handle {
-            id: id.clone(),
-            key: key.clone(),
-            fields: fields
-                .iter()
-                .map(|(name, value)| (name.clone(), value.as_ref().map(Val::from_value)))
-                .collect(),
-            plugin: plugin.clone(),
-            noun: noun(handle),
-        })),
+        Payload::Item(item) => handle(item),
     }
+}
+
+/// The handle `item` names, with the fields its plugin sent: a claimed unit's, and the one
+/// a returning action made, alike.
+pub(super) fn handle(item: &Item) -> Val {
+    Val::Handle(Box::new(Handle {
+        id: item.id.clone(),
+        key: item.key.clone(),
+        fields: item
+            .fields
+            .iter()
+            .map(|(name, value)| (name.clone(), value.as_ref().map(Val::from_value)))
+            .collect(),
+        plugin: item.plugin.clone(),
+        noun: noun(&item.handle),
+    }))
 }
 
 /// How a message names an item of handle type `name`: lowercased, each `_` a space, so

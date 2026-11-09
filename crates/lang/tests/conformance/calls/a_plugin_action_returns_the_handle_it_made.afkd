@@ -1,0 +1,45 @@
+// case: check
+// spec: 16.3, 5.4, 7.12
+// `@test/chat` declares `send(chat: str, body: str)` with `returns = "Message"`, so its call
+// gives a `Result[chat.Message, chat.Error]`, read with `match` or `??`; `edit` and `delete`
+// name no `returns` and give a `chat.Error?`. The message `send` returns is the same type
+// the plugin's `message` kind hands a run, so `edit` and `delete` take either.
+import "afkd"; import "service:interval"
+import "@test/chat"
+
+post :: proc(to: str, body: str) -> Result[chat.Message, chat.Error] {
+  chat.send(to, body)
+}
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    match chat.send("-100", "klart — 完了 ✓") {
+      .ok(msg) => {
+        $ make nightly
+        err := chat.edit(msg, "#{msg.body} nu")
+        if err != nil { fail(err.message) }
+      }
+      .err(e) => fail(e.message)
+    }
+    sent := chat.send("-100", "second line\n二行目") ?? fail("no message sent")
+    last: chat.Error? = chat.edit(sent, "x")
+    if last != nil { fail("#{sent.chat}/#{sent.id}: #{last.message}") }
+    _ = chat.send("-100", "dropped")
+    again := post("-100", "#{sent.key} again") ?? fail("no second message")
+    _ = chat.delete(again)
+  }
+}
+
+inbox :: service(chat) {
+  chat "-100"
+  on_run proc(run: afkd.Run, message: chat.Message) {
+    sent := chat.send(message.chat, "seen: #{message.body}") ?? fail("no reply sent")
+    both: List[chat.Message] = [message, sent]
+    for m in both {
+      _ = chat.delete(m)
+    }
+    _ = chat.edit(message, "edited — 編集")
+    _ = chat.edit(sent, "edited — 編集")
+  }
+}

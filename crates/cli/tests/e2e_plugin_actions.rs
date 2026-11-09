@@ -14,6 +14,11 @@
 //! The plugin declares a `[config]`, and its settings file `plugins/@test/kanban.afkd` sets
 //! it (lang-v2 §16.4): each per-call child is sent the file's settings, typed, in its
 //! request, and the trigger child none, its `hello` carrying its service's own.
+//!
+//! A second plugin, `@test/chat`, has an action that returns what it made: `send` answers
+//! with the `Message` it sent, which the config edits and deletes. Over a per-call child the
+//! reply's fields are read back into the next call, and a refusal is the result's `.err`;
+//! over the trigger child the message it sent and the one it was handed are deleted alike.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -363,6 +368,238 @@ fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
 
     // The negative control: with the plugin gone the same config cannot even validate, so
     // none of the above passed on calls that were never plugin actions.
+    std::fs::remove_dir_all(plugins_root(dir).join("@test")).expect("uninstall");
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("not installed"),
+        "{out}{err}"
+    );
+}
+
+/// `@test/chat`'s proto 2 manifest: the handle type `Message` with fields `chat` and
+/// `body`, a claiming main trigger kind `message` whose `on_run` is passed one, `send(chat,
+/// body)`, which returns the `Message` it sent, and `edit(message, body)` and
+/// `delete(message)`, which take one.
+const CHAT_MANIFEST: &str = r#"name = "@test/chat"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-chat"
+exec = "afkd-chat"
+
+[[handle]]
+name = "Message"
+field = [ { name = "chat", type = "str" }, { name = "body", type = "str" } ]
+
+[[kind]]
+name = "message"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "chat"
+  type = "str"
+  required = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "message", type = "Message" } ]
+
+[[action]]
+name = "send"
+returns = "Message"
+param = [
+  { name = "chat", type = "str", required = true },
+  { name = "body", type = "str", required = true },
+]
+
+[[action]]
+name = "edit"
+param = [
+  { name = "message", type = "Message", required = true },
+  { name = "body", type = "str", required = true },
+]
+
+[[action]]
+name = "delete"
+param = [ { name = "message", type = "Message", required = true } ]
+"#;
+
+/// The body `@test/chat` says each message it sends has: its own words, not the config's,
+/// so a read of `msg.body` shows the field crossed the wire.
+const SENT_BODY: &str = "klart — 完了 ✓";
+
+/// What `@test/chat` refuses a send to chat `nowhere` with.
+const NOT_FOUND: &str = "chat not found — 見つからない";
+
+/// `@test/chat`'s executable. Every request is logged to `calls.jsonl` as
+/// `{"pid":…,"request":…}` before it is answered. The first `poll` hands over message
+/// `chat:in-1`, every later one is idle; a `send` to `nowhere` is refused with
+/// [`NOT_FOUND`], any other answers with message `chat:-100/4711`, whose body is
+/// [`SENT_BODY`]; everything else is ok.
+fn chat_exec(home: &Path) -> String {
+    let unit = serde_json::json!({"fire": true, "unit": {"id": "in-1", "key": "chat:in-1",
+        "fields": {"chat": "-100", "body": "hej — 受信 ✓"}}});
+    let sent = serde_json::json!({"ok": true, "handle": {"id": "4711", "key": "chat:-100/4711",
+        "fields": {"chat": "-100", "body": SENT_BODY}}});
+    let refused = serde_json::json!({"ok": false, "error": NOT_FOUND});
+    format!(
+        r#"#!/bin/sh
+dir='{dir}'
+reply() {{ printf '%s\n' "$1"; }}
+while IFS= read -r request; do
+  printf '{{"pid":%s,"request":%s}}\n' "$$" "$request" >> "$dir/calls.jsonl"
+  case "$request" in
+    '{{"call":"poll"'*)
+      if [ -e "$dir/polled" ]; then reply '{{"fire":false}}'; else : > "$dir/polled"; reply '{unit}'; fi ;;
+    '{{"call":"hello"'*) reply '{{"ok":true,"proto":2}}' ;;
+    *'"action":"send"'*'"chat":"nowhere"'*) reply '{refused}' ;;
+    *'"action":"send"'*) reply '{sent}' ;;
+    *) reply '{{"ok":true}}' ;;
+  esac
+done
+"#,
+        dir = home.display(),
+    )
+}
+
+/// The config over `@test/chat`: `notify`, an interval service, sends once behind a sentinel
+/// and edits what it sent, then sends to `nowhere` and writes the refusal to
+/// `refused.txt`; `relay`, a service of the plugin's own kind, sends, then deletes the
+/// message it was handed and the one it sent.
+fn chat_config(home: &Path) -> String {
+    format!(
+        r##"import "afkd"; import "std:fs"; import "service:interval"
+
+import "@test/chat"
+
+notify :: service(interval) {{
+  every 200ms
+
+  on_run proc(run: afkd.Run) {{
+    if fs.is_file("{sentinel}") {{ return }}
+    $ touch '{sentinel}'
+    match chat.send("-100", "klart") {{
+      .ok(msg) => {{
+        chat.edit(msg, "#{{msg.body}} nu")
+      }}
+      .err(e) => fail(e.message)
+    }}
+    lost := chat.send("nowhere", "lost")
+    match lost {{
+      .ok(msg) => fail("sent to nowhere: #{{msg.key}}")
+      .err(e) => {{
+        $ printf '%s' #{{e.message}} > '{refused}'
+      }}
+    }}
+  }}
+}}
+
+relay :: service(chat) {{
+  chat         "-100"
+  every        100ms
+  max_attempts 1
+
+  on_run proc(run: afkd.Run, message: chat.Message) {{
+    sent := chat.send(message.chat, "seen") ?? fail("not sent")
+    for m in [message, sent] {{
+      chat.delete(m)
+    }}
+  }}
+}}
+"##,
+        sentinel = home.join("notify.sentinel").display(),
+        refused = home.join("refused.txt").display(),
+    )
+}
+
+/// A home holding `@test/chat` running [`chat_exec`], and [`chat_config`].
+fn chat_home() -> tempfile::TempDir {
+    let home = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    std::fs::write(daemon_afkd(home.path()), chat_config(home.path())).expect("write config");
+    let plugin = plugins_root(home.path()).join("@test").join("chat");
+    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), CHAT_MANIFEST).expect("write the manifest");
+    write_executable(&plugin.join("afkd-chat"), chat_exec(home.path()));
+    home
+}
+
+#[test]
+fn a_returning_action_hands_back_the_message_it_sent() {
+    let home = chat_home();
+    let dir = home.path();
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let refused = dir.join("refused.txt");
+    let action_calls = |action: &str| -> Vec<serde_json::Value> {
+        recorded(dir)
+            .into_iter()
+            .filter(|l| l["request"]["action"] == action)
+            .collect()
+    };
+    let daemon = spawn_headless(dir, &[]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !(refused.exists()
+        && action_calls("edit").len() == 1
+        && action_calls("delete").len() == 2)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, Duration::from_secs(10));
+    let said = String::from_utf8_lossy(&out.stderr);
+    let logged = recorded(dir);
+
+    // Over a per-call child: the message `send` answered with is the one `edit` acts on,
+    // its body read off the reply, and a refused send is the result's `.err`.
+    let edits = action_calls("edit");
+    assert_eq!(edits.len(), 1, "one edit; stderr=\n{said}\n{logged:#?}");
+    assert_eq!(edits[0]["request"]["proto"], 2, "{}", edits[0]);
+    assert_eq!(
+        edits[0]["request"]["args"],
+        serde_json::json!({
+            "message": {"id": "4711", "key": "chat:-100/4711"},
+            "body": format!("{SENT_BODY} nu"),
+        })
+    );
+    assert_eq!(
+        std::fs::read_to_string(&refused).ok().as_deref(),
+        Some(NOT_FOUND),
+        "stderr=\n{said}"
+    );
+
+    // Over the trigger child: the message it was handed and the one it sent are one type,
+    // each deleted as the item it names, in the order the list holds them.
+    let trigger_pid = logged
+        .iter()
+        .find(|l| l["request"]["call"] == "hello")
+        .map(|l| l["pid"].clone())
+        .expect("the trigger child was greeted");
+    let deletes = action_calls("delete");
+    assert_eq!(
+        deletes
+            .iter()
+            .map(|l| (&l["pid"], &l["request"]["args"]["message"]))
+            .collect::<Vec<_>>(),
+        [
+            (
+                &trigger_pid,
+                &serde_json::json!({"id": "in-1", "key": "chat:in-1"})
+            ),
+            (
+                &trigger_pid,
+                &serde_json::json!({"id": "4711", "key": "chat:-100/4711"})
+            ),
+        ],
+        "stderr=\n{said}\n{logged:#?}"
+    );
+
+    // The negative control: with the plugin gone the same config cannot even validate.
     std::fs::remove_dir_all(plugins_root(dir).join("@test")).expect("uninstall");
     let (out, err, code) = run(dir, &["validate"]);
     assert_eq!(code, Some(1), "{out}{err}");

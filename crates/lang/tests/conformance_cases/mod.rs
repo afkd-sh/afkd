@@ -41,6 +41,8 @@ pub(crate) const WEB_UI_MANIFEST: &str =
 /// - `@test/plain`, a provider that marks no main kind: its one trigger kind `check`;
 /// - `@test/locker`, a provider of a withable `lock(name, ~wait, ~mode)` and an action
 ///   `release(name)`;
+/// - `@test/chat`, a provider whose action `send` returns the `Message` handle its claiming
+///   `message` kind hands a run, beside `edit` and `delete`, which take one;
 /// - `@acme/ghost`, a provider whose manifest declares nothing;
 /// - `@local/notes`, `@acme/notes` and `@acme/main`, conf packs for the rules on a
 ///   package's name: one leaf in two scopes, and the entry package's own name;
@@ -69,6 +71,12 @@ pub(crate) const TEST_PLUGINS: &[(&str, PluginShape, &str, &[&str])] = &[
         "@test/locker",
         PluginShape::Provider,
         include_str!("../conformance_plugins/@test/locker/afkd-plugin.toml"),
+        &[],
+    ),
+    (
+        "@test/chat",
+        PluginShape::Provider,
+        include_str!("../conformance_plugins/@test/chat/afkd-plugin.toml"),
         &[],
     ),
     ("@acme/ghost", PluginShape::Provider, EMPTY_PROVIDER, &[]),
@@ -130,6 +138,8 @@ pub(crate) struct Case {
     /// Its `// skip:` line, as [`Header::skip`].
     pub(crate) skip: Option<(usize, String)>,
     pub(crate) env: Vec<(String, String)>,
+    /// Its `// refused:` line, as [`Header::refused`].
+    pub(crate) refused: Option<String>,
     pub(crate) plugins: Vec<StandIn>,
 }
 
@@ -150,6 +160,7 @@ impl Case {
             spec: header.spec,
             skip: header.skip,
             env: header.env,
+            refused: header.refused,
             plugins,
         }
     }
@@ -506,14 +517,16 @@ pub(crate) fn sections() -> BTreeSet<String> {
 }
 
 /// What a case's header says: its kind, the sections its `// spec:` line names in
-/// written order, its `// skip:` line as `(line, text after "// skip: ")`, and the
-/// variables its `// env:` lines set.
+/// written order, its `// skip:` line as `(line, text after "// skip: ")`, the
+/// variables its `// env:` lines set, and its `// refused:` line's text: a substring of the
+/// refusal its own plugins are expected to get.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Header {
     pub(crate) kind: Kind,
     pub(crate) spec: Vec<String>,
     pub(crate) skip: Option<(usize, String)>,
     pub(crate) env: Vec<(String, String)>,
+    pub(crate) refused: Option<String>,
 }
 
 fn is_skip(text: &str) -> bool {
@@ -584,11 +597,29 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<Header, String> {
             _ => return Err(format!("{shown}:{}: an env line is NAME=value", index + 1)),
         }
     }
+    let mut refused = None;
+    if let Some((index, line)) = lines.next_if(|(_, line)| line.starts_with("// refused:")) {
+        let text = line["// refused:".len()..].trim();
+        if kind != Kind::Fail {
+            return Err(format!(
+                "{shown}:{}: only a fail case expects its own plugin refused",
+                index + 1
+            ));
+        }
+        if text.is_empty() {
+            return Err(format!(
+                "{shown}:{}: a refused line is // refused: <refusal text>",
+                index + 1
+            ));
+        }
+        refused = Some(text.to_owned());
+    }
     Ok(Header {
         kind,
         spec,
         skip,
         env,
+        refused,
     })
 }
 

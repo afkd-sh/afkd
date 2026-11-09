@@ -1169,6 +1169,22 @@ exec = "webui"
                         .into(),
                 ),
             ),
+            // An action returns a handle type its manifest declares: one it does not refuses
+            // the whole plugin at load, naming the plugin and the types it does declare.
+            (
+                "an action returning an undeclared type",
+                "@local/kanban",
+                crate::manifest_v2::kanban_fixture("@local/kanban").replacen(
+                    "[[action]]\nname = \"move_to\"\n",
+                    "[[action]]\nname = \"move_to\"\nreturns = \"Crad\"\n",
+                    1,
+                ),
+                Says::Exactly(
+                    "declares action `move_to` returning `Crad`, a type plugin @local/kanban \
+                     does not declare; its handle types are Card, Pull_Request"
+                        .into(),
+                ),
+            ),
             // A conf pack ships config fragments and nothing else (ADR-0082 §8): an `exec`
             // is a protocol it does not speak.
             (

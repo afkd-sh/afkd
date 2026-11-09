@@ -6059,8 +6059,10 @@ impl<'a> Checker<'a> {
     }
 
     /// What a call of member `member` of the plugin `root` names binds against (§16.3):
-    /// an action or withable the manifest declares binds as declared (a withable returning
-    /// an `afkd.Scope`); any other member is reported. A plugin with no schema is open.
+    /// an action or withable the manifest declares binds as declared (an action returning
+    /// its `<leaf>.Error?`, or the `Result` of the handle it names as `returns`, and a
+    /// withable returning an `afkd.Scope`); any other member is reported. A plugin with no
+    /// schema is open.
     fn plugin_call(&mut self, sc: &Scope<'a>, root: &'a Expr, member: &'a Ident) -> Callee<'a> {
         let ExprKind::Name(name) = &root.kind else {
             return Callee::Open;
@@ -6069,9 +6071,13 @@ impl<'a> Checker<'a> {
             return Callee::Open;
         };
         if let Some(call) = plugin.schema.actions.get(&member.name) {
-            let ret = Type::optional(Type::Error(ErrorOf::Plugin {
+            let error = Type::Error(ErrorOf::Plugin {
                 install: plugin.install.to_owned(),
-            }));
+            });
+            let ret = match &call.returns {
+                Some(handle) => Type::Result(Box::new(handle.clone()), Box::new(error)),
+                None => Type::optional(error),
+            };
             return Callee::Action(Rc::new(plugin_sig(call, ret)), call);
         }
         if let Some(call) = plugin.schema.withables.get(&member.name) {

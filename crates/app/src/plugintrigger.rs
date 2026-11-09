@@ -70,7 +70,9 @@ use afkd_lang::{
 use afkd_system::cgroup::OomKill;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::pluginaction::{CallReply, ScopeRequest, ENTER, EXIT};
+use crate::pluginaction::{
+    check_key, typed_fields, unmade, CallReply, FieldFault, Returns, ScopeRequest, ENTER, EXIT,
+};
 use crate::plugins::PluginKind;
 use crate::proto::MAX_LINE;
 
@@ -124,12 +126,12 @@ const WATCH_INTERVAL: DurationSpec = DurationSpec::Range {
 /// How a watch message names the unit.
 const WATCH_NOUN: &str = "this work item";
 
+/// How a fault about a handed-over unit opens.
+const UNIT: &str = "it handed over a unit";
+
 /// The longest `id` a plugin may hand over: it becomes a run-directory name component, so it
 /// is bounded and alphabet-checked at decode.
 const MAX_ID: usize = 64;
-
-/// The longest `key`, a journal key and the claim, neither a path.
-const MAX_KEY: usize = 256;
 
 /// Everything a plugin trigger needs to talk to its child, its [`ForgeUnits`] `Config`.
 pub(crate) struct PluginSpine {
@@ -417,10 +419,10 @@ impl PluginUnit {
         }
         // An absent `key` defaults to the `id`, the common case of a globally unique id.
         let key = wire.key.unwrap_or_else(|| id.clone());
-        check_key("key", &key)?;
+        check_key(UNIT, "key", &key)?;
         // An absent `thread` defaults to the `key`.
         let claim = wire.claim.unwrap_or_else(|| key.clone());
-        check_key("thread", &claim)?;
+        check_key(UNIT, "thread", &claim)?;
         for (name, value) in &wire.env {
             let mut chars = name.chars();
             let legal = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
@@ -453,34 +455,32 @@ impl PluginUnit {
             }
             files.push((path, file.text));
         }
-        let mut fields = BTreeMap::new();
-        for (name, json) in &wire.fields {
-            if json.is_null() {
-                continue;
+        let fields = match item {
+            Some(item) => {
+                typed_fields(&wire.fields, &item.fields).map_err(|fault| match fault {
+                    FieldFault::Undeclared(name) => format!(
+                        "it handed over a unit with field `{name}`, which handle type `{}` does \
+                         not declare",
+                        item.name
+                    ),
+                    FieldFault::Mistyped { name, json, ty } => format!(
+                        "it handed over a unit whose field `{name}` is {}, and its manifest \
+                         declares it {}",
+                        crate::pluginworker::clipped(json),
+                        crate::pluginaction::spelled(ty)
+                    ),
+                })?
             }
-            let Some(item) = item else {
-                return Err(format!(
-                    "it handed over a unit with field `{name}`, and its manifest declares no \
-                     handle for the kind's item"
-                ));
-            };
-            let Some(ty) = item.fields.get(name) else {
-                return Err(format!(
-                    "it handed over a unit with field `{name}`, which handle type `{}` does \
-                     not declare",
-                    item.name
-                ));
-            };
-            let value = crate::pluginaction::from_json(json, ty).ok_or_else(|| {
-                format!(
-                    "it handed over a unit whose field `{name}` is {}, and its manifest \
-                     declares it {}",
-                    crate::pluginworker::clipped(json),
-                    crate::pluginaction::spelled(ty)
-                )
-            })?;
-            fields.insert(name.clone(), value);
-        }
+            None => match wire.fields.iter().find(|(_, json)| !json.is_null()) {
+                Some((name, _)) => {
+                    return Err(format!(
+                        "it handed over a unit with field `{name}`, and its manifest declares \
+                         no handle for the kind's item"
+                    ))
+                }
+                None => BTreeMap::new(),
+            },
+        };
         Ok(Self {
             id,
             key,
@@ -493,22 +493,6 @@ impl PluginUnit {
             bare: false,
         })
     }
-}
-
-/// The rule `key` and `thread` share: bounded by [`MAX_KEY`], no control characters.
-fn check_key(field: &str, value: &str) -> Result<(), String> {
-    if value.is_empty() || value.len() > MAX_KEY {
-        return Err(format!(
-            "it handed over a unit whose `{field}` is empty or longer than {MAX_KEY} characters"
-        ));
-    }
-    if value.chars().any(char::is_control) {
-        return Err(format!(
-            "it handed over a unit whose `{field}` carries a control character: `{}`",
-            value.escape_debug()
-        ));
-    }
-    Ok(())
 }
 
 /// The optional calls a plugin listed at `hello`. An unknown name is ignored, so a newer
@@ -936,10 +920,7 @@ impl Wire {
         call: &str,
         request: &impl Serialize,
     ) -> Result<R, String> {
-        self.exchange_with(call, request, |reply| {
-            serde_json::from_str(reply)
-                .map_err(|err| format!("it wrote a malformed `{call}` reply: {err}"))
-        })
+        self.exchange_with(call, request, |reply| decode_reply(call, reply))
     }
 
     /// The one chokepoint every call after `hello` goes through. Every failed call takes the
@@ -1052,9 +1033,11 @@ impl Wire {
     }
 
     /// Plugin action `action` with `args` as one `call` request, bound against the manifest
-    /// and sent through [`exchange`](Self::exchange). `Err` is a config fault: an undeclared
-    /// action or arguments that do not bind. A refusal or a failed wire is an [`ActionEnd`]
-    /// that is not ok, the call's `<leaf>.Error`.
+    /// and sent through [`exchange_with`](Self::exchange_with), its reply typed against what
+    /// the action returns, so a reply that breaks the manifest latches the wire as any
+    /// malformed one does. `Err` is a config fault: an undeclared action or arguments that do
+    /// not bind. A refusal or a failed wire is an [`ActionEnd`] that is not ok, the call's
+    /// `<leaf>.Error`.
     fn action(
         &self,
         action: &str,
@@ -1071,14 +1054,17 @@ impl Wire {
                 args,
             )?,
         };
+        let returns = Returns::of(&self.install, &self.schema, action);
         let started = Instant::now();
-        let (ok, error) = match self.exchange::<CallReply>(CALL, &request) {
-            Ok(reply) => reply.verdict(),
-            Err(problem) => (false, self.fault(problem)),
-        };
+        let (ok, error, made) = self
+            .exchange_with(CALL, &request, |reply| {
+                decode_reply::<CallReply>(CALL, reply)?.ended(action, returns)
+            })
+            .unwrap_or_else(|problem| (false, self.fault(problem), unmade(returns)));
         Ok(ActionEnd {
             ok,
             error,
+            made,
             duration: started.elapsed(),
         })
     }
@@ -1127,6 +1113,11 @@ impl Wire {
             }
         }
     }
+}
+
+/// `reply` decoded as the reply to `call`, or why it is not one.
+fn decode_reply<R: DeserializeOwned>(call: &str, reply: &str) -> Result<R, String> {
+    serde_json::from_str(reply).map_err(|err| format!("it wrote a malformed `{call}` reply: {err}"))
 }
 
 /// Decodes a `comments` reply: `null` is "could not look", and every `at` must be RFC 3339,
@@ -2050,6 +2041,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
 
+    use afkd_engine::action::Made;
     use afkd_engine::claimjournal::ClaimJournal as _;
     use afkd_engine::context::RunContext;
     use afkd_engine::testutil::{
@@ -2057,6 +2049,7 @@ mod tests {
     };
     use afkd_lang::{Entries, SettingsEntry, SettingsValue};
 
+    use crate::pluginaction::MAX_KEY;
     use crate::plugins::Plugins;
 
     /// A manifest declaring the `linear` **trigger** kind, whose `exec` is `bot` — the
@@ -2192,7 +2185,8 @@ main = true
             Self::planted(tmp, log, &body)
         }
 
-        /// The proto 2 `@acme/kanban` of the manifest fixture, answering by call as
+        /// The proto 2 `@acme/kanban` of the manifest fixture, with one more action,
+        /// `create(title)`, which returns the `Card` it made, answering by call as
         /// [`by_call`](Self::by_call)'s plugin does, but greeting in proto 2: its `hello`
         /// lists `calls`. Its [`decl`](Self::decl) is its main trigger kind, registered as
         /// `@acme/kanban.card`.
@@ -2214,7 +2208,9 @@ main = true
             let dir = tmp.path().join(name);
             std::fs::create_dir_all(&dir).expect("mk the plugin dir");
             let manifest = crate::manifest_v2::kanban_fixture(name)
-                .replace("exec = \"afkd-kanban\"", "exec = \"bot\"");
+                .replace("exec = \"afkd-kanban\"", "exec = \"bot\"")
+                + "\n[[action]]\nname = \"create\"\nreturns = \"Card\"\n\n  [[action.param]]\n  \
+                   name = \"title\"\n  type = \"str\"\n  required = true\n";
             std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest)
                 .expect("manifest");
             let exec = dir.join("bot");
@@ -5288,6 +5284,74 @@ main = true
             panic!("a latched wire faults the next beat");
         };
         assert!(fault.contains("malformed `call` reply"), "{fault}");
+    }
+
+    #[test]
+    fn a_returning_actions_handle_is_typed_and_a_malformed_one_latches_the_wire() {
+        let title = "カード ✓ — \"q\" `$(id)`\nsecond line";
+        let made = serde_json::json!({
+            "ok": true,
+            "handle": {"id": "9", "key": "kanban:9", "fields": {"title": title, "url": null}},
+        })
+        .to_string();
+        let plugin = Plugin::kanban(
+            &[],
+            &[(
+                "call",
+                &[
+                    &made,
+                    r#"{"ok":false,"error":"the board is archived — 保管済み","handle":{"id":"9"}}"#,
+                    r#"{"ok":true,"handle":{"id":"9","fields":{"title":42}}}"#,
+                ],
+            )],
+        );
+        let armed = Armed::new(&plugin, Vec::new());
+        armed.idle_beat();
+        let wire = &armed.trigger.inner.units().wire;
+        let create = || {
+            wire.action("create", vec![(None, text(title))])
+                .expect("the call binds")
+        };
+
+        // The handle is built as a handed-over unit's is: the same item, typed the same way.
+        let end = create();
+        assert_eq!((end.ok, end.error.as_str()), (true, ""));
+        let Made::Handle(Some(item)) = end.made else {
+            panic!("an ok returning call makes its handle: {:?}", end.made);
+        };
+        assert_eq!(
+            Payload::Item(item),
+            item_of(
+                "@acme/kanban",
+                "kanban:9",
+                [("title", Some(text(title))), ("url", None)]
+            )
+        );
+        let refused = create();
+        assert_eq!(
+            (refused.ok, refused.error.as_str(), refused.made),
+            (
+                false,
+                "the board is archived — 保管済み",
+                Made::Handle(None)
+            )
+        );
+        // A refusal leaves the wire in step.
+        armed.idle_beat();
+
+        let malformed = create();
+        let problem = "it answered `create` with a handle whose field `title` is 42, and its \
+                       manifest declares it str";
+        assert_eq!((malformed.ok, malformed.made), (false, Made::Handle(None)));
+        assert!(malformed.error.contains(problem), "{}", malformed.error);
+        let Err(fault) = armed.beat() else {
+            panic!("a latched wire faults the next beat");
+        };
+        assert!(fault.contains(problem), "{fault}");
+        assert_eq!(
+            plugin.calls_named("call")[0],
+            serde_json::json!({"call": "call", "action": "create", "args": {"title": title}})
+        );
     }
 
     #[test]

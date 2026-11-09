@@ -11,6 +11,7 @@ use afkd_lang::Value;
 use super::frame::{missing_key, not_passed, out_of_range, Frame};
 use super::value::{binary, unary, CallError, MemberVal, Val};
 use super::{self_ref, Evaluator, Fault};
+use crate::action::Made;
 use crate::context::RunContext;
 
 impl Evaluator<'_, '_> {
@@ -279,9 +280,10 @@ impl Evaluator<'_, '_> {
 
     /// `install.action(args)` (§16.3), sent over the context's trigger child when it
     /// serves `install`, and to a child of its own through the per-call seam otherwise:
-    /// each argument evaluated to data, an enum value as its member's name, and the
-    /// plugin's answer `nil` when ok, and otherwise its `<leaf>.Error`, whose `message` is
-    /// the plugin's error.
+    /// each argument evaluated to data, an enum value as its member's name. The plugin's
+    /// answer is `nil` when ok, and otherwise its `<leaf>.Error`, whose `message` is the
+    /// plugin's error; for an action that returns a handle, `.ok` of the handle it made, and
+    /// otherwise `.err` of that error.
     fn plugin_action(
         &self,
         frame: &mut Frame,
@@ -297,10 +299,13 @@ impl Evaluator<'_, '_> {
             self.seams.plugin_calls.call(install, action, values, ctx)
         }
         .map_err(|m| frame.fault(m))?;
-        if end.ok {
-            return Ok(Val::Nil);
-        }
-        Ok(Val::Error(Box::new(CallError::new(end.error))))
+        let error = Val::Error(Box::new(CallError::new(end.error)));
+        Ok(match (end.made, end.ok) {
+            (Made::Nothing, true) => Val::Nil,
+            (Made::Nothing, false) => error,
+            (Made::Handle(Some(item)), true) => Val::Ok(Box::new(super::slot::handle(&item))),
+            (Made::Handle(_), _) => Val::Err(Box::new(error)),
+        })
     }
 
     /// The arguments of a call of plugin `install`'s action or withable `name`, in written

@@ -1005,7 +1005,7 @@ A call that can fail returns its failure as a value. One that has nothing else t
 | `re.Error` | `message` | the `.err` of `re.match`, `re.find_all` and `re.replace` |
 | `csv.Error` | `message`, `line`, `column` | the `.err` of `csv.decode` and `csv.decode_rows` |
 | `http.Error` | `message` | the `.err` of `http.get`, `http.post` and `http.request` |
-| `<leaf>.Error` | `message` | every action of a plugin, such as `kanban.Error`; and the `.err` of a call to an agent of the plugin's worker kinds |
+| `<leaf>.Error` | `message` | every action of a plugin, such as `kanban.Error`, in the `.err` of one that returns a handle; and the `.err` of a call to an agent of the plugin's worker kinds |
 | `afkd.Process_Error` | `message`, `code` | the `error` of an `afkd.Process_Result` |
 | `afkd.Error` | `message` | the `error` of an `afkd.Outcome` |
 | `claude.Error`, `codex.Error` | `message` | the `.err` of a call to a claude or a codex agent or session |
@@ -2119,9 +2119,10 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 | `csv.decode`, `csv.decode_rows` | `Result[List[Map[str]], csv.Error]`, `Result[List[List[str]], csv.Error]` |
 | `http.get`, `http.post`, `http.request` | `Result[http.Response, http.Error]` |
 | a call to an agent or a session (§7.3) | `Result[T, claude.Error]` and `Result[T, codex.Error]`, `T` its reply type; for a plugin's worker kind `Result[<leaf>.Reply, <leaf>.Error]`, or `Result[str, <leaf>.Error]` when its manifest declares no reply fields |
+| a plugin action whose manifest names a handle type as its `returns` (§13.5) | `Result[<leaf>.<Handle>, <leaf>.Error]`, such as `Result[telegram.Message, telegram.Error]` |
 
 
-Read one with `match` (§4.14), which runs the `.ok` or the `.err` arm, or with `??` (§3.5), which gives the `.ok` value or the fallback. A result is one value: it does not destructure, and where its `T` is expected it is the ordinary type error. A plugin action that gave a value beside its error would return a result the same way; no action does yet. A call that returns only its error, such as `fs.make_dir` or `git.push`, still returns its `E?`.
+Read one with `match` (§4.14), which runs the `.ok` or the `.err` arm, or with `??` (§3.5), which gives the `.ok` value or the fallback. A result is one value: it does not destructure, and where its `T` is expected it is the ordinary type error. A call that returns only its error, such as `fs.make_dir` or `git.push`, still returns its `E?`.
 
 <!-- validate: steps -->
 ```afkd
@@ -4813,7 +4814,7 @@ A provider's manifest declares, with types, everything a config can name of it:
 | its main kind, if it marks one | `service(<leaf>)` or `<leaf>.agent(…)` | `service(kanban)`, `echoer.agent(…)` | §11.9, §7.1 |
 | every other kind | `service(<leaf>.<kind>)` or `<leaf>.<kind>_agent(…)` | `service(kanban.pr)`, `kanban.fast_agent(…)` | §13.4 |
 | a worker kind's agent type, and its reply type when it declares reply fields | `<leaf>.Agent` and `<leaf>.Reply` for the main kind, `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for another | `echoer.Agent`, `echoer.Reply`, `kanban.Fast_Agent` | §7.4 |
-| actions | `<leaf>.<action>(args)`, returning `<leaf>.Error?` | `kanban.move_to(card, "Review", ~at=.top)` | §13.5 |
+| actions | `<leaf>.<action>(args)`, returning `<leaf>.Error?`, or a `Result` of the handle it made when it names `returns` | `kanban.move_to(card, "Review", ~at=.top)` | §13.5 |
 | withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
 | its error type | `<leaf>.Error`, which its actions return and its worker kinds' calls give as their `.err` | `kanban.Error` | §2.9 |
@@ -4828,7 +4829,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 | `[[kind.setting]]` | a setting of the kind's services or agents, with its type, and its words, jitter, default or `required` |
 | `[[kind.slot]]` | a trigger kind's run slot, when it runs and what it is passed |
 | `[[kind.reply]]` | a worker kind's reply field beyond `value`, and never `duration`, `error`, `ok` or `text` |
-| `[[action]]` | an action and its parameters |
+| `[[action]]` | an action, its parameters, and the handle type it returns, if any |
 | `[[withable]]` | a withable and its parameters |
 | `[[handle]]` | a handle type and its fields |
 | `[config]` | a companion's or provider's config file schema |
@@ -4841,6 +4842,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 **Errors**
 
 - ``Plugin manifest <path>: declares setting `team` on kind `issue` with type `string`; `string` is `str` now: write `str` ``, at the manifest. `afkd install` prints the same after the staged manifest's path. For a handle's field it is ``… declares field `title` on handle `Issue` with type `string`; …``. A list's fix is `` write `List[str]` ``, and a map's `` write `Map[str]` ``.
+- ``Plugin manifest <path>: declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``, at the manifest, for a `returns` that names no handle type it declares, a scalar included; with none declared the tail is `; it declares no handle types`. A `[[withable]]` with a `returns` is ``declares withable `lock` with `returns`; only an action returns a handle``.
 - ``Plugin manifest <path>: declares setting `labels` on kind `issue` with type `list[str]`; `list` is `List` now: write `List[str]` ``, at the manifest, and `afkd install` prints the same after the staged manifest's path. A map's fix is `` write `Map[str]` ``. The message names the first retired word, and the fix writes every one anew.
 
 ### 13.4 Kinds
@@ -4881,6 +4883,7 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 
 - **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes `.word` (§2.4), and an action that acts on an item takes its handle first (§13.7).
 - **It returns `<leaf>.Error?`:** `nil` when the plugin did it, and otherwise an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
+- **An action that makes something returns it.** One whose `[[action]]` names a handle type of its manifest as its `returns` gives `Result[<leaf>.<Handle>, <leaf>.Error]` (§4.14): `.ok` of the handle the plugin made, `.err` of its refusal. The handle is of the type the plugin's trigger kinds pass a hook (§13.7), so an action that takes one takes a handle the plugin made and one a service was passed alike.
 - **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and sandbox, as a command would run, sends it the plugin's own settings file (§13.9), and ends it after the reply.
 - **Bounded.** afkd waits 60 seconds for a reply; a missed one is the call's error, and a trigger child that misses one is restarted.
 - **Never retried by afkd.** A retry is the plugin's to make.
@@ -4909,13 +4912,39 @@ digest :: service(interval) {
 
 `digest` is not a service of the `inbox` kind, so each run's `note` starts the plugin for that one call, in `QUEUE`.
 
+The plugin guide's `@local/telegram` returns the message `send` sent, which `edit` later changes ([An action that returns a handle](../plugins.md#an-action-that-returns-a-handle)):
+
+```afkd
+import "afkd"
+import "service:interval"
+import "@local/telegram"
+
+nightly :: service(interval) {
+  every 24h
+
+  on_run proc(run: afkd.Run) {
+    match telegram.send("-100", "nightly #{run.id} — ビルド started") {
+      .ok(msg) => {
+        $ make nightly
+        edited := telegram.edit(msg, "#{msg.body}, done ✓")
+        if edited != nil { fail("telegram.edit: #{edited.message}") }
+      }
+      .err(e) => fail("telegram.send: #{e.message}")
+    }
+  }
+}
+```
+
+`msg` is a `telegram.Message`, and `msg.body` is the body the plugin's reply gave it.
+
 **Errors**
 
 - `plugin kanban has no action "<name>"`. Hint: `did you mean "comment"?`, or `its actions are add_label, add_member, comment or move_to`.
 - `kanban.comment is an action of plugin kanban, not a value`. Hint: `call it: kanban.comment(…)`.
 - The errors of binding the arguments are §3.7's, as in `expected str, found int`, with the note `parameter name of locker.release takes a str`.
 - `unknown name "<word>"`, for a bare word as an enum argument (§2.4).
-- Warning: `the kanban.Error? that kanban.comment returns is never used` (§4.2).
+- Warning: `the kanban.Error? that kanban.comment returns is never used` (§4.2). For an action that returns a handle it is `the Result[telegram.Message, telegram.Error] that telegram.send returns is never used`, hint `match it, as in match telegram.send(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = telegram.send(…)`.
+- `Result[telegram.Message, telegram.Error] values cannot be compared`, for a returning action's call compared with `nil`. Hint: `read a result with match or ??`.
 - Fails the run when the plugin's answer does not fit the call: an action the running plugin does not declare, or an argument it cannot take.
 
 ### 13.6 Values

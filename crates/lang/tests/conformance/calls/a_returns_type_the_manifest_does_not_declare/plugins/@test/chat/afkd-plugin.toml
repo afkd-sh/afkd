@@ -1,0 +1,74 @@
+# `@test/chat` with its `send` returning `Mesage`, a type it does not declare.
+name = "@test/chat"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-chat"
+
+[[handle]]
+name = "Message"
+
+  [[handle.field]]
+  name = "chat"
+  type = "str"
+
+  [[handle.field]]
+  name = "body"
+  type = "str"
+
+[[kind]]
+name = "message"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "chat"
+  type = "str"
+  required = true
+
+  [[kind.slot]]
+  name = "on_run"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "message"
+    type = "Message"
+
+[[action]]
+name = "send"
+returns = "Mesage"
+
+  [[action.param]]
+  name = "chat"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "body"
+  type = "str"
+  required = true
+
+[[action]]
+name = "edit"
+
+  [[action.param]]
+  name = "message"
+  type = "Message"
+  required = true
+
+  [[action.param]]
+  name = "body"
+  type = "str"
+  required = true
+
+[[action]]
+name = "delete"
+
+  [[action.param]]
+  name = "message"
+  type = "Message"
+  required = true

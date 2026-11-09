@@ -2,8 +2,9 @@
 //! tables read into [`PluginSchema`], the checker's schema interface; the header is the
 //! app's discovery's. [`read`] also holds the rules that make a manifest usable by a
 //! config, so each is an install refusal too: every declared name must be spellable in a
-//! config, a trigger kind owns the signatures of its run slots, and a plugin's kinds,
-//! actions, withables and handle types share one namespace. It names no tracker.
+//! config, a trigger kind owns the signatures of its run slots, an action's `returns` names
+//! a handle type the manifest declares, and a plugin's kinds, actions, withables and handle
+//! types share one namespace. It names no tracker.
 
 use std::collections::BTreeMap;
 
@@ -114,12 +115,15 @@ struct ValueDecl {
     name: String,
 }
 
-/// One `[[action]]` or `[[withable]]` table.
+/// One `[[action]]` or `[[withable]]` table: `returns` is an action's.
 #[derive(Debug, Deserialize)]
 struct CallDecl {
     name: String,
     #[serde(default)]
     param: Vec<SettingDecl>,
+    /// The handle type the action gives back, by its bare name.
+    #[serde(default)]
+    returns: Option<String>,
 }
 
 /// The `[config]` table.
@@ -418,6 +422,17 @@ impl Handles<'_> {
             install: self.install.to_owned(),
             name: name.to_owned(),
         })
+    }
+
+    /// `; its handle types are Card, Pull_Request`, or `; it declares no handle types`: the
+    /// tail of a fault naming a handle type the manifest does not declare.
+    fn declared_tail(&self) -> String {
+        if self.declared.is_empty() {
+            "; it declares no handle types".to_owned()
+        } else {
+            let names: Vec<&str> = self.declared.keys().map(String::as_str).collect();
+            format!("; its handle types are {}", names.join(", "))
+        }
     }
 
     /// ` or a handle type it declares (Card, Pull_Request)`, or nothing when it declares
@@ -732,8 +747,26 @@ fn param_name(name: &str, owner: &str) -> Result<(), String> {
 
 /// One `[[action]]`'s or `[[withable]]`'s parameters, held to §8.1's order: required
 /// positionals, then defaulted ones, then the named-only ones. A handle param comes first
-/// of them all: the item the call acts on (§16.3).
+/// of them all: the item the call acts on (§16.3). An action's `returns` names a handle type
+/// the manifest declares; a withable returns an `afkd.Scope`, so it names none.
 fn read_call(decl: &CallDecl, what: &str, handles: &Handles<'_>) -> Result<CallSchema, String> {
+    let returns = match &decl.returns {
+        None => None,
+        Some(_) if what == "withable" => {
+            return Err(format!(
+                "declares withable `{}` with `returns`; only an action returns a handle",
+                decl.name
+            ))
+        }
+        Some(name) => Some(handles.get(name).ok_or_else(|| {
+            format!(
+                "declares {what} `{}` returning `{name}`, a type plugin {} does not declare{}",
+                decl.name,
+                handles.install,
+                handles.declared_tail()
+            )
+        })?),
+    };
     let owner = format!(" on {what} `{}`", decl.name);
     let mut params: Vec<ParamSchema> = Vec::with_capacity(decl.param.len());
     for param in &decl.param {
@@ -788,7 +821,7 @@ fn read_call(decl: &CallDecl, what: &str, handles: &Handles<'_>) -> Result<CallS
             default: key.default,
         });
     }
-    Ok(CallSchema { params })
+    Ok(CallSchema { params, returns })
 }
 
 /// `param`, typed as `handle`, held to a handle param's rules: the first of `before`, and

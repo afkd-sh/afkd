@@ -1,0 +1,22 @@
+// case: fail
+// spec: 16.3, 6.3, 7.9
+// A plugin action that names `returns` gives a result, not a `chat.Error?`: it is never nil,
+// so `== nil` and `!= nil` cannot compare it, and it is not the message it holds until it
+// is read with `match` or `??`. An action that names no `returns` still compares with nil.
+import "afkd"; import "service:interval"
+import "@test/chat"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    c := "-100"
+    t := "klart — 完了 ✓"
+    if chat.send(c, t) != nil { fail("not sent") } // error: Result[chat.Message, chat.Error] values cannot be compared // hint: read a result with match or ??
+    r := chat.send(c, t)
+    if r == nil { fail("not sent") } // error: Result[chat.Message, chat.Error] values cannot be compared // hint: read a result with match or ??
+    chat.send(c, t) // warning: the Result[chat.Message, chat.Error] that chat.send returns is never used // hint: match it, as in match chat.send(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = chat.send(…)
+    _ = chat.edit(chat.send(c, t), "x") // error: expected chat.Message, found Result[chat.Message, chat.Error] // note: parameter message of chat.edit takes a chat.Message
+    m := chat.send(c, t) ?? fail("not sent")
+    if chat.edit(m, "x") != nil { fail("not edited") }
+  }
+}

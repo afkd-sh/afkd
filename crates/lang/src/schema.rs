@@ -372,8 +372,9 @@ pub struct PluginSchema {
     pub workers: BTreeMap<String, KindSchema>,
     /// A companion's or provider's config file schema, if it declares one.
     pub config: Option<Schema>,
-    /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, and one that acts on an
-    /// item takes its handle first (§16.3).
+    /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, or a
+    /// `Result[<leaf>.<Handle>, <leaf>.Error]` when it names what it returns, and one that acts
+    /// on an item takes its handle first (§16.3).
     pub actions: BTreeMap<String, CallSchema>,
     /// What it offers to `with`, by name: each returns an `afkd.Scope` (§15.2).
     pub withables: BTreeMap<String, CallSchema>,
@@ -392,11 +393,14 @@ pub struct HandleSchema {
     pub fields: BTreeMap<String, ValueType>,
 }
 
-/// The parameters of a plugin's action or withable (§8.1, §16.3).
+/// The parameters of a plugin's action or withable (§8.1, §16.3), and what an action returns.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CallSchema {
     /// In declaration order: the positional ones, then the named-only ones.
     pub params: Vec<ParamSchema>,
+    /// The handle type an action that names `returns` gives back beside its error: always a
+    /// [`Type::Handle`]. `None` for an action that names none, and for every withable.
+    pub returns: Option<Type>,
 }
 
 /// One parameter of a [`CallSchema`].

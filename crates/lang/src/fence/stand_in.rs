@@ -310,6 +310,7 @@ name = "fetch_attachment"
 const GUIDE_PLUGINS: &[(&str, &str, &[&str])] = &[
     ("@local/inbox", "trigger-manifest", &["triage"]),
     ("@local/echoer", "worker-manifest", &[]),
+    ("@local/telegram", "returns-manifest", &[]),
 ];
 
 /// One stand-in plugin.
@@ -330,12 +331,13 @@ pub struct StandIn {
 /// manifest, the [`COMPANION`](super::COMPANION) `companion` fences configure (its manifest
 /// `web_ui_manifest`, the repo's example plugin's, read rather than retyped, so a setting
 /// the example renames reddens the fence that still writes the old one), and the plugin
-/// guide's own `@local/inbox`, with the `triage` skill its skills fence names, and
-/// `@local/echoer` worker.
+/// guide's own `@local/inbox`, with the `triage` skill its skills fence names, its
+/// `@local/echoer` worker, and its `@local/telegram`, whose `send` returns a handle.
 ///
-/// The inbox and echoer manifests are **lifted** from `plugins_md`, the guide's
-/// `trigger-manifest` and `worker-manifest` fences, rather than retyped, so a setting,
-/// action or reply field renamed in one fence and not the other reddens a check.
+/// The inbox, echoer and telegram manifests are **lifted** from `plugins_md`, the guide's
+/// `trigger-manifest`, `worker-manifest` and `returns-manifest` fences, rather than
+/// retyped, so a setting, action or reply field renamed in one fence and not the other
+/// reddens a check.
 ///
 /// # Errors
 ///

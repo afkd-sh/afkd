@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3
+// refused: declares action `send` returning `Mesage`, a type plugin @test/chat does not declare; its handle types are Message
+// A plugin's action names a handle type its manifest declares as `returns`, or its manifest
+// is refused at install and at load, naming the plugin and the handle types it declares.
+import "afkd"; import "service:interval"
+import "@test/chat"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = chat.send("-100", "klart")
+  }
+}

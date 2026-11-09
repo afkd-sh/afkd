@@ -92,12 +92,14 @@ impl TestSchemas {
                     "comment".into(),
                     CallSchema {
                         params: vec![card_param(), text("text")],
+                        returns: None,
                     },
                 ),
                 (
                     "move_to".into(),
                     CallSchema {
                         params: vec![card_param(), text("list"), at],
+                        returns: None,
                     },
                 ),
             ]),

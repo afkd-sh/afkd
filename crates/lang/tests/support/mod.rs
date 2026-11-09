@@ -1305,7 +1305,10 @@ impl TestSchemas {
             default: Some(afkd_lang::Value::Str("me".into())),
             ..text_param("member")
         };
-        let action = |params: Vec<ParamSchema>| CallSchema { params };
+        let action = |params: Vec<ParamSchema>| CallSchema {
+            params,
+            returns: None,
+        };
         let fields = |fields: &[(&str, ValueType)]| HandleSchema {
             fields: fields
                 .iter()

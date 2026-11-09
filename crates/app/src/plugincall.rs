@@ -7,6 +7,7 @@
 //! ```text
 //! → {"call":"call","proto":2,"action":"note","args":{…},"settings":{…}}
 //! ← {"ok":true}                           or {"ok":false,"error":"the board is archived"}
+//! ← {"ok":true,"handle":{"id":…,"key":…,"fields":{…}}}  (an action that returns a handle)
 //! → {"call":"enter","proto":2,"withable":"lock","args":{…},"settings":{}}
 //! → {"call":"exit","withable":"lock","args":{…}}
 //! ```
@@ -37,7 +38,9 @@ use afkd_system::cgroup::OomKill;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::factories::ProviderRegistry;
-use crate::pluginaction::{call_args, scope_args, CallReply, ScopeRequest, ENTER, EXIT};
+use crate::pluginaction::{
+    call_args, scope_args, unmade, CallReply, Returns, ScopeRequest, ENTER, EXIT,
+};
 use crate::plugins::ActionProvider;
 use crate::plugintrigger::{spawn_framer, Pipe};
 
@@ -162,14 +165,16 @@ impl PluginCalls for PluginCallAdapter {
             )?,
             settings: self.settings.of(install),
         });
+        let returns = Returns::of(install, &provider.schema, action);
         let started = Instant::now();
-        let (ok, error) = match self.exchange(provider, &request, ctx) {
-            Ok(reply) => reply.verdict(),
-            Err(problem) => (false, problem),
-        };
+        let (ok, error, made) = self
+            .exchange(provider, &request, ctx)
+            .and_then(|reply| reply.ended(action, returns))
+            .unwrap_or_else(|problem| (false, problem, unmade(returns)));
         Ok(ActionEnd {
             ok,
             error,
+            made,
             duration: started.elapsed(),
         })
     }
@@ -392,8 +397,10 @@ mod tests {
     use std::sync::mpsc;
     use std::sync::PoisonError;
 
+    use afkd_engine::action::Made;
     use afkd_engine::context::RunToken;
     use afkd_engine::log::CapturedOutput;
+    use afkd_engine::payload::Item;
     use afkd_engine::process::ProcessGroups;
     use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
@@ -1258,6 +1265,79 @@ mod tests {
             serde_json::json!({"call": "enter", "proto": 2, "withable": "hold", "args": {"name": "digest — 夜間 ✓"}, "settings": {}})
         );
         assert_eq!(requests[1].1["call"], "exit");
+    }
+
+    /// `@acme/chat`, a provider whose `send(chat, body)` returns the `Message` it made,
+    /// with fields `chat` and `body`.
+    const CHAT: &str = "name = \"@acme/chat\"\nversion = \"0.1.0\"\nproto = 2\n\
+                        shape = \"provider\"\nsource = \"https://example.com/afkd-chat\"\n\
+                        exec = \"bot\"\n\n[[handle]]\nname = \"Message\"\n\n  \
+                        [[handle.field]]\n  name = \"chat\"\n  type = \"str\"\n\n  \
+                        [[handle.field]]\n  name = \"body\"\n  type = \"str\"\n\n\
+                        [[action]]\nname = \"send\"\nreturns = \"Message\"\n\n  \
+                        [[action.param]]\n  name = \"chat\"\n  type = \"str\"\n  \
+                        required = true\n\n  [[action.param]]\n  name = \"body\"\n  \
+                        type = \"str\"\n  required = true\n";
+
+    #[test]
+    fn a_returning_action_gives_the_handle_its_child_answered() {
+        // The handle crosses typed against the manifest: a field of the wrong type is a
+        // false result naming it, as is a child that never answers, and neither makes one.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let body = "klart — 完了 ✓\nrad två";
+        let rows = [
+            (
+                "a handle",
+                r#"{"ok":true,"handle":{"id":"4711","key":"chat:-100/4711","fields":{"chat":"-100","body":"klart — 完了 ✓\nrad två"}}}"#,
+                (
+                    true,
+                    String::new(),
+                    Made::Handle(Some(Item {
+                        id: "4711".into(),
+                        key: "chat:-100/4711".into(),
+                        fields: BTreeMap::from([
+                            ("body".to_owned(), Some(text(body))),
+                            ("chat".to_owned(), Some(text("-100"))),
+                        ]),
+                        plugin: "@acme/chat".into(),
+                        handle: "Message".into(),
+                    })),
+                ),
+            ),
+            (
+                "a mistyped field",
+                r#"{"ok":true,"handle":{"id":"4711","fields":{"body":42}}}"#,
+                (
+                    false,
+                    "it answered `send` with a handle whose field `body` is 42, and its \
+                     manifest declares it str"
+                        .to_owned(),
+                    Made::Handle(None),
+                ),
+            ),
+            (
+                "a refusal",
+                r#"{"ok":false,"error":"chat not found — 見つからない"}"#,
+                (
+                    false,
+                    "chat not found — 見つからない".to_owned(),
+                    Made::Handle(None),
+                ),
+            ),
+        ];
+        for (tag, reply, (ok, error, made)) in rows {
+            let root = tmp.path().join(tag);
+            std::fs::create_dir_all(&root).expect("mk a root per row");
+            let seen = root.join("calls.jsonl");
+            let providers = registry_of(&root, "@acme/chat", CHAT, &answering(&seen, reply));
+            let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+            let args = vec![(None, text("-100")), (None, text(body))];
+            let end = adapter
+                .call("@acme/chat", "send", args, &ctx(&root))
+                .unwrap_or_else(|fault| panic!("{tag}: a result, not a fault: {fault}"));
+            assert_eq!((end.ok, end.error, end.made), (ok, error, made), "{tag}");
+            assert_eq!(groups.tracked_groups(), 0, "{tag} left a group behind");
+        }
     }
 
     /// The one-in-one-out rule, as the value it is decided through: a line already

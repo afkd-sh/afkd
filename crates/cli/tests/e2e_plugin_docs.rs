@@ -14,7 +14,8 @@
 //!   to end under the page's own manifest and config, its service's `on_done` calling the
 //!   plugin's two actions, and the guide's worker plugin answers the page's agent, whose
 //!   reply the service reads. The page's interval service calls the same plugin's action
-//!   from its `on_run`, in a child afkd starts for that one call.
+//!   from its `on_run`, in a child afkd starts for that one call, and its nightly build
+//!   edits the message its `telegram` plugin's `send` handed back.
 //! - **The transcripts are what afkd sends.** Each documented `→`/`←` line is compared as
 //!   **JSON** against the line really exchanged, with only the three measured members
 //!   masked — so a field the page invents, or one afkd adds, reds here rather than in a
@@ -25,6 +26,7 @@
 //! The two python-driven halves gate on `python3` and skip loudly without it, the idiom
 //! `e2e_pipeline.rs` already uses.
 
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -63,6 +65,9 @@ const EXAMPLES: &[&str] = &[
     "worker-config",
     "per-call-transcript",
     "command-config",
+    "returns-manifest",
+    "returns-transcript",
+    "returns-config",
     // Driven by `e2e_plugin_withables.rs`, which lifts its unit from these lines and
     // compares its `→` lines to the scope requests a real daemon sends.
     "scope-transcript",
@@ -321,6 +326,7 @@ fn the_guide_ships_no_uncopied_example() {
         "trigger-transcript",
         "trigger-calls-transcript",
         "worker-transcript",
+        "returns-transcript",
         "scope-transcript",
         "control-transcript",
     ] {
@@ -978,6 +984,130 @@ fn the_documented_action_runs_from_any_slot() {
         answered.iter().filter(|r| *r == reply).count(),
         1,
         "the documented reply, once: {answered:?}"
+    );
+}
+
+/// The page's `returns-config`, with the interval shortened, a sentinel guard ahead of the
+/// send so exactly one run reaches the plugin, and the build stood in for by a `touch`.
+///
+/// Only the lines a **test** has to own are rewritten, as [`one_run_digest_config`] does:
+/// the cadence, the guard, and `make nightly`, since the suite has no makefile to build.
+/// The sends, the match and the edit are the page's own, and the rewrite is asserted to
+/// have landed.
+fn one_run_nightly_config() -> String {
+    let config = example("returns-config")
+        .replace("every    24h", "every    200ms")
+        .replace(
+            "import \"std:env\"\n",
+            "import \"std:env\"\nimport \"std:fs\"\n",
+        )
+        .replace(
+            "  on_run proc(run: afkd.Run) {\n",
+            "  on_run proc(run: afkd.Run) {\n    \
+             if fs.is_file(\"#{HOME}/ran.marker\") { return }\n    \
+             $ touch \"$HOME/ran.marker\"\n",
+        )
+        .replace("$ make nightly", "$ touch built.marker");
+    assert!(
+        config.contains("every    200ms")
+            && config.contains("ran.marker")
+            && config.contains("import \"std:fs\"")
+            && config.contains("$ touch built.marker"),
+        "the nightly config's shape moved and this rewrite no longer applies:\n{config}"
+    );
+    config
+}
+
+/// A stand-in for the page's `telegram` executable, which the page does not show: it logs
+/// each request to `calls.jsonl` and answers with the `←` line the page's
+/// `returns-transcript` gives that request's action, so every reply byte is the page's.
+fn transcript_answerer(home: &Path, transcript: &[(Dir, Value)]) -> String {
+    let mut arms = String::new();
+    for pair in transcript.windows(2) {
+        let [(Dir::Out, request), (Dir::In, reply)] = pair else {
+            continue;
+        };
+        let reply = reply.to_string();
+        assert!(!reply.contains('\''), "a reply quotes into sh: {reply}");
+        let _ = writeln!(
+            arms,
+            "    *'\"action\":\"{}\"'*) printf '%s\\n' '{reply}' ;;",
+            request["action"]
+                .as_str()
+                .expect("a documented call names its action"),
+        );
+    }
+    format!(
+        "#!/bin/sh\n\
+         while IFS= read -r request; do\n  \
+         printf '%s\\n' \"$request\" >> '{calls}'\n  \
+         case \"$request\" in\n\
+         {arms}    \
+         *) printf '%s\\n' '{{\"ok\":false,\"error\":\"undocumented\"}}' ;;\n  \
+         esac\n\
+         done\n",
+        calls = home.join("calls.jsonl").display(),
+    )
+}
+
+#[test]
+fn the_documented_returning_action_edits_the_message_it_sent() {
+    // The page's returning action at the surface: its manifest installs, its config
+    // validates and runs, `send` is answered with the page's own `handle` reply, and the
+    // `edit` afkd then sends passes that message back with its `body` read off the reply.
+    // Every `→` line is compared with the page's transcript as JSON.
+    let dir = home_with(&one_run_nightly_config());
+    let transcript = transcript("returns-transcript");
+    let plugin = plugins_root(dir.path()).join("@local/telegram");
+    std::fs::create_dir_all(&plugin).expect("mk the documented plugin's dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), example("returns-manifest"))
+        .expect("write the manifest");
+    write_executable(
+        &plugin.join("afkd-telegram"),
+        transcript_answerer(dir.path(), &transcript),
+    );
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("mk the service's work dir");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "the documented config validates: {out}{err}");
+
+    let documented: Vec<Value> = transcript
+        .iter()
+        .filter(|(d, _)| *d == Dir::Out)
+        .map(|(_, line)| line.clone())
+        .collect();
+    let daemon = spawn_headless(dir.path(), &[]);
+    let called = wait_until(Duration::from_secs(30), || {
+        recorded(dir.path(), "calls.jsonl").len() >= documented.len()
+    });
+    signal_child(&daemon, libc::SIGINT);
+    let observed = wait_or_kill(daemon, Duration::from_secs(10));
+    let narration = String::from_utf8_lossy(&observed.stderr);
+    assert!(
+        called,
+        "the run never reached the edit; stderr=\n{narration}"
+    );
+
+    let sent = recorded(dir.path(), "calls.jsonl");
+    assert_eq!(
+        sent.iter().map(|c| masked(c.clone())).collect::<Vec<_>>(),
+        documented.into_iter().map(masked).collect::<Vec<_>>(),
+        "the page's transcript and what afkd really sent have diverged; stderr=\n{narration}"
+    );
+    // The edit came after the build, and the run that made both calls finished clean.
+    assert!(repo.join("built.marker").is_file(), "{narration}");
+    assert!(
+        !narration.contains("telegram.edit:") && !narration.contains("telegram.send:"),
+        "the run failed on a documented call: {narration}"
+    );
+    // The floor: the page shows a returning action and one taking back what it returned.
+    assert_eq!(
+        transcript
+            .iter()
+            .filter(|(d, l)| *d == Dir::In && l["handle"].is_object())
+            .count(),
+        1,
+        "the transcript shows one handle handed back"
     );
 }
 

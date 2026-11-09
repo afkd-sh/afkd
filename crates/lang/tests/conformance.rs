@@ -50,6 +50,13 @@
 //! environment. These are compiletest's `//@ rustc-env:` and
 //! `//@ aux-build:`.
 //!
+//! A `fail` case whose own plugin's manifest is refused, which no marker can claim since
+//! the tree is never checked, carries `// refused: <text>` after any env line: its own
+//! plugins must be refused at install, with `<text>` a substring of the refusal, and the
+//! case is not checked further. One whose plugins install, or are refused with other text,
+//! is reported. This is how a manifest rule that refuses at load is held to its message and
+//! its hint, the clause after its `;`.
+//!
 //! It is still checked, or run, and its misses are dropped; once it misses nothing it is
 //! reported, `a skipped case passes: drop its skip line`, so the skip and the issue close
 //! together. A skipped run case's golden is the spec's and is never blessed. This is Go's
@@ -100,7 +107,7 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use afkd_lang::fence::{build_tree, Plugins, DOC_HOME, ENTRY_FILE};
+use afkd_lang::fence::{build_tree, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
 use afkd_lang::PluginShape;
 
 use conformance_cases::{
@@ -337,15 +344,12 @@ fn run(kind: Kind) {
         match case {
             Ok(case) if case.kind == kind => {
                 ran += 1;
-                let found = if case.plugins.is_empty() {
+                let found = if case.plugins.is_empty() && case.refused.is_none() {
                     check_case(&case, &plugins)
                 } else {
-                    match installed(&shared, &case.plugins) {
-                        Ok(own) => check_case(&case, &own),
-                        Err(problem) => {
-                            failures.push(format!("{}: {problem}", case.shown));
-                            continue;
-                        }
+                    match plugins_of(&case, &shared, &mut failures) {
+                        Some(own) => check_case(&case, &own),
+                        None => continue,
                     }
                 };
                 failures.extend(skipped(&case, verdict(&case, &found)));
@@ -361,6 +365,25 @@ fn run(kind: Kind) {
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// The plugins `case` is checked under: `shared` with its own installed. `None` when its own
+/// are refused, or when its `// refused:` line expects a refusal: either way it is not
+/// checked, and each way it misses is pushed onto `failures`.
+fn plugins_of(case: &Case, shared: &[StandIn], failures: &mut Vec<String>) -> Option<Plugins> {
+    let shown = &case.shown;
+    match (installed(shared, &case.plugins), &case.refused) {
+        (Ok(own), None) => return Some(own),
+        (Err(problem), None) => failures.push(format!("{shown}: {problem}")),
+        (Err(problem), Some(text)) if problem.contains(text.as_str()) => {}
+        (Err(problem), Some(text)) => failures.push(format!(
+            "{shown}: its own plugin is refused otherwise: {problem}; the case expects: {text}"
+        )),
+        (Ok(_), Some(text)) => {
+            failures.push(format!("{shown}: its own plugin is not refused: {text}"));
+        }
+    }
+    None
 }
 
 #[test]
@@ -411,6 +434,59 @@ fn a_wrong_marker_and_an_unclaimed_diagnostic_are_both_reported() {
     assert_eq!(failures.len(), 2, "{failures:#?}");
     assert!(failures[0].starts_with("tests/conformance/t/x.afkd:3: marker not hit"));
     assert!(failures[1].starts_with("tests/conformance/t/x.afkd:4: unclaimed"));
+}
+
+#[test]
+fn a_refused_line_holds_a_cases_own_plugin_to_its_refusal() {
+    let shown = "tests/conformance/t/x";
+    let chat = include_str!("conformance_plugins/@test/chat/afkd-plugin.toml");
+    let misspelt = chat.replace("returns = \"Message\"", "returns = \"Mesage\"");
+    let refusal = "declares action `send` returning `Mesage`, a type plugin @test/chat does not \
+                   declare; its handle types are Message";
+    let failures_of = |manifest: &str, refused: &str| {
+        let entry = format!("// case: fail\n// refused: {refused}\nX :: 1\n");
+        let header = header(&format!("{shown}/{ENTRY_FILE}"), &entry).expect("the header reads");
+        let plugin = own_plugin(shown, "plugins/@test/chat/afkd-plugin.toml", manifest)
+            .expect("a manifest under plugins/")
+            .expect("it reads");
+        let case = Case::new(
+            Path::new(ROOT).join("t/x"),
+            shown.to_owned(),
+            vec![(ENTRY_FILE.to_owned(), entry)],
+            header,
+            vec![plugin],
+        );
+        let mut failures = Vec::new();
+        let plugins = plugins_of(&case, &shared(), &mut failures);
+        assert!(
+            plugins.is_none(),
+            "a refused case is not checked: {refused}"
+        );
+        failures
+    };
+
+    assert_eq!(failures_of(&misspelt, refusal), Vec::<String>::new());
+    assert_eq!(
+        failures_of(chat, refusal),
+        [format!("{shown}: its own plugin is not refused: {refusal}")]
+    );
+    assert_eq!(
+        failures_of(&misspelt, "its handle types are Card"),
+        [format!(
+            "{shown}: its own plugin is refused otherwise: the stand-in @test/chat {refusal}; \
+             the case expects: its handle types are Card"
+        )]
+    );
+
+    // Only a fail case, whose tree is never checked once refused, carries the line.
+    assert_eq!(
+        header("t/x.afkd", "// case: check\n// refused: twice\n"),
+        Err("t/x.afkd:2: only a fail case expects its own plugin refused".to_owned())
+    );
+    assert_eq!(
+        header("t/x.afkd", "// case: fail\n// refused:\n"),
+        Err("t/x.afkd:2: a refused line is // refused: <refusal text>".to_owned())
+    );
 }
 
 #[test]
