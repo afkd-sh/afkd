@@ -5,7 +5,7 @@
 //! a flat `plugins/inbox/` from before still loads. The manifest is read, never run, so
 //! `validate` and `doctor` never spawn a stranger's binary; the one write is
 //! [`crate::install`]'s rewrite of the `source` span in staging. [`Plugins::load_from`] is
-//! pure over a path; [`Plugins::discover`] resolves the real root.
+//! pure over a path; [`PluginsRoot::installed`] resolves the real root.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -426,13 +426,33 @@ impl Plugins {
     pub(crate) fn is_empty(&self) -> bool {
         self.installed.is_empty()
     }
+}
 
-    /// Loads the plugins under this host's `<config dir>/plugins`, the one anchor read here; an
-    /// unresolvable anchor is nothing installed.
-    pub(crate) fn discover() -> (Self, Vec<ConfigError>) {
-        match crate::paths::config_dir() {
-            Some(dir) => Self::load_from(&dir.join(crate::paths::PLUGINS_SUBDIR_LEAF)),
-            None => (Self::default(), Vec::new()),
+/// Where plugins are discovered: this host's `<config dir>/plugins`, or no root, which is
+/// nothing installed. A daemon resolves it once and hands it to every discovery after, so a
+/// test hands it one of its own.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PluginsRoot(Option<PathBuf>);
+
+impl PluginsRoot {
+    /// This host's `<config dir>/plugins`, the one anchor read here; an unresolvable anchor is
+    /// no root.
+    pub(crate) fn installed() -> Self {
+        Self(crate::paths::config_dir().map(|dir| dir.join(crate::paths::PLUGINS_SUBDIR_LEAF)))
+    }
+
+    /// The root at `dir`, which a test planted.
+    #[cfg(test)]
+    pub(crate) fn at(dir: &Path) -> Self {
+        Self(Some(dir.to_path_buf()))
+    }
+
+    /// Loads the plugins under this root, every manifest fault beside them; no root reads
+    /// nothing.
+    pub(crate) fn discover(&self) -> (Plugins, Vec<ConfigError>) {
+        match &self.0 {
+            Some(dir) => Plugins::load_from(dir),
+            None => (Plugins::default(), Vec::new()),
         }
     }
 }
@@ -658,7 +678,7 @@ fn fault_line(error: &ConfigError) -> String {
 /// not a `query_*`; an absent root is zero rows, exit 0.
 #[must_use]
 pub fn installed_plugins() -> PluginsReport {
-    let (plugins, faults) = Plugins::discover();
+    let (plugins, faults) = PluginsRoot::installed().discover();
     render_plugins(&plugins, &faults)
 }
 

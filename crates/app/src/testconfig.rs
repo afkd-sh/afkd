@@ -87,3 +87,29 @@ pub(crate) fn load_entry(entry: &Path, providers: &ProviderRegistry) -> Config {
         .config
         .expect("a load with no error carries a config")
 }
+
+/// A plugins root holding one manifest this afkd refuses: `linear`'s trigger kind types its
+/// setting `string`, the spelling `str` replaced. The dir, and the path of the manifest.
+pub(crate) fn broken_plugins_root() -> (tempfile::TempDir, PathBuf) {
+    let manifest = r#"name = "linear"
+version = "0.3.1"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-linear"
+exec = "afkd-linear"
+
+[[kind]]
+name = "linear"
+role = "trigger"
+main = true
+
+  [[kind.setting]]
+  name = "team"
+  type = "string"
+  required = true
+"#;
+    let rel = format!("linear/{}", crate::plugins::MANIFEST_FILENAME);
+    let (dir, _entry) = write_tree(&[(rel.as_str(), manifest)]);
+    let path = dir.path().join(rel);
+    (dir, path)
+}

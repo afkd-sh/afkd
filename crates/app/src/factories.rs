@@ -33,7 +33,7 @@ use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock,
 
 use crate::companion::CompanionSpec;
 use crate::pluginaction;
-use crate::plugins::{PluginKind, Plugins};
+use crate::plugins::{PluginKind, Plugins, PluginsRoot};
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::PluginWorker;
 use crate::{
@@ -201,7 +201,23 @@ impl ProviderRegistry {
     /// `validate`'s constructor. Every plugin that did load is held.
     #[must_use]
     pub fn installed() -> (Self, Vec<Finding>) {
-        let (plugins, faults) = Plugins::discover();
+        Self::from_root(&PluginsRoot::installed())
+    }
+
+    /// [`Self::installed`]'s first-fault twin, for `doctor`, the run and the daemon.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`ConfigError`] the discovery of the installed plugins raised.
+    pub fn installed_strict() -> Result<Self, ConfigError> {
+        Self::from_root_strict(&PluginsRoot::installed())
+    }
+
+    /// Discovers what is under `root`, every manifest fault a located [`Finding`]. Every
+    /// plugin that did load is held.
+    #[must_use]
+    pub(crate) fn from_root(root: &PluginsRoot) -> (Self, Vec<Finding>) {
+        let (plugins, faults) = root.discover();
         let findings = faults
             .into_iter()
             .map(|error| Finding {
@@ -212,13 +228,13 @@ impl ProviderRegistry {
         (Self::with_plugins(plugins), findings)
     }
 
-    /// [`Self::installed`]'s first-fault twin, for `doctor`, the run and the daemon.
+    /// [`Self::from_root`]'s first-fault twin.
     ///
     /// # Errors
     ///
-    /// Returns the first [`ConfigError`] the discovery of the installed plugins raised.
-    pub fn installed_strict() -> Result<Self, ConfigError> {
-        let (plugins, faults) = Plugins::discover();
+    /// Returns the first [`ConfigError`] the discovery under `root` raised.
+    pub(crate) fn from_root_strict(root: &PluginsRoot) -> Result<Self, ConfigError> {
+        let (plugins, faults) = root.discover();
         match faults.into_iter().next() {
             Some(fault) => Err(fault),
             None => Ok(Self::with_plugins(plugins)),

@@ -38,6 +38,7 @@ use crate::daemoncall;
 use crate::factories::{companion_specs, BuiltinSchema, ProviderRegistry};
 use crate::host::SocketHost;
 use crate::plugincall::ProviderSettings;
+use crate::plugins::PluginsRoot;
 use crate::proto::{ReloadOutcome, ServiceState};
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
 use crate::runtimes::DaemonRunTimes;
@@ -156,9 +157,11 @@ pub fn run_headless(
     // supervisor and every reload hold, so no seam bypasses clients. The attach seed comes
     // from the config here, so the host stays a pure relay.
     //
-    // The daemon's one plugin discovery, before the seed, which renders plugin kinds; the
-    // registry is carried into the build and the autoscale mints. Discovery runs nothing.
-    let providers = ProviderRegistry::installed_strict()?;
+    // The daemon's one resolution of the plugins root, and its first discovery, before the
+    // seed, which renders plugin kinds; the registry is carried into the build and the
+    // autoscale mints. Discovery runs nothing.
+    let plugins_root = PluginsRoot::installed();
+    let providers = ProviderRegistry::from_root_strict(&plugins_root)?;
     let registry = sandbox_registry(&config.sandboxes);
     let seed: Vec<ServiceState> = config
         .services
@@ -300,11 +303,11 @@ pub fn run_headless(
     }
 
     // The host gets the live lane registry, so `+`/`-` move the lanes runs wait on, the
-    // config path, so `afkd @host doctor` re-reads the file as it is now, and the memory
-    // ceilings, so that pass answers for this daemon's cgroups.
+    // config path and plugins root, so `afkd @host doctor` re-reads the file as it is now,
+    // and the memory ceilings, so that pass answers for this daemon's cgroups.
     if let Some(host) = &socket_host {
         host.set_lanes(Arc::clone(&queues));
-        host.set_config_path(config_path);
+        host.set_config(config_path, &plugins_root);
         host.set_memory_ceilings(Arc::clone(&ceilings));
     }
     // The reporter gets the lanes too, outside the host block, so an `afkd_queue` step
@@ -442,6 +445,7 @@ pub fn run_headless(
     while matches!(wake_rx.recv(), Ok(Wake::Reload)) {
         headless_reload(
             config_path,
+            &plugins_root,
             &process_groups,
             &active_runs,
             &queues,
@@ -526,6 +530,7 @@ fn sample_host_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
 )]
 fn headless_reload(
     config_path: &Path,
+    plugins_root: &PluginsRoot,
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
@@ -565,7 +570,7 @@ fn headless_reload(
     }
     // The reload's one plugin discovery; a manifest fault keeps the last good config, as a
     // config fault does.
-    let providers = match ProviderRegistry::installed_strict() {
+    let providers = match ProviderRegistry::from_root_strict(plugins_root) {
         Ok(providers) => providers,
         Err(err) => {
             return narrate(
@@ -1437,7 +1442,7 @@ mod tests {
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::RecordingReporter;
 
-    use crate::testconfig::{load_src, load_tree, load_tree_with, write_tree};
+    use crate::testconfig::{broken_plugins_root, load_src, load_tree, load_tree_with, write_tree};
 
     /// A config as the files of its package tree, each a `(path under the config dir,
     /// text)`; its entry is `daemon.afkd`.
@@ -1448,13 +1453,14 @@ mod tests {
         vec![("daemon.afkd", src.to_owned())]
     }
 
-    /// The config-of-record a daemon holds for `files`: loaded under the installed
-    /// providers, as boot loads it and as every `headless_reload` below loads the next
-    /// generation — a v2 load reads the installed plugins' settings files, so a config
-    /// loaded under the built-in registry alone would differ from the reload's on a host
-    /// with a companion installed.
-    fn load_installed(files: &Tree) -> Config {
-        let providers = ProviderRegistry::installed_strict().expect("the installed plugins load");
+    /// The config-of-record a daemon holds for `files`: loaded under the registry every
+    /// `headless_reload` below discovers from the root the test hands it, as boot loads it
+    /// and as the reload loads the next generation — a v2 load reads the discovered plugins'
+    /// settings files, so a config loaded under another registry could differ from the
+    /// reload's.
+    fn load_discovered(files: &Tree) -> Config {
+        let providers = ProviderRegistry::from_root_strict(&PluginsRoot::default())
+            .expect("no root discovers no fault");
         load_tree_with(files, &providers)
     }
 
@@ -2460,6 +2466,7 @@ mod tests {
         let mut cor = ConfigOfRecord::default();
         headless_reload(
             &path,
+            &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
@@ -2593,6 +2600,18 @@ mod tests {
         running: &[&str],
         prep: impl FnOnce(&HeadlessReporter),
     ) -> (Vec<String>, Vec<String>) {
+        reload_run_with(&PluginsRoot::default(), old, new, running, prep)
+    }
+
+    /// [`reload_run`] whose reload discovers its plugins under `plugins`; the config of
+    /// record is still [`load_discovered`]'s.
+    fn reload_run_with(
+        plugins: &PluginsRoot,
+        old: &Tree,
+        new: &Tree,
+        running: &[&str],
+        prep: impl FnOnce(&HeadlessReporter),
+    ) -> (Vec<String>, Vec<String>) {
         let (dir, path) = write_tree(new);
         let daemon = Arc::new(DaemonLog::start(
             dir.path(),
@@ -2613,12 +2632,13 @@ mod tests {
         prep(&reporter);
         let (control, control_rx) = control_channel();
         let mut cor = ConfigOfRecord {
-            config: load_installed(old),
+            config: load_discovered(old),
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
         headless_reload(
             &path,
+            plugins,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
@@ -2667,6 +2687,7 @@ mod tests {
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         headless_reload(
             &path,
+            &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             queues,
@@ -2714,7 +2735,7 @@ mod tests {
         // is what moves the slot.
         let queues = QueueRegistry::new();
         let mut cor = ConfigOfRecord {
-            config: load_installed(&main_file(&lane_src("heavy :: queue"))),
+            config: load_discovered(&main_file(&lane_src("heavy :: queue"))),
             ..ConfigOfRecord::default()
         };
         let capacity = || queues.slot("heavy").capacity();
@@ -2844,12 +2865,13 @@ mod tests {
         let mut client = attached_client(&sock);
 
         let mut cor = ConfigOfRecord {
-            config: load_installed(&main_file(&src)),
+            config: load_discovered(&main_file(&src)),
             ..ConfigOfRecord::default()
         };
         let reload = |queues: &Arc<QueueRegistry>, cor: &mut ConfigOfRecord| {
             headless_reload(
                 &path,
+                &PluginsRoot::default(),
                 &ChildProcessGroups::new(),
                 &ActiveRuns::new(),
                 queues,
@@ -2994,7 +3016,7 @@ mod tests {
             Arc::clone(&daemon),
         ));
         let (control, _control_rx) = control_channel();
-        let old = load_installed(&main_file(old_src));
+        let old = load_discovered(&main_file(old_src));
         // The daemon's own boot seed, in config order — what the registry starts as.
         let registry = sandbox_registry(&old.sandboxes);
         let seed: Vec<ServiceState> = old
@@ -3054,6 +3076,7 @@ mod tests {
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         headless_reload(
             &path,
+            &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
@@ -3124,7 +3147,7 @@ mod tests {
             Arc::clone(&daemon),
         ));
         let (control, _control_rx) = control_channel();
-        let old = load_installed(old);
+        let old = load_discovered(old);
         // The daemon's own boot seed, in config order — what the registry starts as.
         let registry = sandbox_registry(&old.sandboxes);
         let seed: Vec<ServiceState> = old
@@ -3149,6 +3172,7 @@ mod tests {
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         headless_reload(
             &path,
+            &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
@@ -3435,6 +3459,35 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_discovers_plugins_from_the_root_it_is_handed() {
+        // The reload's discovery reads the root the daemon resolved at boot, never the
+        // anchors the shell exported: a broken manifest under the handed root refuses the
+        // reload, naming that manifest, and the drift that would otherwise restage
+        // `infra.mongo` sends no control.
+        let (plugins_dir, manifest) = broken_plugins_root();
+        let (commands, log) = reload_run_with(
+            &PluginsRoot::at(plugins_dir.path()),
+            &drift_fixture(false, OLD_INIT),
+            &drift_fixture(false, NEW_INIT),
+            &["infra.keeper"],
+            |_| {},
+        );
+        assert_eq!(
+            commands,
+            Vec::<String>::new(),
+            "a refused discovery reconciles nothing"
+        );
+        let shown = manifest.display().to_string();
+        assert!(
+            log.iter().any(|line| line.contains("Reload failed · ")
+                && line.contains(&shown)
+                && line.contains("`string` is `str` now")
+                && line.contains("previous config still active")),
+            "the daemon log names the handed root's broken manifest: {log:?}",
+        );
+    }
+
+    #[test]
     fn a_reload_sends_the_supervisor_exactly_these_commands() {
         // The whole bug each row guards is a *missing* (or extra) wire message, so the
         // assertion is over the drained control channel, not over `Reconcile`'s verdicts.
@@ -3609,12 +3662,13 @@ mod tests {
         )));
         let (control, control_rx) = control_channel();
         let mut cor = ConfigOfRecord {
-            config: load_installed(&main_file("\n")),
+            config: load_discovered(&main_file("\n")),
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
         headless_reload(
             &config_path,
+            &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),

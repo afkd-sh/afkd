@@ -51,6 +51,7 @@ use serde::Serialize;
 use crate::backfill::{self, RunBases, RunCorpus};
 use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
 use crate::logfile;
+use crate::plugins::PluginsRoot;
 use crate::proto::{
     self, Auth, BackfillLog, Command, Event, Frame, Handshake, LaneState, Log, LogStream, Meta,
     NodeKind, NodeStatus, OutSize, ReloadOutcome, ServiceState, Trace, TraceEvent, TraceNode,
@@ -359,6 +360,9 @@ struct Inner {
     /// The config file this daemon loaded, which `doctor` and `validate` queries re-load,
     /// so they answer for the file as it stands now, as a reload would load it.
     config_path: Option<PathBuf>,
+    /// The plugins root this daemon discovers from, which `doctor` and `validate` queries
+    /// discover under again, as a reload would.
+    plugins_root: PluginsRoot,
     /// The single-flight guard for a [`Command::Doctor`] pass, the one query that spawns.
     /// An `Arc<AtomicBool>` cleared by the pass's own RAII guard, so a panicking pass
     /// cannot leave the daemon refusing forever.
@@ -499,6 +503,7 @@ impl SocketHost {
             lanes_sent: None,
             host_load: None,
             config_path: None,
+            plugins_root: PluginsRoot::default(),
             doctor_running: Arc::new(AtomicBool::new(false)),
             memory_ceilings: MemoryCeilings::unmanaged(),
         }));
@@ -785,10 +790,13 @@ impl SocketHost {
         lock(&self.shared).status = Some(status);
     }
 
-    /// Hands the registry the config file this daemon loaded, for `doctor` and `validate`
-    /// queries. A setter, like its siblings, since `start` sits at clippy's argument limit.
-    pub(crate) fn set_config_path(&self, path: &Path) {
-        lock(&self.shared).config_path = Some(path.to_path_buf());
+    /// Hands the registry the config file this daemon loaded and the plugins root it
+    /// discovers from, for `doctor` and `validate` queries. A setter, like its siblings, since
+    /// `start` sits at clippy's argument limit.
+    pub(crate) fn set_config(&self, path: &Path, plugins: &PluginsRoot) {
+        let mut inner = lock(&self.shared);
+        inner.config_path = Some(path.to_path_buf());
+        inner.plugins_root = plugins.clone();
     }
 
     /// Hands the host the daemon's memory ceilings, so `afkd @host doctor` answers for them.
@@ -2117,10 +2125,11 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
              readiness passes - gate it with a `bind { password }`",
         );
     }
-    let (config_path, running, ceilings) = {
+    let (config_path, plugins, running, ceilings) = {
         let inner = lock(shared);
         (
             inner.config_path.clone(),
+            inner.plugins_root.clone(),
             Arc::clone(&inner.doctor_running),
             Arc::clone(&inner.memory_ceilings),
         )
@@ -2147,7 +2156,7 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
                 // Discovery runs on this thread, so a remote and a local `doctor` see the
                 // same registry; a broken manifest is the answer.
                 || {
-                    crate::ProviderRegistry::installed_strict()
+                    crate::ProviderRegistry::from_root_strict(&plugins)
                         .and_then(|providers| crate::doctor(&path, &providers, &ceilings))
                 },
                 // The receiver may already have given up on the deadline, so the send is
@@ -2214,15 +2223,20 @@ pub(crate) fn report_answer(report: &crate::ReadinessReport) -> Arc<str> {
 }
 
 /// The answer to one [`Command::Validate`] query: the findings card for the config this
-/// daemon loaded, re-read now. It applies and spawns nothing, so it needs no gate, guard
-/// or deadline; a host with no config path refuses. The walk runs outside the lock.
+/// daemon loaded, re-read now under the plugins its root holds now. It applies and spawns
+/// nothing, so it needs no gate, guard or deadline; a host with no config path refuses. The
+/// walk runs outside the lock.
 fn validate_answer(shared: &Shared) -> Arc<str> {
-    let Some(path) = lock(shared).config_path.clone() else {
+    let (config_path, plugins) = {
+        let inner = lock(shared);
+        (inner.config_path.clone(), inner.plugins_root.clone())
+    };
+    let Some(path) = config_path else {
         return error_answer("this daemon has no config to check");
     };
     // The same surface the CLI's local arm calls, so a remote card cannot carry
     // different rows.
-    let (report, _providers) = crate::validate_report_installed(&path);
+    let (report, _providers) = crate::validate_from_root(&path, &plugins, false);
     card_answer(&crate::card::validate_card(
         &path.display().to_string(),
         &report,
@@ -5401,7 +5415,7 @@ mod tests {
         )
         .unwrap();
         host.set_status(status);
-        host.set_config_path(&config_path);
+        host.set_config(&config_path, &PluginsRoot::default());
         let lane = "ops.媒体-gpu";
         let queues = QueueRegistry::new();
         queues.slot(lane).set_capacity(2);
@@ -5647,9 +5661,9 @@ mod tests {
         let (_config_dir, config_path) = probeless_config();
         let (open, open_addr, _open_rx, _open_dir) =
             started_tcp_auth(AuthPolicy::Open, &[], RunBases::default());
-        open.set_config_path(&config_path);
+        open.set_config(&config_path, &PluginsRoot::default());
         let (gated, gated_addr, _gated_rx, gated_dir) = started_tcp("s3cret", &[]);
-        gated.set_config_path(&config_path);
+        gated.set_config(&config_path, &PluginsRoot::default());
 
         let mut open_client = TestClient::connect_tcp(open_addr);
         open_client.attach();
@@ -5721,7 +5735,7 @@ mod tests {
             None,
         )
         .unwrap();
-        host.set_config_path(&config_path);
+        host.set_config(&config_path, &PluginsRoot::default());
         let running = Arc::clone(&lock(&host.shared).doctor_running);
 
         running.store(true, Ordering::SeqCst);
@@ -5773,7 +5787,7 @@ mod tests {
             None,
         )
         .unwrap();
-        host.set_config_path(&config_path);
+        host.set_config(&config_path, &PluginsRoot::default());
         let running = Arc::clone(&lock(&host.shared).doctor_running);
 
         running.store(true, Ordering::SeqCst);
@@ -5790,6 +5804,49 @@ mod tests {
             "a query right after an answer is served, not refused: {second:?}"
         );
         assert!(!running.load(Ordering::SeqCst));
+        drop(host);
+    }
+
+    #[test]
+    fn the_served_passes_discover_plugins_from_the_root_the_host_is_handed() {
+        // `doctor` and `validate` discover under the root the daemon resolved at boot, never
+        // the anchors the shell exported: a broken manifest under the handed root is the
+        // doctor's refusal and a row of the validate card, each naming that manifest.
+        let (_config_dir, config_path) = probeless_config();
+        let (plugins_dir, manifest) = crate::testconfig::broken_plugins_root();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host = SocketHost::start(
+            &path,
+            &sender,
+            &Triggers::inert(),
+            &[],
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
+        host.set_config(&config_path, &PluginsRoot::at(plugins_dir.path()));
+        let shown = manifest.display().to_string();
+
+        let doctor = proto::from_line::<Frame>(doctor_answer(&host.shared, false).trim_end());
+        let Ok(Frame::Meta(Meta::Error { message })) = doctor else {
+            panic!("a broken manifest refuses the readiness pass: {doctor:?}");
+        };
+        assert!(
+            message.contains(&shown) && message.contains("`string` is `str` now"),
+            "the refusal names the handed root's manifest: {message}"
+        );
+
+        let validate = proto::from_line::<Frame>(validate_answer(&host.shared).trim_end());
+        let Ok(Frame::Meta(Meta::Validate { json })) = validate else {
+            panic!("the validate query answers with a card: {validate:?}");
+        };
+        assert!(
+            json.contains(&shown) && json.contains("`string` is `str` now"),
+            "the card carries the handed root's manifest: {json}"
+        );
         drop(host);
     }
 
@@ -6754,6 +6811,7 @@ mod tests {
             lanes_sent: None,
             host_load: None,
             config_path: None,
+            plugins_root: PluginsRoot::default(),
             doctor_running: Arc::new(AtomicBool::new(false)),
             memory_ceilings: MemoryCeilings::unmanaged(),
         }))

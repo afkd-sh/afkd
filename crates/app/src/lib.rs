@@ -74,6 +74,7 @@ pub use install::{
 pub use lint::{lint_files, lint_verdict, LintRule, LINT_RULES, MAX_LINE_CHARS};
 pub use paths::{default_config_path, DefaultConfigPathError, Family};
 pub use pluginindex::IndexFault;
+use plugins::PluginsRoot;
 pub use queueclient::run_queue;
 use reconcile::{collect_reachable_refs, ReachableRefs};
 pub use reloadclient::run_reload;
@@ -379,18 +380,23 @@ fn validate_report_as(
 /// so a local card and an `@host` card are byte-identical by construction. The registry
 /// comes back for the caller's next step.
 pub fn validate_report_installed(path: impl AsRef<Path>) -> (ValidationReport, ProviderRegistry) {
-    validate_installed_as(path.as_ref(), false)
+    validate_from_root(path.as_ref(), &PluginsRoot::installed(), false)
 }
 
 /// [`validate_report_installed`] for a file run by hand, `afkd FILE`: a `main` proc makes
 /// it a script even beside services (lang-v2 §3.7).
 pub fn validate_script_installed(path: impl AsRef<Path>) -> (ValidationReport, ProviderRegistry) {
-    validate_installed_as(path.as_ref(), true)
+    validate_from_root(path.as_ref(), &PluginsRoot::installed(), true)
 }
 
-/// [`validate_report_installed`], the entry file run by hand when `by_hand`.
-fn validate_installed_as(path: &Path, by_hand: bool) -> (ValidationReport, ProviderRegistry) {
-    let (providers, manifest_faults) = ProviderRegistry::installed();
+/// [`validate_report_installed`] over the plugins under `root`, the entry file run by hand
+/// when `by_hand`.
+pub(crate) fn validate_from_root(
+    path: &Path,
+    root: &PluginsRoot,
+    by_hand: bool,
+) -> (ValidationReport, ProviderRegistry) {
+    let (providers, manifest_faults) = ProviderRegistry::from_root(root);
     let mut report = validate_report_as(path, &providers, by_hand);
     splice_manifest_faults(&mut report, manifest_faults);
     (report, providers)
