@@ -57,10 +57,13 @@
 //! is reported. This is how a manifest rule that refuses at load is held to its message and
 //! its hint, the clause after its `;`.
 //!
-//! It is still checked, or run, and its misses are dropped; once it misses nothing it is
-//! reported, `a skipped case passes: drop its skip line`, so the skip and the issue close
-//! together. A skipped run case's golden is the spec's and is never blessed. This is Go's
-//! `test/` `// skip` and compiletest's `//@ ignore-*`, with the tracking issue required.
+//! A case that follows the spec where the code does not yet carries
+//! `// skip: <issue id>: <reason>` after its spec line, before any env line, naming the
+//! issue that tracks the mismatch, as `ABC-1234`. It is still checked, or run, and
+//! its misses are dropped; once it misses nothing it is reported, `a skipped case passes:
+//! drop its skip line`, so the skip and the issue close together. A skipped run case's
+//! golden is the spec's and is never blessed. This is Go's `test/` `// skip` and
+//! compiletest's `//@ ignore-*`, with the tracking issue required.
 //!
 //! The spec gate holds every numbered section of `docs/lang-v2.md` in chapters [`GATED`]
 //! with text of its own to two sides: a `check` or `run` case, and a `fail` case, each
@@ -986,11 +989,11 @@ fn a_repeated_or_skipped_ledger_number_is_reported() {
 fn a_skip_line_names_its_issue_and_a_reason() {
     for line in [
         "// skip: no",
-        "// skip: ENG-1234:",
-        "// skip: AFK-: x",
+        "// skip: ABC-1234:",
+        "// skip: ABC-: x",
         "// skip: -1234: x",
-        "// skip: afk-12: x",
-        "// skip: ENG-12a: x",
+        "// skip: abc-12: x",
+        "// skip: ABC-12a: x",
         "// skip: AbCd1234: x",
         "// skip:",
     ] {
@@ -1000,13 +1003,13 @@ fn a_skip_line_names_its_issue_and_a_reason() {
             "{line}"
         );
     }
-    let skip = "// skip: ENG-1234: the code gives no error where §2.2 says it does ✗";
+    let skip = "// skip: ABC-1234: the code gives no error where §2.2 says it does ✗";
     let read = header("t.afkd", &format!("// case: fail\n{skip}\nX :: 1\n")).expect("it reads");
     assert_eq!(
         read.skip,
         Some((
             2,
-            "ENG-1234: the code gives no error where §2.2 says it does ✗".to_owned()
+            "ABC-1234: the code gives no error where §2.2 says it does ✗".to_owned()
         ))
     );
     // A skipped case that passes is stale; one that misses is quiet.

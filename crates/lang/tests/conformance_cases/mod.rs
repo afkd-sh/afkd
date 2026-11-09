@@ -529,6 +529,8 @@ pub(crate) struct Header {
     pub(crate) refused: Option<String>,
 }
 
+/// Whether `text`, after `// skip: `, is `<issue id>: <reason>`: a team key of ASCII
+/// capital letters, `-` and a number, as in `ABC-1234`, then `: ` and a reason.
 fn is_skip(text: &str) -> bool {
     text.split_once(": ").is_some_and(|(id, reason)| {
         id.split_once('-').is_some_and(|(team, number)| {
