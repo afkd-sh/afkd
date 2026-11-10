@@ -6944,8 +6944,7 @@ impl<'a> Checker<'a> {
                 // Another daemon's service is never the running one.
                 let running =
                     daemon.is_none() && service.is_some_and(|s| self.is_running(sc, &s.value));
-                // A written `nil` is the omitted `wait` (§14.3).
-                let wait = arg("wait").filter(|w| !is_nil(&w.value));
+                let wait = arg("wait");
                 if let (true, "start", Some(service)) = (running, name, service) {
                     self.push(
                         sc.file,
@@ -6960,7 +6959,7 @@ impl<'a> Checker<'a> {
                     Some(Some(waits)) => waits,
                     // Not a literal: not judged.
                     Some(None) => true,
-                    None => !running,
+                    None => false,
                 };
                 if let Some(wait) = wait.filter(|w| running && literal_bool(&w.value) == Some(true))
                 {

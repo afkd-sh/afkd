@@ -10,7 +10,7 @@ import "@local/notes" as other
 
 digest :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = afkd.run("notes.triage")
+    _ = afkd.run("notes.triage", ~wait=true)
     $ echo #{other.GREETING}
   }
 }

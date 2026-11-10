@@ -366,10 +366,10 @@ const fn named_default(name: &'static str, ty: StdTy, value: &'static str) -> St
 }
 
 /// `afkd.start/stop/restart/run`'s parameters: the service, then `wait`, which defaults to
-/// `nil` (the automatic choice), `timeout`, which defaults to 10m (§14.3), and [`DAEMON`].
+/// `false`, `timeout`, which defaults to 10m (§14.3), and [`DAEMON`].
 const SERVICE_ACTION: &[StdParam] = &[
     pos("s", StdTy::ServiceName),
-    named_default("wait", StdTy::OptBool, "nil"),
+    named_default("wait", StdTy::Bool, "false"),
     named_default("timeout", StdTy::Duration, "10m"),
     DAEMON,
 ];
@@ -1686,12 +1686,7 @@ mod tests {
             assert_eq!(
                 shapes[1..],
                 [
-                    (
-                        "wait",
-                        Some(&Type::optional(Type::Bool)),
-                        true,
-                        Presence::Default
-                    ),
+                    ("wait", Some(&Type::Bool), true, Presence::Default),
                     ("timeout", Some(&Type::Duration), true, Presence::Default),
                     ("daemon", Some(&daemon), true, Presence::Default),
                 ],

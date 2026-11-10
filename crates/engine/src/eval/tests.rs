@@ -6562,7 +6562,7 @@ fn daemon_start_and_restart_send_their_control_and_wait() {
     ];
     for (verb, outcome, sent) in rows {
         let h = Harness::new(
-            &format!("r := afkd.{verb}(\"web\")\n$ echo #{{r == nil}}"),
+            &format!("r := afkd.{verb}(\"web\", ~wait=true)\n$ echo #{{r == nil}}"),
             WEB,
         );
         let (signal, command, scope) = answered(&h, outcome);
@@ -6582,7 +6582,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
     // is refused by the supervisor's ack: an error the caller sees, its node failed, and
     // an ignored one dropped (§7.9).
     let h = Harness::new(
-        "r := afkd.start(\"web\")\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.start(\"web\")\n$ echo after",
+        "r := afkd.start(\"web\", ~wait=true)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\nafkd.start(\"web\", ~wait=true)\n$ echo after",
         WEB,
     );
     let (ctx, rx) = h.controlled();
@@ -6651,7 +6651,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
     // `~timeout: duration = 10m` (§14.3): the stop is sent first, and only the waiting
     // on `web`'s drain gives up, failing its node.
     let mut h = Harness::new(
-        "r := afkd.stop(\"web\")\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\n$ echo after",
+        "r := afkd.stop(\"web\", ~wait=true)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\n$ echo after",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
@@ -6670,7 +6670,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
 
     // A written timeout replaces the default.
     let h = Harness::new(
-        "r := afkd.stop(\"web\", ~timeout=1h)\n$ echo #{r == nil}",
+        "r := afkd.stop(\"web\", ~wait=true, ~timeout=1h)\n$ echo #{r == nil}",
         WEB,
     );
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
@@ -6684,7 +6684,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
 #[test]
 fn calls_that_do_not_wait_never_use_the_default() {
     let mut h = Harness::new(
-        "a := afkd.stop(self)\nb := afkd.run(self)\nc := afkd.restart(\"web\", ~wait=false)\nd := afkd.run(\"web\", ~wait=false)\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil}",
+        "a := afkd.stop(self)\nb := afkd.run(self)\nc := afkd.restart(\"web\", ~wait=false)\nd := afkd.run(\"web\", ~wait=false)\ne := afkd.stop(\"web\")\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil} #{e == nil}",
         WEB,
     );
     // A wait would time out at once.
@@ -6696,7 +6696,10 @@ fn calls_that_do_not_wait_never_use_the_default() {
         inner: MockCommands::new(),
     };
     assert_eq!(h.run_over(&commands, &ctx), Signal::Proceed);
-    assert_eq!(commands.inner.seen(), ["echo 'true' 'true' 'true' 'true'"]);
+    assert_eq!(
+        commands.inner.seen(),
+        ["echo 'true' 'true' 'true' 'true' 'true'"]
+    );
     assert_eq!(h.clock.inner.waits(), [] as [Duration; 0]);
     // Only the calls on `web` went before the slot ended, to its whole family, and none
     // carries an ack.
@@ -6704,7 +6707,8 @@ fn calls_that_do_not_wait_never_use_the_default() {
     assert!(matches!(&early[..], [
         ControlRequest { command: ServiceControl::Restart { name: restart }, scope: ControlScope::Family, .. },
         ControlRequest { command: ServiceControl::Run { name: run }, scope: ControlScope::Family, .. },
-    ] if restart == "web" && run == "web"));
+        ControlRequest { command: ServiceControl::Stop(stop), scope: ControlScope::Family, .. },
+    ] if restart == "web" && run == "web" && stop == "web"));
     let deferred: Vec<ControlRequest> = commands.rx.lock().unwrap().try_iter().collect();
     assert!(matches!(&deferred[..], [
         ControlRequest { command: ServiceControl::Stop(stop), .. },
@@ -6714,22 +6718,38 @@ fn calls_that_do_not_wait_never_use_the_default() {
 }
 
 #[test]
-fn a_nil_wait_takes_the_automatic_choice() {
-    // Another service is waited on…
+fn a_call_waits_only_when_it_says_wait_true() {
+    // Another service, without `~wait=true`, is sent to its whole family and not waited on:
+    // the next line runs, and no clock wait starts…
+    let mut h = Harness::new("r := afkd.stop(\"web\")\n$ echo #{r == nil}", WEB);
+    // A wait would time out at once.
+    h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
+    let (ctx, rx) = h.controlled();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
+    assert_eq!(h.clock.inner.waits(), [] as [Duration; 0]);
+    let sent: Vec<ControlRequest> = rx.try_iter().collect();
+    assert!(matches!(&sent[..], [
+        ControlRequest { command: ServiceControl::Stop(name), scope: ControlScope::Family, ack: None },
+    ] if name == "web"));
+    assert_eq!(h.closed("afkd.stop web").0, NodeStatus::Ok);
+
+    // …with it, the call waits, bounded by the 10m default…
     let h = Harness::new(
-        "r := afkd.stop(\"web\", ~wait=nil)\n$ echo #{r == nil}",
+        "r := afkd.stop(\"web\", ~wait=true)\n$ echo #{r == nil}",
         WEB,
     );
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
     assert_eq!(h.clock.inner.waits(), [Duration::from_mins(10)]);
 
-    // …and the running one, passed through a `bool?` the checker cannot see through, is
+    // …and the running one, passed through a `bool` the checker cannot see through, is
     // deferred.
     let h = Harness::new(
         "halt(self)",
-        "halt :: proc(s: afkd.Service, wait: bool? = nil) {\n  afkd.stop(s.name, ~wait=wait)\n}\n",
+        "halt :: proc(s: afkd.Service, wait := false) {\n  afkd.stop(s.name, ~wait=wait)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
@@ -6835,7 +6855,7 @@ fn a_scripts_service_calls_go_to_its_daemon_through_the_reporter() {
     // computed copy sent without a wait, and one the daemon has no service by, whose
     // message is the call's error, `service` the name as written.
     let mut h = Harness::new(
-        "svc := \"lunchbox.develop\"\na := afkd.stop(svc, ~timeout=2h)\ni := 1\nb := afkd.run(\"develop.#{i}\", ~wait=false)\nweb := \"ウェブ\"\nc := afkd.restart(web)\nif c != nil {\n    $ echo #{a == nil} #{b == nil} [#{c.service}] #{c.message}\n}",
+        "svc := \"lunchbox.develop\"\na := afkd.stop(svc, ~wait=true, ~timeout=2h)\ni := 1\nb := afkd.run(\"develop.#{i}\", ~wait=false)\nweb := \"ウェブ\"\nc := afkd.restart(web)\nif c != nil {\n    $ echo #{a == nil} #{b == nil} [#{c.service}] #{c.message}\n}",
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().answering([
@@ -6859,7 +6879,7 @@ fn a_scripts_service_calls_go_to_its_daemon_through_the_reporter() {
         [
             "daemon_call:site:Local:Lifecycle { action: Stop, service: \"lunchbox.develop\", wait: true, timeout: 7200s }",
             "daemon_call:site:Local:Lifecycle { action: Trigger, service: \"develop.1\", wait: false, timeout: 600s }",
-            "daemon_call:site:Local:Lifecycle { action: Restart, service: \"ウェブ\", wait: true, timeout: 600s }",
+            "daemon_call:site:Local:Lifecycle { action: Restart, service: \"ウェブ\", wait: false, timeout: 600s }",
         ]
     );
     // Each is one `Lifecycle` node, as in a daemon's run, failed when the call is.
@@ -6974,7 +6994,7 @@ fn a_daemons_password_shows_in_no_trace_narration_or_message() {
     // message; the password, written or in a computed endpoint's daemon, is in none of them.
     let mut h = Harness::new(
         &format!(
-            "d := afkd.connect(\"build-box.lan:9000\", ~password=\"{SECRET}\")\nr := afkd.restart(\"ウェブ\", ~daemon=d)\nep := \"東京:http\"\nbad := afkd.connect(ep, ~password=\"{SECRET}\")\ns := afkd.stop(\"ウェブ\", ~daemon=bad)\nif r != nil && s != nil {{\n    $ echo #{{r.message}} / [#{{s.service}}] #{{s.message}}\n}}"
+            "d := afkd.connect(\"build-box.lan:9000\", ~password=\"{SECRET}\")\nr := afkd.restart(\"ウェブ\", ~wait=true, ~daemon=d)\nep := \"東京:http\"\nbad := afkd.connect(ep, ~password=\"{SECRET}\")\ns := afkd.stop(\"ウェブ\", ~wait=true, ~daemon=bad)\nif r != nil && s != nil {{\n    $ echo #{{r.message}} / [#{{s.service}}] #{{s.message}}\n}}"
         ),
         "",
     );
@@ -7044,7 +7064,7 @@ fn a_daemon_value_never_shows_its_password_and_compares_by_what_named_it() {
 fn a_run_that_reaches_no_daemon_says_so_in_its_error() {
     // The reporter's default: a detached run with nobody to serve its call.
     let h = Harness::new(
-        "r := afkd.stop(\"web\")\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}",
+        "r := afkd.stop(\"web\", ~wait=true)\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}",
         WEB,
     );
     let ctx = h.ctx().with_report(ReportHandle::noop());

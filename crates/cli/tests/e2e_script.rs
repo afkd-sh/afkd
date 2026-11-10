@@ -751,7 +751,7 @@ fn with_no_daemon_reload_and_quit_say_so() {
     let calls = [
         "afkd.reload()",
         "afkd.quit()",
-        "afkd.stop(\"lunchbox.develop\")",
+        "afkd.stop(\"lunchbox.develop\", ~wait=true)",
         "afkd.set_capacity(\"ops.重い\", 2)",
     ];
     let script = place.write("reload_and_quit.afkd", &calls_script(&calls));
@@ -785,7 +785,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     let script = place.write(
         "names.afkd",
         &format!(
-            "import \"afkd\"\n\nsay :: proc(err: afkd.Daemon_Error?) {{\n  if err != nil {{\n    $ echo [#{{err.service}}] #{{err.message}}\n  }} else {{\n    $ echo nil\n  }}\n}}\n\nmain :: proc(args: List[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", ~timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\"))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := afkd.get_capacity(args[0]) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
+            "import \"afkd\"\n\nsay :: proc(err: afkd.Daemon_Error?) {{\n  if err != nil {{\n    $ echo [#{{err.service}}] #{{err.message}}\n  }} else {{\n    $ echo nil\n  }}\n}}\n\nmain :: proc(args: List[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", ~wait=true, ~timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", ~wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := afkd.get_capacity(args[0]) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
         ),
     );
     let out = place.run(&[script.to_str().unwrap(), LANE]);

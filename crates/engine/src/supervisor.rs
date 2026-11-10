@@ -7852,8 +7852,8 @@ mod tests {
         )
     }
 
-    /// `afkd.<verb>(<target>)` naming the service `target`, with `wait` left to the
-    /// default when `None`.
+    /// `afkd.<verb>(<target>)` naming the service `target`, with `wait` left out when
+    /// `None`.
     fn lifecycle(action: afkd_lang::LifecycleAction, target: &str, wait: Option<bool>) -> ir::Stmt {
         use afkd_lang::LifecycleAction::{Restart, Start, Stop, Trigger};
         let verb = match action {
@@ -7915,8 +7915,8 @@ mod tests {
     #[test]
     fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
         // The ordering, on §4's motivating sequence: `afkd_stop db; afkd_start db2` in one body.
-        // The stop's `wait true` (the `Named` default) is what makes `db`'s cleanup happen-before
-        // `db2`'s init — the chain being
+        // The stop's `wait true` is what makes `db`'s cleanup happen-before `db2`'s init — the
+        // chain being
         //   db.cleanup → finish_stop's resolve → driver's step 2 → Start dispatch → db2.init.
         //
         // `db`'s cleanup parks on a test-owned switch, which turns the ordering from a
@@ -7930,8 +7930,8 @@ mod tests {
             InterpRunner::with_fs(FakeClock::new([]), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
             code_body(vec![
-                lifecycle(afkd_lang::LifecycleAction::Stop, "db", None),
-                lifecycle(afkd_lang::LifecycleAction::Start, "db2", None),
+                lifecycle(afkd_lang::LifecycleAction::Stop, "db", Some(true)),
+                lifecycle(afkd_lang::LifecycleAction::Start, "db2", Some(true)),
             ]),
             Body::default(),
         );
@@ -8042,7 +8042,7 @@ mod tests {
             InterpRunner::with_fs(FakeClock::new([]), StdArc::clone(&fs)),
             vec![Tick::UntilStop],
             code_body(vec![
-                lifecycle(afkd_lang::LifecycleAction::Stop, "db", None),
+                lifecycle(afkd_lang::LifecycleAction::Stop, "db", Some(true)),
                 marker("driver-after"),
             ]),
             Body::default(),

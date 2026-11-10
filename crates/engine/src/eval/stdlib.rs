@@ -1008,7 +1008,7 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `afkd.<verb>(s, ~wait = nil, ~timeout = 10m, ~daemon = nil)` (§14.3): the lifecycle
+    /// `afkd.<verb>(s, ~wait = false, ~timeout = 10m, ~daemon = nil)` (§14.3): the lifecycle
     /// send as a `Lifecycle` node, or, on the running service, the action deferred until the
     /// code ends. `s` is the service's name, or `self`. A call with a `daemon` goes to that
     /// daemon, and a script, which has no supervisor, goes to its own: the daemon reached
@@ -1030,9 +1030,9 @@ impl Evaluator<'_, '_> {
             service => def(frame, service, DefKind::Service)?,
         };
         let wait = match wait {
-            None | Some(Val::Nil) => None,
-            Some(Val::Bool(wait)) => Some(wait),
-            Some(other) => return Err(frame.fault(expected("wait", "a bool or nil", &other))),
+            None => false,
+            Some(Val::Bool(wait)) => wait,
+            Some(other) => return Err(frame.fault(expected("wait", "a bool", &other))),
         };
         let timeout = match timeout {
             None => WAIT_TIMEOUT,
@@ -1047,7 +1047,7 @@ impl Evaluator<'_, '_> {
         let label = format!("{call} {name}");
         // Another daemon's service is never the running one.
         if daemon.is_none() && targets_self(ctx, &name) {
-            if wait == Some(true) {
+            if wait {
                 return Err(frame.fault(format!("afkd.{verb} cannot wait on the running service")));
             }
             let id = ctx.trace.opened(
@@ -1073,8 +1073,7 @@ impl Evaluator<'_, '_> {
                 let request = DaemonRequest::Lifecycle {
                     action,
                     service: name.clone(),
-                    // Never the running service, so it waits unless told not to.
-                    wait: wait != Some(false),
+                    wait,
                     timeout,
                 };
                 let node = (NodeKind::Lifecycle, label, String::new());

@@ -2503,7 +2503,7 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 
 ### Controlling services
 
-`afkd.start`, `afkd.stop`, `afkd.restart` and `afkd.run` take a service's name as a string, `"web"`, or `self`, and the named arguments `wait` and `timeout`. A name written in a daemon config's code is checked when the config loads, so a misspelt one fails the load with the name it meant. `wait` is `nil` unless written: it waits on another service and not on `self`. `timeout` bounds the wait, 10m unless written; on expiry the call returns an `afkd.Daemon_Error` and the action still goes ahead. `afkd.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
+`afkd.start`, `afkd.stop`, `afkd.restart` and `afkd.run` take a service's name as a string, `"web"`, or `self`, and the named arguments `wait` and `timeout`. A name written in a daemon config's code is checked when the config loads, so a misspelt one fails the load with the name it meant. `wait` is `false` unless written: the call sends the action and returns. `~wait=true` waits for it, bounded by `timeout`, 10m unless written; on expiry the call returns an `afkd.Daemon_Error` and the action still goes ahead. `afkd.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
 
 ```afkd
 import "afkd"
@@ -2540,12 +2540,12 @@ maintenance :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run) {
-    err := afkd.stop("web", ~timeout=2m)
+    err := afkd.stop("web", ~wait=true, ~timeout=2m)
     if err != nil { fail("afkd.stop: #{err.message}") }
     $ ./migrate --apply
-    err = afkd.start("web")
+    err = afkd.start("web", ~wait=true)
     if err != nil { fail("afkd.start: #{err.message}") }
-    _ = afkd.run("warm_cache")
+    _ = afkd.run("warm_cache", ~wait=true)
   }
 }
 
@@ -2560,7 +2560,7 @@ watchdog :: service(interval) {
       return
     }
     if sh("curl -fsS http://127.0.0.1:8080/health", ~timeout=10s).error != nil {
-      _ = afkd.restart("web")
+      _ = afkd.restart("web", ~wait=true)
     }
   }
 }
@@ -2667,12 +2667,12 @@ release :: service(manual) {
     orion := afkd.connect("orion", ~password=env.get("ORION_PASSWORD"))
     lab := afkd.connect("lab.internal:9000", ~password=env.get("LAB_PASSWORD"))
     for host in [ orion, lab ] {
-      err := afkd.stop("lunchbox.develop", ~daemon=host, ~timeout=30m)
+      err := afkd.stop("lunchbox.develop", ~wait=true, ~daemon=host, ~timeout=30m)
       if err != nil { fail("stop: #{err.message}") }
     }
     $ ./publish-release
-    _ = afkd.start("lunchbox.develop", ~daemon=orion)
-    _ = afkd.start("lunchbox.develop", ~daemon=lab)
+    _ = afkd.start("lunchbox.develop", ~wait=true, ~daemon=orion)
+    _ = afkd.start("lunchbox.develop", ~wait=true, ~daemon=lab)
   }
 }
 ```

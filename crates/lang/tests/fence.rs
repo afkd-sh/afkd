@@ -744,7 +744,8 @@ fn a_daemon_calls_literal_name_frames_its_service_or_lane() {
     // name against its own, so the frame defines the one a literal names, a copy's base
     // included, once. A computed name, a qualified one and a `$` line's text frame nothing,
     // and the fence checks clean.
-    let steps = "_ = afkd.stop(\"develop\", ~timeout=2h)\n_ = afkd.start(\"develop.1\")\n\
+    let steps = "_ = afkd.stop(\"develop\", ~wait=true, ~timeout=2h)\n\
+                 _ = afkd.start(\"develop.1\")\n\
                  for i in 0..<2 {\n  _ = afkd.run(\"develop.#{i}\")\n}\n\
                  _ = afkd.set_capacity(\"heavy\", 1)\n_ = afkd.reset_capacity(\"heavy\")\n\
                  who := \"夜間\"\n_ = afkd.restart(who)\n\

@@ -25,17 +25,17 @@ develop :: service(manual) {
 }
 
 halt :: proc(s: afkd.Service, q: afkd.Queue) {
-  _ = afkd.stop(s) // error: expected str, found afkd.Service // note: parameter s of afkd.stop takes a str // note: "s" is an afkd.Service, declared here (daemon.afkd:27) // hint: write s.name
+  _ = afkd.stop(s, ~wait=true) // error: expected str, found afkd.Service // note: parameter s of afkd.stop takes a str // note: "s" is an afkd.Service, declared here (daemon.afkd:27) // hint: write s.name
   _ = afkd.reset_capacity(q) // error: expected str, found afkd.Queue // note: parameter q of afkd.reset_capacity takes a str // note: "q" is an afkd.Queue, declared here (daemon.afkd:27) // hint: pass the queue's name as a string, as in "heavy"
 }
 
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = afkd.start(develop) // error: afkd.start takes the service's name as a string // hint: write afkd.start("develop")
-    _ = afkd.stop(lunchbox.develop, ~timeout=2h) // error: afkd.stop takes the service's name as a string // hint: write afkd.stop("lunchbox.develop", ~timeout=2h)
-    _ = afkd.restart(develop.1) // error: afkd.restart takes the service's name as a string // hint: write "develop.1"
+    _ = afkd.start(develop, ~wait=true) // error: afkd.start takes the service's name as a string // hint: write afkd.start("develop", ~wait=true)
+    _ = afkd.stop(lunchbox.develop, ~wait=true, ~timeout=2h) // error: afkd.stop takes the service's name as a string // hint: write afkd.stop("lunchbox.develop", ~wait=true, ~timeout=2h)
+    _ = afkd.restart(develop.1, ~wait=true) // error: afkd.restart takes the service's name as a string // hint: write "develop.1"
     for i in 0..<3 {
-      _ = afkd.run(develop[i]) // error: afkd.run takes the service's name as a string // hint: write "develop.#{i}"
+      _ = afkd.run(develop[i], ~wait=true) // error: afkd.run takes the service's name as a string // hint: write "develop.#{i}"
       _ = afkd.stop(develop[i + 1], ~wait=false) // error: afkd.stop takes the service's name as a string // hint: write "develop.#{i + 1}"
     }
     _ = afkd.set_capacity(heavy, 1) // error: afkd.set_capacity takes the queue's name as a string // hint: write afkd.set_capacity("heavy", 1)
@@ -47,6 +47,6 @@ upkeep :: service(manual) {
     )
     _ = afkd.set_capacity(self, n) // error: expected str, found afkd.Service // note: parameter q of afkd.set_capacity takes a str
     _ = afkd.get_capacity(develop) // error: expected str, found afkd.Service // note: parameter q of afkd.get_capacity takes a str
-    _ = afkd.stop(nightly) // error: unknown name "nightly" // note: std functions take no bare enum words // hint: a string is quoted: "nightly"
+    _ = afkd.stop(nightly, ~wait=true) // error: unknown name "nightly" // note: std functions take no bare enum words // hint: a string is quoted: "nightly"
   }
 }

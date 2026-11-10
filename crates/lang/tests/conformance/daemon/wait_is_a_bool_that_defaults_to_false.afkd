@@ -1,0 +1,32 @@
+// case: fail
+// spec: 14.3
+import "afkd"; import "service:manual"
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+}
+
+heavy :: queue {
+  capacity 2
+}
+
+web :: service(manual) {
+  queue heavy
+  on_run proc(run: afkd.Run) {
+    $ echo 起動
+  }
+}
+
+upkeep :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    _ = afkd.stop("web")
+    _ = afkd.stop("web", ~wait=nil) // error: expected bool, found nil // note: parameter wait of afkd.stop takes a bool // hint: only a bool? holds nil; a bool never does
+    _ = afkd.stop(self, ~wait=nil) // error: expected bool, found nil // note: parameter wait of afkd.stop takes a bool // hint: only a bool? holds nil; a bool never does
+    _ = afkd.stop("web", ~wait="yes") // error: expected bool, found str // note: parameter wait of afkd.stop takes a bool
+    _ = afkd.stop("web", ~timeout=2h) // error: timeout bounds a wait, and this call does not wait // hint: drop the timeout, or pass ~wait=true
+    _ = afkd.stop("web", ~wait=true, ~timeout=2h)     // 長い: a drain that outlasts 10m
+    _ = afkd.stop(self, ~timeout=5m) // error: timeout bounds a wait, and this call does not wait // hint: a call on the running service never waits: drop the timeout
+    _ = afkd.restart("web", ~wait=false)
+    _ = afkd.run(self)
+  }
+}

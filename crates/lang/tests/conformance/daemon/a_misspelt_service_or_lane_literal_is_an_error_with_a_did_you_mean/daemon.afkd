@@ -18,26 +18,26 @@ develop :: service(manual) {
 }
 
 drain :: proc(i: int) {
-  _ = afkd.stop("devlop") // error: no service is named "devlop" // hint: did you mean "develop" (daemon.afkd:12)?
-  _ = afkd.stop("develop.#{i}")
+  _ = afkd.stop("devlop", ~wait=true) // error: no service is named "devlop" // hint: did you mean "develop" (daemon.afkd:12)?
+  _ = afkd.stop("develop.#{i}", ~wait=true)
 }
 
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = afkd.stop("develop")
-    _ = afkd.start("develop.1")
-    _ = afkd.start("develop.7")
-    _ = afkd.restart("devlop.1") // error: no service is named "devlop.1" // hint: did you mean "develop.1" (daemon.afkd:12)?
-    _ = afkd.run("lunchbox.develop")
-    _ = afkd.run("lunchbox.devlop") // error: no service is named "lunchbox.devlop" // hint: did you mean "lunchbox.develop" (lunchbox/jobs.afkd:5)?
-    _ = afkd.run("develop.jobs") // error: no service is named "develop.jobs" // hint: name a service of this config, as in "develop"
-    _ = afkd.stop("ウェブ") // error: no service is named "ウェブ" // hint: name a service of this config, as in "develop"
+    _ = afkd.stop("develop", ~wait=true)
+    _ = afkd.start("develop.1", ~wait=true)
+    _ = afkd.start("develop.7", ~wait=true)
+    _ = afkd.restart("devlop.1", ~wait=true) // error: no service is named "devlop.1" // hint: did you mean "develop.1" (daemon.afkd:12)?
+    _ = afkd.run("lunchbox.develop", ~wait=true)
+    _ = afkd.run("lunchbox.devlop", ~wait=true) // error: no service is named "lunchbox.devlop" // hint: did you mean "lunchbox.develop" (lunchbox/jobs.afkd:5)?
+    _ = afkd.run("develop.jobs", ~wait=true) // error: no service is named "develop.jobs" // hint: name a service of this config, as in "develop"
+    _ = afkd.stop("ウェブ", ~wait=true) // error: no service is named "ウェブ" // hint: name a service of this config, as in "develop"
     _ = afkd.set_capacity("hevy", 1) // error: no queue is named "hevy" // hint: did you mean "heavy" (daemon.afkd:10)?
     _ = afkd.set_capacity("HEAVY", 1)
     _ = afkd.reset_capacity("lunchbox.light")
     n := afkd.get_capacity("lunchbox.lihgt") ?? 0 // error: no queue is named "lunchbox.lihgt" // hint: did you mean "lunchbox.light" (lunchbox/jobs.afkd:3)?
     name := "devlop"
-    _ = afkd.stop(name)
+    _ = afkd.stop(name, ~wait=true)
     _ = afkd.restart("upkeep")
     drain(n)
   }

@@ -15,11 +15,11 @@
 // return only once the daemon confirms the action, so the ordering is observed: the
 // worker is fully stopped before the swap, and back up before the smoke run.
 //
-// `wait` is `nil` unless written: the call waits when it names ANOTHER service (as
-// here) and not for `self`; an action on `self` is deferred until the current slot
-// returns. A wait is bounded by `timeout`, 10m unless written, so a drain that can take
-// longer writes its own: past it the call returns an `afkd.Daemon_Error`, and the stop still
-// goes ahead once the in-flight jobs end.
+// `wait` is `false` unless written: the call sends the action and returns at once.
+// `~wait=true` waits, as here; an action on `self` is deferred until the current slot
+// returns and never waits. A wait is bounded by `timeout`, 10m unless written, so a drain
+// that can take longer writes its own: past it the call returns an `afkd.Daemon_Error`, and
+// the stop still goes ahead once the in-flight jobs end.
 //
 // `afkd.set_capacity("name", n)` drives a shared QUEUE LANE rather than a service: it
 // sets the lane's capacity, how many runs it admits at once. The release holds `build`
@@ -77,17 +77,17 @@ release :: service(manual) {
     // Drain in-flight jobs first: one can outlast the 10m default, so wait up to an hour.
     err := afkd.stop("background_worker", ~wait=true, ~timeout=1h)
     if err != nil { fail("afkd.stop: #{err.message}") }
-    err = afkd.set_capacity("build", 1)   // hold the shared lane down for the swap
+    err = afkd.set_capacity("build", 1)               // hold the shared lane down for the swap
     if err != nil { fail("afkd.set_capacity: #{err.message}") }
     swapped := sh("./scripts/swap-release.sh", ~timeout=30m)
     if swapped.error != nil { fail("swap: #{swapped.error.message}") }
-    err = afkd.reset_capacity("build")    // and put its declared capacity back
+    err = afkd.reset_capacity("build")                // and put its declared capacity back
     if err != nil { fail("afkd.reset_capacity: #{err.message}") }
-    err = afkd.restart("api_server")      // bounce onto the new release
+    err = afkd.restart("api_server", ~wait=true)      // bounce onto the new release
     if err != nil { fail("afkd.restart: #{err.message}") }
-    err = afkd.start("background_worker") // resume background jobs
+    err = afkd.start("background_worker", ~wait=true) // resume background jobs
     if err != nil { fail("afkd.start: #{err.message}") }
-    err = afkd.run("api_server")          // an immediate post-deploy run
+    err = afkd.run("api_server", ~wait=true)          // an immediate post-deploy run
     if err != nil { fail("afkd.run: #{err.message}") }
   }
 }

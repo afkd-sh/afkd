@@ -275,20 +275,20 @@ impl Interpreter<'_> {
     }
 
     /// Sends the lifecycle `action` to another service `name`, every live copy of it, and
-    /// waits for the supervisor's answer unless `wait` is `Some(false)`, bounded by `timeout`:
-    /// `None` when it was queued without waiting. A call on the running service's own family
+    /// waits for the supervisor's answer when `wait` is true, bounded by `timeout`: `None`
+    /// when it was queued without waiting. A call on the running service's own family
     /// never comes here: `service_action` defers it until the code has ended.
     pub(super) fn lifecycle(
         &self,
         action: LifecycleAction,
         name: &str,
-        wait: Option<bool>,
+        wait: bool,
         timeout: Duration,
         ctx: &RunContext,
     ) -> Option<LifecycleOutcome> {
         let keyword = action.keyword();
         let command = control_of(action, name.to_owned());
-        if wait == Some(false) {
+        if !wait {
             // One `OK` line: the action hands the command off and returns.
             Self::narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
             ctx.control.send_family(command);
@@ -359,8 +359,8 @@ mod tests {
         /// base, which addresses every live copy (ADR-0047 decision #8).
         scopes: Vec<ControlScope>,
         /// One per `sent` entry: whether the request carried an ack, i.e. whether the
-        /// send waited. The tell for the `wait` default, read off the request rather than
-        /// off the wall clock.
+        /// send waited. The tell for whether the send waited, read off the request rather
+        /// than off the wall clock.
         awaited: Vec<bool>,
         lines: Vec<String>,
     }
@@ -376,7 +376,7 @@ mod tests {
     fn dispatched_resolving(
         action: LifecycleAction,
         name: &str,
-        wait: Option<bool>,
+        wait: bool,
         resolved: LifecycleOutcome,
     ) -> Dispatched {
         let p = Parts::new();
@@ -418,7 +418,7 @@ mod tests {
     /// [`dispatched_resolving`] for a family operand, every awaited request resolving
     /// `Completed` — the supervisor's happy path.
     fn dispatched(action: LifecycleAction, name: &str) -> Dispatched {
-        dispatched_resolving(action, name, None, LifecycleOutcome::Completed)
+        dispatched_resolving(action, name, true, LifecycleOutcome::Completed)
     }
 
     /// ADR-0052 §5: each verb maps onto exactly one `ServiceControl`, enqueued onto the
@@ -473,29 +473,29 @@ mod tests {
         let rows = [
             (
                 Restart,
-                Some(false),
+                false,
                 Completed,
                 None,
                 "[OK] afkd_restart db (queued)",
             ),
             (
                 Stop,
-                None,
+                true,
                 Completed,
                 Some(Completed),
                 "[OK] afkd_stop db (completed)",
             ),
-            (Stop, None, NoOp, Some(NoOp), "[OK] afkd_stop db (no-op)"),
+            (Stop, true, NoOp, Some(NoOp), "[OK] afkd_stop db (no-op)"),
             (
                 Stop,
-                None,
+                true,
                 Superseded,
                 Some(Superseded),
                 "[OK] afkd_stop db (superseded)",
             ),
             (
                 Start,
-                None,
+                true,
                 Refused,
                 Some(Refused),
                 "[ERR] afkd_start db (refused: the daemon is shutting down)",
@@ -511,7 +511,7 @@ mod tests {
 
         let p = Parts::new();
         let lines = p.narrated(|interp, c| {
-            let outcome = interp.lifecycle(Stop, "db", None, TIMEOUT, c);
+            let outcome = interp.lifecycle(Stop, "db", true, TIMEOUT, c);
             assert_eq!(outcome, Some(Undelivered));
         });
         assert_eq!(lines, ["[svc] [OK] afkd_stop db (not delivered)"]);
@@ -538,17 +538,13 @@ mod tests {
         );
     }
 
-    /// A send to another service waits unless `wait` is `false` (ADR-0052 §4/§8). The tell
-    /// is whether the request carries an ack, so the assertion reads it off the request
+    /// A send to another service waits only when `wait` is `true` (ADR-0052 §4/§8). The
+    /// tell is whether the request carries an ack, so the assertion reads it off the request
     /// rather than off the wall clock.
     #[test]
-    fn a_send_waits_unless_wait_is_false() {
+    fn a_send_waits_only_when_wait_is_true() {
         use LifecycleOutcome::Completed;
-        for (wait, awaited, outcome) in [
-            (None, true, Some(Completed)),
-            (Some(true), true, Some(Completed)),
-            (Some(false), false, None),
-        ] {
+        for (wait, awaited, outcome) in [(true, true, Some(Completed)), (false, false, None)] {
             let d = dispatched_resolving(LifecycleAction::Stop, "db", wait, Completed);
             assert_eq!(d.awaited, [awaited], "wait {wait:?}");
             assert_eq!(d.outcome, outcome, "wait {wait:?}");
@@ -565,7 +561,7 @@ mod tests {
             LifecycleAction::Restart,
             LifecycleAction::Trigger,
         ] {
-            let d = dispatched_resolving(action, "bosse", None, LifecycleOutcome::Completed);
+            let d = dispatched_resolving(action, "bosse", true, LifecycleOutcome::Completed);
             assert_eq!(
                 d.scopes,
                 [ControlScope::Family],

@@ -14,7 +14,7 @@ upkeep :: service(manual) {
     _ = afkd.restart(self, ~daemon=afkd.connect("orion")) // error: self is a service of this daemon, so it takes no daemon // hint: name the service as a string, as in "upkeep"
     _ = afkd.run((self), ~wait=false, ~daemon=orion) // error: self is a service of this daemon, so it takes no daemon // hint: name the service as a string, as in "upkeep"
     _ = afkd.stop(self, ~daemon=nil)
-    _ = afkd.start("upkeep", ~daemon=orion)
+    _ = afkd.start("upkeep", ~wait=true, ~daemon=orion)
     _ = afkd.restart("upkeep", ~wait=true, ~timeout=5m, ~daemon=orion)
   }
 }

@@ -1,9 +1,10 @@
 //! End-to-end **service-lifecycle** tests through the real `afkd` binary: the cleanup that
 //! runs under a winding-down token. One interrupt runs every service's `on_stop` once; a
 //! waiting `afkd.stop` orders the target's `on_stop` (a whole instance family's, for a
-//! base name) before the driver's next statement, and a timed-out wait faults the run while
-//! the daemon drains clean; and a service with no `keep_runs` keeps only its failed run, which
-//! a restarted daemon does not count as the service's runs.
+//! base name) before the driver's next statement, one without `~wait=true` returns before it,
+//! and a timed-out wait faults the run while the daemon drains clean; and a service with no
+//! `keep_runs` keeps only its failed run, which a restarted daemon does not count as the
+//! service's runs.
 //!
 //! These use the sentinel-guard + `wait_or_kill` idioms documented in `common`,
 //! so assertions are invariant to how many times the interval runs.
@@ -113,9 +114,9 @@ beta :: service(interval) {
 // (guarded by a marker, so the interval's reruns are harmless) against a target service
 // that could not have produced the artifact on its own.
 
-/// ADR-0052 §4/§5a, lang-v2 §14.3: a waiting stop (the default when the operand names
-/// *another* service) blocks until the supervisor confirms the target reached its terminal
-/// state — drained and `on_stop` done. So `afkd.stop("db")` followed by another statement
+/// ADR-0052 §4/§5a, lang-v2 §14.3: a waiting stop (`~wait=true` on *another* service)
+/// blocks until the supervisor confirms the target reached its terminal state — drained and
+/// `on_stop` done. So `afkd.stop("db", ~wait=true)` followed by another statement
 /// **orders** `db`'s `on_stop` before that statement — the whole point of the wait, and
 /// the thing fire-and-forget cannot promise.
 ///
@@ -144,7 +145,7 @@ driver :: service(interval) {
   on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      afkd.stop("db")
+      afkd.stop("db", ~wait=true)
       $ echo driver-after >> order.log
     }
   }
@@ -186,12 +187,85 @@ driver :: service(interval) {
     );
 }
 
+/// lang-v2 §14.3: a stop without `~wait=true` sends the action and returns at once, even on
+/// another service. So the driver's next statements run while `db`'s `on_stop` is still going.
+///
+/// The proof is a happens-before chain through the shared, append-only log: `db`'s `on_stop`
+/// polls for `driver.after` (every 100ms, at most 10s) before it writes `db-stopped`, and the
+/// driver writes `driver-after` before it creates `driver.after`. With the call returning at
+/// once, `driver-after` is always first. A call that waited would hold the driver until `db`'s
+/// `on_stop` gave up polling, and `db-stopped` would land first.
+#[test]
+fn a_stop_without_wait_returns_before_the_targets_on_stop() {
+    let dir = dir_with_config(
+        r#"import "afkd"; import "service:interval"; import "service:manual"
+
+db :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ true
+  }
+
+  on_stop proc() {
+    $ for i in $(seq 1 100); do test -f driver.after && break; sleep 0.1; done; echo db-stopped >> order.log
+  }
+}
+
+driver :: service(interval) {
+  every 100ms
+
+  on_run proc(run: afkd.Run) {
+    if sh("test ! -f driven.marker").error == nil {
+      $ touch driven.marker
+      afkd.stop("db")
+      $ echo driver-after >> order.log
+      $ touch driver.after
+    }
+  }
+}
+"#,
+    );
+
+    let child = spawn_headless(dir.path(), &[]);
+    let ordered = {
+        // Both lines land, `db`'s within its 10s bound either way; the wait decides which is
+        // first.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let body = std::fs::read_to_string(dir.path().join("order.log")).unwrap_or_default();
+            if body.lines().count() >= 2 {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        ordered,
+        "order.log never gathered both lines; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    let body = std::fs::read_to_string(dir.path().join("order.log")).unwrap_or_default();
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(
+        lines,
+        ["driver-after", "db-stopped"],
+        "the stop returned before the target's on_stop, and the driver went on",
+    );
+}
+
 /// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so an
-/// `afkd.stop("bosse")` in another service parks **all four** copies of
+/// `afkd.stop("bosse", ~wait=true)` in another service parks **all four** copies of
 /// `bosse :: service(interval) { instances 4 … }`, not one copy while the other three run
 /// on, silently, under a satisfied narration.
 ///
-/// The wait default covers the whole family too, and that is what the ordering proves:
+/// The wait covers the whole family too, and that is what the ordering proves:
 /// each copy's `on_stop` appends `parked-<index>` (`AFKD_INSTANCE`, ADR-0047 #5), the
 /// driver appends `after` on its very next statement, and a fan-in that answered on the
 /// first copy would let `after` land in the middle.
@@ -220,7 +294,7 @@ deploy :: service(interval) {
   on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      afkd.stop("bosse")
+      afkd.stop("bosse", ~wait=true)
       $ echo after >> parked.log
     }
   }

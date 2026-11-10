@@ -841,7 +841,7 @@ before it checks for work — is a spare like an idle one: waiting does not rest
 stays. So a pool on a paused lane shrinks back to `develop.0`, waiting alone. A copy waiting
 with a run already due is never retired for age, since stopping it would lose that run.
 
-The plain name addresses every copy — `afkd.stop("develop")` stops them all, and
+The plain name addresses every copy — `afkd.stop("develop", ~wait=true)` stops them all, and
 `afkd restart develop` restarts them all — while `develop.1` addresses one, and
 `"develop.#{i}"` a computed one in code. The names `develop.0` to `develop.9` are reserved whenever
 `instances` is `auto` or above 1. `afkd top` shows the copies as one row, `develop ×3`, whose

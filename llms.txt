@@ -300,16 +300,16 @@ path, for an agent in a checkout, and by its web address, for one with network:
 
 **Scripts.** A `.afkd` file with a `main` proc is a script when run by hand: `afkd FILE
 [ARGS...]`, or executing the file through its `#!/usr/bin/env afkd` line, runs `main` once in
-the foreground, in the current directory, with no daemon. It is loaded alone, so it imports std
-packages and installed plugins but no package, and declares no queue or `daemon` block. A
+the foreground, in the current directory, with no daemon. It is loaded alone, so it imports
+std packages and installed plugins but no package, and declares no queue or `daemon` block. A
 service in it is skipped, which `afkd lint` reports; loaded by the daemon or `afkd validate`,
-the same file is a daemon config whose `main` is never called, and `afkd --install FILE` hands
-it to the daemon. `main` takes `()` or `(args: List[str])`, never the run, and a `main` that
-takes nothing refuses arguments. Each run gets a fresh scratch dir under the temp dir,
-`$AFKD_SCRATCH_DIR` to its commands and agents, removed on success and kept, its path printed,
-on failure. The exit code is 0 when `main` returns, 1 when the run fails or the file does not
-load, and 130 on Ctrl-C, after the running command is stopped and every `with` scope has torn
-down.
+the same file is a daemon config whose `main` is never called, and `afkd --install FILE`
+hands it to the daemon. `main` takes `()` or `(args: List[str])`, never the run, and a `main`
+that takes nothing refuses arguments. Each run gets a fresh scratch dir under the temp dir,
+`$AFKD_SCRATCH_DIR` to its commands and agents, removed on success and kept, its path
+printed, on failure. The exit code is 0 when `main` returns, 1 when the run fails or the file
+does not load, and 130 on Ctrl-C, after the running command is stopped and every `with` scope
+has torn down.
 
 ```conf
 #!/usr/bin/env afkd
@@ -828,7 +828,7 @@ and a copy waiting at a lane's door is never counted as capacity. A copy waiting
 before it has claimed anything counts as idle, its clock still running, so surplus waiters
 retire the same way and a paused lane shrinks the pool to `develop.0`; a copy waiting with a
 run already due is never retired for age. The plain name
-addresses every copy (`afkd.stop("develop")`), `"develop.1"` one, `"develop.#{i}"` a
+addresses every copy (`afkd.stop("develop", ~wait=true)`), `"develop.1"` one, `"develop.#{i}"` a
 computed one. `afkd top` shows the copies as one row, `develop ×3`, whose keys reach every copy.
 
 **Slots and payloads.** The base service owns `on_start proc()` and `on_stop proc()`, passed

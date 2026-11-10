@@ -608,9 +608,8 @@ exits `1` naming the shutdown:
 afkd start: The daemon is shutting down
 ```
 
-Its password is the one the call writes, and none when it writes none. It never
-prompts: a gated daemon and no password is the call's error, naming the
-endpoint:
+Its password is the one the call writes, and none when it writes none. It never prompts: a
+gated daemon and no password is the call's error, naming the endpoint:
 
 ```text
 afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, ~password=…)

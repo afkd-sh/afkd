@@ -2244,7 +2244,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_daemon_call_takes_a_name_as_a_string",
             "afkd.stop takes the service's name as a string",
-            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(other, ~timeout=1m)\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(other, ~wait=true, ~timeout=1m)\n  }\n}\n",
         ),
         main_case(
             "check/a_daemon_call_names_a_declared_service",

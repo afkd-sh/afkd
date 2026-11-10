@@ -9,13 +9,13 @@ import "std:io"
 main :: proc(args: List[str]) {
   orion := afkd.connect("orion")
   lab := afkd.connect(args[0], ~password=env.get("LAB_PW") ?? "s3cret-秘密")
-  stopped := afkd.stop("lunchbox.develop", ~daemon=orion, ~timeout=2h)
+  stopped := afkd.stop("lunchbox.develop", ~wait=true, ~daemon=orion, ~timeout=2h)
   if stopped != nil {
     fail("stop on orion: #{stopped.message}")
   }
   _ = afkd.start("selfdev.develop", ~daemon=lab, ~wait=false)
-  _ = afkd.restart(args[1], ~daemon=lab)
-  _ = afkd.run("develop.#{len(args)}", ~daemon=orion)
+  _ = afkd.restart(args[1], ~wait=true, ~daemon=lab)
+  _ = afkd.run("develop.#{len(args)}", ~wait=true, ~daemon=orion)
   match afkd.get_capacity("ops.heavy", ~daemon=lab) {
     .ok(now) => io.println("ops.heavy: #{now}")
     .err(err) => io.eprintln("#{err.message}")

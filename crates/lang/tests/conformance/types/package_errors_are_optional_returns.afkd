@@ -38,7 +38,7 @@ develop :: service(kanban) {
     if move_err != nil {
       $ echo "cannot move #{card.title}: #{move_err.message}"
     }
-    tried := Tried{ last: afkd.stop("site"), moved: move_err, fetched: nil }
+    tried := Tried{ last: afkd.stop("site", ~wait=true), moved: move_err, fetched: nil }
     _ = make("out/日本")
     code := exited(sh("make"))
     $ echo "#{text} #{code} #{tried.moved == nil} #{tried.last == nil}"
@@ -47,7 +47,7 @@ develop :: service(kanban) {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    stop_err := afkd.stop("develop")
+    stop_err := afkd.stop("develop", ~wait=true)
     if stop_err != nil {
       $ echo "#{stop_err.service}: #{stop_err.message}"
     }

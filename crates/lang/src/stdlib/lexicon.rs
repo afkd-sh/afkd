@@ -307,8 +307,8 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("afkd"), "start"),
-            "afkd.start(s: str, ~wait: bool? = nil, ~timeout := 10m, ~daemon: afkd.Daemon? = \
-             nil) -> afkd.Daemon_Error?"
+            "afkd.start(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) \
+             -> afkd.Daemon_Error?"
         );
         assert_eq!(
             written_as(Some("afkd"), "connect"),

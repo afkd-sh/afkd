@@ -21,7 +21,7 @@ web :: service(manual) {
 }
 
 drain :: proc(d: afkd.Daemon?, name: str) -> afkd.Daemon_Error? {
-  afkd.stop(name, ~daemon=d, ~timeout=2h)
+  afkd.stop(name, ~wait=true, ~daemon=d, ~timeout=2h)
 }
 
 upkeep :: service(manual) {
@@ -30,12 +30,12 @@ upkeep :: service(manual) {
     vega := afkd.connect("[2001:db8::1]:9000", ~password=env.get("ORION_PW"))
     fleet := Fleet{ daemon: afkd.connect("build-box.lan:8788"), lane: "ops.重い" }
     daemons := [ orion, vega, fleet.daemon ]
-    _ = afkd.start("lunchbox.develop", ~daemon=orion)
+    _ = afkd.start("lunchbox.develop", ~wait=true, ~daemon=orion)
     _ = afkd.stop("web", ~daemon=vega, ~wait=true, ~timeout=2h)
-    _ = afkd.restart("ウェブ.サービス", ~timeout=5m, ~daemon=daemons[1])
+    _ = afkd.restart("ウェブ.サービス", ~wait=true, ~timeout=5m, ~daemon=daemons[1])
     _ = afkd.run("web.#{len(daemons)}", ~wait=false, ~daemon=fleet.daemon)
     _ = afkd.run("upkeep", ~wait=true, ~daemon=orion)
-    _ = afkd.stop("devlop", ~daemon=orion)
+    _ = afkd.stop("devlop", ~wait=true, ~daemon=orion)
     n := afkd.get_capacity(fleet.lane, ~daemon=fleet.daemon) ?? 0
     _ = afkd.set_capacity("hevy", n, ~daemon=orion)
     _ = afkd.reset_capacity("heavy", ~daemon=orion)
@@ -43,8 +43,8 @@ upkeep :: service(manual) {
     _ = afkd.quit(~daemon=orion)
     _ = drain(orion, "web")
     _ = drain(nil, "web")
-    _ = afkd.start("web")
-    _ = afkd.stop("web", ~daemon=nil)
+    _ = afkd.start("web", ~wait=true)
+    _ = afkd.stop("web", ~wait=true, ~daemon=nil)
     _ = afkd.set_capacity("heavy", 1)
     _ = afkd.reload()
     $ echo "#{orion == vega} #{orion != fleet.daemon} #{n}"

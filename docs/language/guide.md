@@ -3341,7 +3341,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - It declares constants, structs, enums, schemas, type aliases, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
 - `afkd.reload()` asks your running daemon to reload its config, and returns an error when none is running.
 - `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
-- `afkd.stop("lunchbox.develop")`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
+- `afkd.stop("lunchbox.develop", ~wait=true)`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
 - Each of these calls takes a daemon last, as `daemon`, to act on another machine's daemon the way
   `afkd @orion stop` does. A gated daemon's call with none returns an error that says to write one,
   and never prompts.
@@ -3357,7 +3357,7 @@ main :: proc(args: List[str]) {
   password := env.get("AFKD_PASSWORD")
   for host in args {
     target := afkd.connect(host, ~password)
-    stopped := afkd.stop("lunchbox.develop", ~daemon=target, ~timeout=30m)
+    stopped := afkd.stop("lunchbox.develop", ~wait=true, ~daemon=target, ~timeout=30m)
     if stopped != nil { fail("#{host}: #{stopped.message}") }
     io.println("stopped on #{host}")
   }

@@ -38,7 +38,7 @@ checks :: proc(xs: List[str], path: str, card: kanban.Card, web: afkd.Service, m
   y := notify("x") // error: notify returns nothing, so it is a statement only // hint: call it on a line of its own
   z := time.sleep(1s) // error: time.sleep returns nothing, so it is a statement only // hint: call it on a line of its own
   fs.make_dir("#{path}/ünï") // warning: the fs.Error? that fs.make_dir returns is never used // hint: check it, as in err := fs.make_dir(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.make_dir(…)
-  afkd.stop(web.name) // warning: the afkd.Daemon_Error? that afkd.stop returns is never used // hint: check it, as in err := afkd.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = afkd.stop(…)
+  afkd.stop(web.name, ~wait=true) // warning: the afkd.Daemon_Error? that afkd.stop returns is never used // hint: check it, as in err := afkd.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = afkd.stop(…)
   checked() // warning: the afkd.Process_Result that checked returns is never used // hint: check it, as in r := checked(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = checked(…)
   wrapped(path) // warning: the fs.Error? that wrapped returns is never used // hint: check it, as in err := wrapped(…) then if err != nil { fail(err.message) }, or drop it with _ = wrapped(…)
   claude.session(critic) // warning: the claude.Session that claude.session returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = claude.session(…)
