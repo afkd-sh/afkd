@@ -1,4 +1,7 @@
 //!
+//! It also pins how a run that panics lists: failed, with its trace and `run.log`, through a
+//! debug-only test seam.
+//!
 //! The sibling of `e2e_status.rs` — same two-home prologue, same `daemon_with` /
 //! `free_loopback_port` / `wait_for_log` barriers, no PTY: `runs` has no terminal, so the
 //! observables are the process's own stdout/stderr and its exit code.
@@ -44,8 +47,17 @@ const RUN_CMD: &str = "sleep 0.05";
 /// Starts a daemon on a fresh home holding the tree `main` + `packages` ([`dir_with_tree`]), and
 /// waits for its control socket.
 fn daemon_with(main: &str, packages: &[(&str, &str)]) -> (tempfile::TempDir, Daemon) {
+    daemon_with_env(main, packages, &[])
+}
+
+/// Like [`daemon_with`], with each `(name, value)` of `env` set on the daemon.
+fn daemon_with_env(
+    main: &str,
+    packages: &[(&str, &str)],
+    env: &[(&str, &str)],
+) -> (tempfile::TempDir, Daemon) {
     let dir = dir_with_tree(main, packages);
-    let daemon = spawn_headless(dir.path(), &[]);
+    let daemon = spawn_headless_with_env(dir.path(), &[], env);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
         "the daemon never bound its control socket"
@@ -257,4 +269,176 @@ fn a_remotely_listed_pair_is_a_trace_argument() {
     assert_eq!(scrape_pair(&local), (service, run));
 
     drain(daemon);
+}
+
+// --- a run that panics is a failed run --------------------------------------------------
+
+/// A run that panics, through `AFKD_TEST_PANIC_RUN` (a debug build's seam, so `cargo test
+/// --release` has no way to make one), is a failed run: listed `failed`, its trace closed and
+/// its `run.log` naming the panic, counted under `fail`, and the service keeps polling, so a
+/// second run panics too and `on_stop` runs only on the drain. Uncaught, the run was never
+/// reported and its dir held only an empty `run.log`, so `afkd runs` could not list it.
+#[cfg(debug_assertions)]
+#[test]
+fn a_panicking_run_lists_failed_with_its_trace_and_run_log() {
+    let reason = format!("panicked: a test panic in a run of {SVC}");
+    let (dir, daemon) = daemon_with_env(
+        "",
+        &[(
+            "lunchbox",
+            r#"import "afkd"; import "service:interval"
+develop :: service(interval) {
+  every 1h
+
+  on_start proc() {
+    $ touch started
+  }
+
+  on_run proc(run: afkd.Run) {
+    $ echo never reached
+  }
+
+  on_stop proc() {
+    $ touch cleaned-up
+  }
+}
+"#,
+        )],
+        &[("AFKD_TEST_PANIC_RUN", SVC)],
+    );
+    let home = dir.path();
+    // Armed: the seam spared `on_start`, whose panic would have crashed the service.
+    assert!(
+        wait_for_log(home, &format!("service {SVC}: armed")),
+        "the service never armed; log=\n{}",
+        log(home)
+    );
+
+    // Polls the listing until it holds `count` runs, all `failed`.
+    let failed_runs = |count: usize| {
+        let deadline = std::time::Instant::now() + BUDGET;
+        loop {
+            let (code, out, _) = afkd(home, &["runs", SVC]);
+            let rows: Vec<&str> = out
+                .lines()
+                .filter(|line| line.split_whitespace().next() == Some(SEGMENT))
+                .collect();
+            if code == Some(0)
+                && rows.len() == count
+                && rows.iter().all(|row| row.ends_with("failed"))
+            {
+                return out;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the listing never held {count} failed runs; listing=\n{out}\nlog=\n{}",
+                log(home)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // Polls `status.json` until the service has folded `failures` failed runs, and returns
+    // its entry.
+    let folded = |failures: u64| {
+        let path = state_dir(home).join("status.json");
+        let deadline = std::time::Instant::now() + BUDGET;
+        loop {
+            let json = std::fs::read_to_string(&path).unwrap_or_default();
+            let service = serde_json::from_str::<serde_json::Value>(&json)
+                .ok()
+                .and_then(|doc| {
+                    doc["services"]
+                        .as_array()?
+                        .iter()
+                        .find(|s| s["name"] == SVC)
+                        .cloned()
+                });
+            if let Some(service) = service.filter(|s| s["failures"] == failures) {
+                return service;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the failed run never folded into the snapshot; status.json=\n{json}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let (code, out, err) = afkd(home, &["run", SVC]);
+    assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
+    let listing = failed_runs(1);
+    let (service, run) = scrape_pair(&listing);
+
+    let run_dir = runs_root(home).join(&service).join(&run);
+    let trace = std::fs::read_to_string(run_dir.join("trace.jsonl"))
+        .unwrap_or_else(|e| panic!("the failed run kept no trace at {}: {e}", run_dir.display()));
+    let lines: Vec<&str> = trace.lines().collect();
+    assert_eq!(lines[0], r#"{"ev":"began"}"#, "{trace}");
+    assert!(
+        lines[lines.len() - 1].starts_with(r#"{"ev":"ended","outcome":"failed""#),
+        "the trace closes failed: {trace}"
+    );
+    assert!(trace.contains(&reason), "{trace}");
+    let run_log = std::fs::read_to_string(run_dir.join("run.log")).expect("the run's run.log");
+    assert!(
+        run_log
+            .lines()
+            .any(|line| line.contains(&format!("[fail] {reason}"))),
+        "run.log names the panic: {run_log}"
+    );
+    assert!(
+        !trace.contains("never reached") && !run_log.contains("never reached"),
+        "the run panicked before its body; trace=\n{trace}\nrun.log=\n{run_log}"
+    );
+
+    // The listed pair is a `trace` argument, and the tree names the panic.
+    let (code, tree, err) = afkd(home, &["trace", &format!("{service}/{run}")]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the failed run did not trace; stderr=\n{err}"
+    );
+    assert!(tree.contains(&reason), "{tree}");
+
+    // Counted under `fail`, with the panic as its last error.
+    let entry = folded(1);
+    assert_eq!(entry["runs"], 0, "{entry}");
+    assert_eq!(entry["last_error"], reason.as_str(), "{entry}");
+    assert_eq!(entry["last_run"]["outcome"], "failed", "{entry}");
+    let (code, status, err) = afkd(home, &["status"]);
+    assert_eq!(code, Some(0), "status failed; stderr=\n{err}");
+    let line = status
+        .lines()
+        .find(|line| line.contains(SVC))
+        .unwrap_or_else(|| panic!("no status line names {SVC}; stdout=\n{status}"));
+    assert!(
+        line.contains("runs 0") && line.contains("fail 1"),
+        "the panic counts under fail: {line:?}"
+    );
+    assert!(
+        !line.contains("crashed"),
+        "the service is not crashed: {line:?}"
+    );
+
+    // The service keeps polling: a second run is admitted and fails the same way, and
+    // `on_stop` has not run, as it would have after a crash. It starts in a later second, so
+    // its kept dir is not named as the first's: a run id is unique only within the live
+    // scratch root, and a second failed run in the same second is kept over the first.
+    std::thread::sleep(Duration::from_millis(1100));
+    let (code, out, err) = afkd(home, &["run", SVC]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the second run was declined; stdout={out}\n{err}"
+    );
+    failed_runs(2);
+    assert_eq!(folded(2)["runs"], 0);
+    assert!(
+        !home.join("cleaned-up").exists(),
+        "on_stop ran before the drain, so the service went down"
+    );
+
+    drain(daemon);
+    assert!(home.join("started").exists(), "on_start ran");
+    assert!(home.join("cleaned-up").exists(), "on_stop ran on the drain");
 }

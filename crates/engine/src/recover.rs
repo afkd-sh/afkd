@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::marker::PhantomData;
+use std::panic::{self, AssertUnwindSafe};
 
 thread_local! {
     /// Nesting depth of active [`RecoveryScope`]s on this thread; a counter so an inner scope
@@ -57,6 +58,22 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// Runs one phase, returning a panic out of it as the reason `panicked: <message>`, caught
+/// inside a [`RecoveryScope`] so a front-end's panic hook stands down.
+///
+/// The caller vouches that what `phase` borrows is sound to use after a panic: afkd's shared
+/// locks go through `sync::lock`, which recovers a poisoned one, and after a caught panic the
+/// caller only records the fault and moves on.
+///
+/// # Errors
+///
+/// `panicked: <message>` when `phase` panics.
+pub fn recovered<T>(phase: impl FnOnce() -> T) -> Result<T, String> {
+    let _recover = RecoveryScope::enter();
+    panic::catch_unwind(AssertUnwindSafe(phase))
+        .map_err(|payload| format!("panicked: {}", panic_message(payload.as_ref())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +99,21 @@ mod tests {
         assert_eq!(panic_message(&"boom"), "boom");
         assert_eq!(panic_message(&"boom".to_owned()), "boom");
         assert_eq!(panic_message(&42i32), "non-string panic payload");
+    }
+
+    #[test]
+    fn recovered_turns_a_panic_into_its_reason_inside_a_recovery_scope() {
+        assert_eq!(recovered(|| 7), Ok(7));
+        let panicked = recovered::<()>(|| {
+            // The scope is live while the phase runs, so a front-end's hook stands down.
+            assert!(recovering(), "the phase runs recovering");
+            panic!("boom")
+        });
+        assert_eq!(panicked, Err("panicked: boom".to_owned()));
+        assert_eq!(
+            recovered::<()>(|| panic::panic_any(42_i32)),
+            Err("panicked: non-string panic payload".to_owned())
+        );
+        assert!(!recovering(), "the scope ends with the phase");
     }
 }

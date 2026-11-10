@@ -459,8 +459,10 @@ impl ServiceRunner {
     /// Interprets `body` under `ctx`, bracketed by the run's `began` and `ended` records on
     /// the trace sink, so `afkd runs` can tell a run between two top-level steps from one that
     /// has ended. Written here because this is inside the armed window for both scratch
-    /// policies; the outcome maps as the `ReportingRunner`'s does, so the two agree.
-    fn interpret(&self, body: &Body, ctx: &RunContext) -> RunFacts {
+    /// policies; the outcome maps as the `ReportingRunner`'s does, so the two agree. A panic
+    /// inside the interpretation is the run's fault, `panicked: <message>`, recorded like any
+    /// other, so the run closes its trace, writes its `[fail]` line and is kept.
+    fn interpret(&self, body: &Body, ctx: &RunContext, on_lane: bool) -> RunFacts {
         let sink = self.trace_sink.as_deref();
         if let Some(sink) = sink {
             sink.run_began();
@@ -471,26 +473,34 @@ impl ServiceRunner {
             .lane
             .as_ref()
             .map_or(QueuePriority::Normal, Lane::priority);
-        let facts = Interpreter::new(
-            &*self.worker,
-            &self.commands,
-            &self.fs,
-            &self.worktrees,
-            &self.workflows,
-            &self.agents,
-            self.process_groups.as_ref(),
-            &self.clock,
-            &self.unix_clock,
-            &self.host,
-            &self.http,
-            &self.sandboxes,
-            &self.skill_prep,
-        )
-        .with_queues(&declared)
-        .with_lanes(&self.queues, priority)
-        .with_plugin_calls(&*self.plugin_calls)
-        .with_tools(&self.tools)
-        .run(body, ctx);
+        let facts = afkd_engine::recover::recovered(|| {
+            panic_on_request(ctx, on_lane);
+            Interpreter::new(
+                &*self.worker,
+                &self.commands,
+                &self.fs,
+                &self.worktrees,
+                &self.workflows,
+                &self.agents,
+                self.process_groups.as_ref(),
+                &self.clock,
+                &self.unix_clock,
+                &self.host,
+                &self.http,
+                &self.sandboxes,
+                &self.skill_prep,
+            )
+            .with_queues(&declared)
+            .with_lanes(&self.queues, priority)
+            .with_plugin_calls(&*self.plugin_calls)
+            .with_tools(&self.tools)
+            .run(body, ctx)
+        })
+        .unwrap_or_else(|reason| {
+            // An afkd bug, not the config's: the run's record names it as it would a `fail()`.
+            afkd_engine::eval::record_fault(ctx, &reason);
+            RunFacts::of(Signal::Fault(reason))
+        });
         if let Some(sink) = sink {
             let elapsed = self.clock.now().saturating_duration_since(started);
             sink.run_ended(
@@ -594,7 +604,7 @@ impl ServiceRunner {
             let _run_files = self.run_files(&ctx);
             // A wedge never drops this guard, leaving the token for `Force`.
             let _active_run = self.install_active_run(&ctx);
-            self.interpret(body, &ctx)
+            self.interpret(body, &ctx, on_lane)
         };
         // The dir's last component is the run id on both policies; read back rather than
         // recomputed, so `@{run:name}` cannot disagree with the directory on disk.
@@ -607,6 +617,30 @@ impl ServiceRunner {
         facts
     }
 }
+
+/// The test affordance naming the service whose runs panic, read only in debug builds so a
+/// release build has no seam.
+#[cfg(debug_assertions)]
+const TEST_PANIC_RUN_ENV: &str = "AFKD_TEST_PANIC_RUN";
+
+/// Panics a run of the service [`TEST_PANIC_RUN_ENV`] names, never its `init`/`cleanup`
+/// (`on_lane` is true exactly for a run): no config can make a run panic, and the e2e that
+/// pins how a panicking run is recorded drives the real daemon. Called before
+/// `Interpreter::run`, since a panic inside a node the interpreter opened would leave that
+/// node unclosed, and the e2e pins a trace with none open.
+#[cfg(debug_assertions)]
+fn panic_on_request(ctx: &RunContext, on_lane: bool) {
+    let Some(service) = ctx.service.as_ref().filter(|_| on_lane) else {
+        return;
+    };
+    let requested = std::env::var_os(TEST_PANIC_RUN_ENV).is_some_and(|v| v == service.as_str());
+    assert!(!requested, "a test panic in a run of {service}");
+}
+
+/// A release build has no test seam, so a run never panics on request.
+#[cfg(not(debug_assertions))]
+#[inline]
+fn panic_on_request(_ctx: &RunContext, _on_lane: bool) {}
 
 #[cfg(test)]
 mod tests {
@@ -1741,6 +1775,152 @@ mod tests {
                 assert!(log.contains(text), "{text}: {log}");
             }
         }
+    }
+
+    /// A [`PluginCalls`] whose every call panics, as a bug in afkd's own code under a run
+    /// would, after checking the run is interpreted inside a recovery scope.
+    struct PanickingCalls;
+    impl PluginCalls for PanickingCalls {
+        fn call(
+            &self,
+            _install: &str,
+            _action: &str,
+            _args: Vec<(Option<String>, afkd_lang::Value)>,
+            _ctx: &RunContext,
+        ) -> Result<afkd_engine::action::ActionEnd, String> {
+            assert!(
+                afkd_engine::recover::recovering(),
+                "the run is interpreted inside a RecoveryScope"
+            );
+            let empty: Vec<u8> = Vec::new();
+            let _ = empty[std::hint::black_box(0)];
+            unreachable!("indexing an empty Vec panics")
+        }
+
+        fn enter(
+            &self,
+            _install: &str,
+            _withable: &str,
+            _args: Vec<(Option<String>, afkd_lang::Value)>,
+            _ctx: &RunContext,
+        ) -> Result<Box<dyn afkd_engine::action::PluginScope>, String> {
+            unreachable!("the body enters no plugin scope")
+        }
+    }
+
+    #[test]
+    fn a_panicking_run_is_reported_failed_with_its_trace_and_run_log() {
+        // A panic under a run is an afkd bug, but the run is still a run: it is reported
+        // `run_failed` with the panic as its reason, its dir is kept, its trace closes failed
+        // and its `run.log` says why. Uncaught, the panic unwound past the run's bracket: no
+        // `run_failed`, a dir with an empty `run.log` and no trace, a run `afkd runs` could
+        // not list.
+        use afkd_engine::control::ControlHandle;
+        use afkd_engine::log::LogSink;
+        use afkd_engine::supervisor::ReportingRunner;
+        use afkd_engine::testutil::{RecordingReporter, RecordingSink};
+
+        let work = TempDir::new().unwrap();
+        let console = RecordingSink::shared();
+        let tee = Arc::new(RunFileTee::new(
+            fixed_clock(),
+            Arc::clone(&console) as Arc<dyn LogSink>,
+        ));
+        let sink = Arc::clone(&tee) as Arc<dyn LogSink>;
+        let trace_sink = Arc::new(JsonlTraceSink::new());
+        let plugin_call = afkd_lang::ir::Stmt {
+            kind: afkd_lang::ir::StmtKind::Expr(afkd_lang::ir::Expr::Call {
+                callee: afkd_lang::ir::Callee::Plugin {
+                    install: "kanban".into(),
+                    action: "move_to".into(),
+                },
+                args: Vec::new(),
+            }),
+            line: 1,
+        };
+        let runner = ServiceRunner::new(
+            Arc::new(RecordingWorker::new()),
+            ChildProcessGroups::new(),
+            work.path(),
+            ServiceDef {
+                on_trigger: code_body(vec![shell_stmt("echo before 日本"), plugin_call]),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ScratchPolicy::PerRunSubdir { manual: false },
+            LinePrefix::plain("site"),
+        )
+        .with_naming_clock(fixed_clock())
+        .with_sink(Arc::clone(&sink))
+        .with_narration(Some(afkd_engine::log::CapturedOutput {
+            sink: Arc::clone(&sink),
+            prefix: Arc::from(&b"[site] "[..]),
+            node: None,
+        }))
+        .with_run_log(Some(Arc::clone(&tee)))
+        .with_trace_sink(Some(Arc::clone(&trace_sink)))
+        .with_plugin_calls(Arc::new(PanickingCalls));
+        let trace_handle = afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "site",
+            fixed_clock(),
+        );
+        let reporter = RecordingReporter::shared();
+        let reporting = ReportingRunner::new(
+            Arc::new(runner),
+            reporter.handle("site"),
+            Arc::clone(&sink),
+            ControlHandle::noop(),
+            "site".into(),
+            trace_handle,
+            false,
+        );
+
+        let facts = reporting.run_once_facts(&base_in(&work));
+
+        let reason = "panicked: index out of bounds: the len is 0 but the index is 0";
+        assert_eq!(facts.outcome, Signal::Fault(reason.to_owned()));
+        assert_eq!(facts.run_id.as_deref(), Some(FIXED_NAME));
+        assert_eq!(
+            reporter.snapshot(),
+            [
+                "run_started:site".to_owned(),
+                format!("run_failed:site:{reason}")
+            ]
+        );
+        let run_dir = work.path().join(format!("scratch/{FIXED_NAME}"));
+        assert!(run_dir.is_dir(), "a faulted run's dir is kept");
+        let trace = std::fs::read_to_string(run_dir.join(TRACE_FILE)).unwrap();
+        let lines: Vec<&str> = trace.lines().collect();
+        assert_eq!(lines[0], "{\"ev\":\"began\"}", "{trace}");
+        assert!(
+            lines[lines.len() - 1].starts_with("{\"ev\":\"ended\",\"outcome\":\"failed\","),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("\"label\":\"echo before 日本\""),
+            "the step before the panic stays recorded: {trace}"
+        );
+        let (opened, failed) = failed_lifecycle_roots(&trace);
+        assert_eq!(opened.len(), 1, "one root lifecycle node: {trace}");
+        assert!(opened[0].contains(reason), "{trace}");
+        assert_eq!(failed.len(), 1, "it closes failed: {trace}");
+        let fail_line = format!("[site] [fail] {reason}");
+        let log = std::fs::read_to_string(run_dir.join(RUN_LOG_FILE)).unwrap();
+        assert!(
+            log.lines().any(|l| l.ends_with(&fail_line)),
+            "run.log names the panic: {log}"
+        );
+        assert!(
+            console.trimmed().iter().any(|l| l.ends_with(&fail_line)),
+            "{:?}",
+            console.trimmed()
+        );
+        assert!(
+            !afkd_engine::recover::recovering(),
+            "the recovery scope ends with the run"
+        );
     }
 
     /// `daemon.afkd` declaring the lane `heavy` at `capacity`, whose service `site` widens

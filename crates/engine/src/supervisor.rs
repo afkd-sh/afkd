@@ -9,7 +9,6 @@
 //! reports the outcome and the binary maps it to an exit code.
 
 use std::collections::HashMap;
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -29,7 +28,7 @@ use crate::log::{LogSink, LogStream};
 use crate::process::ProcessGroups;
 use crate::queue::{Lane, QueuedRunner};
 use crate::quit::{family_key, typical, Member, NoRunTimes, QuitOrder, RunTimes};
-use crate::recover::{panic_message, RecoveryScope};
+use crate::recover::recovered;
 use crate::report::{NoopReporter, ReportHandle, Reporter};
 use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
@@ -1472,6 +1471,10 @@ fn run_service_lifecycle(
     // waits wake at once on a drain.
     let lifecycle_base = lifecycle_base.clone().with_stop(stop.clone());
 
+    // Each phase runs `recovered`, so a panic takes that phase's fault path: `cleanup` still
+    // runs and the service parks crashed rather than staying `Running` on a dead thread.
+    // Unwind-safe enough: after a caught panic the thread only runs `cleanup` and posts its
+    // notice, and every shared lock goes through `sync::lock`, which recovers a poisoned one.
     let init_signal =
         recovered(|| runner.run_body(&lifecycle_base, init)).unwrap_or_else(Signal::Fault);
     // `Some(reason)` iff this service faulted, from `init` or the drive; kept so the
@@ -1532,18 +1535,6 @@ fn run_service_lifecycle(
             thread: thread::current().id(),
         });
     }
-}
-
-/// Runs one lifecycle phase on the service thread, returning a panic out of it as the reason
-/// `panicked: <message>`, so a panicking phase takes the fault path: `cleanup` still runs and
-/// the service parks crashed rather than staying `Running` on a dead thread. Caught inside a
-/// [`RecoveryScope`] so a front-end's panic hook stands down.
-fn recovered<T>(phase: impl FnOnce() -> T) -> Result<T, String> {
-    let _recover = RecoveryScope::enter();
-    // Unwind-safe enough: after a caught panic the thread only runs `cleanup` and posts its
-    // notice, and every shared lock goes through `sync::lock`, which recovers a poisoned one.
-    panic::catch_unwind(AssertUnwindSafe(phase))
-        .map_err(|payload| format!("panicked: {}", panic_message(payload.as_ref())))
 }
 
 /// Emits one supervisor fault diagnostic, `[name] msg\n` on stderr, through `sink`.
@@ -1941,11 +1932,13 @@ mod tests {
 
     #[test]
     fn a_panicking_run_runs_cleanup_and_parks_the_service_crashed() {
-        // A panic in a run is an afkd bug, and it takes the same road as a drive fault:
-        // `cleanup` still runs, the service is announced crashed, and the entry parks
-        // `Stopped` so a `Start` re-arms it. Uncaught, the thread died mid-drive: no
-        // `cleanup`, no alarm, and an entry left `Running` that answered every `Start` with
-        // `NoOp` while a later `Stop` reported a clean park.
+        // A panic that escapes the runner is an afkd bug, and it takes the same road as a
+        // drive fault: `cleanup` still runs, the service is announced crashed, and the entry
+        // parks `Stopped` so a `Start` re-arms it. Here the runner itself panics; a panic
+        // inside a body's interpretation is caught below it by the service runner and is a
+        // failed run. Uncaught, the thread died mid-drive: no `cleanup`, no alarm, and an
+        // entry left `Running` that answered every `Start` with `NoOp` while a later `Stop`
+        // reported a clean park.
         let sink = RecordingSink::shared();
         let runner = RecordingRunner::panicking_on(&["run"]);
         let log = runner.log();
@@ -2033,25 +2026,6 @@ mod tests {
 
         signals.release();
         assert_eq!(run.join().unwrap(), Shutdown::Graceful);
-    }
-
-    #[test]
-    fn recovered_turns_a_panic_into_its_reason_inside_a_recovery_scope() {
-        assert_eq!(recovered(|| 7), Ok(7));
-        let panicked = recovered::<()>(|| {
-            // The scope is live while the phase runs, so a front-end's hook stands down.
-            assert!(crate::recover::recovering(), "the phase runs recovering");
-            panic!("boom")
-        });
-        assert_eq!(panicked, Err("panicked: boom".to_owned()));
-        assert_eq!(
-            recovered::<()>(|| panic::panic_any(42_i32)),
-            Err("panicked: non-string panic payload".to_owned())
-        );
-        assert!(
-            !crate::recover::recovering(),
-            "the scope ends with the phase"
-        );
     }
 
     #[test]

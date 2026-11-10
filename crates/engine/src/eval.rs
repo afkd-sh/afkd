@@ -375,10 +375,10 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
     }
 }
 
-/// Records a fault the run's record does not yet name: a `Lifecycle` node labelled with
-/// the located `reason`, closed failed, and a `[fail]` line, so the run reads failed and
-/// a run that faults before any step leaves a trace.
-fn record_fault(ctx: &RunContext, reason: &str) {
+/// Records a fault the run's record does not yet name: a `Lifecycle` node under the run's
+/// node, labelled with `reason` and closed failed, and a `[fail]` line on the run's console,
+/// so the run reads failed and leaves a trace even when it faulted before any step.
+pub fn record_fault(ctx: &RunContext, reason: &str) {
     let id = ctx.trace.opened(
         ctx.trace_node,
         NodeKind::Lifecycle,

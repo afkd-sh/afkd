@@ -1969,8 +1969,8 @@ impl StepsRunner for CountingRunner {
 /// that `cleanup` ran on every exit path.
 ///
 /// It also lets a body be marked to **fault** (an `init` fault gates the drive,
-/// §5) by planting a sentinel step, or to **panic**, as an afkd bug in a run would,
-/// and records the per-run sandbox stack so a test can confirm `init`/`cleanup` ran
+/// §5) by planting a sentinel step, or to **panic**, as a bug in the runner's own code
+/// would, and records the per-run sandbox stack so a test can confirm `init`/`cleanup` ran
 /// under the service sandbox (§7).
 #[derive(Debug)]
 pub struct RecordingRunner {
@@ -2022,8 +2022,8 @@ impl RecordingRunner {
         this
     }
 
-    /// A runner where any body tagged one of `tags` panics when run, after it is recorded,
-    /// so a test can read how far the lifecycle got past the panic.
+    /// A runner where any body tagged one of `tags` panics in the runner's own code when
+    /// run, after it is recorded, so a test can read how far the lifecycle got past the panic.
     #[must_use]
     pub fn panicking_on(tags: &[&str]) -> Self {
         Self {
