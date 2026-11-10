@@ -5,7 +5,9 @@
 //!
 //! afkd serves the four methods a tools-only server needs: `initialize`, `ping`,
 //! `tools/list` and `tools/call`. A notification is answered with nothing, and any other
-//! request with JSON-RPC's errors.
+//! request with JSON-RPC's errors. While a tool call runs, afkd tells the CLI what it runs or
+//! waits on with `notifications/progress`, so the CLI does not give up on a long one, and it
+//! stops a call the CLI gives up on with `notifications/cancelled`.
 
 use afkd_lang::ToolDef;
 use serde_json::{json, Value as Json};
@@ -32,14 +34,24 @@ const INVALID_PARAMS: i64 = -32_602;
 pub enum Answer {
     /// Sends this line back.
     Reply(String),
-    /// Runs tool `name` with `arguments`, then sends [`call_result`] for request `id`.
+    /// Runs tool `name` with `arguments`, sending [`progress`] under `progress` while it
+    /// runs, then sends [`call_result`] for request `id`.
     Call {
         /// The request's id, which the result names.
         id: Json,
+        /// The token the call's progress names: the one the request asked for in its
+        /// `_meta`, else the request's id, which an MCP client asks for by default.
+        progress: Json,
         /// The tool's name.
         name: String,
         /// The arguments the agent sent, as it sent them.
         arguments: Json,
+    },
+    /// Stops the tool call of request `id`, which the CLI has given up on, and sends nothing
+    /// for it, its result included.
+    Cancel {
+        /// The id of the request the CLI cancelled.
+        id: Json,
     },
     /// Sends nothing: a notification, or a response to nothing afkd asked.
     Nothing,
@@ -64,11 +76,14 @@ pub fn answer(line: &str, tools: &[&ToolDef]) -> Answer {
             _ => Answer::Nothing,
         };
     };
-    // A notification is answered with nothing, whatever it is.
-    let Some(id) = id else {
-        return Answer::Nothing;
-    };
     let params = request.get("params");
+    // A notification is answered with nothing, whatever it is; a cancel also stops its call.
+    let Some(id) = id else {
+        return match params.and_then(|params| params.get("requestId")) {
+            Some(id) if method == "notifications/cancelled" => Answer::Cancel { id: id.clone() },
+            _ => Answer::Nothing,
+        };
+    };
     match method {
         "initialize" => {
             let asked = params
@@ -108,6 +123,10 @@ pub fn answer(line: &str, tools: &[&ToolDef]) -> Answer {
             match name {
                 Some(name) if tools.iter().any(|tool| tool.name == name) => Answer::Call {
                     id: id.clone(),
+                    progress: params
+                        .and_then(|params| params.pointer("/_meta/progressToken"))
+                        .unwrap_or(id)
+                        .clone(),
                     name: name.to_owned(),
                     arguments: params
                         .and_then(|params| params.get("arguments"))
@@ -140,6 +159,18 @@ pub fn call_result(id: &Json, called: Result<Option<String>, String>) -> String 
         Err(message) => json!({"content": [{"type": "text", "text": message}], "isError": true}),
     };
     result(id, &answered)
+}
+
+/// The line that tells the CLI how far a running tool call has got: its `progress`th note
+/// under `token`, saying what it runs or waits on in `message`.
+#[must_use]
+pub fn progress(token: &Json, progress: u64, message: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {"progressToken": token, "progress": progress, "message": message},
+    })
+    .to_string()
 }
 
 /// The line that answers request `id` with `value`.
@@ -228,10 +259,31 @@ mod tests {
     fn a_notification_and_a_response_are_answered_with_nothing() {
         for line in [
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"requestId":3}}"#,
             r#"{"jsonrpc":"2.0","id":9,"result":{}}"#,
         ] {
             assert_eq!(answer(line, &[]), Answer::Nothing, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_names_the_call_it_stops() {
+        for (id, reason) in [
+            (json!(3), json!("timed out")),
+            (json!("r-1 — 日本"), json!("the user gave up — 重い")),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": id, "reason": reason},
+            });
+            assert_eq!(
+                answer(&line.to_string(), &[]),
+                Answer::Cancel { id: id.clone() },
+                "{line}"
+            );
         }
     }
 
@@ -268,6 +320,7 @@ mod tests {
             answer(line, &[&tool]),
             Answer::Call {
                 id: json!(4),
+                progress: json!(4),
                 name: "run_check".into(),
                 arguments: json!({"name": "lint — 日本"}),
             }
@@ -278,6 +331,7 @@ mod tests {
             answer(bare, &[&tool]),
             Answer::Call {
                 id: json!(5),
+                progress: json!(5),
                 name: "run_check".into(),
                 arguments: Json::Null,
             },
@@ -291,6 +345,66 @@ mod tests {
                 "id": 6,
                 "error": {"code": -32602, "message": "afkd serves no tool rm_rf"},
             })
+        );
+    }
+
+    #[test]
+    fn a_calls_progress_goes_under_the_token_it_asked_for_else_its_id() {
+        let tool = run_check();
+        let cases = [
+            (
+                json!({"name": "run_check", "_meta": {"progressToken": "bau — 日本"}}),
+                json!(8),
+                json!("bau — 日本"),
+            ),
+            (
+                json!({"name": "run_check", "_meta": {"progressToken": 12}}),
+                json!("call-8"),
+                json!(12),
+            ),
+            (json!({"name": "run_check"}), json!(8), json!(8)),
+            (
+                json!({"name": "run_check"}),
+                json!("call-8"),
+                json!("call-8"),
+            ),
+            (
+                json!({"name": "run_check", "_meta": {}}),
+                json!("call-8"),
+                json!("call-8"),
+            ),
+        ];
+        for (params, id, token) in cases {
+            let line =
+                json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params});
+            let Answer::Call { progress, .. } = answer(&line.to_string(), &[&tool]) else {
+                panic!("a call: {line}");
+            };
+            assert_eq!(progress, token, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_progress_line_names_its_token_count_and_message() {
+        let line = progress(&json!("bau — 日本"), 3, "waits on queue build — 重い");
+        assert!(!line.contains('\n'), "one line: {line}");
+        assert_eq!(
+            serde_json::from_str::<Json>(&line).expect("JSON"),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": {
+                    "progressToken": "bau — 日本",
+                    "progress": 3,
+                    "message": "waits on queue build — 重い",
+                },
+            })
+        );
+        assert_eq!(
+            serde_json::from_str::<Json>(&progress(&json!(7), 1, "runs cargo test")).expect("JSON")
+                ["params"]["progressToken"],
+            7,
+            "a number token stays a number"
         );
     }
 

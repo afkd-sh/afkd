@@ -236,6 +236,16 @@ impl TraceHandle {
         id
     }
 
+    /// A handle on the same service, clock and id allocator that emits into `sink`, so a
+    /// sink that watches part of a run draws its nodes' ids from the run's own.
+    #[must_use]
+    pub(crate) fn through(&self, sink: Arc<dyn TraceSink>) -> Self {
+        Self {
+            sink,
+            ..self.clone()
+        }
+    }
+
     /// Emits a pre-built [`TraceEvent`], as a provider's tool-call projection does.
     pub fn emit(&self, ev: TraceEvent) {
         self.sink.emit(ev);

@@ -3520,6 +3520,8 @@ At run time:
 - **Without a prompt.** The agent may call every tool without asking, whatever its `~allow` and `~permission_mode` say. `~deny` still wins, in every mode (§7.2).
 - **A tool call runs as the caller's code.** The proc runs in the context of the call that sent to the agent, as §6.5 says: the same work dir, env and sandbox, inside the same `with` scopes. Its node is under the agent's in the run tree. It may call an agent of its own, so an agent can start a subagent.
 - **A failing tool answers with why.** A proc that fails, whether by `fail`, a fault or a timeout of its own, such as a command's `~timeout` it fails on, answers the agent with the failure's message, `<file>:<line>: <message>`, as a tool error, and the agent's call goes on. The run does not fail by it.
+- **A long tool call says what it is doing.** Every 10 s while a tool call runs, afkd tells the agent's CLI what it waits on or runs, such as `waits on queue build` or `runs make test`, the command's first line, as MCP progress. A CLI gives up on a call it hears nothing from, so a long build, or one waiting its turn on a queue, is not abandoned.
+- **A cancelled tool call stops.** When the agent's CLI cancels a tool call, afkd stops it as the agent's timeout would: its processes are terminated, a queue it waits on is left without its command running, and a place it holds is given back. The cancelled call is not answered.
 - **The agent's timeout bounds its tools.** When the agent's call ends, for any reason, the tool calls still running are stopped and their processes terminated before the send returns. A tool that sends to the conversation calling it (§7.5) waits until that call's timeout ends it.
 
 **Errors**

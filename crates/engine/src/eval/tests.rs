@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -66,7 +67,7 @@ use crate::wallclock::UnixTime;
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 
 use super::frame::Frame;
-use super::tools::{LiveTool, ToolCalls as _};
+use super::tools::{LiveTool, ToolCalls as _, PROGRESS_EVERY};
 use super::{Evaluator, Fault, Interpreter, Val};
 
 mod parity;
@@ -350,11 +351,21 @@ impl TraceSink for RecordingTrace {
 }
 
 /// A [`Clock`] whose `now` moves on by `step` at each read, so a span measured across
-/// one call is `step`, and whose waits are a [`FakeClock`]'s.
+/// one call is `step`, and whose waits are a [`FakeClock`]'s, held back while its hold is
+/// shut.
 struct SteppingClock {
     inner: FakeClock,
     step: Duration,
     reads: Mutex<u32>,
+    hold: Option<Hold>,
+}
+
+/// What holds a [`SteppingClock`]'s waits of one length back: each waits until `until`
+/// holds once, at most [`GATE_BOUND`], and once it has, none waits again.
+struct Hold {
+    dur: Duration,
+    until: Box<dyn Fn() -> bool + Send + Sync>,
+    open: AtomicBool,
 }
 
 impl SteppingClock {
@@ -363,6 +374,25 @@ impl SteppingClock {
             inner: FakeClock::new(ticks),
             step,
             reads: Mutex::new(0),
+            hold: None,
+        }
+    }
+
+    /// A clock standing still, driven by `ticks`, whose waits of exactly `dur` wait until
+    /// `until` holds before they take their tick, so a ticker started with a run cannot
+    /// spend its ticks before the run has got where the test wants it.
+    fn holding(
+        ticks: impl IntoIterator<Item = Tick>,
+        dur: Duration,
+        until: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            hold: Some(Hold {
+                dur,
+                until: Box::new(until),
+                open: AtomicBool::new(false),
+            }),
+            ..Self::new(ticks, Duration::ZERO)
         }
     }
 }
@@ -375,6 +405,18 @@ impl Clock for SteppingClock {
     }
 
     fn wait(&self, dur: Duration, stop: &StopToken) -> WaitOutcome {
+        if let Some(hold) = self.hold.as_ref().filter(|hold| hold.dur == dur) {
+            let deadline = Instant::now() + GATE_BOUND;
+            while !hold.open.load(Ordering::Acquire) && Instant::now() < deadline {
+                if (hold.until)() {
+                    hold.open.store(true, Ordering::Release);
+                } else if stop.is_stopped() {
+                    return WaitOutcome::Interrupted;
+                } else {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
         self.inner.wait(dur, stop)
     }
 }
@@ -1556,6 +1598,237 @@ fn a_failing_tool_proc_leaves_the_agents_call_going() {
         })
     );
     assert_eq!(h.closed("refuse").0, NodeStatus::Failed);
+}
+
+/// A tool proc that builds once the `build` queue lets it, and an agent that may call it.
+const QUEUED: &str = r#"
+build :: queue
+
+/// Builds once the build queue lets it.
+/// @return What it built.
+queued :: proc() -> str {
+  with queue(build) {
+    $ echo building
+  }
+  "built"
+}
+
+builder :: claude.agent(~tools=[ queued ])
+"#;
+
+#[test]
+fn a_call_waiting_in_a_queue_past_the_clients_idle_timeout_gets_progress_and_its_answer() {
+    // The lane is held elsewhere for longer than the 30 minutes a CLI waits on a call it hears
+    // nothing from: every `PROGRESS_EVERY` of the wait, the call tells the CLI it waits on
+    // the queue, under the token the call asked for, and once the lane frees it builds and
+    // is answered, after its last progress.
+    let mut h = Harness::new(
+        r#"match builder("build it") {
+  .ok(v) => $ echo #{v}
+  .err(e) => fail(e.message)
+}"#,
+        QUEUED,
+    );
+    let ticks = usize::try_from(Duration::from_mins(30).as_secs() / PROGRESS_EVERY.as_secs())
+        .expect("a count")
+        + 1;
+    let trace = Arc::clone(&h.trace);
+    h.clock = SteppingClock::holding(vec![Tick::Elapsed; ticks], PROGRESS_EVERY, move || {
+        let events = lock_events(&trace);
+        events.iter().any(|ev| match ev {
+            TraceEvent::Opened { node, .. }
+                if node.kind == NodeKind::QueueWait && node.label == "build" =>
+            {
+                !events
+                    .iter()
+                    .any(|ev| matches!(ev, TraceEvent::Closed { id, .. } if *id == node.id))
+            }
+            _ => false,
+        })
+    });
+    let mut script = calling("queued", &serde_json::json!({}));
+    script[2] = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "queued", "arguments": {}, "_meta": {"progressToken": "bau — 日本"}},
+    })
+    .to_string();
+    let host = Arc::new(FakeToolHost::new(script));
+    let seen = Arc::clone(&host);
+    let worker = ToolCallingWorker::new(move |_| seen.wait_for(r#""id":1"#, Duration::ZERO), "ok");
+    let lane = h.lane("build");
+    let held = lane.hold();
+    let progressed = |host: &FakeToolHost| {
+        host.answers()
+            .iter()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON"))
+            .filter(|line| line["method"] == "notifications/progress")
+            .collect::<Vec<_>>()
+    };
+    let ran = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let deadline = Instant::now() + GATE_BOUND;
+            while progressed(&host).len() < ticks && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            drop(held);
+        });
+        h.run_serving(&worker, &*host)
+    });
+    assert_eq!(ran, Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo building", "echo 'ok'"]);
+
+    let progress = progressed(&host);
+    assert_eq!(progress.len(), ticks, "one progress a tick: {progress:#?}");
+    for (sent, line) in (1..).zip(&progress) {
+        assert_eq!(
+            line["params"],
+            serde_json::json!({
+                "progressToken": "bau — 日本",
+                "progress": sent,
+                "message": "waits on queue build",
+            }),
+            "progress {sent}"
+        );
+    }
+    let waits = h.clock.inner.waits();
+    assert_eq!(waits.len(), ticks + 1, "{waits:?}");
+    assert!(
+        waits.iter().all(|wait| *wait == PROGRESS_EVERY),
+        "{waits:?}"
+    );
+    assert!(
+        PROGRESS_EVERY <= Duration::from_secs(60),
+        "progress at least once a minute"
+    );
+    let answers = host.answers();
+    let last_progress = answers
+        .iter()
+        .rposition(|line| line.contains("notifications/progress"))
+        .expect("progress was sent");
+    let answered = answers
+        .iter()
+        .position(|line| line.contains(r#""id":1"#))
+        .expect("the call was answered");
+    assert!(last_progress < answered, "{answers:#?}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&answers[answered]).expect("JSON")["result"],
+        serde_json::json!({"content": [{"type": "text", "text": "\"built\""}], "isError": false})
+    );
+}
+
+/// The line an agent's CLI sends when it gives up on its call `id`.
+fn cancelling(id: u64) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": id, "reason": "gave up — 待てない"},
+    })
+    .to_string()
+}
+
+/// The lines of `host`'s recording that answer request `id`.
+fn answering(host: &FakeToolHost, id: u64) -> Vec<String> {
+    host.answers()
+        .into_iter()
+        .filter(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON")["id"] == id)
+        .collect()
+}
+
+#[test]
+fn a_call_cancelled_while_it_waits_never_runs_its_command() {
+    // The CLI gives up on a call that waits on a queue held elsewhere: it leaves the line
+    // without taking a place, its command never runs, and it is not answered.
+    let h = Harness::new(
+        r#"match builder("build it") {
+  .ok(v) => $ echo #{v}
+  .err(e) => fail(e.message)
+}"#,
+        QUEUED,
+    );
+    let lane = h.lane("build");
+    let held = lane.hold();
+    let mut script = calling("queued", &serde_json::json!({}));
+    script.extend(["#gate".to_owned(), cancelling(1)]);
+    let waiting = Arc::clone(&lane);
+    let host = FakeToolHost::new(script).with_gate(move || waiting.waiting() == 1);
+    let trace = Arc::clone(&h.trace);
+    let worker = ToolCallingWorker::new(
+        move |_| {
+            let events = lock_events(&trace);
+            events.iter().any(|ev| match ev {
+                TraceEvent::Opened { node, .. } if node.kind == NodeKind::QueueWait => events
+                    .iter()
+                    .any(|ev| matches!(ev, TraceEvent::Closed { id, .. } if *id == node.id)),
+                _ => false,
+            })
+        },
+        "gave up",
+    );
+    assert_eq!(h.run_serving(&worker, &host), Signal::Proceed);
+
+    assert_eq!(h.commands.seen(), ["echo 'gave up'"], "no build ran");
+    assert_eq!(answering(&host, 1), Vec::<String>::new(), "no answer");
+    assert_eq!(h.closed("build").0, NodeStatus::Killed, "the wait was left");
+    assert_eq!(h.closed("queued").0, NodeStatus::Failed);
+    assert_eq!(
+        (lane.held(), lane.waiting()),
+        (1, 0),
+        "only the test's own place"
+    );
+    assert_eq!(h.process.terminated_groups(), ["run1+1"]);
+    drop(held);
+}
+
+#[test]
+fn a_call_cancelled_while_it_runs_is_terminated_and_unanswered() {
+    // The CLI gives up on a call that sleeps an hour: its processes are terminated once, by
+    // the cancel and not again by the agent's end, it is not answered, and a call after it
+    // on the same connection runs and is answered.
+    let h = Harness::new(
+        r#"match holder("wait") {
+  .ok(v) => $ echo #{v}
+  .err(e) => fail(e.message)
+}"#,
+        &format!("{SERVED}\nholder :: claude.agent(~tools=[ hold, locate ])\n"),
+    );
+    let mut script = calling("hold", &serde_json::json!({}));
+    script.extend([
+        "#gate".to_owned(),
+        cancelling(1),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "locate", "arguments": {}},
+        })
+        .to_string(),
+    ]);
+    let trace = Arc::clone(&h.trace);
+    let host = Arc::new(FakeToolHost::new(script).with_gate(move || {
+        lock_events(&trace)
+            .iter()
+            .any(|ev| matches!(ev, TraceEvent::Opened { node, .. } if node.kind == NodeKind::Sleep))
+    }));
+    let seen = Arc::clone(&host);
+    let worker = ToolCallingWorker::new(move |_| seen.wait_for(r#""id":2"#, Duration::ZERO), "ok");
+    assert_eq!(h.run_serving(&worker, &*host), Signal::Proceed);
+
+    assert_eq!(h.process.terminated_groups(), ["run1+1"]);
+    assert_eq!(answering(&host, 1), Vec::<String>::new(), "no answer");
+    assert_eq!(answering(&host, 2).len(), 1, "{:#?}", host.answers());
+    assert_eq!(h.closed("hold").0, NodeStatus::Failed);
+    assert_eq!(h.closed("locate").0, NodeStatus::Ok);
+    assert_eq!(h.commands.seen(), ["pwd", "echo 'ok'"]);
+    assert!(
+        !host
+            .answers()
+            .iter()
+            .any(|line| line.contains("notifications/progress")),
+        "{:#?}",
+        host.answers()
+    );
 }
 
 #[test]

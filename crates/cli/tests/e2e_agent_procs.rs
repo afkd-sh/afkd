@@ -6,8 +6,10 @@
 //! `--mcp-config` names, through the very bridge the real CLI would start, `afkd
 //! tool-proxy`. What the server answers lands in `NAME.log`, and its argv in `NAME.args`
 //! as one line of `[word]` cells. A line `#pause S` sleeps before the calls, and `#hold S`
-//! keeps the bridge's input open S seconds after them. Any other prompt is answered
-//! `inner said <prompt>`, the agent a tool's proc makes of its own.
+//! keeps the bridge's input open S seconds after them. Among the calls, in their place, a
+//! line `#await FILE` waits for FILE in the working directory, at most 30 s, and `#sleep S`
+//! sleeps. Any other prompt is answered `inner said <prompt>`, the agent a tool's proc makes
+//! of its own.
 //!
 //! Each test runs a script with `afkd FILE` under a temp `HOME` with no daemon, or a
 //! service under the daemon, or both, and reads the answers back.
@@ -52,7 +54,17 @@ case "$prompt" in
       printf '%s\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"stub","version":"0"}}}'
       printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
       printf '%s\n' '{"jsonrpc":"2.0","id":"list","method":"tools/list"}'
-      grep -v '^#' "$name.calls"
+      while IFS= read -r l; do
+        case "$l" in
+          '#await '*)
+            f=${l#'#await '}; i=0
+            while [ ! -e "$f" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+            ;;
+          '#sleep '*) sleep "${l#'#sleep '}" ;;
+          '#'*) ;;
+          *) printf '%s\n' "$l" ;;
+        esac
+      done < "$name.calls"
       if [ -n "$hold" ]; then sleep "$hold"; fi
     } | "$command" tool-proxy "$socket" > "$name.log"
     printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1}'
@@ -92,15 +104,21 @@ impl Place {
     /// Writes the calls the fake agent makes for the prompt `calls NAME`: each request
     /// one line, after the directives.
     fn calls(&self, name: &str, directives: &[&str], requests: &[Json]) {
-        let mut text = String::new();
-        for line in directives {
-            text.push_str(line);
-            text.push('\n');
-        }
-        for request in requests {
-            text.push_str(&request.to_string());
-            text.push('\n');
-        }
+        let lines: Vec<String> = directives
+            .iter()
+            .map(|line| (*line).to_owned())
+            .chain(requests.iter().map(Json::to_string))
+            .collect();
+        self.lines(name, &lines);
+    }
+
+    /// Writes `lines` as the calls file of `calls NAME`, in order: requests, and the
+    /// directives that stand between them.
+    fn lines(&self, name: &str, lines: &[String]) {
+        let text = lines.iter().fold(String::new(), |mut text, line| {
+            let _ = writeln!(text, "{line}");
+            text
+        });
         std::fs::write(self.work.join(format!("{name}.calls")), text).expect("write the calls");
     }
 
@@ -826,5 +844,200 @@ hold :: proc() -> str {
             "the tool's command {pid} outlived the agent"
         );
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Two tools on the `build` queue: one that holds it until the CLI has been told the other
+/// waits on it, and one that builds once the queue lets it.
+const TOLD_PROCS: &str = r#"
+build :: queue
+
+/// Holds the build queue until the waiting call's progress has reached the agent. Its own
+/// progress quotes this command, so the pattern is one its text does not match.
+/// @return Told.
+hold_until_told :: proc() -> str {
+  with queue(build) {
+    $ touch holding
+    $ i=0; until grep -q 'waits on queue buil[d]' told.log; do i=$((i + 1)); [ "$i" -lt 250 ] || exit 1; sleep 0.1; done
+  }
+  "told"
+}
+
+/// Builds once the build queue lets it.
+/// @return What it built.
+queued :: proc() -> str {
+  with queue(build) {
+    $ true
+  }
+  "built"
+}
+"#;
+
+#[test]
+fn a_call_waiting_in_a_queue_gets_progress_then_its_answer() {
+    // The second call waits on the queue the first holds, and the first lets go only once
+    // the agent has read the second's progress: the CLI is told, under the token it asked
+    // for, what the call waits on, then answered.
+    let place = Place::new();
+    place.lines(
+        "told",
+        &[
+            call(1, "hold_until_told", &json!({})).to_string(),
+            "#await holding".to_owned(),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "queued",
+                    "arguments": {},
+                    "_meta": {"progressToken": "wait — 日本"},
+                },
+            })
+            .to_string(),
+        ],
+    );
+    let config = format!(
+        "{DAEMON_IMPORTS}{TOLD_PROCS}\n{}",
+        service(
+            "worker",
+            "",
+            "teller := claude.agent[str](~timeout=1m, ~tools=[ hold_until_told, queued ])\nmatch teller(\"calls told\") {\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}",
+        )
+    );
+    place.serve(&config, &["worker.done.marker"]);
+    let answers = place.answers("told");
+    let told = answers
+        .iter()
+        .position(|line| {
+            line["method"] == "notifications/progress"
+                && line["params"]["progressToken"] == "wait — 日本"
+        })
+        .unwrap_or_else(|| panic!("no progress for the waiting call: {answers:#?}"));
+    assert_eq!(
+        answers[told]["params"],
+        json!({"progressToken": "wait — 日本", "progress": 1, "message": "waits on queue build"}),
+        "{answers:#?}"
+    );
+    let answered = answers
+        .iter()
+        .position(|line| line["id"] == 2)
+        .unwrap_or_else(|| panic!("no answer to the waiting call: {answers:#?}"));
+    assert!(told < answered, "{answers:#?}");
+    assert_eq!(called(&answers, 2), ("\"built\"".to_owned(), false));
+    assert_eq!(called(&answers, 1), ("\"told\"".to_owned(), false));
+}
+
+/// Three tools on the `build` queue: one that holds it under a shell that ignores SIGTERM,
+/// with a child that ignores it too, one that would build once the queue lets it, and one
+/// that takes the queue and says whether the first one's processes are gone.
+const CANCEL_PROCS: &str = r#"
+build :: queue
+
+/// Holds the build queue under a shell and a sleep that both ignore SIGTERM.
+/// @return Held.
+hold :: proc() -> str {
+  with queue(build) {
+    $ trap '' TERM; sleep 120 & echo $! > sleeper.pid; echo $$ > hold.pid; wait
+  }
+  "held"
+}
+
+/// Builds once the build queue lets it.
+/// @return What it built.
+queued :: proc() -> str {
+  with queue(build) {
+    $ touch queued.ran
+  }
+  "built"
+}
+
+/// Takes the build queue and says whether the held shell and its sleep are gone.
+/// @return What it saw.
+check_gone :: proc() -> str {
+  seen := with queue(build) {
+    sh("sh gone.sh").stdout
+  }
+  "took the lane: #{seen}"
+}
+"#;
+
+/// Prints `gone` once neither pid in `hold.pid` and `sleeper.pid` is a live process, a
+/// zombie counting as gone, or `alive` and the pids still live after 15 s.
+const GONE: &str = r#"i=0
+while :; do
+  alive=''
+  for pid in $(cat hold.pid sleeper.pid); do
+    state=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | cut -c1)
+    case "$state" in ''|Z) ;; *) alive="$alive $pid" ;; esac
+  done
+  if [ -z "$alive" ]; then printf gone; exit 0; fi
+  i=$((i + 1))
+  if [ "$i" -ge 150 ]; then printf 'alive%s' "$alive"; exit 0; fi
+  sleep 0.1
+done
+"#;
+
+/// The line an agent's CLI sends when it gives up on its call `id`.
+fn cancel(id: i64) -> Json {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": id, "reason": "gave up — 待てない"},
+    })
+}
+
+#[test]
+fn a_cancelled_call_stops_its_tree_and_frees_its_queue() {
+    // The CLI gives up on a call that waits on the queue, then on the one holding it under
+    // a shell and a sleep that both ignore SIGTERM. Neither is answered, the waiting one
+    // never builds, and a third call takes the queue once the held tree is gone, while the
+    // agent is still up, so it is the cancel that ended them and not the agent's end.
+    let place = Place::new();
+    place.script("gone.sh", GONE);
+    place.lines(
+        "cancel",
+        &[
+            call(1, "hold", &json!({})).to_string(),
+            "#await hold.pid".to_owned(),
+            call(2, "queued", &json!({})).to_string(),
+            "#sleep 1".to_owned(),
+            cancel(2).to_string(),
+            cancel(1).to_string(),
+            call(3, "check_gone", &json!({})).to_string(),
+        ],
+    );
+    let config = format!(
+        "{DAEMON_IMPORTS}{CANCEL_PROCS}\n{}",
+        service(
+            "worker",
+            "",
+            "canceller := claude.agent[str](~timeout=1m, ~tools=[ hold, queued, check_gone ])\nmatch canceller(\"calls cancel\") {\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}",
+        )
+    );
+    place.serve(&config, &["worker.done.marker"]);
+    let answers = place.answers("cancel");
+    for id in [1, 2] {
+        assert!(
+            !answers.iter().any(|line| line["id"] == id),
+            "call {id} was answered: {answers:#?}"
+        );
+    }
+    assert_eq!(
+        called(&answers, 3),
+        ("\"took the lane: gone\"".to_owned(), false)
+    );
+    assert!(
+        !place.work.join("queued.ran").exists(),
+        "the cancelled waiting call built"
+    );
+    for file in ["hold.pid", "sleeper.pid"] {
+        let text = std::fs::read_to_string(place.work.join(file)).expect("the pid");
+        let pid: i32 = text.trim().parse().expect("a pid");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while proc_live(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!proc_live(pid), "{file}'s {pid} outlived the cancel");
     }
 }

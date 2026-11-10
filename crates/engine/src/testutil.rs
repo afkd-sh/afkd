@@ -2702,16 +2702,36 @@ pub fn agent(name: &str) -> Agent {
     }
 }
 
+/// How long a test double holds a reader or a wait back on a condition the test sets up,
+/// before it goes on anyway, so a wrong test fails its assertions rather than hangs.
+pub const HOLD_BOUND: Duration = Duration::from_secs(10);
+
+/// A condition a test double holds back on until it holds.
+pub type Gate = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// A [`ToolHost`] double: each open hands out a listener whose first accept is one
 /// connection reading the scripted lines, then none, and every connection writes into one
-/// shared recording. It counts its opens.
-#[derive(Debug, Default)]
+/// shared recording. It counts its opens. A script line `#gate` is not read: the connection
+/// holds back there until the host's gate holds, at most [`HOLD_BOUND`].
+#[derive(Default)]
 pub struct FakeToolHost {
     /// The lines each connection reads, one a line.
     script: Vec<String>,
+    /// What a `#gate` line waits for; one with no gate goes straight on.
+    gate: Option<Gate>,
     /// What every connection wrote, in order.
     written: Arc<Mutex<Vec<u8>>>,
     opens: AtomicUsize,
+}
+
+impl std::fmt::Debug for FakeToolHost {
+    /// Prints the script and the count of opens, with no gate.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeToolHost")
+            .field("script", &self.script)
+            .field("opens", &self.opens)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FakeToolHost {
@@ -2722,6 +2742,13 @@ impl FakeToolHost {
             script: script.into_iter().map(Into::into).collect(),
             ..Self::default()
         }
+    }
+
+    /// This host with `gate` as what each `#gate` line of its script waits for.
+    #[must_use]
+    pub fn with_gate(mut self, gate: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.gate = Some(Arc::new(gate));
+        self
     }
 
     /// How many servers were opened.
@@ -2755,10 +2782,12 @@ impl FakeToolHost {
 impl ToolHost for FakeToolHost {
     fn open(&self) -> Result<Box<dyn ToolListener>, String> {
         self.opens.fetch_add(1, Ordering::SeqCst);
-        let mut text = self.script.join("\n");
-        text.push('\n');
         Ok(Box::new(FakeToolListener {
-            connection: Mutex::new(Some(text)),
+            connection: Mutex::new(Some(GatedLines {
+                lines: self.script.iter().cloned().collect(),
+                line: io::Cursor::default(),
+                gate: self.gate.clone(),
+            })),
             written: Arc::clone(&self.written),
         }))
     }
@@ -2767,8 +2796,42 @@ impl ToolHost for FakeToolHost {
 /// The listener a [`FakeToolHost`] opens.
 struct FakeToolListener {
     /// The lines of its one connection, until it is accepted.
-    connection: Mutex<Option<String>>,
+    connection: Mutex<Option<GatedLines>>,
     written: Arc<Mutex<Vec<u8>>>,
+}
+
+/// The bytes of a [`FakeToolHost`]'s script, one line at a time, held back at each `#gate`
+/// line until the gate holds.
+struct GatedLines {
+    /// The lines not read yet.
+    lines: VecDeque<String>,
+    /// What is left of the line being read, its newline included.
+    line: io::Cursor<Vec<u8>>,
+    gate: Option<Gate>,
+}
+
+impl io::Read for GatedLines {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let read = io::Read::read(&mut self.line, buf)?;
+            if read > 0 || buf.is_empty() {
+                return Ok(read);
+            }
+            let Some(line) = self.lines.pop_front() else {
+                return Ok(0);
+            };
+            if line == "#gate" {
+                if let Some(gate) = &self.gate {
+                    let deadline = Instant::now() + HOLD_BOUND;
+                    while !gate() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                continue;
+            }
+            self.line = io::Cursor::new(format!("{line}\n").into_bytes());
+        }
+    }
 }
 
 impl ToolListener for FakeToolListener {
@@ -2782,12 +2845,12 @@ impl ToolListener for FakeToolListener {
     }
 
     fn accept(&self, wait: Duration) -> io::Result<Option<ToolConnection>> {
-        let Some(text) = lock(&self.connection).take() else {
+        let Some(lines) = lock(&self.connection).take() else {
             std::thread::sleep(wait);
             return Ok(None);
         };
         Ok(Some(ToolConnection {
-            lines: Box::new(io::Cursor::new(text.into_bytes())),
+            lines: Box::new(io::BufReader::new(lines)),
             answers: Box::new(SharedWriter(Arc::clone(&self.written))),
             close: Box::new(|| {}),
         }))
