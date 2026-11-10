@@ -287,11 +287,14 @@ impl CalendarTrigger {
         /// afkd was down or the host was asleep is made up once.
     }
 
-    /// One beat's read of the schedule against a fresh `civil_now`.
+    /// One beat's read of the schedule against a fresh `civil_now`, each target placed in real
+    /// time by the same wall clock.
     fn beat(&self) -> WallBeat {
-        let now = self.wall.civil_now(self.schedule.tz());
-        let next = self.schedule.next_gap(&now);
-        let until = self.schedule.next_in(&now);
+        let tz = self.schedule.tz();
+        let now = self.wall.civil_now(tz);
+        let place = |at| self.wall.first_instant(tz, at);
+        let next = self.schedule.next_gap(&now, &place);
+        let until = self.schedule.next_in(&now, &place);
         WallBeat {
             run_instant: crate::schedule::run_instant(&now, &next),
             now_serial: crate::schedule::instant_serial(&now),
@@ -307,13 +310,13 @@ impl CalendarTrigger {
 struct WallBeat {
     /// The (drift-capped) wait to the next clock read, and whether it reaches a target.
     pub next: crate::schedule::NextRun,
-    /// The minute-serial a reaching wait would land on, the ratchet's key; meaningful only
-    /// when `next.reached`.
+    /// The real minute serial a reaching wait would land on, the ratchet's key; meaningful
+    /// only when `next.reached`.
     pub run_instant: i64,
-    /// The minute-serial of now, which a `catch_up` make-up seeds the ratchet with.
+    /// The real minute serial of now, which a `catch_up` make-up seeds the ratchet with.
     pub now_serial: i64,
-    /// The minute-serial of the uncapped target, meaningful on every beat, which lets the
-    /// loop notice a target the host slept across. `None` on a degenerate schedule.
+    /// The real minute serial of the uncapped target, meaningful on every beat, which lets
+    /// the loop notice a target the host slept across. `None` on a degenerate schedule.
     pub target: Option<i64>,
     /// The uncapped remaining to the true run instant: the countdown and the recorded value.
     pub until: Option<Duration>,
@@ -337,7 +340,7 @@ impl Trigger for CalendarTrigger {
     ///   [`WallBeat::until`], never the capped gap, which would make every restart look
     ///   overdue;
     /// - the loop-local `pending` target answers "missed while the host slept": a beat that
-    ///   finds the civil clock past the previous beat's target with the ratchet saying it
+    ///   finds the wall clock past the previous beat's target with the ratchet saying it
     ///   never ran can only follow a suspend. An instant missed while afkd was awake (a long
     ///   queue wait, an overrunning run) is still not made up.
     ///
@@ -390,7 +393,7 @@ impl Trigger for CalendarTrigger {
                     record_next = false;
                 }
             }
-            // The civil clock is past the instant the previous beat waited for and no beat ran
+            // The wall clock is past the instant the previous beat waited for and no beat ran
             // it: the host slept across it while afkd stayed up. The ratchet does double duty:
             // a run that overran its own instant already put it in `last_run`, and a backward
             // jump makes nothing up. Seeding with now, not the target, keeps a rewind window
@@ -549,9 +552,9 @@ mod tests {
     use crate::sync::StopToken;
     use crate::testutil::{
         CountingRunner, FakeClock, FakeWallClock, RecordingDueJournal, RecordingReporter,
-        ScriptRunner, Tick,
+        ScriptRunner, Tick, ZoneShift,
     };
-    use crate::wallclock::{CivilTime, Weekday};
+    use crate::wallclock::{CivilMinute, CivilTime, Weekday};
     use std::sync::Arc;
 
     fn base() -> RunContext {
@@ -614,6 +617,7 @@ mod tests {
             minute,
             second,
             weekday,
+            utc_offset: 0,
         }
     }
 
@@ -634,6 +638,7 @@ mod tests {
             minute,
             second,
             weekday,
+            utc_offset: 0,
         }
     }
 
@@ -773,28 +778,131 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dst_spring_forward_skipped_minute_does_not_run() {
-        // Risk #3, spring-forward: the clock jumps 01:59→03:00, skipping 02:00..03:00
-        // entirely. The 02:30 target never matches a real minute — the first read is a
-        // far capped step, the second is already past — so it does not run that day (the
-        // documented lean; no double-count).
-        let sched = DailySchedule::new(vec![150], Weekday::ALL.to_vec(), String::new()); // 02:30
-        let wall = Box::new(FakeWallClock::new([
-            civ(Weekday::Mon, 1, 59, 30),
-            civ(Weekday::Mon, 3, 0, 10),
-        ]));
+    /// A reading on `date` at `time`, taken under `utc_offset` seconds east of UTC.
+    fn reading(
+        (year, month, day): (i32, u8, u8),
+        weekday: Weekday,
+        (hour, minute, second): (u8, u8, u8),
+        utc_offset: i32,
+    ) -> CivilTime {
+        CivilTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            weekday,
+            utc_offset,
+        }
+    }
+
+    fn fall_back() -> ZoneShift {
+        ZoneShift {
+            at: crate::schedule::days_from_civil(2026, 10, 25) * 86_400 + 3600,
+            before: 7200,
+            after: 3600,
+        }
+    }
+
+    fn spring_forward() -> ZoneShift {
+        ZoneShift {
+            at: crate::schedule::days_from_civil(2027, 3, 28) * 86_400 + 3600,
+            before: 3600,
+            after: 7200,
+        }
+    }
+
+    /// Drives a `daily` on `targets` (minutes of day) through `reads` in a zone that shifts
+    /// once, one elapsed wait per read and then a stop: the runs, and every wait asked for.
+    fn drive_through(
+        targets: Vec<u32>,
+        shift: ZoneShift,
+        reads: Vec<CivilTime>,
+    ) -> (usize, Vec<Duration>) {
+        let mut ticks = vec![Tick::Elapsed; reads.len()];
+        ticks.push(Tick::Interrupted);
+        let sched = DailySchedule::new(targets, Weekday::ALL.to_vec(), String::new());
+        let wall = Box::new(FakeWallClock::new(reads).with_shift(shift));
         let trigger = CalendarTrigger::new(Schedule::Daily(sched), wall, base());
         let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
+        let clock = FakeClock::new(ticks);
+        trigger.drive(&runner, &clock, &StopToken::new());
+        (runner.runs(), clock.waits())
+    }
 
-        trigger.drive(&runner, &clock, &stop);
+    /// Whole-second waits, as [`drive_through`] reports them.
+    fn secs(waits: &[u64]) -> Vec<Duration> {
+        waits.iter().copied().map(Duration::from_secs).collect()
+    }
 
+    #[test]
+    fn dst_fall_back_target_runs_once_at_its_real_instant() {
+        // At 02:59:30 CEST the 03:00 target is an hour and 30 s away, since the clock falls
+        // back to 02:00 CET first: capped steps through the repeated hour, and the one run
+        // is the 30 s wait from 02:59:30 CET.
+        let day = (2026, 10, 25);
+        let reads = vec![
+            reading(day, Weekday::Sun, (2, 59, 30), 7200),
+            reading(day, Weekday::Sun, (2, 0, 30), 3600),
+            reading(day, Weekday::Sun, (2, 59, 30), 3600),
+            reading(day, Weekday::Sun, (3, 0, 10), 3600),
+        ];
         assert_eq!(
-            runner.runs(),
-            0,
-            "a spring-forward-skipped minute does not run"
+            drive_through(vec![180], fall_back(), reads),
+            (1, secs(&[60, 60, 30, 60, 60])),
+            "03:00 runs once, at 03:00 CET"
+        );
+    }
+
+    #[test]
+    fn dst_spring_forward_target_runs_at_its_real_instant() {
+        // At 01:59:30 CET the clock jumps to 03:00 CEST in 30 s, so 03:00 is a reaching wait.
+        let day = (2027, 3, 28);
+        let reads = vec![
+            reading(day, Weekday::Sun, (1, 59, 30), 3600),
+            reading(day, Weekday::Sun, (3, 0, 10), 7200),
+        ];
+        assert_eq!(
+            drive_through(vec![180], spring_forward(), reads),
+            (1, secs(&[30, 60, 60])),
+            "03:00 runs at 03:00 CEST"
+        );
+    }
+
+    #[test]
+    fn dst_spring_forward_skipped_minute_runs_at_the_change() {
+        // The clock jumps 01:59→03:00, skipping 02:00..03:00. A 02:30 target runs at the day's
+        // first real minute after it, the change, and with 03:00 beside it that one instant
+        // runs once.
+        let day = (2027, 3, 28);
+        let reads = || {
+            vec![
+                reading(day, Weekday::Sun, (1, 59, 30), 3600),
+                reading(day, Weekday::Sun, (3, 0, 10), 7200),
+            ]
+        };
+        for targets in [vec![150], vec![150, 180]] {
+            assert_eq!(
+                drive_through(targets.clone(), spring_forward(), reads()),
+                (1, secs(&[30, 60, 60])),
+                "{targets:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dst_fall_back_repeated_minute_runs_on_its_first_occurrence_only() {
+        // The clock reads 02:30 twice. The first runs; at the second 02:29:30 the search has
+        // already passed today's 02:30 and waits in capped steps for tomorrow's.
+        let day = (2026, 10, 25);
+        let reads = vec![
+            reading(day, Weekday::Sun, (2, 29, 30), 7200),
+            reading(day, Weekday::Sun, (2, 29, 30), 3600),
+        ];
+        assert_eq!(
+            drive_through(vec![150], fall_back(), reads),
+            (1, secs(&[30, 60, 60])),
         );
     }
 
@@ -2230,6 +2338,10 @@ mod tests {
     impl WallClock for WallClockProbe {
         fn civil_now(&self, tz: &str) -> CivilTime {
             self.0.civil_now(tz)
+        }
+
+        fn first_instant(&self, tz: &str, at: CivilMinute) -> i64 {
+            self.0.first_instant(tz, at)
         }
     }
 }

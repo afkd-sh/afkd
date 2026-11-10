@@ -5,7 +5,8 @@
 //! documented in `common`, so assertions are invariant to how many times the trigger runs.
 //!
 //! Scope: a `daily` wall-clock trigger, run deterministically via the `AFKD_FAKE_NOW`
-//! now-override seam so no real wall time passes; `daily` and `hourly` running only on the
+//! now-override seam so no real wall time passes, on a plain day and across a
+//! spring-forward; `daily` and `hourly` running only on the
 //! weekdays their `day` names; and a config that confines only through
 //! `with sandbox(…)` — nested under `with env.vars`/`with git.worktree`/`parallel`, two proc
 //! levels down, wrapped in a `for` loop, and as `parallel`'s branches — still getting a
@@ -43,6 +44,43 @@ worker :: service(daily) {
     );
 
     let out = run_observing_bare_at(dir.path(), DONE, "2026-06-24T12:59:59Z");
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
+}
+
+/// A `daily` target just after a spring-forward runs at its real instant, through the whole
+/// binary. The system zone is central Europe's POSIX rule, and the fake now is
+/// `2027-03-28T00:59:59Z`, 01:59:59 CET: the clock jumps to 03:00 CEST one second later, so
+/// the `03:00` target is a one-second wait, not the hour and a second its civil minutes
+/// count. The pinned now never moves, so a trigger that counted civil minutes would wait in
+/// capped steps forever and the sentinel would never appear.
+#[test]
+fn a_daily_target_after_a_spring_forward_runs_at_its_real_instant() {
+    let dir = dir_with_config(
+        r#"import "afkd"; import "service:daily"
+
+nightly :: service(daily) {
+  at "03:00"
+
+  on_run proc(run: afkd.Run) {
+    if sh("test ! -f done.marker").error == nil {
+      $ echo ran > result.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
+    );
+
+    let out = run_observing_with_env(
+        dir.path(),
+        &[
+            ("TZ", "CET-1CEST,M3.5.0,M10.5.0/3"),
+            ("AFKD_FAKE_NOW", "2027-03-28T00:59:59Z"),
+        ],
+        DONE,
+    );
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");

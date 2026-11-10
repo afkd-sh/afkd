@@ -2,14 +2,18 @@
 //! afkd names a timezone library. On Unix jiff reads the host's IANA database, which also
 //! lists the names a `timezone` setting is judged against at load; an empty or unknown
 //! name falls back to the system-local zone. `std:time`'s calendar is jiff's strftime and
-//! strptime in the system zone. The pure projections are tested against a fixed instant and
-//! fixed zones, and [`FAKE_NOW_ENV`] lets an e2e test pin the binary's "now".
+//! strptime in the system zone. A schedule's civil minute is placed at the first instant the
+//! zone's clock reads it, or the change of offset that skips it. The pure projections are
+//! tested against a fixed instant and fixed zones, and [`FAKE_NOW_ENV`] lets an e2e test pin
+//! the binary's "now".
 
 use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
-use jiff::tz::TimeZone;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::Timestamp;
 
-use afkd_engine::wallclock::{CivilTime, UnixClock, UnixTime, WallClock, Weekday};
+use afkd_engine::wallclock::{
+    CivilMinute, CivilTime, UnixClock, UnixTime, WallClock, Weekday, UNIX_SECONDS,
+};
 
 /// The environment variable that overrides the wall-clock instant: a test affordance so
 /// an e2e test can pin a spawned binary's "now" at a scheduled boundary. An ordinary env
@@ -25,6 +29,10 @@ pub struct SystemWallClock;
 impl WallClock for SystemWallClock {
     fn civil_now(&self, tz: &str) -> CivilTime {
         civil_at(now_instant(), &resolve_zone(tz))
+    }
+
+    fn first_instant(&self, tz: &str, at: CivilMinute) -> i64 {
+        first_instant_in(at, &resolve_zone(tz))
     }
 }
 
@@ -97,6 +105,46 @@ fn civil_at(now: Timestamp, zone: &TimeZone) -> CivilTime {
         minute: z.minute() as u8,
         second: z.second() as u8,
         weekday: weekday_of(z.weekday()),
+        utc_offset: z.offset().seconds(),
+    }
+}
+
+/// The first second at which `zone`'s clock reads `at` or later: an ordinary minute's one
+/// instant, the first of the two a fall-back repeats, and the change of offset itself for a
+/// minute a spring-forward skips. A minute jiff cannot place, which no schedule names, is
+/// the end of [`UNIX_SECONDS`]: never, so a trigger waits on in capped steps rather than run
+/// at a minute it cannot place.
+fn first_instant_in(at: CivilMinute, zone: &TimeZone) -> i64 {
+    place(at, zone).map_or(*UNIX_SECONDS.end(), Timestamp::as_second)
+}
+
+/// [`first_instant_in`]'s placement, or `None` for a minute jiff cannot hold.
+fn place(at: CivilMinute, zone: &TimeZone) -> Option<Timestamp> {
+    let local = jiff::civil::DateTime::new(
+        i16::try_from(at.year).ok()?,
+        at.month as i8,
+        at.day as i8,
+        at.hour as i8,
+        at.minute as i8,
+        0,
+        0,
+    )
+    .ok()?;
+    let ambiguous = zone.to_ambiguous_timestamp(local);
+    match ambiguous.offset() {
+        // The clock jumps over the minute. Read under the offset after the jump it falls
+        // before the change, so the change is the first transition after that reading.
+        AmbiguousOffset::Gap { .. } => {
+            let under_after = ambiguous.earlier().ok()?;
+            match zone.following(under_after).next() {
+                Some(change) => Some(change.timestamp()),
+                None => ambiguous.later().ok(),
+            }
+        }
+        // The one instant, or the first of the two a fall-back repeats.
+        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => {
+            ambiguous.earlier().ok()
+        }
     }
 }
 
@@ -177,7 +225,7 @@ fn weekday_of(w: jiff::civil::Weekday) -> Weekday {
 
 #[cfg(test)]
 mod tests {
-    use afkd_engine::wallclock::UNIX_SECONDS;
+    use afkd_engine::testutil::{FakeWallClock, ZoneShift};
 
     use super::*;
 
@@ -188,7 +236,7 @@ mod tests {
 
     #[test]
     fn civil_at_projects_per_zone() {
-        let civil = |year, month, day, hour, minute, second, weekday| CivilTime {
+        let civil = |year, month, day, hour, minute, second, weekday, utc_offset| CivilTime {
             year,
             month,
             day,
@@ -196,6 +244,7 @@ mod tests {
             minute,
             second,
             weekday,
+            utc_offset,
         };
         let new_york = TimeZone::get("America/New_York").expect("zone in the tz database");
         let utc = TimeZone::get("UTC").expect("UTC");
@@ -204,23 +253,23 @@ mod tests {
             (
                 "2026-06-24T12:00:00Z".to_owned(),
                 new_york.clone(),
-                civil(2026, 6, 24, 8, 0, 0, Weekday::Wed),
+                civil(2026, 6, 24, 8, 0, 0, Weekday::Wed, -14_400),
             ),
             (
                 "2026-01-15T12:00:00Z".to_owned(),
                 new_york,
-                civil(2026, 1, 15, 7, 0, 0, Weekday::Thu),
+                civil(2026, 1, 15, 7, 0, 0, Weekday::Thu, -18_000),
             ),
             (
                 "2026-06-24T09:30:45Z".to_owned(),
                 utc.clone(),
-                civil(2026, 6, 24, 9, 30, 45, Weekday::Wed),
+                civil(2026, 6, 24, 9, 30, 45, Weekday::Wed, 0),
             ),
             // A real IANA name resolves to that zone, not the system fallback.
             (
                 "2026-06-24T08:00:00Z".to_owned(),
                 resolve_zone("UTC"),
-                civil(2026, 6, 24, 8, 0, 0, Weekday::Wed),
+                civil(2026, 6, 24, 8, 0, 0, Weekday::Wed, 0),
             ),
         ];
         // Seven consecutive days from Monday 2026-06-22 cover every weekday arm.
@@ -237,7 +286,7 @@ mod tests {
             cases.push((
                 format!("2026-06-{day}T00:00:00Z"),
                 utc.clone(),
-                civil(2026, 6, day, 0, 0, 0, weekday),
+                civil(2026, 6, day, 0, 0, 0, weekday, 0),
             ));
         }
         for (instant, zone, expected) in cases {
@@ -623,6 +672,97 @@ mod tests {
         // The first day of the range starts before it, so its start is its first second.
         let min = Timestamp::MIN;
         assert_eq!(start_of_day_in(min, &east(-3600)), min.as_second());
+    }
+
+    /// A minute on `(year, month, day)` at `hour:minute`.
+    fn minute((year, month, day): (i32, u8, u8), (hour, minute): (u8, u8)) -> CivilMinute {
+        CivilMinute {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        }
+    }
+
+    #[test]
+    fn first_instant_places_a_minute_at_its_first_real_instant() {
+        let spring = (2027, 3, 28);
+        let fall = (2026, 10, 25);
+        for (at, zone, instant) in [
+            (minute(spring, (1, 59)), cest(), "2027-03-28T00:59:00Z"),
+            // The clock jumps from 02:00 to 03:00 at 01:00 UTC: a skipped minute is the change.
+            (minute(spring, (2, 0)), cest(), "2027-03-28T01:00:00Z"),
+            (minute(spring, (2, 30)), cest(), "2027-03-28T01:00:00Z"),
+            (minute(spring, (3, 0)), cest(), "2027-03-28T01:00:00Z"),
+            // The clock reads 02:00 to 03:00 twice: a repeated minute is its first reading.
+            (minute(fall, (2, 30)), cest(), "2026-10-25T00:30:00Z"),
+            (minute(fall, (3, 0)), cest(), "2026-10-25T02:00:00Z"),
+            // Santiago's summer time skips midnight.
+            (
+                minute((2026, 9, 6), (0, 0)),
+                santiago(),
+                "2026-09-06T04:00:00Z",
+            ),
+            (
+                minute((2026, 6, 24), (13, 0)),
+                TimeZone::UTC,
+                "2026-06-24T13:00:00Z",
+            ),
+            (
+                minute((2026, 6, 24), (13, 0)),
+                east(5 * 3600 + 2700),
+                "2026-06-24T07:15:00Z",
+            ),
+        ] {
+            assert_eq!(
+                first_instant_in(at, &zone),
+                ts(instant).as_second(),
+                "{at:?}"
+            );
+        }
+        // A minute jiff cannot hold is never.
+        assert_eq!(
+            first_instant_in(minute((10_000, 1, 1), (0, 0)), &TimeZone::UTC),
+            *UNIX_SECONDS.end()
+        );
+        assert_eq!(
+            SystemWallClock.first_instant("UTC", minute((2026, 6, 24), (13, 0))),
+            ts("2026-06-24T13:00:00Z").as_second()
+        );
+    }
+
+    /// The engine's trigger tests script a [`FakeWallClock`] with one change of offset;
+    /// over every minute of the two hours around each change it places minutes as the real
+    /// rule of central Europe does.
+    #[test]
+    fn the_fake_zone_places_minutes_as_the_real_rule() {
+        let change_at = |date: &str| ts(date).as_second();
+        for (date, before, after, change) in [
+            ((2027, 3, 28), 3600, 7200, change_at("2027-03-28T01:00:00Z")),
+            (
+                (2026, 10, 25),
+                7200,
+                3600,
+                change_at("2026-10-25T01:00:00Z"),
+            ),
+        ] {
+            let fake = FakeWallClock::new([]).with_shift(ZoneShift {
+                at: change,
+                before,
+                after,
+            });
+            for hour in 1..=3 {
+                for m in 0..60 {
+                    let at = minute(date, (hour, m));
+                    assert_eq!(
+                        first_instant_in(at, &cest()),
+                        fake.first_instant("", at),
+                        "{at:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

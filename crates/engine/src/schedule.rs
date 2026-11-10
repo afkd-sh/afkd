@@ -2,22 +2,21 @@
 //! given the configured settings and the current [`CivilTime`], how long until the next
 //! run instant (ADR-0048). It touches no real time, so it is tested with a fake clock.
 //!
-//! Comparing civil minute-of-day against the target directly decides DST: a target
-//! skipped by spring-forward runs at the day's first real minute after it, and one
-//! repeated by fall-back runs only on its first occurrence.
+//! The search walks civil targets but measures each wait from the target's real instant,
+//! as the wall clock places it, so a wait across a change of offset is as long as the clock
+//! really takes. That placement decides DST: a target a spring-forward skips runs at the
+//! change, the day's first real minute after it, and one a fall-back repeats runs only on
+//! its first occurrence.
 
 use std::time::Duration;
 
-use crate::wallclock::{CivilTime, Weekday};
+use crate::wallclock::{CivilMinute, CivilTime, Weekday};
 
 /// The bound on a single wait the wall-clock triggers issue: over a longer gap the loop
 /// wakes at this cadence and recomputes, so clock drift cannot accumulate past one
 /// recheck. It cannot notice a target the host slept across; the drive loop's `pending`
 /// target does that, via [`target_instant`].
 pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
-
-/// The minutes in one day, the wrap point the schedule search rolls over at.
-const MINUTES_PER_DAY: u32 = 24 * 60;
 
 /// The result of a next-run computation: how long to wait, and whether that wait reaches
 /// the target or is only a capped drift-recheck step.
@@ -88,11 +87,13 @@ impl Schedule {
     }
 
     /// The gap from `now` to the next run instant, strictly after `now`'s minute since the
-    /// loop already ran that one. Capped at [`MAX_WAIT`], and a capped re-poll when no slot
-    /// is found in the horizon, so the loop never spins or blocks forever.
-    pub(crate) fn next_gap(&self, now: &CivilTime) -> NextRun {
-        match self.next_minutes(now) {
-            Some(m) => gap_to_minute_boundary(m, now.seconds_into_minute()),
+    /// loop already ran that one. `place` puts a civil minute in real time, as
+    /// [`first_instant`](crate::wallclock::WallClock::first_instant) does in this schedule's
+    /// zone. Capped at [`MAX_WAIT`], and a capped re-poll when no slot is found in the
+    /// horizon, so the loop never spins or blocks forever.
+    pub(crate) fn next_gap(&self, now: &CivilTime, place: &dyn Fn(CivilMinute) -> i64) -> NextRun {
+        match self.next_instant(now, place) {
+            Some(at) => gap_to(seconds_until(now, at)),
             None => NextRun {
                 gap: MAX_WAIT,
                 reached: false,
@@ -101,23 +102,32 @@ impl Schedule {
     }
 
     /// The uncapped remaining to the next run instant, the countdown the dashboard shows, or
-    /// `None` when no slot is reachable. Shares [`Self::next_minutes`] with `next_gap`, so
+    /// `None` when no slot is reachable. Shares [`Self::next_instant`] with `next_gap`, so
     /// the two never disagree about when.
-    pub(crate) fn next_in(&self, now: &CivilTime) -> Option<Duration> {
-        self.next_minutes(now)
-            .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
+    pub(crate) fn next_in(
+        &self,
+        now: &CivilTime,
+        place: &dyn Fn(CivilMinute) -> i64,
+    ) -> Option<Duration> {
+        self.next_instant(now, place)
+            .map(|at| Duration::from_secs(seconds_until(now, at)))
     }
 
-    /// The whole-minute gap from `now` to the soonest run instant, or `None`.
-    fn next_minutes(&self, now: &CivilTime) -> Option<u32> {
+    /// The seconds since the epoch of the soonest run strictly after the start of `now`'s
+    /// minute, or `None`.
+    fn next_instant(&self, now: &CivilTime, place: &dyn Fn(CivilMinute) -> i64) -> Option<i64> {
         match self {
-            Self::Daily(s) => next_minutes_over_days(now, &s.days, SEARCH_DAYS, |m, same_day| {
-                s.day_pick(m, same_day)
-            }),
-            Self::Hourly(s) => next_minutes_over_days(now, &s.days, SEARCH_DAYS, |m, same_day| {
-                s.day_pick(m, same_day)
-            }),
-            Self::Monthly(s) => s.next_minutes(now),
+            Self::Daily(s) => {
+                next_instant_over_days(now, &s.days, SEARCH_DAYS, place, |m, same_day| {
+                    s.candidates(m, same_day)
+                })
+            }
+            Self::Hourly(s) => {
+                next_instant_over_days(now, &s.days, SEARCH_DAYS, place, |m, same_day| {
+                    s.candidates(m, same_day)
+                })
+            }
+            Self::Monthly(s) => s.next_instant(now, place),
         }
     }
 }
@@ -136,13 +146,14 @@ impl DailySchedule {
         Self { targets, days, tz }
     }
 
-    /// The soonest run minute-of-day on a candidate day: strictly after the current minute
-    /// on the same day, any target on a later day.
-    fn day_pick(&self, day_minutes: u32, same_day: bool) -> Option<u32> {
+    /// The run minutes-of-day on a candidate day, ascending: those strictly after the current
+    /// minute on the same day, every target on a later day.
+    fn candidates(&self, day_minutes: u32, same_day: bool) -> Vec<u32> {
         self.targets
             .iter()
             .copied()
-            .find(|&t| if same_day { t > day_minutes } else { true })
+            .filter(|&t| !same_day || t > day_minutes)
+            .collect()
     }
 }
 
@@ -170,11 +181,11 @@ impl HourlySchedule {
         }
     }
 
-    /// The soonest run minute-of-day on a candidate day, as [`DailySchedule`]'s.
-    fn day_pick(&self, day_minutes: u32, same_day: bool) -> Option<u32> {
-        self.day_targets()
-            .into_iter()
-            .find(|&t| if same_day { t > day_minutes } else { true })
+    /// The run minutes-of-day on a candidate day, ascending, as [`DailySchedule`]'s.
+    fn candidates(&self, day_minutes: u32, same_day: bool) -> Vec<u32> {
+        let mut targets = self.day_targets();
+        targets.retain(|&t| !same_day || t > day_minutes);
+        targets
     }
 
     /// Every run minute-of-day: each `at` minute in every hour, kept if inside the window.
@@ -279,10 +290,11 @@ impl MonthlySchedule {
         }
     }
 
-    /// The whole-minute gap from `now` to the soonest run instant strictly after it, walking
-    /// month by month, or `None` within [`SEARCH_MONTHS`]. A month lacking a configured day
-    /// is skipped, never clamped.
-    fn next_minutes(&self, now: &CivilTime) -> Option<u32> {
+    /// The seconds since the epoch of the soonest run strictly after the start of `now`'s
+    /// minute, walking month by month, or `None` within [`SEARCH_MONTHS`]. A month lacking a
+    /// configured day is skipped, never clamped.
+    fn next_instant(&self, now: &CivilTime, place: &dyn Fn(CivilMinute) -> i64) -> Option<i64> {
+        let after = minute_start(now);
         let now_serial = days_from_civil(now.year, now.month, now.day);
         let now_minutes = i64::from(now.minutes_of_day());
         for offset in 0..SEARCH_MONTHS {
@@ -290,10 +302,15 @@ impl MonthlySchedule {
             for day in self.run_days(year, month) {
                 let target_serial = days_from_civil(year, month, day);
                 for &at in &self.at {
-                    // Days and `at` both ascend, so the first positive gap is the soonest.
+                    // Days and `at` both ascend, and so do their instants, so the first one
+                    // after now's minute is the soonest. A civil minute at or before now's
+                    // places at or before it, so only a later one is placed.
                     let gap = (target_serial - now_serial) * 1440 + i64::from(at) - now_minutes;
                     if gap > 0 {
-                        return Some(gap as u32);
+                        let instant = place(civil_minute((year, month, day), at));
+                        if instant > after {
+                            return Some(instant);
+                        }
                     }
                 }
             }
@@ -392,11 +409,39 @@ pub(crate) fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// A globally monotonic minute-serial for a civil instant, the key the drive loop's
-/// last-run ratchet compares to suppress a rerun after a backward wall-clock jump.
+/// The proleptic-Gregorian date of serial day `z`, the inverse of [`days_from_civil`]
+/// (Howard Hinnant's `civil_from_days`).
+fn civil_from_days(z: i64) -> (i32, u8, u8) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // day of era, [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // year of era, [0, 399]
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // day of the March-first year
+    let mp = (5 * doy + 2) / 153; // month from March, [0, 11]
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year as i32, month, day)
+}
+
+/// The seconds since the epoch at which a UTC clock reads minute `at`: the minute's own
+/// count, before any zone places it.
+pub(crate) fn utc_seconds(at: CivilMinute) -> i64 {
+    days_from_civil(at.year, at.month, at.day) * 86_400
+        + i64::from(at.hour) * 3600
+        + i64::from(at.minute) * 60
+}
+
+/// The seconds since the epoch of reading `now`, through the offset it was read under.
+pub(crate) fn unix_seconds(now: &CivilTime) -> i64 {
+    utc_seconds(now.minute_of()) + i64::from(now.second) - i64::from(now.utc_offset)
+}
+
+/// The real minute a reading falls in, counted from the epoch: the key the drive loop's
+/// last-run ratchet compares to suppress a rerun after a backward wall-clock jump. A change
+/// of offset does not move it, so it rises across a fall-back too.
 pub(crate) fn instant_serial(t: &CivilTime) -> i64 {
-    days_from_civil(t.year, t.month, t.day) * i64::from(MINUTES_PER_DAY)
-        + i64::from(t.minutes_of_day())
+    unix_seconds(t).div_euclid(60)
 }
 
 /// The [`instant_serial`] a reaching wait lands on, derived from the gap rather than
@@ -408,29 +453,36 @@ pub(crate) fn run_instant(now: &CivilTime, next: &NextRun) -> i64 {
 /// The [`instant_serial`] a gap of `until` from `now` lands on; shared with
 /// [`run_instant`] so the capped and uncapped keys cannot drift apart.
 pub(crate) fn target_instant(now: &CivilTime, until: Duration) -> i64 {
-    let minutes_ahead = (until.as_secs() + u64::from(now.seconds_into_minute())) / 60;
-    instant_serial(now) + minutes_ahead as i64
+    (unix_seconds(now) + until.as_secs() as i64).div_euclid(60)
 }
 
-/// The whole-minute gap from `now` to the next allowed-day slot within `horizon` days, or
-/// `None`. `pick(day_minutes, same_day)` chooses a day's run minute; the same-day pick is
-/// strictly after `now`, so the gap is at least one minute and never underflows.
-fn next_minutes_over_days(
+/// The seconds since the epoch of the first allowed-day slot within `horizon` days strictly
+/// after the start of `now`'s minute, or `None`. `candidates(day_minutes, same_day)` lists a
+/// day's run minutes, ascending; the same-day ones are strictly after `now`'s. A candidate
+/// `place` puts at or before now's minute, one a fall-back repeats whose first reading has
+/// passed, is skipped.
+fn next_instant_over_days(
     now: &CivilTime,
     days: &[Weekday],
     horizon: u32,
-    pick: impl Fn(u32, bool) -> Option<u32>,
-) -> Option<u32> {
+    place: &dyn Fn(CivilMinute) -> i64,
+    candidates: impl Fn(u32, bool) -> Vec<u32>,
+) -> Option<i64> {
+    let after = minute_start(now);
+    let today = days_from_civil(now.year, now.month, now.day);
     let now_minutes = now.minutes_of_day();
     let mut weekday = now.weekday;
     for offset in 0..horizon {
-        let same_day = offset == 0;
         if days.contains(&weekday) {
-            if let Some(target) = pick(now_minutes, same_day) {
-                // On a later day, add a full day per offset and measure from midnight.
-                let target_abs = offset * MINUTES_PER_DAY + target;
-                let now_abs = now_minutes;
-                return Some(target_abs.saturating_sub(now_abs));
+            let date = civil_from_days(today + i64::from(offset));
+            // Ascending minutes place at ascending instants, so the first after now's minute
+            // is the soonest.
+            let soonest = candidates(now_minutes, offset == 0)
+                .into_iter()
+                .map(|target| place(civil_minute(date, target)))
+                .find(|&instant| instant > after);
+            if soonest.is_some() {
+                return soonest;
             }
         }
         weekday = weekday.succ();
@@ -438,19 +490,31 @@ fn next_minutes_over_days(
     None
 }
 
-/// The uncapped remaining to an instant `whole_minutes` (at least 1) past the start of
-/// `now`'s minute, net of the seconds already elapsed; always at least one second.
-fn whole_minutes_to_duration(whole_minutes: u32, seconds_into_minute: u32) -> Duration {
-    Duration::from_secs(u64::from(whole_minutes) * 60 - u64::from(seconds_into_minute))
+/// Minute-of-day `minute_of_day` on `(year, month, day)`.
+fn civil_minute((year, month, day): (i32, u8, u8), minute_of_day: u32) -> CivilMinute {
+    CivilMinute {
+        year,
+        month,
+        day,
+        hour: (minute_of_day / 60) as u8,
+        minute: (minute_of_day % 60) as u8,
+    }
 }
 
-/// Turns a whole-minute gap plus the seconds elapsed into the current minute into a
-/// [`NextRun`]: reaching when it fits inside [`MAX_WAIT`], else a capped recheck. A zero
-/// remaining is a capped re-poll, so the loop never busy-loops or double-runs.
-fn gap_to_minute_boundary(whole_minutes: u32, seconds_into_minute: u32) -> NextRun {
-    let total_secs = u64::from(whole_minutes) * 60;
-    let elapsed = u64::from(seconds_into_minute);
-    let remaining = total_secs.saturating_sub(elapsed);
+/// The seconds since the epoch at which `now`'s minute began.
+fn minute_start(now: &CivilTime) -> i64 {
+    unix_seconds(now) - i64::from(now.seconds_into_minute())
+}
+
+/// The whole seconds from reading `now` to instant `at`; none once `at` has passed.
+fn seconds_until(now: &CivilTime, at: i64) -> u64 {
+    u64::try_from(at - unix_seconds(now)).unwrap_or(0)
+}
+
+/// Turns the seconds remaining to a run instant into a [`NextRun`]: reaching when it fits
+/// inside [`MAX_WAIT`], else a capped recheck. A zero remaining is a capped re-poll, so the
+/// loop never busy-loops or double-runs.
+fn gap_to(remaining: u64) -> NextRun {
     let cap = MAX_WAIT.as_secs();
     if remaining == 0 || remaining > cap {
         // At the boundary (re-poll, do not run), or still far (one capped step).
@@ -476,10 +540,11 @@ fn sorted_unique<T: Ord>(mut v: Vec<T>) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wallclock::Weekday;
+    use crate::testutil::{FakeWallClock, ZoneShift};
+    use crate::wallclock::{WallClock, Weekday};
 
-    /// Builds a `CivilTime` for tests at a given weekday + h:m:s (date fields are
-    /// arbitrary; the arithmetic reads only minute-of-day, seconds, and weekday).
+    /// Builds a UTC `CivilTime` for tests at a given weekday + h:m:s (the date is fixed and
+    /// the weekday walked on its own, and in UTC no gap depends on the date).
     fn civ(weekday: Weekday, hour: u8, minute: u8, second: u8) -> CivilTime {
         CivilTime {
             year: 2026,
@@ -489,6 +554,7 @@ mod tests {
             minute,
             second,
             weekday,
+            utc_offset: 0,
         }
     }
 
@@ -503,6 +569,7 @@ mod tests {
             minute,
             second,
             weekday: Weekday::Mon,
+            utc_offset: 0,
         }
     }
 
@@ -575,7 +642,10 @@ mod tests {
     fn assert_rows(rows: Vec<Row>) {
         for (label, sched, now, gap, next_in) in rows {
             assert_eq!(
-                (sched.next_gap(&now), sched.next_in(&now)),
+                (
+                    sched.next_gap(&now, &utc_seconds),
+                    sched.next_in(&now, &utc_seconds)
+                ),
                 (gap, next_in.map(Duration::from_secs)),
                 "{label}"
             );
@@ -1143,7 +1213,7 @@ mod tests {
             ),
         ];
         for (sched, now, target) in reaching_rows {
-            let next = sched.next_gap(&now);
+            let next = sched.next_gap(&now, &utc_seconds);
             assert!(next.reached, "{now:?}");
             assert_eq!(run_instant(&now, &next), instant_serial(&target), "{now:?}");
             assert_eq!(target_instant(&now, next.gap), run_instant(&now, &next));
@@ -1154,9 +1224,11 @@ mod tests {
         // all; the uncapped `next_in` lands on tomorrow's 02:00.
         let overnight = daily(&[120], &Weekday::ALL);
         let now = civ_on(2026, 6, 22, 23, 0, 0);
-        let next = overnight.next_gap(&now);
+        let next = overnight.next_gap(&now, &utc_seconds);
         assert!(!next.reached, "the 3h target is a capped drift step");
-        let until = overnight.next_in(&now).expect("a reachable slot");
+        let until = overnight
+            .next_in(&now, &utc_seconds)
+            .expect("a reachable slot");
         assert_eq!(
             target_instant(&now, until),
             instant_serial(&civ_on(2026, 6, 23, 2, 0, 0)),
@@ -1170,7 +1242,7 @@ mod tests {
         // Cross-month, capped: Jan 31 23:00 with a 02:00 target on the 1st.
         let now = civ_on(2026, 1, 31, 23, 0, 0);
         let until = monthly(&[120], &[1], false, &[])
-            .next_in(&now)
+            .next_in(&now, &utc_seconds)
             .expect("a reachable slot");
         assert_eq!(
             target_instant(&now, until),
@@ -1179,15 +1251,139 @@ mod tests {
 
         // A partial minute already elapsed still lands on the target minute boundary.
         let now = civ_on(2026, 6, 22, 23, 0, 47);
-        let until = overnight.next_in(&now).expect("a reachable slot");
+        let until = overnight
+            .next_in(&now, &utc_seconds)
+            .expect("a reachable slot");
         assert_eq!(
             target_instant(&now, until),
             instant_serial(&civ_on(2026, 6, 23, 2, 0, 0)),
         );
     }
 
+    /// A reading on `(year, month, day)`, a Sunday, at `hour:minute:second` under
+    /// `utc_offset` seconds east of UTC.
+    fn sunday(
+        (year, month, day): (i32, u8, u8),
+        (hour, minute, second): (u8, u8, u8),
+        utc_offset: i32,
+    ) -> CivilTime {
+        CivilTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            weekday: Weekday::Sun,
+            utc_offset,
+        }
+    }
+
+    /// Central Europe's change of offset at 01:00 UTC on `date`, from `before` to `after`
+    /// seconds east.
+    fn shift_on((year, month, day): (i32, u8, u8), before: i32, after: i32) -> ZoneShift {
+        ZoneShift {
+            at: days_from_civil(year, month, day) * 86_400 + 3600,
+            before,
+            after,
+        }
+    }
+
+    /// Every wait is measured to the target's real instant, as the zone places it: across a
+    /// spring-forward the clock reaches 03:00 an hour sooner than the civil minutes say, and a
+    /// minute it skips runs at the change, as does the hour it skips; across a fall-back 03:00
+    /// is an hour further, and a repeated minute whose first reading has passed waits for the
+    /// next day's.
     #[test]
-    fn instant_serial_is_strictly_monotonic_across_day_and_month() {
+    fn next_in_measures_real_seconds_across_a_change_of_offset() {
+        let all = Weekday::ALL;
+        let spring = (2027, 3, 28);
+        let fall = (2026, 10, 25);
+        let rows = [
+            (
+                "spring-forward, daily 03:00",
+                daily(&[180], &all),
+                sunday(spring, (1, 59, 30), 3600),
+                shift_on(spring, 3600, 7200),
+                reaching(30),
+                30,
+            ),
+            (
+                "spring-forward, daily 02:30",
+                daily(&[150], &all),
+                sunday(spring, (1, 59, 30), 3600),
+                shift_on(spring, 3600, 7200),
+                reaching(30),
+                30,
+            ),
+            (
+                "spring-forward, hourly :00",
+                hourly(&[0], None, &all),
+                sunday(spring, (1, 59, 30), 3600),
+                shift_on(spring, 3600, 7200),
+                reaching(30),
+                30,
+            ),
+            (
+                "spring-forward, monthly day 28 at 03:00",
+                monthly(&[180], &[28], false, &[]),
+                sunday(spring, (1, 59, 30), 3600),
+                shift_on(spring, 3600, 7200),
+                reaching(30),
+                30,
+            ),
+            (
+                "fall-back, daily 03:00",
+                daily(&[180], &all),
+                sunday(fall, (2, 59, 30), 7200),
+                shift_on(fall, 7200, 3600),
+                capped(),
+                3630,
+            ),
+            (
+                "fall-back, daily 02:30 from the second 02:29:30",
+                daily(&[150], &all),
+                sunday(fall, (2, 29, 30), 3600),
+                shift_on(fall, 7200, 3600),
+                capped(),
+                86_430,
+            ),
+        ];
+        for (label, sched, now, shift, gap, next_in) in rows {
+            let wall = FakeWallClock::new([now]).with_shift(shift);
+            let place = |at| wall.first_instant("", at);
+            assert_eq!(
+                (sched.next_gap(&now, &place), sched.next_in(&now, &place)),
+                (gap, Some(Duration::from_secs(next_in))),
+                "{label}"
+            );
+        }
+    }
+
+    /// `civil_from_days` inverts `days_from_civil` on every day of a span that holds leap
+    /// days, a century that is not a leap year and one that is, and dates before the epoch.
+    #[test]
+    fn civil_from_days_inverts_days_from_civil() {
+        let first = days_from_civil(1899, 12, 1);
+        let last = days_from_civil(2101, 3, 1);
+        let mut expected = (1899, 12, 1);
+        for serial in first..=last {
+            assert_eq!(civil_from_days(serial), expected, "serial {serial}");
+            let (year, month, day) = expected;
+            expected = if day < days_in_month(year, month) {
+                (year, month, day + 1)
+            } else if month < 12 {
+                (year, month + 1, 1)
+            } else {
+                (year + 1, 1, 1)
+            };
+        }
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(days_from_civil(-4, 2, 29)), (-4, 2, 29));
+    }
+
+    #[test]
+    fn instant_serial_is_strictly_monotonic_across_day_month_and_a_fall_back() {
         // Consecutive minutes increase by one.
         assert_eq!(
             instant_serial(&civ(Weekday::Mon, 10, 1, 0))
@@ -1210,6 +1406,13 @@ mod tests {
             instant_serial(&civ_on(2027, 1, 1, 0, 0, 0))
                 > instant_serial(&civ_on(2026, 12, 31, 23, 59, 0))
         );
+        // The clock falls back from 02:59 CEST to 02:00 CET, and the serial still rises by one.
+        let fall = (2026, 10, 25);
+        assert_eq!(
+            instant_serial(&sunday(fall, (2, 0, 0), 3600))
+                - instant_serial(&sunday(fall, (2, 59, 0), 7200)),
+            1
+        );
     }
 
     /// The boundary cases of the cap: a target on the current boundary re-polls (not
@@ -1219,12 +1422,16 @@ mod tests {
     /// no slot: a capped re-poll and no target, never a fabricated `0` (ADR-0070 §4).
     #[test]
     fn next_in_is_the_uncapped_target_next_gap_caps() {
-        assert_eq!(gap_to_minute_boundary(0, 0), capped());
-        assert_eq!(gap_to_minute_boundary(1, 0), reaching(60));
+        assert_eq!(gap_to(0), capped());
+        assert_eq!(gap_to(60), reaching(60));
         assert_eq!(
-            next_minutes_over_days(&civ(Weekday::Mon, 10, 0, 0), &[], SEARCH_DAYS, |_, _| {
-                Some(0)
-            }),
+            next_instant_over_days(
+                &civ(Weekday::Mon, 10, 0, 0),
+                &[],
+                SEARCH_DAYS,
+                &utc_seconds,
+                |_, _| vec![0]
+            ),
             None
         );
     }

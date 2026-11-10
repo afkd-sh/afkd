@@ -58,7 +58,7 @@ use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken};
 use crate::tools::{ToolConnection, ToolHost, ToolListener, ToolMount};
-use crate::wallclock::{CivilTime, UnixClock, UnixTime, WallClock, Weekday};
+use crate::wallclock::{CivilMinute, CivilTime, UnixClock, UnixTime, WallClock, Weekday};
 use crate::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::{Worktree, WorktreeError, Worktrees};
@@ -1153,12 +1153,28 @@ impl Clock for FakeClock {
 /// the clock after its scripted ticks does not panic). The `tz` argument is recorded
 /// so a test can prove the schedule's zone was threaded through.
 ///
+/// Its zone is UTC, or one [`ZoneShift`] given by [`Self::with_shift`], whatever `tz` names;
+/// the readings a test scripts must carry the offsets that zone implies.
+///
 /// [`civil_now`]: WallClock::civil_now
 #[derive(Debug)]
 pub struct FakeWallClock {
     times: Mutex<VecDeque<CivilTime>>,
     last: Mutex<CivilTime>,
     seen_tz: Mutex<Vec<String>>,
+    shift: Option<ZoneShift>,
+}
+
+/// One change of a [`FakeWallClock`]'s zone offset: a fall-back when `after` is below
+/// `before`, a spring-forward when it is above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneShift {
+    /// The instant of the change, in whole seconds since the epoch.
+    pub at: i64,
+    /// The offset from UTC before the change, in seconds east.
+    pub before: i32,
+    /// The offset from UTC from the change on, in seconds east.
+    pub after: i32,
 }
 
 impl FakeWallClock {
@@ -1174,12 +1190,21 @@ impl FakeWallClock {
             minute: 0,
             second: 0,
             weekday: Weekday::Mon,
+            utc_offset: 0,
         });
         Self {
             times: Mutex::new(queue),
             last: Mutex::new(last),
             seen_tz: Mutex::new(Vec::new()),
+            shift: None,
         }
+    }
+
+    /// This clock with its zone's offset changing once, at `shift`.
+    #[must_use]
+    pub fn with_shift(mut self, shift: ZoneShift) -> Self {
+        self.shift = Some(shift);
+        self
     }
 
     /// The zone names `civil_now` was asked for, in order — proof the schedule's
@@ -1199,6 +1224,23 @@ impl WallClock for FakeWallClock {
                 t
             }
             None => *lock(&self.last),
+        }
+    }
+
+    fn first_instant(&self, _tz: &str, at: CivilMinute) -> i64 {
+        let local = crate::schedule::utc_seconds(at);
+        let Some(shift) = self.shift else {
+            return local;
+        };
+        // The minute read under the offset before the change, and under the one after it.
+        let early = Some(local - i64::from(shift.before)).filter(|&t| t < shift.at);
+        let late = Some(local - i64::from(shift.after)).filter(|&t| t >= shift.at);
+        match (early, late) {
+            // A fall-back reads the minute twice: the first is the earlier.
+            (Some(early), Some(late)) => early.min(late),
+            (Some(t), None) | (None, Some(t)) => t,
+            // A spring-forward skips the minute: the clock first reads past it at the change.
+            (None, None) => shift.at,
         }
     }
 }

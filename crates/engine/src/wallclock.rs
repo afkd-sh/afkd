@@ -1,7 +1,8 @@
 //! The wall-clock seams: [`WallClock`], the engine's only calendar time source for the
-//! schedules, and [`UnixClock`], the real-time clock and the system zone's calendar
-//! `std:time` reads. Both are satisfied in `afkd-system` and faked in tests, so the engine
-//! names no tz library and does no calendar rendering itself.
+//! schedules, which also places a schedule's civil minute in real time, and [`UnixClock`],
+//! the real-time clock and the system zone's calendar `std:time` reads. Both are satisfied in
+//! `afkd-system` and faked in tests, so the engine names no tz library and does no calendar
+//! rendering itself.
 
 use std::ops::RangeInclusive;
 
@@ -22,6 +23,8 @@ pub struct CivilTime {
     pub second: u8,
     /// Day of the week this civil date falls on.
     pub weekday: Weekday,
+    /// The zone's offset from UTC at this reading, in seconds east.
+    pub utc_offset: i32,
 }
 
 impl CivilTime {
@@ -30,10 +33,37 @@ impl CivilTime {
         u32::from(self.hour) * 60 + u32::from(self.minute)
     }
 
+    /// This reading's date and minute, without its second or offset.
+    pub(crate) fn minute_of(&self) -> CivilMinute {
+        CivilMinute {
+            year: self.year,
+            month: self.month,
+            day: self.day,
+            hour: self.hour,
+            minute: self.minute,
+        }
+    }
+
     /// The seconds elapsed past the current minute boundary.
     pub(crate) fn seconds_into_minute(&self) -> u32 {
         u32::from(self.second)
     }
+}
+
+/// A date and a minute of the day in some zone, with no offset: what a schedule names
+/// before a [`WallClock`] places it in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CivilMinute {
+    /// Calendar year.
+    pub year: i32,
+    /// Month of year, `1..=12`.
+    pub month: u8,
+    /// Day of month, `1..=31`.
+    pub day: u8,
+    /// Hour of day, `0..=23`.
+    pub hour: u8,
+    /// Minute of hour, `0..=59`.
+    pub minute: u8,
 }
 
 /// A day of the week, Monday first as the DSL's `day` list orders them.
@@ -79,11 +109,18 @@ impl Weekday {
     }
 }
 
-/// A fakeable wall clock: "what civil time is it in zone `tz`?".
+/// A fakeable wall clock: "what civil time is it in zone `tz`?", and "when does zone `tz`'s
+/// clock read this minute?".
 pub trait WallClock {
     /// The current civil date-time in IANA zone `tz`; an empty or unknown zone falls back to
     /// the system-local one.
     fn civil_now(&self, tz: &str) -> CivilTime;
+
+    /// The first instant, in whole seconds since the epoch, at which zone `tz`'s clock reads
+    /// `at` or later: an ordinary minute's one instant, the first of the two a fall-back
+    /// repeats, and the change of offset itself for a minute a spring-forward skips. The zone
+    /// is resolved as [`Self::civil_now`] resolves it.
+    fn first_instant(&self, tz: &str, at: CivilMinute) -> i64;
 }
 
 /// The whole seconds since the epoch a wall reading can hold, about the years -9999 to 9999:

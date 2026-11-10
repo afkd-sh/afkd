@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "afkd"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-app",
  "afkd-engine",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-app"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-bwrap",
  "afkd-claude",
@@ -55,14 +55,14 @@ dependencies = [
 
 [[package]]
 name = "afkd-bwrap"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-sandbox",
 ]
 
 [[package]]
 name = "afkd-claude"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-codex"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-engine"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-lang",
  "serde",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-forge"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-lang"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-lang-derive",
  "libc",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-lang-derive"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-sandbox"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-system"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-tui"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.585"
+version = "0.2.586"
 dependencies = [
  "tempfile",
 ]
