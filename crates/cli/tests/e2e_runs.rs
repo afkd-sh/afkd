@@ -20,6 +20,11 @@
 //! cannot give that: every run mints another run dir. So the fixture arms an `every 1h`
 //! interval (which settles idle and never runs on its own) and is run **once** by
 //! `afkd run`, which freezes the corpus at exactly one run across the read.
+//!
+//! The one exception is the same-second case: its fixture fails every run on purpose and is
+//! run in pairs, round after round, until one pair falls in one wall-clock second. Each run
+//! is awaited in `status.json` before the next starts, so the corpus is still frozen across
+//! every read.
 
 use std::time::Duration;
 
@@ -43,6 +48,10 @@ const SEGMENT: &str = "lunchbox.develop";
 /// The one command the run executes, and so the label its persisted tree carries — the
 /// needle that proves a traced run is *this* run rather than any tree at all.
 const RUN_CMD: &str = "sleep 0.05";
+
+/// The command the failing fixture's run executes: it exits 1, and its label is the needle
+/// that proves a traced run is one of that fixture's.
+const FAIL_CMD: &str = "test -e lunchbox-missing";
 
 /// Starts a daemon on a fresh home holding the tree `main` + `packages` ([`dir_with_tree`]), and
 /// waits for its control socket.
@@ -95,6 +104,24 @@ fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     }
 }
 
+/// Polls the daemon's `status.json` until `needle` appears, up to [`BUDGET`].
+fn wait_for_status(dir: &std::path::Path, needle: &str) -> bool {
+    let path = state_dir(dir).join("status.json");
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        if std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .contains(needle)
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A free loopback port, taken by binding `:0` and releasing it (the `e2e_top.rs` idiom).
 fn free_loopback_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
@@ -123,6 +150,34 @@ develop :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     $ {RUN_CMD}
+  }}
+}}
+"#
+            ),
+        )],
+    )
+}
+
+/// The failing fixture: [`one_run_daemon`]'s endpoint and hour-long interval, but every run
+/// fails, and its runs are kept only then (`keep_runs on_fail`, the default, written out): a
+/// run's live dir is minted under the ephemeral root and a failed one moved onto the run
+/// corpus at run end.
+fn failing_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
+    daemon_with(
+        &format!(
+            "daemon {{
+  listen   \"127.0.0.1:{port}\"\n  password nil\n}}\n"
+        ),
+        &[(
+            "lunchbox",
+            &format!(
+                r#"import "afkd"; import "service:interval"
+develop :: service(interval) {{
+  every     1h
+  keep_runs on_fail
+
+  on_run proc(run: afkd.Run) {{
+    $ {FAIL_CMD}
   }}
 }}
 "#
@@ -189,6 +244,15 @@ fn scrape_pair(stdout: &str) -> (String, String) {
     let service = cells.next().expect("the SERVICE cell").to_owned();
     let run = cells.next().expect("the RUN cell").to_owned();
     (service, run)
+}
+
+/// The `(service, run)` cells of every row naming `SEGMENT`, in listing order.
+fn scrape_pairs(stdout: &str) -> Vec<(String, String)> {
+    stdout
+        .lines()
+        .filter(|line| line.split_whitespace().next() == Some(SEGMENT))
+        .map(scrape_pair)
+        .collect()
 }
 
 // --- the printed pair is a `trace` argument, on both transports ---------------------------
@@ -267,6 +331,98 @@ fn a_remotely_listed_pair_is_a_trace_argument() {
     // The remote listing names the same run the daemon's own host lists.
     let (_, local, _) = afkd(dir.path(), &["runs", SVC]);
     assert_eq!(scrape_pair(&local), (service, run));
+
+    drain(daemon);
+}
+
+// --- runs in one second are listed and traced apart ----------------------------------------
+
+/// Two failed runs in one second each keep a run dir of their own. The first run's live dir
+/// is gone from temp by the time the second mints its name, so a name probed only there is
+/// free again, and the second run's kept copy would land in the first's dir: the listing
+/// would show one failed run where `status.json` counts two. Real time cannot be pinned in
+/// the daemon, so each round starts just past a second boundary and the rounds go on until
+/// one pair shares a second; a round that straddles one still checks the listing.
+#[test]
+fn two_failed_runs_in_one_second_are_listed_and_traced_apart() {
+    let port = free_loopback_port();
+    let (home, daemon) = failing_daemon(port);
+    let dir = home.path();
+    assert!(
+        wait_for_log(dir, &format!("service {SVC}: armed")),
+        "the service never armed; log=\n{}",
+        log(dir)
+    );
+
+    let mut same_second = false;
+    for round in 1..=5 {
+        let past = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_millis();
+        std::thread::sleep(Duration::from_millis(u64::from(1020 - past)));
+        for failures in [2 * round - 1, 2 * round] {
+            let (code, out, err) = afkd(dir, &["run", SVC]);
+            assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
+            assert!(
+                wait_for_status(dir, &format!(r#""failures": {failures},"#)),
+                "run {failures} never failed; log=\n{}",
+                log(dir)
+            );
+        }
+
+        let (code, out, err) = afkd(dir, &["runs", SVC]);
+        assert_eq!(code, Some(0), "the listing failed; stderr=\n{err}");
+        let pairs = scrape_pairs(&out);
+        let failed = out
+            .lines()
+            .filter(|line| line.split_whitespace().next() == Some(SEGMENT))
+            .filter(|line| line.ends_with("failed"))
+            .count();
+        assert_eq!(
+            (pairs.len(), failed),
+            (2 * round, 2 * round),
+            "every failed run is listed, and as failed; listing=\n{out}\nstatus=\n{}",
+            std::fs::read_to_string(state_dir(dir).join("status.json")).unwrap_or_default()
+        );
+        for (service, run) in &pairs {
+            let pair = format!("{service}/{run}");
+            let (code, tree, err) = afkd(dir, &["trace", &pair]);
+            assert_eq!(
+                code,
+                Some(0),
+                "the listed pair `{pair}` did not resolve; stderr=\n{err}"
+            );
+            assert!(
+                tree.contains(FAIL_CMD),
+                "the traced run is not the listed one; tree=\n{tree}"
+            );
+        }
+        let mut listed: Vec<&str> = pairs.iter().map(|(_, run)| run.as_str()).collect();
+        listed.sort_unstable();
+        let mut kept: Vec<String> = std::fs::read_dir(runs_root(dir).join(SEGMENT))
+            .expect("the run corpus holds the service's kept runs")
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        kept.sort_unstable();
+        assert_eq!(
+            kept, listed,
+            "each listed run id names the dir it was kept in"
+        );
+
+        // `<yymmdd>-<hhmmss>` and its `-<ms>` fallback: the two runs shared a second.
+        same_second = listed
+            .iter()
+            .any(|a| listed.iter().any(|b| b.starts_with(&format!("{a}-"))));
+        if same_second {
+            break;
+        }
+    }
+    assert!(
+        same_second,
+        "no round put two runs in one second; listing=\n{}",
+        afkd(dir, &["runs", SVC]).1
+    );
 
     drain(daemon);
 }
@@ -422,8 +578,7 @@ develop :: service(interval) {
 
     // The service keeps polling: a second run is admitted and fails the same way, and
     // `on_stop` has not run, as it would have after a crash. It starts in a later second, so
-    // its kept dir is not named as the first's: a run id is unique only within the live
-    // scratch root, and a second failed run in the same second is kept over the first.
+    // its run id is a natural `<yymmdd>-<hhmmss>` name of its own.
     std::thread::sleep(Duration::from_millis(1100));
     let (code, out, err) = afkd(home, &["run", SVC]);
     assert_eq!(

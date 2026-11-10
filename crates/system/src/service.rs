@@ -368,8 +368,11 @@ impl ServiceRunner {
     fn context_for(&self, base: &RunContext) -> Result<RunContext, String> {
         let mut ctx = match &self.scratch {
             ScratchPolicy::PerRunSubdir { manual } => {
-                // The same-second conflict rule stats the natural name and inserts `-<ms>` only
-                // on a real collision.
+                // The same-second conflict rule inserts `-<ms>` only on a real collision: the
+                // natural name is statted in the live base, then in the root a failed run is kept
+                // under. Both, since a failed run's live dir is gone by the next mint and its
+                // kept copy must not be written into; in that order, since the copy lands before
+                // the live dir is deleted, so a run moving between the two probes is still seen.
                 let kind = if *manual {
                     RunKind::Manual
                 } else {
@@ -380,8 +383,10 @@ impl ServiceRunner {
                     .ephemeral_scratch_root
                     .as_deref()
                     .unwrap_or(&base.scratch_dir);
+                let keep_root = self.keep_root(base);
                 let name = run_id(self.naming_clock.now_local(), &kind, |candidate| {
                     scratch_base.join(candidate).exists()
+                        || keep_root.is_some_and(|root| root.join(candidate).exists())
                 });
                 let token = RunToken::new(name);
                 let scratch = scratch_base.join(token.as_str());
@@ -526,21 +531,27 @@ impl ServiceRunner {
         })
     }
 
+    /// The persistent root a failed keyless run is moved onto, when it mints under an
+    /// ephemeral base; `None` when the live base is the persistent root itself.
+    fn keep_root<'a>(&self, base: &'a RunContext) -> Option<&'a Path> {
+        self.ephemeral_scratch_root
+            .as_ref()
+            .map(|_| base.scratch_dir.as_path())
+    }
+
     /// Disposes of a `persist_runs false` service's run dir at run end, through
     /// [`dispose_run_dir`]: a clean run's dir is deleted, a faulted one kept, and moved from
-    /// an ephemeral base onto `persistent_root`. Only on the keyless path, where `run_dir` is
+    /// an ephemeral base onto `keep_under`. Only on the keyless path, where `run_dir` is
     /// the dir this runner minted; a plugin trigger's `init`/`cleanup` run in its base context,
     /// and reaping that would delete the service's whole runs root. Called after the guards
     /// closed the transcripts, so both are complete.
-    fn reap_run_dir(&self, outcome: &Signal, run_dir: &Path, persistent_root: &Path) {
+    fn reap_run_dir(&self, outcome: &Signal, run_dir: &Path, keep_under: Option<&Path>) {
         if self.persist_runs || !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
             return;
         }
         dispose_run_dir(
             run_dir,
-            self.ephemeral_scratch_root
-                .as_ref()
-                .map(|_| persistent_root),
+            keep_under,
             matches!(outcome, Signal::Proceed | Signal::Break),
         );
     }
@@ -613,7 +624,7 @@ impl ServiceRunner {
             // No final component (`/`, `..`): leave it unstamped rather than invent a name.
             None => facts,
         };
-        self.reap_run_dir(&facts.outcome, &run_dir, &base.scratch_dir);
+        self.reap_run_dir(&facts.outcome, &run_dir, self.keep_root(base));
         facts
     }
 }
@@ -1018,6 +1029,75 @@ mod tests {
             !dir.path().join("tmp").exists(),
             "nothing is left behind in temp",
         );
+    }
+
+    /// Two faulted ephemeral runs in the same second each keep a run dir of their own. The
+    /// first one's live dir is gone from temp by the second mint, so only its kept copy says
+    /// the name is taken; a probe of the live base alone hands the second run the same name
+    /// and its copy lands file by file in the first run's kept dir.
+    #[test]
+    fn two_same_second_faulted_ephemeral_runs_keep_a_dir_each() {
+        use afkd_engine::log::{stdio_sink, RunFileTee};
+
+        let dir = TempDir::new().unwrap();
+        let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
+        let sink = Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>;
+        let trace_sink = Arc::new(JsonlTraceSink::new());
+        let body = code_body(vec![
+            shell_stmt(r#"printf 'ran in %s\n' "$AFKD_SCRATCH_DIR""#),
+            shell_stmt("false"),
+        ]);
+        let runner = ephemeral_runner(&dir, body)
+            .with_sink(Arc::clone(&sink))
+            .with_narration(Some(afkd_engine::log::CapturedOutput {
+                sink: Arc::clone(&sink),
+                prefix: Arc::from(&b"[probe] "[..]),
+                node: None,
+            }))
+            .with_run_log(Some(Arc::clone(&tee)))
+            .with_trace_sink(Some(Arc::clone(&trace_sink)));
+        let handle = afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "probe",
+            fixed_clock(),
+        );
+        let base = base_in(&dir).with_trace(handle);
+
+        let first = runner.run_once_facts(&base);
+        let second = runner.run_once_facts(&base);
+
+        for facts in [&first, &second] {
+            assert!(
+                matches!(facts.outcome, Signal::Fault(_)),
+                "the nonzero run_cmd faults the run: {:?}",
+                facts.outcome,
+            );
+        }
+        let scratch = dir.path().join("scratch");
+        assert_eq!(
+            run_dirs_in(&scratch),
+            [FIXED_NAME, FIXED_NAME_MS],
+            "each faulted run keeps a dir of its own",
+        );
+        assert_eq!(first.run_id.as_deref(), Some(FIXED_NAME));
+        assert_eq!(second.run_id.as_deref(), Some(FIXED_NAME_MS));
+        let tmp = dir.path().join("tmp");
+        for (own, other) in [(FIXED_NAME, FIXED_NAME_MS), (FIXED_NAME_MS, FIXED_NAME)] {
+            let kept = scratch.join(own);
+            let log = std::fs::read_to_string(kept.join(RUN_LOG_FILE)).unwrap();
+            let ran_in = |name: &str| format!("ran in {}\n", tmp.join(name).display());
+            assert!(
+                log.contains(&ran_in(own)) && !log.contains(&ran_in(other)),
+                "`{own}/run.log` holds its own run and only that: {log:?}",
+            );
+            let trace = std::fs::read_to_string(kept.join(TRACE_FILE)).unwrap();
+            assert_eq!(
+                trace.matches(r#"{"ev":"began""#).count(),
+                1,
+                "`{own}/trace.jsonl` holds one run's records: {trace}",
+            );
+        }
+        assert!(!tmp.exists(), "nothing is left behind in temp");
     }
 
     /// The `CallerPrepared` vendor path ignores an ephemeral base entirely — the
