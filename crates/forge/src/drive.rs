@@ -288,7 +288,7 @@ pub trait ForgeUnits: Send + Sync {
         UnitOutcome::from_facts(facts)
     }
 
-    /// One attempt out of `max` faulted and another will follow: the hook for a per-attempt
+    /// One attempt out of `max` faulted, the last one included: the hook for a per-attempt
     /// mark on the unit. Failures are logged, never propagated.
     fn attempt_failed(
         &self,
@@ -370,6 +370,15 @@ fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
 }
 
+/// What a unit's run still owes the remote when its claim settles undelivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owed {
+    /// The terminal lifecycle, or an unknown remainder after a caught panic.
+    Lifecycle,
+    /// The give-back of a claim no attempt ran under, after a failing pre-run hook.
+    Release,
+}
+
 /// A unit-driven trigger: the spine's drive over a [`ForgeUnits`] half. Strictly serial,
 /// one unit per poll run inline; a beat that finished a unit re-polls at once.
 pub struct UnitTrigger<U: ForgeUnits> {
@@ -403,9 +412,10 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// The claim journal binding, so a crash mid-run is recoverable; `None` off the headless
     /// run path.
     claim_journal: Option<ClaimTracker>,
-    /// Units whose terminal lifecycle this process already failed to deliver once, by stable
-    /// claim. A second failure releases the entry and tells the operator, rather than
-    /// re-running the agent every poll.
+    /// Units whose claim this process failed to settle once since it last delivered for them,
+    /// by stable claim. A delivered verdict clears the strike; a second undelivered one in a
+    /// row releases the entry and tells the operator, rather than re-running the agent every
+    /// poll.
     undelivered: Mutex<HashSet<String>>,
     /// The `queue NAME` lane this service joined. A beat does irreversible remote work before
     /// it reaches the runner, so the lane covers the whole beat: a waiter must not have
@@ -656,9 +666,9 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         unit: &U::Unit,
         me: &U::Identity,
     ) -> bool {
-        // `false` until delivered, so a caught panic that skipped `finish` holds the claim.
-        // Outside the `catch_unwind` so the verdict survives the unwind.
-        let delivered = AtomicBool::new(false);
+        // Owing the lifecycle until delivered, so a caught panic that skipped `finish` holds
+        // the claim. Outside the `catch_unwind` so the verdict survives the unwind.
+        let owed = Mutex::new(Some(Owed::Lifecycle));
         // Not a child of the run's stop: a drain lets the run and its hooks finish, so the
         // claim must keep renewing through it rather than age out to a rival.
         let renew_stop = StopToken::new();
@@ -669,7 +679,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             let outcome = {
                 let _recover = afkd_engine::recover::RecoveryScope::enter();
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.run_unit_inner(runner, stop, unit, me, &delivered)
+                    self.run_unit_inner(runner, stop, unit, me, &owed)
                 }))
             };
             // Before the scope's join, so the thread is stopped on the panic path too.
@@ -687,7 +697,8 @@ impl<U: ForgeUnits> UnitTrigger<U> {
                 false
             }
         };
-        self.settle_claim(unit, delivered.load(Ordering::SeqCst));
+        let owed = *lock(&owed);
+        self.settle_claim(unit, owed);
         did_work
     }
 
@@ -715,33 +726,46 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         }
     }
 
-    /// Clears or holds the unit's journal entry now the run is over: delivered releases it;
-    /// undelivered holds it abandoned so this process's reaper retries the outstanding half.
-    /// A second undelivered verdict for the same unit releases it and tells the operator,
-    /// since retrying would re-run the whole agent every poll.
-    fn settle_claim(&self, unit: &U::Unit, delivered: bool) {
+    /// Clears or holds the unit's journal entry now the run is over: delivered releases it
+    /// and clears the unit's strike; undelivered holds it abandoned so this process's reaper
+    /// retries what the run still `owed`. A second undelivered verdict since the last
+    /// delivered one releases it and tells the operator what failed, since retrying would
+    /// re-run the whole agent every poll.
+    fn settle_claim(&self, unit: &U::Unit, owed: Option<Owed>) {
         let Some(tracker) = &self.claim_journal else {
             return;
         };
         let key = self.units.unit_key(unit);
-        if delivered {
-            tracker.release(&key);
-            return;
-        }
         let claim = self.units.unit_claim(unit);
-        if lock(&self.undelivered).insert(claim.clone()) {
+        let Some(owed) = owed else {
+            tracker.release(&key);
+            lock(&self.undelivered).remove(&claim);
+            return;
+        };
+        let first_strike = lock(&self.undelivered).insert(claim.clone());
+        if first_strike {
             tracker.abandon(&key);
-            self.diag.diagnose(&format!(
-                "afkd: could not deliver the terminal lifecycle for {key}; \
-                 holding the claim for the next poll"
-            ));
         } else {
             tracker.release(&key);
-            self.diag.diagnose(&format!(
+        }
+        self.diag.diagnose(&match (owed, first_strike) {
+            (Owed::Lifecycle, true) => format!(
+                "afkd: could not deliver the terminal lifecycle for {key}; \
+                 holding the claim for the next poll"
+            ),
+            (Owed::Lifecycle, false) => format!(
                 "afkd: the terminal lifecycle for {claim} failed twice; \
                  leaving the claim in place for a human"
-            ));
-        }
+            ),
+            (Owed::Release, true) => format!(
+                "afkd: could not give back the unrun claim on {key}; \
+                 holding the claim for the next poll"
+            ),
+            (Owed::Release, false) => format!(
+                "afkd: could not give back the unrun claim on {claim}, its second undelivered \
+                 verdict; leaving the claim in place for a human"
+            ),
+        });
     }
 
     /// The unit body: pre-run hook, attempts, terminal lifecycle, post-run hook. Did work on
@@ -753,7 +777,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         stop: &StopToken,
         unit: &U::Unit,
         me: &U::Identity,
-        delivered: &AtomicBool,
+        owed: &Mutex<Option<Owed>>,
     ) -> bool {
         let started = Instant::now();
         // No attempt dir exists yet, so the hook's scratch is the runs root; the claim is
@@ -770,19 +794,15 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             report.run_started();
             report.run_failed(&reason, started.elapsed());
             self.diag.err(&reason);
-            delivered.store(
-                self.units.release_unrun(unit, me, &self.diag),
-                Ordering::SeqCst,
-            );
+            let released = self.units.release_unrun(unit, me, &self.diag);
+            *lock(owed) = (!released).then_some(Owed::Release);
             return false;
         }
         let (outcome, facts) = self.run_attempts(runner, stop, unit);
         // Store the verdict for `run_unit`; nothing after this touches it, so a panicking
         // post-run hook costs the beat its `did_work`, never the claim its verdict.
-        delivered.store(
-            self.units.finish(unit, me, outcome, &facts, &self.diag),
-            Ordering::SeqCst,
-        );
+        let delivered = self.units.finish(unit, me, outcome, &facts, &self.diag);
+        *lock(owed) = (!delivered).then_some(Owed::Lifecycle);
         // The deciding attempt's dir, whatever `keep_runs` left of it.
         let scratch = facts.run_id.as_ref().map_or_else(
             || self.scratch_root.clone(),
@@ -2565,8 +2585,8 @@ mod tests {
     #[test]
     fn a_panicking_unit_abandons_its_claim() {
         // A panic can land anywhere in the unit body — including *before* `finish` ran,
-        // so the unit's terminal state may never have reached the remote. The delivery
-        // flag `run_unit` carries out of the unwind starts `false` precisely for this
+        // so the unit's terminal state may never have reached the remote. The verdict
+        // `run_unit` carries out of the unwind starts owing the lifecycle precisely for this
         // case, so the entry is held (abandoned, hence reapable by this process) rather
         // than cleared: the reap that follows performs the recovery.
         let (tracker, journal) = journal();
@@ -2656,6 +2676,96 @@ mod tests {
                  leaving the claim in place for a human"
             ),
             "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_delivered_finish_clears_the_undelivered_strike() {
+        // The strike counts per episode: a failure the reaper recovered, then a delivered
+        // finish, leaves the next failure a first one, held for its retry.
+        let (tracker, journal) = journal();
+        let script = Script::shared();
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_claim_journal(Some(tracker.clone()));
+        let unit = ScriptUnit::new("acme/widgets", 7);
+        let run = |undelivered: bool| {
+            script.undelivered.store(undelivered, Ordering::SeqCst);
+            tracker.claim("acme/widgets#7");
+            trigger.run_unit(
+                &ScriptRunner::new([Signal::Proceed]),
+                &StopToken::new(),
+                &unit,
+                &me(),
+            );
+        };
+
+        run(true);
+        assert_eq!(journal.in_flight("svc"), vec!["acme/widgets#7".to_owned()]);
+        trigger.reap_stale_claims(&me());
+        assert_eq!(journal.in_flight("svc"), [] as [String; 0], "reaped");
+
+        run(false);
+        assert_eq!(
+            journal.in_flight("svc"),
+            [] as [String; 0],
+            "a delivered finish clears the entry"
+        );
+
+        run(true);
+        assert_eq!(
+            journal.in_flight("svc"),
+            vec!["acme/widgets#7".to_owned()],
+            "a first failure since the last delivery holds the claim for a retry"
+        );
+        assert!(!h.capture.saw("failed twice"), "{:?}", h.capture.texts());
+    }
+
+    #[test]
+    fn a_failed_unrun_release_says_what_failed() {
+        let (tracker, journal) = journal();
+        let script = hooked(ScriptUnit::new("acme/widgets", 7), Some(ON_CLAIM_FAULT));
+        lock(&script.releasable).clear();
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_claim_journal(Some(tracker.clone()));
+
+        let unit = trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+        trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit, &me());
+        assert_eq!(
+            journal.in_flight("svc"),
+            vec!["acme/widgets#7".to_owned()],
+            "the first failed give-back holds the claim"
+        );
+        assert!(
+            h.capture.saw(
+                "afkd: could not give back the unrun claim on acme/widgets#7; \
+                 holding the claim for the next poll"
+            ),
+            "{:?}",
+            h.capture.texts()
+        );
+        assert!(
+            !h.capture.saw("terminal lifecycle"),
+            "no lifecycle ran: {:?}",
+            h.capture.texts()
+        );
+
+        tracker.claim("acme/widgets#7");
+        trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit, &me());
+        assert_eq!(
+            journal.in_flight("svc"),
+            [] as [String; 0],
+            "the second failed give-back releases"
+        );
+        assert!(
+            h.capture.saw(
+                "afkd: could not give back the unrun claim on acme/widgets#7, its second \
+                 undelivered verdict; leaving the claim in place for a human"
+            ),
+            "{:?}",
+            h.capture.texts()
         );
     }
 
